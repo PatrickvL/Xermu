@@ -93,21 +93,22 @@ void test_gpu_release_takes_time() {
             // connected from then on.
             for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
             check(sys.hw->device_time >= sys.hle_heap.boot_ready_at, "the XBE load ends");
-            // The ISR as KeConnectInterrupt connects it; the PTIMER alarm at
-            // time 1 fires at every device tick once acknowledged.
+            // The ISR as KeConnectInterrupt connects it; the PTIMER interrupt is
+            // raised before every step (an alarm fires only when TIME_0 crosses
+            // it) and acknowledged by the ISR.
             const uint32_t object = sys.hle_heap.alloc(0x100);
             sys.hle_heap.isrs[3] = {object, BASE + ISR, 0};
             auto& nv = sys.hw->nv2a;
             nv.pmc_regs[xbox::pmc::INTR_EN / 4] = 1;
             nv.ptimer_regs[xbox::ptimer::INTR_EN / 4] = 1;
-            nv.ptimer_regs[xbox::ptimer::ALARM_0 / 4] = 1;
 
             constexpr int STEPS = 200;
-            for (int i = 0; i < 10; ++i) xbox::run_step(sys);   // past the first delivery
+            auto raise = [&] { nv.ptimer_regs[xbox::ptimer::INTR / 4] |= 1; nv.update_irq(); };
+            for (int i = 0; i < 10; ++i) { raise(); xbox::run_step(sys); }   // past the first delivery
             const uint64_t t0 = sys.hw->device_time;
             const uint32_t get0 = nv.pfifo_regs[xbox::pfifo::CACHE1_DMA_GET / 4];
             bool alive = true;
-            for (int i = 0; i < STEPS && alive; ++i) alive = xbox::run_step(sys);
+            for (int i = 0; i < STEPS && alive; ++i) { raise(); alive = xbox::run_step(sys); }
             const uint64_t ticks = sys.hw->device_time - t0;
             const uint32_t releases = (nv.pfifo_regs[xbox::pfifo::CACHE1_DMA_GET / 4] - get0) / 4;
             std::printf("  %d steps: %llu device ticks, %u releases\n", STEPS,

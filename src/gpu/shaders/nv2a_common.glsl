@@ -207,6 +207,7 @@ CONST uint NV097_SET_TRANSFORM_DATA               = 0x1E80; // [4]
 CONST uint NV097_LAUNCH_TRANSFORM_PROGRAM         = 0x1E90;
 CONST uint NV097_SET_TRANSFORM_EXECUTION_MODE     = 0x1E94;
 CONST uint NV097_SET_TRANSFORM_PROGRAM_LOAD       = 0x1E9C;
+CONST uint NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN = 0x1E98;
 CONST uint NV097_SET_TRANSFORM_PROGRAM_START      = 0x1EA0;
 CONST uint NV097_SET_TRANSFORM_CONSTANT_LOAD      = 0x1EA4;
 
@@ -323,6 +324,11 @@ CONST uint CTL_S0_BATCH_END     = CTL_DW + 3663; // why the dispatch's batch end
 // Parser work the renderer turned off (CPU -> GPU): [0] the per-draw texture
 // records (XERMU_VK_TEXREC=0).  See PfifoControlBlock::opt_off.
 CONST uint CTL_OPT_OFF        = CTL_DW + 3664;
+CONST uint CTL_PTIMER_LO      = CTL_DW + 3665; // see PfifoControlBlock::ptimer_lo
+CONST uint CTL_PTIMER_HI      = CTL_DW + 3666;
+CONST uint CTL_CXT_COUNT      = CTL_DW + 3667; // see PfifoControlBlock::cxt_count
+CONST uint CTL_CXT_LIST       = CTL_DW + 3668; // [128][2]: draw, stream vertices
+CONST uint CXT_LIST_MAX       = 128u;
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).

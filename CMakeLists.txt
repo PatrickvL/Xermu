@@ -858,6 +858,11 @@ add_executable(test_pgraph src/tests/test_pgraph.cpp)
 target_include_directories(test_pgraph PRIVATE src src/cpu)
 target_link_libraries(test_pgraph PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_pgraph)
+# PGRAPH RDI (vertex constants, context read-in) and PTIMER alarm / ratio rules, on Nv2aState.
+add_executable(test_nv2a_rdi_ptimer src/tests/test_nv2a_rdi_ptimer.cpp)
+target_include_directories(test_nv2a_rdi_ptimer PRIVATE src src/cpu)
+target_link_libraries(test_nv2a_rdi_ptimer PRIVATE xermu_cpu)  # xlog
+xermu_warnings(test_nv2a_rdi_ptimer)
 
 # ---------------------------------------------------------------------------
 # MCPX APU DSP56300 core and GP glue unit test (standalone)
@@ -1052,7 +1057,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
-          pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
+          pgraph nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -1119,6 +1124,13 @@ if(TARGET shader_spirv)
     target_link_libraries(test_nv2a_state_slots PRIVATE xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_state_slots)
     add_test(NAME nv2a_state_slots COMMAND test_nv2a_state_slots)
+    # Memory to memory format: strides, notifier record (the parser's C++ build, no GPU).
+    add_executable(test_nv2a_m2mf src/tests/test_nv2a_m2mf.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_dependencies(test_nv2a_m2mf shader_spirv)
+    target_include_directories(test_nv2a_m2mf PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    target_link_libraries(test_nv2a_m2mf PRIVATE xermu_cpu volk Vulkan::Headers)
+    xermu_warnings(test_nv2a_m2mf)
+    add_test(NAME nv2a_m2mf COMMAND test_nv2a_m2mf)
     # The pages a queued batch reads (watch_sources) and the executor's
     # flush-before-store hook (no GPU).
     add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp src/gpu/nv2a_vk_texcache.cpp)

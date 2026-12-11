@@ -95,6 +95,11 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
     p.ramht       = regs[pfifo::RAMHT / 4];
     p.pramin_base = nv.pramin_gpu_base();
     p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
+    {
+        const uint64_t ns = nv.ptimer_read_ns();   // as TIME_0 / TIME_1 read it
+        p.ptimer_lo = uint32_t(ns & 0xFFFFFFE0u);
+        p.ptimer_hi = uint32_t(ns >> 32) & 0x1FFFFFFFu;
+    }
     for (int i = 0; i < 8; ++i) {   // NV_PFB_TILE(i) base / limit: 0x100240 + i * 16
         p.tiles[i * 2]     = nv.pfb_regs[(0x240 + i * 16) / 4];
         p.tiles[i * 2 + 1] = nv.pfb_regs[(0x244 + i * 16) / 4];
@@ -149,6 +154,7 @@ inline void s0_after_run(Nv2aVkRenderer& r, Nv2aState& nv, const Nv2aVkRenderer:
 inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     nv.gpu_pusher = true;
     auto& regs = nv.pfifo_regs;
+    if (nv.pull0_stopped) return false;   // the puller is stopped: nothing runs (Nv2aState::stalled_get)
     // A software method trap stalls the pusher until the CPU has handled
     // the PGRAPH interrupt and given FIFO access back.
     if (nv.pgraph_trap_pending) {
@@ -633,6 +639,20 @@ struct PusherSync {
             const std::string lines = cur.delta(s->s0_prev).format("[s0] window: ");
             s->s0_prev = cur;
             xlog::print(xlog::Level::debug, "%s", lines.c_str());
+        };
+        // PGRAPH RDI: the live vertex constants are in the renderer's state buffer.
+        n.rdi_user = this;
+        n.rdi_const_read = [](void* u, uint32_t dw) {
+            auto* s = static_cast<PusherSync*>(u);
+            if (!s->lock) return s->renderer->vsh_const_read(dw);
+            std::lock_guard<std::mutex> g(*s->lock);
+            return s->renderer->vsh_const_read(dw);
+        };
+        n.rdi_const_write = [](void* u, uint32_t dw, uint32_t v) {
+            auto* s = static_cast<PusherSync*>(u);
+            if (!s->lock) { s->renderer->vsh_const_write(dw, v); return; }
+            std::lock_guard<std::mutex> g(*s->lock);
+            s->renderer->vsh_const_write(dw, v);
         };
         n.pusher_sync_user = this;
         n.pusher_sync = [](void* u) {

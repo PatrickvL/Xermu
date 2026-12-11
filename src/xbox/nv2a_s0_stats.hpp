@@ -40,13 +40,15 @@ struct Nv2aS0Stats {
         STEP,                // the capture tool's per-step run
         UI_FRAME,            // the frontend's per-frame run
         KICK,                // the lag model: a DMA_PUT write (XERMU_GPU_MODEL=lag)
+        POLL_RDI,
+        POLL_DMA_GET,        // a guest read of DMA_GET with unread push buffer            // a PGRAPH RDI constant access / context read-in
         CAUSE_N
     };
     static const char* cause_name(uint32_t c) {
         static const char* const n[CAUSE_N] = {"get-wrap", "poll-cache1", "poll-runout", "poll-dma-push",
                                                "poll-pgraph", "halt", "rel-intr", "rel-fifo", "rel-incr",
                                                "hle-yield", "hle-mmfree", "write-flush", "step", "ui-frame",
-                                               "kick"};
+                                               "kick", "poll-rdi", "poll-dma-get"};
         return c < CAUSE_N ? n[c] : "?";
     }
     S0Counter runs_by_cause[CAUSE_N];

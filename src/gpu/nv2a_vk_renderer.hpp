@@ -293,7 +293,17 @@ struct PfifoControlBlock {
     // Parser work the renderer turned off (CPU -> GPU): [0] the per-draw
     // texture records (XERMU_VK_TEXREC=0).
     uint32_t opt_off;                         // 3664
-    uint32_t reserved_list[431];              // 3665..4095
+    // PTIMER TIME_0 / TIME_1 as the guest reads them, at the render (CPU ->
+    // GPU): the M2MF notifier's timestamp.
+    uint32_t ptimer_lo;                       // 3665
+    uint32_t ptimer_hi;                       // 3666
+    // Draws whose vertex program writes constant memory with
+    // SET_TRANSFORM_PROGRAM_CXT_WRITE_EN on (the parser runs them per
+    // vertex at the end of its dispatch): count, then { draw, stream
+    // vertices } pairs.
+    uint32_t cxt_count;                       // 3667
+    uint32_t cxt_list[256];                   // 3668..3923
+    uint32_t reserved_list[172];              // 3924..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -321,6 +331,10 @@ static_assert(offsetof(PfifoControlBlock, two_d) == 3600 * 4 &&
 static_assert(offsetof(PfifoControlBlock, stat_s0) == 3656 * 4 &&
               offsetof(PfifoControlBlock, clear_list) == 4096 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, opt_off) == 3664 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, ptimer_lo) == 3665 * 4 && offsetof(PfifoControlBlock, cxt_count) == 3667 * 4,
+              "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, cxt_list) == 3668 * 4 && offsetof(PfifoControlBlock, clear_list) == 4096 * 4,
+              "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -884,6 +898,7 @@ struct Nv2aVkRenderer {
         // NV_PFB_TILE[8]: { base | valid (bit 0), limit } (2D operations stop
         // at a tile's end).
         uint32_t tiles[16] = {};
+        uint32_t ptimer_lo = 0, ptimer_hi = 0;   // PTIMER TIME_0 / TIME_1 now (notifier timestamps)
         // Out:
         uint32_t ref = 0, pgraph_ref = 0;
         bool     ref_valid = false;         // the parser has seen SET_REFERENCE
@@ -965,6 +980,16 @@ struct Nv2aVkRenderer {
     // display, gamma, overlay): also into the CPU parser's host copy and the
     // other slots, so that a slot sync never takes an old value back.
     void ctl_written(const void* field, size_t bytes);
+    // The live vertex program constants (192 vec4s, the state buffer's x, y,
+    // z, w dwords): a dword as the parser last left it, and a write between
+    // renders (PGRAPH RDI), into every slot and the CPU parser's host copy.
+    static constexpr uint32_t VSH_CONST_DWORD = (GpuBufferLayout::VS_PROGRAM_OFFSET + 136 * 16) / 4;
+    static constexpr uint32_t VSH_CONST_DWORDS = 192 * 4;
+    uint32_t vsh_const_read(uint32_t dword) const {
+        if (!state_ptr || dword >= VSH_CONST_DWORDS) return 0;
+        return reinterpret_cast<const uint32_t*>(read_state())[VSH_CONST_DWORD + dword];
+    }
+    void vsh_const_write(uint32_t dword, uint32_t value);
     PfifoControlBlock* ctl() {
         return reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state_ptr) +
                                                    GpuBufferLayout::CTL_OFFSET);

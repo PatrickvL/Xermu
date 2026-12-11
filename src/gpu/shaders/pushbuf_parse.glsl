@@ -462,6 +462,17 @@ uint carry_written(uint start) {
     return mask;
 }
 
+// The program at `start` writes constant memory (a destination that is not an output).
+bool program_writes_constants(uint start) {
+    [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
+        uint w3 = gpu.data[VS_PROGRAM_DW + slot * 4u + 3u];
+        g_work++;
+        if (((w3 >> 12) & 0xFu) != 0u && ((w3 >> 11) & 1u) == 0u) return true;
+        if ((w3 & 1u) != 0u) break;
+    }
+    return false;
+}
+
 bool carry_program() { return (pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE) & 3u) == 2u; }
 
 // The carried outputs the current state reads from a program that does not
@@ -509,6 +520,17 @@ void carry_note_draw(uint draw_idx, uint stream_count) {
     bool program = carry_program();
     uint unwritten = program ? CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) : 0u;
     if (carry_reads() != 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
+    // SET_TRANSFORM_PROGRAM_CXT_WRITE_EN: the draw's program writes constants (what the
+    // vertex shader tests read back through PGRAPH RDI): noted for cxt_write_resolve().
+    if (program && pg_read(NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN) != 0u &&
+        program_writes_constants(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u))) {
+        uint k = gpu.data[CTL_CXT_COUNT];
+        if (k < CXT_LIST_MAX) {
+            gpu.data[CTL_CXT_LIST + k * 2u] = draw_idx;
+            gpu.data[CTL_CXT_LIST + k * 2u + 1u] = stream_count;
+            gpu.data[CTL_CXT_COUNT] = k + 1u;
+        }
+    }
     uint base = gpu.data[CTL_CARRY_SLOT];
     gpu.data[DRAW_CARRY_DW + draw_idx] = base | (gpu.data[CTL_CARRY_PARITY] << 3) | (unwritten << 16);
     uint n = stream_count;
@@ -549,6 +571,26 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
         if ((CARRY_OUTPUTS & (1u << o)) == 0u) continue;
         for (uint c = 0u; c < 4u; c++) gpu.data[dst + o * 4u + c] = floatBitsToUint(o_regs[o][c]);
     }
+}
+
+// End of the dispatch: the draws noted by carry_note_draw() with constant writes run their
+// program on every stream vertex, in order, on the live constants (reads and writes).
+void cxt_write_resolve() {
+    uint n = gpu.data[CTL_CXT_COUNT];
+    for (uint k = 0u; k < n; k++) {
+        uint draw = gpu.data[CTL_CXT_LIST + k * 2u], count = min(gpu.data[CTL_CXT_LIST + k * 2u + 1u], 4096u);
+        uint v = dext(draw, EXT_VSTATE);
+        g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+        for (uint s = 0u; s < count; s++) {
+            fetch_vertex(draw, s);
+            for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0f);
+            for (uint o = 0u; o < 16u; o++) o_regs[o] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+            a0 = 0;
+            g_work += 1024u;
+            run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        }
+    }
+    gpu.data[CTL_CXT_COUNT] = 0u;
 }
 
 // End of the dispatch: the next batch's carried values.  Only while some
@@ -751,7 +793,7 @@ void ram_write_px(uint addr, uint v, uint bpp) {
 // The queued operation: kind, then { source, destination, source pitch,
 // destination pitch }, { width (pixels, or bytes for a copy), height,
 // bytes per pixel, operation | format << 8 }, { beta, serial, 0, 0 }.
-CONST uint OP2D_NONE = 0u, OP2D_BLIT = 1u, OP2D_COPY = 2u;
+CONST uint OP2D_NONE = 0u, OP2D_BLIT = 1u, OP2D_COPY = 2u, OP2D_COPY_STRIDED = 3u;
 shared uint s_op2d;
 shared uvec4 s_op2d_a, s_op2d_b, s_op2d_c;
 shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
@@ -791,7 +833,9 @@ void two_d_run(uint lane) { PROF_ZONE(PC_2D);
     [[dont_unroll]] for (uint k = serial ? 0u : lane; k < n; k += step) {
         uint i = back ? n - 1u - k : k;
         uint x = i % w, y = i / w;
-        uint sa = a.x + y * a.z + x * bpp, da = a.y + y * a.w + x * bpp;
+        // (OP2D_COPY_STRIDED: bytes, `op` the source's and `fmt` the destination's distance between them.)
+        bool strided = kind == OP2D_COPY_STRIDED;
+        uint sa = a.x + y * a.z + x * (strided ? op : bpp), da = a.y + y * a.w + x * (strided ? fmt : bpp);
         if (da + bpp - 1u > s_op2d_limit) continue;
         uint s = ram_read_px(sa, bpp);
         ram_write_px(da, kind == OP2D_BLIT ? blit_pixel(s, da, op, fmt, bpp, c.x) : s, bpp);
@@ -811,6 +855,22 @@ void queue_op2d(uint kind, uint src, uint dst, uint sp, uint dp, uint w, uint h,
     s_op2d_b = uvec4(w, h, bpp, opfmt);
     s_op2d_c = uvec4(beta, (slo < dhi && dlo < shi) ? 1u : 0u, tail, 0u);
     g_work += (w * h + tail + PARSE_LANES - 1u) / PARSE_LANES + 1u;
+    g_copies_pending = true;
+    mark_dirty(dlo & ram_mask(), dhi - dlo);
+}
+
+// A memory to memory format copy with strides: `w` bytes per line, byte x of
+// line y from src + y * sp + x * sin to dst + y * dp + x * sout (the bytes
+// between stay as they were).
+void queue_copy_strided(uint src, uint dst, uint sp, uint dp, uint w, uint h, uint sin_, uint sout) {
+    if (w == 0u || h == 0u) return;
+    uint slo = src, shi = src + (h - 1u) * sp + (w - 1u) * sin_ + 1u;
+    uint dlo = dst, dhi = dst + (h - 1u) * dp + (w - 1u) * sout + 1u;
+    s_op2d = OP2D_COPY_STRIDED;
+    s_op2d_a = uvec4(src, dst, sp, dp);
+    s_op2d_b = uvec4(w, h, 1u, sin_ | (sout << 8));
+    s_op2d_c = uvec4(0u, (slo < dhi && dlo < shi) ? 1u : 0u, 0u, 0u);
+    g_work += (w * h + PARSE_LANES - 1u) / PARSE_LANES + 1u;
     g_copies_pending = true;
     mark_dirty(dlo & ram_mask(), dhi - dlo);
 }
@@ -857,25 +917,37 @@ void image_blit(uint size) {
 }
 
 // Memory to memory format BUFFER_NOTIFY: LINE_COUNT lines of
-// LINE_LENGTH_IN bytes, then the notifier (entry 1: pbkit's gpu_m2m polls
-// its status at notifier + 0x10 + 12).  Only the byte format (0x101).
+// LINE_LENGTH_IN bytes, then the notifier: the PTIMER time at +0x10 / +0x14,
+// the error at +0x18 and the status at +0x1C (0 = completed; pbkit's gpu_m2m
+// polls the status).  FORMAT: the input stride in bits 7:0 and the output
+// stride in bits 15:8, each in bytes between the copied bytes; 0x0101 is a
+// plain copy.
 void m2m_copy(uint subch) {
-    if (s2d(M2M_FORMAT) != 0x101u) { gpu.data[CTL_ERROR] += 1u; }
+    uint fmt = s2d(M2M_FORMAT), sin_ = fmt & 0xFFu, sout = (fmt >> 8) & 0xFFu;
+    if (sin_ == 0u || sout == 0u || (fmt >> 16) != 0u) { gpu.data[CTL_ERROR] += 1u; }
     else {
         uint src = (dma_handle_base(s2d(M2M_IN_DMA)) + s2d(M2M_OFF_IN)) & ram_mask();
         uint dst = (dma_handle_base(s2d(M2M_OUT_DMA)) + s2d(M2M_OFF_OUT)) & ram_mask();
         uint len = s2d(M2M_LEN), count = s2d(M2M_COUNT);
         uint sp = s2d(M2M_PITCH_IN), dp = s2d(M2M_PITCH_OUT);
-        // Whole dwords when everything is aligned.
-        bool words = ((src | dst | sp | dp | len) & 3u) == 0u;
-        s_op2d_limit = 0xFFFFFFFFu;
-        queue_op2d(OP2D_COPY, src, dst, sp, dp, words ? len / 4u : len, count, 0u, words ? 4u : 1u, 0u, 0u);
+        if (fmt == 0x101u) {
+            // Whole dwords when everything is aligned.
+            bool words = ((src | dst | sp | dp | len) & 3u) == 0u;
+            s_op2d_limit = 0xFFFFFFFFu;
+            queue_op2d(OP2D_COPY, src, dst, sp, dp, words ? len / 4u : len, count, 0u, words ? 4u : 1u, 0u, 0u);
+        } else {
+            s_op2d_limit = 0xFFFFFFFFu;
+            queue_copy_strided(src, dst, sp, dp, len, count, sin_, sout);
+        }
     }
     uint handle = gpu.data[CTL_NOTIFIER + subch];
     if (handle != 0u) {
         uint entry = (dma_handle_base(handle) + 16u) & ram_mask();
+        fence_write32(entry, gpu.data[CTL_PTIMER_LO]);
+        fence_write32(entry + 4u, gpu.data[CTL_PTIMER_HI]);
+        fence_write32(entry + 8u, 0u);
         fence_write32(entry + 12u, 0u);   // status 0 = completed
-        mark_dirty(entry + 12u, 4u);
+        mark_dirty(entry, 16u);
         pb_ram_written();
     }
 }
@@ -2020,6 +2092,7 @@ void parse_begin() {
         gpu.data[CTL_SCRATCH_COUNT] = 0u;
     }
     gpu.data[CTL_VSTATE_COUNT] = 0u;
+    gpu.data[CTL_CXT_COUNT] = 0u;
     g_vstate_count = 0u;
     vstate_regs_dirty = true;
     carry_begin_dispatch();
@@ -2307,6 +2380,7 @@ void parse_end() {
     // drawn by the dispatch that reaches its END: drawing the part seen so
     // far would cut a list mid-primitive and restart a strip, and where the
     // dispatch ends depends on when the CPU kicked the pusher.
+    cxt_write_resolve();
     carry_resolve();
     attr_carry_resolve(0xFFFFu);
 

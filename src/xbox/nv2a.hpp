@@ -130,7 +130,13 @@ static constexpr uint32_t NUM      = 0x200;    // numerator
 static constexpr uint32_t DEN      = 0x210;    // denominator
 static constexpr uint32_t TIME_0   = 0x400;    // low 32 bits of ns counter (computed)
 static constexpr uint32_t TIME_1   = 0x410;    // high 24 bits of ns counter (computed)
-static constexpr uint32_t ALARM_0  = 0x420;    // alarm low 32 bits
+static constexpr uint32_t ALARM_0  = 0x420;    // alarm low 32 bits (bits 4:0 read 0 once written)
+static constexpr uint32_t ALARM_MASK = 0xFFFFFFE0u;
+static constexpr uint32_t STANDARD_NUM = 0xDE86;   // 56966
+static constexpr uint32_t STANDARD_DEN = 0x1DCD;   // 7629
+// TIME advances 32 units per core clock tick scaled by DENOMINATOR / NUMERATOR (the model xemu uses:
+// the core clock is 233333324 Hz); NUM 56966 / DEN 7629 give 1 unit per ns.
+static constexpr uint64_t CORE_CLOCK_HZ = 233333324ull;
 } // namespace ptimer
 
 namespace pfb {
@@ -148,6 +154,17 @@ static constexpr uint32_t TRAPPED_DATA_LOW = 0x708;
 static constexpr uint32_t SURFACE    = 0x710;   // flip counters: READ_3D [2:0], WRITE_3D [6:4], MODULO_3D [10:8]
 static constexpr uint32_t INCREMENT  = 0x71C;   // bit 1: advance READ_3D
 static constexpr uint32_t FIFO       = 0x720;
+static constexpr uint32_t RDI_INDEX  = 0x750;   // select [24:16], dword address [12:2]
+static constexpr uint32_t RDI_DATA   = 0x754;   // data port; every access advances the address by one dword
+static constexpr uint32_t CTX_POINTER = 0x784;  // context instance (PRAMIN offset / 16) [15:0]
+static constexpr uint32_t CTX_TRIGGER = 0x788;  // bit 0: read the context in (nxdk: CTX_STATUS LOADED)
+// RDI selects the vertex constant memory answers (both are 192 vec4s, read and written as
+// w, z, y, x per constant, i.e. address bits [1:0] = 3 - component).
+static constexpr uint32_t RDI_SELECT_VTX_CONSTANTS0 = 0x17;   // the live constants (what vertex programs read)
+static constexpr uint32_t RDI_SELECT_VTX_CONSTANTS1 = 0xCC;   // a second bank, loaded with a context
+static constexpr uint32_t RDI_CONSTANT_DWORDS = 192 * 4;
+// A channel context (PRAMIN): the vertex constants start at this byte offset, 4 dwords each in w, z, y, x order.
+static constexpr uint32_t CTX_VSH_CONSTANTS = 0x231C;
 
 static constexpr uint32_t INTR_ERROR = 1u << 20;
 static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
@@ -365,15 +382,46 @@ struct Nv2aState {
     // per-tick value above, so the alarm check (tick_timer) and
     // set_ptimer_ns keep using that.
     const uint32_t* sub_tick = nullptr;
+    // The clock's ns as TIME units: x 32 * CORE_CLOCK_HZ / 1e9 * DEN / NUM (a stopped clock for a zero
+    // NUMERATOR or DENOMINATOR; hardware behaviour untested).
+    uint64_t ptimer_scale(uint64_t ns) const {
+        const uint64_t num = ptimer_regs[ptimer::NUM / 4], den = ptimer_regs[ptimer::DEN / 4];
+        if (!num || !den) return 0;
+        const uint64_t a = 32ull * ptimer::CORE_CLOCK_HZ * den, b = 1'000'000'000ull * num;
+#ifdef __SIZEOF_INT128__
+        return uint64_t((unsigned __int128)ns * a / b);
+#else
+        return uint64_t((long double)ns * (long double)a / (long double)b);
+#endif
+    }
+    // Time before the monotonic step (the state a ratio change keeps).
+    uint64_t ptimer_raw_ns() const { return ptimer_scale(ptimer_clock_ns()) + uint64_t(ptimer_offset); }
+    // A guest write of NUMERATOR / DENOMINATOR: the time does not jump.
+    void ptimer_set_ratio(uint32_t reg, uint32_t val) {
+        const uint64_t now = ptimer_raw_ns();
+        ptimer_regs[reg / 4] = val;
+        ptimer_offset = int64_t(now) - int64_t(ptimer_scale(ptimer_clock_ns()));
+        alarm_rebase();
+    }
+    // The alarm fires when TIME_0 crosses it (equals it between two checks), never because it already
+    // lies behind: the check compares the TIME_0 of the last check with now.
+    uint32_t alarm_prev = 0;
+    bool alarm_prev_valid = false;
+    void alarm_rebase() { alarm_prev = uint32_t(ptimer_raw_ns() & ptimer::ALARM_MASK); alarm_prev_valid = true; }
+    // True when the alarm lies in (prev, now] on the 32-bit TIME_0 ring.
+    static constexpr bool alarm_crossed(uint32_t prev, uint32_t now, uint32_t alarm) {
+        const uint32_t advance = now - prev, dist = (alarm & ptimer::ALARM_MASK) - prev;
+        return advance != 0 && dist != 0 && dist <= advance;
+    }
     uint64_t ptimer_read_ns() const {
         if (!(device_clock && sub_tick && device_clock_hz == DEVICE_TICKS_PER_SECOND)) return ptimer_ns();
-        uint64_t ns = device_step_cycles(*device_clock, *sub_tick, 1'000'000'000ull) + uint64_t(ptimer_offset);
+        uint64_t ns = ptimer_scale(device_step_cycles(*device_clock, *sub_tick, 1'000'000'000ull)) + uint64_t(ptimer_offset);
         if (ns < ptimer_last + PTIMER_STEP_NS) ns = ptimer_last + PTIMER_STEP_NS;
         ptimer_last = ns;
         return ns;
     }
     uint64_t ptimer_ns() const {
-        uint64_t ns = ptimer_clock_ns() + uint64_t(ptimer_offset);
+        uint64_t ns = ptimer_raw_ns();
         if (device_clock && device_clock_hz) {
             if (ns < ptimer_last + PTIMER_STEP_NS) ns = ptimer_last + PTIMER_STEP_NS;
             ptimer_last = ns;
@@ -381,8 +429,10 @@ struct Nv2aState {
         return ns;
     }
     void set_ptimer_ns(uint64_t ns) {
-        ptimer_offset = int64_t(ns) - int64_t(ptimer_clock_ns());
+        ptimer_offset = int64_t(ns) - int64_t(ptimer_scale(ptimer_clock_ns()));
         ptimer_last = ns > PTIMER_STEP_NS ? ns - PTIMER_STEP_NS : 0;   // the next read is `ns` on
+        alarm_prev = uint32_t(ns & ptimer::ALARM_MASK);   // (a time write is no crossing)
+        alarm_prev_valid = true;
     }
 
     // PBUS PCI config space mirror (offsets 0x800-0x8FF within PBUS block).
@@ -547,8 +597,12 @@ struct Nv2aState {
         pmc_regs[0x044 / 4]                   = pmc::NV2A_CHIP_ID; // BOOT_42 mirror
         pmc_regs[pmc::ENABLE / 4]             = 0xFFFFFFFF;  // all subsystems enabled
         pbus_regs[pbus::FBIO_RAM / 4]         = pbus::FBIO_DDR_SDRAM;
-        ptimer_regs[ptimer::NUM / 4]           = 1;
-        ptimer_regs[ptimer::DEN / 4]           = 1;
+        // The ratio a booted Xbox runs PTIMER at (1 reg-time unit per ns; the value
+        // nxdk_low_level_nv2a_tests observed in a title), not the 1 / 1 power-on
+        // value: nothing programs it under the HLE kernel.
+        ptimer_regs[ptimer::NUM / 4]           = ptimer::STANDARD_NUM;
+        ptimer_regs[ptimer::DEN / 4]           = ptimer::STANDARD_DEN;
+        ptimer_regs[ptimer::ALARM_0 / 4]       = 0xFFFFFFFFu;   // power-on value (reads back unmasked until written)
         pfb_regs[pfb::CFG0 / 4]               = pfb::CFG0_64MB;
         pfifo_regs[pfifo::CACHE1_STATUS / 4]   = pfifo::STATUS_IDLE;
         pfifo_regs[pfifo::RUNOUT_STATUS / 4]   = pfifo::STATUS_IDLE;
@@ -581,13 +635,82 @@ struct Nv2aState {
         pbus_pci_mirror[0x3D] = 1;     // Interrupt pin (INTA#)
     }
 
+    // ---------------------------------------------------------------
+    // PGRAPH RDI (NV_PGRAPH_RDI_INDEX / RDI_DATA) and context load
+    // ---------------------------------------------------------------
+    // The only memories modelled: the vertex constants, select 0x17 (the
+    // live constants, kept by whichever pusher parses: rdi_const_read /
+    // rdi_const_write reach them, in the state buffer's x, y, z, w dword
+    // order) and select 0xCC (a second bank, in rdi_bank1).  Without hooks
+    // (no renderer) the live bank is rdi_bank0.  Reads of other selects give
+    // 0 and writes are dropped.
+    uint32_t (*rdi_const_read)(void* user, uint32_t dword) = nullptr;
+    void (*rdi_const_write)(void* user, uint32_t dword, uint32_t value) = nullptr;
+    void* rdi_user = nullptr;
+    uint32_t rdi_bank0[pgraph_ctl::RDI_CONSTANT_DWORDS] = {};
+    uint32_t rdi_bank1[pgraph_ctl::RDI_CONSTANT_DWORDS] = {};
+
+    // The state-order dword of an RDI address (dword index): w, z, y, x -> 3 - component.
+    static constexpr uint32_t rdi_state_dword(uint32_t address) { return (address & ~3u) | (3u - (address & 3u)); }
+    uint32_t rdi_bank_read(uint32_t select, uint32_t address) {
+        if (address >= pgraph_ctl::RDI_CONSTANT_DWORDS) return 0;
+        const uint32_t d = rdi_state_dword(address);
+        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) return rdi_bank1[d];
+        if (select != pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0) return 0;
+        return rdi_const_read ? rdi_const_read(rdi_user, d) : rdi_bank0[d];
+    }
+    void rdi_bank_write(uint32_t select, uint32_t address, uint32_t v) {
+        if (address >= pgraph_ctl::RDI_CONSTANT_DWORDS) return;
+        const uint32_t d = rdi_state_dword(address);
+        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) rdi_bank1[d] = v;
+        else if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0) {
+            if (rdi_const_write) rdi_const_write(rdi_user, d, v);
+            else rdi_bank0[d] = v;
+        }
+    }
+    // The RDI_INDEX register's select and dword address, and its value after one access.
+    static constexpr uint32_t rdi_select(uint32_t index) { return (index >> 16) & 0x1FFu; }
+    static constexpr uint32_t rdi_address(uint32_t index) { return (index & 0x1FFCu) >> 2; }
+    static constexpr uint32_t rdi_advance(uint32_t index) {
+        return (index & ~0x1FFCu) | ((index + 4u) & 0x1FFCu);   // (no carry into the select)
+    }
+    static bool rdi_is_constants(uint32_t select) {
+        return select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0 || select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1;
+    }
+    uint32_t rdi_read_data() {
+        uint32_t& index = pgraph_regs[pgraph_ctl::RDI_INDEX / 4];
+        const uint32_t select = rdi_select(index);
+        if (rdi_is_constants(select)) sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);   // the queued methods first
+        const uint32_t v = rdi_bank_read(select, rdi_address(index));
+        index = rdi_advance(index);
+        return v;
+    }
+    void rdi_write_data(uint32_t v) {
+        uint32_t& index = pgraph_regs[pgraph_ctl::RDI_INDEX / 4];
+        const uint32_t select = rdi_select(index);
+        if (rdi_is_constants(select)) sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
+        rdi_bank_write(select, rdi_address(index), v);
+        index = rdi_advance(index);
+    }
+    // CTX_TRIGGER READ_IN: the vertex constants of the context at CTX_POINTER, into both banks.
+    void pgraph_context_read_in() {
+        sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
+        const uint32_t base = ((pgraph_regs[pgraph_ctl::CTX_POINTER / 4] & 0xFFFFu) << 4) + pgraph_ctl::CTX_VSH_CONSTANTS;
+        for (uint32_t i = 0; i < pgraph_ctl::RDI_CONSTANT_DWORDS; ++i) {
+            const uint32_t v = pramin_read32(base + i * 4);   // dword i of the context: RDI address i
+            rdi_bank_write(pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0, i, v);
+            rdi_bank_write(pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1, i, v);
+        }
+    }
+
     void tick_timer() {
-        // Check PTIMER alarm: if alarm is set and time >= alarm, set INTR bit 0.
-        uint32_t alarm_lo = ptimer_regs[ptimer::ALARM_0 / 4];
-        if (alarm_lo != 0) {
-            uint32_t time_lo = (uint32_t)(ptimer_ns() & 0xFFFFFFE0u);
-            if (time_lo >= alarm_lo)
+        // PTIMER alarm: INTR bit 0 when TIME_0 crosses ALARM_0 (also while masked).
+        {
+            const uint32_t now = uint32_t(ptimer_raw_ns() & ptimer::ALARM_MASK);
+            if (alarm_prev_valid && alarm_crossed(alarm_prev, now, ptimer_regs[ptimer::ALARM_0 / 4]))
                 ptimer_regs[ptimer::INTR / 4] |= 1;
+            alarm_prev = now;
+            alarm_prev_valid = true;
         }
         if (++vblank_counter >= vblank_period()) {
             vblank_counter = 0;
@@ -1189,14 +1312,58 @@ struct Nv2aState {
         s.pb_stores[c].add();
     }
 
+    // CACHE1 with the puller stopped (CACHE1_PULL0 access disabled by the guest): the
+    // pusher goes on fetching into CACHE1 and stalls when it is full, with
+    // CACHE1_STATUS reporting full (nxdk_low_level_nv2a_tests pfifo CACHE1 Depth).  The
+    // parser does not run meanwhile (run_gpu_pusher); what the fetcher would have
+    // reached is computed from the push buffer: up to PULL_STOP_CACHE1_DEPTH method data
+    // dwords, stopping at a JUMP / CALL / RETURN (not modelled).  The depth is a guess:
+    // the hardware's is not measured yet.
+    static constexpr uint32_t PULL_STOP_CACHE1_DEPTH = 128;
+    bool pull0_stopped = false;
+    uint32_t stall_key_get = ~0u, stall_key_put = ~0u, stall_get = 0;
+    bool stall_full = false;
+    void pull0_written(uint32_t val) {
+        pull0_stopped = !(val & 1);
+        stall_key_get = stall_key_put = ~0u;
+        if (!pull0_stopped) idle_sync_put = idle_sync_get = 0xFFFFFFFFu;   // run the parser again
+    }
+    // GET as the stalled fetcher reports it (and whether CACHE1 is full).
+    uint32_t stalled_get() {
+        const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4], get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (get == stall_key_get && put == stall_key_put) return stall_get;
+        uint32_t pos = get, entries = 0;
+        const uint32_t base = resolve_dma_base();
+        auto word = [&](uint32_t g) {
+            uint32_t v = 0;
+            if (pramin_ram && ram_bytes) memcpy(&v, pramin_ram + ((base + g) & (ram_bytes - 1) & ~3u), 4);
+            return v;
+        };
+        while (pos != put && entries < PULL_STOP_CACHE1_DEPTH) {
+            const uint32_t hdr = word(pos);
+            if ((hdr & 0xE0000003u) == 0x20000000u || (hdr & 3u) == 1u || (hdr & 3u) == 2u) break;   // JUMP / CALL / RETURN
+            uint32_t count = (hdr >> 18) & 0x7FF;
+            pos += 4;
+            while (count > 0 && pos != put && entries < PULL_STOP_CACHE1_DEPTH) { pos += 4; ++entries; --count; }
+        }
+        stall_key_get = get; stall_key_put = put; stall_get = pos; stall_full = entries >= PULL_STOP_CACHE1_DEPTH;
+        return pos;
+    }
+
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (pull0_stopped) return stalled_get();
         if (pusher_sync && !pusher_syncing && put < get && !pusher_input) {
             s0.runs_by_cause[Nv2aS0Stats::GET_WRAP].add();
             pusher_syncing = true;
             pusher_sync(pusher_sync_user);
             pusher_syncing = false;
+        } else if (put != get && !pusher_input) {
+            // A guest that reads GET with the push buffer unread finds the pusher already
+            // through it (as on hardware, where it runs while the CPU does): without this
+            // it would wait for the step's end (a ~1.4 ms quantum of guest time).
+            sync_for_idle_poll(Nv2aS0Stats::POLL_DMA_GET);
         }
         if (user_area && !gpu_pusher && !fifo_get_valid) return put;
         return pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
@@ -1287,6 +1454,10 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
         if (r == pfifo::CACHE1_DMA_PUSH && nv->lag_busy) return nv->pfifo_regs[r / 4] | 0x10u;
+        if (r == pfifo::CACHE1_STATUS && nv->pull0_stopped) {
+            nv->stalled_get();
+            return nv->stall_full ? 0x100u : 0u;   // bit 8: full; none of empty / full while it holds fewer
+        }
         if (r == pfifo::CACHE1_STATUS || r == pfifo::RUNOUT_STATUS || r == pfifo::CACHE1_DMA_PUSH)
             nv->sync_for_idle_poll(r == pfifo::CACHE1_STATUS   ? Nv2aS0Stats::POLL_CACHE1_STATUS
                                    : r == pfifo::RUNOUT_STATUS ? Nv2aS0Stats::POLL_RUNOUT_STATUS
@@ -1325,6 +1496,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
         if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
+        if (r == pgraph_ctl::RDI_DATA) return nv->rdi_read_data();
         if (r == 0x700 && nv->lag_busy) return nv->pgraph_regs[r / 4] | 1u;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
@@ -1503,6 +1675,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // the first device's push buffer from RAMFC, and the GPU pusher
         // looped through that buffer, never meeting the new PUT (the CPU
         // pusher, which follows its own fifo_get, went on from 0).
+        if (r == pfifo::CACHE1_PULL0) nv->pull0_written(val);
         if (r == pfifo::CACHE1_DMA_PUT || r == pfifo::CACHE1_DMA_GET) nv->cache1_pointers_written = true;
         const bool cache1_empty = nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == 0 &&
                                   nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 &&
@@ -1583,6 +1756,12 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->set_ptimer_ns((nv->ptimer_ns() & 0xFFFFFFFFull) | (uint64_t(val & 0x1FFFFFFFu) << 32));
             return;
         }
+        if (r == ptimer::NUM || r == ptimer::DEN) { nv->ptimer_set_ratio(r, val); return; }
+        if (r == ptimer::ALARM_0) {
+            nv->ptimer_regs[r / 4] = val & ptimer::ALARM_MASK;
+            nv->alarm_rebase();   // an alarm behind TIME_0 waits for the wrap
+            return;
+        }
         if (r / 4 < Nv2aState::PTIMER_COUNT) nv->ptimer_regs[r / 4] = val;
         if (r == ptimer::INTR_EN) nv->update_irq();
         return;
@@ -1600,6 +1779,13 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->pgraph_regs[r / 4] &= ~val;
             nv->update_irq();
             if (nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
+            return;
+        }
+        if (r == pgraph_ctl::RDI_DATA) { nv->rdi_write_data(val); return; }
+        // CTX_TRIGGER: READ_IN loads the context's vertex constants.
+        if (r == pgraph_ctl::CTX_TRIGGER) {
+            nv->pgraph_regs[r / 4] = val;
+            if (val & 1) nv->pgraph_context_read_in();
             return;
         }
         // REF_CNT (0xB10) is read-only — only written via NV097_SET_REFERENCE method

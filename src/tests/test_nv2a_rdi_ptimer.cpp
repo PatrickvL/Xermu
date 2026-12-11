@@ -1,0 +1,232 @@
+// test_nv2a_rdi_ptimer — PGRAPH RDI (vertex constants, context read-in) and the
+// PTIMER alarm / clock-ratio rules, on Nv2aState through its MMIO.
+//
+// The rules are the ones nxdk_low_level_nv2a_tests (abaire) checks on
+// hardware (RDI index / data, ctx-switch constants, the ptimer_alarm suite);
+// this test pins how Xermu models them, with no guest.
+#include "xbox/nv2a.hpp"
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace xbox;
+
+static int g_bad = 0;
+static void check(bool ok, const char* what) {
+    if (!ok) { std::printf("FAIL %s\n", what); ++g_bad; }
+}
+
+static uint32_t rd(Nv2aState& nv, uint32_t off) { return nv2a_read(NV2A_BASE + off, 4, &nv); }
+static void wr(Nv2aState& nv, uint32_t off, uint32_t v) { nv2a_write(NV2A_BASE + off, v, 4, &nv); }
+
+static constexpr uint32_t PGRAPH = 0x400000, PTIMER = 0x009000;
+static constexpr uint32_t RDI_INDEX = PGRAPH + 0x750, RDI_DATA = PGRAPH + 0x754;
+
+// Hooks standing in for the renderer's state buffer: the live constants.
+struct Live { uint32_t d[768] = {}; uint32_t reads = 0, writes = 0; };
+
+static void test_rdi() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+
+    // Writes through the data port land at the index, which advances a dword
+    // per access; components come back w, z, y, x.
+    wr(nv, RDI_INDEX, 0x170000 + 5 * 16);
+    const uint32_t xyzw[4] = {0x11111111, 0x22222222, 0x33333333, 0x44444444};
+    for (int c = 0; c < 4; ++c) wr(nv, RDI_DATA, xyzw[3 - c]);   // w, z, y, x
+    check(rd(nv, RDI_INDEX) == 0x170000 + 5 * 16 + 16, "RDI_INDEX advances one dword per data write");
+    wr(nv, RDI_INDEX, 0x170000 + 5 * 16);
+    uint32_t back[4];
+    for (int c = 0; c < 4; ++c) back[3 - c] = rd(nv, RDI_DATA);
+    check(!memcmp(back, xyzw, sizeof back), "constant 5 reads back as written (w, z, y, x order)");
+    check(rd(nv, RDI_INDEX) == 0x170000 + 6 * 16, "RDI_INDEX advances per data read");
+    // The first dword of a constant is its w.
+    wr(nv, RDI_INDEX, 0x170000 + 5 * 16);
+    check(rd(nv, RDI_DATA) == 0x44444444 && rd(nv, RDI_DATA) == 0x33333333, "first two dwords are w, z");
+    // Bank 0xCC is separate from 0x17.
+    wr(nv, RDI_INDEX, 0xCC0000 + 5 * 16);
+    check(rd(nv, RDI_DATA) == 0, "bank 0xCC untouched by a 0x17 write");
+    wr(nv, RDI_INDEX, 0xCC0000 + 5 * 16);
+    wr(nv, RDI_DATA, 0xAAAA5555);
+    wr(nv, RDI_INDEX, 0x170000 + 5 * 16);
+    check(rd(nv, RDI_DATA) == 0x44444444, "a 0xCC write leaves bank 0x17");
+    // Out of range and other selects: 0, no write.
+    wr(nv, RDI_INDEX, 0x170000 + 192 * 16);
+    check(rd(nv, RDI_DATA) == 0, "past the last constant reads 0");
+    wr(nv, RDI_INDEX, 0x100000);
+    check(rd(nv, RDI_DATA) == 0, "an unknown select reads 0");
+
+    // With the renderer's hooks, bank 0x17 is the state buffer's constants
+    // (x, y, z, w dwords), whatever the pusher left there.
+    Live live;
+    for (uint32_t i = 0; i < 768; ++i) live.d[i] = 0x1000 + i;
+    nv.rdi_user = &live;
+    nv.rdi_const_read = [](void* u, uint32_t dw) { auto* l = static_cast<Live*>(u); ++l->reads; return l->d[dw]; };
+    nv.rdi_const_write = [](void* u, uint32_t dw, uint32_t v) { auto* l = static_cast<Live*>(u); ++l->writes; l->d[dw] = v; };
+    wr(nv, RDI_INDEX, 0x170000 + 7 * 16);
+    check(rd(nv, RDI_DATA) == 0x1000 + 7 * 4 + 3 && rd(nv, RDI_DATA) == 0x1000 + 7 * 4 + 2, "hook read: w then z of constant 7");
+    wr(nv, RDI_INDEX, 0x170000 + 7 * 16 + 12);   // the x dword
+    wr(nv, RDI_DATA, 0xDEAD);
+    check(live.d[7 * 4] == 0xDEAD && live.writes == 1, "hook write: the x dword of constant 7");
+
+    // Context read-in: the vertex constants of the context at CTX_POINTER, into both banks.
+    constexpr uint32_t inst = 0x400, base = (inst << 4) + 0x231C;
+    for (uint32_t i = 0; i < 768; ++i) { const uint32_t v = 0xC0000000u + i; memcpy(nv.pramin + base + i * 4, &v, 4); }
+    wr(nv, PGRAPH + 0x784, inst);
+    wr(nv, PGRAPH + 0x788, 1);
+    wr(nv, RDI_INDEX, 0x170000 + 96 * 16);
+    bool ok = true;
+    for (uint32_t k = 0; k < 4; ++k) ok &= rd(nv, RDI_DATA) == 0xC0000000u + 96 * 4 + k;
+    check(ok, "READ_IN: bank 0x17 holds the context's constant 96 (dword k = RDI address k)");
+    wr(nv, RDI_INDEX, 0xCC0000 + 96 * 16);
+    ok = true;
+    for (uint32_t k = 0; k < 4; ++k) ok &= rd(nv, RDI_DATA) == 0xC0000000u + 96 * 4 + k;
+    check(ok, "READ_IN: bank 0xCC too");
+    check(live.d[96 * 4 + 3] == 0xC0000000u + 96 * 4 + 0, "READ_IN wrote the state buffer (w = RDI address 0)");
+    // A bank 0x17 write afterwards leaves 0xCC.
+    wr(nv, RDI_INDEX, 0x170000 + 96 * 16);
+    wr(nv, RDI_DATA, 0x77);
+    wr(nv, RDI_INDEX, 0xCC0000 + 96 * 16);
+    check(rd(nv, RDI_DATA) == 0xC0000000u + 96 * 4, "after READ_IN a 0x17 write leaves 0xCC");
+}
+
+// One device tick of the Xbox clock.
+struct Clock {
+    Nv2aState& nv;
+    uint64_t t = 0;
+    explicit Clock(Nv2aState& n) : nv(n) { nv.device_clock = &t; nv.device_clock_hz = 716000; }
+    void tick(uint64_t n = 1) { for (uint64_t i = 0; i < n; ++i) { ++t; nv.tick_timer(); } }
+    uint32_t time0() { return rd(nv, PTIMER + 0x400); }
+    bool intr() { return rd(nv, PTIMER + 0x100) & 1; }
+    void ack() { wr(nv, PTIMER + 0x100, 1); }
+};
+static constexpr uint32_t TICKS_PER_MS = 716;
+
+static void test_ptimer() {
+    {   // Boot alarm: reads unmasked, latches when TIME_0 crosses it.
+        auto owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *owner;
+        Clock c(nv);
+        check(rd(nv, PTIMER + 0x420) == 0xFFFFFFFFu, "boot ALARM_0 reads 0xFFFFFFFF");
+        wr(nv, PTIMER + 0x400, 0xFEFFFFE0);
+        c.tick(5 * TICKS_PER_MS);
+        check(!c.intr(), "the boot alarm does not fire before TIME_0 reaches it");
+        c.tick(20 * TICKS_PER_MS);   // 16.7 ms to go
+        check(c.intr(), "the boot alarm latches INTR_0 bit 0 when TIME_0 crosses 0xFFFFFFE0");
+        const uint32_t t = c.time0();
+        check(uint32_t(t - 0xFFFFFFE0u) < 20u * TICKS_PER_MS * 1000u, "(and TIME_0 has wrapped past it)");
+    }
+    {   // ALARM_0 bits 4:0 read 0 and do not take part in the comparison.
+        auto owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *owner;
+        Clock c(nv);
+        wr(nv, PTIMER + 0x420, 0x1234567F);
+        check(rd(nv, PTIMER + 0x420) == 0x12345660, "ALARM_0 reads back masked");
+        wr(nv, PTIMER + 0x400, 0x00002000);
+        wr(nv, PTIMER + 0x420, 0x0000201F);
+        c.tick(50 * TICKS_PER_MS);
+        check(!c.intr(), "an unaligned alarm behind TIME_0 does not fire");
+    }
+    {   // An alarm in the past waits for the wrap; alarm 0 fires on the wrap.
+        auto owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *owner;
+        Clock c(nv);
+        wr(nv, PTIMER + 0x410, 1);
+        wr(nv, PTIMER + 0x400, 0x20000000);
+        wr(nv, PTIMER + 0x420, 0x10000000);
+        c.tick(100 * TICKS_PER_MS);
+        check(!c.intr(), "an alarm in the past does not fire");
+        wr(nv, PTIMER + 0x420, 0);
+        wr(nv, PTIMER + 0x400, 0xFF000000);
+        c.tick(10 * TICKS_PER_MS);
+        check(!c.intr(), "alarm 0 waits for the wrap");
+        c.tick(20 * TICKS_PER_MS);
+        check(c.intr(), "alarm 0 fires when TIME_0 wraps");
+    }
+    {   // Exactly two firings in 5 s from just before a wrap: one per 2^32 units.
+        auto owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *owner;
+        Clock c(nv);
+        wr(nv, PTIMER + 0x410, 2);
+        wr(nv, PTIMER + 0x400, 0xFE000000);
+        wr(nv, PTIMER + 0x420, 0x2000);
+        int fires = 0;
+        for (uint64_t i = 0; i < 5000ull * TICKS_PER_MS; ++i) {
+            c.tick();
+            if (c.intr()) { ++fires; c.ack(); }
+        }
+        check(fires == 2, "two firings in 5 s");
+    }
+    {   // The alarm sets INTR whether or not it is enabled; the clock ratio scales TIME.
+        auto owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *owner;
+        Clock c(nv);
+        auto rate = [&](uint32_t num, uint32_t den) {
+            wr(nv, PTIMER + 0x200, num);
+            wr(nv, PTIMER + 0x210, den);
+            wr(nv, PTIMER + 0x410, 0);
+            wr(nv, PTIMER + 0x400, 0x1000);
+            const uint32_t a = c.time0();
+            c.tick(100 * TICKS_PER_MS);
+            return double(c.time0() - a) / 100e6;   // units per ns
+        };
+        const double std_rate = rate(0xDE86, 0x1DCD), r11 = rate(1000, 1000), r21 = rate(2000, 1000);
+        check(std_rate > 0.99 && std_rate < 1.01, "56966 / 7629: one TIME unit per ns");
+        check(r11 > 7.3 && r11 < 7.6, "1000 / 1000: 7.47 units per ns");
+        check(r21 > 3.65 && r21 < 3.8, "2000 / 1000: half of that");
+        wr(nv, PTIMER + 0x200, 0);
+        wr(nv, PTIMER + 0x210, 0);   // zero divisors: no crash, the clock stands still
+        const uint32_t a = c.time0();
+        c.tick(10 * TICKS_PER_MS);
+        check(c.time0() - a < 64, "zero NUMERATOR / DENOMINATOR stop the clock");
+    }
+}
+
+static void test_pfifo() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    constexpr uint32_t PFIFO = 0x002000;
+    std::vector<uint8_t> ram(1u << 20);
+    nv.pramin_ram = ram.data();
+    nv.ram_bytes = uint32_t(ram.size());
+    // The push buffer's DMA object (instance 0x1000, base 0).
+    wr(nv, PFIFO + pfifo::CACHE1_DMA_INSTANCE, 0x100);
+    const uint32_t start = 0x100, words = 1024;
+    auto w32 = [&](uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); };
+    w32(start, (words << 18) | 0x40000000u | 0x100);   // NO_OPERATION, non-increasing
+    const uint32_t put = start + 4 + words * 4;
+    wr(nv, PFIFO + pfifo::CACHE1_DMA_GET, start);
+    wr(nv, PFIFO + pfifo::CACHE1_PULL0, 0);
+    wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, put);
+    const uint32_t get = rd(nv, PFIFO + pfifo::CACHE1_DMA_GET);
+    check(get == start + 4 + Nv2aState::PULL_STOP_CACHE1_DEPTH * 4, "puller stopped: the pusher stalls after CACHE1_DEPTH entries");
+    check((rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x100) != 0, "puller stopped: CACHE1_STATUS full");
+    wr(nv, PFIFO + pfifo::CACHE1_PULL0, 1);
+    check(rd(nv, PFIFO + pfifo::CACHE1_DMA_GET) == start, "puller enabled again: GET is the parser's");
+    // A short batch is fetched whole and does not read full.
+    wr(nv, PFIFO + pfifo::CACHE1_PULL0, 0);
+    wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, start + 4 + 16 * 4);
+    check(rd(nv, PFIFO + pfifo::CACHE1_DMA_GET) == start + 4 + 16 * 4 && !(rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x100),
+          "puller stopped: a short batch is fetched whole, not full");
+    wr(nv, PFIFO + pfifo::CACHE1_PULL0, 1);
+
+    // A read of GET with unread push buffer runs the pusher (once per PUT / GET pair).
+    static int runs;
+    runs = 0;
+    nv.gpu_pusher = true;
+    nv.pusher_sync = [](void*) { ++runs; };
+    wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, put);
+    rd(nv, PFIFO + pfifo::CACHE1_DMA_GET);
+    rd(nv, PFIFO + pfifo::CACHE1_DMA_GET);
+    check(runs == 1, "a DMA_GET read runs the pusher once per (PUT, GET) pair");
+}
+
+int main() {
+    test_pfifo();
+    test_rdi();
+    test_ptimer();
+    if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }
+    std::printf("test_nv2a_rdi_ptimer: ok\n");
+    return 0;
+}

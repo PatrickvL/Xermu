@@ -388,6 +388,14 @@ void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
         std::memcpy(slot_base(s) + size_t(dw) * 4, from + dw, size_t(n) * 4);
 }
 
+void Nv2aVkRenderer::vsh_const_write(uint32_t dword, uint32_t value) {
+    if (!state_base || dword >= VSH_CONST_DWORDS) return;
+    const uint32_t dw = VSH_CONST_DWORD + dword;
+    for (uint32_t s = 0; s < state_slots; ++s)
+        reinterpret_cast<uint32_t*>(state_base + s * state_stride)[dw] = value;
+    cpu_parser.poke(reinterpret_cast<const uint32_t*>(state_base), dw, 1);   // (slot 0, as ctl_written)
+}
+
 // The vertex pre-transform records (see vxf_buffer).  Without them (off, or
 // no memory) a buffer of one record keeps binding 5 valid.
 bool Nv2aVkRenderer::create_vxf_buffer() {
@@ -447,6 +455,7 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
         add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
+        add(dw(offsetof(PfifoControlBlock, ptimer_lo)), 2);
     }
     cpu_parser.track_writes(state_slots > 1);
     cpu_parser.invalidate();
@@ -2003,6 +2012,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->pgraph_surface = regs.pgraph_surface;
     for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
     c->dma_limit   = regs.dma_limit;
+    c->ptimer_lo   = regs.ptimer_lo;
+    c->ptimer_hi   = regs.ptimer_hi;
     // The parser's loop budget: the time-adapted one, and no more than a
     // driver's own limit (llvmpipe).
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
