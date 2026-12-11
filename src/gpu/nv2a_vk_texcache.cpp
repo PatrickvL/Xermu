@@ -972,6 +972,46 @@ void Nv2aTexCache::reset() {
     for (uint32_t s = 0; s < slots; ++s) std::fill(rec_stale[s].begin(), rec_stale[s].end(), 0);
 }
 
+// The table once per slot, from `slots` == 1 (the renderer arming its state
+// slots, idle): a new table buffer holds the current one in every slot, the
+// records move to rec_shadow, and the old table goes.  On failure nothing
+// changes.  The renderer rewrites the sets' binding 6.
+bool Nv2aTexCache::set_slots(uint32_t n) {
+    n = std::clamp(n, 1u, 4u);
+    if (n <= slots || !table_base || slots != 1 || !enabled) return n <= slots;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(phys_, &props);
+    const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 256);
+    const uint32_t stride = uint32_t(((VkDeviceSize(TABLE_DWORDS) * 4 + align - 1) / align * align) / 4);
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (!make_buffer(dev_, phys_, VkDeviceSize(stride) * 4 * n,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, buf, mem))
+        return false;
+    void* p = nullptr;
+    if (vkMapMemory(dev_, mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p) {
+        if (buf) vkDestroyBuffer(dev_, buf, nullptr);
+        if (mem) vkFreeMemory(dev_, mem, nullptr);
+        return false;
+    }
+    uint32_t* nt = static_cast<uint32_t*>(p);
+    std::memset(nt, 0, size_t(stride) * 4 * n);
+    for (uint32_t s = 0; s < n; ++s) std::memcpy(nt + size_t(s) * stride, table_base, size_t(TABLE_DWORDS) * 4);
+    rec_shadow.assign(table_base + REC_DW, table_base + REC_DW + size_t(MAX_RECORDS) * REC_DWORDS);
+    for (uint32_t i = 0; i < 4; ++i) rec_stale[i].assign(i < n ? MAX_RECORDS / 64 : 0, 0);
+    vkUnmapMemory(dev_, table_mem);
+    vkDestroyBuffer(dev_, table_buf, nullptr);
+    vkFreeMemory(dev_, table_mem, nullptr);
+    table_buf = buf;
+    table_mem = mem;
+    table_base = nt;
+    table = nt;   // (slot 0, the current one)
+    table_stride = stride;
+    slots = n;
+    cur_slot = 0;
+    return true;
+}
+
 void Nv2aTexCache::set_slot(uint32_t s) {
     if (slots <= 1 || !table_base) return;
     s %= slots;

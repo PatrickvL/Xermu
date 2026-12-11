@@ -216,44 +216,33 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_state_buffer() {
-    // The state slots (see state_slots) at storage-buffer offsets; without
-    // the memory for them, one.
+    // Slot 0 (see state_slots); the others come with arm_state_slots().
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
     const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4096);
     state_stride = (VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) + align - 1) / align * align;
-    for (;;) {
-        VkBufferCreateInfo ci = {};
-        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        ci.size  = state_slots > 1 ? state_stride * state_slots : GpuBufferLayout::TOTAL_SIZE;
-        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                   VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
-        if (!state_buffer) return false;
+    state_slots = 1;
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size  = GpuBufferLayout::TOTAL_SIZE;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
+    if (!state_buffer) return false;
 
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(device, state_buffer, &req);
-        uint32_t mt = find_memory_type(req.memoryTypeBits,
-                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (mt == UINT32_MAX) return false;
-        VkMemoryAllocateInfo ai = {};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(device, &ai, nullptr, &state_memory) != VK_SUCCESS) state_memory = VK_NULL_HANDLE;
-        if (!state_memory && state_slots > 1) {
-            xlog::print(xlog::Level::warning, "[nv2a_vk] no memory for %u state slots: one\n", state_slots);
-            vkDestroyBuffer(device, state_buffer, nullptr);
-            state_buffer = VK_NULL_HANDLE;
-            state_slots = 1;
-            continue;
-        }
-        vk_check(state_memory ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY, "state memory");
-        if (!state_memory) return false;
-        break;
-    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, state_buffer, &req);
+    uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mt == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    vk_check(vkAllocateMemory(device, &ai, nullptr, &state_memory), "state memory");
+    if (!state_memory) return false;
     vk_check(vkBindBufferMemory(device, state_buffer, state_memory, 0), "bind state");
     vk_check(vkMapMemory(device, state_memory, 0, VK_WHOLE_SIZE, 0, &state_ptr), "map state");
     if (!state_ptr) return false;
@@ -261,23 +250,128 @@ bool Nv2aVkRenderer::create_state_buffer() {
     state_slot = 0;
     {
         uint32_t* ptrs[MAX_STATE_SLOTS] = {};
-        for (uint32_t s = 0; s < state_slots; ++s) ptrs[s] = reinterpret_cast<uint32_t*>(state_base + s * state_stride);
-        slot_sync.init(state_slots, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);
+        ptrs[0] = reinterpret_cast<uint32_t*>(state_base);
+        slot_sync.init(1, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);
         using L = GpuBufferLayout;
         const uint32_t starts[SLOT_REGIONS] = { L::PGRAPH_STATE_OFFSET / 4, L::CTL_OFFSET / 4, L::DRAW_CMD_OFFSET / 4,
                                                 L::DRAW_STATE_OFFSET / 4, L::VS_PROGRAM_OFFSET / 4, L::DRAW_EXT_OFFSET / 4,
                                                 L::IMMEDIATE_OFFSET / 4, L::SCRATCH_OFFSET / 4, L::VSTATE_OFFSET / 4 };
         slot_sync.set_regions(starts, SLOT_REGIONS);
     }
-    xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u%s\n", state_slots,
-                state_slots > 1 ? " (CPU pusher: the next parse overlaps the raster passes)" : "");
+    xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u wanted, 1 until the CPU pusher is chosen\n", state_slots_max);
     reset_state();
+    return true;
+}
+
+// The CPU pusher is chosen: the state slots 1.. (see state_slots).  Between
+// renders, the device idle.  Each slot starts as a copy of slot 0, so none is
+// stale; without the memory, the renderer stays on one slot.
+bool Nv2aVkRenderer::arm_state_slots() {
+    state_slots_tried = true;
+    const uint32_t n = state_slots_max;
+    if (n <= 1 || state_slots > 1 || !state_base || !desc_sets[0]) return false;
+    vkDeviceWaitIdle(device);
+    auto fail = [&](const char* what) {
+        xlog::print(xlog::Level::warning, "[nv2a_vk] no %s for %u state slots: one\n", what, n);
+        if (desc_pool2) vkDestroyDescriptorPool(device, desc_pool2, nullptr);
+        desc_pool2 = VK_NULL_HANDLE;
+        for (uint32_t s = 1; s < MAX_STATE_SLOTS; ++s) desc_sets[s] = VK_NULL_HANDLE;
+        if (state_base2) vkUnmapMemory(device, state_memory2);
+        if (state_buffer2) vkDestroyBuffer(device, state_buffer2, nullptr);
+        if (state_memory2) vkFreeMemory(device, state_memory2, nullptr);
+        state_base2 = nullptr;
+        state_buffer2 = VK_NULL_HANDLE;
+        state_memory2 = VK_NULL_HANDLE;
+        return false;
+    };
+    // Slots 1..n-1: one buffer.
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size  = state_stride * (n - 1);
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device, &ci, nullptr, &state_buffer2) != VK_SUCCESS) { state_buffer2 = VK_NULL_HANDLE; return fail("buffer"); }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, state_buffer2, &req);
+    const uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    if (mt == UINT32_MAX || vkAllocateMemory(device, &ai, nullptr, &state_memory2) != VK_SUCCESS) {
+        state_memory2 = VK_NULL_HANDLE;
+        return fail("memory");
+    }
+    void* p = nullptr;
+    if (vkBindBufferMemory(device, state_buffer2, state_memory2, 0) != VK_SUCCESS ||
+        vkMapMemory(device, state_memory2, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p)
+        return fail("mapping");
+    state_base2 = static_cast<uint8_t*>(p);
+    // The descriptor sets, then the texture cache's tables.
+    const uint32_t nsets = n - 1;
+    VkDescriptorPoolSize sizes[5] = {
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 9 * nsets },
+    };
+    VkDescriptorPoolCreateInfo pci = {};
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.maxSets = nsets;
+    pci.poolSizeCount = 5;
+    pci.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool2) != VK_SUCCESS) { desc_pool2 = VK_NULL_HANDLE; return fail("descriptor pool"); }
+    VkDescriptorSetLayout layouts[MAX_STATE_SLOTS];
+    for (uint32_t s = 0; s < nsets; ++s) layouts[s] = dsl;
+    VkDescriptorSetAllocateInfo dai = {};
+    dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    dai.descriptorPool = desc_pool2;
+    dai.descriptorSetCount = nsets;
+    dai.pSetLayouts = layouts;
+    if (vkAllocateDescriptorSets(device, &dai, desc_sets + 1) != VK_SUCCESS) return fail("descriptor sets");
+    if (!texcache.set_slots(n)) return fail("texture cache tables");
+    // Each new slot: a copy of slot 0 (the state as it stands).
+    for (uint32_t s = 1; s < n; ++s) std::memcpy(slot_base(s), state_base, GpuBufferLayout::TOTAL_SIZE);
+    state_slots = n;
+    for (uint32_t s = 0; s < n; ++s) write_slot_set(s);   // (slot 0: the grown texture cache table)
+    for (uint32_t s = 1; s < n; ++s) {
+        // The bindings others write per set: RAM mirror, render targets.
+        VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, rt_color_view, VK_IMAGE_LAYOUT_GENERAL },
+                                        { VK_NULL_HANDLE, rt_zeta_view, VK_IMAGE_LAYOUT_GENERAL },
+                                        { VK_NULL_HANDLE, rt_lock_view ? rt_lock_view : rt_zeta_view, VK_IMAGE_LAYOUT_GENERAL } };
+        VkWriteDescriptorSet wr[4] = {};
+        for (uint32_t i = 0; i < 3; ++i) {
+            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[i].dstSet = desc_sets[s];
+            wr[i].dstBinding = 2 + i;
+            wr[i].descriptorCount = 1;
+            wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            wr[i].pImageInfo = &ii[i];
+        }
+        VkDescriptorBufferInfo bi = { ram_buffer, 0, VK_WHOLE_SIZE };
+        wr[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[3].dstSet = desc_sets[s];
+        wr[3].dstBinding = 1;
+        wr[3].descriptorCount = 1;
+        wr[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[3].pBufferInfo = &bi;
+        vkUpdateDescriptorSets(device, ram_buffer ? 4 : 3, wr, 0, nullptr);
+    }
+    texcache.bind_host_images(desc_sets, n);
+    uint32_t* ptrs[MAX_STATE_SLOTS] = {};
+    for (uint32_t s = 0; s < n; ++s) ptrs[s] = reinterpret_cast<uint32_t*>(slot_base(s));
+    slot_sync.init(n, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);   // (nothing stale)
+    cpu_parser.track_writes(true);
+    xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u (CPU pusher chosen: the next parse overlaps the raster passes)\n", n);
     return true;
 }
 
 void Nv2aVkRenderer::use_state_slot(uint32_t s) {
     state_slot = s < state_slots ? s : 0;
-    state_ptr = state_base + state_slot * state_stride;
+    state_ptr = slot_base(state_slot);
     if (desc_sets[state_slot]) desc_set = desc_sets[state_slot];
     texcache.set_slot(state_slot);
 }
@@ -290,7 +384,7 @@ void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
     const uint32_t* from = reinterpret_cast<const uint32_t*>(state_base);
     cpu_parser.poke(from, dw, n);
     for (uint32_t s = 1; s < state_slots; ++s)
-        std::memcpy(state_base + s * state_stride + size_t(dw) * 4, from + dw, size_t(n) * 4);
+        std::memcpy(slot_base(s) + size_t(dw) * 4, from + dw, size_t(n) * 4);
 }
 
 // The vertex pre-transform records (see vxf_buffer).  Without them (off, or
@@ -331,7 +425,7 @@ bool Nv2aVkRenderer::create_vxf_buffer() {
 void Nv2aVkRenderer::reset_state() {
     if (state_base) {
         use_state_slot(0);
-        for (uint32_t s = 0; s < state_slots; ++s) power_on_state(state_base + s * state_stride);
+        for (uint32_t s = 0; s < state_slots; ++s) power_on_state(slot_base(s));
         slot_sync.clear();
     }
     // The CPU pusher's host copy: the whole state buffer; refreshed per
@@ -531,6 +625,33 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // Descriptors, render target, pipelines
 // ---------------------------------------------------------------------------
 
+// State slot s's set: binding 0 its state buffer copy, 5 the vertex records,
+// 6 its texture cache table (whole buffers with one slot), 7, 8 the arena.
+void Nv2aVkRenderer::write_slot_set(uint32_t s) {
+    VkDescriptorBufferInfo bi[4] = {
+        { slot_buffer(s), slot_buf_offset(s), s ? VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) : VK_WHOLE_SIZE },
+        { vxf_buffer, 0, VK_WHOLE_SIZE },
+        { texcache.table_buf, texcache.table_offset(s % texcache.slot_count()), texcache.table_range() },
+        { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet wr[5] = {};
+    const uint32_t bindings[4] = { 0, 5, 6, 7 };
+    for (uint32_t i = 0; i < 4; ++i) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[i].dstSet = desc_sets[s];
+        wr[i].dstBinding = bindings[i];
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[i].pBufferInfo = &bi[i];
+    }
+    wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr[4].dstSet = desc_sets[s];
+    wr[4].dstBinding = 8;
+    wr[4].descriptorCount = 1;
+    wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    wr[4].pTexelBufferView = &texcache.arena_view;
+    vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
+}
+
 bool Nv2aVkRenderer::create_descriptors() {
     // 6, 7: the decoded-texture cache's table and arena, 8: the arena as an
     // R8G8B8A8_UNORM texel buffer (nv2a_vk_texcache.hpp).
@@ -609,33 +730,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     if (!desc_sets[0]) return false;
     desc_set = desc_sets[state_slot];
 
-    // Per state slot: binding 0 its state buffer copy, 6 its texture cache
-    // table (whole buffers with one slot).
-    for (uint32_t s = 0; s < state_slots; ++s) {
-        VkDescriptorBufferInfo bi[4] = {
-            { state_buffer, state_slots > 1 ? s * state_stride : 0,
-              state_slots > 1 ? VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) : VK_WHOLE_SIZE },
-            { vxf_buffer, 0, VK_WHOLE_SIZE },
-            { texcache.table_buf, texcache.table_offset(s % texcache.slot_count()), texcache.table_range() },
-            { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
-        VkWriteDescriptorSet wr[5] = {};
-        const uint32_t bindings[4] = { 0, 5, 6, 7 };
-        for (uint32_t i = 0; i < 4; ++i) {
-            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            wr[i].dstSet = desc_sets[s];
-            wr[i].dstBinding = bindings[i];
-            wr[i].descriptorCount = 1;
-            wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            wr[i].pBufferInfo = &bi[i];
-        }
-        wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wr[4].dstSet = desc_sets[s];
-        wr[4].dstBinding = 8;
-        wr[4].descriptorCount = 1;
-        wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-        wr[4].pTexelBufferView = &texcache.arena_view;
-        vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
-    }
+    write_slot_set(0);
     texcache.bind_host_images(desc_sets, state_slots);
     return true;
 }
@@ -1359,12 +1454,12 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     }
 
     // XERMU_VK_STATE_SLOTS=1..4 (see state_slots).
-    state_slots = 3;
+    state_slots_max = 3;
     if (const char* e = getenv("XERMU_VK_STATE_SLOTS"); e && *e)
-        state_slots = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
+        state_slots_max = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
     if (!create_state_buffer()) return false;
     if (!create_vxf_buffer()) return false;
-    if (!texcache.create(device, physical, state_slots)) return false;
+    if (!texcache.create(device, physical, 1)) return false;
     {
         // The host images' descriptor array: as many as the limits leave
         // beside the other bindings, at most 1024 (none without the feature).
@@ -1534,12 +1629,18 @@ void Nv2aVkRenderer::destroy() {
     if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
     if (layout)           vkDestroyPipelineLayout(device, layout, nullptr);
     if (desc_pool)        vkDestroyDescriptorPool(device, desc_pool, nullptr);
+    if (desc_pool2)       vkDestroyDescriptorPool(device, desc_pool2, nullptr);
+    desc_pool2 = VK_NULL_HANDLE;
     if (dsl)              vkDestroyDescriptorSetLayout(device, dsl, nullptr);
     if (state_ptr)        vkUnmapMemory(device, state_memory);
     state_ptr = nullptr;
     state_base = nullptr;
     if (state_buffer)     vkDestroyBuffer(device, state_buffer, nullptr);
     if (state_memory)     vkFreeMemory(device, state_memory, nullptr);
+    if (state_base2)      vkUnmapMemory(device, state_memory2);
+    if (state_buffer2)    vkDestroyBuffer(device, state_buffer2, nullptr);
+    if (state_memory2)    vkFreeMemory(device, state_memory2, nullptr);
+    state_base2 = nullptr; state_buffer2 = VK_NULL_HANDLE; state_memory2 = VK_NULL_HANDLE;
     device = VK_NULL_HANDLE;
 }
 
@@ -1646,6 +1747,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
 void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse, bool raster_passes,
                                       const DrawRange* range, bool surface_load, bool surface_store) {
     // (The current state slot's copy of the state buffer.)
+    const VkBuffer sbuf = slot_buffer(state_slot);
     const VkDeviceSize slot_off = slot_offset();
     const VkDeviceSize ctl_off = slot_off + GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
@@ -1690,7 +1792,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
         pc = { SURFACE_CLEAR, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
+        vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
         barrier_all(cmd);
         // The batch's further clears (CPU-known count: the range paths, see
         // clear_slots), in order.
@@ -1698,7 +1800,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         for (uint32_t n = 1; n < clears; ++n) {
             pc = { SURFACE_CLEAR, render_scale, n, 0 };
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-            vkCmdDispatchIndirect(cmd, state_buffer,
+            vkCmdDispatchIndirect(cmd, sbuf,
                                   ctl_off + offsetof(PfifoControlBlock, clear_list) + VkDeviceSize(n - 1) * 64 + 4);
             barrier_all(cmd);
         }
@@ -1709,7 +1811,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
         pc = { SURFACE_LOAD, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
     // The batch's texture decodes (CPU-known draws), after the clear and
@@ -1801,17 +1903,17 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
             uint32_t n = 1;
             if (caps.interlock && caps.multi_draw_indirect)
                 while (i + n < end && !(i + n + 1 == end && tail_part) && pipe_of(i + n) == bound) ++n;
-            vkCmdDrawIndirect(cmd, state_buffer,
+            vkCmdDrawIndirect(cmd, sbuf,
                               slot_off + GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
                               sizeof(GpuDrawCommand));
             i += n;
         }
     } else if (caps.full()) {
-        vkCmdDrawIndirectCount(cmd, state_buffer, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
-                               state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
+        vkCmdDrawIndirectCount(cmd, sbuf, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
+                               sbuf, ctl_off + offsetof(PfifoControlBlock, draw_count),
                                GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     } else if (caps.interlock && caps.multi_draw_indirect) {
-        vkCmdDrawIndirect(cmd, state_buffer, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
+        vkCmdDrawIndirect(cmd, sbuf, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
                           GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     } else {
         // One call per slot.  Without the interlock, a barrier after each:
@@ -1825,7 +1927,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         for (uint32_t i = 0; i < GpuBufferLayout::MAX_DRAWS; ++i) {
-            vkCmdDrawIndirect(cmd, state_buffer,
+            vkCmdDrawIndirect(cmd, sbuf,
                               slot_off + GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand), 1,
                               sizeof(GpuDrawCommand));
             if (!caps.interlock && i + 1 < GpuBufferLayout::MAX_DRAWS)
@@ -1844,7 +1946,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
         pc = { SURFACE_STORE, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
     profiler.mark(cmd, iteration, P::STORE + 1);
@@ -1904,6 +2006,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
+    // The CPU pusher chosen for good: the state slots (see state_slots).
+    if (!state_slots_tried && cpu_pusher && state_slots_max > 1 && !ram_mirror && submit_depth >= 2 &&
+        (pusher_mode == PusherMode::Cpu || choice.phase == PusherChoice::Decided))
+        arm_state_slots();
     const bool measure_cpu = cpu_pusher && (choice.phase == PusherChoice::Cpu1 || choice.phase == PusherChoice::Cpu2);
     const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
 

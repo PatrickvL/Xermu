@@ -372,6 +372,12 @@ struct Nv2aVkRenderer {
     // --- Buffers ---
     VkBuffer         state_buffer   = VK_NULL_HANDLE;
     VkDeviceMemory   state_memory   = VK_NULL_HANDLE;
+    // The state slots 1.. (arm_state_slots()): a second buffer, slot s at
+    // (s - 1) * state_stride.
+    VkBuffer         state_buffer2  = VK_NULL_HANDLE;
+    VkDeviceMemory   state_memory2  = VK_NULL_HANDLE;
+    uint8_t*         state_base2    = nullptr;
+    VkDescriptorPool desc_pool2     = VK_NULL_HANDLE;   // the sets of slots 1..
     PresentParams    present_params_ = present_params_for(PresentPreset::Faithful);
     bool             present_widescreen_ = false;
     void*            state_ptr      = nullptr;         // persistently mapped (the current state slot)
@@ -383,17 +389,33 @@ struct Nv2aVkRenderer {
     // Not in copy mode (no VK_EXT_external_memory_host), with the GPU
     // parser, at XERMU_VK_SUBMIT_DEPTH=1, or without raster passes: those
     // renders use slot 0 alone.  Between renders slot 0 holds the state
-    // (ctl(), the scanout, the GPU parser).  The slots lie state_stride apart
-    // in state_buffer; desc_sets[s] binds slot s (and the texture cache's
-    // table of slot s).
+    // (ctl(), the scanout, the GPU parser).  Slot 0 is state_buffer, the
+    // others lie state_stride apart in state_buffer2; desc_sets[s] binds
+    // slot s (and the texture cache's table of slot s).
+    //
+    // Lazy: state_slots is the slots in use, 1 until the CPU pusher is
+    // chosen for good (XERMU_PUSHER=cpu, or Auto's decision, or a title
+    // that needs it); then arm_state_slots() creates the others
+    // (state_slots_max, from XERMU_VK_STATE_SLOTS), their descriptor sets and
+    // texture cache tables, and turns the parser's write marking on.  With
+    // the GPU parser (and while Auto measures) none of that exists.  Once
+    // armed they stay (Auto never leaves the CPU pusher after deciding on
+    // it; a RAM change that restarts the measurement keeps them).
     static constexpr uint32_t MAX_STATE_SLOTS = Nv2aStateSlots::MAX;
-    uint32_t         state_slots    = 3;               // (init(): XERMU_VK_STATE_SLOTS, memory)
+    uint32_t         state_slots    = 1;               // (slots in use)
+    uint32_t         state_slots_max = 3;              // (init(): XERMU_VK_STATE_SLOTS)
+    bool             state_slots_tried = false;        // arm_state_slots() ran
+    uint8_t*         slot_base(uint32_t s) const { return s ? state_base2 + size_t(s - 1) * state_stride : state_base; }
+    VkBuffer         slot_buffer(uint32_t s) const { return s ? state_buffer2 : state_buffer; }
+    // (slot s's offset in its buffer)
+    VkDeviceSize     slot_buf_offset(uint32_t s) const { return s ? VkDeviceSize(s - 1) * state_stride : 0; }
+    bool             arm_state_slots();
     uint32_t         state_slot     = 0;               // state_ptr's / desc_set's
     VkDeviceSize     state_stride   = 0;
     uint8_t*         state_base     = nullptr;         // slot 0's mapping
     Nv2aStateSlots   slot_sync;
     static constexpr uint32_t SLOT_REGIONS = 9;   // (slot_sync's statistics: GpuBufferLayout's areas)
-    VkDeviceSize     slot_offset() const { return VkDeviceSize(state_slot) * state_stride; }
+    VkDeviceSize     slot_offset() const { return slot_buf_offset(state_slot); }
     // RAM pages (4 KB, one bit each) the raster passes of the batches still
     // on the GPU may write (clears, surface stores): a CPU pusher read
     // there, or a texture cache hash, waits for them first.
@@ -942,6 +964,7 @@ struct Nv2aVkRenderer {
 
 private:
     bool create_state_buffer();
+    void write_slot_set(uint32_t s);
     bool create_vxf_buffer();
     bool create_descriptors();
     bool ensure_display_buffer(VkDeviceSize slot_bytes);

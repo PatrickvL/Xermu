@@ -114,6 +114,8 @@ struct Nv2aTexCache {
     // and reach the other slots' tables when they next become current.
     // set_slot(s): slot s's earlier batch has finished on the GPU; later
     // batches are prepared in it (its table disabled until prepare_batch()).
+    // From one slot to `n` (the renderer's arm_state_slots(), the device idle).
+    bool set_slots(uint32_t n);
     void set_slot(uint32_t s);
     uint32_t slot_count() const { return slots; }
     VkDeviceSize table_offset(uint32_t s) const { return VkDeviceSize(s) * table_stride * 4; }
