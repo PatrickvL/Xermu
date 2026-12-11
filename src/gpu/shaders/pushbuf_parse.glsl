@@ -1453,8 +1453,10 @@ void clear_surface(uint flags) {
 // rows are stitched into triangles in one TRIANGLES primitive, from
 // BEGIN_PATCH0 to END_PATCH.  Fitted to the XDK Patch sample's pushbuffer
 // (rows end on the patch's corner control points); the hardware's own
-// stepping, the kind 2 / 3 curves (left out) and the transitions are not
-// known.
+// stepping and the kind 2 / 3 / 6 / 7 curves (left out; 2 and 3 run along
+// the rows' two ends, 6 and 7 are single corner vertices) are not known.
+// A patch edge may come as a transition instead of a row: see
+// eval_transition_curve().
 #ifdef NV2A_CPP   // (the CPU parser only: see evaluator_method())
 CONST uint EVAL_MAX_STEPS = 16u;
 // The evaluator's working set, in host memory (eval_mem[]: the CPU
@@ -1500,36 +1502,119 @@ void eval_put_vertex(uint at) {
     }
 }
 
-// A kind 1 curve ended: its row's vertices (stepping the forward
-// differences in place), and the triangles to the previous row.
-void eval_row() {
+// The curve's vertices into a row buffer (eval_mem[dst]), stepping the
+// forward differences in place.  False: the coefficient count does not
+// match the degrees.
+bool eval_curve(uint dst, uint steps) {
     uint p0 = pg_read(NV097_SET_BEGIN_PATCH0);
     uint dp = p0 & 0xFu, dn = (p0 >> 8) & 0xFu;
-    uint steps = min(eval_steps(), EVAL_MAX_STEPS);
-    if (dp + 1u + dn + 1u > 32u || gpu.data[CTL_EVAL + 1u] != (dp + 1u + dn + 1u) * 4u) { gpu.data[CTL_ERROR] += 1u; return; }
+    if (dp + 1u + dn + 1u > 32u || gpu.data[CTL_EVAL + 1u] != (dp + 1u + dn + 1u) * 4u) { gpu.data[CTL_ERROR] += 1u; return false; }
     uint nb = EV_COEF + (dp + 1u) * 4u;   // the normal's differences
-    uint turn = eval_mem[EV_TURN] & 1u;
-    uint cur = EV_ROWS + turn * EV_ROW_DW, prev = EV_ROWS + (turn ^ 1u) * EV_ROW_DW;
     [[dont_unroll]] for (uint k = 0u; k <= steps; k++) {
-        eval_store4(cur + k * 8u, eval_load4(EV_COEF));
-        eval_store4(cur + k * 8u + 4u, eval_load4(nb));
+        eval_store4(dst + k * 8u, eval_load4(EV_COEF));
+        eval_store4(dst + k * 8u + 4u, eval_load4(nb));
         [[dont_unroll]] for (uint i = 0u; i < dp; i++)
             eval_store4(EV_COEF + i * 4u, eval_load4(EV_COEF + i * 4u) + eval_load4(EV_COEF + i * 4u + 4u));
         [[dont_unroll]] for (uint i = 0u; i < dn; i++)
             eval_store4(nb + i * 4u, eval_load4(nb + i * 4u) + eval_load4(nb + i * 4u + 4u));
     }
-    uint row = gpu.data[CTL_EVAL + 2u];
-    if (row > 0u) {
-        gpu.data[CTL_IMM_ATTR_MASK] |= 0x5u;   // position, normal
-        // Each quad (previous row k-1, k; this row k-1, k) as two triangles.
-        [[dont_unroll]] for (uint k = 1u; k <= steps; k++) {
-            uint a = prev + (k - 1u) * 8u, b = a + 8u, c = cur + (k - 1u) * 8u, e = c + 8u;
-            eval_put_vertex(a); eval_put_vertex(c); eval_put_vertex(b);
-            eval_put_vertex(b); eval_put_vertex(c); eval_put_vertex(e);
-        }
+    return true;
+}
+
+// The triangles between two rows a and b (b the next one after a): each
+// quad (a's k-1, k; b's k-1, k) as two triangles, for k from first + 1 to
+// steps.  a_rev / b_rev: that row's buffer runs the other way over
+// a_n / b_n steps (its vertex k is at n - k).  A row one step longer than
+// `steps` gets the corner triangle to its last vertex (mitre).
+uint eval_at(uint row, uint k, bool rev, uint n) { return row + (rev ? n - k : k) * 8u; }
+void eval_stitch(uint a, uint b, uint first, uint steps, bool a_rev, uint a_n, bool b_rev, uint b_n) {
+    gpu.data[CTL_IMM_ATTR_MASK] |= 0x5u;   // position, normal
+    [[dont_unroll]] for (uint k = first + 1u; k <= steps; k++) {
+        uint a0 = eval_at(a, k - 1u, a_rev, a_n), a1 = eval_at(a, k, a_rev, a_n);
+        uint b0 = eval_at(b, k - 1u, b_rev, b_n), b1 = eval_at(b, k, b_rev, b_n);
+        eval_put_vertex(a0); eval_put_vertex(b0); eval_put_vertex(a1);
+        eval_put_vertex(a1); eval_put_vertex(b0); eval_put_vertex(b1);
     }
+    if (a_n > steps) {
+        eval_put_vertex(eval_at(a, steps, a_rev, a_n)); eval_put_vertex(eval_at(b, steps, b_rev, b_n));
+        eval_put_vertex(eval_at(a, steps + 1u, a_rev, a_n));
+    } else if (b_n > steps) {
+        eval_put_vertex(eval_at(a, steps, a_rev, a_n)); eval_put_vertex(eval_at(b, steps, b_rev, b_n));
+        eval_put_vertex(eval_at(b, steps + 1u, b_rev, b_n));
+    }
+}
+
+// The patch edges that come as transitions, from BEGIN_PATCH3 (fitted to
+// the Patch sample, which sends 0x05 / 0x06 / 0x28 / 0x30 / 0x36 in its
+// low bits): bit 0 the first row's side, bit 1 the last row's, bit 3 the
+// rows' start, bit 4 the rows' end (bits 2 and 5: a row / a column side
+// is among them).
+CONST uint EVT_ROW_FIRST = 0x01u, EVT_ROW_LAST = 0x02u, EVT_COL_FIRST = 0x08u, EVT_COL_LAST = 0x10u;
+uint eval_edges() { return pg_read(NV097_SET_BEGIN_PATCH0 + 12u) & 0x1Bu; }
+
+// A kind 1 curve ended: its row's vertices, and the triangles to the
+// previous row (not the first quad where the rows' start side is a
+// transition: the rows are still sent from the edge).
+void eval_row() {
+    uint steps = min(eval_steps(), EVAL_MAX_STEPS);
+    uint turn = eval_mem[EV_TURN] & 1u;
+    uint cur = EV_ROWS + turn * EV_ROW_DW, prev = EV_ROWS + (turn ^ 1u) * EV_ROW_DW;
+    if (!eval_curve(cur, steps)) return;
+    uint row = gpu.data[CTL_EVAL + 2u];
+    if (row > 0u)
+        eval_stitch(prev, cur, (eval_edges() & EVT_COL_FIRST) != 0u ? 1u : 0u, steps, false, steps, false, steps);
     eval_mem[EV_TURN] = turn ^ 1u;   // (this row is the next one's previous)
     gpu.data[CTL_EVAL + 2u] = row + 1u;
+}
+
+// A transition's curve ended (SET_BEGIN_TRANSITION0..2 to
+// SET_END_TRANSITION, after the swatch's rows): the strip from a patch
+// edge to the swatch, which stops one segment short of that edge.  Kind 5
+// is the swatch's line next to the edge, kind 4 (sent after it) the edge
+// itself, running the other way.  The row buffers are free by then: kind
+// 5 goes to the first, kind 4 to the second, and kind 4 stitches the two.
+// Fitted to the Patch sample (all edges 8 segments), not known from the
+// hardware:
+//  - which edge the patch's n-th transition is: the n-th set bit of
+//    eval_edges() (the sample's one patch with two sends the last row's
+//    side, then the rows' end);
+//  - the edge's steps: BEGIN_TRANSITION2's low 10 bits (0x0A002008 there:
+//    8 in bits 9:0 and in 19:10);
+//  - the inner line's steps: the swatch's along it (BEGIN_PATCH2 bits
+//    25:21 along the rows, 30:26 across them).  With two transitions the
+//    swatch is a step short both ways, each inner line is a step shorter
+//    than its edge, and the corner is closed by a triangle from each.
+// Other step differences are left out (a warning, once).
+void eval_transition_curve(uint kind) {
+    if (kind == 5u) {
+        // (stepped to the most it may need: the count is known at kind 4)
+        gpu.data[CTL_EVAL + 4u] = eval_curve(EV_ROWS, EVAL_MAX_STEPS) ? 1u : 0u;
+        return;
+    }
+    uint held = gpu.data[CTL_EVAL + 4u], nth = gpu.data[CTL_EVAL + 5u];
+    gpu.data[CTL_EVAL + 4u] = 0u;
+    gpu.data[CTL_EVAL + 5u] = nth + 1u;
+    uint edges = eval_edges(), edge = 0u;
+    [[dont_unroll]] for (uint bit = 1u; bit <= EVT_COL_LAST; bit <<= 1) {
+        if ((edges & bit) == 0u) continue;
+        if (nth == 0u) { edge = bit; break; }
+        nth -= 1u;
+    }
+    uint outer = pg_read(0x1E18u) & 0x3FFu;
+    bool along_rows = edge == EVT_ROW_FIRST || edge == EVT_ROW_LAST;
+    uint inner = along_rows ? eval_steps() : (pg_read(NV097_SET_BEGIN_PATCH0 + 8u) >> 26) & 0x1Fu;
+    if (held != 1u || edge == 0u || outer == 0u || outer > EVAL_MAX_STEPS || (inner != outer && inner + 1u != outer)) {
+        cpp_note_curve_kind(4u);
+        return;
+    }
+    uint in_row = EV_ROWS, out_row = EV_ROWS + EV_ROW_DW;
+    if (!eval_curve(out_row, outer)) return;
+    // (the first of the two rows is the one before the other, across the
+    // rows, or the one after it, along them: the same winding as a swatch)
+    if (edge == EVT_ROW_FIRST || edge == EVT_COL_LAST)
+        eval_stitch(out_row, in_row, 0u, inner, true, outer, false, inner);
+    else
+        eval_stitch(in_row, out_row, 0u, inner, false, inner, true, outer);
 }
 
 #endif
@@ -1546,10 +1631,12 @@ bool evaluator_method(uint method, uint d) {
     gpu.data[CTL_EVAL + 3u] = 1u;
     return true;
 #else
-    if (method == NV097_SET_BEGIN_PATCH0) { gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u; }
+    if (method == NV097_SET_BEGIN_PATCH0) { gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u; gpu.data[CTL_EVAL + 4u] = 0u; gpu.data[CTL_EVAL + 5u] = 0u; }
     else if (method == NV097_SET_BEGIN_END_CURVE) {
-        if (d == 0u && gpu.data[CTL_EVAL] == 1u) eval_row();
-        if (d > 1u) cpp_note_curve_kind(d);
+        uint kind = gpu.data[CTL_EVAL];
+        if (d == 0u && kind == 1u) eval_row();
+        if (d == 0u && (kind == 4u || kind == 5u)) eval_transition_curve(kind);
+        if (d > 1u && d != 4u && d != 5u) cpp_note_curve_kind(d);
         gpu.data[CTL_EVAL] = d;
         gpu.data[CTL_EVAL + 1u] = 0u;
     } else if (method >= NV097_SET_CURVE_COEFFICIENTS) {
@@ -1963,7 +2050,7 @@ uint batch_end_reason(uint subch, uint method, uint d) {
         return BE_CARRY;
     }
     // (BEGIN_PATCH0 opens the evaluator's primitive, at most 16 x 16 x 6
-    // immediate vertices: see "The evaluator".)
+    // immediate vertices, and 16 x 6 per transition: see "The evaluator".)
     if ((method == NV097_SET_BEGIN_END && d != 0u) || method == NV097_SET_BEGIN_PATCH0) {
         if (!g_samples_known) {
             if (samples_batch_surface()) return BE_SAMPLES;
@@ -2323,7 +2410,10 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             // The evaluator's primitive (see "The evaluator"): BEGIN_PATCH0
             // opens TRIANGLES, END_PATCH closes it, as SET_BEGIN_END does.
             pg_write(method, d);
-            if (method == NV097_SET_BEGIN_PATCH0) { gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u; }
+            if (method == NV097_SET_BEGIN_PATCH0) {
+                gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u;
+                gpu.data[CTL_EVAL + 4u] = 0u; gpu.data[CTL_EVAL + 5u] = 0u;
+            }
             g_stat_methods++;
             flush_pending();
             uint be = method == NV097_SET_BEGIN_PATCH0 ? 5u : 0u;

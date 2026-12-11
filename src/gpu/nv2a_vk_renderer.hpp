@@ -294,7 +294,8 @@ struct PfifoControlBlock {
     // The evaluator (higher-order patches, kept by the parser, see
     // pushbuf_parse.glsl "The evaluator"): [0] the open curve's kind, [1]
     // its coefficient dwords, [2] the patch's rows so far, [3] a patch seen
-    // (the GPU parser's flag), [4..7] spare.  (Its coefficients and rows
+    // (the GPU parser's flag), [4] a transition's kind 5 row is held, [5] the
+    // patch's transitions so far, [6..7] spare.  (Its coefficients and rows
     // are in the CPU pusher's host memory: Nv2aCpuPusher::eval_scratch.)
     uint32_t evaluator[8];                    // 3648..3655
     // Statistics for the render-thread design's S0 counters (cumulative,
