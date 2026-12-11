@@ -538,6 +538,20 @@ struct Nv2aLagModelT {
                                                  std::chrono::steady_clock::now() - t0).count()),
                                              std::memory_order_relaxed);
     }
+    // CPU thread, a store after the flush (Executor::gpu_flush_timed): the
+    // renders left in flight that read its pages are done, up to GPU serial
+    // `serial` (~0: all of them).
+    static void read_wait(void* u, uint64_t serial) {
+        auto* m = static_cast<Nv2aLagModelT*>(u);
+        if (serial == ~uint64_t(0)) { m->wait_gpu(Nv2aS0Stats::RT_GPU); return; }
+        if (!m->threaded || m->r->gpu_done_mt.load(std::memory_order_acquire) >= serial) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        m->r->wait_gpu_mt(serial);
+        m->nv->s0.rt_waits[Nv2aS0Stats::RT_GPU].v.fetch_add(1, std::memory_order_relaxed);
+        m->nv->s0.rt_wait_ns[Nv2aS0Stats::RT_GPU].v.fetch_add(
+            uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+            std::memory_order_relaxed);
+    }
     // Any thread (the fault handler): GPU serial `serial` is done.
     static void guard_wait(void* u, uint64_t serial) {
         auto* m = static_cast<Nv2aLagModelT*>(u);
@@ -968,14 +982,15 @@ struct PusherSync {
                               return m->jobs_pending() || m->r->gpu_pending_mt();
                           },
                           [](void* u) {
-                              auto* m = static_cast<Nv2aLagModel*>(u);
-                              m->sync(Nv2aS0Stats::RT_STORE);
-                              m->wait_gpu(Nv2aS0Stats::RT_GPU);
+                              // (The GPU work: the executor waits for the
+                              // renders that read the stored-to pages, read_wait.)
+                              static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE);
                           },
                           flush_parse, lag.get());
-                set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, lag.get());
+                set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, &Nv2aLagModel::read_wait, lag.get());
                 renderer->guard_user = const_cast<void*>(exec_ptr);
                 renderer->guard_writes = guard_exec;
+                renderer->note_reads = reads_exec;
                 renderer->defer_drain = true;
             } else if (Nv2aLagModel::defer_drain_from_env()) {
                 xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_DEFER_DRAIN=1 needs the RAM watch: off\n");
@@ -996,8 +1011,10 @@ struct PusherSync {
     void lag_sync(Nv2aS0Stats::RtWait cause) { if (lag && lag->threaded) lag->sync(cause); }
     // The executor's GPU write guards (install_write_flush): the wait hook,
     // and guard_gpu_writes for the renderer.
-    void (*set_guard)(void* exec, void (*wait)(void*, uint64_t), void* user) = nullptr;
+    void (*set_guard)(void* exec, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t),
+                      void* user) = nullptr;
     bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
+    void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
     void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
                       void* user) = nullptr;
@@ -1059,10 +1076,11 @@ struct PusherSync {
             ex->gpu_flush_user = user;
             ex->gpu_flush_inline = true;
         };
-        set_guard = [](void* x, void (*wait)(void*, uint64_t), void* user) {
+        set_guard = [](void* x, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_guard_user = user;
             ex->gpu_guard_wait = wait;
+            ex->gpu_read_wait = read_wait;
             // XERMU_VK_DEFER_HOT=N (default 256; 0: off): a render whose
             // GPU-written pages met a guard within the last N deferred
             // render ends drains instead (the guest reads them at once).
@@ -1071,6 +1089,9 @@ struct PusherSync {
         };
         guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
             return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);
+        };
+        reads_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
+            static_cast<Exec*>(x)->note_gpu_reads(bits, pages, serial);
         };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).

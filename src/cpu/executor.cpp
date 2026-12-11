@@ -2019,7 +2019,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (ctx.stop_reason == StopReason::gpu_flush) {
             prev_trace = nullptr;
             gpu_flush_eip_ = ctx.eip;
-            if (gpu_flush) gpu_flush(gpu_flush_user);
+            if (gpu_flush) gpu_flush_timed(0);   // (the page unknown here: all the GPU work)
             continue;
         }
         gpu_flush_eip_ = ~0u;

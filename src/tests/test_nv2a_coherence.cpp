@@ -174,12 +174,73 @@ void test_gpu_write_guards() {
           "a code page among them: refused");
 }
 
+// The pages a deferred render reads (Executor::note_gpu_reads): a store
+// there, after the flush, waits for that render's serial only; a store into
+// another watched page waits for no GPU work; an unknown page for all.
+void test_gpu_read_serials() {
+    std::printf("Executor: a store waits for the deferred renders that read its page\n");
+    auto exec = std::make_unique<Executor>();
+    exec->xbox = true;
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct State { int flushes = 0, waits = 0; uint64_t serial = 0; } st;
+    exec->gpu_flush_wanted = [](void*) { return true; };
+    exec->gpu_flush = [](void* user) { ++static_cast<State*>(user)->flushes; };
+    exec->gpu_flush_user = &st;
+    exec->gpu_read_wait = [](void* user, uint64_t serial) {
+        auto* s = static_cast<State*>(user);
+        ++s->waits;
+        s->serial = serial;
+    };
+    exec->gpu_guard_user = &st;
+    exec->watch_gpu_reads(0x200000u, 0x2000u);
+    std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0);
+    bits[0x200000u >> 15] |= uint8_t(1u << ((0x200000u >> 12) & 7));
+    exec->note_gpu_reads(bits.data(), exec->ram_size >> 12, 7);
+    exec->gpu_flush_before_store(0x200010u, 4u);
+    check(st.flushes == 1 && st.waits == 1 && st.serial == 7, "a page a deferred render reads: waits for its serial");
+    exec->gpu_flush_before_store(0x201010u, 4u);
+    check(st.flushes == 2 && st.waits == 1, "a watched page no deferred render reads: the jobs only");
+    exec->gpu_flush_before_store(0x200ffeu, 4u);
+    check(st.flushes == 3 && st.waits == 2 && st.serial == 7, "a store across both pages: the serial");
+    exec->gpu_flush_timed(0);
+    check(st.waits == 3 && st.serial == ~uint64_t(0), "an unknown page: all the GPU work");
+}
+
+// The hot rule (XERMU_VK_DEFER_HOT): a render whose written pages met a
+// guard lately is not guarded (it drains).
+void test_gpu_guard_hot() {
+    std::printf("Executor: pages that met a guard lately are not guarded again\n");
+    auto exec = std::make_unique<Executor>();
+    exec->xbox = true;
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    exec->gpu_guard_wait = [](void*, uint64_t) {};
+    exec->gpu_guard_hot_window = 2;
+    std::vector<uint8_t> a((exec->ram_size >> 12) / 8 + 1, 0), b = a;
+    a[0x300000u >> 15] |= uint8_t(1u << ((0x300000u >> 12) & 7));
+    b[0x310000u >> 15] |= uint8_t(1u << ((0x310000u >> 12) & 7));
+    check(exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 1), "first: guarded");
+    auto touch = [&](uint32_t pa) { return *reinterpret_cast<volatile uint32_t*>(exec->phys + pa); };
+    touch(0x300000u);   // (meets the guard)
+    check(!exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 2) && exec->gpu_guard_refused_hot.load() == 1,
+          "met lately: refused");
+    check(exec->guard_gpu_writes(b.data(), exec->ram_size >> 12, 3), "other pages: guarded");
+    touch(0x310000u);
+    check(exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 4), "after the window: guarded again");
+    touch(0x300000u);
+}
+
 }  // namespace
 
 int main() {
     test_watch_sources();
     test_executor_flush();
     test_gpu_write_guards();
+    test_gpu_read_serials();
+    test_gpu_guard_hot();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");
     return 0;

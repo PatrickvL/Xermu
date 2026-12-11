@@ -328,9 +328,21 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     return true;
 }
 
-void Executor::gpu_flush_timed(uint32_t kind) {
+void Executor::note_gpu_reads(const uint8_t* bits, uint32_t pages, uint64_t serial) {
+    pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
+    for (uint32_t n = 0; n < pages; ++n)
+        if ((bits[n >> 3] >> (n & 7)) & 1u) ram_gpu_read_serial_[n].store(serial, std::memory_order_release);
+}
+
+void Executor::gpu_flush_timed(uint32_t kind, uint32_t pa, uint32_t size) {
     const auto t0 = std::chrono::steady_clock::now();
     gpu_flush(gpu_flush_user);
+    if (gpu_read_wait) {
+        uint64_t s = size ? 0 : ~uint64_t(0);
+        for (uint32_t p = pa & ~0xFFFu; size && p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
+            if ((p >> 12) < RAM_PAGES) s = std::max(s, ram_gpu_read_serial_[p >> 12].load(std::memory_order_acquire));
+        if (s) gpu_read_wait(gpu_guard_user, s);
+    }
     const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - t0).count());
     gpu_flush_kind_n[kind & 7].fetch_add(1, std::memory_order_relaxed);

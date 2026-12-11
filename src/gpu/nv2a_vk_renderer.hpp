@@ -1140,6 +1140,9 @@ public:
     // slots, or when guard_writes refuses: render() drains as before.
     bool defer_drain = false;
     bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
+    // And the pages that work reads (hz_read_pages), with the same serial:
+    // a CPU store there waits for it (Executor::note_gpu_reads).
+    void (*note_reads)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
     void* guard_user = nullptr;
     // The last serial a render() left in flight (0: none), and the latest
     // known done; any thread (the CPU thread's waits, the fault handler).

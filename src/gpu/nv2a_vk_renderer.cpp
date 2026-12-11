@@ -3006,6 +3006,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             bool deferred = false;
             if (defer && any_busy() && !gpu_fault::device_lost() && cpu_parser.host_state()) {
                 if (!hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted)) {
+                    if (hz_marked && note_reads)
+                        note_reads(guard_user, hz_read_pages.data(), ram_bytes >> 12, timeline.submitted);
                     gpu_deferred_serial.store(timeline.submitted, std::memory_order_release);
                     deferred = true;
                     ++defer_stats.deferred;

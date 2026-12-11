@@ -890,7 +890,9 @@ struct Executor {
             ram_gpu_kind_[p].fetch_or(uint8_t(kind), std::memory_order_relaxed);
     }
     std::atomic<uint64_t> gpu_flush_kind_n[8] = {}, gpu_flush_kind_ns[8] = {};
-    void gpu_flush_timed(uint32_t kind);   // gpu_flush, counted by kind
+    // gpu_flush, counted by kind; then, with gpu_read_wait set, the GPU
+    // work of the deferred renders that read [pa, pa + size) (size 0: all).
+    void gpu_flush_timed(uint32_t kind, uint32_t pa = 0, uint32_t size = 0);
     bool gpu_page_vertex_only(uint32_t pa) const {
         const uint32_t n = pa >> 12;
         return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 &&
@@ -929,7 +931,7 @@ struct Executor {
             uint32_t kind = 0;
             for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
                 if (ram_write_watched(p) && (p >> 12) < RAM_PAGES) kind |= ram_gpu_kind_[p >> 12].load(std::memory_order_relaxed);
-            gpu_flush_timed(kind);
+            gpu_flush_timed(kind, pa, size);
         }
     }
     // Pages the GPU writes with its work still running (the NV2A renderer's
@@ -955,6 +957,13 @@ struct Executor {
     void (*gpu_guard_wait)(void* user, uint64_t serial) = nullptr;   // any thread
     void* gpu_guard_user = nullptr;
     std::atomic<uint64_t> ram_gpu_guard_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    // The pages a render left in flight reads (the NV2A renderer's
+    // hz_read_pages at its deferred end): its GPU serial (0: none).  With
+    // gpu_read_wait set, gpu_flush only runs the pending jobs; a store then
+    // waits for the GPU up to its pages' serial (gpu_flush_timed), ~0: all.
+    std::atomic<uint64_t> ram_gpu_read_serial_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    void note_gpu_reads(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
+    void (*gpu_read_wait)(void* user, uint64_t serial) = nullptr;   // (gpu_guard_user)
     std::atomic<uint32_t> gpu_guards_{0};          // pages guarded now
     std::atomic<uint64_t> gpu_guard_faults{0};     // accesses that met a guard
     std::atomic<uint64_t> gpu_guard_pages_set{0};  // pages guarded (each time)
