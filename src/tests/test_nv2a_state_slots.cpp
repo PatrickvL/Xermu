@@ -17,6 +17,7 @@
 #include "gpu/nv2a_cpu_pusher.hpp"
 #include "gpu/nv2a_state_slots.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
+#include "gpu/nv2a_texdecode_cpp.hpp"
 
 using namespace xbox;
 
@@ -56,6 +57,7 @@ void set_refresh(Nv2aCpuPusher& p) {
         dw(offsetof(PfifoControlBlock, dma_limit)) + 1 - dw(offsetof(PfifoControlBlock, pgraph_surface)));
     add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
     add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
+    add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
 }
 
 PfifoControlBlock* ctl_of(uint32_t* state) { return reinterpret_cast<PfifoControlBlock*>(state + CTL_DW); }
@@ -233,6 +235,11 @@ int main() {
         methods.push_back(0x1D7C);
         for (uint32_t m : methods) q.m(m, {fbits(float(m))});
         q.m(0x1A30, {fbits(0.25f), fbits(0.5f), fbits(0.75f), fbits(1.0f)});   // SET_VERTEX_DATA4F[3] (diffuse: a current attribute)
+        // (Textures for the draw's texture records, below: stage 0 a 256 x
+        // 128 A8R8G8B8 with 9 levels, stage 2 a 64 x 64 DXT1 cube map with 7.)
+        q.m(0x1E70, {1u | (3u << 10)});                          // SET_SHADER_STAGE_PROGRAM: 2D, none, cube, none
+        q.m(0x1B00, {0x00300000, 0x07890629});                   // SET_TEXTURE_OFFSET / FORMAT, stage 0
+        q.m(0x1B80, {0x00340000, 0x06670C2D});                   // stage 2
         q.m(0x17FC, {5});
         for (uint32_t v = 0; v < 3; ++v) q.m(0x1518, {fbits(float(10 + 100 * v)), fbits(float(20 + 50 * v)), fbits(0.5f), fbits(1.0f)});
         q.m(0x17FC, {0});
@@ -271,6 +278,37 @@ int main() {
             }
         }
         std::printf("vertex state version: %zu versioned registers, %u as written, %u wrong\n", methods.size(), kept, wrong);
+        // The draw's texture records (nv2a_texlayout.glsl nv_texrec(), at
+        // GpuBufferLayout::TEXREC_OFFSET): the sampled stages' layout, as
+        // the shared source's C++ build works it out from the registers the
+        // draw's snapshot holds; the other stages' records are not written.
+        if (!bad) {
+            const uint32_t draw = cb->draw_count - 1;
+            const uint32_t* ds = st + GpuBufferLayout::DRAW_STATE_OFFSET / 4 + draw * 128;
+            const uint32_t* ext = st + GpuBufferLayout::DRAW_EXT_OFFSET / 4 + draw * GpuBufferLayout::DRAW_EXT_DWORDS;
+            glsl::TexDecode layout;
+            uint32_t rec_wrong = 0, rec_words = 0;
+            for (uint32_t t = 0; t < 4; ++t) {
+                const uint32_t* rec = st + GpuBufferLayout::TEXREC_OFFSET / 4 + (draw * 4 + t) * GpuBufferLayout::TEXREC_DWORDS;
+                if (t != 0 && t != 2) {
+                    for (uint32_t i = 0; i < GpuBufferLayout::TEXREC_DWORDS; ++i) if (rec[i] != 0) ++rec_wrong;
+                    continue;
+                }
+                // DS_TEX_OFFSET 53, DS_TEX_FORMAT 57, DS_TEX_IMAGE_RECT 69; EXT_TEX_CONTROL1 4, EXT_TEX_PALETTE 34.
+                const glsl::TexDecode::NvTex tx = layout.nv_tex_setup(ds[57 + t], ds[53 + t], ext[4 + t], ext[34 + t], ds[69 + t]);
+                const glsl::TexDecode::NvTexRec want = layout.nv_texrec(tx);
+                if (tx.levels != (t == 0 ? 9u : 7u) || tx.cube != (t == 2)) ++rec_wrong;
+                for (uint32_t i = 0; i < 5 + tx.levels; ++i, ++rec_words) if (rec[i] != want.w[i]) ++rec_wrong;
+                for (uint32_t i = 5 + tx.levels; i < GpuBufferLayout::TEXREC_DWORDS; ++i) if (rec[i] != 0) ++rec_wrong;
+                for (uint32_t l = 0; l < tx.levels; ++l)
+                    if (rec[5 + l] + 3 * rec[4] != layout.nv_level_base(tx, 3, l)) ++rec_wrong;
+            }
+            if (rec_wrong || rec_words != 5 + 9 + 5 + 7) {
+                std::printf("FAIL texture records: %u wrong (%u words)\n", rec_wrong, rec_words);
+                ++bad;
+            }
+            std::printf("texture records: %u words of 2 stages, %u wrong\n", rec_words, rec_wrong);
+        }
     }
     std::printf(bad ? "nv2a_state_slots: FAILED\n" : "nv2a_state_slots: OK\n");
     return bad ? 1 : 0;

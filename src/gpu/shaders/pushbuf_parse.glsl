@@ -1026,6 +1026,10 @@ void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
     two_d_run(lane);
 }
 
+// The texture format sets and layout (a texture's RAM extent, the draws'
+// texture records).
+#include "nv2a_texlayout.glsl"
+
 void emit_draw(uint kind, uint first, uint stream_count) { PROF_ZONE(PC_SNAPSHOT); PROF_COUNT(draws++);
     uint prim = pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
@@ -1066,6 +1070,22 @@ void emit_draw(uint kind, uint first, uint stream_count) { PROF_ZONE(PC_SNAPSHOT
     gpu.data[e + EXT_ZETA_KIND]      = zk;
     gpu.data[e + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
                                        (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
+    // The texture records of the stages the fragment shader samples (shader
+    // stage mode not NONE): the layout of each stage's texture, from the
+    // registers the draw's snapshot copies.
+    if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
+        uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+        for (uint t = 0u; t < 4u; t++) {
+            if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
+            uint m = t * 64u;
+            NvTexRec r = nv_texrec(nv_tex_setup(pg_read(NV097_SET_TEXTURE_FORMAT + m), pg_read(NV097_SET_TEXTURE_OFFSET + m),
+                                                pg_read(NV097_SET_TEXTURE_CONTROL1 + m), pg_read(NV097_SET_TEXTURE_PALETTE + m),
+                                                pg_read(NV097_SET_TEXTURE_IMAGE_RECT + m)));
+            uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
+            uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
+            for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
+        }
+    }
     g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES + 1u;
     s_copy_draw = draw_idx | (kind == 3u ? COPY_IMM : 0u);
     g_copies_pending = true;
@@ -1758,7 +1778,6 @@ bool flip_stalled() {
 // Then the batch ends first, so that its surfaces are in RAM.  The texture's
 // extent: tex_extent() (an over-estimate only splits a batch needlessly).
 bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
-#include "nv2a_texfmt.glsl"
 // A stage's texture RAM, from its offset: an upper bound of what its levels
 // and faces cover (nv2a_texdecode.glsl's layout).  Linear formats: pitch ×
 // height (IMAGE_RECT, CONTROL1).  Swizzled and compressed: level 0 at 4

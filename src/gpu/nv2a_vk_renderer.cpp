@@ -255,7 +255,8 @@ bool Nv2aVkRenderer::create_state_buffer() {
         using L = GpuBufferLayout;
         const uint32_t starts[SLOT_REGIONS] = { L::PGRAPH_STATE_OFFSET / 4, L::CTL_OFFSET / 4, L::DRAW_CMD_OFFSET / 4,
                                                 L::DRAW_STATE_OFFSET / 4, L::VS_PROGRAM_OFFSET / 4, L::DRAW_EXT_OFFSET / 4,
-                                                L::IMMEDIATE_OFFSET / 4, L::SCRATCH_OFFSET / 4, L::VSTATE_OFFSET / 4 };
+                                                L::IMMEDIATE_OFFSET / 4, L::SCRATCH_OFFSET / 4, L::VSTATE_OFFSET / 4,
+                                                L::TEXREC_OFFSET / 4 };
         slot_sync.set_regions(starts, SLOT_REGIONS);
     }
     xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u wanted, 1 until the CPU pusher is chosen\n", state_slots_max);
@@ -445,6 +446,7 @@ void Nv2aVkRenderer::reset_state() {
                                                              dw(offsetof(PfifoControlBlock, pgraph_surface)));
         add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
+        add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
     }
     cpu_parser.track_writes(state_slots > 1);
     cpu_parser.invalidate();
@@ -945,6 +947,7 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     // (The shader tuning switches are the renderer's, the same in every key.)
     Nv2aFsKey fk = key ? *key : uber;
     fk.sc[Nv2aFsKey::OPT_ISUM_BYTES] = opt_isum_bytes ? 1u : 0u;
+    fk.sc[Nv2aFsKey::OPT_TEXREC] = opt_texrec ? 1u : 0u;
     VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
     for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
@@ -1460,6 +1463,9 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     // The integer filter on the texels' decoded bytes (default on; 0: on
     // their float values rounded back, as before).
     if (const char* e = getenv("XERMU_VK_ISUM_BYTES")) opt_isum_bytes = *e != '0';
+    // The draws' texture records (default on; 0: the parser writes none and
+    // the fragment shader works the layout out per fragment, as before).
+    if (const char* e = getenv("XERMU_VK_TEXREC")) opt_texrec = *e != '0';
     if (const char* e = getenv("XERMU_VK_STATE_SLOTS"); e && *e)
         state_slots_max = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
     if (!create_state_buffer()) return false;
@@ -1585,7 +1591,7 @@ void Nv2aVkRenderer::destroy() {
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
                     (unsigned long long)(slot_sync.synced_bytes >> 20));
         static const char* const names[SLOT_REGIONS] = { "pgraph", "ctl", "draw_cmd", "draw_state", "vs_program",
-                                                         "draw_ext", "immediate", "scratch", "vstate" };
+                                                         "draw_ext", "immediate", "scratch", "vstate", "texrec" };
         const uint64_t nb = std::max<uint64_t>(t.batches, 1);
         xlog::print(xlog::Level::info, "[nv2a_vk] slot sync: %llu calls, %llu copied, %llu KB per batch (%llu batches); "
                     "by region:\n", (unsigned long long)slot_sync.sync_calls,
@@ -2001,6 +2007,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // driver's own limit (llvmpipe).
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
     c->loop_budget = loop_budget();
+    c->opt_off = opt_texrec ? 0u : 1u;
     // A run of clears is one batch where its raster passes are recorded
     // with the CPU-known clear count (all paths but the GPU parser's
     // batched iterations, below).

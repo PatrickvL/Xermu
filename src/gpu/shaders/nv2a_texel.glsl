@@ -139,6 +139,7 @@ struct TexState {
     uint ckey, ckey_mask;  // SET_COLOR_KEY_COLOR, compared as A8R8G8B8 (X formats: RGB only)
     bool ckey_hit;         // a discard-keyed texel was sampled
     bool wide16;           // Y16 / YB16YA16: 16-bit pairs filtered as 16-bit values
+    uint dfmt;             // nv_fmt_depth(d.cf): 0 colour, 1 / 2 the depth formats
     vec4 border_color;     // SET_TEXTURE_BORDER_COLOR (address mode 4)
     uvec4 border_bytes;    // its bytes (R, G, B, A), for the integer filter
     uint crec;             // decoded-texture cache record (TC_NONE: guest RAM)
@@ -153,6 +154,7 @@ void tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
     g_tex.size = uvec3(g_tex.d.sx, g_tex.d.sy, g_tex.d.sz);
     uint cf = g_tex.d.cf;
     g_tex.wide16 = nv_fmt_wide16(cf);
+    g_tex.dfmt = nv_fmt_depth(cf);
     g_tex.shadow = false;
     g_tex.crec = TC_NONE;
 }
@@ -182,7 +184,7 @@ uint texel_raw(uint base, uint x, uint y, uint z, uvec3 s) {
 bool texel_core(uint base, uint x, uint y, uint z, uvec3 s, out uvec4 c, out vec4 f) {
     uint cf = g_tex.d.cf;
     uint v = 0u;
-    uint dfmt = nv_fmt_depth(cf);
+    uint dfmt = g_tex.dfmt;
     c = uvec4(0u);
     f = vec4(0.0);
     bool bytes = false;                   // c: the texel's 8-bit channels

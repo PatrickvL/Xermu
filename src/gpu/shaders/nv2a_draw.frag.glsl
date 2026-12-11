@@ -236,9 +236,21 @@ bool g_tex_isum = false;
 // want_bytes), not their float values rounded back to bytes.
 layout(constant_id = 21) const bool OPT_ISUM_BYTES = true;
 
+// Specialization constant 22 (the renderer's XERMU_VK_TEXREC, default on):
+// a stage's texture layout comes from the draw's texture record
+// (nv2a_texlayout.glsl nv_texrec(), written by the parser: g_texrec is the
+// stage's), not from nv_tex_setup() and nv_level_base()'s loops over the
+// levels per fragment.
+layout(constant_id = 22) const bool OPT_TEXREC = true;
+uint g_texrec = 0u;
+uint stage_level_base(uint face, uint level) {
+    if (OPT_TEXREC) return gpu.data[g_texrec + TEXREC_LEVEL + level] + face * gpu.data[g_texrec + TEXREC_STRIDE];
+    return level_base(face, level);
+}
+
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
-    uint base = TC_ON && g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
+    uint base = TC_ON && g_tex.crec != TC_NONE ? cached_level_base(face, level) : stage_level_base(face, level);
     ivec3 is = ivec3(s);
     uvec3 ss = level_size(level);
     bool vol = g_tex.d.dims == 3u && !g_tex.shadow;
@@ -375,9 +387,25 @@ vec4 wide16_bytes(vec4 r) {
 // space derivatives, SET_TEXTURE_FILTER's LOD bias [12:0] (s4.8) and
 // CONTROL0's LOD clamps (MAX [17:6], MIN [29:18], 4.8).
 vec4 sample_stage(uint t, vec4 tc, uint mode) {
-    uint fmt = ds(g_draw, DS_TEX_FORMAT + t);
-    tex_setup(fmt, ds(g_draw, DS_TEX_OFFSET + t), dext(g_draw, EXT_TEX_CONTROL1 + t),
-              dext(g_draw, EXT_TEX_PALETTE + t), ds(g_draw, DS_TEX_IMAGE_RECT + t));
+    bool no_alpha, dfloat;
+    if (OPT_TEXREC) {
+        uint rec = TEXREC_DW + (g_draw * 4u + t) * TEXREC_DWORDS;
+        uint w0 = gpu.data[rec];
+        g_texrec = rec;
+        g_tex.d = nv_texrec_tex(w0, gpu.data[rec + 1u], gpu.data[rec + 2u], gpu.data[rec + 3u], gpu.data[rec + TEXREC_LEVEL]);
+        g_tex.size = uvec3(g_tex.d.sx, g_tex.d.sy, g_tex.d.sz);
+        g_tex.wide16 = (w0 & 0x40000u) != 0u;
+        g_tex.dfmt = (w0 >> 20) & 3u;
+        g_tex.shadow = false;
+        g_tex.crec = TC_NONE;
+        no_alpha = (w0 & 0x80000u) != 0u;
+        dfloat = (w0 & 0x400000u) != 0u;
+    } else {
+        tex_setup(ds(g_draw, DS_TEX_FORMAT + t), ds(g_draw, DS_TEX_OFFSET + t), dext(g_draw, EXT_TEX_CONTROL1 + t),
+                  dext(g_draw, EXT_TEX_PALETTE + t), ds(g_draw, DS_TEX_IMAGE_RECT + t));
+        no_alpha = nv_fmt_no_alpha(g_tex.d.cf);
+        dfloat = nv_fmt_depth_float(g_tex.d.cf);
+    }
     // The decoded-texture cache's record for this draw's stage, if any.
     if (TC_ON && tct.d[0] != 0u) {
         uint rec = tct.d[TC_SLOT_DW + g_draw * 4u + t];
@@ -390,14 +418,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     }
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
     g_tex.signed_mask = filt >> 28;
-    uint dfmt = depth_format(g_tex.d.cf);
+    uint dfmt = g_tex.dfmt;
     g_tex.shadow = TK_HAS_DEPTH && dfmt != 0u && (mode == 1u || mode == 2u);
     g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
     g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
-    g_tex.ckey_mask = nv_fmt_no_alpha(g_tex.d.cf) ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
+    g_tex.ckey_mask = no_alpha ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
     uint border = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t * 16u);
     g_tex.border_color = unpack_color(border);
     // (The integer filter's border texel: round(border_color * 255) is the
@@ -459,7 +487,6 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     }
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
-    bool dfloat = nv_fmt_depth_float(g_tex.d.cf);
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
     g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dmax) : 0.0;
     // The reference is compared at the depth format's precision: truncated

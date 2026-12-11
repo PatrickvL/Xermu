@@ -310,6 +310,37 @@ int main(int argc, char** argv) {
                 check_bits("nv_tex_setup ch_rsh", fmt, c, a.ch_rsh[c], b.ch_rsh[c]);
                 check_bits("nv_tex_setup ch_fill", fmt, c, a.ch_fill[c], b.ch_fill[c]);
             }
+            // The draw's texture record (nv_texrec(), written by the parser)
+            // gives the fragment shader the same texture: nv_texrec_tex() of
+            // its words is nv_tex_setup()'s NvTex, field for field; its
+            // class bits are the format classes; and [5 + level] + face *
+            // [4] is nv_level_base() (every level of face 0; the first and
+            // last level of faces 1 and 5).
+            const TexDecode::NvTexRec r = g_d.nv_texrec(a);
+            const NvTex u = g_d.nv_texrec_tex(r.w[0], r.w[1], r.w[2], r.w[3], r.w[5u]);
+            const uint fu[] = {u.cf, u.bpp, u.base, u.levels, u.dims, u.pitch, u.palette, u.sx, u.sy, u.sz, uint(u.lin), uint(u.dxt),
+                               uint(u.cube), uint(u.border)};
+            for (uint i = 0; i < 14u; ++i) check_bits("nv_texrec_tex field", fmt, i, fu[i], fa[i]);
+            for (uint c = 0; c < 4u; ++c) {
+                check_bits("nv_texrec_tex ch_sh", fmt, c, u.ch_sh[c], a.ch_sh[c]);
+                check_bits("nv_texrec_tex ch_mask", fmt, c, u.ch_mask[c], a.ch_mask[c]);
+                check_bits("nv_texrec_tex ch_mul", fmt, c, u.ch_mul[c], a.ch_mul[c]);
+                check_bits("nv_texrec_tex ch_rsh", fmt, c, u.ch_rsh[c], a.ch_rsh[c]);
+                check_bits("nv_texrec_tex ch_fill", fmt, c, u.ch_fill[c], a.ch_fill[c]);
+            }
+            check_bits("texrec wide16", fmt, 0, (r.w[0] >> 18) & 1u, uint(g_d.nv_fmt_wide16(a.cf)));
+            check_bits("texrec no_alpha", fmt, 0, (r.w[0] >> 19) & 1u, uint(g_d.nv_fmt_no_alpha(a.cf)));
+            check_bits("texrec depth", fmt, 0, (r.w[0] >> 20) & 3u, g_d.nv_fmt_depth(a.cf));
+            check_bits("texrec depth_float", fmt, 0, (r.w[0] >> 22) & 1u, uint(g_d.nv_fmt_depth_float(a.cf)));
+            check_bits("texrec spare bits", fmt, 0, r.w[0] >> 23, 0u);
+            check_bits("texrec levels", fmt, 0, uint(a.levels >= 1u && a.levels <= 15u), 1u);
+            auto rec_base = [&](uint face, uint level) {
+                return r.w[5u + level] + face * r.w[4u];
+            };
+            for (uint l = 0; l < a.levels; ++l) check_bits("texrec level base", fmt, l, rec_base(0u, l), g_d.nv_level_base(a, 0u, l));
+            for (uint face : {1u, 5u})
+                for (uint l : {0u, a.levels - 1u})
+                    check_bits("texrec face base", fmt, face * 16u + l, rec_base(face, l), g_d.nv_level_base(a, face, l));
         };
         for (uint cf = 0; cf < 256u; ++cf) {
             for (uint low = 0; low < 256u; ++low)                       // dims, border, cube, DMA

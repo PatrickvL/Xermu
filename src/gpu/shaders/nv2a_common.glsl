@@ -320,6 +320,9 @@ CONST uint CTL_S0_REPORTS_ZPASS = CTL_DW + 3660;
 CONST uint CTL_S0_REPORT_DRAWS  = CTL_DW + 3661;
 CONST uint CTL_S0_REPORT_LAST   = CTL_DW + 3662;
 CONST uint CTL_S0_BATCH_END     = CTL_DW + 3663; // why the dispatch's batch ended (BE_*, pushbuf_parse.glsl)
+// Parser work the renderer turned off (CPU -> GPU): [0] the per-draw texture
+// records (XERMU_VK_TEXREC=0).  See PfifoControlBlock::opt_off.
+CONST uint CTL_OPT_OFF        = CTL_DW + 3664;
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
@@ -362,6 +365,12 @@ CONST uint VCONST_PAGES       = 12u;
 CONST uint VCONST_PAGE_DWORDS = 64u;
 CONST uint VSTATE_PTAB_DW     = VSTATE_CONST_DW + MAX_VSTATE * VSTATE_CONST_DWORDS;
 CONST uint VSTATE_PTAB_DWORDS = 16u;
+// Per-draw texture records (nv2a_texlayout.glsl nv_texrec()): TEXREC_DWORDS
+// (20) dwords per stage, four stages per draw, after the vertex state.
+CONST uint TEXREC_DW          = VSTATE_PTAB_DW + MAX_VSTATE * VSTATE_PTAB_DWORDS;   // (byte 0x880000)
+CONST uint TEXREC_DWORDS      = 20u;
+CONST uint TEXREC_STRIDE      = 4u;    // a cube face's stride
+CONST uint TEXREC_LEVEL       = 5u;    // + level: its address (face 0)
 // Dword of constant i (0..191) of the version whose page table is at `tab`.
 uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;

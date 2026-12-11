@@ -54,6 +54,9 @@
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
+//   [0x880000..0x8D0000)  Per-draw texture records (1024 × 4 stages × 80 B):
+//                         each sampled stage's texture layout, worked out by
+//                         the parser for the draw fragment shader
 // All offsets are mirrored in the shaders.
 // ---------------------------------------------------------------------------
 
@@ -119,7 +122,12 @@ struct GpuBufferLayout {
     static constexpr uint32_t VSTATE_REG_DWORDS    = 1776;
     static constexpr uint32_t VSTATE_SIZE          = 256 * (VSTATE_REG_DWORDS + 768 + 16) * 4;
 
-    static constexpr uint32_t TOTAL_SIZE           = VSTATE_OFFSET + VSTATE_SIZE;
+    // Per-draw texture records: 4 stages × 20 dwords (nv2a_texlayout.glsl).
+    static constexpr uint32_t TEXREC_OFFSET        = VSTATE_OFFSET + VSTATE_SIZE;
+    static constexpr uint32_t TEXREC_DWORDS        = 20;
+    static constexpr uint32_t TEXREC_SIZE          = 1024 * 4 * TEXREC_DWORDS * 4;   // 1024 × 320 B
+
+    static constexpr uint32_t TOTAL_SIZE           = TEXREC_OFFSET + TEXREC_SIZE;
 
     static constexpr uint32_t MAX_DRAWS            = 1024;
 };
@@ -130,6 +138,7 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::IMMEDIATE_OFFSET == 0x110000 &&
               GpuBufferLayout::SCRATCH_OFFSET == 0x200000 &&
               GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
+              GpuBufferLayout::TEXREC_OFFSET == 0x880000 &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
@@ -281,7 +290,10 @@ struct PfifoControlBlock {
     // RETURNs, GET_REPORTs, those with ZPASS counting on, the draws between
     // reports (sum), stat_draws at the last report; [7] spare.
     uint32_t stat_s0[8];                      // 3656..3663
-    uint32_t reserved_list[432];              // 3664..4095
+    // Parser work the renderer turned off (CPU -> GPU): [0] the per-draw
+    // texture records (XERMU_VK_TEXREC=0).
+    uint32_t opt_off;                         // 3664
+    uint32_t reserved_list[431];              // 3665..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -308,6 +320,7 @@ static_assert(offsetof(PfifoControlBlock, two_d) == 3600 * 4 &&
               offsetof(PfifoControlBlock, pfb_tiles) == 3632 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, stat_s0) == 3656 * 4 &&
               offsetof(PfifoControlBlock, clear_list) == 4096 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, opt_off) == 3664 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -416,7 +429,7 @@ struct Nv2aVkRenderer {
     VkDeviceSize     state_stride   = 0;
     uint8_t*         state_base     = nullptr;         // slot 0's mapping
     Nv2aStateSlots   slot_sync;
-    static constexpr uint32_t SLOT_REGIONS = 9;   // (slot_sync's statistics: GpuBufferLayout's areas)
+    static constexpr uint32_t SLOT_REGIONS = 10;   // (slot_sync's statistics: GpuBufferLayout's areas)
     VkDeviceSize     slot_offset() const { return slot_buf_offset(state_slot); }
     // RAM pages (4 KB, one bit each) the raster passes of the batches still
     // on the GPU may write (clears, surface stores): a CPU pusher read
@@ -786,6 +799,8 @@ struct Nv2aVkRenderer {
     // 5 and 6; used for batches whose draws the CPU knows (raster_parts).
     Nv2aTexCache texcache;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
+    bool opt_texrec = true;                  // XERMU_VK_TEXREC: the draws' texture records (parser) and
+                                             // fragment shader constant 22 (init())
     bool opt_isum_bytes = true;              // XERMU_VK_ISUM_BYTES: fragment shader constant 21 (init())
     // Submission time budget.  A driver resets the GPU when one submission
     // runs too long (Windows' TDR: ~2 s by default), and a batch's raster
