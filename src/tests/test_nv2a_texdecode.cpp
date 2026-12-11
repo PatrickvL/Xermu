@@ -79,8 +79,39 @@ static vec4 ref_dxt(uint cf, uint addr, uint x, uint y) {
     return ref_rgba(c[0], c[1], c[2], c[3]);
 }
 
+// The format classes, independently: the plain compare chains.
+static uint ref_fmt_bpp(uint cf) {
+    switch (cf) {
+    case 0x00: case 0x01: case 0x0B: case 0x13: case 0x19: case 0x1B: case 0x1F: return 1u;
+    case 0x02: case 0x03: case 0x04: case 0x05: case 0x10: case 0x11: case 0x17: case 0x1A: case 0x1C: case 0x1D:
+    case 0x20: case 0x24: case 0x25: case 0x27: case 0x28: case 0x29: case 0x2C: case 0x2D: case 0x30: case 0x31:
+    case 0x32: case 0x35: return 2u;
+    default: return 4u;
+    }
+}
+static bool ref_fmt_dxt(uint cf) { return cf == 0x0Cu || cf == 0x0Eu || cf == 0x0Fu; }
+static bool ref_fmt_yuv(uint cf) { return cf == 0x24u || cf == 0x25u; }
+static uint ref_fmt_depth(uint cf) {
+    if (cf == 0x2Au || cf == 0x2Bu || cf == 0x2Eu || cf == 0x2Fu) return 1u;
+    if (cf == 0x2Cu || cf == 0x2Du || cf == 0x30u || cf == 0x31u) return 2u;
+    return 0u;
+}
+
 int main() {
     g_d = TexDecode(g_ram.data(), uint(g_ram.size() * 4u));
+    // ---- format classes: every 16-bit code and words around the wraps ----
+    {
+        auto fmt = [](uint cf) {
+            check_bits("nv_fmt_bpp", cf, 0, g_d.nv_fmt_bpp(cf), ref_fmt_bpp(cf));
+            check_bits("nv_fmt_dxt", cf, 0, uint(g_d.nv_fmt_dxt(cf)), uint(ref_fmt_dxt(cf)));
+            check_bits("nv_fmt_yuv", cf, 0, uint(g_d.nv_fmt_yuv(cf)), uint(ref_fmt_yuv(cf)));
+            check_bits("nv_fmt_depth", cf, 0, g_d.nv_fmt_depth(cf), ref_fmt_depth(cf));
+        };
+        for (uint cf = 0; cf < 65536u; ++cf) fmt(cf);
+        for (uint cf : {0xFFFFFFFFu, 0x80000000u, 0x8000000Cu, 0x80000025u, 0x8000002Au, 0xFFFFFF24u, 0x00010024u,
+                        0x7FFFFFFFu, 0x0001002Au, 0xFFFFFFD6u})
+            fmt(cf);
+    }
     std::mt19937 rng(12345);
     // ---- colour formats ----
     const uint colour[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0B, 0x10, 0x11, 0x12, 0x13, 0x17,

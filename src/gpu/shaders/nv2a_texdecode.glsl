@@ -45,17 +45,20 @@ vec4 nv_rgba8(uint r, uint g, uint b, uint a) { return vec4(nv_u8(r), nv_u8(g), 
 // (shared with the push buffer parser).
 #include "nv2a_texfmt.glsl"
 uint nv_fmt_bpp(uint cf) {
-    if (nv_fmt_in(cf, 0x8A080803u, 0u, 0u)) return 1u;                    // Y8 AY8 A8 I8 (P8), LU_ Y8 AY8 A8
-    if (nv_fmt_in(cf, 0x3483003Cu, 0x002733B1u, 0u)) return 2u;           // the 16-bit and 4:2:2 formats
-    return 4u;
+    // Two disjoint bit planes: "one" = Y8 AY8 A8 I8 (P8), LU_ Y8 AY8 A8;
+    // "two" = the 16-bit and 4:2:2 formats.  Neither set: 4 bytes.
+    uint i   = cf & 31u;
+    uint one = cf < 32u ? (0x8A080803u >> i) & 1u : 0u;
+    uint two = ((cf < 32u ? 0x3483003Cu : cf < 64u ? 0x002733B1u : 0u) >> i) & 1u;
+    return 4u >> (one * 2u + two);                // 4 >> 2 = 1, 4 >> 1 = 2, 4 >> 0 = 4
 }
-bool nv_fmt_dxt(uint cf) { return cf == 0x0Cu || cf == 0x0Eu || cf == 0x0Fu; }
-bool nv_fmt_yuv(uint cf) { return cf == 0x24u || cf == 0x25u; }
+bool nv_fmt_dxt(uint cf) { return cf < 16u && ((0xD000u >> cf) & 1u) != 0u; }   // 0x0C 0x0E 0x0F
+bool nv_fmt_yuv(uint cf) { return (cf | 1u) == 0x25u; }                         // 0x24 0x25
 // Depth formats: 1 = 24-bit (X8_Y24), 2 = 16-bit (Y16), 0 = colour.
+// 0x2A..0x31 alternate in pairs: 24 24 16 16 24 24 16 16.
 uint nv_fmt_depth(uint cf) {
-    if (cf == 0x2Au || cf == 0x2Bu || cf == 0x2Eu || cf == 0x2Fu) return 1u;
-    if (cf == 0x2Cu || cf == 0x2Du || cf == 0x30u || cf == 0x31u) return 2u;
-    return 0u;
+    uint t = cf - 0x2Au;                          // wraps to a huge value below 0x2A
+    return t < 8u ? 1u + ((t >> 1) & 1u) : 0u;
 }
 
 // A stage's texture: its layout from TEXTURE_FORMAT, OFFSET, CONTROL1,
