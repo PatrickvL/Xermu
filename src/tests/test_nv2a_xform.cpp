@@ -8,6 +8,7 @@
 #include <cstring>
 #include <vector>
 #include "gpu/nv2a_glsl_cpp.hpp"
+#include "gpu/nv2a_xf_class.hpp"
 
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunknown-attributes"
@@ -293,6 +294,110 @@ int main() {
         }
         std::printf("vertex state layout: %u versioned method values on %u dwords of %u (+ 64 current attribute dwords)\n",
                     versioned, used, n);
+    }
+    // 6. The transform classes (nv2a_xform.glsl XF_HAS_PROGRAM / XF_HAS_FIXED:
+    //    a pipeline with one part only transforms the draws of its class).
+    //    a) Over every SET_TRANSFORM_EXECUTION_MODE [2:0] and LIGHTING_ENABLE
+    //       zero / non-zero: the class is (program ? 1 : 0) | (!program ||
+    //       lit ? 2 : 0), and with the parts of any pipeline that covers the
+    //       class, xf_program() and xf_lighting() -- all that reads the parts
+    //       -- give what they give with both parts.
+    //    b) Vertices of class 1 (the program of 1.) and class 2 (the fixed
+    //       function, lit and unlit, with and without point parameters and
+    //       specular) through transform_vertex(), point_size() and
+    //       specular_outputs() with their class's part only and with both:
+    //       the same screen position, point size and outputs, bit for bit.
+    {
+        Xform x = make();
+        const uint lit_dw = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_LIGHTING_ENABLE);
+        if (!x.vstate_has(Xform::NV097_SET_LIGHTING_ENABLE)) { std::printf("FAIL LIGHTING_ENABLE not versioned\n"); g_fail++; }
+        g_state[ext + Xform::EXT_VSTATE] = 0u;
+        uint decisions = 0, bad = 0;
+        const uint lits[] = {0u, 1u, 0x80000000u};
+        for (uint mode = 0; mode < 8u; mode++)
+            for (uint lit : lits) {
+                g_state[ext + Xform::EXT_TRANSFORM_MODE] = mode;
+                g_state[lit_dw] = lit;
+                const bool program = (mode & 3u) == 2u;
+                const uint cls = x.xf_draw_class(0u);
+                if (nv2a_xf_class(g_state.data(), 0u) != cls) bad++;   // (the renderer's)
+                if (cls != ((program ? 1u : 0u) | (!program || lit != 0u ? 2u : 0u))) bad++;
+                x.XF_HAS_PROGRAM = x.XF_HAS_FIXED = true;
+                x.select_vstate(0u);   // (as the shaders' main() does first)
+                const bool p = x.xf_program(0u), l = x.xf_lighting();
+                if (p != program || l != (lit != 0u)) bad++;
+                for (uint parts = 1; parts <= 3u; parts++) {
+                    if ((cls & ~parts) != 0u) continue;   // (the pipeline does not cover the class)
+                    x.XF_HAS_PROGRAM = (parts & 1u) != 0u;
+                    x.XF_HAS_FIXED = (parts & 2u) != 0u;
+                    if (x.xf_program(0u) != p || x.xf_lighting() != l) bad++;
+                    decisions++;
+                }
+            }
+        // (The renderer's, for other draws and vertex state versions.)
+        for (uint draw : {1u, 1023u})
+            for (uint version : {1u, 255u, 256u, 0xFFFFu})
+                for (uint mode = 0; mode < 4u; mode++)
+                    for (uint lit : lits) {
+                        const uint e = Xform::DRAW_EXT_DW + draw * Xform::DRAW_EXT_DWORDS;
+                        g_state[e + Xform::EXT_TRANSFORM_MODE] = mode;
+                        g_state[e + Xform::EXT_VSTATE] = version | 0x30000u;   // (constants version 3)
+                        const uint dw = x.vstate_base(version & 255u) + x.vstate_index(Xform::NV097_SET_LIGHTING_ENABLE);
+                        g_state[dw] = lit;
+                        const uint want = version >= Xform::MAX_VSTATE && mode == 2u ? 3u : x.xf_draw_class(draw);
+                        if (nv2a_xf_class(g_state.data(), draw) != want) bad++;
+                        g_state[dw] = 0u;
+                        g_state[e + Xform::EXT_TRANSFORM_MODE] = g_state[e + Xform::EXT_VSTATE] = 0u;
+                        decisions++;
+                    }
+        x.select_vstate(0u);
+        if (bad) { std::printf("FAIL transform classes: %u wrong decisions\n", bad); g_fail++; }
+
+        uint rng = 0x1234567u, vertices = 0, differ = 0;
+        auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng >> 8; };
+        auto rf = [&] {   // a float: mostly moderate values, some special ones
+            const uint k = next() % 40u;
+            if (k == 0u) return 0.0f;
+            if (k == 1u) return uintBitsToFloat(0x7F800000u);
+            if (k == 2u) return uintBitsToFloat(0x7FC00000u);
+            if (k == 3u) return uintBitsToFloat(0x00000001u);
+            return (float(next() % 20001u) - 10000.0f) / 512.0f;
+        };
+        const uint m = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_COMPOSITE_MATRIX);
+        for (uint n = 0; n < 4000u; n++) {
+            vec4 v[5];
+            for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
+            attributes(0, v, 5);
+            const uint cls = 1u + (n & 1u);
+            g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : 0u;
+            g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
+            g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
+            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_SPECULAR_ENABLE)] = (n >> 2) & 1u;
+            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_LIGHT_CONTROL)] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
+            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_POINT_PARAMS_ENABLE)] = (n >> 5) & 1u;
+            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_POINT_SIZE)] = next() & 0x1FFu;
+            for (uint i = 0; i < 16u; i++) setf(m + i, rf());
+            struct Out { vec4 screen; float psize; vec4 o[16]; } out[2];
+            for (uint k = 0; k < 2u; k++) {
+                Xform y = make();
+                y.XF_HAS_PROGRAM = k == 0u || cls == 1u;
+                y.XF_HAS_FIXED = k == 0u || cls == 2u;
+                y.g_draw = 0u;
+                y.select_vstate(0u);
+                const bool program = y.xf_program(0u);
+                std::memset(&out[k], 0, sizeof out[k]);
+                out[k].screen = y.transform_vertex(0u, 0u);
+                out[k].psize = y.point_size(program);
+                y.specular_outputs(program);
+                for (uint i = 0; i < 16u; i++) out[k].o[i] = y.o_regs[i];
+            }
+            vertices++;
+            if (std::memcmp(&out[0], &out[1], sizeof out[0]) != 0) differ++;
+        }
+        if (differ) { std::printf("FAIL transform classes: %u of %u vertices differ\n", differ, vertices); g_fail++; }
+        std::printf("transform classes: %u decisions, %u vertices with one part as with both, %u differ\n", decisions,
+                    vertices, differ);
+        g_state[lit_dw] = 0u;
     }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
