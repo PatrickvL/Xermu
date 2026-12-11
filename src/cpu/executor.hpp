@@ -941,6 +941,15 @@ struct Executor {
     std::atomic<uint32_t> gpu_guards_{0};          // pages guarded now
     std::atomic<uint64_t> gpu_guard_faults{0};     // accesses that met a guard
     std::atomic<uint64_t> gpu_guard_pages_set{0};  // pages guarded (each time)
+    std::atomic<uint64_t> gpu_guard_refused_hot{0};   // guard_gpu_writes refused: a page met a guard lately
+    // A page that met a guard: the guard_gpu_writes call count then (0:
+    // never).  guard_gpu_writes refuses (the render then drains) while one
+    // of its pages met a guard within the last gpu_guard_hot_window calls.
+    // (Allocated at the first guard_gpu_writes; the fault handler only reads
+    // the pointer, set before any page is guarded.)
+    std::unique_ptr<std::atomic<uint32_t>[]> ram_gpu_hot_;
+    std::atomic<uint32_t> gpu_guard_calls_{0};
+    uint32_t gpu_guard_hot_window = 0;   // (0: off)
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary

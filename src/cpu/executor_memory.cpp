@@ -298,8 +298,18 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     if (vwin_on() || !gpu_guard_wait || !serial) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    for (uint32_t n = 0; n < pages; ++n)
-        if (((bits[n >> 3] >> (n & 7)) & 1u) && is_code_page(n << 12)) return false;
+    const uint32_t calls = gpu_guard_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (gpu_guard_hot_window && !ram_gpu_hot_) ram_gpu_hot_.reset(new std::atomic<uint32_t>[RAM_PAGES]());
+    const bool hot_on = gpu_guard_hot_window && ram_gpu_hot_;
+    for (uint32_t n = 0; n < pages; ++n) {
+        if (!((bits[n >> 3] >> (n & 7)) & 1u)) continue;
+        if (is_code_page(n << 12)) return false;
+        const uint32_t hot = hot_on ? ram_gpu_hot_[n].load(std::memory_order_relaxed) : 0;
+        if (hot && calls - hot < gpu_guard_hot_window) {
+            gpu_guard_refused_hot.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+    }
     uint32_t run_first = 0, run_count = 0;
     auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
     for (uint32_t n = 0; n < pages; ++n) {
@@ -331,6 +341,9 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
         if (now != s) { s = now; continue; }   // guarded again for later work
         ram_gpu_guard_[n].store(0, std::memory_order_release);
         gpu_guards_.fetch_sub(1, std::memory_order_acq_rel);
+        if (ram_gpu_hot_)
+            ram_gpu_hot_[n].store(std::max<uint32_t>(gpu_guard_calls_.load(std::memory_order_relaxed), 1u),
+                                  std::memory_order_relaxed);
         // Back to the protection its other watches want.
         const uint32_t p = n << 12;
         const bool ro = (is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p);

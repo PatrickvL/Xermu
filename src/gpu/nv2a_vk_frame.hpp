@@ -1063,6 +1063,11 @@ struct PusherSync {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_guard_user = user;
             ex->gpu_guard_wait = wait;
+            // XERMU_VK_DEFER_HOT=N (default 256; 0: off): a render whose
+            // GPU-written pages met a guard within the last N deferred
+            // render ends drains instead (the guest reads them at once).
+            const char* e = getenv("XERMU_VK_DEFER_HOT");
+            ex->gpu_guard_hot_window = e ? uint32_t(strtoul(e, nullptr, 10)) : 256u;
         };
         guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
             return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);
