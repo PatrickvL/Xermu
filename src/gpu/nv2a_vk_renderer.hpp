@@ -68,6 +68,7 @@
 #include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
+#include "nv2a_xf_class.hpp"
 #include "host_perf.hpp"
 #include "s0_counter.hpp"
 #include "nv2a_wait_stats.hpp"
@@ -145,6 +146,12 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
 static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
               Nv2aVertexArena::DATA_DW == GpuBufferLayout::MAX_DRAWS * 17 && Nv2aVertexArena::DATA_DWORDS == (1u << 22),
               "the vertex arena's layout is mirrored in the shaders");
+
+static_assert(Nv2aXfLayout::DRAW_EXT_DW == GpuBufferLayout::DRAW_EXT_OFFSET / 4 &&
+              Nv2aXfLayout::DRAW_EXT_DWORDS == GpuBufferLayout::DRAW_EXT_DWORDS &&
+              Nv2aXfLayout::VSTATE_DW == GpuBufferLayout::VSTATE_OFFSET / 4 &&
+              Nv2aXfLayout::VSTATE_REG_DWORDS == GpuBufferLayout::VSTATE_REG_DWORDS,
+              "nv2a_xf_class() reads the state buffer by this layout");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -526,7 +533,22 @@ struct Nv2aVkRenderer {
     // flavour's full one is not ready, if all its stages pass
     // nv_tex_lean_ok(); any other draw waits for the full one
     // (uber_pipeline()).  Both draw the same for such a draw.
-    VkPipeline       draw_lean_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    // With the transform split (opt_xf_split) the full vertex shader's lean
+    // pipeline is two, [2] and [3]: the vertex shader with the vertex
+    // program interpreter only / the fixed function only (nv2a_xform.glsl,
+    // transform classes 1 and 2), and [0] is not built.
+    VkPipeline       draw_lean_pipeline[4] = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
+    // The transform split (XERMU_VK_XF_SPLIT, default on): the vertex
+    // pre-transform pass has a pipeline per transform class 1 and 2
+    // (vxf_class_pipeline[class - 1]: the interpreter only, the fixed
+    // function only; required builds), and vxf_pipeline, with both parts,
+    // builds in the background (vxf_full_state, as draw_full_state): a draw
+    // of class 3 (a lit vertex program) waits for it.  Each class pipeline
+    // transforms its class's draws as vxf_pipeline does.
+    bool             opt_xf_split = true;
+    VkPipeline       vxf_class_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    std::atomic<int> vxf_full_state{0};
+    struct XfStats { uint64_t class_draws[3] = {}, waits = 0; double wait_seconds = 0; } xf_stats;
     // The full pipelines' builds: 0 building, 1 ready, 2 failed (release;
     // the handle may be read once it is not 0).
     std::atomic<int> draw_full_state[2] = { 0, 0 };
@@ -535,7 +557,9 @@ struct Nv2aVkRenderer {
     // The uber pipeline of flavour `vxf` for a draw: `lean_ok`, all its
     // stages pass nv_tex_lean_ok().  Null when the full pipeline's build
     // failed (the draw is not drawn).  Render thread.
-    VkPipeline uber_pipeline(bool vxf, bool lean_ok);
+    // xf_class: the draw's transform class (nv2a_xf_class(); the full
+    // vertex shader's lean pipelines are per class).
+    VkPipeline uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_class = 3);
     // The same for draw slot `draw` (its snapshot's stage words).
     VkPipeline uber_pipeline_for(uint32_t draw, bool vxf);
     VkPipeline       vxf_pipeline     = VK_NULL_HANDLE;   // vertex pre-transform pass
@@ -582,6 +606,7 @@ struct Nv2aVkRenderer {
     // variant if ready, else the uber pipeline.
     VkPipeline fs_pipeline_for(uint32_t draw, bool vxf);
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
+    std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,
     // started by init() (the GLSL parser's only when it is used, see
@@ -1064,13 +1089,15 @@ private:
     bool create_pipelines(VkRenderPass present_pass);
     void log_pipeline_stats(VkPipeline p);
     // key: the fragment shader's specialisation (nullptr: the uber shader).
+    // xf_parts: the vertex shader's transform parts (bit 0 the vertex
+    // program interpreter, bit 1 the fixed function; nv2a_xform.glsl).
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments,
-                                        const Nv2aFsKey* key = nullptr, bool lean = false);
+                                        const Nv2aFsKey* key = nullptr, bool lean = false, uint32_t xf_parts = 3);
     // A draw pipeline (full or NV2A_VXF vertex shader) for a key; lean: the
     // uber key with OPT_LEAN (draw_lean_pipeline).
-    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean = false);
+    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean = false, uint32_t xf_parts = 3);
     // One pusher iteration: the parse pass and/or the raster passes (clear,
     // load, draw, store).
     // A part of a batch's draws (CPU-known): `count` draws from `first`,

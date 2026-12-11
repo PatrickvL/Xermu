@@ -268,7 +268,7 @@ vec2 quad_corner(uint k) {
 // the exact value would give 0 or 1, 2, 3): 0.002 of a step is taken off.
 vec4 vertex_colour(vec4 c, bool program) {
     c = clamp(nan_to_one(c), 0.0, 1.0);
-    if (!program && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) c = max(c - 0.002 / 255.0, 0.0);
+    if (!program && xf_lighting()) c = max(c - 0.002 / 255.0, 0.0);
     return program ? round(c * 255.0) / 255.0 : c;
 }
 
@@ -282,12 +282,13 @@ vec4[9] ps_pack(bool program) {
 }
 
 void main() {
+    xf_setup();
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
     select_vstate(draw);
     uint prim = ds(draw, DS_PRIMITIVE);
     uint lv = uint(gl_VertexIndex);
-    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    bool program = xf_program(draw);
     vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
     v_point = vec2(0.0);
     v_lsmooth = vec2(0.0);

@@ -950,7 +950,7 @@ void Nv2aVkRenderer::log_pipeline_stats(VkPipeline p) {
 VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                                     const uint32_t* fs, size_t fs_words,
                                                     VkRenderPass pass, uint32_t color_attachments,
-                                                    const Nv2aFsKey* key, bool lean) {
+                                                    const Nv2aFsKey* key, bool lean, uint32_t xf_parts) {
     VkShaderModule vm = create_shader(device, vs, vs_words);
     VkShaderModule fm = create_shader(device, fs, fs_words);
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -977,6 +977,12 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
     const VkSpecializationInfo frag_spec = { Nv2aFsKey::COUNT, fs_entries, sizeof fk.sc, fk.sc };
     stages[1].pSpecializationInfo = &frag_spec;
+    // The vertex shader's: constants 3 / 4, the transform parts compiled in
+    // (nv2a_xform.glsl XF_PROGRAM / XF_FIXED; other shaders declare none).
+    const VkSpecializationMapEntry xf_entries[2] = { { 3, 0, sizeof(VkBool32) }, { 4, sizeof(VkBool32), sizeof(VkBool32) } };
+    const VkBool32 xf_data[2] = { (xf_parts & 1u) ? VK_TRUE : VK_FALSE, (xf_parts & 2u) ? VK_TRUE : VK_FALSE };
+    const VkSpecializationInfo vert_spec = { 2, xf_entries, sizeof xf_data, xf_data };
+    stages[0].pSpecializationInfo = &vert_spec;
 
     VkPipelineVertexInputStateCreateInfo vi = {};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -1094,6 +1100,13 @@ void Nv2aVkRenderer::fs_stop() {
                     (unsigned long long)fs_stats.max_live, (unsigned long long)fs_stats.variant_draws,
                     (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws,
                     (unsigned long long)fs_stats.host_image_draws);
+    if (opt_xf_split && (xf_stats.class_draws[0] || xf_stats.class_draws[1] || xf_stats.class_draws[2]))
+        xlog::print(xlog::Level::info,
+                    "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
+                    "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s)\n",
+                    (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
+                    (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
+                    xf_stats.wait_seconds);
     if (lean_stats.lean_draws || lean_stats.waits)
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] lean pipeline: %llu draws with it, %llu with the full uber pipeline, %llu waits for "
@@ -1148,10 +1161,15 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
     return uber;
 }
 
-VkPipeline Nv2aVkRenderer::uber_pipeline(bool vxf, bool lean_ok) {
+VkPipeline Nv2aVkRenderer::uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_class) {
     const int f = vxf ? 1 : 0;
     int st = draw_full_state[f].load(std::memory_order_acquire);
-    if (VkPipeline lean = draw_lean_pipeline[f]; lean && lean_ok && (st != 1 || opt_lean == 2)) {
+    // (The full vertex shader's lean pipeline: per transform class when split.)
+    const VkPipeline lean = vxf ? draw_lean_pipeline[1]
+                          : draw_lean_pipeline[0] ? draw_lean_pipeline[0]
+                          : xf_class == 1u ? draw_lean_pipeline[2] : xf_class == 2u ? draw_lean_pipeline[3]
+                          : VK_NULL_HANDLE;
+    if (lean && lean_ok && (st != 1 || opt_lean == 2)) {
         ++lean_stats.lean_draws;
         return lean;
     }
@@ -1173,14 +1191,18 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     // The stages' class words are needed only where the lean pipeline may draw.
     const int f = vxf ? 1 : 0;
     bool lean_ok = false;
-    if (draw_lean_pipeline[f] && (opt_lean == 2 || draw_full_state[f].load(std::memory_order_acquire) != 1)) {
+    uint32_t xf_class = 3;
+    const bool have_lean = vxf ? draw_lean_pipeline[1] != VK_NULL_HANDLE
+                               : draw_lean_pipeline[0] || draw_lean_pipeline[2] || draw_lean_pipeline[3];
+    if (have_lean && (opt_lean == 2 || draw_full_state[f].load(std::memory_order_acquire) != 1)) {
         const auto* base = read_state();
+        if (!vxf) xf_class = nv2a_xf_class(reinterpret_cast<const uint32_t*>(base), draw);
         const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
         const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
         lean_ok = true;
         for (unsigned t = 0; t < 4 && lean_ok; ++t) lean_ok = nv2a_tex_lean_ok(nv2a_tex_stage_key(ds, ext, t));
     }
-    return uber_pipeline(vxf, lean_ok);
+    return uber_pipeline(vxf, lean_ok, xf_class);
 }
 
 VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
@@ -1220,19 +1242,19 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     return uber_pipeline_for(draw, vxf);
 }
 
-VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean) {
+VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean, uint32_t xf_parts) {
     const uint32_t* vs = vxf ? spv_nv2a_draw_vert_vxf : spv_nv2a_draw_vert;
     const size_t vs_words = vxf ? spv_nv2a_draw_vert_vxf_size : spv_nv2a_draw_vert_size;
     // (With host images possible: the NV2A_HOST_IMAGES build, which keys
     // without class bit 9 compile to the shader without them.)
     if (caps.interlock && texcache.host_capable)
         return create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_hostimg, spv_nv2a_draw_frag_hostimg_size,
-                                        rt_render_pass, 0, key, lean);
+                                        rt_render_pass, 0, key, lean, xf_parts);
     return caps.interlock
         ? create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0, key,
-                                   lean)
+                                   lean, xf_parts)
         : create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
-                                   rt_render_pass, 0, key, lean);
+                                   rt_render_pass, 0, key, lean, xf_parts);
 }
 
 VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t words,
@@ -1443,16 +1465,42 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     const uint64_t frag_words = caps.interlock ? spv_nv2a_draw_frag_size : spv_nv2a_draw_frag_portable_size;
     const bool lean = opt_lean != 0;
     const bool lean0 = lean && !vxf_records && pusher_mode != PusherMode::Gpu;
-    if (lean0)
+    if (lean0 && opt_xf_split) {
+        // (Per transform class: each compiles its part of the vertex shader.)
+        start_pipeline_build("draw (lean, vertex programs)", spv_nv2a_draw_vert_size / 2 + frag_words,
+                             &draw_lean_pipeline[2], [this] { return create_draw_pipeline(false, nullptr, true, 1); });
+        start_pipeline_build("draw (lean, fixed function)", spv_nv2a_draw_vert_size / 2 + frag_words,
+                             &draw_lean_pipeline[3], [this] { return create_draw_pipeline(false, nullptr, true, 2); });
+    } else if (lean0) {
         start_pipeline_build("draw (lean)", spv_nv2a_draw_vert_size + frag_words, &draw_lean_pipeline[0],
                              [this] { return create_draw_pipeline(false, nullptr, true); });
+    }
     start_pipeline_build(caps.interlock ? "draw" : "draw (portable)", spv_nv2a_draw_vert_size + frag_words,
                          &draw_pipeline, [this] { return create_draw_pipeline(false, nullptr); },
                          !lean || pusher_mode == PusherMode::Gpu, &draw_full_state[0]);
     if (vxf_records) {
-        start_pipeline_build("vertex pre-transform", spv_nv2a_vxf_comp_size, &vxf_pipeline, [this] {
-            return create_compute_pipeline(spv_nv2a_vxf_comp, spv_nv2a_vxf_comp_size);
-        });
+        // The pre-transform pass: with the transform split, a pipeline per
+        // transform class first (the vertex program interpreter only, the
+        // fixed function only) and the one with both parts in the
+        // background (see vxf_class_pipeline).
+        auto vxf_build = [this](uint32_t parts) {
+            return [this, parts] {
+                // Specialization constants 3 / 4: nv2a_xform.glsl XF_PROGRAM / XF_FIXED.
+                const VkSpecializationMapEntry e[2] = { { 3, 0, sizeof(VkBool32) },
+                                                        { 4, sizeof(VkBool32), sizeof(VkBool32) } };
+                const VkBool32 d[2] = { (parts & 1u) ? VK_TRUE : VK_FALSE, (parts & 2u) ? VK_TRUE : VK_FALSE };
+                const VkSpecializationInfo spec = { 2, e, sizeof d, d };
+                return create_compute_pipeline(spv_nv2a_vxf_comp, spv_nv2a_vxf_comp_size, &spec);
+            };
+        };
+        if (opt_xf_split) {
+            start_pipeline_build("vertex pre-transform (vertex programs)", spv_nv2a_vxf_comp_size / 2,
+                                 &vxf_class_pipeline[0], vxf_build(1));
+            start_pipeline_build("vertex pre-transform (fixed function)", spv_nv2a_vxf_comp_size / 2,
+                                 &vxf_class_pipeline[1], vxf_build(2));
+        }
+        start_pipeline_build("vertex pre-transform", spv_nv2a_vxf_comp_size, &vxf_pipeline, vxf_build(3),
+                             !opt_xf_split, &vxf_full_state);
         if (lean)
             start_pipeline_build("draw (vxf, lean)", spv_nv2a_draw_vert_vxf_size + frag_words, &draw_lean_pipeline[1],
                                  [this] { return create_draw_pipeline(true, nullptr, true); });
@@ -1559,6 +1607,11 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     // on; 0: the full pipelines only, all built before the first draw, as
     // before; 2: the lean one for every draw it covers, for tests).
     if (const char* e = getenv("XERMU_VK_LEAN")) opt_lean = *e == '0' ? 0 : *e == '2' ? 2 : 1;
+    // The transform split: the vertex pre-transform pass (and the full
+    // vertex shader's lean pipelines) per transform class first, the
+    // shader with both parts in the background (default on; 0: that one
+    // only, built before the first draw, as before).
+    if (const char* e = getenv("XERMU_VK_XF_SPLIT")) opt_xf_split = *e != '0';
     if (const char* e = getenv("XERMU_VK_STATE_SLOTS"); e && *e)
         state_slots_max = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
     if (!create_state_buffer()) return false;
@@ -1715,6 +1768,8 @@ void Nv2aVkRenderer::destroy() {
     for (VkPipeline& p : draw_lean_pipeline)
         if (p) { vkDestroyPipeline(device, p, nullptr); p = VK_NULL_HANDLE; }
     if (vxf_pipeline)     vkDestroyPipeline(device, vxf_pipeline, nullptr);
+    for (VkPipeline& p : vxf_class_pipeline)
+        if (p) { vkDestroyPipeline(device, p, nullptr); p = VK_NULL_HANDLE; }
     if (vxf_buffer)       vkDestroyBuffer(device, vxf_buffer, nullptr);
     if (vxf_memory)       vkFreeMemory(device, vxf_memory, nullptr);
     if (texcache.decode_pipeline) vkDestroyPipeline(device, texcache.decode_pipeline, nullptr);
@@ -1820,7 +1875,7 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 // The vertex pre-transform pass: each stream vertex of the range's draws
 // transformed once into a record, which the draws' vertex shader reads.
 bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
-    if (!vxf_records || !vxf_pipeline) return false;
+    if (!vxf_records) return false;
     // (The NV2A_VXF draw pipelines: the lean one, or the full one's build
     // going on or done.)
     if (!draw_lean_pipeline[1] && draw_full_state[1].load(std::memory_order_acquire) == 2) return false;
@@ -1840,13 +1895,46 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     for (uint32_t i = from; i < end; ++i)
         if (cmds[i].instance_count) total += snaps[cmds[i].first_instance].stream_vertex_count;
     if (vxf_used + total > vxf_records) { vxf_open_ok = false; return false; }
+    // Each draw's pass pipeline: its transform class's, or the one with
+    // both parts (a lit vertex program; every draw without the split),
+    // which is waited for while it builds.
+    vxf_draw_pipes.resize(end - from);
+    bool need_full = false;
+    for (uint32_t i = from; i < end; ++i) {
+        VkPipeline q = VK_NULL_HANDLE;
+        if (cmds[i].instance_count) {
+            const uint32_t cls = opt_xf_split ? nv2a_xf_class(reinterpret_cast<const uint32_t*>(base),
+                                                               cmds[i].first_instance) : 3u;
+            ++xf_stats.class_draws[cls - 1u];
+            if (cls != 3u) q = vxf_class_pipeline[cls - 1u];
+            else need_full = true;
+        }
+        vxf_draw_pipes[i - from] = q;
+    }
+    if (need_full) {
+        int st = vxf_full_state.load(std::memory_order_acquire);
+        if (st == 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            do {
+                vxf_full_state.wait(0, std::memory_order_acquire);
+                st = vxf_full_state.load(std::memory_order_acquire);
+            } while (st == 0);
+            ++xf_stats.waits;
+            xf_stats.wait_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        }
+        if (st != 1) { vxf_open_ok = false; return false; }   // (its build failed: the full vertex shader draws)
+    }
     // One dispatch per draw (its stream vertices), records in draw order;
     // invocation 0 writes the draw's first record into the header.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vxf_pipeline);
+    VkPipeline bound = VK_NULL_HANDLE;
     uint32_t first = vxf_used;
     for (uint32_t i = from; i < end; ++i) {
         if (!cmds[i].instance_count) continue;
         const uint32_t draw = cmds[i].first_instance, n = snaps[draw].stream_vertex_count;
+        if (VkPipeline q = vxf_draw_pipes[i - from] ? vxf_draw_pipes[i - from] : vxf_pipeline; q != bound) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, q);
+            bound = q;
+        }
         PushConstants vpc = { draw, first, n, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
         vkCmdDispatch(cmd, std::max((n + 63) / 64, 1u), 1, 1);

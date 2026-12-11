@@ -26,13 +26,14 @@ layout(set = 0, binding = 5) buffer VxfBuffer { uint data[]; } vxf;
 #include "nv2a_vxf.glsl"
 
 void main() {
+    xf_setup();
     uint s = gl_GlobalInvocationID.x;
     if (s == 0u) vxf.data[pc_draw] = pc_first_record;
     if (s >= pc_count) return;
     uint draw = pc_draw;
     g_draw = draw;
     select_vstate(draw);
-    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    bool program = xf_program(draw);
     vec4 screen = transform_vertex(draw, s);
     float psize = point_size(program);
     specular_outputs(program);

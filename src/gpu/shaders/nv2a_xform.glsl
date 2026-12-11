@@ -22,6 +22,42 @@ float clamp_away_zero_inf(float t) {
                            : clamp(t, uintBitsToFloat(0xDF800000u), uintBitsToFloat(0x9F800000u));
 }
 
+// ===================== Transform classes ===================================
+// A draw's transform class: bit 0, it runs a vertex program (the
+// interpreter, nv2a_vsh.glsl); bit 1, it uses the fixed function (the
+// transform, texture coordinate generation and fog of a draw without a
+// program, and the lighting of any draw with LIGHTING_ENABLE, a program's
+// too).  So: 1 a vertex program without lighting, 2 the fixed function, 3 a
+// lit vertex program.  A pipeline compiles in the parts XF_HAS_PROGRAM /
+// XF_HAS_FIXED name (specialization constants 3 and 4 of the vertex and
+// the pre-transform compute stage, copied by xf_setup(); the default is
+// both) and transforms the draws whose class needs no other part: for
+// those, xf_program() and xf_lighting() give what they give with both parts
+// in, and the rest of the transform is the same code (test_nv2a_xform).
+// The renderer's nv2a_xf_class() is xf_draw_class().
+CONST uint XF_CLASS_PROGRAM = 1u, XF_CLASS_FIXED = 2u;
+bool XF_HAS_PROGRAM = true, XF_HAS_FIXED = true;
+#ifndef NV2A_CPP
+layout(constant_id = 3) const bool XF_PROGRAM = true;
+layout(constant_id = 4) const bool XF_FIXED = true;
+// (Copies, not expressions of the constants: nv2a_common.glsl's rule.)
+void xf_setup() {
+    XF_HAS_PROGRAM = XF_PROGRAM;
+    XF_HAS_FIXED = XF_FIXED;
+}
+#endif
+// The draw runs a vertex program (SET_TRANSFORM_EXECUTION_MODE [1:0] = 2).
+bool xf_program(uint draw) {
+    return XF_HAS_PROGRAM && (!XF_HAS_FIXED || (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u);
+}
+// LIGHTING_ENABLE of the selected vertex state (select_vstate()).
+bool xf_lighting() { return XF_HAS_FIXED && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u; }
+uint xf_draw_class(uint draw) {
+    if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) != 2u) return XF_CLASS_FIXED;
+    select_vstate(draw);
+    return vs_read(NV097_SET_LIGHTING_ENABLE) != 0u ? XF_CLASS_PROGRAM | XF_CLASS_FIXED : XF_CLASS_PROGRAM;
+}
+
 // ===================== Fixed-function lighting =============================
 // PGRAPH state, read from the method registers (the parser ends a batch
 // before any of it changes).  Light i's block is at 0x1000 + i·0x80.
@@ -315,7 +351,7 @@ vec4 transform_vertex(uint draw, uint s) {
     o_regs[3] = vec4(1.0);   // oD0 default
     a0 = 0;
 
-    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    bool program = xf_program(draw);
     // Outputs the program does not write carry over from the vertex six
     // before (the parser's carry_* functions): slot [2:0], value buffer
     // [3], the outputs to take [31:16].
@@ -330,7 +366,7 @@ vec4 transform_vertex(uint draw, uint s) {
         }
     }
     vec4 screen;
-    bool lighting = vs_read(NV097_SET_LIGHTING_ENABLE) != 0u;
+    bool lighting = xf_lighting();
     if (program) {
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
         screen = o_regs[0];
@@ -448,7 +484,7 @@ vec4 nan_to_one(vec4 v) {
 void specular_outputs(bool program) {
     // A lit vertex program's colours are fixed-function lighting's (see
     // transform_vertex), with its light control.
-    bool lit = vs_read(NV097_SET_LIGHTING_ENABLE) != 0u;
+    bool lit = xf_lighting();
     bool ff = !program || lit;
     if (vs_read(NV097_SET_SPECULAR_ENABLE) == 0u) {
         // Fixed function: the lit specular still goes to the diffuse, as
