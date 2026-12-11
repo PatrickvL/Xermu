@@ -136,6 +136,104 @@ static void test_apply() {
     CHECK(!apply(e, "default.xbe", fe).applied);
 }
 
+
+// --- IPS / BPS ------------------------------------------------------------
+
+static void bps_num(std::vector<uint8_t>& o, uint64_t v) {
+    for (;;) {
+        const uint8_t x = v & 0x7F;
+        v >>= 7;
+        if (!v) { o.push_back(0x80 | x); return; }
+        o.push_back(x);
+        --v;
+    }
+}
+static void put32(std::vector<uint8_t>& o, uint32_t v) { for (int i = 0; i < 4; ++i) o.push_back(uint8_t(v >> (8 * i))); }
+
+// A BPS from `src` to `dst` (same size): SourceRead runs, TargetRead for
+// changed bytes, and one TargetCopy (RLE of the last byte written).
+static std::vector<uint8_t> make_bps(const std::vector<uint8_t>& src, const std::vector<uint8_t>& dst) {
+    std::vector<uint8_t> p = {'B', 'P', 'S', '1'};
+    bps_num(p, src.size()); bps_num(p, dst.size()); bps_num(p, 0);
+    size_t i = 0;
+    int64_t tgt_rel = 0;
+    while (i < dst.size()) {
+        size_t j = i;
+        if (src[i] == dst[i]) {
+            while (j < dst.size() && src[j] == dst[j]) ++j;
+            bps_num(p, ((j - i - 1) << 2) | 0);
+        } else if (i > 0 && dst[i] == dst[i - 1] && i + 1 < dst.size() && dst[i + 1] == dst[i - 1] && src[i] != dst[i]) {
+            while (j < dst.size() && dst[j] == dst[i - 1] && src[j] != dst[j]) ++j;
+            bps_num(p, ((j - i - 1) << 2) | 3);
+            const int64_t d = int64_t(i - 1) - tgt_rel;
+            bps_num(p, uint64_t(d < 0 ? (-d << 1) | 1 : d << 1));
+            tgt_rel = int64_t(i - 1) + int64_t(j - i);
+        } else {
+            while (j < dst.size() && src[j] != dst[j]) ++j;
+            bps_num(p, ((j - i - 1) << 2) | 1);
+            p.insert(p.end(), dst.begin() + long(i), dst.begin() + long(j));
+        }
+        i = j;
+    }
+    put32(p, crc32(src.data(), src.size()));
+    put32(p, crc32(dst.data(), dst.size()));
+    put32(p, crc32(p.data(), p.size()));
+    return p;
+}
+
+static void test_ips_bps() {
+    printf("=== ips / bps ===\n");
+    std::vector<uint8_t> x = make_xbe(0x4D530064u);
+    // IPS: a record, an RLE record, a record past the end, EOF.
+    std::vector<uint8_t> ips = {'P', 'A', 'T', 'C', 'H', 0x00, 0x02, 0x00, 0x00, 0x02, 0x11, 0x22,
+                                0x00, 0x02, 0x10, 0x00, 0x00, 0x00, 0x03, 0x77,
+                                0x00, 0x04, 0x00, 0x00, 0x01, 0x99, 'E', 'O', 'F'};
+    CHECK(is_ips(ips));
+    std::vector<uint8_t> y = x;
+    ApplyResult r = apply_ips(y, ips);
+    CHECK(r.applied && r.records == 3);
+    CHECK(y[0x200] == 0x11 && y[0x201] == 0x22 && y[0x210] == 0x77 && y[0x212] == 0x77 && y[0x213] == 0);
+    CHECK(y.size() == 0x401 && y[0x400] == 0x99);
+    std::vector<uint8_t> cut(ips.begin(), ips.end() - 3);   // no EOF: refused, untouched
+    y = x;
+    CHECK(!apply_ips(y, cut).applied && y == x);
+
+    // BPS: source checked, target checked.
+    std::vector<uint8_t> dst = x;
+    dst[0x200] = 0x90; dst[0x201] = 0x90; dst[0x202] = 0x90; dst[0x203] = 0x90; dst[0x300] = 0x55;
+    const std::vector<uint8_t> bps = make_bps(x, dst);
+    BpsInfo b;
+    CHECK(bps_info(bps, b) && b.source_size == x.size() && b.source_crc == crc32(x.data(), x.size()));
+    y = x;
+    r = apply_bps(y, bps);
+    CHECK(r.applied && y == dst);
+    CHECK(!apply_bps(y, bps).applied);                 // already patched: source CRC differs
+    std::vector<uint8_t> bad = bps;
+    bad[10] ^= 1;
+    y = x;
+    CHECK(!apply_bps(y, bad).applied && y == x);       // damaged patch
+
+    // BPS on a copy whose certificate media / region were rewritten: the
+    // patch applies and the copy's own field values stay.
+    std::vector<uint8_t> h = x;
+    const uint32_t media1 = 0x400001FFu, region1 = 7;
+    std::memcpy(h.data() + 0x180 + 0x9C, &media1, 4);
+    std::memcpy(h.data() + 0x180 + 0xA0, &region1, 4);
+    r = apply_bps(h, bps);
+    CHECK(r.applied && h[0x200] == 0x90 && h[0x300] == 0x55);
+    uint32_t m = 0;
+    std::memcpy(&m, h.data() + 0x180 + 0x9C, 4);
+    CHECK(m == media1);
+
+    // enabled.txt title binding round trip.
+    Enabled e;
+    e.path = "sources/a/b.ips";
+    e.title_id = 0x4541005Eu;
+    e.sel.disable = {"Limit RAM"};
+    auto v = parse_enabled(format_enabled(e));
+    CHECK(v.size() == 1 && v[0].path == e.path && v[0].title_id == e.title_id && v[0].sel.disable == e.sel.disable);
+}
+
 static void test_enabled() {
     printf("=== enabled.txt ===\n");
     auto v = parse_enabled("# comment\n\nsources/a/X {720p} (NTSC) [A].JMP | -Limit RAM | +Alt\n/abs/y.JMP\n");
@@ -150,6 +248,7 @@ int main() {
     test_parse();
     test_apply();
     test_enabled();
+    test_ips_bps();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");
     return 0;

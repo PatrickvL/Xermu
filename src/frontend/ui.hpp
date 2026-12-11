@@ -115,7 +115,7 @@ struct UiState {
     bool  confirm_restart = false;
     float settings_rect[4] = {};                       // the settings window as last drawn: x, y, w, h
     float settings_alpha = 1.0f;                       // and its background's opacity
-    int   settings_tab = -1;                           // tab to select once (0-3), -1 none
+    int   settings_tab = -1;                           // tab to select once (0-4), -1 none
     EepromSummary eeprom;                              // Network tab: the EEPROM chosen
     std::string   eeprom_checked_for;                  // the paths it describes
     RebindRequest rebind;
@@ -131,6 +131,7 @@ struct UiState {
     // The controller menu (Guide, or Back + Start): the running bar's and
     // the library's actions in big buttons, reachable with a gamepad.
     bool  show_quick_menu = false;
+    bool  patches_db_dirty = false;                    // the patch folder changed (import): read it again
     bool  show_shortcuts = false;                      // the shortcut list (draw_shortcuts)
     bool  focus_library = false;                       // give the selected title the nav focus once
     // The built-in file browser (controller / Gaming Mode, instead of the
@@ -183,6 +184,8 @@ struct UiState {
         bool keep_waiting = false;    // the guest did not power off yet: wait again
         bool av_pack_changed = false; // Settings::av_pack changed (a cable swap while a title runs)
         bool display_changed = false; // the Display settings changed: new presentation parameters
+        bool import_patch_archive = false;   // file dialog: an archive of game patches to import
+        bool import_patch_folder = false;    // folder dialog: a folder of game patches to import
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;
@@ -218,6 +221,8 @@ void draw_error(UiState& ui);     // modal while error_title is set (or power_no
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
 void draw_restart_confirm(UiState& ui);
+void draw_patches(UiState& ui);           // the per-title game patches window (open_patches), and fetch results
+void open_patches(UiState& ui, const TitleEntry& e);
 void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)
 
 // The settings window's place: over a visible title the right 65 % of the

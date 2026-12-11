@@ -1,5 +1,5 @@
 {
-  "comment": "Where Xermu's game patch database comes from. Only metadata lives in the repository: no source states a license, so the patch files are fetched into the user's own patch directory (tools/patches/patch_db.py sync) and never committed or redistributed. 'fetch' sources are mirrored; 'reference' sources are upstreams already merged into a fetched one, or kinds of data Xermu cannot use yet. Surveyed 2026-12-11: Discord (Wide-screen Fan, Cxbx-Reloaded, Xbox Homebrew, XboxDev, /r/Emulation), the web and GitHub (repository, topic and code search).",
+  "comment": "Where Xermu's game patch database comes from. Only metadata lives in the repository: no source states a license, so the patch files are fetched into the user's own patch directory (tools/patches/patch_db.py sync) and never committed or redistributed. 'fetch' sources are mirrored (by this script or Xermu's Settings > Patches, which keeps the same list in src/frontend/patch_db.cpp); 'reference' sources are upstreams already merged into a fetched one, or kinds of data Xermu cannot use yet. Surveyed 2026-12-11: Discord (Wide-screen Fan, Cxbx-Reloaded, Xbox Homebrew, XboxDev, /r/Emulation), the web and GitHub (repository, topic and code search).",
   "sources": [
     {
       "id": "xbox-magic-patches-by-jay",
@@ -11,7 +11,8 @@
       "license": "none stated",
       "license_note": "No LICENSE file. Each patch is the work of the author named in its file name and author= line (folder = author handle); the collection converts them to .JMP. Use for personal emulation only; do not redistribute.",
       "contents": "Widescreen, 720p, 480i-fix, 60 FPS, 21:9 and misc patches as .JMP text, keyed by title id and region; about 670 files by about 40 authors.",
-      "browse": "https://www.jayxbox.com/Retail-Game-Modification/PatchHub.php"
+      "browse": "https://www.jayxbox.com/Retail-Game-Modification/PatchHub.php",
+      "author": ""
     },
     {
       "id": "jayxbox-patch-hub",
@@ -52,12 +53,14 @@
     },
     {
       "id": "icup321-xbox-graphical-patches",
-      "kind": "reference",
+      "kind": "fetch",
       "format": "ips, bps",
       "url": "https://github.com/icup321/XboxGraphicalPatches",
       "license": "none stated",
-      "license_note": "No LICENSE file. Many of these patches are also in xbox-magic-patches-by-jay (folder icup321) as .JMP. Xermu does not read IPS/BPS yet.",
-      "contents": "16:9, 480p and 60 FPS patches as IPS/BPS, plus OgXHD (a Windows patcher with hdb.dat/wdb.dat databases)."
+      "license_note": "No LICENSE file. All patches by icup321; many are also in xbox-magic-patches-by-jay (folder icup321) as .JMP. IPS patches carry no check: Xermu applies one only to the title it was enabled for; BPS patches check their source and target CRC32.",
+      "contents": "16:9, 480p and 60 FPS patches as IPS/BPS, plus OgXHD (a Windows patcher with hdb.dat/wdb.dat databases).",
+      "git": "https://github.com/icup321/XboxGraphicalPatches.git",
+      "author": "icup321"
     },
     {
       "id": "consolemods-alternate-display-modes",

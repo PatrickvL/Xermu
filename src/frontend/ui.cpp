@@ -5,6 +5,8 @@
 #include "frontend/log_config.hpp"
 #include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
+#include "frontend/patch_db.hpp"
+#include "vfs/vfs.hpp"
 #include "frontend/settings_class.hpp"
 
 #include "imgui.h"
@@ -996,6 +998,14 @@ void draw_library(UiState& ui) {
                 ImGui::SetScrollHereY();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.path.c_str());
+            if (ImGui::BeginPopupContextItem("title_menu")) {
+                if (ImGui::MenuItem("Launch")) ui.act.launch = e.path;
+                if (ImGui::MenuItem("Game patches...")) open_patches(ui, e);
+                ImGui::EndPopup();
+            }
+            if (scripted("library:patches=" + e.title)) open_patches(ui, e);
+            if (ImGui::IsItemFocused() && ui.gamepad_mode && !overlay_open && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false))
+                open_patches(ui, e);
             if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
             ImGui::TableSetColumnIndex(1);
             ImGui::TextUnformatted(e.folder.c_str());
@@ -1098,6 +1108,350 @@ void draw_running_bar(UiState& ui) {
     ImGui::EndMainMenuBar();
 }
 
+// ----- Game patches (frontend/patch_db.hpp) -----
+
+namespace {
+
+namespace pdb = frontend::patches;
+
+struct PatchUi {
+    pdb::Database db;
+    bool          loaded = false;
+    pdb::Fetcher  fetcher;
+    std::string   status;
+    // The per-title window.
+    bool          open = false;
+    bool          focus = false;
+    TitleEntry    entry;
+    std::vector<uint8_t> xbe;
+    std::string   xbe_name, xbe_note;
+    std::vector<pdb::Candidate> cands;
+    std::vector<std::string>    checks;   // per candidate: "" matches, else why not
+    std::vector<int>            check_ok; // 1 applies, 0 does not, -1 not checked
+    std::vector<pdb::Enabled>   enabled;
+};
+
+PatchUi& pui() {
+    static PatchUi p;
+    return p;
+}
+
+void patches_reload(PatchUi& p) {
+    p.db = pdb::scan();
+    p.enabled = pdb::load_enabled(p.db.dir);
+    p.loaded = true;
+}
+
+int enabled_index(const PatchUi& p, const std::string& rel, uint32_t title_id) {
+    for (size_t i = 0; i < p.enabled.size(); ++i)
+        if (p.enabled[i].path == rel && (!p.enabled[i].title_id || !title_id || p.enabled[i].title_id == title_id)) return int(i);
+    return -1;
+}
+
+void patches_save(PatchUi& p, UiState& ui) {
+    std::string err;
+    if (!pdb::save_enabled(p.db.dir, p.enabled, err)) ui.notify("Patches: " + err);
+}
+
+void patches_check(PatchUi& p) {
+    p.checks.assign(p.cands.size(), "");
+    p.check_ok.assign(p.cands.size(), -1);
+    if (p.xbe.empty()) return;
+    for (size_t i = 0; i < p.cands.size(); ++i) {
+        const pdb::PatchEntry& e = p.db.patches[size_t(p.cands[i].index)];
+        const int k = enabled_index(p, e.rel, p.entry.title_id);
+        const pdb::Enabled how = k >= 0 ? p.enabled[size_t(k)] : pdb::Enabled{};
+        const xbe::patches::ApplyResult r = pdb::try_patch(p.db, e, p.xbe, p.xbe_name, how);
+        p.check_ok[i] = r.applied ? 1 : 0;
+        p.checks[i] = r.message;
+    }
+}
+
+void patches_open_for(UiState& ui, const TitleEntry& e) {
+    PatchUi& p = pui();
+    if (!p.loaded) patches_reload(p);
+    p.open = true;
+    p.focus = true;
+    p.entry = e;
+    std::string err;
+    if (pdb::read_title_xbe(e.path, p.xbe, err)) {
+        const std::string ext = vfs::extension(e.path);
+        p.xbe_name = ext == ".xbe" || ext == ".XBE" ? vfs::filename(e.path) : "default.xbe";
+        char b[96];
+        snprintf(b, sizeof b, "XBE CRC32 %08X, %zu bytes", xbe::patches::crc32(p.xbe.data(), p.xbe.size()), p.xbe.size());
+        p.xbe_note = b;
+        if (!p.entry.title_id) p.entry.title_id = xbe::patches::xbe_title_id(p.xbe);
+    } else {
+        p.xbe.clear();
+        p.xbe_name = "default.xbe";
+        p.xbe_note = err + ": the patches are checked when the title starts.";
+    }
+    p.cands = pdb::for_title(p.db, p.entry.title_id, p.entry.title, p.xbe.empty() ? nullptr : &p.xbe);
+    patches_check(p);
+    (void)ui;
+}
+
+const char* format_name(xbe::patches::Format f) {
+    switch (f) {
+    case xbe::patches::Format::Jmp: return "JMP";
+    case xbe::patches::Format::Ips: return "IPS";
+    case xbe::patches::Format::Bps: return "BPS";
+    default: return "?";
+    }
+}
+
+void patch_tooltip(const PatchUi& p, const pdb::PatchEntry& e) {
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(px(520));
+    ImGui::Text("%s  {%s}  %s", e.game.c_str(), e.kind.c_str(), e.region.c_str());
+    ImGui::Text("Author: %s", e.author.empty() ? "not named" : e.author.c_str());
+    if (!e.notes.empty()) ImGui::TextColored(kWarn, "Notes: %s", e.notes.c_str());
+    if (e.title_id) ImGui::Text("Title ID %08X", e.title_id);
+    if (e.crc) ImGui::Text("%s CRC32 %08X", e.fmt == xbe::patches::Format::Bps ? "Source" : "XBE", *e.crc);
+    for (const pdb::SourceState& s : p.db.sources)
+        if (s.id == e.source) {
+            ImGui::Separator();
+            ImGui::Text("Source: %s", s.name.c_str());
+            if (!s.url.empty()) ImGui::TextColored(kDim, "%s", s.url.c_str());
+            if (!s.commit.empty()) ImGui::TextColored(kDim, "commit %s, fetched %s", s.commit.c_str(), s.fetched.c_str());
+            ImGui::Text("License: %s", s.license.c_str());
+            if (!s.license_note.empty()) ImGui::TextColored(kDim, "%s", s.license_note.c_str());
+        }
+    ImGui::TextColored(kDim, "%s", e.rel.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+void tab_patches(UiState& ui) {
+    PatchUi& p = pui();
+    if (!p.loaded || ui.patches_db_dirty) { patches_reload(p); ui.patches_db_dirty = false; }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "Community patches (widescreen, 720p, 480p, frame rate, fixes) applied to a title's XBE as it "
+                             "starts, never to the file. They are their authors' work and come without a license: Xermu "
+                             "ships none; fetch or import them for your own use. Off while the network is on. "
+                             "Enable them per title: right-click a title in the library (gamepad: X).");
+    ImGui::PopTextWrapPos();
+    ImGui::Text("Folder: %s", p.db.dir.c_str());
+    if (ui.network_on) ImGui::TextColored(kWarn, "The network is on: patches are not applied.");
+    ImGui::Separator();
+    ImGui::TextColored(kAccent, "Sources");
+    if (ImGui::BeginTable("psrc", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("License", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("##act", ImGuiTableColumnFlags_WidthFixed, px(150));
+        ImGui::TableHeadersRow();
+        std::vector<std::string> shown;
+        auto row = [&](const std::string& id, const std::string& name, const std::string& license, const std::string& note,
+                       const std::string& url, const pdb::KnownSource* known) {
+            const pdb::SourceState* st = nullptr;
+            for (const pdb::SourceState& s : p.db.sources) if (s.id == id) st = &s;
+            ImGui::PushID(id.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextUnformatted(name.c_str());
+            if (ImGui::IsItemHovered() && (!url.empty() || !note.empty())) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(px(480));
+                if (!url.empty()) ImGui::TextUnformatted(url.c_str());
+                if (!note.empty()) ImGui::TextColored(kDim, "%s", note.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(license.c_str());
+            ImGui::TableSetColumnIndex(2);
+            const bool fetching = p.fetcher.running() && p.fetcher.source_id() == id;
+            if (fetching) ImGui::TextColored(kAccent, "fetching...");
+            else if (st) ImGui::Text("%d patches%s%s", st->patches, st->commit.empty() ? "" : ", ", st->commit.substr(0, 10).c_str());
+            else ImGui::TextColored(kDim, "not fetched");
+            ImGui::TableSetColumnIndex(3);
+            if (known) {
+                ImGui::BeginDisabled(p.fetcher.running());
+                if (ImGui::SmallButton(st ? "Update" : "Fetch") || scripted("patches:fetch=" + id, !p.fetcher.running())) {
+                    p.fetcher.start(p.db.dir, *known);
+                    p.status = std::string("Fetching ") + known->name + " with git...";
+                }
+                ImGui::EndDisabled();
+                ImGui::SetItemTooltip("Downloads it with git (a shallow clone) into the patch folder");
+            }
+            if (st) {
+                if (known) ImGui::SameLine();
+                ImGui::BeginDisabled(fetching);
+                if (ImGui::SmallButton("Remove")) {
+                    std::string err;
+                    pdb::remove_source(p.db.dir, id, err);
+                    ui.patches_db_dirty = true;
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+            shown.push_back(id);
+        };
+        for (const pdb::KnownSource& k : pdb::known_sources()) row(k.id, k.name, k.license, k.license_note, k.url, &k);
+        for (const pdb::SourceState& s : p.db.sources)
+            if (std::find(shown.begin(), shown.end(), s.id) == shown.end()) row(s.id, s.name, s.license, s.license_note, s.url, nullptr);
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Import archive...") || scripted("patches:import archive")) ui.act.import_patch_archive = true;
+    ImGui::SetItemTooltip("A .zip / .7z you downloaded (e.g. a repository's \"Download ZIP\"): its .jmp, .ips and .bps files are copied");
+    ImGui::SameLine();
+    if (ImGui::Button("Import folder...") || scripted("patches:import folder")) ui.act.import_patch_folder = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Rescan##patches")) ui.patches_db_dirty = true;
+    if (!p.status.empty()) ImGui::TextColored(kDim, "%s", p.status.c_str());
+
+    ImGui::Separator();
+    ImGui::TextColored(kAccent, "Enabled (%zu)", p.enabled.size());
+    int remove = -1;
+    for (size_t i = 0; i < p.enabled.size(); ++i) {
+        ImGui::PushID(int(i));
+        if (ImGui::SmallButton("Remove")) remove = int(i);
+        ImGui::SameLine();
+        const pdb::Enabled& e = p.enabled[i];
+        const size_t slash = e.path.find_last_of('/');
+        if (e.title_id) ImGui::Text("%08X  %s", e.title_id, e.path.substr(slash == std::string::npos ? 0 : slash + 1).c_str());
+        else ImGui::Text("%s", e.path.substr(slash == std::string::npos ? 0 : slash + 1).c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", xbe::patches::format_enabled(e).c_str());
+        ImGui::PopID();
+    }
+    if (remove >= 0) {
+        p.enabled.erase(p.enabled.begin() + remove);
+        patches_save(p, ui);
+    }
+}
+
+} // namespace
+
+void open_patches(UiState& ui, const TitleEntry& e) { patches_open_for(ui, e); }
+
+void draw_patches(UiState& ui) {
+    PatchUi& p = pui();
+    bool ok = false;
+    std::string msg;
+    if (p.fetcher.take_result(ok, msg)) {
+        p.status = msg;
+        ui.notify(ok ? "Patches fetched: " + msg : "Patch fetch failed: " + msg);
+        ui.patches_db_dirty = true;
+    }
+    if (ui.patches_db_dirty && p.open) {
+        patches_reload(p);
+        ui.patches_db_dirty = false;
+        patches_open_for(ui, p.entry);
+    }
+    if (!p.open) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x * 0.9f, px(900)), std::min(vp->WorkSize.y * 0.85f, px(560))), ImGuiCond_Appearing);
+    if (p.focus) { ImGui::SetNextWindowFocus(); p.focus = false; }
+    ImGui::SetNextWindowBgAlpha(1.0f);   // over the library: no rows showing through
+    char title[192];
+    snprintf(title, sizeof title, "Patches: %s###patches", p.entry.title.c_str());
+    if (!ImGui::Begin(title, &p.open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) { ImGui::End(); return; }
+    if (p.entry.title_id) ImGui::Text("Title ID %08X", p.entry.title_id);
+    else ImGui::TextColored(kWarn, "Title ID unknown");
+    ImGui::SameLine();
+    ImGui::TextColored(kDim, "  %s", p.xbe_note.c_str());
+    if (ui.network_on) ImGui::TextColored(kWarn, "The network is on: patches are not applied.");
+    if (ui.running && ui.title == p.entry.title) ImGui::TextColored(kWarn, "Changes take effect when the title starts again.");
+    if (p.db.patches.empty()) {
+        ImGui::TextColored(kWarn, "The patch database is empty: fetch or import a source under Settings > Patches.");
+        if (ImGui::Button("Open Settings > Patches")) { ui.show_settings = true; ui.settings_tab = 4; p.open = false; }
+    } else if (p.cands.empty()) {
+        ImGui::TextColored(kDim, "No patches for this title in the database (%zu patches).", p.db.patches.size());
+    }
+    bool changed = false;
+    if (!p.cands.empty() &&
+        ImGui::BeginTable("pc", 6, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * 2))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("On", ImGuiTableColumnFlags_WidthFixed, px(28));
+        ImGui::TableSetupColumn("Kind", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("Region", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("Author", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Type", ImGuiTableColumnFlags_WidthFixed, px(36));
+        ImGui::TableSetupColumn("This XBE", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < p.cands.size(); ++i) {
+            const pdb::PatchEntry& e = p.db.patches[size_t(p.cands[i].index)];
+            const int k = enabled_index(p, e.rel, p.entry.title_id);
+            ImGui::PushID(int(i));
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            bool on = k >= 0;
+            if (ImGui::Checkbox("##on", &on)) {
+                if (on) {
+                    pdb::Enabled en;
+                    en.path = e.rel;
+                    en.title_id = p.entry.title_id;   // only ever for this title
+                    p.enabled.push_back(en);
+                } else {
+                    p.enabled.erase(p.enabled.begin() + k);
+                }
+                changed = true;
+            }
+            ImGui::TableSetColumnIndex(1);
+            bool tree = false;
+            if (e.records.size() > 1) tree = ImGui::TreeNodeEx("##rec", ImGuiTreeNodeFlags_SpanAvailWidth, "%s", e.kind.empty() ? e.file.c_str() : e.kind.c_str());
+            else ImGui::TextUnformatted(e.kind.empty() ? e.file.c_str() : e.kind.c_str());
+            if (ImGui::IsItemHovered()) patch_tooltip(p, e);
+            ImGui::TableSetColumnIndex(2);
+            ImGui::TextUnformatted(e.region.c_str());
+            ImGui::TableSetColumnIndex(3);
+            ImGui::TextUnformatted(e.author.c_str());
+            ImGui::TableSetColumnIndex(4);
+            ImGui::TextUnformatted(format_name(e.fmt));
+            ImGui::TableSetColumnIndex(5);
+            const char* how = p.cands[i].how == pdb::Match::Name ? " (matched by name)" : "";
+            if (p.check_ok[i] == 1 && e.fmt == xbe::patches::Format::Ips)
+                ImGui::TextColored(kWarn, "%s%s", p.checks[i].c_str(), how);
+            else if (p.check_ok[i] == 1)
+                ImGui::TextColored(kAccent, "applies%s%s", how,
+                                   p.checks[i].rfind("certificate edited", 0) == 0 ? " (copy with an edited certificate)" : "");
+            else if (p.check_ok[i] == 0)
+                ImGui::TextColored(kWarn, "does not apply: %s", p.checks[i].c_str());
+            else
+                ImGui::TextColored(kDim, "checked at start%s", how);
+            if (ImGui::IsItemHovered() && !p.checks[i].empty()) ImGui::SetTooltip("%s", p.checks[i].c_str());
+            if (tree) {
+                // The records: on by default unless marked [-]; toggles go to enabled.txt.
+                for (size_t r = 0; r < e.records.size(); ++r) {
+                    ImGui::TableNextRow();
+                    ImGui::TableSetColumnIndex(1);
+                    ImGui::PushID(int(r));
+                    const std::string& name = e.records[r];
+                    pdb::Enabled* en = k >= 0 ? &p.enabled[size_t(k)] : nullptr;
+                    auto has = [&](const std::vector<std::string>& v) { return std::find(v.begin(), v.end(), name) != v.end(); };
+                    bool rec_on = e.records_default[r] ? !(en && has(en->sel.disable)) : (en && has(en->sel.enable));
+                    ImGui::BeginDisabled(!en);
+                    if (ImGui::Checkbox(name.c_str(), &rec_on) && en) {
+                        std::vector<std::string>& v = e.records_default[r] ? en->sel.disable : en->sel.enable;
+                        const bool want_in_list = e.records_default[r] ? !rec_on : rec_on;
+                        v.erase(std::remove(v.begin(), v.end(), name), v.end());
+                        if (want_in_list) v.push_back(name);
+                        changed = true;
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::PopID();
+                }
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (changed) {
+        patches_save(p, ui);
+        patches_check(p);
+    }
+    ImGui::TextColored(kDim, "Hover a patch for its notes, author, source and license.  Read the notes: many are untested.");
+    if (ImGui::Button("Close") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+                                   (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (ui.gamepad_mode && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))))
+        p.open = false;
+    ImGui::End();
+    if (!p.open) ui.focus_library = true;
+}
+
 void draw_settings(UiState& ui) {
     if (!ui.show_settings) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1140,12 +1494,14 @@ void draw_settings(UiState& ui) {
     if (scripted("settings:tab=Input")) ui.settings_tab = 1;
     if (scripted("settings:tab=Hotkeys")) ui.settings_tab = 2;
     if (scripted("settings:tab=Network")) ui.settings_tab = 3;
+    if (scripted("settings:tab=Patches")) ui.settings_tab = 4;
     if (ImGui::BeginTabBar("tabs")) {
         auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabItem("General", nullptr, flags(0))) { tab_general(ui); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Network", nullptr, flags(3))) { tab_network(ui); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Input", nullptr, flags(1))) { tab_input(ui); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Hotkeys", nullptr, flags(2))) { tab_hotkeys(ui); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Patches", nullptr, flags(4))) { tab_patches(ui); ImGui::EndTabItem(); }
         ui.settings_tab = -1;
         ImGui::EndTabBar();
     }

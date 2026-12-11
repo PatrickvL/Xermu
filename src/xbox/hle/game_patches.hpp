@@ -4,7 +4,7 @@
 // applied to a title's XBE as it is loaded, without changing the file on
 // disk.
 //
-// Format: Jay's Magic Patch (.JMP), the text format of the JayXbox Patch Hub
+// Formats: IPS and BPS (below), and Jay's Magic Patch (.JMP), the text format of the JayXbox Patch Hub
 // (github.com/JayYardley/Xbox-Magic-Patches-by-Jay), which collects the
 // patches of many authors (the Wide-screen Fan Discord, icup321, Esppiral,
 // ...) and credits each one in the file name and its author= line:
@@ -380,6 +380,191 @@ inline ApplyResult apply(std::vector<uint8_t>& xbe, const std::string& xbe_name,
     return r;
 }
 
+// ------------------------------- IPS and BPS --------------------------------
+//
+// IPS ("PATCH", then records of a 3-byte offset, a 2-byte size and the
+// bytes, or size 0 with a 2-byte count and one byte to repeat; "EOF", then
+// optionally a 3-byte length to truncate to) carries no check at all: it is
+// applied only to the title it was enabled for (Enabled::title_id).
+// BPS ("BPS1", byuu's format) ends with the CRC32s of its source, its
+// target and itself: it checks itself, as a JMP with a CRC does.
+
+inline bool is_ips(const std::vector<uint8_t>& p) { return p.size() >= 8 && std::memcmp(p.data(), "PATCH", 5) == 0; }
+inline bool is_bps(const std::vector<uint8_t>& p) { return p.size() >= 4 + 3 + 12 && std::memcmp(p.data(), "BPS1", 4) == 0; }
+
+inline ApplyResult apply_ips(std::vector<uint8_t>& xbe, const std::vector<uint8_t>& p) {
+    ApplyResult r;
+    if (!is_ips(p)) { r.message = "not an IPS patch"; return r; }
+    std::vector<uint8_t> out = xbe;
+    size_t i = 5;
+    auto need = [&](size_t n) { return i + n <= p.size(); };
+    constexpr size_t MAX_SIZE = 64u << 20;   // an XBE is far smaller
+    for (;;) {
+        if (!need(3)) { r.message = "IPS patch ends without EOF"; return r; }
+        const uint32_t off = uint32_t(p[i]) << 16 | uint32_t(p[i + 1]) << 8 | p[i + 2];
+        i += 3;
+        if (off == 0x454F46u) break;   // "EOF"
+        if (!need(2)) { r.message = "IPS record cut short"; return r; }
+        uint32_t size = uint32_t(p[i]) << 8 | p[i + 1];
+        i += 2;
+        const uint8_t* src = nullptr;
+        uint8_t fill = 0;
+        if (size) {
+            if (!need(size)) { r.message = "IPS record cut short"; return r; }
+            src = p.data() + i;
+            i += size;
+        } else {
+            if (!need(3)) { r.message = "IPS record cut short"; return r; }
+            size = uint32_t(p[i]) << 8 | p[i + 1];
+            fill = p[i + 2];
+            i += 3;
+        }
+        if (size_t(off) + size > MAX_SIZE) { r.message = "IPS record far past an XBE's size"; return r; }
+        if (out.size() < size_t(off) + size) out.resize(size_t(off) + size, 0);
+        if (src) std::memcpy(out.data() + off, src, size);
+        else std::memset(out.data() + off, fill, size);
+        ++r.records;
+    }
+    if (need(3)) {   // truncation
+        const uint32_t len = uint32_t(p[i]) << 16 | uint32_t(p[i + 1]) << 8 | p[i + 2];
+        if (len < out.size()) out.resize(len);
+    }
+    xbe.swap(out);
+    r.applied = true;
+    return r;
+}
+
+namespace detail {
+inline bool bps_number(const std::vector<uint8_t>& p, size_t& i, size_t end, uint64_t& v) {
+    v = 0;
+    uint64_t shift = 1;
+    for (int n = 0; n < 10; ++n) {
+        if (i >= end) return false;
+        const uint8_t x = p[i++];
+        v += (x & 0x7F) * shift;
+        if (x & 0x80) return true;
+        shift <<= 7;
+        v += shift;
+    }
+    return false;
+}
+inline uint32_t rd32le(const uint8_t* b) { uint32_t v; std::memcpy(&v, b, 4); return v; }
+} // namespace detail
+
+struct BpsInfo { uint64_t source_size = 0, target_size = 0; uint32_t source_crc = 0, target_crc = 0; std::string metadata; };
+
+inline bool bps_info(const std::vector<uint8_t>& p, BpsInfo& b) {
+    if (!is_bps(p)) return false;
+    const size_t end = p.size() - 12;
+    size_t i = 4;
+    uint64_t meta = 0;
+    if (!detail::bps_number(p, i, end, b.source_size) || !detail::bps_number(p, i, end, b.target_size) ||
+        !detail::bps_number(p, i, end, meta) || meta > end - i)
+        return false;
+    b.metadata.assign(reinterpret_cast<const char*>(p.data() + i), size_t(meta));
+    b.source_crc = detail::rd32le(p.data() + end);
+    b.target_crc = detail::rd32le(p.data() + end + 4);
+    return true;
+}
+
+namespace detail {
+inline bool bps_run(const std::vector<uint8_t>& p, const std::vector<uint8_t>& src, std::vector<uint8_t>& out, std::string& err) {
+    BpsInfo b;
+    bps_info(p, b);
+    const size_t end = p.size() - 12;
+    size_t i = 4;
+    uint64_t v;
+    bps_number(p, i, end, v); bps_number(p, i, end, v); bps_number(p, i, end, v);
+    i += b.metadata.size();
+    if (b.target_size > (64u << 20)) { err = "BPS target far larger than an XBE"; return false; }
+    out.assign(size_t(b.target_size), 0);
+    size_t o = 0;
+    int64_t src_rel = 0, tgt_rel = 0;
+    while (i < end) {
+        uint64_t data;
+        if (!bps_number(p, i, end, data)) { err = "BPS action cut short"; return false; }
+        const uint64_t len = (data >> 2) + 1;
+        if (len > out.size() - o) { err = "BPS writes past its target size"; return false; }
+        switch (data & 3) {
+        case 0:   // SourceRead
+            if (o + len > src.size()) { err = "BPS reads past the source"; return false; }
+            std::memcpy(out.data() + o, src.data() + o, size_t(len));
+            o += size_t(len);
+            break;
+        case 1:   // TargetRead
+            if (len > end - i) { err = "BPS data cut short"; return false; }
+            std::memcpy(out.data() + o, p.data() + i, size_t(len));
+            i += size_t(len); o += size_t(len);
+            break;
+        case 2:
+        case 3: { // SourceCopy, TargetCopy
+            uint64_t d;
+            if (!bps_number(p, i, end, d)) { err = "BPS action cut short"; return false; }
+            int64_t& rel = (data & 3) == 2 ? src_rel : tgt_rel;
+            rel += (d & 1) ? -int64_t(d >> 1) : int64_t(d >> 1);
+            const std::vector<uint8_t>& from = (data & 3) == 2 ? src : out;
+            const int64_t limit = (data & 3) == 2 ? int64_t(src.size()) : int64_t(o);
+            for (uint64_t k = 0; k < len; ++k) {
+                if (rel < 0 || rel >= limit + ((data & 3) == 3 ? int64_t(k) : 0)) { err = "BPS copies from outside its data"; return false; }
+                out[o++] = from[size_t(rel++)];
+            }
+            break;
+        }
+        }
+    }
+    if (o != out.size()) { err = "BPS leaves its target incomplete"; return false; }
+    return true;
+}
+} // namespace detail
+
+// Applies a BPS patch: the XBE must be its source (CRC32 and size), or that
+// source with the certificate's allowed media and region rewritten (those
+// two fields keep this copy's values in the result).
+inline ApplyResult apply_bps(std::vector<uint8_t>& xbe, const std::vector<uint8_t>& p) {
+    ApplyResult r;
+    BpsInfo b;
+    if (!bps_info(p, b)) { r.message = "not a BPS patch"; return r; }
+    if (crc32(p.data(), p.size() - 4) != detail::rd32le(p.data() + p.size() - 4)) { r.message = "the BPS file is damaged (its own CRC32)"; return r; }
+    if (b.source_size != xbe.size()) {
+        char m[160];
+        snprintf(m, sizeof m, "made for an XBE of %llu bytes, this one has %zu", (unsigned long long)b.source_size, xbe.size());
+        r.message = m;
+        return r;
+    }
+    std::vector<uint8_t> src = xbe;
+    const uint32_t crc = crc32(src.data(), src.size());
+    uint64_t cert_pos = 0;
+    uint8_t own_fields[8] = {};
+    bool restore = false;
+    if (crc != b.source_crc) {
+        auto o = original_cert_fields(src, crc, b.source_crc);
+        if (!o) {
+            char m[160];
+            snprintf(m, sizeof m, "made for an XBE with CRC32 %08X, this one is %08X", b.source_crc, crc);
+            r.message = m;
+            return r;
+        }
+        uint32_t base, cert_va;
+        std::memcpy(&base, src.data() + 0x104, 4);
+        std::memcpy(&cert_va, src.data() + 0x118, 4);
+        cert_pos = uint64_t(cert_va) - base + 0x9C;
+        std::memcpy(own_fields, src.data() + cert_pos, 8);
+        std::memcpy(src.data() + cert_pos, &o->allowed_media, 4);
+        std::memcpy(src.data() + cert_pos + 4, &o->game_region, 4);
+        restore = true;
+        r.message = "certificate edited, the rest as the patch expects";
+    }
+    std::vector<uint8_t> out;
+    std::string err;
+    if (!detail::bps_run(p, src, out, err)) { r.message = err; return r; }
+    if (crc32(out.data(), out.size()) != b.target_crc) { r.message = "the result does not match the patch's target CRC32"; return r; }
+    if (restore && cert_pos + 8 <= out.size() && xbe_title_id(out) == xbe_title_id(xbe)) std::memcpy(out.data() + cert_pos, own_fields, 8);
+    xbe.swap(out);
+    r.applied = true;
+    r.records = 1;
+    return r;
+}
+
 // ------------------------------- Configuration ------------------------------
 
 // The patch directory: $XERMU_PATCH_DIR, else <user data>/xermu/patches.
@@ -397,14 +582,17 @@ inline std::string default_patch_dir() {
 }
 
 struct Enabled {
-    std::string path;    // .JMP file, relative to the patch directory or absolute
-    Selection sel;
+    std::string path;       // .JMP, .ips or .bps file, relative to the patch directory or absolute
+    Selection sel;          // JMP records on / off
+    uint32_t title_id = 0;  // the title it was enabled for ("| title=XXXXXXXX"); IPS needs one
 };
 
 // enabled.txt: one patch per line, a path and then "| +name" / "| -name" to
-// turn records on or off ('#' starts a comment line):
+// turn JMP records on or off and "| title=XXXXXXXX" for the title it is for
+// ('#' starts a comment line):
 //   sources/xbox-magic-patches-by-jay/Esppiral/Turok Evolution {Widescreen} (All Regions) [Esppiral].JMP
 //   sources/.../Halo 2 {720p} (GLOBAL) [x].JMP | -Limit RAM
+//   sources/icup321-xbox-graphical-patches/480p (Progressive Scan) Patches/Catwoman (480p Patch).ips | title=4541005E
 inline std::vector<Enabled> parse_enabled(std::string_view text) {
     std::vector<Enabled> out;
     std::istringstream in{std::string(text)};
@@ -418,13 +606,28 @@ inline std::vector<Enabled> parse_enabled(std::string_view text) {
         while (bar != std::string_view::npos) {
             const size_t next = l.find('|', bar + 1);
             std::string_view opt = trim(l.substr(bar + 1, next == std::string_view::npos ? std::string_view::npos : next - bar - 1));
-            if (opt.size() > 1 && opt[0] == '+') e.sel.enable.emplace_back(trim(opt.substr(1)));
+            uint32_t tid;
+            if (opt.size() > 6 && lower(std::string(opt.substr(0, 6))) == "title=" && parse_hex_u32(opt.substr(6), tid)) e.title_id = tid;
+            else if (opt.size() > 1 && opt[0] == '+') e.sel.enable.emplace_back(trim(opt.substr(1)));
             else if (opt.size() > 1 && opt[0] == '-') e.sel.disable.emplace_back(trim(opt.substr(1)));
             bar = next;
         }
         if (!e.path.empty()) out.push_back(std::move(e));
     }
     return out;
+}
+
+// One enabled.txt line for `e`.
+inline std::string format_enabled(const Enabled& e) {
+    std::string l = e.path;
+    if (e.title_id) {
+        char b[24];
+        snprintf(b, sizeof b, " | title=%08X", e.title_id);
+        l += b;
+    }
+    for (const std::string& x : e.sel.disable) l += " | -" + x;
+    for (const std::string& x : e.sel.enable) l += " | +" + x;
+    return l;
 }
 
 inline bool read_text(const std::string& path, std::string& out) {
@@ -436,9 +639,20 @@ inline bool read_text(const std::string& path, std::string& out) {
     return true;
 }
 
+enum class Format : uint8_t { Unknown, Jmp, Ips, Bps };
+
+inline Format format_of(const std::string& path, const std::string& head) {
+    if (head.compare(0, 5, "PATCH") == 0) return Format::Ips;
+    if (head.compare(0, 4, "BPS1") == 0) return Format::Bps;
+    if (head.find("Magic Patch") != std::string::npos) return Format::Jmp;
+    const std::string ext = lower(path.substr(path.find_last_of('.') == std::string::npos ? path.size() : path.find_last_of('.')));
+    return ext == ".jmp" ? Format::Jmp : Format::Unknown;
+}
+
 // Applies the enabled patches (enabled.txt in `dir`, then $XERMU_PATCHES:
-// paths separated by ';') that were made for this XBE.  Patches for other
-// titles are skipped quietly; `say` gets one line per patch tried.
+// paths separated by ';') that were made for this XBE: BPS first (it must
+// see the file as released), then JMP and IPS in their order.  Patches for
+// other titles are skipped quietly; `say` gets one line per patch tried.
 template <class Say>
 inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir, Say&& say) {
     std::vector<Enabled> list;
@@ -449,23 +663,51 @@ inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name,
         for (char& c : s) if (c == ';') c = '\n';
         for (Enabled& x : parse_enabled(s)) list.push_back(std::move(x));
     }
+    struct Loaded { const Enabled* en; std::string path, data; Format fmt; };
+    std::vector<Loaded> todo;
+    for (const Enabled& en : list) {
+        const bool absolute = !en.path.empty() && (en.path[0] == '/' || (en.path.size() > 1 && en.path[1] == ':'));
+        Loaded l{&en, absolute ? en.path : dir + "/" + en.path, {}, Format::Unknown};
+        if (!read_text(l.path, l.data)) { say(("[patch] cannot read " + l.path).c_str()); continue; }
+        l.fmt = format_of(l.path, l.data.substr(0, 64));
+        if (l.fmt == Format::Unknown) { say(("[patch] not a JMP, IPS or BPS patch: " + l.path).c_str()); continue; }
+        todo.push_back(std::move(l));
+    }
+    std::stable_partition(todo.begin(), todo.end(), [](const Loaded& l) { return l.fmt == Format::Bps; });
+
     int applied = 0;
     const uint32_t tid = xbe_title_id(xbe);
     std::optional<uint32_t> original_crc;
-    for (const Enabled& en : list) {
-        const bool absolute = !en.path.empty() && (en.path[0] == '/' || (en.path.size() > 1 && en.path[1] == ':'));
-        const std::string path = absolute ? en.path : dir + "/" + en.path;
-        JmpFile f;
-        std::string err;
-        if (!read_text(path, text)) { say(("[patch] cannot read " + path).c_str()); continue; }
-        if (!parse_jmp(text, f, err)) { say(("[patch] " + path + ": " + err).c_str()); continue; }
-        if (f.title_id && *f.title_id && *f.title_id != tid) continue;   // another title's
-        if (f.crc32 && !original_crc) original_crc = crc32(xbe.data(), xbe.size());
-        const ApplyResult r = apply(xbe, xbe_name, f, en.sel, original_crc);
-        const std::string label = f.game_title + " (" + (f.author.empty() ? "author unknown" : f.author) + ")";
+    bool changed = false;
+    for (const Loaded& l : todo) {
+        if (l.en->title_id && l.en->title_id != tid) continue;   // enabled for another title
+        ApplyResult r;
+        std::string label;
+        if (l.fmt == Format::Jmp) {
+            JmpFile f;
+            std::string err;
+            if (!parse_jmp(l.data, f, err)) { say(("[patch] " + l.path + ": " + err).c_str()); continue; }
+            if (f.title_id && *f.title_id && *f.title_id != tid) continue;   // another title's
+            if (f.crc32 && !original_crc) original_crc = crc32(xbe.data(), xbe.size());
+            r = apply(xbe, xbe_name, f, l.en->sel, original_crc);
+            label = f.game_title + " (" + (f.author.empty() ? "author unknown" : f.author) + ")";
+        } else {
+            const std::vector<uint8_t> p(l.data.begin(), l.data.end());
+            label = l.en->path.substr(l.en->path.find_last_of("/\\") + 1);
+            if (l.fmt == Format::Bps) {
+                if (changed) { say(("[patch] not applied " + label + ": a BPS patch must come first").c_str()); continue; }
+                r = apply_bps(xbe, p);
+            } else if (!l.en->title_id) {
+                say(("[patch] not applied " + label + ": an IPS patch names no title; enable it for one").c_str());
+                continue;
+            } else {
+                r = apply_ips(xbe, p);
+            }
+        }
         if (r.applied) {
             ++applied;
-            say(("[patch] applied " + label + ": " + std::to_string(r.records) + " record(s) from " + en.path +
+            changed = true;
+            say(("[patch] applied " + label + ": " + std::to_string(r.records) + " record(s) from " + l.en->path +
                  (r.message.empty() ? "" : " (" + r.message + ")")).c_str());
         } else {
             say(("[patch] not applied " + label + ": " + r.message).c_str());

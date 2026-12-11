@@ -37,6 +37,9 @@
 //                             shortcuts: open|closed, paused: yes|no, confirm: open|closed (the restart
 //                             confirmation), settings: closed|full|side (side:
 //                             the right 65 %, translucent), netplay: yes|no (with its badge))
+//   click widgets also: settings:tab=Patches, patches:fetch=<source id>,
+//                             patches:import archive|folder (then a pick),
+//                             library:patches=<title> (its Patches window),
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
 //                             settings:Restart now, settings:tab=Hotkeys,
 //                             hotkey:<action id>[_alt] (start recording it)

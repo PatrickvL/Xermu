@@ -43,6 +43,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/host_env.hpp"
+#include "frontend/patch_db.hpp"
 #include "gpu/vk_loader.hpp"
 #include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
@@ -764,7 +765,8 @@ static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
               SDL_GAMEPAD_BUTTON_START == frontend::kPadButtonStart, "frontend/input_map.hpp's button indices");
 
 // SDL file dialogs answer through a callback, possibly on another thread.
-enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT };
+enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT,
+                  DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER };
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -2163,6 +2165,19 @@ struct App {
         case DIALOG_EEPROM: sp = {"EEPROM image", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
+        case DIALOG_PATCH_ARCHIVE: {
+            static std::string pat;
+            static std::vector<std::string> exts;
+            if (exts.empty())
+                for (const std::string& e : vfs::archive_extensions()) {
+                    const std::string x = e.substr(e.find_first_not_of('.'));
+                    pat += (pat.empty() ? "" : ";") + x;
+                    exts.push_back(x);
+                }
+            sp = {"Import game patches from an archive", "Archives", pat.c_str(), exts};
+            break;
+        }
+        case DIALOG_PATCH_FOLDER: sp = {"Import game patches from a folder", nullptr, nullptr, {}}; break;
         default: return;
         }
         if (!script_picks.empty()) {   // the scripted test answers the dialog
@@ -2173,7 +2188,7 @@ struct App {
         }
         void* tag = reinterpret_cast<void*>(intptr_t(kind));
         if (!ui.gamepad_mode && !ui.gaming_mode) {
-            if (kind == DIALOG_FOLDER) {
+            if (kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER) {
                 SDL_ShowOpenFolderDialog(dialog_callback, tag, window, nullptr, false);
             } else {
                 SDL_DialogFileFilter filters[] = {{sp.filter_name, sp.pattern}, {"All files", "*"}};
@@ -2185,7 +2200,7 @@ struct App {
         std::string start;
         if (!settings.recent.empty()) start = frontend::path_to_utf8(frontend::path_from_utf8(settings.recent[0]).parent_path().parent_path());
         else if (!settings.library_dirs.empty()) start = settings.library_dirs[0];
-        ui.open_browser(kind, sp.title, sp.exts, kind == DIALOG_FOLDER, start, home);
+        ui.open_browser(kind, sp.title, sp.exts, kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER, start, home);
     }
 
     void picked(int kind, const std::string& path) {
@@ -2212,6 +2227,15 @@ struct App {
         case DIALOG_INSERT:
             insert_disc(path);
             break;
+        case DIALOG_PATCH_ARCHIVE:
+        case DIALOG_PATCH_FOLDER: {
+            std::string err;
+            const int n = frontend::patches::import_path(xbe::patches::default_patch_dir(), path, err);
+            ui.notify(n >= 0 ? "Imported " + std::to_string(n) + " patches from " + frontend::path_to_utf8(frontend::path_from_utf8(path).filename())
+                             : "Patch import failed: " + err);
+            ui.patches_db_dirty = true;
+            break;
+        }
         case DIALOG_FOLDER:
             if (std::find(settings.library_dirs.begin(), settings.library_dirs.end(), path) == settings.library_dirs.end())
                 settings.library_dirs.push_back(path);
@@ -3223,6 +3247,7 @@ int main(int argc, char** argv) {
         if (app.state == AppState::Menu || app.library_over_title) frontend::draw_library(ui);
         else frontend::draw_running_bar(ui);
         frontend::draw_settings(ui);
+        frontend::draw_patches(ui);
         frontend::draw_log_window(ui);
         frontend::draw_overlay(ui);
         frontend::draw_quick_menu(ui);
@@ -3259,6 +3284,8 @@ int main(int argc, char** argv) {
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
         if (act.browse_eeprom_key) app.request_pick(DIALOG_EEPROM_KEY);
         if (act.browse_dvd) app.request_pick(DIALOG_DVD);
+        if (act.import_patch_archive) app.request_pick(DIALOG_PATCH_ARCHIVE);
+        if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);
         if (act.browse_folder) app.request_pick(DIALOG_FOLDER);
         if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
         if (act.quit || app.quit_requested) quit = true;

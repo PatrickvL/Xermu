@@ -19,6 +19,7 @@
 #include "frontend/title_watch.hpp"
 #include "frontend/stop_reason.hpp"
 #include "frontend/disc_set.hpp"
+#include "frontend/patch_db.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
 #include "xbox/hle/hle_fs.hpp"
@@ -1255,6 +1256,82 @@ static void test_settings_layout() {
     CHECK(l.w == 300 && l.x == 0);
 }
 
+// The game patch database (frontend/patch_db.hpp): scan, matching, import,
+// enabled.txt.
+static void test_patch_db(const std::filesystem::path& base) {
+    printf("=== patch database ===\n");
+    namespace fs = std::filesystem;
+    namespace pdb = frontend::patches;
+    using xbe::patches::Format;
+    CHECK(pdb::name_from_file("Rayman Arena (16-9 Widescreen Patch).ips") == "Rayman Arena");
+    std::string kind;
+    pdb::name_from_file("Sonic Heroes (16-9 Widescreen Patch).bps", &kind);
+    CHECK(kind == "16-9 Widescreen Patch");
+    CHECK(pdb::names_match("Rayman Arena", "RAYMAN ARENA"));
+    CHECK(pdb::names_match("Halo - Combat Evolved", "Halo: Combat Evolved"));
+    CHECK(pdb::names_match("Disney's Chicken Little", "Chicken Little"));
+    CHECK(!pdb::names_match("Halo", "Halo 2"));            // another game of the series
+    CHECK(!pdb::names_match("Tak 2 - The Staff of Dreams", "Tak - The Great Juju Challenge"));
+
+    // A minimal XBE (title id at the certificate, file offset 0x180).
+    std::vector<uint8_t> x(0x400, 0);
+    std::memcpy(x.data(), "XBEH", 4);
+    const uint32_t xb = 0x10000, cert = xb + 0x180, tid = 0x55530003u;
+    std::memcpy(x.data() + 0x104, &xb, 4);
+    std::memcpy(x.data() + 0x118, &cert, 4);
+    std::memcpy(x.data() + 0x188, &tid, 4);
+
+    // A download to import: a JMP, an IPS, notes, and an XBE that must not be copied.
+    const fs::path dl = base / "patch_download", root = base / "patches";
+    fs::create_directories(dl / "Someone");
+    { std::ofstream(dl / "Someone" / "Rayman Arena {Widescreen} (NTSC) [Someone].JMP")
+          << "#Jay's Magic Patcher (www.jayxbox.com)\nsystem=Xbox\ngame-title=Rayman Arena\nregion=NTSC\n"
+             "version=55530003 (US-003)\nauthor=Someone\nnotes=test\n#Default.xbe - 16:9\n0x200:9090\n#Alt [-]\n0x210:01\n"; }
+    { std::ofstream f(dl / "Rayman Arena (720p Patch).ips", std::ios::binary);
+      const char ips[] = {'P','A','T','C','H',0,2,0x20,0,1,0x42,'E','O','F'};
+      f.write(ips, sizeof ips); }
+    { std::ofstream(dl / "README.md") << "notes"; }
+    { std::ofstream f(dl / "default.xbe", std::ios::binary); f.write(reinterpret_cast<const char*>(x.data()), std::streamsize(x.size())); }
+    std::string err;
+    CHECK(pdb::import_path(root.string(), dl.string(), err) == 2);
+    CHECK(fs::exists(root / "sources" / "import-patch_download" / "README.md"));
+    CHECK(!fs::exists(root / "sources" / "import-patch_download" / "default.xbe"));
+    CHECK(fs::exists(root / "sources" / "import-patch_download.source"));
+    CHECK(pdb::import_path(root.string(), (base / "nothing_here").string(), err) == -1);
+
+    pdb::Database db = pdb::scan(root.string());
+    CHECK(db.sources.size() == 1 && db.sources[0].license == "unknown" && db.sources[0].patches == 2);
+    CHECK(db.patches.size() == 2);
+    const pdb::PatchEntry* jmp = nullptr;
+    const pdb::PatchEntry* ips = nullptr;
+    for (const pdb::PatchEntry& e : db.patches) (e.fmt == Format::Jmp ? jmp : ips) = &e;
+    CHECK(jmp && jmp->title_id == tid && jmp->author == "Someone" && jmp->kind == "Widescreen" && jmp->records.size() == 2);
+    CHECK(jmp && jmp->records_default.size() == 2 && jmp->records_default[0] && !jmp->records_default[1]);
+    CHECK(ips && ips->game == "Rayman Arena" && ips->kind == "720p Patch");
+
+    auto c = pdb::for_title(db, tid, "Rayman Arena", &x);
+    CHECK(c.size() == 2);
+    for (const pdb::Candidate& k : c) {
+        const pdb::PatchEntry& e = db.patches[size_t(k.index)];
+        CHECK((e.fmt == Format::Jmp) == (k.how == pdb::Match::TitleId));
+        const auto r = pdb::try_patch(db, e, x, "default.xbe", {});
+        CHECK(r.applied);
+        if (e.fmt == Format::Ips) CHECK(r.message.find("unverified") == 0);
+    }
+    CHECK(pdb::for_title(db, 0x12345678u, "Something Else", &x).empty());
+
+    std::vector<pdb::Enabled> en(1);
+    en[0].path = ips->rel;
+    en[0].title_id = tid;
+    CHECK(pdb::save_enabled(root.string(), en, err));
+    auto back = pdb::load_enabled(root.string());
+    CHECK(back.size() == 1 && back[0].path == ips->rel && back[0].title_id == tid);
+
+    CHECK(pdb::remove_source(root.string(), "import-patch_download", err));
+    CHECK(pdb::scan(root.string()).patches.empty());
+    CHECK(!pdb::remove_source(root.string(), "../x", err));
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -1278,6 +1355,7 @@ int main() {
     test_title_alerts();
     test_gpu_fault();
     test_disc_set(dir);
+    test_patch_db(dir);
     test_media_control();
     test_power_watch();
     test_ui_script();
