@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <memory>
+#include <thread>
 #include <vector>
 
 #include "cpu/executor.hpp"
@@ -115,11 +117,69 @@ void test_executor_flush() {
     check(st.flushes == 1, "no second flush for the same kick");
 }
 
+// The GPU write guards (Executor::guard_gpu_writes, the deferred render
+// end): every access, from any thread, host code included, waits for the
+// guarded serial first; other protection changes keep the guard.
+void test_gpu_write_guards() {
+    std::printf("Executor: pages the GPU still writes are guarded against every access\n");
+    auto exec = std::make_unique<Executor>();
+    exec->xbox = true;
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    // (The wait hook stands for the GPU: once it returns, serial is done.)
+    struct Gpu {
+        std::atomic<uint64_t> done{0};
+        std::atomic<int> waits{0};
+        static void wait(void* u, uint64_t serial) {
+            auto* g = static_cast<Gpu*>(u);
+            g->waits.fetch_add(1);
+            if (g->done.load() < serial) g->done.store(serial);
+        }
+    } gpu;
+    exec->gpu_guard_wait = &Gpu::wait;
+    exec->gpu_guard_user = &gpu;
+    std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0);
+    auto set = [&](uint32_t pa) { bits[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7)); };
+    set(0x300000u); set(0x301000u); set(0x305000u);
+    std::memcpy(exec->phys + 0x300010u, "\x22\x22\x22\x22", 4);
+    std::memcpy(exec->phys + 0x301020u, "\x33\x33\x33\x33", 4);
+    check(exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, 5), "guarded");
+    check(exec->gpu_write_guarded(0x300000u) && exec->gpu_write_guarded(0x305FFFu) && !exec->gpu_write_guarded(0x302000u),
+          "the pages set, no others");
+    uint32_t v = 0;
+    std::memcpy(&v, exec->phys + 0x300010u, 4);   // (a host-code read: faults, waits)
+    check(gpu.waits == 1 && gpu.done == 5 && v == 0x22222222u, "a read waits for the serial, then reads");
+    check(!exec->gpu_write_guarded(0x300000u) && exec->gpu_write_guarded(0x301000u), "only that page is lifted");
+    std::memcpy(&v, exec->phys + 0x300014u, 4);
+    check(gpu.waits == 1, "the lifted page: no more waits");
+    // A RAM watch armed on a guarded page keeps it guarded.
+    exec->watch_ram_writes(0x301000u, 16);
+    std::thread t([&] { uint32_t w; std::memcpy(&w, exec->phys + 0x301020u, 4); v = w; });   // another thread
+    t.join();
+    check(gpu.waits == 2 && v == 0x33333333u, "a watch does not lift the guard; another thread's read waits too");
+    check(exec->ram_write_watched(0x301000u), "the watch is back after the guard");
+    // A host write (prepare_host_write) waits first.
+    exec->prepare_host_write(0x305000u, 8);
+    check(gpu.waits == 3 && !exec->gpu_write_guarded(0x305000u), "a host write waits first");
+    std::memcpy(exec->phys + 0x305000u, "\x55\x55\x55\x55", 4);
+    std::memcpy(&v, exec->phys + 0x305000u, 4);
+    check(v == 0x55555555u, "then lands");
+    check(exec->gpu_guards_.load() == 0 && exec->gpu_guard_faults.load() == 3, "no guard left; three waits");
+    // A code page among them: refused, nothing guarded.
+    std::fill(bits.begin(), bits.end(), 0);
+    exec->protect_code_page(0x400000u);
+    set(0x400000u); set(0x401000u);
+    check(!exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, 6) && !exec->gpu_write_guarded(0x401000u),
+          "a code page among them: refused");
+}
+
 }  // namespace
 
 int main() {
     test_watch_sources();
     test_executor_flush();
+    test_gpu_write_guards();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");
     return 0;

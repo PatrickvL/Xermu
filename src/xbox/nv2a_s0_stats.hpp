@@ -120,10 +120,12 @@ struct Nv2aS0Stats {
         RT_STORE,     // a CPU-thread store into a RAM-watched page while jobs are pending
         RT_RDI,       // a PGRAPH RDI access (the parser's vertex constants)
         RT_STORE_VTX, // a store into a page only vertex fetches read: its parse (the vertex arena)
+        RT_GPU,       // GPU work a render left running (XERMU_VK_DEFER_DRAIN=1): a store, barrier or RDI write
+        RT_GUARD,     // the same: an access (any thread) to a page that work writes (Executor::guard_gpu_writes)
         RT_N
     };
     static const char* rt_wait_name(uint32_t c) {
-        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx"};
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard"};
         return c < RT_N ? n[c] : "?";
     }
     S0Counter rt_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];

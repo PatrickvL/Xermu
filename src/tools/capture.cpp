@@ -847,6 +847,9 @@ int capture_main(int argc, char** argv) {
            (unsigned long long)sys.exec->ram_watch_faults.load());
     printf("[capture] GPU write flushes: %llu (CPU stores that ran the pending push buffer first)\n",
            (unsigned long long)sys.hw->nv2a.write_flushes);
+    if (sys.exec->gpu_guard_pages_set.load())
+        printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
+               (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());
     printf("[capture] RAM protection: %llu mprotect calls (%llu page calls unmerged); watch faults: %llu flush, "
            "%llu gpu-read lift, %llu other\n",
            (unsigned long long)sys.exec->mprotect_calls.load(), (unsigned long long)sys.exec->mprotect_pages.load(),

@@ -486,8 +486,11 @@ struct Executor {
             user_host_va_[(pa + o) >> 12] = (va + o) | 1u;
             // Protected in RAM's own views now: here too.
             if ((is_code_page(pa + o) && !is_self_check_page(pa + o)) || ram_write_watched(pa + o) ||
-                watch_armed((pa + o) & ~0xFFFu)) {
-                platform::protect_pages(static_cast<uint8_t*>(fastmem_window.base) + va + o, 0x1000, false);
+                watch_armed((pa + o) & ~0xFFFu) || gpu_write_guarded(pa + o)) {
+                if (gpu_write_guarded(pa + o))
+                    platform::protect_pages_none(static_cast<uint8_t*>(fastmem_window.base) + va + o, 0x1000);
+                else
+                    platform::protect_pages(static_cast<uint8_t*>(fastmem_window.base) + va + o, 0x1000, false);
                 mprotect_calls.fetch_add(1, std::memory_order_relaxed);
                 mprotect_pages.fetch_add(1, std::memory_order_relaxed);
             }
@@ -562,6 +565,9 @@ struct Executor {
     // RAM pages [first, first + count) (page numbers): protect_views_run;
     // ram_watch_mutex_ held.  Adjacent VPNs changing the same way share one call.
     void vwin_protect_run(uint32_t first, uint32_t count, bool writable);
+    // protect_views_run without the GPU write guards' exception: mode 0
+    // read-only, 1 read-write, 2 no access.
+    void protect_views_run_raw(uint32_t first, uint32_t count, int mode);
     // The soft TLB and the mapped pages together.
     void tlb_flush_all() { tlb.flush(); if (vwin_on()) vwin_flush_all(); }
     void tlb_flush_va(uint32_t va) { tlb.flush_va(va); if (vwin_on()) vwin_flush_va(va); }
@@ -892,6 +898,7 @@ struct Executor {
     // (Pages only vertex fetches read: the parse flush, gpu_flush_parse,
     // unless another watched page needs the full one.)
     void gpu_flush_before_store(uint32_t pa, uint32_t size) {
+        gpu_guard_range(pa, size);
         if (!gpu_flush_wanted || !size) return;
         bool any = false, full = !gpu_flush_parse;
         for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
@@ -908,6 +915,32 @@ struct Executor {
         }
         if (full) gpu_flush(gpu_flush_user);
     }
+    // Pages the GPU writes with its work still running (the NV2A renderer's
+    // deferred render end, XERMU_VK_DEFER_DRAIN=1): no access through any
+    // view until that work is done.  Any thread's access faults, waits for
+    // the GPU (gpu_guard_wait) and lifts the guard (gpu_guard_fault); a host
+    // write (prepare_host_write, gpu_flush_before_store) does the same
+    // first.  ram_gpu_guard_[n]: the GPU serial to wait for (0: none).
+    // guard_gpu_writes: the pages set in page_bits (bit p of byte p / 8),
+    // all with `serial`; false (nothing guarded) where it cannot: paged
+    // fastmem, no wait hook, a code page among them.
+    bool guard_gpu_writes(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
+    bool gpu_write_guarded(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return n < MAX_GUEST_RAM_SIZE / 4096 && ram_gpu_guard_[n].load(std::memory_order_acquire) != 0;
+    }
+    bool gpu_guard_fault(uint32_t pa);   // waits and lifts; false: the page is not guarded
+    void gpu_guard_range(uint32_t pa, uint32_t size) {
+        if (!gpu_guards_.load(std::memory_order_acquire) || !size) return;
+        for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
+            if (gpu_write_guarded(p)) gpu_guard_fault(p);
+    }
+    void (*gpu_guard_wait)(void* user, uint64_t serial) = nullptr;   // any thread
+    void* gpu_guard_user = nullptr;
+    std::atomic<uint64_t> ram_gpu_guard_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    std::atomic<uint32_t> gpu_guards_{0};          // pages guarded now
+    std::atomic<uint64_t> gpu_guard_faults{0};     // accesses that met a guard
+    std::atomic<uint64_t> gpu_guard_pages_set{0};  // pages guarded (each time)
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary

@@ -391,23 +391,66 @@ void Nv2aVkRenderer::use_state_slot(uint32_t s) {
     texcache.set_slot(state_slot);
 }
 
+// Any thread: GPU work a render left in flight (defer_drain).
+bool Nv2aVkRenderer::gpu_pending_mt() {
+    const uint64_t s = gpu_deferred_serial.load(std::memory_order_acquire);
+    if (!s || gpu_done_mt.load(std::memory_order_acquire) >= s) return false;
+    if (!timeline.sem || gpu_fault::device_lost()) return false;
+    uint64_t v = 0;
+    if (vkGetSemaphoreCounterValue(device, timeline.sem, &v) != VK_SUCCESS) return false;
+    uint64_t d = gpu_done_mt.load(std::memory_order_relaxed);
+    while (v > d && !gpu_done_mt.compare_exchange_weak(d, v, std::memory_order_acq_rel)) {}
+    return v < s;
+}
+
+void Nv2aVkRenderer::wait_gpu_mt(uint64_t serial) {
+    if (!serial || gpu_done_mt.load(std::memory_order_acquire) >= serial || !timeline.sem) return;
+    uint64_t v = 0;
+    if (vkGetSemaphoreCounterValue(device, timeline.sem, &v) != VK_SUCCESS || v < serial) {
+        mt_waits.fetch_add(1, std::memory_order_relaxed);
+        VkSemaphoreWaitInfo wi = {};
+        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &timeline.sem;
+        wi.pValues = &serial;
+        for (uint32_t slice = 1; !gpu_fault::device_lost(); ++slice) {
+            const VkResult wr = vkWaitSemaphores(device, &wi, 2'000'000'000ull);
+            if (wr == VK_TIMEOUT) {
+                gpu_fault::report_fence_timeout("NV2A renderer timeline semaphore (deferred work)", 2.0 * slice);
+                if (gpu_fault::fence_wait_gives_up("the NV2A renderer's vkWaitSemaphores", 2.0 * slice)) break;
+                continue;
+            }
+            if (wr == VK_ERROR_DEVICE_LOST) gpu_fault::report_device_lost("the NV2A renderer's vkWaitSemaphores");
+            break;
+        }
+        v = serial;
+    }
+    uint64_t d = gpu_done_mt.load(std::memory_order_relaxed);
+    while (v > d && !gpu_done_mt.compare_exchange_weak(d, v, std::memory_order_acq_rel)) {}
+}
+
 void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
-    if (!state_base) return;
-    const size_t off = static_cast<const uint8_t*>(field) - state_base;
+    wait_gpu_idle_mt();   // (writes every slot: none may be in flight)
+    if (!state_base || !state_ptr) return;
+    // (The current slot's field: slot 0's, or another's after a deferred
+    // render end.)
+    const uint8_t* cur = static_cast<const uint8_t*>(state_ptr);
+    const size_t off = static_cast<const uint8_t*>(field) - cur;
     const uint32_t dw = uint32_t(off / 4), n = uint32_t((off + bytes + 3) / 4 - off / 4);
     if (off >= GpuBufferLayout::TOTAL_SIZE) return;
-    const uint32_t* from = reinterpret_cast<const uint32_t*>(state_base);
+    const uint32_t* from = reinterpret_cast<const uint32_t*>(cur);
     cpu_parser.poke(from, dw, n);
-    for (uint32_t s = 1; s < state_slots; ++s)
-        std::memcpy(slot_base(s) + size_t(dw) * 4, from + dw, size_t(n) * 4);
+    for (uint32_t s = 0; s < state_slots; ++s)
+        if (s != state_slot) std::memcpy(slot_base(s) + size_t(dw) * 4, from + dw, size_t(n) * 4);
 }
 
 void Nv2aVkRenderer::vsh_const_write(uint32_t dword, uint32_t value) {
     if (!state_base || dword >= VSH_CONST_DWORDS) return;
+    wait_gpu_idle_mt();   // (writes every slot: none may be in flight)
     const uint32_t dw = VSH_CONST_DWORD + dword;
     for (uint32_t s = 0; s < state_slots; ++s)
-        reinterpret_cast<uint32_t*>(state_base + s * state_stride)[dw] = value;
-    cpu_parser.poke(reinterpret_cast<const uint32_t*>(state_base), dw, 1);   // (slot 0, as ctl_written)
+        reinterpret_cast<uint32_t*>(slot_base(s))[dw] = value;
+    cpu_parser.poke(reinterpret_cast<const uint32_t*>(state_ptr), dw, 1);   // (the current slot, as ctl_written)
 }
 
 // The vertex pre-transform records (see vxf_buffer).  Without them (off, or
@@ -446,6 +489,7 @@ bool Nv2aVkRenderer::create_vxf_buffer() {
 }
 
 void Nv2aVkRenderer::reset_state() {
+    wait_gpu_idle_mt();   // (a deferred render end's work: done first)
     if (state_base) {
         use_state_slot(0);
         for (uint32_t s = 0; s < state_slots; ++s) power_on_state(slot_base(s));
@@ -1744,6 +1788,12 @@ void Nv2aVkRenderer::destroy() {
                     (unsigned long long)a.attrs_full, (unsigned long long)a.attrs_hazard, (unsigned long long)a.attrs_odd,
                     (unsigned long long)(a.bytes >> 20), (unsigned long long)a.spans, (unsigned long long)a.reused,
                     a.max_batch_bytes >> 10);
+        if (defer_stats.deferred || defer_stats.drained || defer_stats.refused)
+            xlog::print(xlog::Level::info, "[nv2a_vk] deferred render end: renders %llu, left in flight %llu, "
+                        "drained (refused %llu) %llu; other threads' GPU waits %llu\n",
+                        (unsigned long long)defer_stats.renders, (unsigned long long)defer_stats.deferred,
+                        (unsigned long long)defer_stats.refused, (unsigned long long)defer_stats.drained,
+                        (unsigned long long)mt_waits.load());
         static const char* const names[SLOT_REGIONS] = { "pgraph", "ctl", "draw_cmd", "draw_state", "vs_program",
                                                          "draw_ext", "immediate", "scratch", "vstate", "texrec" };
         const uint64_t nb = std::max<uint64_t>(t.batches, 1);
@@ -2198,6 +2248,16 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     }
     if (pipeline_build_failed.load(std::memory_order_relaxed)) return;
     s0_renders.add();
+    // A deferred render end left another state slot current (defer_drain);
+    // a render that does not keep that up: slot 0 again, the GPU idle.
+    if (state_slot != 0 && (!defer_drain || !cpu_pusher)) {
+        wait_gpu_idle_mt();
+        if (cpu_parser.host_state()) {
+            slot_sync.sync(0, cpu_parser.host_state());
+            slot_sync.copy_ranges(state_slot, 0, cpu_parser.refresh, cpu_parser.refresh_n);
+        }
+        use_state_slot(0);
+    }
     PfifoControlBlock* c = ctl();
     c->dma_put     = regs.dma_put;
     c->dma_get     = regs.dma_get;
@@ -2227,6 +2287,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
+    ++defer_stats.renders;
+    // Deferred GPU work (defer_drain) while this render is not one that
+    // keeps it in flight: done first (the arena masks below, the GPU
+    // parser's state).  (Its flights complete at the drain further down.)
+    const bool defer = defer_drain && cpu_pusher && timeline.sem && state_slots >= 3 && !ram_mirror &&
+                       submit_depth >= 2 && raster && guard_writes;
+    if (!defer) wait_gpu_idle_mt();
     // The GPU parser's batches take no vertex arena: none of a CPU parser
     // batch's masks may stay.  (The device is idle between renders.)
     if (!cpu_pusher && arena_masks_set) {
@@ -2253,7 +2320,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // slices, logging the first overrun, until the work finishes or the
     // device is lost.  Each submission signals its serial on the timeline
     // semaphore (when there is one) and its slot's fence (GpuTimeline).
-    uint64_t sub_serial[SUBMIT_SLOTS] = {};   // the submission slots' serials
+    uint64_t (&sub_serial)[SUBMIT_SLOTS] = sub_serial_;   // the submission slots' serials
     // The S0 split (nv2a_wait_stats.hpp): what the next submission carries,
     // and why the next wait is needed.  Counters only.
     uint32_t s0_kind = NS_RT_INIT, s0_cause = NW_RT_INIT;
@@ -2430,7 +2497,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // occlusion count, the texture cache's RAM hash and host image changes;
     // and render()'s end, which also brings slot 0 up to date.
     const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster;
-    bool zpass_pending = false;   // a queued batch counts ZPASS pixels
+    bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
         cpu_parser.hazard.active = false;
         if (hz_marked) {
@@ -2511,15 +2578,15 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     double raster_ns = -1, parse_ns = -1, total_ns = -1;
     bool raster_marked = false;
     uint32_t ts_base = 0;   // the recording slot's first timestamp
-    struct Flight {
-        bool busy = false, split = false;
-        bool draw_stamped = false;    // timestamp 3: its draws' start (see draw_stamp_query)
-        uint32_t kind = NS_RT_INIT;   // (S0: what it carries)
-        uint32_t taken = 0;   // a raster part's list vertices (0: not a raster part)
-        DrawRange range;
-    };
-    Flight flight[SUBMIT_SLOTS];
-    uint32_t next_slot = 0;
+    using Flight = RenderFlight;
+    Flight (&flight)[SUBMIT_SLOTS] = flights_;
+    uint32_t& next_slot = next_slot_;
+    // (Nothing left in flight by the last render: as from a fresh start.)
+    const bool leftover = [&] { for (const Flight& o : flight) if (o.busy) return true; return false; }();
+    if (!leftover) {
+        next_slot = 0;
+        for (uint64_t& v : slot_serial_) v = 0;
+    }
     auto raster_done = [&] {
         if (!submit_ts_pool) return;
         vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, ts_base + 1);
@@ -2830,6 +2897,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                         c->stat_draws, c->stat_methods, c->stat_batches);
     };
 
+    // (What the last render left in flight, when this one does not keep it
+    // so: its bookkeeping; the GPU is done with it, see wait_gpu_idle_mt.)
+    if (leftover && !(slotted && defer)) { s0_cause = NW_RENDER_END; drain(); }
     if (cpu_pusher) {
         // The CPU parses one batch (one dispatch's worth: the loop budget
         // is off), then the GPU runs its raster passes, if any.  With one
@@ -2841,7 +2911,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // the first dispatch takes slot 0 whole, so is every block of the
         // others stale.  (Between renders slot 0 is the current one.)
         if (state_slots > 1 && !cpu_parser.host_state()) slot_sync.all_stale(state_slot);
-        uint64_t slot_serial[MAX_STATE_SLOTS] = {};   // each state slot's last submission
+        uint64_t (&slot_serial)[MAX_STATE_SLOTS] = slot_serial_;   // each state slot's last submission
         // The waits the parse and the texture cache may need (see slotted).
         auto parser_drain = [&](bool write) {
             ++(write ? slot_stats.drain_ram_write : slot_stats.drain_ram_read);
@@ -2874,6 +2944,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             texcache.hooks.images = [](void* u) { (*static_cast<Ctx*>(u)->images)(); };
             texcache.hooks.gpu_read = [](void* u, uint32_t pa, uint32_t size) { (*static_cast<Ctx*>(u)->read)(pa, size); };
             texcache.slots_active = true;
+            // (Batches a deferred render end left queued: what they write.)
+            cpu_parser.hazard.active = hz_marked && any_busy();
         }
         // The next state slot: its last batch done, its stale blocks from
         // the host copy, the control fields others write from the current
@@ -2925,20 +2997,41 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // arrays copied; what follows waits for the GPU.)
         if (parsed_hook && c->status != 1) parsed_hook(parsed_user);
         if (slotted) {
-            // All done; slot 0 the current one again, up to date.
-            s0_cause = NW_RENDER_END;
-            drain();
-            zpass_pending = false;
-            if (cpu_parser.host_state()) {
-                slot_sync.sync(0, cpu_parser.host_state());
-                slot_sync.copy_ranges(state_slot, 0, cpu_parser.refresh, cpu_parser.refresh_n);
+            // All done; slot 0 the current one again, up to date.  Deferred
+            // (defer): the queued work stays in flight, the RAM it writes
+            // guarded (unless refused), and the next state slot becomes the
+            // current one, as between two batches of a render: switch_slot
+            // waits for that slot's last batch (and a pending occlusion
+            // count), so the current slot is never in flight between renders.
+            bool deferred = false;
+            if (defer && any_busy() && !gpu_fault::device_lost() && cpu_parser.host_state()) {
+                if (!hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted)) {
+                    gpu_deferred_serial.store(timeline.submitted, std::memory_order_release);
+                    deferred = true;
+                    ++defer_stats.deferred;
+                    switch_slot((state_slot + 1) % state_slots);
+                } else {
+                    ++defer_stats.refused;
+                }
             }
-            use_state_slot(0);
-            c = ctl();
+            if (!deferred) {
+                s0_cause = NW_RENDER_END;
+                drain();
+                zpass_pending = false;
+                if (defer) ++defer_stats.drained;
+            }
+            if (!deferred) {
+                if (cpu_parser.host_state()) {
+                    slot_sync.sync(0, cpu_parser.host_state());
+                    slot_sync.copy_ranges(state_slot, 0, cpu_parser.refresh, cpu_parser.refresh_n);
+                }
+                use_state_slot(0);
+                c = ctl();
+            }
             cpu_parser.hazard = {};
             texcache.hooks = {};
             texcache.slots_active = false;
-            hz_clear();
+            if (!deferred) hz_clear();
         }
     } else if (pipelined_raster && raster) {
         // Every iteration with the CPU-known draw count (see

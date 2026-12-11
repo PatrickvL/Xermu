@@ -1114,6 +1114,43 @@ private:
     // the first from its list vertex `head`, the last up to list vertex
     // `tail_end` (~0u: all of it).
     struct DrawRange { uint32_t first = 0, count = 0, head = 0, tail_end = ~0u; };
+    // The submissions in flight (render()); members so that, with the
+    // deferred render end (defer_drain), they stay in flight from one
+    // render() to the next.
+    struct RenderFlight {
+        bool busy = false, split = false;
+        bool draw_stamped = false;    // timestamp 3: its draws' start (see draw_stamp_query)
+        uint32_t kind = 0;            // (S0: what it carries)
+        uint32_t taken = 0;           // a raster part's list vertices (0: not a raster part)
+        DrawRange range;
+    };
+    RenderFlight flights_[SUBMIT_SLOTS];
+    uint64_t sub_serial_[SUBMIT_SLOTS] = {};          // the submission slots' serials
+    uint32_t next_slot_ = 0;
+    uint64_t slot_serial_[MAX_STATE_SLOTS] = {};      // each state slot's last submission
+    bool zpass_pending_ = false;                      // a queued batch counts ZPASS pixels
+public:
+    // XERMU_VK_DEFER_DRAIN=1 (the render thread's lag model sets this, see
+    // Nv2aLagModelT::install): a CPU-parser render() ends without waiting
+    // for its GPU work.  Its batches parse into state slots 1.. only, so
+    // slot 0, the current one between renders, is never in flight; the RAM
+    // pages the queued work writes (clears, surface stores) are handed to
+    // guard_writes (Executor::guard_gpu_writes: no access until the work is
+    // done) with the last serial.  Without a timeline semaphore, three state
+    // slots, or when guard_writes refuses: render() drains as before.
+    bool defer_drain = false;
+    bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
+    void* guard_user = nullptr;
+    // The last serial a render() left in flight (0: none), and the latest
+    // known done; any thread (the CPU thread's waits, the fault handler).
+    std::atomic<uint64_t> gpu_deferred_serial{0};
+    std::atomic<uint64_t> gpu_done_mt{0};
+    bool gpu_pending_mt();
+    void wait_gpu_mt(uint64_t serial);
+    void wait_gpu_idle_mt() { if (const uint64_t s = gpu_deferred_serial.load(std::memory_order_acquire)) wait_gpu_mt(s); }
+    struct DeferStats { uint64_t renders = 0, deferred = 0, drained = 0, refused = 0; } defer_stats;
+    std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
+private:
     // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
     // slots); surface_load / surface_store: whether the raster passes begin
     // with the clear and load passes and end with the store (a later part

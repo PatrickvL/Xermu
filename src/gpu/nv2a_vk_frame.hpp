@@ -488,7 +488,11 @@ struct Nv2aLagModelT {
     // lets go of the machine's RAM).  Their effects stay pending.
     void stop_thread() {
         worker.stop();
-        if (r) { r->parsed_hook = nullptr; r->parsed_user = nullptr; }
+        if (r) {
+            r->parsed_hook = nullptr; r->parsed_user = nullptr;
+            r->wait_gpu_idle_mt();   // (deferred render ends: their GPU work)
+            r->defer_drain = false;
+        }
     }
 
     // CPU thread: wait until render thread job `job_seq` is done.
@@ -517,6 +521,34 @@ struct Nv2aLagModelT {
     }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
+    // XERMU_VK_DEFER_DRAIN=1 (with the render thread): render() leaves its
+    // GPU work in flight (Nv2aVkRenderer::defer_drain).
+    static bool defer_drain_from_env() {
+        const char* e = getenv("XERMU_VK_DEFER_DRAIN");
+        return e && e[0] == '1';
+    }
+    // CPU thread: the GPU work the renders left in flight is done (after
+    // sync(): the jobs that left it).
+    void wait_gpu(Nv2aS0Stats::RtWait cause) {
+        if (!threaded || !r->gpu_pending_mt()) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        r->wait_gpu_idle_mt();
+        nv->s0.rt_waits[cause].v.fetch_add(1, std::memory_order_relaxed);
+        nv->s0.rt_wait_ns[cause].v.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 std::chrono::steady_clock::now() - t0).count()),
+                                             std::memory_order_relaxed);
+    }
+    // Any thread (the fault handler): GPU serial `serial` is done.
+    static void guard_wait(void* u, uint64_t serial) {
+        auto* m = static_cast<Nv2aLagModelT*>(u);
+        if (m->r->gpu_done_mt.load(std::memory_order_acquire) >= serial) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        m->r->wait_gpu_mt(serial);
+        m->nv->s0.rt_waits[Nv2aS0Stats::RT_GUARD].v.fetch_add(1, std::memory_order_relaxed);
+        m->nv->s0.rt_wait_ns[Nv2aS0Stats::RT_GUARD].v.fetch_add(
+            uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
+            std::memory_order_relaxed);
+    }
 
     // The scanner's state from the parser's control block (the CPU thread
     // owns both while the render thread is off; with it, only while no job
@@ -853,6 +885,7 @@ struct Nv2aLagModelT {
     void barrier() {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
+        wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
         valid = false;
     }
 };
@@ -918,13 +951,38 @@ struct PusherSync {
                     if (m->r->vertex_arena_on) m->sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
-            if (set_flush)
+            // XERMU_VK_DEFER_DRAIN=1: renders leave their GPU work in
+            // flight.  A store into a page it reads waits for it too (after
+            // the jobs); the pages it writes are guarded against every
+            // access (Executor::guard_gpu_writes, Nv2aLagModelT::guard_wait).
+            const bool defer = Nv2aLagModel::defer_drain_from_env() && set_flush && set_guard;
+            if (set_flush && !defer)
                 set_flush(const_cast<void*>(exec_ptr),
                           [](void* u) { return static_cast<Nv2aLagModel*>(u)->jobs_pending(); },
                           [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); },
                           flush_parse, lag.get());
-            xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s\n",
-                        set_flush ? "" : "; no RAM watch: stores do not wait for it");
+            if (defer) {
+                set_flush(const_cast<void*>(exec_ptr),
+                          [](void* u) {
+                              auto* m = static_cast<Nv2aLagModel*>(u);
+                              return m->jobs_pending() || m->r->gpu_pending_mt();
+                          },
+                          [](void* u) {
+                              auto* m = static_cast<Nv2aLagModel*>(u);
+                              m->sync(Nv2aS0Stats::RT_STORE);
+                              m->wait_gpu(Nv2aS0Stats::RT_GPU);
+                          },
+                          flush_parse, lag.get());
+                set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, lag.get());
+                renderer->guard_user = const_cast<void*>(exec_ptr);
+                renderer->guard_writes = guard_exec;
+                renderer->defer_drain = true;
+            } else if (Nv2aLagModel::defer_drain_from_env()) {
+                xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_DEFER_DRAIN=1 needs the RAM watch: off\n");
+            }
+            xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s%s\n",
+                        set_flush ? "" : "; no RAM watch: stores do not wait for it",
+                        renderer->defer_drain ? "; deferred render end (XERMU_VK_DEFER_DRAIN=1)" : "");
         }
     }
     // A barrier (a capture): the pending effects commit now (the render
@@ -936,6 +994,10 @@ struct PusherSync {
     // The render thread has run every input so far (no commit): before the
     // CPU thread reads or writes the parser's state.
     void lag_sync(Nv2aS0Stats::RtWait cause) { if (lag && lag->threaded) lag->sync(cause); }
+    // The executor's GPU write guards (install_write_flush): the wait hook,
+    // and guard_gpu_writes for the renderer.
+    void (*set_guard)(void* exec, void (*wait)(void*, uint64_t), void* user) = nullptr;
+    bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
     void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
                       void* user) = nullptr;
@@ -996,6 +1058,14 @@ struct PusherSync {
             ex->gpu_flush_parse = flush_parse;
             ex->gpu_flush_user = user;
             ex->gpu_flush_inline = true;
+        };
+        set_guard = [](void* x, void (*wait)(void*, uint64_t), void* user) {
+            auto* ex = static_cast<Exec*>(x);
+            ex->gpu_guard_user = user;
+            ex->gpu_guard_wait = wait;
+        };
+        guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
+            return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);
         };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).

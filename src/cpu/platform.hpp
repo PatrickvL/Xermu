@@ -73,6 +73,16 @@ inline void protect_pages(void* p, size_t size, bool writable) {
 #endif
 }
 
+// No access at all (a page the GPU still writes: Executor::guard_gpu_writes).
+inline void protect_pages_none(void* p, size_t size) {
+#ifdef _WIN32
+    DWORD old_prot;
+    VirtualProtect(p, size, PAGE_NOACCESS, &old_prot);
+#else
+    mprotect(p, size, PROT_NONE);
+#endif
+}
+
 inline void free_ram(void* p, size_t size) {
 #ifdef _WIN32
     (void)size;

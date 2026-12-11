@@ -22,6 +22,7 @@
 //    commits nothing; stop_thread() finishes the queued jobs.
 // 4. A job that disagrees with the scanner: counted, and the next input
 //    starts over from what the parser committed.
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -124,6 +125,12 @@ struct ParserRenderer {
     void (*parsed_hook)(void* user) = nullptr;
     void* parsed_user = nullptr;
     uint64_t parsed_calls = 0;
+    // (Nv2aVkRenderer's deferred render end: none here.)
+    bool defer_drain = false;
+    std::atomic<uint64_t> gpu_done_mt{0};
+    bool gpu_pending_mt() { return false; }
+    void wait_gpu_mt(uint64_t) {}
+    void wait_gpu_idle_mt() {}
 
     PfifoControlBlock* ctl() {
         return reinterpret_cast<PfifoControlBlock*>(reinterpret_cast<uint8_t*>(state.data()) + GpuBufferLayout::CTL_OFFSET);
