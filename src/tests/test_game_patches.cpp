@@ -1,5 +1,11 @@
 // test_game_patches.cpp — the .JMP parser and applier (src/xbox/hle/game_patches.hpp).
 #include "xbox/hle/game_patches.hpp"
+#include "xbox/hle/game_patch_boot.hpp"
+#include "vfs/disc.hpp"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 
 #include <cstdio>
 #include <cstring>
@@ -244,11 +250,87 @@ static void test_enabled() {
     CHECK(v[1].path == "/abs/y.JMP" && v[1].sel.enable.empty());
 }
 
+// Guest-kernel boots: the DVD image overlay (game_patch_boot.hpp).
+static void test_disc_overlay() {
+    printf("=== disc overlay ===\n");
+    namespace fs = std::filesystem;
+    // diff_runs / OverlayFile on their own.
+    std::vector<uint8_t> a(64, 0), b = a;
+    b[3] = 1; b[10] = 2; b[60] = 3;
+    auto runs = xbox::diff_runs(a, b, 8);
+    CHECK(runs.size() == 2 && runs[0].first == 3 && runs[0].second.size() == 8 && runs[1].first == 60);
+    std::map<uint64_t, std::vector<uint8_t>> m;
+    for (auto& r : runs) m[100 + r.first] = r.second;
+    std::vector<uint8_t> base(256, 0xEE);
+    xbox::OverlayFile o(std::make_shared<vfs::MemFile>(base), m);
+    std::vector<uint8_t> got(20);
+    CHECK(o.read(95, got.data(), got.size()) == 20);
+    CHECK(got[0] == 0xEE && got[8] == 1 && got[9] == 0 && got[15] == 2 && got[16] == 0xEE);
+
+    // A disc built from a folder holding the title, with a patch enabled.
+    const fs::path tmp = fs::temp_directory_path() / ("xermu_test_patches_" + std::to_string(::time(nullptr)) + "_" + std::to_string(rand()));
+    fs::create_directories(tmp / "disc");
+    fs::create_directories(tmp / "patches");
+    std::vector<uint8_t> x = make_xbe(0x4D530064u);
+    x.resize(0x3000, 0x11);
+    { std::ofstream f(tmp / "disc" / "default.xbe", std::ios::binary); f.write(reinterpret_cast<const char*>(x.data()), std::streamsize(x.size())); }
+    { std::ofstream f(tmp / "disc" / "other.bin", std::ios::binary); f << "data"; }
+    { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#Default.xbe - 16:9\n0x200:9090\n0x2FF0:CAFE\n"; }
+    { std::ofstream(tmp / "patches" / "enabled.txt") << "p.jmp\n"; }
+#ifdef _WIN32
+    _putenv_s("XERMU_PATCH_DIR", (tmp / "patches").string().c_str());
+#else
+    setenv("XERMU_PATCH_DIR", (tmp / "patches").string().c_str(), 1);
+#endif
+    vfs::Disc disc;
+    std::string err;
+    CHECK(vfs::open_disc((tmp / "disc").string(), disc, err));
+    std::vector<std::string> said;
+    auto say = [&](const char* s) { said.push_back(s); };
+    vfs::FilePtr img = xbox::patch_disc_image(disc.image, say);
+    CHECK(img != disc.image && img->size() == disc.image->size());
+    xbe::XisoImage iso;
+    xbe::XisoImage::Entry e;
+    CHECK(iso.open(img, "disc", err) && iso.lookup("default.xbe", e) && e.size == x.size());
+    std::vector<uint8_t> back(e.size);
+    CHECK(iso.read(e, 0, back.data(), back.size()) == back.size());
+    std::vector<uint8_t> want = x;
+    want[0x200] = 0x90; want[0x201] = 0x90; want[0x2FF0] = 0xCA; want[0x2FF1] = 0xFE;
+    CHECK(back == want);
+    CHECK(!said.empty() && said.back().find("serves 1 patched XBE") != std::string::npos);
+
+    // A patch that grows the XBE cannot apply on a disc: the image stays.
+    { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#Grow\nAPPEND:0102\n"; }
+    said.clear();
+    CHECK(xbox::patch_disc_image(disc.image, say) == disc.image);
+    CHECK(!said.empty() && said.back().find("change the XBE's size") != std::string::npos);
+
+    // Another title's patch: the XBE is not even read whole.
+    { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=41430002\n#r\n0x200:90\n"; }
+    said.clear();
+    CHECK(xbox::patch_disc_image(disc.image, say) == disc.image && said.empty());
+    CHECK(!xbe::patches::may_apply((tmp / "patches").string(), 0x4D530064u));
+    CHECK(xbe::patches::may_apply((tmp / "patches").string(), 0x41430002u));
+
+    // Online: nothing applies.
+    { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:90\n"; }
+    {
+        xbox::OnlineSession net;
+        net.begin();
+        said.clear();
+        CHECK(xbox::patch_disc_image(disc.image, say) == disc.image);
+        CHECK(!said.empty() && said.back().find("off while the network is on") != std::string::npos);
+    }
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
 int main() {
     test_parse();
     test_apply();
     test_enabled();
     test_ips_bps();
+    test_disc_overlay();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");
     return 0;

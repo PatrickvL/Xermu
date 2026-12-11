@@ -23,7 +23,7 @@
 #include "xbox/nboxkrnl_paths.hpp"
 #include "xbox/nboxkrnl_keys.hpp"
 #include "xbox/cert_keys.hpp"
-#include "xbox/hle/game_patches.hpp"
+#include "xbox/hle/game_patch_boot.hpp"
 #include "xbox/online_session.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -720,20 +720,9 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     XboxOptions options = cfg.options;
     options.cycle_time = true;
     sys.hw = xbox_setup(*sys.exec, options);
-    // Community game patches the user enabled (game_patches.hpp), applied
+    // Community game patches the user enabled (game_patch_boot.hpp), applied
     // to the bytes read, never to the file; off while online.
-    {
-        const std::string dir = xbe::patches::default_patch_dir();
-        std::error_code ec;
-        const bool any = std::filesystem::exists(dir + "/enabled.txt", ec) || getenv("XERMU_PATCHES");
-        std::string why;
-        if (any && !online_safe_allows("Game patches", &why)) {
-            say(("[patch] " + why).c_str());
-        } else if (any) {
-            const std::string name = std::filesystem::path(xbe_path).filename().string();
-            xbe::patches::apply_enabled(xbe_data, name, dir, [&](const char* m) { say(m); });
-        }
-    }
+    apply_game_patches(xbe_data, std::filesystem::path(xbe_path).filename().string(), say);
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an
@@ -1192,7 +1181,9 @@ inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
         say(msg);
         return false;
     }
-    dvd.insert_disc(disc.image);
+    // Enabled game patches for the disc's XBEs, served over the image
+    // (game_patch_boot.hpp): a guest kernel reads them through ATAPI.
+    dvd.insert_disc(patch_disc_image(disc.image, say));
     snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", cfg.dvd_path.c_str(),
              disc.source != cfg.dvd_path ? " -> " : "", disc.source != cfg.dvd_path ? disc.source.c_str() : "",
              disc.built ? "Xbox disc built from the folder"
@@ -2134,6 +2125,10 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
     }
 
     // Initialize the I/O system (sets exec pointer, starts worker thread).
+    // Game patches for the XBEs it opens from the DVD device (game_patch_boot.hpp).
+    nbox.io.xbe_patcher = [](const std::string& name, std::vector<uint8_t>& bytes) {
+        return apply_game_patches(bytes, name, [](const char* m) { xlog::print(xlog::Level::info, "%s\n", m); }) > 0;
+    };
     nbox.io.init(sys.exec.get(), nbox.io.dvd_dir, nbox.io.hdd_dir);
 
     // ---- Host I/O ports ----

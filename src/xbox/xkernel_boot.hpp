@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -260,6 +261,9 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             say(msg);
             return false;
         }
+        // The enabled game patches for it (game_patch_boot.hpp); the disc's
+        // own XBEs are patched in the DVD drive (attach_dvd_image).
+        apply_game_patches(xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say);
     }
     const uint32_t xbe_pa = (exec.ram_size - xkernel::TOP_RESERVE - (uint32_t)xbe.size()) & ~0xFFFu;
     const uint32_t info_pa = xbe_pa - 0x1000;

@@ -639,6 +639,37 @@ inline bool read_text(const std::string& path, std::string& out) {
     return true;
 }
 
+// The enabled list: enabled.txt in `dir`, then $XERMU_PATCHES (';' separated).
+inline std::vector<Enabled> enabled_list(const std::string& dir) {
+    std::vector<Enabled> list;
+    std::string text;
+    if (read_text(dir + "/enabled.txt", text)) list = parse_enabled(text);
+    if (const char* e = getenv("XERMU_PATCHES"); e && *e) {
+        std::string s(e);
+        for (char& c : s) if (c == ';') c = '\n';
+        for (Enabled& x : parse_enabled(s)) list.push_back(std::move(x));
+    }
+    return list;
+}
+
+// Whether an enabled patch might be for title `title_id`: one bound to it,
+// a JMP naming it, or a BPS not bound to any title (its CRC32 decides).
+// Cheap (headers only), so that a disc's other XBEs are not read in vain.
+inline bool may_apply(const std::string& dir, uint32_t title_id) {
+    for (const Enabled& en : enabled_list(dir)) {
+        if (en.title_id) { if (en.title_id == title_id) return true; continue; }
+        const bool absolute = !en.path.empty() && (en.path[0] == '/' || (en.path.size() > 1 && en.path[1] == ':'));
+        std::string text;
+        if (!read_text(absolute ? en.path : dir + "/" + en.path, text)) continue;
+        if (text.compare(0, 4, "BPS1") == 0) return true;
+        if (text.find("Magic Patch") == std::string::npos) continue;   // an unbound IPS never applies
+        JmpFile f;
+        std::string err;
+        if (parse_jmp(text, f, err) && (!f.title_id || !*f.title_id || *f.title_id == title_id)) return true;
+    }
+    return false;
+}
+
 enum class Format : uint8_t { Unknown, Jmp, Ips, Bps };
 
 inline Format format_of(const std::string& path, const std::string& head) {
@@ -655,14 +686,8 @@ inline Format format_of(const std::string& path, const std::string& head) {
 // other titles are skipped quietly; `say` gets one line per patch tried.
 template <class Say>
 inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir, Say&& say) {
-    std::vector<Enabled> list;
+    const std::vector<Enabled> list = enabled_list(dir);
     std::string text;
-    if (read_text(dir + "/enabled.txt", text)) list = parse_enabled(text);
-    if (const char* e = getenv("XERMU_PATCHES"); e && *e) {
-        std::string s(e);
-        for (char& c : s) if (c == ';') c = '\n';
-        for (Enabled& x : parse_enabled(s)) list.push_back(std::move(x));
-    }
     struct Loaded { const Enabled* en; std::string path, data; Format fmt; };
     std::vector<Loaded> todo;
     for (const Enabled& en : list) {

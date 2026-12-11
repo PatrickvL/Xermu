@@ -28,6 +28,8 @@
 #include <atomic>
 #include <thread>
 #include <filesystem>
+#include <functional>
+#include <vector>
 #include <algorithm>
 #include <cassert>
 
@@ -210,6 +212,9 @@ struct FileInfo {
     std::fstream fs;
     std::string  relative_path;
     bool         is_directory = false;
+    // An XBE from the DVD device with game patches applied (xbe_patcher):
+    // reads come from here instead of the file.
+    std::shared_ptr<const std::vector<uint8_t>> patched;
 };
 
 // ---------------------------------------------------------------------------
@@ -221,6 +226,9 @@ struct IoSystem {
 
     // DVD directory (parent of XBE file).
     std::string dvd_dir;
+    // Applies the enabled game patches to an XBE opened from the DVD device
+    // (file name, bytes); true if it changed them (game_patch_boot.hpp).
+    std::function<bool(const std::string&, std::vector<uint8_t>&)> xbe_patcher;
 
     // HDD base directory (e.g. "data/hdd/").
     std::string hdd_dir;
@@ -641,6 +649,19 @@ private:
                         fi->fs.open(resolved, std::ios::in | std::ios::binary);
                     }
                 }
+                const std::string ext = fs::path(resolved).extension().string();
+                if (!is_dir && dev == DEV_CDROM && xbe_patcher && fi->fs.is_open() && fsize >= 0x200 &&
+                    fsize < (256u << 20) && (ext == ".xbe" || ext == ".XBE" || ext == ".Xbe")) {
+                    std::vector<uint8_t> bytes(static_cast<size_t>(fsize));
+                    fi->fs.seekg(0);
+                    fi->fs.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()));
+                    fi->fs.clear();
+                    if (fi->fs.gcount() == std::streamsize(bytes.size()) &&
+                        xbe_patcher(fs::path(resolved).filename().string(), bytes)) {
+                        req->info.file_size = static_cast<uint32_t>(bytes.size());
+                        fi->patched = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
+                    }
+                }
                 handle_map[dev][req->handle] = std::move(fi);
 
                 xlog::print(xlog::Level::info, "[io] opened %s handle=0x%08X path=%s\n",
@@ -788,6 +809,17 @@ private:
 
             if (!fs->is_open()) {
                 xlog::print(xlog::Level::info, "[io] read on directory handle 0x%08X\n", req->handle);
+                break;
+            }
+            if (const auto& pb = it->second->patched) {   // a patched XBE (process_open)
+                const uint64_t off = std::min<uint64_t>(uint64_t(req->offset), pb->size());
+                const size_t n = size_t(std::min<uint64_t>(req->size, pb->size() - off));
+                memcpy(req->buffer.get(), pb->data() + off, n);
+                req->info.header.status = STATUS_SUCCESS;
+                req->info.header.info   = static_cast<uint32_t>(n);
+                req->size = static_cast<uint32_t>(n);
+                if (dev == DEV_CDROM && req->offset == 0 && n >= 0x178 && !xbe_title_ready.load(std::memory_order_relaxed))
+                    extract_xbe_title_from_buffer(reinterpret_cast<const uint8_t*>(req->buffer.get()), n, it->second->relative_path);
                 break;
             }
             fs->seekg(req->offset);

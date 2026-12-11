@@ -1357,7 +1357,8 @@ struct App {
             blocked_relaunches = 0;
         }
         title_update_blocks_seen = 0;
-        auto log_fn = [&](const char* msg) { log(msg); };
+        // Boot messages also go to the log file / console, when on.
+        auto log_fn = [&](const char* msg) { log(msg); xlog::print(xlog::Level::info, "%s\n", msg); };
         bool ok = false;
         switch (l.kind) {
         case Launch::Kind::None: break;
@@ -2306,7 +2307,11 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     // archive) goes in as an XDVDFS image built from it.
     vfs::Disc disc;
     if (!vfs::open_disc(path, disc, err)) return false;
-    vfs::FilePtr image = disc.image;
+    // Enabled game patches go in through the drive: it serves the patched
+    // XBE bytes from an overlay (the files on disk stay untouched).
+    vfs::FilePtr image = xbox::patch_disc_image(disc.image, [](const char* m) {
+        xlog::print(xlog::Level::info, "%s\n", m);
+    });
     app->post([image](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.insert_disc(image); });
     return true;
 }
