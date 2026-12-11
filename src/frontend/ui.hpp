@@ -38,7 +38,14 @@ struct UiState {
     // ---- Model (set by main.cpp every frame) ----
     Settings*                       settings = nullptr;
     const std::vector<TitleEntry>*  library = nullptr;
-    std::vector<TitleEntry>         recent;            // resolved Settings::recent
+    std::vector<TitleEntry>         recent;            // resolved Settings::recent (gone ones: available false)
+    // After a scan (main.cpp): library folders and recent titles no longer
+    // on disk; the library offers to remove them until dismissed.
+    struct StaleView {
+        std::vector<std::string> dirs, recent;
+        bool dismissed = false;
+        bool any() const { return !dirs.empty() || !recent.empty(); }
+    } stale;
     // A library scan running in the background (main.cpp copies its
     // progress here every frame): a progress bar over the list.
     struct LibraryScanView {
@@ -163,6 +170,7 @@ struct UiState {
         bool browse_eeprom_key = false;
         bool browse_dvd = false;      // file dialog for the DVD drive's disc image
         bool rescan = false;
+        bool remove_stale = false;    // drop the library folders and recent titles that are gone
         bool cancel_unpack = false;   // stop unpacking the title from its archive
         bool back_to_title = false;   // close the library over the running title
         bool stop_title = false;      // stop the title (from the library over it)

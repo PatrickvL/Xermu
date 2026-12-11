@@ -112,9 +112,14 @@ std::vector<std::string> archive_discs(const std::string& path) {
 // listed afterwards (archive_discs: VFS paths, kept as they are, since a
 // path object would turn their "!/" into "!\\" on Windows).
 void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::string>& out,
-              std::vector<std::string>& archives_out, const ScanProgress* progress) {
+              std::vector<std::string>& archives_out, const ScanProgress* progress,
+              std::set<std::string>& walked) {
     if (progress && progress->cancel.load(std::memory_order_relaxed)) return;
     std::error_code ec;
+    // Each folder once: a link back up (or two roots that overlap) ends here.
+    const fs::path canon = fs::weakly_canonical(dir, ec);
+    if (!walked.insert(path_to_utf8(ec ? dir : canon)).second) return;
+    ec.clear();
     std::vector<fs::path> xbes, isos, archives, subdirs;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
@@ -139,7 +144,7 @@ void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::st
     for (const fs::path& a : archives) archives_out.push_back(host(a));
     if (depth >= max_depth) return;
     std::sort(subdirs.begin(), subdirs.end());
-    for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out, archives_out, progress);
+    for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out, archives_out, progress, walked);
 }
 
 // The key that finds a title listed twice (the same folder twice, or
@@ -156,6 +161,30 @@ std::string dedup_key(const std::string& f) {
 }
 
 } // namespace
+
+bool path_available(const std::string& path) {
+    std::error_code ec;
+    return fs::is_regular_file(path_from_utf8(vfs::parse_path(path).real_path), ec);
+}
+
+bool dir_available(const std::string& dir) {
+    std::error_code ec;
+    return fs::is_directory(path_from_utf8(dir), ec);
+}
+
+TitleEntry missing_entry(const std::string& path) {
+    TitleEntry e;
+    e.path = path;
+    e.available = false;
+    std::string trimmed = path;
+    while (!trimmed.empty() && (trimmed.back() == '/' || trimmed.back() == '\\')) trimmed.pop_back();
+    if (!trimmed.empty() && trimmed.back() == '!') trimmed.pop_back();
+    const std::string parent = vfs::parent_path(trimmed);
+    e.folder = vfs::filename(parent);
+    const std::string leaf = vfs::filename(trimmed);
+    e.title = lowered(leaf) == "default.xbe" && !e.folder.empty() ? e.folder : leaf;
+    return e;
+}
 
 TitleEntry make_entry(const std::string& xbe_path) {
     TitleEntry e;
@@ -276,12 +305,13 @@ std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int m
 
     // The walk: titles outside archives, and the archives.
     std::vector<std::string> found, archives;
+    std::set<std::string> walked;
     for (const std::string& d : dirs) {
         std::error_code ec;
         const fs::path root = path_from_utf8(d);
         if (!fs::is_directory(root, ec)) continue;
         at(d);
-        scan_dir(root, 0, max_depth, found, archives, progress);
+        scan_dir(root, 0, max_depth, found, archives, progress, walked);
     }
     if (progress) progress->total = int(found.size() + archives.size());
 
@@ -338,7 +368,7 @@ void LibraryScan::start(std::vector<std::string> dirs) {
     }
     job_ = std::make_shared<Job>();
     thread_ = std::thread([job = job_, dirs = std::move(dirs)] {
-        job->result = scan_library(dirs, 3, &job->progress);
+        job->result = scan_library(dirs, kScanAnyDepth, &job->progress);
         job->finished.store(true, std::memory_order_release);
     });
 }

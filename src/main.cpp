@@ -1089,10 +1089,36 @@ struct App {
             auto it = std::find_if(library.begin(), library.end(),
                                    [&](const frontend::TitleEntry& e) { return e.path == p; });
             if (it != library.end()) { ui.recent.push_back(*it); continue; }
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(frontend::path_from_utf8(p), ec))
-                ui.recent.push_back(frontend::make_entry(p));
+            // Not in the library: a file on disk is read (its header); one in
+            // an archive on disk is named from its path (opening the archive
+            // here could decode for long); one that is gone is listed dimmed.
+            if (!frontend::path_available(p)) { ui.recent.push_back(frontend::missing_entry(p)); continue; }
+            if (!vfs::is_archive_path(p)) { ui.recent.push_back(frontend::make_entry(p)); continue; }
+            frontend::TitleEntry e = frontend::missing_entry(p);
+            e.available = true;
+            ui.recent.push_back(std::move(e));
         }
+    }
+    // The library folders and recent titles no longer on disk (after each
+    // scan): the library offers to remove them.
+    void find_stale() {
+        ui.stale = {};
+        for (const std::string& d : settings.library_dirs)
+            if (!frontend::dir_available(d)) ui.stale.dirs.push_back(d);
+        for (const frontend::TitleEntry& e : ui.recent)
+            if (!e.available) ui.stale.recent.push_back(e.path);
+    }
+    void remove_stale() {
+        auto gone = [](const std::vector<std::string>& list) {
+            return [&list](const std::string& x) { return std::find(list.begin(), list.end(), x) != list.end(); };
+        };
+        auto& dirs = settings.library_dirs;
+        dirs.erase(std::remove_if(dirs.begin(), dirs.end(), gone(ui.stale.dirs)), dirs.end());
+        auto& recent = settings.recent;
+        recent.erase(std::remove_if(recent.begin(), recent.end(), gone(ui.stale.recent)), recent.end());
+        mark_settings();
+        resolve_recent();
+        ui.stale = {};
     }
     // The library is scanned on a thread of its own (archives can take
     // minutes the first time); poll_library_scan() takes its results.  A
@@ -1102,6 +1128,7 @@ struct App {
     bool     library_stale = false;   // a scan was cancelled: scan again in the library
     void library_scanned(const char* how) {
         resolve_recent();
+        find_stale();
         char msg[128];
         snprintf(msg, sizeof msg, "[ui] %zu titles in %zu library folders%s", library.size(),
                  settings.library_dirs.size(), how);
@@ -3307,6 +3334,7 @@ int main(int argc, char** argv) {
             if (!SDL_OpenURL(url.c_str()))
                 xlog::print(xlog::Level::warning, "[log] cannot open %s: %s\n", dir.c_str(), SDL_GetError());
         }
+        if (act.remove_stale) app.remove_stale();
         if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
         if (act.open_xbe) app.request_pick(DIALOG_XBE);
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);

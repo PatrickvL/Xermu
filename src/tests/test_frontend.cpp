@@ -493,13 +493,17 @@ static void test_library(const std::filesystem::path& dir) {
     write_xbe(samples / "Gamepad" / "Gamepad.xbe", "Gamepad", 0xFFFF0001);
     write_xbe(samples / "Two" / "One.xbe", "", 0);                        // no title: folder name
     write_xbe(samples / "Two" / "Two.xbe", "Second", 3);
-    write_xbe(samples / "a" / "b" / "c" / "d" / "Deep.xbe", "Too deep", 4);
+    write_xbe(samples / "a" / "b" / "c" / "d" / "e" / "Deep.xbe", "Deep", 4);   // sub-folders at any depth
+    {   // a link back up: walked once (where links can be made)
+        std::error_code ec;
+        fs::create_directory_symlink(samples, samples / "a" / "loop", ec);
+    }
     { std::ofstream o(samples / "Gamepad" / "notes.txt"); o << "x"; }
     { std::ofstream o(samples / "Broken.xbe"); o << "not an xbe"; }
 
     auto all = scan_library({path_to_utf8(games), path_to_utf8(samples), path_to_utf8(games),
                              path_to_utf8(dir / "missing")});
-    CHECK(all.size() == 6);
+    CHECK(all.size() == 7);
     // Sorted by title, case-insensitive.
     bool has_broken = false;
     for (auto& e : all) if (e.title == "Broken") has_broken = true;
@@ -508,8 +512,27 @@ static void test_library(const std::filesystem::path& dir) {
         if (e.title == "Halo") CHECK(e.title_id == 0x4D530004 && e.valid && e.folder == "Halo");
         if (e.title == "Two") CHECK(e.title_id == 0 && e.path.find("One.xbe") != std::string::npos);
         if (e.title == "Broken") CHECK(!e.valid);
+        CHECK(e.available);
     }
+    bool has_deep = false;
+    for (auto& e : all) if (e.title == "Deep") has_deep = true;
+    CHECK(has_deep);
     for (size_t i = 1; i < all.size(); ++i) CHECK(title_less(all[i - 1], all[i]));
+
+    // What is gone: folders, titles, titles in archives (by their archive).
+    CHECK(dir_available(path_to_utf8(games)) && !dir_available(path_to_utf8(dir / "missing")));
+    CHECK(path_available(path_to_utf8(games / "Halo" / "default.xbe")));
+    CHECK(!path_available(path_to_utf8(games / "Gone" / "default.xbe")));
+    CHECK(!path_available(path_to_utf8(dir / "gone.7z") + "!/Gone/default.xbe"));
+    CHECK(path_available(path_to_utf8(samples / "Broken.xbe") + "!/x/default.xbe"));   // the outer file decides
+    {
+        TitleEntry m = missing_entry(path_to_utf8(games / "Gone" / "default.xbe"));
+        CHECK(!m.available && m.title == "Gone" && m.folder == "Gone");
+        m = missing_entry(path_to_utf8(dir / "Gone Game.7z") + "!/");
+        CHECK(!m.available && m.title == "Gone Game.7z");
+        m = missing_entry(path_to_utf8(samples / "Pad" / "Pad.xbe"));
+        CHECK(m.title == "Pad.xbe" && m.folder == "Pad");
+    }
 
     auto f = filter_titles(all, "");
     CHECK(f.size() == all.size());
@@ -518,7 +541,7 @@ static void test_library(const std::filesystem::path& dir) {
     f = filter_titles(all, "nam mus");
     CHECK(f.size() == 1 && all[size_t(f[0])].title == "Namco Museum");
     f = filter_titles(all, "samples");   // matches the library folder in the path
-    CHECK(f.size() == 4);
+    CHECK(f.size() == 5);
     f = filter_titles(all, "4d530004");  // title ID
     CHECK(f.size() == 1);
     f = filter_titles(all, "zzz");

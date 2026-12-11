@@ -33,10 +33,19 @@ struct TitleEntry {
     uint32_t    title_id = 0;
     bool        valid = false; // an XBE header was read, or (in a solid archive, where
                                // that would decode the game) its default.xbe is listed
+    bool        available = true; // its file (or its archive) is on disk
 };
 
 // One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
+
+// Whether a title's file is on disk (for a path in an archive: the archive
+// file), and whether a library folder is.  Nothing is opened.
+bool path_available(const std::string& path);
+bool dir_available(const std::string& dir);
+// An entry for a title whose file is gone (named from its path, available
+// false): shown dimmed in the recent list.
+TitleEntry missing_entry(const std::string& path);
 
 // A scan's progress, for a scan on another thread (LibraryScan): the folders
 // are walked first (quick), then the archives are opened one by one (the
@@ -55,9 +64,12 @@ struct ScanProgress {
     std::atomic<uint32_t> partial_version{0};
 };
 
-// All titles under `dirs` (missing folders skipped, duplicates removed),
-// sorted by title.
-std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth = 3,
+// All titles under `dirs` and their sub-folders at any depth (a folder that
+// holds a default.xbe is a game: not walked further; each folder walked
+// once, so links that loop end), missing folders skipped, duplicates
+// removed, sorted by title.
+inline constexpr int kScanAnyDepth = 64;
+std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth = kScanAnyDepth,
                                      ScanProgress* progress = nullptr);
 
 // scan_library on a thread of its own.

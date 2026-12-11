@@ -44,6 +44,13 @@ namespace {
 const ImVec4 kDim(0.55f, 0.55f, 0.6f, 1.0f);
 const ImVec4 kAccent(0.45f, 0.85f, 0.45f, 1.0f);
 const ImVec4 kWarn(1.0f, 0.6f, 0.2f, 1.0f);
+const ImVec4 kGone(0.38f, 0.38f, 0.42f, 1.0f);   // a title or folder no longer on disk: darker than kDim
+
+// Starts a title from the list (not one whose file is gone: its tooltip
+// says so).
+void launch(UiState& ui, const TitleEntry& e) {
+    if (e.available) ui.act.launch = e.path;
+}
 
 // Layout pixels at the UI scale (the font is loaded at 13 px x scale).
 float px(float v) { return v * ImGui::GetFontSize() / 13.0f; }
@@ -192,7 +199,14 @@ void tab_general(UiState& ui) {
         ImGui::PushID(int(i));
         if (ImGui::SmallButton("Remove")) remove = int(i);
         ImGui::SameLine();
-        ImGui::TextUnformatted(s.library_dirs[i].c_str());
+        const bool gone = std::find(ui.stale.dirs.begin(), ui.stale.dirs.end(), s.library_dirs[i]) != ui.stale.dirs.end();
+        if (gone) {
+            ImGui::TextColored(kGone, "%s", s.library_dirs[i].c_str());
+            ImGui::SameLine();
+            ImGui::TextColored(kWarn, "(not found)");
+        } else {
+            ImGui::TextUnformatted(s.library_dirs[i].c_str());
+        }
         ImGui::PopID();
     }
     if (s.library_dirs.empty()) ImGui::TextColored(kDim, "No folders yet: add one that holds your titles.");
@@ -994,6 +1008,25 @@ void draw_library(UiState& ui) {
         ImGui::EndPopup();
     }
 
+    if (ui.stale.any() && !ui.stale.dismissed && !ui.scan.active) {
+        const size_t nd = ui.stale.dirs.size(), nr = ui.stale.recent.size();
+        std::string what;
+        if (nd) what = std::to_string(nd) + (nd == 1 ? " library folder" : " library folders");
+        if (nd && nr) what += " and ";
+        if (nr) what += std::to_string(nr) + (nr == 1 ? " recent title" : " recent titles");
+        ImGui::TextColored(kWarn, "%s %s no longer found.", what.c_str(), nd + nr == 1 ? "is" : "are");
+        if (ImGui::IsItemHovered()) {
+            std::string list;
+            for (const std::string& d : ui.stale.dirs) list += d + "\n";
+            for (const std::string& r : ui.stale.recent) list += r + "\n";
+            ImGui::SetTooltip("%s", list.c_str());
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Remove them")) ui.act.remove_stale = true;
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Keep")) ui.stale.dismissed = true;
+    }
+
     std::vector<Row> rows = build_rows(ui);
     std::vector<int> selectable;
     for (size_t i = 0; i < rows.size(); ++i)
@@ -1001,7 +1034,7 @@ void draw_library(UiState& ui) {
     const int nsel = int(selectable.size());
     if (nsel) ui.selected = std::clamp(ui.selected, 0, nsel - 1);
     else ui.selected = 0;
-    if (enter && nsel) ui.act.launch = rows[size_t(selectable[size_t(ui.selected)])].entry->path;
+    if (enter && nsel) launch(ui, *rows[size_t(selectable[size_t(ui.selected)])].entry);
 
     const float footer = ImGui::GetFrameHeightWithSpacing() * (ui.extra_boots.empty() ? 1.0f : 2.0f) + 4;
     if (ImGui::BeginTable("titles", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
@@ -1024,22 +1057,24 @@ void draw_library(UiState& ui) {
             const TitleEntry& e = *r.entry;
             const bool sel = sel_index == ui.selected;
             ImGui::PushID(int(i));
-            if (!e.valid) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            const bool dim = !e.valid || !e.available;
+            if (dim) ImGui::PushStyleColor(ImGuiCol_Text, e.available ? kDim : kGone);
             if (sel && ui.focus_library && ui.gamepad_mode && !overlay_open) {
                 ImGui::SetKeyboardFocusHere();   // the gamepad's nav starts at the selection
                 ui.focus_library = false;
             }
             if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
                 ui.selected = sel_index;
-                ui.act.launch = e.path;
+                launch(ui, e);
             }
             if (ui.gamepad_mode && ImGui::IsItemFocused() && ui.selected != sel_index) {
                 ui.selected = sel_index;
                 ImGui::SetScrollHereY();
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.path.c_str());
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(e.available ? "%s" : "Not found: %s", e.path.c_str());
             if (ImGui::BeginPopupContextItem("title_menu")) {
-                if (ImGui::MenuItem("Launch")) ui.act.launch = e.path;
+                if (ImGui::MenuItem("Launch", nullptr, false, e.available)) launch(ui, e);
                 if (ImGui::MenuItem("Game patches...")) open_patches(ui, e);
                 ImGui::EndPopup();
             }
@@ -1051,7 +1086,7 @@ void draw_library(UiState& ui) {
             ImGui::TextUnformatted(e.folder.c_str());
             ImGui::TableSetColumnIndex(2);
             if (e.title_id) ImGui::Text("%08X", e.title_id);
-            if (!e.valid) ImGui::PopStyleColor();
+            if (dim) ImGui::PopStyleColor();
             ImGui::PopID();
             if (sel && (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)))
                 ImGui::SetScrollHereY();
