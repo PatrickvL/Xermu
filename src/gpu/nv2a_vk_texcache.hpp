@@ -87,6 +87,9 @@ struct Nv2aTexCache {
         // Pages only vertex fetches read, copied at the parse (the vertex
         // arena; Executor::watch_gpu_vertex_reads).  Unset: watch_gpu.
         void (*watch_vtx)(void* user, uint32_t pa, uint32_t size) = nullptr;
+        // (Statistics: what the GPU reads there, 1 surface, 2 texture or
+        // palette, 4 vertex array on RAM; Executor::note_gpu_kind.)
+        void (*gpu_kind)(void* user, uint32_t pa, uint32_t size, uint32_t kind) = nullptr;
     };
     RamWatch ram_watch;
     bool use_watch = true;
@@ -98,6 +101,7 @@ struct Nv2aTexCache {
         w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
         w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };
         w.watch_vtx = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_vertex_reads(pa, size); };
+        w.gpu_kind = [](void* u, uint32_t pa, uint32_t size, uint32_t kind) { static_cast<Exec*>(u)->note_gpu_kind(pa, size, kind); };
         return w;
     }
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;

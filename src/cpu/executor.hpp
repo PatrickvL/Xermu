@@ -879,6 +879,18 @@ struct Executor {
     // parse (gpu_flush_parse, when set), not for the GPU.  A page any other
     // watch covers (watch_ram_writes, watch_gpu_reads) waits as before.
     void watch_gpu_vertex_reads(uint32_t pa, uint32_t size);
+    // Statistics (the capture's report): what the GPU reads in a page (bits:
+    // 1 surface, 2 texture / palette, 4 vertex array on RAM), and the full
+    // GPU flushes by the kinds of the stored-to page: count and time.
+    std::atomic<uint8_t> ram_gpu_kind_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    void note_gpu_kind(uint32_t pa, uint32_t size, uint32_t kind) {
+        if (!size) return;
+        const uint64_t end = std::min<uint64_t>(uint64_t(pa) + size, MAX_GUEST_RAM_SIZE);
+        for (uint64_t p = pa >> 12; p << 12 < end; ++p)
+            ram_gpu_kind_[p].fetch_or(uint8_t(kind), std::memory_order_relaxed);
+    }
+    std::atomic<uint64_t> gpu_flush_kind_n[8] = {}, gpu_flush_kind_ns[8] = {};
+    void gpu_flush_timed(uint32_t kind);   // gpu_flush, counted by kind
     bool gpu_page_vertex_only(uint32_t pa) const {
         const uint32_t n = pa >> 12;
         return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 &&
@@ -913,7 +925,12 @@ struct Executor {
             for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
                 if (ram_write_watched(p) && !gpu_page_vertex_only(p)) { full = true; break; }
         }
-        if (full) gpu_flush(gpu_flush_user);
+        if (full) {
+            uint32_t kind = 0;
+            for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
+                if (ram_write_watched(p) && (p >> 12) < RAM_PAGES) kind |= ram_gpu_kind_[p >> 12].load(std::memory_order_relaxed);
+            gpu_flush_timed(kind);
+        }
     }
     // Pages the GPU writes with its work still running (the NV2A renderer's
     // deferred render end, XERMU_VK_DEFER_DRAIN=1): no access through any

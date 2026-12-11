@@ -851,6 +851,17 @@ int capture_main(int argc, char** argv) {
         printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one, %llu refused (hot)\n",
                (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load(),
                (unsigned long long)sys.exec->gpu_guard_refused_hot.load());
+    {
+        std::string k;
+        for (int i = 0; i < 8; ++i)
+            if (const uint64_t n = sys.exec->gpu_flush_kind_n[i].load()) {
+                char b[96];
+                snprintf(b, sizeof b, " %s%s%s%s %llu (%.1f ms)", i & 1 ? "S" : "", i & 2 ? "T" : "", i & 4 ? "V" : "",
+                         i ? "" : "-", (unsigned long long)n, double(sys.exec->gpu_flush_kind_ns[i].load()) * 1e-6);
+                k += b;
+            }
+        if (!k.empty()) printf("[capture] full GPU flushes by page kind (S surface, T texture, V vertex on RAM):%s\n", k.c_str());
+    }
     printf("[capture] RAM protection: %llu mprotect calls (%llu page calls unmerged); watch faults: %llu flush, "
            "%llu gpu-read lift, %llu other\n",
            (unsigned long long)sys.exec->mprotect_calls.load(), (unsigned long long)sys.exec->mprotect_pages.load(),

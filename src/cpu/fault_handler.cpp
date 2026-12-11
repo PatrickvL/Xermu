@@ -469,9 +469,10 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
                 // then the full flush too.)
                 if (exec->gpu_flush_parse && exec->gpu_page_vertex_only(ram_pa)) {
                     exec->gpu_flush_parse(exec->gpu_flush_user);
-                    if (!exec->gpu_page_vertex_only(ram_pa)) exec->gpu_flush(exec->gpu_flush_user);
+                    if (!exec->gpu_page_vertex_only(ram_pa))
+                        exec->gpu_flush_timed(exec->ram_gpu_kind_[ram_pa >> 12].load(std::memory_order_relaxed));
                 } else {
-                    exec->gpu_flush(exec->gpu_flush_user);
+                    exec->gpu_flush_timed(ram_pa < MAX_GUEST_RAM_SIZE ? exec->ram_gpu_kind_[ram_pa >> 12].load(std::memory_order_relaxed) : 0);
                 }
             }
         } else if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&

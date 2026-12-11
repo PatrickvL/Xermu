@@ -1,6 +1,7 @@
 // Executor: guest memory — code-page write protection (SMC detection, also
 // for writes from other threads), the page-table walk and block access to
 // guest virtual memory.
+#include <chrono>
 #include "executor.hpp"
 #include "log.hpp"
 #include "jit_helpers.hpp"
@@ -325,6 +326,15 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     }
     flush();
     return true;
+}
+
+void Executor::gpu_flush_timed(uint32_t kind) {
+    const auto t0 = std::chrono::steady_clock::now();
+    gpu_flush(gpu_flush_user);
+    const uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - t0).count());
+    gpu_flush_kind_n[kind & 7].fetch_add(1, std::memory_order_relaxed);
+    gpu_flush_kind_ns[kind & 7].fetch_add(ns, std::memory_order_relaxed);
 }
 
 bool Executor::gpu_guard_fault(uint32_t pa) {

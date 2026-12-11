@@ -1258,8 +1258,9 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
                                  uint32_t zeta_pa, uint32_t zeta_bytes, bool watch, const uint32_t* arena_masks) {
     if (!ram_watch.watch_gpu) watch = false;
     if (!watch && !hooks.gpu_read) return;
-    auto emit = [&](uint32_t pa, uint32_t size) {
+    auto emit = [&](uint32_t pa, uint32_t size, uint32_t kind) {
         if (watch) ram_watch.watch_gpu(ram_watch.user, pa, size);
+        if (watch && ram_watch.gpu_kind) ram_watch.gpu_kind(ram_watch.user, pa, size, kind);
         if (hooks.gpu_read) hooks.gpu_read(hooks.user, pa, size);
     };
     // (An attribute from the vertex arena: only its parse reads the RAM.)
@@ -1270,8 +1271,8 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
     // The batch's surfaces: a CPU store into one of them, after the batch
     // was queued but before it runs, would be overwritten by its store-back
     // of the stale render target (or missed by its load).
-    if (color_bytes) emit(color_pa, color_bytes);
-    if (zeta_bytes) emit(zeta_pa, zeta_bytes);
+    if (color_bytes) emit(color_pa, color_bytes, 1);
+    if (zeta_bytes) emit(zeta_pa, zeta_bytes, 1);
     uint32_t last_off[4] = {}, last_fmt[4] = {}, last_rect[4] = {};
     bool last_valid[4] = {};
     // The arrays' RAM ranges: one span per attribute, extended across the
@@ -1302,8 +1303,8 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             }
             const uint32_t lo = off & (ram_bytes - 1);
             src = std::min<uint64_t>(src, ram_bytes - lo);
-            if (src) emit(lo, uint32_t(src));
-            if (cf == 0x0B) emit(pal & (ram_bytes - 1), 1024);
+            if (src) emit(lo, uint32_t(src), 2);
+            if (cf == 0x0B) emit(pal & (ram_bytes - 1), 1024, 2);
         }
         // Vertex arrays: the vertices the draw fetches from guest RAM.  Inline
         // and immediate vertices live in the state buffer; indexed draws keep
@@ -1348,7 +1349,7 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             attr_lo[i] = attr_valid[i] ? std::min(attr_lo[i], lo) : lo;
             attr_hi[i] = attr_valid[i] ? std::max(attr_hi[i], hi) : hi;
             attr_valid[i] = true;
-            emit(uint32_t(lo), uint32_t(hi - lo));
+            emit(uint32_t(lo), uint32_t(hi - lo), 4);
         }
     }
 }
