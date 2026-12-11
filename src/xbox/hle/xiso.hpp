@@ -41,6 +41,7 @@ public:
     struct Entry {
         uint32_t sector = 0, size = 0;
         uint8_t  attributes = 0;
+        uint64_t at = 0;    // where its directory entry is, in bytes from the partition start
         bool     dir = false;
         std::string name;
     };
@@ -135,6 +136,7 @@ public:
         std::vector<uint8_t> table;
         if (!read_table(dir, table)) return out;
         walk(table, 0, out, 0);
+        for (Entry& e : out) e.at += uint64_t(dir.sector) * SECTOR;
         return out;
     }
 
@@ -192,7 +194,7 @@ private:
             if (visited && off < t.size()) visited->push_back(dir.sector + uint32_t(off / SECTOR));
             if (!entry_at(t, off, e, l, r)) return false;
             const int c = cmp_ci(name, e.name);
-            if (c == 0) { out = e; return true; }
+            if (c == 0) { out = e; out.at = uint64_t(dir.sector) * SECTOR + off; return true; }
             const uint16_t next = c < 0 ? l : r;
             if (!next) return false;
             off = size_t(next) * 4;
@@ -203,6 +205,7 @@ private:
         Entry e;
         uint16_t l, r;
         if (depth > 256 || out.size() > 65536 || !entry_at(t, off, e, l, r)) return;
+        e.at = off;
         if (l) walk(t, size_t(l) * 4, out, depth + 1);
         out.push_back(e);
         if (r) walk(t, size_t(r) * 4, out, depth + 1);

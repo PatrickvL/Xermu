@@ -299,11 +299,36 @@ static void test_disc_overlay() {
     CHECK(back == want);
     CHECK(!said.empty() && said.back().find("serves 1 patched XBE") != std::string::npos);
 
-    // A patch that grows the XBE cannot apply on a disc: the image stays.
+    // A patch that grows the XBE: it moves past the image's end, also in a
+    // subdirectory, and the directory entries point there.
+    fs::create_directories(tmp / "disc" / "sub");
+    std::vector<uint8_t> x2 = make_xbe(0x4D530064u);
+    x2.resize(0x1234, 0x22);
+    { std::ofstream f(tmp / "disc" / "sub" / "extra.xbe", std::ios::binary); f.write(reinterpret_cast<const char*>(x2.data()), std::streamsize(x2.size())); }
     { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#Grow\nAPPEND:0102\n"; }
+    vfs::Disc disc2;
+    CHECK(vfs::open_disc((tmp / "disc").string(), disc2, err));
     said.clear();
-    CHECK(xbox::patch_disc_image(disc.image, say) == disc.image);
-    CHECK(!said.empty() && said.back().find("change the XBE's size") != std::string::npos);
+    img = xbox::patch_disc_image(disc2.image, say);
+    CHECK(img != disc2.image && img->size() > disc2.image->size() && img->size() % 2048 == 0);
+    CHECK(!said.empty() && said.back().find("serves 2 patched XBE") != std::string::npos &&
+          said.back().find("past its end") != std::string::npos);
+    xbe::XisoImage iso2;
+    CHECK(iso2.open(img, "disc", err));
+    for (auto [path, orig] : {std::pair<const char*, std::vector<uint8_t>*>{"default.xbe", &x}, {"sub/extra.xbe", &x2}}) {
+        std::vector<uint8_t> w = *orig;
+        w.push_back(0x01); w.push_back(0x02);
+        xbe::XisoImage::Entry g;
+        CHECK(iso2.lookup(path, g) && g.size == w.size());
+        std::vector<uint8_t> rb(g.size);
+        CHECK(iso2.read(g, 0, rb.data(), rb.size()) == rb.size() && rb == w);
+    }
+    {
+        xbe::XisoImage::Entry g;
+        char data[4] = {};
+        CHECK(iso2.lookup("other.bin", g) && iso2.read(g, 0, data, 4) == 4 && memcmp(data, "data", 4) == 0);
+    }
+    CHECK(xbox::disc_xbes(iso2).size() == 2 && xbox::disc_xbes(iso2)[1].path == "sub/extra.xbe");
 
     // Another title's patch: the XBE is not even read whole.
     { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=41430002\n#r\n0x200:90\n"; }
@@ -325,12 +350,41 @@ static void test_disc_overlay() {
     fs::remove_all(tmp, ec);
 }
 
+static void test_video_modes() {
+    printf("=== video modes ===\n");
+    using xbe::patches::video_modes_of_patch;
+    CHECK(video_modes_of_patch("a/Rayman - Arena {Widescreen} (NTSC) [icup321].JMP") == 0x01);
+    CHECK(video_modes_of_patch("16-9 Widescreen Patches/Rayman Arena (16-9 Widescreen Patch).ips") == 0x01);
+    CHECK(video_modes_of_patch("Zapper {720p} (NTSC) [SPPV].JMP") == 0x03);
+    CHECK(video_modes_of_patch("x/Some Game (720p Patch) (16-9) (64 MB).ips") == 0x03);
+    CHECK(video_modes_of_patch("Game {480p} (PAL).JMP") == 0x08);
+    CHECK(video_modes_of_patch("Game {1080i}.JMP") == 0x05);
+    CHECK(video_modes_of_patch("Halo - Combat Evolved (60 FPS Patch).ips") == 0);
+    CHECK(video_modes_of_patch("Widescreen Patches/Halo {Misc}.JMP") == 0);    // the folder does not count
+
+    // Only applied patches count.
+    namespace fs = std::filesystem;
+    const fs::path tmp = fs::temp_directory_path() / ("xermu_test_vmodes_" + std::to_string(::time(nullptr)) + "_" + std::to_string(rand()));
+    fs::create_directories(tmp);
+    { std::ofstream(tmp / "g {Widescreen}.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:90\n"; }
+    { std::ofstream(tmp / "o {720p}.jmp") << "#Jay's Magic Patcher\nversion=41430002\n#r\n0x200:90\n"; }
+    { std::ofstream(tmp / "enabled.txt") << "g {Widescreen}.jmp\no {720p}.jmp\n"; }
+    std::vector<uint8_t> x = make_xbe(0x4D530064u);
+    x.resize(0x1000, 0);
+    int modes = 0;
+    CHECK(xbe::patches::apply_enabled(x, "default.xbe", tmp.string(), [](const char*) {}, &modes) == 1);
+    CHECK(modes == 0x01);
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
 int main() {
     test_parse();
     test_apply();
     test_enabled();
     test_ips_bps();
     test_disc_overlay();
+    test_video_modes();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");
     return 0;

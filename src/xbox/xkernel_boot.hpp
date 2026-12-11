@@ -224,6 +224,7 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
                          std::function<void(const char*)> log = nullptr) {
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
     char msg[320];
+    sys.patch_video_modes = 0;
     // A retail console's 64 MB unless the configuration asks for more (a
     // development kit's 128 MB).
     XboxOptions options = cfg.options;
@@ -263,8 +264,11 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
         }
         // The enabled game patches for it (game_patch_boot.hpp); the disc's
         // own XBEs are patched in the DVD drive (attach_dvd_image).
-        apply_game_patches(xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say);
+        apply_game_patches(xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say, &sys.patch_video_modes);
     }
+    // The video modes the applied patches need (the disc's, from
+    // attach_dvd_image, and this XBE's), now that load_eeprom has run.
+    apply_patch_video_modes(sys, say);
     const uint32_t xbe_pa = (exec.ram_size - xkernel::TOP_RESERVE - (uint32_t)xbe.size()) & ~0xFFFu;
     const uint32_t info_pa = xbe_pa - 0x1000;
     if (xbe.size() > exec.ram_size / 2 || info_pa < kernel_end_pa) {

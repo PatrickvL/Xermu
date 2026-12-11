@@ -680,12 +680,32 @@ inline Format format_of(const std::string& path, const std::string& head) {
     return ext == ".jmp" ? Format::Jmp : Format::Unknown;
 }
 
+// The console video modes a patch needs to show (the EEPROM's VideoFlags
+// >> 16: 0x01 widescreen, 0x02 720p, 0x04 1080i, 0x08 480p), from its file
+// name as the patch sets name them: "{Widescreen}", "(16-9 Widescreen
+// Patch)", "{720p}", "(720p Patch) (16-9)", "{480p}".  An HD mode is 16:9,
+// so 720p and 1080i also need widescreen.
+inline int video_modes_of_patch(const std::string& path) {
+    const std::string n = lower(path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1));
+    int m = 0;
+    if (n.find("widescreen") != std::string::npos || n.find("16-9") != std::string::npos ||
+        n.find("16x9") != std::string::npos || n.find("16:9") != std::string::npos)
+        m |= 0x01;
+    if (n.find("720p") != std::string::npos) m |= 0x02 | 0x01;
+    if (n.find("1080i") != std::string::npos) m |= 0x04 | 0x01;
+    if (n.find("480p") != std::string::npos) m |= 0x08;
+    return m;
+}
+
 // Applies the enabled patches (enabled.txt in `dir`, then $XERMU_PATCHES:
 // paths separated by ';') that were made for this XBE: BPS first (it must
 // see the file as released), then JMP and IPS in their order.  Patches for
 // other titles are skipped quietly; `say` gets one line per patch tried.
+// `video_modes` (if given) gets the video modes the applied patches need
+// (video_modes_of_patch) or'ed in.
 template <class Say>
-inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir, Say&& say) {
+inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir, Say&& say,
+                         int* video_modes = nullptr) {
     const std::vector<Enabled> list = enabled_list(dir);
     std::string text;
     struct Loaded { const Enabled* en; std::string path, data; Format fmt; };
@@ -732,6 +752,7 @@ inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name,
         if (r.applied) {
             ++applied;
             changed = true;
+            if (video_modes) *video_modes |= video_modes_of_patch(l.en->path);
             say(("[patch] applied " + label + ": " + std::to_string(r.records) + " record(s) from " + l.en->path +
                  (r.message.empty() ? "" : " (" + r.message + ")")).c_str());
         } else {

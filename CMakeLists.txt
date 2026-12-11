@@ -449,6 +449,11 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
     target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_vfs)
     xermu_warnings(xermu_frontend_core)
+
+    # Which patches of the local patch database apply to which titles.
+    add_executable(xermu_patch_census src/tools/patch_census.cpp)
+    target_link_libraries(xermu_patch_census PRIVATE xermu_frontend_core)
+    xermu_warnings(xermu_patch_census)
 endif()
 
 if(XERMU_BUILD_TESTS)

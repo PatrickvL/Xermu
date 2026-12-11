@@ -251,6 +251,7 @@ struct XboxSystem {
     xbe::XbeHeap              hle_heap;
     xbe::XbeInfo              xbe_info {};
     XboxEeprom                eeprom;       // imported, or not (HLE defaults)
+    int                       patch_video_modes = 0;   // the video modes applied game patches need (load_eeprom)
     bool                      running  = false;
     bool                      started  = false;   // true after first run_step
     uint32_t                  entry_eip = 0;
@@ -446,6 +447,34 @@ inline uint32_t apply_video_flags(uint32_t video_flags, int choice) {
     return (video_flags & ~VIDEO_FLAGS_USER_MASK) | ((uint32_t(choice) & 0x0Fu) << 16);
 }
 
+// The console video modes the applied game patches need (sys.
+// patch_video_modes: a widescreen patch shows only with the widescreen
+// setting, a 720p one only with 720p), or'ed into the VideoFlags of every
+// EEPROM copy for this boot, whatever the console or a saved setting had:
+// the user enabled the patch, so no dashboard trip is needed.
+template <typename Say>
+inline void apply_patch_video_modes(XboxSystem& sys, Say&& say) {
+    if (!sys.patch_video_modes || !sys.hw) return;
+    const uint32_t bits = (uint32_t(sys.patch_video_modes) & 0x0Fu) << 16;
+    uint32_t cur = sys.hle_heap.video_flags;
+    if (sys.eeprom.imported) memcpy(&cur, sys.eeprom.raw + XboxEeprom::USER + 0x34, 4);
+    auto saved = sys.hle_heap.saved_settings.find(0x34);
+    if (saved != sys.hle_heap.saved_settings.end()) cur = saved->second;
+    uint32_t smb;
+    memcpy(&smb, sys.hw->smbus.eeprom + XboxEeprom::USER + 0x34, 4);
+    if ((cur & bits) == bits && (smb & bits) == bits) return;
+    const uint32_t v = cur | bits;
+    if (sys.eeprom.imported) patch_user_setting(sys.eeprom.raw, 0x34, v);
+    patch_user_setting(sys.hw->smbus.eeprom, 0x34, v);
+    sys.hle_heap.video_flags = v;
+    if (saved != sys.hle_heap.saved_settings.end()) saved->second = v;
+    const int m = sys.patch_video_modes;
+    char msg[200];
+    snprintf(msg, sizeof msg, "[patch] console video modes for the applied patches:%s%s%s%s (VideoFlags %08X)",
+             m & 0x01 ? " widescreen" : "", m & 0x02 ? " 720p" : "", m & 0x04 ? " 1080i" : "", m & 0x08 ? " 480p" : "", v);
+    say(msg);
+}
+
 template <typename Say>
 inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     load_eeprom_file(sys, cfg, say);
@@ -515,6 +544,7 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
             say(msg);
         }
     }
+    apply_patch_video_modes(sys, say);
 }
 
 // The persisted ranges of `cfg` a machine with `ram_size` bytes of RAM can
@@ -623,6 +653,7 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
+    sys.patch_video_modes = 0;
     if (!apply_ram_size(*sys.exec, cfg.options)) {
         xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
         return false;
@@ -722,7 +753,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw = xbox_setup(*sys.exec, options);
     // Community game patches the user enabled (game_patch_boot.hpp), applied
     // to the bytes read, never to the file; off while online.
-    apply_game_patches(xbe_data, std::filesystem::path(xbe_path).filename().string(), say);
+    apply_game_patches(xbe_data, std::filesystem::path(xbe_path).filename().string(), say, &sys.patch_video_modes);
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an
@@ -1183,7 +1214,7 @@ inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
     }
     // Enabled game patches for the disc's XBEs, served over the image
     // (game_patch_boot.hpp): a guest kernel reads them through ATAPI.
-    dvd.insert_disc(patch_disc_image(disc.image, say));
+    dvd.insert_disc(patch_disc_image(disc.image, say, &sys.patch_video_modes));
     snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", cfg.dvd_path.c_str(),
              disc.source != cfg.dvd_path ? " -> " : "", disc.source != cfg.dvd_path ? disc.source.c_str() : "",
              disc.built ? "Xbox disc built from the folder"
@@ -1196,6 +1227,7 @@ inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
 inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
+    sys.patch_video_modes = 0;
     if (!apply_ram_size(*sys.exec, cfg.options)) {
         xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
         return false;
