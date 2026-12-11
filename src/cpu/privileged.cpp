@@ -259,6 +259,13 @@ void Executor::handle_privileged() {
         case MSR_TSC:
             val = read_tsc();
             break;
+        case MSR_EBL_CR_POWERON:
+            // The Xbox's 733 MHz Pentium III runs at 5.5 x 133.33 MHz: the
+            // ratio field (bits 25:22 and 27) 0b000100 is 5.5 in the
+            // Pentium III's table (as nxdk reads it).  No other bit is
+            // modelled (the others read 0; not measured on a console).
+            val = 0b000100u << 22;
+            break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     val = ctx.mtrr_def_type; break;
         case MSR_MTRRCAP:           val = 0x0000000000000508ULL; break; // 8 VR, FIX, no WC

@@ -88,6 +88,9 @@ enum class StopReason : uint32_t {
 
 // IA32 MSR indices used by RDMSR/WRMSR emulation.
 inline constexpr uint32_t MSR_TSC              = 0x10;
+// EBL_CR_POWERON: bits 25:22 and 27 give the core/bus ratio (the Pentium III
+// power-on configuration; nxdk's QueryPerformanceFrequency decodes it).
+inline constexpr uint32_t MSR_EBL_CR_POWERON   = 0x2A;
 inline constexpr uint32_t MSR_SYSENTER_CS      = 0x174;
 inline constexpr uint32_t MSR_SYSENTER_ESP     = 0x175;
 inline constexpr uint32_t MSR_SYSENTER_EIP     = 0x176;

@@ -124,6 +124,17 @@ struct PciState {
         // --- 0:0.0: host bridge ---
         set_id(0, 0, 0, 0x10DE, 0x02A5, 0x06, 0x00, 0x00, 0xB1);
 
+        // --- 0:0.3: the memory controller's FSB clock register ---
+        // nxdk's QueryPerformanceFrequency reads register 0x6C of 0:0.3
+        // (slot 0x60): byte 0 a divider, byte 1 a multiplier of the 16.667
+        // MHz crystal, giving the FSB, 133.33 MHz here (16.667 / 1 x 8).
+        // Only the 8:1 ratio is what the guest decodes; the exact bytes, the
+        // device ID and the other registers are not known (not measured on
+        // a console), so the device ID reads 0.
+        set_id(0, 0, 3, 0x10DE, 0x0000, 0x00, 0x00, 0x00, 0x00);
+        config[0][0][3][0x6C] = 0x01;
+        config[0][0][3][0x6D] = 0x08;
+
         // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xB1);
         config[0][1][0][pci_cfg::HEADER_TYPE] = 0x80;
