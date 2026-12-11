@@ -48,9 +48,9 @@
 //                         and inline vertex data, copied out of the push
 //                         buffer so that a primitive split over several
 //                         method commands stays one draw
-//   [0x600000..0x7BE000)  Vertex state versions: copies of the vertex
+//   [0x600000..0x880000)  Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
-//                         current attributes: 256 × 1016 dwords; vertex
+//                         current attributes: 256 × 1776 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
@@ -113,9 +113,11 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
     static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
-    // 256 versions: registers (1016 dwords), constant pages (768), constant
-    // page tables (16), see nv2a_common.glsl.
-    static constexpr uint32_t VSTATE_SIZE          = 256 * (1016 + 768 + 16) * 4;
+    // 256 versions: registers (1776 dwords: a dword per method of
+    // 0x0280..0x1E40), constant pages (768), constant page tables (16), see
+    // nv2a_common.glsl.
+    static constexpr uint32_t VSTATE_REG_DWORDS    = 1776;
+    static constexpr uint32_t VSTATE_SIZE          = 256 * (VSTATE_REG_DWORDS + 768 + 16) * 4;
 
     static constexpr uint32_t TOTAL_SIZE           = VSTATE_OFFSET + VSTATE_SIZE;
 

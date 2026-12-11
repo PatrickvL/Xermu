@@ -221,7 +221,7 @@ void vsh_const_write(uint i, vec4 v, uint mask) {
 #include "nv2a_vsh.glsl"
 
 // Vertex fetch for carry_resolve(): a draw's vertex state version.
-uint g_vstate_regs = VSTATE_DW;
+uint g_vstate_regs = VSTATE_DW - VSTATE_FIRST;   // (vstate_base(0))
 vec4 current_attribute(uint i) {
     uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
@@ -378,17 +378,18 @@ uint snapshot_vstate() {
     if (nr >= MAX_VSTATE) { vstate_regs_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (vstate_regs_dirty || nr == 0u) {
-        uint dst = VSTATE_DW + nr * VSTATE_REG_DWORDS;
-        copy4(dst, 0x0280u / 4u, 544u / 4u);
-        copy4(dst + 544u, 0x1000u / 4u, 256u / 4u);
+        // (Each register at its method's dword: vstate_index().)
+        uint dst = vstate_base(nr);
+        copy4(dst + 0x0280u / 4u, 0x0280u / 4u, 544u / 4u);
+        copy4(dst + 0x1000u / 4u, 0x1000u / 4u, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
         for (uint t = 0u; t < 4u; t++)
-            gpu.data[dst + VSTATE_EXTRA + t] = pg_read(0x1B24u + t * 64u);   // BORDER_COLOR
-        gpu.data[dst + VSTATE_EXTRA + 4u] = pg_read(0x1D78u);              // ZMIN_MAX_CONTROL
-        gpu.data[dst + VSTATE_EXTRA + 5u] = pg_read(0x1D7Cu);              // ANTI_ALIASING_CONTROL
-        copy4(dst + 872u, 0x0C00u / 4u, 128u / 4u);
-        copy4(dst + 1000u, 0x17A0u / 4u, 8u / 4u);
-        copy4(dst + 1008u, 0x1E20u / 4u, 8u / 4u);
+            gpu.data[dst + (0x1B24u + t * 64u) / 4u] = pg_read(0x1B24u + t * 64u);   // BORDER_COLOR
+        gpu.data[dst + 0x1D78u / 4u] = pg_read(0x1D78u);                   // ZMIN_MAX_CONTROL
+        gpu.data[dst + 0x1D7Cu / 4u] = pg_read(0x1D7Cu);                   // ANTI_ALIASING_CONTROL
+        copy4(dst + 0x0C00u / 4u, 0x0C00u / 4u, 128u / 4u);
+        copy4(dst + 0x17A0u / 4u, 0x17A0u / 4u, 8u / 4u);
+        copy4(dst + 0x1E20u / 4u, 0x1E20u / 4u, 8u / 4u);
         nr++;
         PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
@@ -525,7 +526,7 @@ void carry_note_draw(uint draw_idx, uint stream_count) {
 // `dst`, writing them back.
 void carry_resolve_vertex(uint draw, uint s, uint dst) {
     uint v = dext(draw, EXT_VSTATE);
-    g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+    g_vstate_regs = vstate_base(v & 0xFFFFu);
     fetch_vertex(draw, s);
     for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0f);
     for (uint o = 0u; o < 16u; o++) {
@@ -1652,7 +1653,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         s_set(S_CONST + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u, d);
         const_dirty(0x3Au);
     }
-    if (vstate_index(method) != 0xFFFFFFFFu && pg_read(method) != d) vstate_regs_dirty = true;
+    if (vstate_has(method) && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
 }
 
@@ -1929,7 +1930,7 @@ uint method_class_of(uint m) {
         m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD ||
         (m >= 0x1DE0u && m < 0x1E20u))   // the evaluator (patches, curves): not implemented, the CPU parser reports it
         return MC_GENERAL;
-    return vstate_index(m) != 0xFFFFFFFFu ? MC_VERSIONED : MC_PLAIN;
+    return vstate_has(m) ? MC_VERSIONED : MC_PLAIN;
 }
 
 void method_class_init(uint lane) {

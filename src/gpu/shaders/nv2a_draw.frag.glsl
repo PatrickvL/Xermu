@@ -398,7 +398,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = nv_fmt_no_alpha(g_tex.d.cf) ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    uint border = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t);
+    uint border = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t * 16u);
     g_tex.border_color = unpack_color(border);
     // (The integer filter's border texel: round(border_color * 255) is the
     // register's bytes, whatever the device's division rounds to.)
@@ -417,7 +417,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // TextureBorderColorYB16YA16).  A signed byte's excess-128 read is the
         // two's complement read of the byte with bit 7 flipped, which keeps
         // the border bytes reading as above once wide16_bytes() splits them.
-        uvec4 b = uvec4(round(unpack_color(vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t)) * 255.0));
+        uvec4 b = uvec4(round(unpack_color(border) * 255.0));
         uvec4 flip = uvec4(notEqual(uvec4(g_tex.signed_mask) & uvec4(2u, 4u, 8u, 1u), uvec4(0u))) * 0x80u;
         g_tex.border_color = wide16_values(vec4(b ^ flip) / 255.0);
     }

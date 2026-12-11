@@ -160,7 +160,7 @@ int main() {
         attributes(0, v, 5);
         g_state[ext + Xform::EXT_TRANSFORM_MODE] = 0u;
         Xform x = make();
-        uint m = Xform::VSTATE_DW + x.vstate_index(Xform::NV097_SET_COMPOSITE_MATRIX);
+        uint m = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_COMPOSITE_MATRIX);
         setf(m + 0u, 2.0f); setf(m + 5u, 3.0f); setf(m + 10u, 1.0f); setf(m + 15u, 1.0f);
         setf(dsb + 4u, 100.0f); setf(dsb + 5u, 50.0f);
         x.select_vstate(0u);
@@ -187,12 +187,12 @@ int main() {
         check("record fog, point size", vec4(y.o_regs[5].x, psize2, 0.0f, 0.0f), vec4(x.o_regs[5].x, psize, 0.0f, 0.0f));
     }
     // 4. The vertex state words the shaders read by index (vs_reg(),
-    //    pg_vec3(), pg_vec4(): one vstate_index() for a run of words): every
-    //    run's words are in the vertex state and follow each other, and the
-    //    vectors read the words vs_read() reads method by method.
+    //    pg_vec3(), pg_vec4(): no test that the method is versioned): every
+    //    run's words are in the vertex state, and the vectors read the words
+    //    vs_read() reads method by method.
     {
         Xform x = make();
-        for (uint i = 0; i < Xform::VSTATE_REG_DWORDS; i++) g_state[Xform::VSTATE_DW + i] = 0x9E3779B9u * (i + 1u);
+        for (uint i = 0; i < Xform::VSTATE_REG_DWORDS; i++) g_state[Xform::VSTATE_DW + i] = 0x9E3779B9u * (i + 1u);   // (version 0)
         for (uint i = 0; i < 0x2000u / 4u; i++) g_state[Xform::PGRAPH_DW + i] = 0x85EBCA6Bu * (i + 7u);
         x.select_vstate(0u);
         struct Run { const char* what; uint method, step, count; };
@@ -220,10 +220,9 @@ int main() {
             {"BACK_LIGHT[8]", Xform::NV097_SET_BACK_LIGHT, 4u, 128u},
         };
         for (const Run& r : runs) {
-            const uint i0 = x.vstate_index(r.method);
-            bool ok = i0 != 0xFFFFFFFFu;
+            bool ok = true;
             for (uint k = 0; ok && k < r.count; k++) {
-                ok = x.vstate_index(r.method + k * r.step) == i0 + k && x.vs_reg(r.method, k) == x.vs_read(r.method + k * r.step);
+                ok = x.vstate_has(r.method + k * r.step) && x.vs_reg(r.method, k * r.step / 4u) == x.vs_read(r.method + k * r.step);
                 if (r.step != 4u) continue;
                 auto bits = [](float f) { return floatBitsToUint(f); };
                 if (k + 3u <= r.count) {
@@ -237,6 +236,63 @@ int main() {
             }
             if (!ok) { std::printf("FAIL vertex state run %s\n", r.what); g_fail++; }
         }
+    }
+    // 5. The vertex state's layout: a register version's block holds the
+    //    register of every versioned method at dword method / 4 from
+    //    vstate_base().  Against the layout it replaces (a range chain to a
+    //    packed block, old_index() below), for every method value of the
+    //    method space (unaligned ones included): the same methods are
+    //    versioned, a method and its aligned method share one dword, two
+    //    methods share a dword only where they did, every dword is inside
+    //    the version's block and off the current attributes' 64 dwords, and
+    //    the blocks of all MAX_VSTATE versions tile the region below the
+    //    constant pages.
+    {
+        Xform x = make();
+        auto old_index = [](uint method) -> uint {
+            if (method >= 0x0280u && method < 0x0B00u) return (method - 0x0280u) / 4u;
+            if (method >= 0x1000u && method < 0x1400u) return 544u + (method - 0x1000u) / 4u;
+            if (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u) return 864u + (method - 0x1B24u) / 64u;
+            if (method == 0x1D78u || method == 0x1D7Cu) return 864u + 4u + (method - 0x1D78u) / 4u;
+            if (method >= 0x0C00u && method < 0x0E00u) return 872u + (method - 0x0C00u) / 4u;
+            if (method >= 0x17A0u && method < 0x17C0u) return 1000u + (method - 0x17A0u) / 4u;
+            if (method >= 0x1E20u && method < 0x1E40u) return 1008u + (method - 0x1E20u) / 4u;
+            return 0xFFFFFFFFu;
+        };
+        const uint first = Xform::VSTATE_FIRST, n = Xform::VSTATE_REG_DWORDS, attr = Xform::VSTATE_CUR_ATTR;
+        std::vector<uint> owner(n, 0xFFFFFFFFu);   // new dword -> the old index stored there
+        uint versioned = 0, bad = 0;
+        for (uint m = 0; m < 0x10000u; m++) {
+            const uint o = old_index(m);
+            if (x.vstate_has(m) != (o != 0xFFFFFFFFu)) { bad++; continue; }
+            if (o == 0xFFFFFFFFu) continue;
+            versioned++;
+            const uint i = x.vstate_index(m);
+            if (i != x.vstate_index(m & ~3u) || i < first || i - first >= n || (i >= attr && i < attr + 64u)) { bad++; continue; }
+            if (owner[i - first] == 0xFFFFFFFFu) owner[i - first] = o;
+            else if (owner[i - first] != o) bad++;
+        }
+        // (and no two old indices on one new dword: as many dwords as before)
+        uint used = 0;
+        std::vector<bool> seen(1016u, false);
+        for (uint i = 0; i < n; i++) {
+            if (owner[i] == 0xFFFFFFFFu) continue;
+            used++;
+            if (seen[owner[i]]) bad++;
+            seen[owner[i]] = true;
+        }
+        if (attr < first || attr + 64u > first + n) bad++;
+        if (x.vstate_base(0u) + first != Xform::VSTATE_DW ||
+            x.vstate_base(Xform::MAX_VSTATE - 1u) + first + n != Xform::VSTATE_CONST_DW ||
+            x.vstate_base(1u) - x.vstate_base(0u) != n) bad++;
+        // (950 register dwords: 544 + 256 + 6 + 128 + 8 + 8; with the 64 of
+        // the current attributes, 1014 of the 1016 the old block had.)
+        if (bad || used != 950u) {
+            std::printf("FAIL vertex state layout: %u bad, %u versioned methods, %u dwords\n", bad, versioned, used);
+            g_fail++;
+        }
+        std::printf("vertex state layout: %u versioned method values on %u dwords of %u (+ 64 current attribute dwords)\n",
+                    versioned, used, n);
     }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;

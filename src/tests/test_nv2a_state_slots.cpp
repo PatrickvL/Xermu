@@ -217,6 +217,61 @@ int main() {
         std::printf("FAIL the push buffer did not exercise the slots\n");
         ++bad;
     }
+    // The vertex state version a draw names (EXT_VSTATE) holds the register
+    // of every versioned method at dword method / 4 of its block (the block
+    // starts at method 0x0280), and the current attributes at the dwords of
+    // methods 0x0B00..0x0C00 (nv2a_common.glsl vstate_base / vstate_index):
+    // after a push buffer that writes every versioned method and draws, the
+    // draw's version against the register file.
+    if (!bad) {
+        Pb q;
+        std::vector<uint32_t> methods;
+        const uint32_t ranges[5][2] = {{0x0280, 0x0B00}, {0x1000, 0x1400}, {0x0C00, 0x0E00}, {0x17A0, 0x17C0}, {0x1E20, 0x1E40}};
+        for (const auto& rg : ranges) for (uint32_t m = rg[0]; m < rg[1]; m += 4) methods.push_back(m);
+        for (uint32_t t = 0; t < 4; ++t) methods.push_back(0x1B24 + t * 64);
+        methods.push_back(0x1D78);
+        methods.push_back(0x1D7C);
+        for (uint32_t m : methods) q.m(m, {fbits(float(m))});
+        q.m(0x1A30, {fbits(0.25f), fbits(0.5f), fbits(0.75f), fbits(1.0f)});   // SET_VERTEX_DATA4F[3] (diffuse: a current attribute)
+        q.m(0x17FC, {5});
+        for (uint32_t v = 0; v < 3; ++v) q.m(0x1518, {fbits(float(10 + 100 * v)), fbits(float(20 + 50 * v)), fbits(0.5f), fbits(1.0f)});
+        q.m(0x17FC, {0});
+        const uint32_t at = 0x200000;
+        std::memcpy(one.ram.data() + at, q.d.data(), q.d.size() * 4);
+        PfifoControlBlock* cb = ctl_of(single.data());
+        cb->dma_put = at + uint32_t(q.d.size()) * 4;
+        cb->dma_get = at;
+        cb->dirty_count = 0;
+        cb->trap_pending = 0;
+        cb->status = 1;
+        for (uint32_t k = 0; k < 1000 && cb->status == 1; ++k) {
+            cb->loop_budget = 0;
+            one.p.dispatch(single.data(), one.ram.data(), RAM_BYTES, 0);
+        }
+        const uint32_t* st = single.data();
+        uint32_t wrong = 0, kept = 0;
+        if (cb->draw_count == 0 || cb->dma_get != cb->dma_put) {
+            std::printf("FAIL vertex state: no draw left in the batch (draws %u)\n", cb->draw_count);
+            ++bad;
+        } else {
+            const uint32_t ext = GpuBufferLayout::DRAW_EXT_OFFSET / 4 + (cb->draw_count - 1) * GpuBufferLayout::DRAW_EXT_DWORDS;
+            const uint32_t ver = st[ext] & 0xFFFFu;
+            const uint32_t base = GpuBufferLayout::VSTATE_OFFSET / 4 + ver * GpuBufferLayout::VSTATE_REG_DWORDS - 0x0280 / 4;
+            for (uint32_t m : methods) {
+                if (st[base + m / 4] != st[m / 4]) ++wrong;
+                if (st[base + m / 4] == fbits(float(m))) ++kept;
+            }
+            for (uint32_t i = 0; i < 64; ++i) if (st[base + 0x0B00 / 4 + i] != st[2048 + i]) ++wrong;   // (CUR_ATTR_DW)
+            if (st[base + 0x0B00 / 4 + 3 * 4 + 1] != fbits(0.5f)) ++wrong;                               // (diffuse.g)
+            // (most registers keep the value written; a few methods store another)
+            if (wrong || kept < methods.size() * 9 / 10) {
+                std::printf("FAIL vertex state: %u dwords differ from the register file, %u of %zu kept\n", wrong, kept,
+                            methods.size());
+                ++bad;
+            }
+        }
+        std::printf("vertex state version: %zu versioned registers, %u as written, %u wrong\n", methods.size(), kept, wrong);
+    }
     std::printf(bad ? "nv2a_state_slots: FAILED\n" : "nv2a_state_slots: OK\n");
     return bad ? 1 : 0;
 }

@@ -332,17 +332,24 @@ CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [3
 
 // Vertex state versions.  A register version holds the method registers
 // 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256), the
-// current attributes (64), a few raster registers kept with them
-// (VSTATE_EXTRA: the texture border colours, ZMIN_MAX_CONTROL and
-// ANTI_ALIASING_CONTROL), the back lights' colours 0x0C00..0x0E00 (128),
-// the back scene ambient / material 0x17A0..0x17C0 (8) and
-// 0x1E20..0x1E40 (8, SET_SPECULAR_PARAMS_BACK); a constant version the
-// 192 vertex program constants.  Each draw names the versions it uses
-// (EXT_VSTATE).
+// current attributes (64), a few raster registers kept with them (the
+// texture border colours, ZMIN_MAX_CONTROL and ANTI_ALIASING_CONTROL), the
+// back lights' colours 0x0C00..0x0E00 (128), the back scene ambient /
+// material 0x17A0..0x17C0 (8) and 0x1E20..0x1E40 (8,
+// SET_SPECULAR_PARAMS_BACK); a constant version the 192 vertex program
+// constants.  Each draw names the versions it uses (EXT_VSTATE).
+// A version's block is the method range 0x0280..0x1E40 itself, a dword per
+// method: the register of method m is dword m / 4 from the block's base
+// (vstate_base(): where method 0 would be), with no range tests and no
+// table; the current attributes take the unused slots of methods
+// 0x0B00..0x0C00.  The block's other dwords (760 of 1776) are not written.
 CONST uint VSTATE_DW          = 0x600000 / 4;
-CONST uint VSTATE_EXTRA       = 864u;   // [6]: see vstate_index()
 CONST uint MAX_VSTATE         = 256;
-CONST uint VSTATE_REG_DWORDS  = 1016;
+CONST uint VSTATE_FIRST       = 0x0280u / 4u;                  // the block's first dword: method 0x0280
+CONST uint VSTATE_REG_DWORDS  = 0x1E40u / 4u - VSTATE_FIRST;   // 1776
+// Dword of method 0 in register version v's block (its first dword is at
+// VSTATE_FIRST from here).
+uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS - VSTATE_FIRST; }
 // Constant versions are paged: a version is a table of VCONST_PAGES page
 // numbers (VSTATE_PTAB_DW, VSTATE_PTAB_DWORDS each), a page 16 constants
 // (VCONST_PAGE_DWORDS) in the page pool at VSTATE_CONST_DW (room for every
@@ -360,20 +367,17 @@ uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;
 }
 
-// Version-block dword of a method register (~0 when not versioned).
-uint vstate_index(uint method) {
-    if (method >= 0x0280u && method < 0x0B00u) return (method - 0x0280u) / 4u;
-    if (method >= 0x1000u && method < 0x1400u) return 544u + (method - 0x1000u) / 4u;
-    if (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u)   // BORDER_COLOR[4]
-        return VSTATE_EXTRA + (method - 0x1B24u) / 64u;
-    if (method == 0x1D78u || method == 0x1D7Cu)                                // ZMIN_MAX / AA_CONTROL
-        return VSTATE_EXTRA + 4u + (method - 0x1D78u) / 4u;
-    if (method >= 0x0C00u && method < 0x0E00u) return 872u + (method - 0x0C00u) / 4u;
-    if (method >= 0x17A0u && method < 0x17C0u) return 1000u + (method - 0x17A0u) / 4u;
-    if (method >= 0x1E20u && method < 0x1E40u) return 1008u + (method - 0x1E20u) / 4u;
-    return 0xFFFFFFFFu;
+// Whether a method register is versioned (in the vertex state).
+bool vstate_has(uint method) {
+    return (method >= 0x0280u && method < 0x0B00u) || (method >= 0x1000u && method < 0x1400u) ||
+           (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u) ||   // BORDER_COLOR[4]
+           method == 0x1D78u || method == 0x1D7Cu ||                                 // ZMIN_MAX / AA_CONTROL
+           (method >= 0x0C00u && method < 0x0E00u) || (method >= 0x17A0u && method < 0x17C0u) ||
+           (method >= 0x1E20u && method < 0x1E40u);
 }
-CONST uint VSTATE_CUR_ATTR    = 800u;
+// A versioned method register's dword from its version's vstate_base().
+uint vstate_index(uint method) { return method >> 2; }
+CONST uint VSTATE_CUR_ATTR    = 0x0B00u / 4u;   // (as a vstate_index(): 16 x vec4)
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
 CONST uint DS_SURFACE_FORMAT  = 0;
@@ -481,17 +485,15 @@ uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
 uint g_vstate_regs, g_vstate_consts;
 void select_vstate(uint draw) {
     uint v = dext(draw, EXT_VSTATE);
-    g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+    g_vstate_regs = vstate_base(v & 0xFFFFu);
     g_vstate_consts = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;   // (its page table)
 }
 uint vs_read(uint method) {
-    uint i = vstate_index(method);
-    return i != 0xFFFFFFFFu ? gpu.data[g_vstate_regs + i] : pg_read(method);
+    return vstate_has(method) ? gpu.data[g_vstate_regs + vstate_index(method)] : pg_read(method);
 }
-// Word n after a method the vertex state holds, in the same run of words
-// (vstate_index(method) + n is that word's index: a matrix's elements, a
-// per-stage array's entries): the index of a constant method folds, where
-// vs_read(method + 4 * n) would evaluate vstate_index() at run time.
+// Word n after a method the vertex state holds (the register of method
+// + 4 * n: a matrix's elements, a per-stage array's entries), without
+// vs_read()'s test that the method is versioned.
 // (test_nv2a_xform checks every run the shaders read this way.)
 uint vs_reg(uint method, uint n) { return gpu.data[g_vstate_regs + vstate_index(method) + n]; }
 
