@@ -26,19 +26,17 @@ uint nv_expand4(uint v) { return (v << 4) | v; }
 float nv_u8(uint v) {
     // v / 255 rounded to nearest even, integers only (no device float mode
     // matters): v / 255 = 0.vvvv... in binary (v repeated every 8 bits).
-    // Rotated so that its leading one comes first, 32 bits of the
-    // repetition hold the 24 significant bits and the rounding bit; the
-    // infinite tail always holds a one bit, so ties cannot occur.
+    // 32 bits of the repetition shifted so the leading one is bit 31 still
+    // hold 25 valid bits (24 significant + rounding bit); the infinite tail
+    // always holds a one bit, so ties cannot occur.
     v &= 0xFFu;
-    if (v == 0u) return 0.0f;
-    if (v == 0xFFu) return 1.0f;
-    uint z = 7u - uint(findMSB(v));              // zero bits before the leading one
-    uint r = z == 0u ? v : (((v << z) | (v >> (8u - z))) & 0xFFu);
-    uint w = r * 0x01010101u;                    // 32 bits of r repeated
-    uint m = (w >> 8) + ((w >> 7) & 1u);         // 24 bits incl. the leading one, rounded
-    uint e = 126u - z;                           // biased exponent of 2^-(z + 1)
-    if (m == (1u << 24)) { m >>= 1; e += 1u; }
-    return uintBitsToFloat((e << 23) | (m & 0x7FFFFFu));
+    if (v == 0u) return 0.0f;                    // (findMSB(0) is -1)
+    int  p = findMSB(v);                         // 0..7
+    uint w = (v * 0x01010101u) << (7 - p);       // leading one at bit 31
+    // The mantissa's leading one (bit 23) is added into the exponent field,
+    // hence 118 = 127 - 8 - 1.  A rounding carry (only v = 255) bumps the
+    // exponent the same way, giving exactly 1.0.
+    return uintBitsToFloat((uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
 }
 vec4 nv_rgba8(uint r, uint g, uint b, uint a) { return vec4(nv_u8(r), nv_u8(g), nv_u8(b), nv_u8(a)); }
 
