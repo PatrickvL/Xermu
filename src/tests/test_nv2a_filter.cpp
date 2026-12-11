@@ -86,6 +86,26 @@ int main() {
         for (int size = 1; size <= 4097; ++size) { size_cases(size); size_cases(2 * size); }
         for (int k = 13; k <= 29; ++k) { size_cases(1 << k); size_cases((1 << k) + 1); size_cases((1 << k) - 1); }
     }
+    // The draw fragment shader's pixel arithmetic (nv2a_draw.frag.glsl,
+    // main(): not shared source, the expressions restated here): the pixel
+    // in surface samples sp = p / scale (scale > 1, else p), then the
+    // multisample factor a (1 or 2) as a shift / mask, against the divisions
+    // they replaced: p / (a * max(scale, 1)), (p / max(scale, 1)) / a and
+    // % a, and the signed p / int(max(scale, 1)).  Every pixel coordinate
+    // 0..16383, scale 0..16.
+    for (uint32_t scale = 0; scale <= 16u; ++scale)
+        for (uint32_t a = 1; a <= 2u; ++a)
+            for (uint32_t p = 0; p < 16384u; ++p) {
+                const uint32_t ms = scale > 1u ? scale : 1u;
+                uint32_t sp = p;
+                if (scale > 1u) sp /= scale;
+                ++tests;
+                if (sp >> (a - 1u) != p / (a * ms) || sp >> (a - 1u) != (p / ms) / a || (sp & (a - 1u)) != (p / ms) % a ||
+                    int(sp) != int(p) / int(ms) || sp != p / ms) {
+                    if (bad < 20) std::printf("FAIL pixel arithmetic p %u scale %u a %u\n", p, scale, a);
+                    ++bad;
+                }
+            }
     std::printf("%ld tests, %ld failures\n", tests, bad);
     return bad == 0 ? 0 : 1;
 }

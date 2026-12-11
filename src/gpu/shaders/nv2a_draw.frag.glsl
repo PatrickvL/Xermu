@@ -1151,9 +1151,10 @@ bool depth_range_test(uint control0) {
 // i's inclusive minimum [11:0] and maximum [27:16] in surface pixels.
 // SET_WINDOW_CLIP_TYPE 0 (inclusive) draws inside any rectangle, 1
 // (exclusive) only outside all of them.
-bool window_clip_pass(ivec2 p) {
-    uvec2 f = aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) * max(scale, 1u);
-    uvec2 q = uvec2(p) / f;
+// (sp: the pixel in surface samples, main(); the multisample factors are 1
+// or 2, a shift.)
+bool window_clip_pass(uvec2 sp) {
+    uvec2 q = sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u);
     bool inside = false;
     for (uint i = 0u; i < 8u; i++) {
         uint h = vs_reg(NV097_SET_WINDOW_CLIP_HORIZONTAL, i), v = vs_reg(NV097_SET_WINDOW_CLIP_VERTICAL, i);
@@ -1200,12 +1201,11 @@ uint poly_smooth_count(ivec2 pc) {
 // groups (bottom right, bottom left, top right, top left samples; right
 // then left).  Alpha opaque then makes the alpha 1 before blending.  (0,
 // as before any SET_SMOOTHING_CONTROL, is left out: pbkit and D3D set it.)
-void smoothing_control(ivec2 p, inout vec4 color, inout bool live) {
+void smoothing_control(uvec2 sp, inout vec4 color, inout bool live) {
     uint smc = vs_read(NV097_SET_SMOOTHING_CONTROL);
     if (smc == 0u) return;
     uvec2 aaf = aa_factor(ds(g_draw, DS_SURFACE_FORMAT));
-    uvec2 sp = uvec2(p) / max(scale, 1u);
-    uvec2 px = sp / aaf, sub = sp % aaf;
+    uvec2 px = sp >> (aaf - 1u), sub = sp & (aaf - 1u);   // (factors 1 or 2)
     uint sbit = sub.x + sub.y * 2u;
     uint bp = (px.x & 1u) + (px.y & 1u) * 2u;
     if (((smc >> (16u + bp * 4u + sbit)) & 1u) == 0u) live = false;
@@ -1384,10 +1384,14 @@ void main() {
         live = false;
 
     ivec2 p = ivec2(gl_FragCoord.xy);
-    if (!window_clip_pass(p)) live = false;
-    smoothing_control(p, color, live);
+    // The pixel in surface samples: divided by the render scale once (not
+    // at all at scale 1).
+    uvec2 sp = uvec2(p);
+    if (scale > 1u) sp /= scale;
+    if (!window_clip_pass(sp)) live = false;
+    smoothing_control(sp, color, live);
     if (v_psc.z > 0.0) {
-        uint cnt = poly_smooth_count(p / int(max(scale, 1u)));
+        uint cnt = poly_smooth_count(ivec2(sp));
         color.a *= float(cnt) / 8.0;
         if (cnt == 0u) live = false;
     }
@@ -1399,7 +1403,7 @@ void main() {
     if (!depth_range_test(control0)) live = false;
 
     // Its surface row is drawn (the store pass writes back only those).
-    if (live) gpu_rw.data[ROWS_DRAWN_DW + (uint(p.y) / max(scale, 1u)) % MAX_ROWS] = 1u;
+    if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
     raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
