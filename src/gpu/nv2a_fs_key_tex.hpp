@@ -15,4 +15,8 @@ namespace xbox {
 // allows the device's sampler (nv_tex_host_ok()).
 uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned stage, bool host_image = false);
 
+// Whether the lean pipeline draws a stage of class word `w` as the generic
+// one does (shaders/nv2a_tex_key.glsl nv_tex_lean_ok()).
+bool nv2a_tex_lean_ok(uint32_t w);
+
 } // namespace xbox

@@ -28,4 +28,9 @@ uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned st
     return w;
 }
 
+bool nv2a_tex_lean_ok(uint32_t w) {
+    TexKey k;
+    return k.nv_tex_lean_ok(w);
+}
+
 } // namespace xbox

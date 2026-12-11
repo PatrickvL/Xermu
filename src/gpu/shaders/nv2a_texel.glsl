@@ -74,6 +74,10 @@ layout(constant_id = 17) const uint TK_STAGE0 = 0u;
 layout(constant_id = 18) const uint TK_STAGE1 = 0u;
 layout(constant_id = 19) const uint TK_STAGE2 = 0u;
 layout(constant_id = 20) const uint TK_STAGE3 = 0u;
+// Specialization constant 23: the lean pipeline (the renderer's
+// XERMU_VK_LEAN): the generic shader (stage words 0) without the parts
+// nv_tex_lean_ok() names, for the draws whose stages need none of them.
+layout(constant_id = 23) const bool OPT_LEAN = false;
 #endif
 // Mode classes: generic (the dependent and dot product modes), cube map,
 // any sample.  Format classes (generic: all of them).  Filter classes:
@@ -123,6 +127,12 @@ void tk_setup() {
     TK_HAS_LEVELS2      = (filts & 9u) != 0u;
     TK_HAS_HOST         = host;
     TK_HAS_NONHOST      = nonhost;
+    if (OPT_LEAN) {   // (see nv_tex_lean_ok(): what its stages cannot reach)
+        TK_HAS_MODE_GENERIC = false;
+        TK_HAS_FILT_GENERIC = false;
+        TK_HAS_DEPTH        = false;
+        TK_HAS_WIDE16       = false;
+    }
     TK_WORD = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
 }
 #endif

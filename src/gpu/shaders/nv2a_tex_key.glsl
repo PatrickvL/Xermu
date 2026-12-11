@@ -94,6 +94,20 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     return w;
 }
 
+// The lean pipeline (specialization constant 23, nv2a_texel.glsl tk_setup():
+// the generic shader without its seldom used parts, compiled first) draws a
+// stage of class word `w` as the generic one does: the stage needs none of
+// the parts the lean shader leaves out, which are the generic mode class
+// (the dependent and dot product modes, a 2D texture in a cube mode), the
+// generic filter class (convolution, 3D filtering), the depth formats and
+// the 16-bit pairs.  A draw may use the lean pipeline when all four stages'
+// words pass.  (A word of format class 0, an unkeyed stage, does not.)
+bool nv_tex_lean_ok(uint w) {
+    uint m = w & 7u, f = (w >> TK_FMT_SHIFT) & 15u, k = (w >> TK_FILT_SHIFT) & 3u;
+    return m != TK_MODE_GENERIC && f != TK_FMT_GENERIC && f != TK_FMT_WIDE16 && f != TK_FMT_DEPTH &&
+           k != TK_FILT_GENERIC;
+}
+
 // Whether a stage of class word `w` (without bit 9) and SET_TEXTURE_ADDRESS
 // `am` may sample its texture's host image (bit 9), given the texture has
 // one (the texture cache's: 2D, colour, no in-image border, power-of-two

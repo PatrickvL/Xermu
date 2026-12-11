@@ -18,7 +18,9 @@
 //            of a draw's key)
 //   22       OPT_TEXREC: the texture layout from the draw's texture record
 //            (a renderer switch, as 21)
-//   23 - 31  reserved (texcache)
+//   23       OPT_LEAN: the lean pipeline's shader (set by the renderer for
+//            that pipeline only, not part of a draw's key)
+//   24 - 31  reserved (texcache)
 //   32 - 68  the combiner configuration (see nv2a_draw.frag.glsl SC_COMB_*)
 #pragma once
 #include <cstddef>
@@ -34,6 +36,7 @@
 namespace xbox {
 #ifndef NV2A_FS_KEY_TEX
 inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned, bool = false) { return 0; }
+inline bool nv2a_tex_lean_ok(uint32_t) { return false; }
 #endif
 
 struct Nv2aFsKey {
@@ -42,6 +45,7 @@ struct Nv2aFsKey {
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
     static constexpr uint32_t OPT_ISUM_BYTES = 21;
     static constexpr uint32_t OPT_TEXREC = 22;
+    static constexpr uint32_t OPT_LEAN = 23;
     static constexpr uint32_t COMB_ON = 32, COMB_STAGES = 33, COMB_CONTROL = 34;
     static constexpr uint32_t COMB_CICW = 35, COMB_COCW = 43, COMB_AICW = 51, COMB_AOCW = 59;   // + stage
     static constexpr uint32_t COMB_CW0 = 67, COMB_CW1 = 68;

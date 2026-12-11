@@ -515,6 +515,29 @@ struct Nv2aVkRenderer {
     VkPipeline       draw_cull_pipeline = VK_NULL_HANDLE;     // same shader, draw slot cull
     VkPipeline       draw_pipeline    = VK_NULL_HANDLE;
     VkPipeline       draw_vxf_pipeline = VK_NULL_HANDLE; // NV2A_VXF vertex shader
+    // The lean draw pipelines (XERMU_VK_LEAN, default on): the uber
+    // pipeline's shaders with fragment shader constant OPT_LEAN, which
+    // leaves out the seldom used parts of the texture stages (nv2a_texel.glsl
+    // tk_setup(), nv_tex_lean_ok()).  Flavours as FsVariant's: [0] the full
+    // vertex shader, [1] NV2A_VXF.  The lean pipeline of the flavour the
+    // draws use first ([1] with the vertex pre-transform, else [0]) is a
+    // required build; the full pipelines (draw_pipeline, draw_vxf_pipeline)
+    // then build in the background, and a draw uses the lean one while its
+    // flavour's full one is not ready, if all its stages pass
+    // nv_tex_lean_ok(); any other draw waits for the full one
+    // (uber_pipeline()).  Both draw the same for such a draw.
+    VkPipeline       draw_lean_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
+    // The full pipelines' builds: 0 building, 1 ready, 2 failed (release;
+    // the handle may be read once it is not 0).
+    std::atomic<int> draw_full_state[2] = { 0, 0 };
+    int              opt_lean = 1;   // XERMU_VK_LEAN: 0 off, 1 on, 2 the lean pipeline whenever a draw may use it (tests)
+    struct LeanStats { uint64_t lean_draws = 0, full_draws = 0, waits = 0; double wait_seconds = 0; } lean_stats;
+    // The uber pipeline of flavour `vxf` for a draw: `lean_ok`, all its
+    // stages pass nv_tex_lean_ok().  Null when the full pipeline's build
+    // failed (the draw is not drawn).  Render thread.
+    VkPipeline uber_pipeline(bool vxf, bool lean_ok);
+    // The same for draw slot `draw` (its snapshot's stage words).
+    VkPipeline uber_pipeline_for(uint32_t draw, bool vxf);
     VkPipeline       vxf_pipeline     = VK_NULL_HANDLE;   // vertex pre-transform pass
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
@@ -578,8 +601,9 @@ struct Nv2aVkRenderer {
     std::atomic<bool>     parser_pipeline_done{false};
     bool parser_pipeline_ready() const { return parser_pipeline_done.load(std::memory_order_acquire) && pushbuf_pipeline; }
     std::chrono::steady_clock::time_point pipeline_builds_start;
+    // state: set to 1 (built) / 2 (failed) and notified when the build ends.
     void start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out, std::function<VkPipeline()> build,
-                              bool required = true);
+                              bool required = true, std::atomic<int>* state = nullptr);
     VkPipeline create_compute_pipeline(const uint32_t* code, size_t words, const VkSpecializationInfo* spec = nullptr);
 
     // --- Render target (2048², covers any NV2A surface) ---
@@ -1043,9 +1067,10 @@ private:
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments,
-                                        const Nv2aFsKey* key = nullptr);
-    // A draw pipeline (full or NV2A_VXF vertex shader) for a key.
-    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key);
+                                        const Nv2aFsKey* key = nullptr, bool lean = false);
+    // A draw pipeline (full or NV2A_VXF vertex shader) for a key; lean: the
+    // uber key with OPT_LEAN (draw_lean_pipeline).
+    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean = false);
     // One pusher iteration: the parse pass and/or the raster passes (clear,
     // load, draw, store).
     // A part of a batch's draws (CPU-known): `count` draws from `first`,
