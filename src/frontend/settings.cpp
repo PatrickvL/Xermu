@@ -2,6 +2,7 @@
 #include "frontend/settings.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/display_options.hpp"
+#include "frontend/host_env.hpp"
 #include "frontend/paths.hpp"
 
 #include <algorithm>
@@ -172,6 +173,8 @@ std::string settings_to_text(const Settings& s) {
     o << "pause_in_background = " << fmt_bool(s.pause_in_background) << "\n";
     o << "# ui_scale: percent (100-300), 0 = auto\n";
     o << "ui_scale = " << s.ui_scale << "\n";
+    o << "# text_size: small (the old density), normal, large, huge; over ui_scale\n";
+    o << "text_size = " << frontend::text_size_name(s.text_size) << "\n";
     o << "\n[log]\n";
     o << "# level: default, off, error, warning, info, debug; file: empty for xermu.log next to this file\n";
     o << "level = " << s.log_level << "\n";
@@ -352,6 +355,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "ui_scale") {
                 good = parse_int(v, s.ui_scale);
                 if (s.ui_scale != 0) s.ui_scale = std::clamp(s.ui_scale, 100, 300);
+            } else if (key == "text_size") {
+                const int t = frontend::text_size_from_name(std::string(v).c_str());
+                good = t >= 0;
+                if (good) s.text_size = t;
             }
         } else if (section == "log") {
             if (key == "level") {

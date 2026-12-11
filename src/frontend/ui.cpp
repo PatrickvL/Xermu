@@ -3,6 +3,7 @@
 #include "frontend/ui.hpp"
 #include "frontend/network.hpp"
 #include "frontend/log_config.hpp"
+#include "frontend/host_env.hpp"
 #include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/patch_db.hpp"
@@ -581,10 +582,28 @@ void tab_general(UiState& ui) {
             s.ui_scale = kScales[cur];
             ui.act.settings_changed = true;
         }
-        char tip[200];
-        snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%).  Auto follows the display, at least "
-                 "150%% on a Steam Deck or in Steam's Gaming Mode.  Applies at once.", ui.ui_scale * 100.0f);
+        char tip[256];
+        snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%, with the text size).  Auto follows "
+                 "the screen's size: the same in a window as in fullscreen, smaller only if the window gets too "
+                 "small.  Applies at once.", ui.ui_scale * 100.0f);
         help_marker(tip);
+    }
+    {
+        static const char* names[] = {"Small", "Normal", "Large", "Huge"};
+        static_assert(std::size(names) == frontend::kTextSizes);
+        for (int i = 0; i < frontend::kTextSizes; ++i)
+            if (scripted(std::string("settings:Text size=") + names[i]) && i != s.text_size) {
+                s.text_size = i;
+                ui.act.settings_changed = true;
+            }
+        int cur = std::clamp(s.text_size, 0, frontend::kTextSizes - 1);
+        ImGui::SetNextItemWidth(px(160));
+        if (ImGui::Combo("Text size", &cur, names, frontend::kTextSizes)) {
+            s.text_size = cur;
+            ui.act.settings_changed = true;
+        }
+        help_marker("Larger menus and text for a TV or a handheld, or for reading at a distance.  Small is the "
+                    "classic density.  Over the UI scale; applies at once.");
     }
 
     {

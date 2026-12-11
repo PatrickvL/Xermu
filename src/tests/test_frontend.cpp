@@ -335,6 +335,9 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_from_text("[ui]\nui_scale = 900\n", w) && w.ui_scale == 300);
     Settings w2;
     CHECK(settings_from_text(settings_to_text(w), w2) && w2.ui_scale == 300);
+    CHECK(w2.text_size == kTextNormal);
+    CHECK(settings_from_text("[ui]\ntext_size = huge\n", w) && w.text_size == kTextHuge);
+    CHECK(settings_from_text(settings_to_text(w), w2) && w2.text_size == kTextHuge);
 }
 
 // Steam Deck / Gaming Mode detection, UI scale, start in fullscreen.
@@ -354,14 +357,54 @@ static void test_host_env() {
     CHECK(env_of({{"XDG_CURRENT_DESKTOP", "gamescope"}}).gaming_mode);
     CHECK(!env_of({{"SteamDeck", "0"}, {"SteamGamepadUI", "0"}}).gaming_mode);
 
-    CHECK(ui_scale_for(0, 1.0f, desk) == 1.0f);
-    CHECK(ui_scale_for(0, 2.0f, desk) == 2.0f);
-    CHECK(ui_scale_for(0, 1.1f, desk) == 1.0f);              // steps of 0.25
-    CHECK(ui_scale_for(0, 0.0f, desk) == 1.0f);              // unknown display scale
-    CHECK(ui_scale_for(0, 1.0f, deck_desktop) == 1.5f);
-    CHECK(ui_scale_for(0, 2.0f, deck_desktop) == 2.0f);
-    CHECK(ui_scale_for(125, 1.0f, deck_desktop) == 1.25f);   // the setting wins
-    CHECK(ui_scale_for(500, 1.0f, desk) == 3.0f);
+    // in: percent, text size, display scale, screen, window.
+    auto scale = [](int pct, int text, float dpi, int sw, int sh, int ww, int wh, const HostEnv& env) {
+        UiScaleInput in;
+        in.setting_percent = pct, in.text_size = text, in.display_scale = dpi;
+        in.screen_w = sw, in.screen_h = sh, in.window_w = ww, in.window_h = wh;
+        return ui_scale_for(in, env);
+    };
+    // Small, no screen known: the display scale (the old behaviour).
+    CHECK(scale(0, kTextSmall, 1.0f, 0, 0, 0, 0, desk) == 1.0f);
+    CHECK(scale(0, kTextSmall, 2.0f, 0, 0, 0, 0, desk) == 2.0f);
+    CHECK(scale(0, kTextSmall, 1.1f, 0, 0, 0, 0, desk) == 1.0f);              // steps of 1/8
+    CHECK(scale(0, kTextSmall, 0.0f, 0, 0, 0, 0, desk) == 1.0f);              // unknown display scale
+    CHECK(scale(0, kTextSmall, 1.0f, 0, 0, 0, 0, deck_desktop) == 1.5f);
+    CHECK(scale(0, kTextSmall, 2.0f, 0, 0, 0, 0, deck_desktop) == 2.0f);
+    CHECK(scale(125, kTextSmall, 1.0f, 0, 0, 0, 0, deck_desktop) == 1.25f);   // the setting wins
+    CHECK(scale(500, kTextSmall, 1.0f, 0, 0, 0, 0, desk) == 4.0f);
+    // Auto, Normal: the screen's size, in a window as in fullscreen ...
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1080, desk) == 2.0f);   // 1.5 x 1.4 = 2.1
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1017, desk) == 2.0f);   // maximised
+    CHECK(scale(0, kTextNormal, 1.0f, 1280, 720, 1280, 720, desk) == 1.375f);   // 1.4
+    CHECK(scale(0, kTextNormal, 1.0f, 3840, 2160, 3840, 2160, desk) == 4.0f);
+    CHECK(scale(0, kTextSmall, 1.0f, 1920, 1080, 1920, 1080, desk) == 1.5f);
+    CHECK(scale(0, kTextNormal, 1.0f, 0, 0, 0, 0, desk) == 1.375f);            // screen unknown
+    // ... unless the window is too small for the 853x480 layout ...
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1280, 720, desk) == 1.5f);
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 640, 360, desk) == 1.0f);
+    CHECK(scale(0, kTextNormal, 2.0f, 1920, 1080, 640, 360, desk) == 2.0f);    // not below the display's
+    // ... the Deck's 1.5 on its panel; a set percentage is not fitted.
+    CHECK(scale(0, kTextNormal, 1.0f, 1280, 800, 1280, 800, deck_desktop) == 1.5f);
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1080, deck_desktop) == 2.0f);   // docked to a TV
+    CHECK(scale(100, kTextHuge, 1.0f, 1920, 1080, 640, 360, desk) == 2.25f);
+    CHECK(scale(200, kTextLarge, 1.0f, 0, 0, 0, 0, desk) == 3.5f);
+    // Text size names.
+    for (int i = 0; i < kTextSizes; ++i) CHECK(text_size_from_name(text_size_name(i)) == i);
+    CHECK(text_size_from_name("tiny") == -1);
+    CHECK(text_size_factor(kTextSmall) == 1.0f && text_size_factor(99) == 1.0f);
+    // The window at start: two thirds of the screen, at least 1280x720 within 90 %.
+    int ww = 0, wh = 0;
+    initial_window_size(1920, 1080, ww, wh);
+    CHECK(ww == 1280 && wh == 720);
+    initial_window_size(3840, 2160, ww, wh);
+    CHECK(ww == 2560 && wh == 1440);
+    initial_window_size(2560, 1600, ww, wh);
+    CHECK(ww == 1706 && wh == 959);
+    initial_window_size(1366, 768, ww, wh);
+    CHECK(ww == 1228 && wh == 690);
+    initial_window_size(0, 0, ww, wh);
+    CHECK(ww == 1280 && wh == 720);
 
     CHECK(!start_fullscreen(0, desk));
     CHECK(start_fullscreen(0, deck_desktop));

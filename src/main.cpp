@@ -2741,7 +2741,15 @@ int main(int argc, char** argv) {
     const bool headless = video_driver && (!strcmp(video_driver, "dummy") || !strcmp(video_driver, "offscreen"));
     SDL_WindowFlags window_flags = (headless ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE;
     if (frontend::start_fullscreen(cli_fullscreen, host_env)) window_flags |= SDL_WINDOW_FULLSCREEN;
-    SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, window_flags);
+    // The window's size from the screen's (two thirds of it), 1280x720
+    // without a display (headless: the UI tests' fixed size).
+    int window_w = 1280, window_h = 720;
+    if (!headless) {
+        SDL_Rect bounds{};
+        if (SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &bounds))
+            frontend::initial_window_size(bounds.w, bounds.h, window_w, window_h);
+    }
+    SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, window_w, window_h, window_flags);
     if (!window) {
         xlog::print(xlog::Level::error, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -2796,6 +2804,20 @@ int main(int argc, char** argv) {
         return SDL_GetWindowDisplayScale(window);
 #endif
     };
+    // The scale's inputs: the settings, the display's scale and size and
+    // the window's (window units, as the display scale's).  Per frame:
+    // F11, a resize or a move to another display changes them.
+    auto ui_scale_want = [&] {
+        frontend::UiScaleInput in;
+        in.setting_percent = app.settings.ui_scale;
+        in.text_size = app.settings.text_size;
+        in.display_scale = display_scale();
+        SDL_Rect bounds{};
+        if (SDL_GetDisplayBounds(SDL_GetDisplayForWindow(window), &bounds))
+            in.screen_w = bounds.w, in.screen_h = bounds.h;
+        SDL_GetWindowSize(window, &in.window_w, &in.window_h);
+        return frontend::ui_scale_for(in, host_env);
+    };
     auto set_ui_scale = [&](float scale) {
         app.ui.ui_scale = scale;
         ImGuiStyle& style = ImGui::GetStyle();
@@ -2808,7 +2830,7 @@ int main(int argc, char** argv) {
         font.SizePixels = std::floor(13.0f * scale);
         io.Fonts->AddFontDefault(&font);
     };
-    set_ui_scale(frontend::ui_scale_for(app.settings.ui_scale, display_scale(), host_env));
+    set_ui_scale(ui_scale_want());
 
     ImGui_ImplSDL3_InitForVulkan(window);
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);   // any controller drives the UI
@@ -3132,10 +3154,10 @@ int main(int argc, char** argv) {
                 io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         }
 
-        // The UI scale setting or the display's scale changed: the new
+        // The UI scale's inputs changed (settings, display, window size): the new
         // font texture (the backend's upload waits for the queue: under the
         // GPU lock, as the emulation thread's submissions).
-        if (const float want = frontend::ui_scale_for(app.settings.ui_scale, display_scale(), host_env);
+        if (const float want = ui_scale_want();
             want != app.ui.ui_scale) {
             set_ui_scale(want);
             std::lock_guard<std::mutex> g(app.gpu_lock);

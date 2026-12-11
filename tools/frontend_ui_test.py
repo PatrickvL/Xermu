@@ -205,9 +205,14 @@ def script(other, xkernel, work):
         'click settings:Aspect=4:3', 'click settings:Scaling=Integer', 'expect picture-rect 640 480',
         'click settings:Display=Faithful', 'expect present faithful', 'expect setting preset faithful',
         'expect picture-rect 960 720',
-        # The UI scale, at once (the font rebuilt at it); Auto: the display's (100 %).
+        # The UI scale, at once (the font rebuilt at it).  Text size Small:
+        # Auto is the display's (100 %; the dummy display is smaller than
+        # 1280x720); a set scale times the text size.
+        'expect setting text_size normal', 'click settings:Text size=Small', 'expect setting text_size small',
         'expect uiscale 100', 'click settings:UI scale=150%', 'expect uiscale 150', 'expect setting ui_scale 150',
-        'click settings:UI scale=Auto', 'expect uiscale 100', 'expect setting ui_scale 0',
+        'click settings:UI scale=200%', 'click settings:Text size=Large', 'expect uiscale 350',
+        'click settings:UI scale=Auto', 'click settings:Text size=Small', 'expect uiscale 100',
+        'expect setting ui_scale 0', 'click settings:Text size=Normal', 'expect setting text_size normal',
         # Video standard: PAL-I offers PAL 60 Hz.
         'click settings:Video standard=PAL-I', 'expect setting video_standard pal-i',
         'click settings:PAL 60 Hz', 'expect setting pal60 true',
