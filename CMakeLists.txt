@@ -82,10 +82,17 @@ if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # SDL3 — cross-platform windowing, input, and Vulkan surface
 # ---------------------------------------------------------------------------
+# The patch: on Xfce (Xfwm4) the window's size never followed it into
+# fullscreen (SDL waited for a _NET_FRAME_EXTENTS update the window
+# manager does not send), so the UI kept the windowed size.
+find_package(Git REQUIRED)
 FetchContent_Declare(sdl3
     GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
     GIT_TAG        release-3.2.14
     GIT_SHALLOW    TRUE
+    PATCH_COMMAND  ${CMAKE_COMMAND} -DGIT=${GIT_EXECUTABLE}
+                   -DPATCH=${CMAKE_CURRENT_SOURCE_DIR}/cmake/patches/sdl3-x11-fullscreen-size.patch
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/apply_patch.cmake
 )
 set(SDL_SHARED  OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC  ON  CACHE BOOL "" FORCE)
