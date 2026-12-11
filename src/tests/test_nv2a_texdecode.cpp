@@ -97,6 +97,36 @@ static uint ref_fmt_depth(uint cf) {
     return 0u;
 }
 
+// The colour formats' bytes, independently: the format compare chain (a
+// field per channel, n-bit fields expanded by bit replication).
+static uvec4 ref_texel_bytes(uint cf, uint palette, uint v) {
+    auto e5 = [](uint x) { return (x << 3) | (x >> 2); };
+    auto e6 = [](uint x) { return (x << 2) | (x >> 4); };
+    auto e4 = [](uint x) { return (x << 4) | x; };
+    if (cf == 0x02u || cf == 0x10u)                                       // A1R5G5B5
+        return uvec4(e5((v >> 10) & 0x1Fu), e5((v >> 5) & 0x1Fu), e5(v & 0x1Fu), (v & 0x8000u) != 0u ? 255u : 0u);
+    if (cf == 0x03u || cf == 0x1Cu)                                       // X1R5G5B5
+        return uvec4(e5((v >> 10) & 0x1Fu), e5((v >> 5) & 0x1Fu), e5(v & 0x1Fu), 255u);
+    if (cf == 0x04u || cf == 0x1Du)                                       // A4R4G4B4
+        return uvec4(e4((v >> 8) & 0xFu), e4((v >> 4) & 0xFu), e4(v & 0xFu), e4((v >> 12) & 0xFu));
+    if (cf == 0x05u || cf == 0x11u)                                       // R5G6B5
+        return uvec4(e5((v >> 11) & 0x1Fu), e6((v >> 5) & 0x3Fu), e5(v & 0x1Fu), 255u);
+    if (cf == 0x07u || cf == 0x1Eu) return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, 255u);   // X8R8G8B8
+    if (cf == 0x00u || cf == 0x13u) return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, 255u);                  // Y8
+    if (cf == 0x01u || cf == 0x1Bu) return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, v & 0xFFu);             // AY8
+    if (cf == 0x19u || cf == 0x1Fu) return uvec4(255u, 255u, 255u, v & 0xFFu);                            // A8
+    if (cf == 0x1Au || cf == 0x20u) return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);      // A8Y8
+    if (cf == 0x3Au || cf == 0x3Fu) return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24);   // A8B8G8R8
+    if (cf == 0x3Bu || cf == 0x40u) return uvec4((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu);   // B8G8R8A8
+    if (cf == 0x3Cu || cf == 0x41u) return uvec4(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);   // R8G8B8A8
+    if (cf == 0x27u) return uvec4(e6((v >> 10) & 0x3Fu), e5((v >> 5) & 0x1Fu), e5(v & 0x1Fu), 255u);      // R6G5B5
+    if (cf == 0x17u || cf == 0x28u) return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);   // G8B8
+    if (cf == 0x29u) return uvec4((v >> 8) & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);              // R8B8
+    if (cf == 0x32u || cf == 0x35u) return uvec4(255u, (v >> 8) & 0xFFu, v & 0xFFu, 255u);                // Y16
+    if (cf == 0x0Bu) v = ram_read32(palette + (v & 0xFFu) * 4u);                                          // P8
+    return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24);   // A8R8G8B8 and the rest
+}
+
 int main() {
     g_d = TexDecode(g_ram.data(), uint(g_ram.size() * 4u));
     // ---- format classes: every 16-bit code and words around the wraps ----
@@ -133,6 +163,21 @@ int main() {
                 check_bits("format n/255", cf, v, floatBitsToUint(f), floatBitsToUint(ref_u8(b < 256u ? b : 255u)));
             }
         }
+    }
+    // nv_texel_bytes against the compare chain: every format code, every
+    // 16-bit word (also in the high half), walking bits and random words.
+    for (uint cf = 0; cf < 256u; ++cf) {
+        NvTex t = g_d.nv_tex_setup(cf << 8, 0, 0, 0, 0);
+        auto one = [&](uint v) {
+            uvec4 a = g_d.nv_texel_bytes(t, v), b = ref_texel_bytes(cf, 0, v);
+            check_bits("nv_texel_bytes", cf, v, a.x, b.x);
+            check_bits("nv_texel_bytes", cf, v, a.y, b.y);
+            check_bits("nv_texel_bytes", cf, v, a.z, b.z);
+            check_bits("nv_texel_bytes", cf, v, a.w, b.w);
+        };
+        for (uint k = 0; k < 65536u; ++k) { one(k); one(k << 16); one(k * 0x00010001u); one(~k); }
+        for (uint k = 0; k < 32u; ++k) { one(1u << k); one(~(1u << k)); }
+        for (uint k = 0; k < 65536u; ++k) one(uint(rng()));
     }
     // nv_u8 itself, every byte.
     for (uint v = 0; v < 256u; ++v) check_bits("nv_u8", v, 0, floatBitsToUint(g_d.nv_u8(v)), floatBitsToUint(ref_u8(v)));

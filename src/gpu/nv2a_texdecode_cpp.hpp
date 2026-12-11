@@ -19,6 +19,12 @@
 #pragma warning(disable : 5222)    // unscoped attribute names are reserved
 #endif
 
+// (The shared source's macros, as the other C++ includers define them.)
+#ifndef CONST_ARRAY
+#define CONST_ARRAY(T, name, n) static constexpr T name[n] = {
+#define CONST_ARRAY_END }
+#endif
+
 namespace xbox {
 namespace glsl {
 

@@ -61,6 +61,21 @@ uint nv_fmt_depth(uint cf) {
     return t < 8u ? 1u + ((t >> 1) & 1u) : 0u;
 }
 
+// A colour format's channels (R, G, B, A: a byte each, R lowest) in its raw
+// texel word: [4:0] the field's shift, [7:5] its width - 1 (1, 4, 5, 6 or 8
+// bits), or 1: no field, the channel reads 255.  Formats 0x00..0x41; [66],
+// and every format without a layout of its own: A8R8G8B8.
+CONST_ARRAY(uint, NV_FMT_CHANNELS, 67)
+    0x20E0E0E0u, 0xE0E0E0E0u, 0x0F80858Au, 0x2080858Au, 0x6C606468u, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E8F0u,   // 0x00
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x08
+    0x0F80858Au, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xE8E0E8E0u,   // 0x10
+    0xF8E0E8F0u, 0xE0202020u, 0xE8E0E0E0u, 0xE0E0E0E0u, 0x2080858Au, 0x6C606468u, 0x20E0E8F0u, 0xE0202020u,   // 0x18
+    0xE8E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x208085AAu,   // 0x20
+    0xE8E0E8E0u, 0xE8E0E0E8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x28
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x30
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u, 0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u,   // 0x38
+    0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u   // 0x40
+CONST_ARRAY_END;
 // A stage's texture: its layout from TEXTURE_FORMAT, OFFSET, CONTROL1,
 // PALETTE and IMAGE_RECT.
 struct NvTex {
@@ -78,6 +93,11 @@ struct NvTex {
     bool dxt;
     bool cube;
     bool border;        // TEXTURE_FORMAT [3] = 0: the image carries a 4-texel border
+    uvec4 ch_sh;        // the colour channels' fields (nv_fmt_channels())
+    uvec4 ch_mask;
+    uvec4 ch_mul;
+    uvec4 ch_rsh;
+    uvec4 ch_fill;
 };
 
 NvTex nv_tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
@@ -89,6 +109,20 @@ NvTex nv_tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
     t.cube = (fmt & 4u) != 0u;
     t.lin = nv_fmt_linear(t.cf);
     t.dxt = nv_fmt_dxt(t.cf);
+    // The colour channels' fields for nv_texel_bytes(): each channel's
+    // shift, mask, and its expansion to 8 bits by bit replication as
+    // ((field * mul) >> rsh) | fill.  An n-bit field times 2^n + 1 is the
+    // field twice, 2n bits, whose top 8 are the replication (n = 4, 5, 6, 8:
+    // shift 2n - 8); a 1-bit field times 255; fill = 255 without a field.
+    uint d = NV_FMT_CHANNELS[t.cf < 66u ? t.cf : 66u];
+    uvec4 f = uvec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24);
+    uvec4 k = f >> 5u;
+    uvec4 n = uvec4(k + uvec4(1u));
+    t.ch_sh = f & 31u;
+    t.ch_mask = uvec4((uvec4(1u) << n) - uvec4(1u));
+    t.ch_mul = mix(uvec4((uvec4(1u) << n) + uvec4(1u)), uvec4(255u), equal(k, uvec4(0u)));
+    t.ch_rsh = uvec4(max(uvec4(n + n), uvec4(8u)) - uvec4(8u));
+    t.ch_fill = mix(uvec4(0u), uvec4(255u), equal(k, uvec4(1u)));
     t.levels = t.lin ? 1u : ((fmt >> 16) & 0xFu) > 1u ? (fmt >> 16) & 0xFu : 1u;
     t.pitch = ctl1 >> 16;
     t.palette = palette & ~63u;
@@ -169,51 +203,16 @@ uint nv_texel_raw(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
     return t.bpp == 4u ? ram_read32(addr) : t.bpp == 2u ? nv_ram16(addr) : nv_ram8(addr);
 }
 
-// A colour format's texel from its raw word (not DXT, YUV or depth).
+// A colour format's texel from its raw word (not DXT, YUV or depth): each
+// channel its field of the word expanded to 8 bits, or 255 (the format's
+// layout: NV_FMT_CHANNELS).  P8 reads its A8R8G8B8 palette entry first.
+// YB16YA16 (HILO16): as a colour the four bytes as A8R8G8B8: R = YB low
+// byte, G / B = YA high / low byte, A = YB high byte (Texture signed
+// component tests Fmt_R16B16, BumpEnvLuminanceYB16YA16); the fragment
+// shader rebuilds HI / LO for the HILO dot mappings.
 uvec4 nv_texel_bytes(NvTex t, uint v) {
-    uint cf = t.cf;
-    if (cf == 0x02u || cf == 0x10u)                                       // A1R5G5B5
-        return uvec4(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu),
-                        (v & 0x8000u) != 0u ? 255u : 0u);
-    if (cf == 0x03u || cf == 0x1Cu)                                       // X1R5G5B5
-        return uvec4(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
-    if (cf == 0x04u || cf == 0x1Du)                                       // A4R4G4B4
-        return uvec4(nv_expand4((v >> 8) & 0xFu), nv_expand4((v >> 4) & 0xFu), nv_expand4(v & 0xFu),
-                        nv_expand4((v >> 12) & 0xFu));
-    if (cf == 0x05u || cf == 0x11u)                                       // R5G6B5
-        return uvec4(nv_expand5((v >> 11) & 0x1Fu), nv_expand6((v >> 5) & 0x3Fu), nv_expand5(v & 0x1Fu), 255u);
-    if (cf == 0x07u || cf == 0x1Eu)                                       // X8R8G8B8
-        return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
-    if (cf == 0x00u || cf == 0x13u)                                       // Y8 (luminance)
-        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, 255u);
-    if (cf == 0x01u || cf == 0x1Bu)                                       // AY8
-        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, v & 0xFFu);
-    if (cf == 0x19u || cf == 0x1Fu)                                       // A8: (1, 1, 1, A)
-        return uvec4(255u, 255u, 255u, v & 0xFFu);
-    if (cf == 0x1Au || cf == 0x20u)                                       // A8Y8
-        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
-    if (cf == 0x3Au || cf == 0x3Fu)                                       // A8B8G8R8
-        return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24);
-    if (cf == 0x3Bu || cf == 0x40u)                                       // B8G8R8A8
-        return uvec4((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu);
-    if (cf == 0x3Cu || cf == 0x41u)                                       // R8G8B8A8
-        return uvec4(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);
-    if (cf == 0x27u)                                                      // R6G5B5 (L6V5U5)
-        return uvec4(nv_expand6((v >> 10) & 0x3Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
-    if (cf == 0x17u || cf == 0x28u)                                       // G8B8 (V8U8): G high, B low
-        return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
-    if (cf == 0x29u)                                                      // R8B8: R high, B low
-        return uvec4((v >> 8) & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
-    // YB16YA16 (HILO16): as a colour the four bytes as A8R8G8B8: R = YB low
-    // byte, G / B = YA high / low byte, A = YB high byte (Texture signed
-    // component tests Fmt_R16B16, BumpEnvLuminanceYB16YA16); the fragment
-    // shader rebuilds HI / LO for the HILO dot mappings.  (The default case
-    // below.)
-    if (cf == 0x32u || cf == 0x35u)                                       // Y16
-        return uvec4(255u, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
-    if (cf == 0x0Bu)                                                      // P8: A8R8G8B8 palette
-        v = ram_read32(t.palette + (v & 0xFFu) * 4u);
-    return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24);   // A8R8G8B8 and the rest
+    if (t.cf == 0x0Bu) v = ram_read32(t.palette + (v & 0xFFu) * 4u);       // P8: A8R8G8B8 palette
+    return uvec4(((((uvec4(v) >> t.ch_sh) & t.ch_mask) * t.ch_mul) >> t.ch_rsh) | t.ch_fill);
 }
 
 vec4 nv_texel_value(NvTex t, uint v) {
