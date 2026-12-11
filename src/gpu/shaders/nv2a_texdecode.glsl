@@ -182,8 +182,22 @@ uint nv_level_base(NvTex t, uint face, uint level) {
 }
 
 // Swizzled offset of texel (x, y, z): the coordinate bits interleaved
-// (x, y, z order), each axis contributing log2 of its size.
+// (x, y, z order), each axis contributing log2 of its size (12 bits at
+// most).
+// 2D (ld = 0): the low min(lw, lh) bits of x and y interleave (x on the
+// even bits), and the longer axis' remaining bits follow in order.
+uint nv_spread12(uint v) {              // bit i of a 12-bit value to bit 2i
+    v = (v | (v << 8)) & 0x00FF00FFu;
+    v = (v | (v << 4)) & 0x0F0F0F0Fu;
+    v = (v | (v << 2)) & 0x33333333u;
+    return (v | (v << 1)) & 0x55555555u;
+}
 uint nv_swizzle_offset(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
+    if (ld == 0u) {
+        uint w = lw < 12u ? lw : 12u, h = lh < 12u ? lh : 12u, m = w < h ? w : h;
+        uint xm = x & ((1u << w) - 1u), ym = y & ((1u << h) - 1u), lo = (1u << m) - 1u;
+        return nv_spread12(xm & lo) | (nv_spread12(ym & lo) << 1) | (((xm >> m) | (ym >> m)) << (2u * m));
+    }
     uint off = 0u, bit = 0u;
     [[dont_unroll]] for (uint i = 0u; i < 12u; i++) {
         if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }

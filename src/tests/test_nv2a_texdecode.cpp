@@ -127,6 +127,17 @@ static uvec4 ref_texel_bytes(uint cf, uint palette, uint v) {
     return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24);   // A8R8G8B8 and the rest
 }
 
+// The swizzle, independently: the bit-by-bit interleave.
+static uint ref_swizzle(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
+    uint off = 0u, bit = 0u;
+    for (uint i = 0u; i < 12u; i++) {
+        if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
+        if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
+        if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
+    }
+    return off;
+}
+
 int main() {
     g_d = TexDecode(g_ram.data(), uint(g_ram.size() * 4u));
     // ---- format classes: every 16-bit code and words around the wraps ----
@@ -237,6 +248,26 @@ int main() {
 
     // ---- layout ----
     TexDecode& d = g_d;
+    // The swizzle against the bit-by-bit interleave: every size pair (also
+    // beyond the 12 bits it takes), small coordinates exhaustively, random
+    // in-range and arbitrary 32-bit ones; 3D sizes too.
+    for (uint lw = 0; lw < 16u; ++lw)
+        for (uint lh = 0; lh < 16u; ++lh) {
+            for (uint y = 0; y < 64u; ++y)
+                for (uint x = 0; x < 64u; ++x)
+                    check_bits("swizzle 2d", (lw << 8) | lh, (x << 16) | y, d.nv_swizzle_offset(x, y, 0, lw, lh, 0),
+                               ref_swizzle(x, y, 0, lw, lh, 0));
+            for (int k = 0; k < 20000; ++k) {
+                uint x = uint(rng()), y = uint(rng()), z = uint(rng());
+                if (k & 1) { x &= (1u << lw) - 1u; y &= (1u << lh) - 1u; }
+                if (k < 64) { x = k & 1 ? 0xFFFFFFFFu : (1u << (k >> 1)); y = k & 2 ? ~x : x; }
+                check_bits("swizzle 2d", (lw << 8) | lh, x ^ y, d.nv_swizzle_offset(x, y, z, lw, lh, 0),
+                           ref_swizzle(x, y, z, lw, lh, 0));
+                uint ld = uint(k) % 13u;
+                check_bits("swizzle 3d", (lw << 8) | lh, ld, d.nv_swizzle_offset(x, y, z, lw, lh, ld),
+                           ref_swizzle(x, y, z, lw, lh, ld));
+            }
+        }
     check_bits("swizzle x1", 0, 0, d.nv_swizzle_offset(1, 0, 0, 2, 2, 0), 1);
     check_bits("swizzle y1", 0, 0, d.nv_swizzle_offset(0, 1, 0, 2, 2, 0), 2);
     check_bits("swizzle 3,3", 0, 0, d.nv_swizzle_offset(3, 3, 0, 2, 2, 0), 15);
