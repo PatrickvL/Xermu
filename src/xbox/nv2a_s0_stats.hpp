@@ -111,6 +111,22 @@ struct Nv2aS0Stats {
     // effects lagged their input (device ticks, sum).
     S0Counter lag_inputs, lag_commits, lag_commits_early, lag_barriers, lag_mismatch, lag_fetched, lag_ticks_sum;
 
+    // The render thread (XERMU_VK_RENDER_THREAD=1, Nv2aLagModel): jobs
+    // posted, and the CPU thread's waits for it by cause (only waits for a
+    // job not done yet when the wait started), with the time waited.
+    enum RtWait : uint32_t {
+        RT_COMMIT,    // an effect batch is due and its job is not done
+        RT_BARRIER,   // a barrier: a guest write of the pusher's registers, a capture
+        RT_STORE,     // a CPU-thread store into a RAM-watched page while jobs are pending
+        RT_RDI,       // a PGRAPH RDI access (the parser's vertex constants)
+        RT_N
+    };
+    static const char* rt_wait_name(uint32_t c) {
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi"};
+        return c < RT_N ? n[c] : "?";
+    }
+    S0Counter rt_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
+
     // The push buffer store watch (XERMU_PB_STORE_STATS=1).  The pusher's
     // state after its last run: the address of the oldest CACHE1 entry not
     // executed (committed GET; GET, the fetch position, when none is held),
@@ -154,6 +170,7 @@ struct Nv2aS0Snapshot {
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0;
+    uint64_t rt_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
     uint64_t batch_end[NB_N] = {}, batch_end_raster[NB_N] = {};
@@ -293,6 +310,21 @@ struct Nv2aS0Snapshot {
                      (unsigned long long)lag_barriers, (unsigned long long)lag_mismatch,
                      (unsigned long long)lag_fetched);
             line(buf);
+        }
+        if (rt_jobs) {
+            const double fl = flips ? double(flips) : 1.0;
+            uint64_t n = 0, ns = 0;
+            for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { n += rt_waits[k]; ns += rt_wait_ns[k]; }
+            snprintf(buf, sizeof buf, "render thread: jobs %llu; CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
+                     (unsigned long long)rt_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
+            std::string s = buf;
+            for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) {
+                if (!rt_waits[k]) continue;
+                snprintf(buf, sizeof buf, " %s %llu (%.2f, %.1f ms)", Nv2aS0Stats::rt_wait_name(k),
+                         (unsigned long long)rt_waits[k], double(rt_waits[k]) / fl, double(rt_wait_ns[k]) * 1e-6);
+                s += buf;
+            }
+            line(s);
         }
         if (Nv2aS0Stats::store_stats_on()) {
             snprintf(buf, sizeof buf,

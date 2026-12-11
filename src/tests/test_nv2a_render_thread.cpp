@@ -1,0 +1,479 @@
+// test_nv2a_render_thread — the NV2A render thread's handoff and sync points
+// (XERMU_VK_RENDER_THREAD=1: Nv2aRenderWorker, nv2a_render_worker.hpp, and
+// the lag model's thread mode, Nv2aLagModelT in nv2a_vk_frame.hpp).
+//
+// 1. The job queue: jobs run in the order posted, wait(seq) returns once
+//    job seq and all before it are done, inline without a thread, stop()
+//    finishes what is queued.
+// 2. Thread on == thread off.  A guest is played from a seed against the lag
+//    model over the CPU parser (no GPU: a renderer of the parser only):
+//    generated push buffers (nv2a_pushbuf_gen.hpp), kicks, trap
+//    acknowledgements, INCREMENT READ_3D, guest writes of the pusher's
+//    registers (barriers) and RDI-style reads of the parser's state, with
+//    device time advancing and the event queue committing.  The guest acts
+//    on guest-visible state only.  After every step the guest-visible state
+//    (GET, REF, SUBROUTINE, the flip counters, the trap registers, the idle
+//    and busy bits, PGRAPH 0xB10, the method mirrors, the fence words in
+//    RAM) is logged; the logs of the thread off, on, and on with a renderer
+//    that takes a random time per run must be the same, dword for dword.
+// 3. The sync points one by one: a commit that is due before its job is
+//    done waits for it; a barrier waits for all jobs and commits; a sync
+//    (the RDI access, a store into a watched page) waits for all jobs and
+//    commits nothing; stop_thread() finishes the queued jobs.
+// 4. A job that disagrees with the scanner: counted, and the next input
+//    starts over from what the parser committed.
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <thread>
+#include <vector>
+#include "gpu/nv2a_cpu_pusher.hpp"
+#include "gpu/nv2a_render_worker.hpp"
+#include "gpu/nv2a_vk_frame.hpp"
+#include "nv2a_pushbuf_gen.hpp"
+
+using namespace xbox;
+using namespace nv2a_gen;
+
+namespace {
+
+int g_bad = 0;
+void check(bool ok, const char* what) {
+    if (ok) return;
+    if (g_bad < 30) std::printf("FAIL %s\n", what);
+    ++g_bad;
+}
+
+// ---------------------------------------------------------------------------
+// 1. The job queue.
+struct WorkerLog {
+    std::vector<int> order;
+    int delay_us = 0;
+};
+void worker_job(void* user, void* job) {
+    auto* log = static_cast<WorkerLog*>(user);
+    if (log->delay_us) std::this_thread::sleep_for(std::chrono::microseconds(log->delay_us));
+    log->order.push_back(*static_cast<int*>(job));
+}
+
+void test_worker() {
+    int ids[64];
+    for (int i = 0; i < 64; ++i) ids[i] = i;
+    {   // inline: the job runs inside post()
+        Nv2aRenderWorker w;
+        WorkerLog log;
+        w.set_inline(worker_job, &log);
+        check(!w.threaded() && w.idle(), "worker: no thread, idle at the start");
+        const uint64_t s1 = w.post(&ids[1]);
+        check(s1 == 1 && log.order.size() == 1 && w.done(1) && w.idle(), "worker: an inline job is done when post returns");
+        check(!w.wait(s1), "worker: nothing to wait for inline");
+    }
+    for (int64_t spin_ns : {int64_t(0), int64_t(200000)}) {
+        Nv2aRenderWorker w;
+        WorkerLog log;
+        log.delay_us = 300;
+        bool started = false;
+        struct Ctx { WorkerLog* log; bool* started; } ctx{&log, &started};
+        w.start([](void* u, void* job) { worker_job(static_cast<Ctx*>(u)->log, job); }, &ctx,
+                [](void* u) { *static_cast<Ctx*>(u)->started = true; }, spin_ns);
+        check(w.threaded() && !w.on_worker_thread(), "worker: threaded; the poster is not the worker");
+        uint64_t last = 0;
+        for (int i = 0; i < 20; ++i) last = w.post(&ids[i]);
+        check(last == 20 && w.posted() == 20, "worker: sequence numbers count from 1");
+        const bool waited = w.wait(5);
+        check(w.done(5) && log.order.size() >= 5, "worker: wait(5) returns with jobs 1..5 done");
+        check(waited, "worker: the wait for a slow job waited");
+        w.wait_idle();
+        check(w.idle() && log.order.size() == 20, "worker: wait_idle: all done");
+        bool in_order = true;
+        for (int i = 0; i < 20; ++i) in_order = in_order && log.order[size_t(i)] == i;
+        check(in_order, "worker: jobs ran in the order posted");
+        check(started, "worker: the start hook ran on the thread");
+        // stop() finishes what is queued, and the worker is inline again.
+        for (int i = 20; i < 30; ++i) w.post(&ids[i]);
+        w.stop();
+        check(log.order.size() == 30 && w.idle() && !w.threaded(), "worker: stop finishes the queued jobs");
+        w.set_inline(worker_job, &log);
+        log.delay_us = 0;
+        check(w.post(&ids[30]) == 31 && log.order.back() == 30, "worker: inline after stop, the numbering goes on");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The lag model over the CPU parser only.
+struct ParserRenderer {
+    using PusherRegs = Nv2aVkRenderer::PusherRegs;
+    std::vector<uint32_t> state = std::vector<uint32_t>(GpuBufferLayout::TOTAL_SIZE / 4);
+    uint8_t* guest_ram = nullptr;
+    uint32_t ram_bytes = 0;
+    void* state_ptr = nullptr;
+    Nv2aCpuPusher cpu_parser;
+    uint32_t frame = 0;
+    // A run takes this long (its random part from a generator of its own:
+    // host time only).
+    int delay_us = 0;
+    Rng delay_rng{12345};
+    // The run that reaches this GET ends 8 bytes short of it instead (once):
+    // the scanner then disagrees with the parser.
+    uint32_t short_at = 0;
+
+    PfifoControlBlock* ctl() {
+        return reinterpret_cast<PfifoControlBlock*>(reinterpret_cast<uint8_t*>(state.data()) + GpuBufferLayout::CTL_OFFSET);
+    }
+    void init(uint8_t* ram, uint32_t bytes) {
+        guest_ram = ram;
+        ram_bytes = bytes;
+        Nv2aVkRenderer::power_on_state(state.data());
+        state_ptr = state.data();
+        cpu_parser.state_dwords = GpuBufferLayout::TOTAL_SIZE / 4;
+        cpu_parser.refresh[0] = {GpuBufferLayout::CTL_OFFSET / 4, GpuBufferLayout::CTL_SIZE / 4};
+        cpu_parser.refresh_n = 1;
+    }
+    // As Nv2aVkRenderer::render sets a run up and takes its results (the
+    // raster passes left out: the generated push buffers draw nothing).
+    void render(PusherRegs& regs) {
+        PfifoControlBlock* c = ctl();
+        c->dma_put = regs.dma_put;
+        c->dma_get = regs.dma_get;
+        c->dma_base = regs.dma_base & (ram_bytes - 1);
+        c->subroutine = regs.subroutine;
+        c->ramht = regs.ramht;
+        c->pramin_base = regs.pramin_base;
+        c->ram_size = ram_bytes;
+        c->dirty_count = 0;
+        c->pgraph_surface = regs.pgraph_surface;
+        for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
+        c->dma_limit = regs.dma_limit;
+        c->ptimer_lo = regs.ptimer_lo;
+        c->ptimer_hi = regs.ptimer_hi;
+        c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
+        c->trap_pending = 0;
+        c->status = c->dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
+        if (!c->status) return;
+        if (delay_us) std::this_thread::sleep_for(std::chrono::microseconds(delay_rng.below(uint32_t(delay_us) + 1)));
+        for (int i = 0; c->status == 1 && i < 64; ++i) {
+            c->loop_budget = 0;
+            cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
+            c->dirty_count = 0;
+        }
+        if (short_at && c->dma_get == short_at) {
+            c->dma_get -= 8;
+            short_at = 0;
+        }
+        regs.pgraph_surface = c->pgraph_surface;
+        regs.trapped = c->trap_pending != 0;
+        regs.dma_fault = c->status == 4;
+        regs.trap_addr = c->trap_addr;
+        regs.trap_data = c->trap_data;
+        regs.dma_get = c->dma_get;
+        regs.subroutine = c->subroutine;
+        regs.ref = c->ref;
+        regs.pgraph_ref = c->pgraph_ref;
+        regs.ref_valid = (c->ref_seen & 1) != 0;
+        regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+    }
+};
+
+struct Machine {
+    std::vector<uint8_t> ram = std::vector<uint8_t>(RAM);
+    ParserRenderer r;
+    std::unique_ptr<Nv2aState> nvp = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *nvp;
+    DeviceEventQueue events;
+    uint64_t time = 0;
+    Nv2aLagModelT<ParserRenderer> lag;
+
+    void w32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
+    uint32_t r32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
+
+    Machine(bool threaded, int delay_us) {
+        r.init(ram.data(), RAM);
+        r.delay_us = delay_us;
+        // RAMHT: handle → instance (class in its first dword), as test_nv2a_fetch.
+        const struct { uint32_t handle, inst, cls; } objs[] = {
+            {0x11, 0x2000, 0x97}, {0x22, 0x2010, 0x44}, {0x33, 0x2020, 0x62}, {0x44, 0x2030, 0x97}, {0x55, 0x2040, 0x02},
+        };
+        uint32_t e = 0x1000;
+        for (const auto& o : objs) {
+            w32(PRAMIN + e, o.handle);
+            w32(PRAMIN + e + 4, 0x80000000u | (o.inst >> 4));
+            w32(PRAMIN + o.inst, o.cls);
+            e += 8;
+        }
+        w32(PRAMIN + 0x2040 + 8, SEM);       // the DMA object 0x55: the semaphore / notifier target
+        w32(PRAMIN + 0x2060, 0x02);          // the push buffer's DMA object: base PB_BASE, no limit
+        w32(PRAMIN + 0x2060 + 8, PB_BASE);
+        nv.pramin_ram = ram.data();
+        nv.pramin_ram_base = PRAMIN;
+        nv.pramin_ram_size = 0x100000;
+        nv.ram_bytes = RAM;
+        nv.device_clock = &time;
+        nv.device_clock_hz = uint32_t(DEVICE_TICKS_PER_SECOND);
+        nv.pfifo_regs[pfifo::RAMHT / 4] = RAMHT_REG;
+        nv.pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4] = 0x2060 >> 4;
+        nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = 0x300;   // modulo 3
+        nv.pgraph_regs[pgraph_ctl::FIFO / 4] = 1;
+        lag.install(r, nv, events, &time, nullptr, threaded);
+    }
+
+    // The guest's MMIO writes, as nv2a_write makes them.
+    void kick(uint32_t put) {
+        nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = put;
+        nv.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
+        nv.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
+        nv.pusher_input(nv.lag_user, Nv2aState::INPUT_KICK);
+    }
+    void ack_trap() {
+        nv.pgraph_regs[pgraph_ctl::INTR / 4] &= ~pgraph_ctl::INTR_ERROR;
+        if (nv.pgraph_trap_pending) nv.resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
+    }
+    void increment() {
+        uint32_t& s = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
+        s = Nv2aStallScanner::increment_read(s);
+        nv.resume_fifo(Nv2aS0Stats::REL_INCREMENT);
+    }
+    // A write of a pusher register (here: DMA_PUSH rewritten with its value).
+    void write_pusher_reg() {
+        nv.pusher_barrier(nv.lag_user);
+        nv.pusher_input(nv.lag_user, Nv2aState::INPUT_REG);
+    }
+    void advance(uint64_t ticks) {
+        // (Tick by tick, as the hardware's device tick commits.)
+        for (uint64_t i = 0; i < ticks; ++i) {
+            ++time;
+            if (events.has_due(time)) events.commit(time);
+        }
+    }
+    bool trap_visible() const { return (nv.pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) != 0; }
+
+    void snapshot(std::vector<uint32_t>& log) const {
+        log.push_back(uint32_t(time));
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_REF / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_STATUS / 4]);
+        log.push_back(nv.pgraph_regs[pgraph_ctl::SURFACE / 4]);
+        log.push_back(nv.pgraph_regs[pgraph_ctl::INTR / 4]);
+        log.push_back(nv.pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4]);
+        log.push_back(nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4]);
+        log.push_back(nv.pgraph_regs[0xB10 / 4]);
+        log.push_back((nv.lag_busy ? 1u : 0u) | (nv.pgraph_trap_pending ? 2u : 0u));
+        log.push_back(uint32_t(nv.lag_next_due));
+        uint32_t h = 2166136261u;
+        for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i)
+            h = (h ^ nv.pgraph_regs[pgraph_ctl::METHOD_MIRRORS[i].reg / 4]) * 16777619u;
+        log.push_back(h);
+        for (uint32_t a = 0; a < 0x80; a += 4) log.push_back(r32(SEM + a));   // (the fence words)
+    }
+};
+
+struct PlayStats {
+    uint64_t commits = 0, mismatches = 0, traps = 0, flips = 0, barriers = 0, rt_waits = 0, jobs = 0, kicks = 0;
+};
+
+// One guest, from `seed`; its log of guest-visible state.
+std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats& st, uint32_t steps = 500) {
+    Machine m(threaded, delay_us);
+    Rng rng{seed * 2654435761u + 1};
+    Writer<Machine> w{m, rng, 0, 0, {}};
+    std::vector<uint32_t> log;
+    uint32_t put = 0;
+    for (uint32_t step = 0; step < steps; ++step) {
+        // The guest acts on what it can see: the committed GET, the trap's
+        // interrupt.  It does not see a flip stall: INCREMENT comes as its
+        // vblank does.
+        const uint32_t get = m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        const uint32_t k = rng.below(100);
+        if (m.trap_visible() && k < 60) {
+            m.ack_trap();
+        } else if (k < 12) {
+            m.increment();
+        } else if (k < 15) {
+            m.write_pusher_reg();
+        } else if (k < 20) {
+            // An RDI-style read of the parser's own state: every input so
+            // far has run (nothing is committed by it).
+            m.lag.sync(Nv2aS0Stats::RT_RDI);
+            log.push_back(m.r.ctl()->stat_methods);
+            log.push_back(m.r.ctl()->dma_get);
+        } else if (w.room(get, put) && !m.trap_visible()) {
+            const uint32_t n = 1 + rng.below(12);
+            w.begin();
+            for (uint32_t i = 0; i < n; ++i) w.gen(true);
+            put = w.flush();
+            m.kick(put);
+            ++st.kicks;
+        }
+        m.advance(rng.below(4) == 0 ? rng.below(200) : rng.below(40));
+        m.snapshot(log);
+    }
+    m.lag.barrier();
+    m.snapshot(log);
+    st.commits += m.nv.s0.lag_commits.get();
+    st.mismatches += m.nv.s0.lag_mismatch.get();
+    st.traps += m.nv.s0.stalls[Nv2aS0Stats::STALL_TRAP].get();
+    st.flips += m.nv.s0.stalls[Nv2aS0Stats::STALL_FLIP].get();
+    st.barriers += m.nv.s0.lag_barriers.get();
+    st.jobs += m.nv.s0.rt_jobs.get();
+    for (uint32_t c = 0; c < Nv2aS0Stats::RT_N; ++c) st.rt_waits += m.nv.s0.rt_waits[c].get();
+    return log;
+}
+
+void test_equivalence() {
+    PlayStats off, on, slow;
+    for (uint32_t seed = 1; seed <= 24; ++seed) {
+        const std::vector<uint32_t> a = play(seed, false, 0, off);
+        const std::vector<uint32_t> a2 = play(seed, false, 0, off);
+        const std::vector<uint32_t> b = play(seed, true, 0, on);
+        const std::vector<uint32_t> c = play(seed, true, 400, slow, 250);
+        const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > 45 ? c.size() - 45 : 0));
+        char what[96];
+        std::snprintf(what, sizeof what, "seed %u: the thread off twice gives one log (the play is deterministic)", seed);
+        check(a == a2, what);
+        std::snprintf(what, sizeof what, "seed %u: thread on == thread off (%zu dwords of guest-visible state)", seed, a.size());
+        check(a == b, what);
+        // (The slow renderer's play is shorter; all but its closing barrier's snapshot is a prefix.)
+        std::snprintf(what, sizeof what, "seed %u: thread on with a slow renderer == thread off", seed);
+        check(c.size() > 45 && std::equal(a_short.begin(), a_short.end(), c.begin()), what);
+    }
+    check(off.mismatches == 0 && on.mismatches == 0 && slow.mismatches == 0, "no scanner / parser disagreement");
+    check(off.commits == 2 * on.commits && on.commits > 1000, "the same commits, and many");
+    check(on.traps > 20 && on.flips > 20 && on.barriers > 20, "the plays cover traps, flip stalls and barriers");
+    check(off.jobs == 0 && on.jobs > 1000 && off.rt_waits == 0, "jobs only with the thread on");
+    check(slow.rt_waits > 100, "the slow renderer made the CPU thread wait");
+    std::printf("test_nv2a_render_thread: plays: commits %llu, traps %llu, flip stalls %llu, barriers %llu, kicks %llu; "
+                "jobs %llu; CPU waits %llu (fast renderer) %llu (slow)\n",
+                (unsigned long long)on.commits, (unsigned long long)on.traps, (unsigned long long)on.flips,
+                (unsigned long long)on.barriers, (unsigned long long)on.kicks, (unsigned long long)on.jobs,
+                (unsigned long long)on.rt_waits, (unsigned long long)slow.rt_waits);
+}
+
+// A push buffer of `n` Kelvin state methods written at offset `at`; returns
+// its end.
+uint32_t write_run(Machine& m, uint32_t at, uint32_t n) {
+    m.w32(PB_BASE + at, (n << 18) | 0x40000000u | 0x1D90);
+    for (uint32_t i = 0; i < n; ++i) m.w32(PB_BASE + at + 4 + 4 * i, i);
+    return at + 4 + 4 * n;
+}
+
+void test_sync_points() {
+    const uint64_t lag_ticks = render_lag_ticks();
+    {   // A commit that is due before its job is done waits for it.
+        Machine m(true, 0);
+        m.r.delay_us = 30000;
+        m.r.delay_rng.s = 1;
+        const uint32_t put = write_run(m, 0, 8);
+        const auto t0 = std::chrono::steady_clock::now();
+        m.kick(put);
+        const auto t_kick = std::chrono::steady_clock::now() - t0;
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 && m.nv.lag_busy, "kick: nothing committed, busy");
+        check(m.lag.jobs_pending() || m.lag.worker.idle(), "kick: the job is posted");
+        m.advance(lag_ticks - 1);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "before the due time: GET not committed");
+        m.advance(1);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put && !m.nv.lag_busy, "at the due time: GET committed, idle");
+        check(!m.lag.jobs_pending(), "at the due time: the job is done");
+        // (The renderer's delay is random in [0, 30 ms]: the kick itself must not have waited for it.)
+        check(m.nv.s0.rt_jobs.get() == 1, "one job");
+        check(std::chrono::duration<double>(t_kick).count() < 10.0, "the kick returned");
+    }
+    {   // A sync (an RDI access, a store into a watched page) waits for the jobs and commits nothing.
+        Machine m(true, 0);
+        m.r.delay_us = 2000;
+        const uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        m.lag.sync(Nv2aS0Stats::RT_RDI);
+        check(m.r.ctl()->dma_get == put, "sync: the parser has run the input");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 && m.nv.lag_busy, "sync: nothing is committed by it");
+        check(m.lag.pending.size() == 1, "sync: the effects stay pending");
+        m.advance(lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
+    }
+    {   // A barrier waits for all jobs and commits them, early.
+        Machine m(true, 0);
+        m.r.delay_us = 2000;
+        uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        put = write_run(m, put, 8);
+        m.kick(put);
+        put = write_run(m, put, 8);
+        m.kick(put);
+        check(m.lag.pending.size() == 3, "three kicks pending");
+        m.write_pusher_reg();
+        check(m.lag.pending.empty() && !m.lag.jobs_pending(), "barrier: nothing pending, no job left");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "barrier: GET of the last kick committed");
+        check(m.nv.s0.lag_commits_early.get() == 3, "barrier: three early commits");
+        m.advance(3 * lag_ticks);   // (their events find nothing left)
+        check(m.nv.s0.lag_commits.get() == 3, "no commit twice");
+    }
+    {   // stop_thread() finishes the queued jobs; their effects still commit at the due time.
+        Machine m(true, 0);
+        m.r.delay_us = 2000;
+        uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        put = write_run(m, put, 8);
+        m.kick(put);
+        m.lag.stop_thread();
+        check(!m.lag.jobs_pending() && m.r.ctl()->dma_get == put, "stop: the queued jobs ran");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "stop: nothing committed by it");
+        m.advance(2 * lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "stop: committed at the due time");
+    }
+    {   // A trap: the release is an input once the trap is committed; fence words appear at the commit only.
+        Machine m(true, 0);
+        uint32_t at = 0;
+        auto m1 = [&](uint32_t method, uint32_t d) { m.w32(PB_BASE + at, (1u << 18) | method); m.w32(PB_BASE + at + 4, d); at += 8; };
+        m1(0x0000, 0x11);      // Kelvin on subchannel 0
+        m1(0x01A4, 0x55);      // SET_CONTEXT_DMA_SEMAPHORE
+        m1(0x1D6C, 8);         // offset
+        m1(0x1D70, 0xCAFE);    // release
+        m1(0x0100, 5);         // a software method: trap
+        m1(0x1D70, 0xBEEF);    // behind it
+        m.kick(at);
+        m.lag.sync(Nv2aS0Stats::RT_RDI);
+        check(m.r32(SEM + 8) == 0, "the fence word is not written by the job");
+        check(!m.trap_visible(), "the trap is not raised by the job");
+        m.advance(lag_ticks);
+        check(m.r32(SEM + 8) == 0xCAFE, "the fence word is written at the commit");
+        check(m.trap_visible() && m.nv.pgraph_trap_pending, "the trap is raised at the commit");
+        check(m.nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] == 5, "its data");
+        m.ack_trap();
+        m.advance(lag_ticks);
+        check(m.r32(SEM + 8) == 0xBEEF && m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == at,
+              "after the release: the rest ran and committed");
+    }
+}
+
+void test_mismatch() {
+    Machine m(true, 0);
+    uint32_t put = write_run(m, 0, 8);
+    m.kick(put);
+    put = write_run(m, put, 8);
+    m.r.short_at = put;
+    m.kick(put);                       // this job's parser ends 8 bytes short
+    m.lag.sync(Nv2aS0Stats::RT_RDI);
+    check(m.nv.s0.lag_mismatch.get() == 1 && m.lag.rt_mismatch.load(), "a job that disagrees with the scanner is counted");
+    const uint32_t short_get = m.r.ctl()->dma_get;
+    check(short_get == put - 8, "(the parser stopped short)");
+    put = write_run(m, put, 8);
+    m.kick(put);                       // the next input: a barrier first, then on from the parser's GET
+    check(!m.lag.rt_mismatch.load(), "the next input starts over");
+    m.lag.sync(Nv2aS0Stats::RT_RDI);
+    m.advance(2 * render_lag_ticks());
+    check(m.r.ctl()->dma_get == put && m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put,
+          "and the pusher goes on to PUT from where the parser was");
+    check(m.nv.s0.lag_mismatch.get() == 1, "no further disagreement");
+}
+
+} // namespace
+
+int main() {
+    test_worker();
+    test_equivalence();
+    test_sync_points();
+    test_mismatch();
+    std::printf("test_nv2a_render_thread: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
+    return g_bad ? 1 : 0;
+}

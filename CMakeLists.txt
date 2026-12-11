@@ -1153,6 +1153,14 @@ if(TARGET shader_spirv)
     target_link_libraries(test_nv2a_fetch PRIVATE xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_fetch)
     add_test(NAME nv2a_fetch COMMAND test_nv2a_fetch)
+    # The NV2A render thread (XERMU_VK_RENDER_THREAD=1): the job queue, and the
+    # lag model with the thread on against it off over the CPU parser (no GPU).
+    add_executable(test_nv2a_render_thread src/tests/test_nv2a_render_thread.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_dependencies(test_nv2a_render_thread shader_spirv)
+    target_include_directories(test_nv2a_render_thread PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    target_link_libraries(test_nv2a_render_thread PRIVATE xermu_cpu volk Vulkan::Headers Threads::Threads)
+    xermu_warnings(test_nv2a_render_thread)
+    add_test(NAME nv2a_render_thread COMMAND test_nv2a_render_thread)
 endif()
 # Polling loops on a timer port skipped up to the next device tick (poll_loop.cpp).
 add_executable(test_poll_loop src/tests/test_poll_loop.cpp)

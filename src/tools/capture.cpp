@@ -624,8 +624,9 @@ int capture_main(int argc, char** argv) {
         return 3;
     }
     if (pusher_sync.lag)
-        printf("[capture] gpu model: lag, %llu device ticks%s\n", (unsigned long long)pusher_sync.lag->lag,
-               pusher_sync.lag->scan.flip_fill ? ", CACHE1 fill at flip stalls" : "");
+        printf("[capture] gpu model: lag, %llu device ticks%s%s\n", (unsigned long long)pusher_sync.lag->lag,
+               pusher_sync.lag->scan.flip_fill ? ", CACHE1 fill at flip stalls" : "",
+               pusher_sync.lag->threaded ? ", render thread" : "");
     // A guest kernel's HLT runs the pusher over what the CPU queued
     // (Nv2aState::sync_for_halt).  Not under HLE: its scheduler accounts for
     // idle time and syncs the GPU itself.
@@ -803,6 +804,7 @@ int capture_main(int argc, char** argv) {
                 if (follow) {
                     capture("_relaunch");   // the last image before it
                     guest_base += sys.hw->device_time;
+                    pusher_sync.lag_stop();   // (the render thread, before the RAM goes)
                     vkDeviceWaitIdle(vk.device);
                     renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
                     sys.shutdown();
@@ -837,6 +839,7 @@ int capture_main(int argc, char** argv) {
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
     if (!captured_last) capture("_last");
+    pusher_sync.lag_stop();   // (the render thread: its jobs are done, the counters below final)
 
     auto* c = renderer.ctl();
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

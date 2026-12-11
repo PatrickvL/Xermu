@@ -1186,6 +1186,7 @@ struct App {
         menu_paused = false;
         pads_wait_release = true;   // the press that got here stays out of the next title
         emu_thread.stop();
+        pusher_sync.lag_stop();   // (the render thread, before the RAM goes)
         if (sys.hw || sys.exec->ram) {
             vkDeviceWaitIdle(device);
             nv2a_renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
@@ -3527,6 +3528,7 @@ int main(int argc, char** argv) {
     if (app.settings_dirty) app.save_settings();
     app.log_run_time();
     app.emu_thread.stop();
+    app.pusher_sync.lag_stop();   // (the render thread)
     audio_shutdown();
     app.stop_rumble();
     for (SDL_Gamepad* g : app.gamepads) SDL_CloseGamepad(g);

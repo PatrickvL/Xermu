@@ -7,10 +7,13 @@
 
 #include "gpu/gpu_fault.hpp"
 #include "gpu/nv2a_fetch.hpp"
+#include "gpu/nv2a_render_worker.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "xbox/device_events.hpp"
 #include "xbox/nv2a.hpp"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -36,7 +39,7 @@ struct Nv2aPusherEffects {
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
 };
-inline Nv2aPusherEffects pusher_effects(Nv2aVkRenderer& r, const Nv2aVkRenderer::PusherRegs& p) {
+template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
     e.dma_get = p.dma_get;
     e.subroutine = p.subroutine;
@@ -113,20 +116,16 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
 }
 
 // S0 counters (nv2a_s0_stats.hpp) after a pusher run: the run, and a stall
-// it ended in.  `get0`, `methods0`, `batches0`: GET and the control block's
-// counts before it.
-inline void s0_after_run(Nv2aVkRenderer& r, Nv2aState& nv, const Nv2aVkRenderer::PusherRegs& p, uint32_t get0,
-                         uint32_t methods0, uint32_t batches0) {
-    const auto* c = r.ctl();
+// it ended in.  In two parts, for the render thread (Nv2aLagModel): what
+// the CPU thread knows at the input (whether GET moved, the stop, the CACHE1
+// entries held) and what only the parser knows (dwords, batches).
+inline void s0_run_stop(Nv2aState& nv, bool moved, uint32_t status, uint32_t cache1_count) {
     auto& s = nv.s0;
-    const bool moved = p.dma_get != get0;
     s.runs.add();
     if (moved) s.runs_moved.add();
-    s.dwords.add(uint32_t(c->stat_methods - methods0));
-    s.batches.add(uint32_t(c->stat_batches - batches0));
-    const int32_t kind = c->status == 2 ? int32_t(Nv2aS0Stats::STALL_TRAP)
-                       : c->status == 3 ? int32_t(Nv2aS0Stats::STALL_FLIP)
-                       : c->status == 4 ? int32_t(Nv2aS0Stats::STALL_DMA_FAULT) : -1;
+    const int32_t kind = status == 2 ? int32_t(Nv2aS0Stats::STALL_TRAP)
+                       : status == 3 ? int32_t(Nv2aS0Stats::STALL_FLIP)
+                       : status == 4 ? int32_t(Nv2aS0Stats::STALL_DMA_FAULT) : -1;
     const uint64_t now = nv.device_clock ? *nv.device_clock : 0;
     if (s.stall_open >= 0 && s.stall_open != Nv2aS0Stats::STALL_TRAP && (moved || kind != s.stall_open))
         s.stall_close(now);
@@ -134,10 +133,22 @@ inline void s0_after_run(Nv2aVkRenderer& r, Nv2aState& nv, const Nv2aVkRenderer:
         s.stall_open = kind;
         s.stall_t0 = now;
         s.stalls[kind].add();
-        s.cache1_held_sum.add(c->cache1_count);
-        s.cache1_held_max.max(c->cache1_count);
+        s.cache1_held_sum.add(cache1_count);
+        s.cache1_held_max.max(cache1_count);
     }
+}
+// `get0`, `methods0`, `batches0`: GET and the control block's counts before
+// the run.
+template <class R>
+void s0_after_run(R& r, Nv2aState& nv, const Nv2aVkRenderer::PusherRegs& p, uint32_t get0,
+                  uint32_t methods0, uint32_t batches0) {
+    const auto* c = r.ctl();
+    auto& s = nv.s0;
+    s.dwords.add(uint32_t(c->stat_methods - methods0));
+    s.batches.add(uint32_t(c->stat_batches - batches0));
+    s0_run_stop(nv, p.dma_get != get0, c->status, c->cache1_count);
     if (Nv2aS0Stats::store_stats_on()) {
+        const int32_t kind = c->status >= 2 && c->status <= 4 ? 1 : -1;
         const uint32_t held = std::min<uint32_t>(c->cache1_count, PfifoControlBlock::CACHE1_DEPTH);
         s.pb_held.store(held, std::memory_order_relaxed);
         // (An entry's address is in RAM: base + GET.)
@@ -275,6 +286,8 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.lag_inputs = s.lag_inputs.get(); o.lag_commits = s.lag_commits.get(); o.lag_commits_early = s.lag_commits_early.get();
     o.lag_barriers = s.lag_barriers.get(); o.lag_mismatch = s.lag_mismatch.get(); o.lag_fetched = s.lag_fetched.get();
     o.lag_ticks_sum = s.lag_ticks_sum.get();
+    o.rt_jobs = s.rt_jobs.get();
+    for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
     o.write_flushes = nv.write_flushes;
     o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
     o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
@@ -334,8 +347,35 @@ inline uint64_t render_lag_ticks() {
     return v;
 }
 
-struct Nv2aLagModel {
-    Nv2aVkRenderer*   r = nullptr;
+// The render thread (XERMU_VK_RENDER_THREAD=1, default off; design slice S5;
+// needs the lag model and device threads, XERMU_DEVICE_THREADS != 0).  Step 2
+// then runs on a worker thread (Nv2aRenderWorker, nv2a_render_worker.hpp):
+// the CPU thread fetches, posts a job with the fetched dwords and the
+// pusher's registers of that device time, and goes on.  It no longer reads
+// the parser's control block: its own pusher state (GET, SUBROUTINE, the
+// flip counters, the stall, CACHE1's entries) is the stall scanner's, which
+// stops where the parser stops (the job compares the two when it has
+// parsed; a disagreement is counted, logged, and the next input starts with
+// a barrier that reloads the scanner).  The same inputs, fetched dwords, due
+// times and effects as with the thread off.  The CPU thread waits for the
+// render thread only where it needs a job's results (counted by cause,
+// Nv2aS0Stats::RtWait):
+//   - commit: an effect batch is due and its job is not done (the registers
+//     and fence writes the guest sees from then on are the parser's);
+//   - barrier: a guest write of the pusher's registers, a capture: all jobs;
+//   - store: a CPU-thread store into a RAM page host caches or draws read
+//     (the executor's RAM watch) while jobs are pending: all jobs, since a
+//     job may still read the page (inside the fault handler, without
+//     leaving the trace: only a host wait);
+//   - rdi: a PGRAPH RDI access (the live vertex constants are the parser's
+//     state): all jobs.
+// Not covered, as design 3.3 / 4 say: RAM a job reads for the first time
+// (no watch yet) or writes (2D results, surface stores) races with a guest
+// that touches it before the job's effects are committed, i.e. without
+// waiting for the GPU through any register or fence.
+template <class R>
+struct Nv2aLagModelT {
+    R*                r = nullptr;
     Nv2aState*        nv = nullptr;
     DeviceEventQueue* events = nullptr;
     const uint64_t*   clock = nullptr;   // device time
@@ -353,32 +393,98 @@ struct Nv2aLagModel {
     Nv2aFetchSource  src;
     std::vector<Nv2aFenceWrite> fence_buf;
 
+    // One input's pusher run for the render thread.
+    struct Job {
+        // In (the CPU thread, at the input):
+        Nv2aVkRenderer::PusherRegs p;
+        Nv2aFetchSource src;
+        bool     trap_fill = false, carry_busy = false;
+        uint32_t predicted = 0;   // the scanner's stop, and its state there
+        uint32_t s_get = 0, s_pm = 0, s_pc = 0, s_subr = 0, s_surface = 0, s_qcount = 0, s_cls[8] = {};
+        // Out (the render thread):
+        Nv2aPusherEffects e;
+        std::vector<Nv2aFenceWrite> fences;
+    };
+
     struct Pending {
         uint64_t seq = 0, due = 0, input_time = 0, incr = 0;
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
+        Job*     job = nullptr;   // the render thread: its results, once job_seq is done
+        uint64_t job_seq = 0;
     };
     std::deque<Pending> pending;
     uint64_t seq = 0, last_due = 0;
     uint64_t incr = 0;          // the guest's INCREMENT READ_3D writes so far
     uint32_t mismatch_logged = 0;
 
+    // The render thread.
+    Nv2aRenderWorker worker;
+    bool threaded = false;
+    std::vector<Job*> free_jobs;   // (CPU thread)
+    // The render thread's: a job disagreed with the scanner; from then on
+    // the jobs go on from the parser's own state, until the CPU thread's
+    // barrier (rt_mismatch) has reloaded the scanner.
+    std::atomic<bool> rt_mismatch{false};
+    bool     rt_diverged = false;
+    uint32_t rt_get = 0, rt_subr = 0, rt_surface = 0;
+
+    Nv2aLagModelT() = default;
+    Nv2aLagModelT(const Nv2aLagModelT&) = delete;
+    Nv2aLagModelT& operator=(const Nv2aLagModelT&) = delete;
+    ~Nv2aLagModelT() {
+        stop_thread();
+        for (Pending& pe : pending) delete pe.job;
+        for (Job* j : free_jobs) delete j;
+    }
+
     uint64_t now() const { return clock ? *clock : 0; }
 
-    void install(Nv2aVkRenderer& rr, Nv2aState& n, DeviceEventQueue& q, const uint64_t* device_time, std::mutex* l) {
+    // XERMU_VK_RENDER_THREAD=1 (and device threads on).
+    static bool render_thread_from_env() {
+        const char* e = getenv("XERMU_VK_RENDER_THREAD");
+        return e && e[0] == '1' && device_threads_from_env();
+    }
+
+    void install(R& rr, Nv2aState& n, DeviceEventQueue& q, const uint64_t* device_time, std::mutex* l,
+                 bool render_thread = render_thread_from_env()) {
         r = &rr; nv = &n; events = &q; clock = device_time; lock = l;
         scan.flip_fill = Nv2aStallScanner::flip_fill_from_env();
         n.lag_user = this;
-        n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModel*>(u)->input(kind); };
-        n.pusher_barrier = [](void* u) { static_cast<Nv2aLagModel*>(u)->barrier(); };
+        n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModelT*>(u)->input(kind); };
+        n.pusher_barrier = [](void* u) { static_cast<Nv2aLagModelT*>(u)->barrier(); };
         // The GPU pusher owns the push buffer from the start (the sync model
         // sets this at its first run, every capture step): Nv2aState's CPU
         // pusher (tick_fifo) stays off.
         n.gpu_pusher = true;
+        if (render_thread) {
+            threaded = true;
+            worker.start([](void* u, void* job) { static_cast<Nv2aLagModelT*>(u)->run_job(*static_cast<Job*>(job)); },
+                         this, [](void*) { Executor::tl_device_thread = true; });
+        }
     }
+    // Finish the queued jobs and end the render thread (before the renderer
+    // lets go of the machine's RAM).  Their effects stay pending.
+    void stop_thread() { worker.stop(); }
+
+    // CPU thread: wait until render thread job `job_seq` is done.
+    void wait_job(uint64_t job_seq, Nv2aS0Stats::RtWait cause) {
+        if (!threaded || worker.done(job_seq)) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        worker.wait(job_seq);
+        nv->s0.rt_waits[cause].add();
+        nv->s0.rt_wait_ns[cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - t0).count()));
+    }
+    // Every job posted so far is done: the parser's state and the RAM it
+    // read and wrote are those of all inputs (nothing is committed).
+    void sync(Nv2aS0Stats::RtWait cause) { wait_job(worker.posted(), cause); }
+    // (Any thread, the fault handler: atomics only.)
+    bool jobs_pending() const { return threaded && !worker.idle(); }
 
     // The scanner's state from the parser's control block (the CPU thread
-    // owns both while the render thread is off).
+    // owns both while the render thread is off; with it, only while no job
+    // is pending).
     void sync_scanner() {
         const PfifoControlBlock* c = r->ctl();
         scan.get = get;
@@ -414,6 +520,18 @@ struct Nv2aLagModel {
             if (scan.cls[i] != c->subchan_class[i]) return false;
         return true;
     }
+    // The same for a job (the scanner's state as the job carries it), and
+    // the trap as the CPU thread took it from the scanner's stop.
+    bool job_agrees(const Job& j) const {
+        const PfifoControlBlock* c = r->ctl();
+        if (j.predicted != c->status || j.s_get != c->dma_get || j.s_pc != c->partial_count ||
+            j.s_subr != c->subroutine || j.s_surface != c->pgraph_surface || j.s_qcount != c->cache1_count)
+            return false;
+        if (j.s_pc != 0 && j.s_pm != c->partial_method) return false;
+        for (int i = 0; i < 8; ++i)
+            if (j.s_cls[i] != c->subchan_class[i]) return false;
+        return j.p.trapped == (!j.trap_fill && j.predicted == Nv2aStallScanner::TRAP);
+    }
 
     void update_busy() {
         Nv2aState& n = *nv;
@@ -426,6 +544,13 @@ struct Nv2aLagModel {
     void input(uint32_t kind) {
         Nv2aState& n = *nv;
         n.s0.lag_inputs.add();
+        // (The render thread found the scanner wrong: start over from what
+        // the parser committed.)
+        if (threaded && rt_mismatch.load(std::memory_order_acquire)) {
+            barrier();
+            rt_diverged = false;
+            rt_mismatch.store(false, std::memory_order_release);
+        }
         if (kind == Nv2aState::INPUT_INCREMENT) {
             // (The register is advanced already, Nv2aState's INCREMENT write.)
             if (valid) {
@@ -461,16 +586,24 @@ struct Nv2aLagModel {
         const bool enabled = (regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
                              (regs[pfifo::CACHE1_PUSH0 / 4] & 1) && r->state_ptr;
         const bool trap_fill = trapped && kind == Nv2aState::INPUT_KICK;
+        // (CACHE1's entries: the scanner's count while the render thread
+        // owns the control block; the two agree.)
+        const uint32_t held = !enabled ? 0u : threaded ? scan.qcount : r->ctl()->cache1_count;
         bool can_run;
         if (trapped)
-            can_run = trap_fill && enabled && put != get && r->ctl()->cache1_count < PfifoControlBlock::CACHE1_DEPTH;
+            can_run = trap_fill && enabled && put != get && held < PfifoControlBlock::CACHE1_DEPTH;
         else
             can_run = enabled &&
                   !((kind == Nv2aState::INPUT_KICK || kind == Nv2aState::INPUT_REG) && stall == Nv2aStallScanner::FLIP &&
                     !scan.flip_fill) &&
-                      !(put == get && r->ctl()->cache1_count == 0);
+                      !(put == get && held == 0);
         if (can_run) {
-            if (lock) {
+            if (threaded) {
+                // (A release starts draws as a kick does: the pages draws
+                // read are watched again, Nv2aState::on_kick.)
+                if (kind != Nv2aState::INPUT_KICK && n.on_kick) n.on_kick(n.on_kick_user);
+                post(cause, trap_fill);
+            } else if (lock) {
                 std::lock_guard<std::mutex> g(*lock);
                 run(cause, trap_fill);
             } else {
@@ -482,6 +615,74 @@ struct Nv2aLagModel {
             n.pfifo_regs[pfifo::CACHE1_STATUS / 4] = 0;   // (work queued: not idle until a commit says so)
     }
 
+    // 1. The fetch, on the CPU thread, at this device time: the scanner's
+    // walk from its state, the dwords read into `out`.  Returns the stop.
+    uint32_t fetch(const Nv2aVkRenderer::PusherRegs& p, Nv2aFetchSource& out, bool trap_fill) {
+        Nv2aStallScanner::Env env;
+        env.ram = r->guest_ram;
+        env.ram_mask = r->ram_bytes - 1;
+        env.base = p.dma_base & (r->ram_bytes - 1);
+        env.put = p.dma_put;
+        env.dma_limit = p.dma_limit;
+        env.ramht = p.ramht;
+        env.pramin_base = p.pramin_base;
+        out.clear();
+        const uint32_t predicted = env.ram ? scan.run(env, &out, trap_fill) : uint32_t(Nv2aStallScanner::MORE);
+        nv->s0.lag_fetched.add(out.words.size());
+        return predicted;
+    }
+    // 2. The puller over what was fetched; fence writes logged.  (Either
+    // thread, under the renderer's lock.)
+    void pull(Nv2aVkRenderer::PusherRegs& p, const Nv2aFetchSource& from, std::vector<Nv2aFenceWrite>& fences,
+              bool trap_fill, bool carry_busy) {
+        r->cpu_parser.fetch = &from;
+        r->cpu_parser.fence_log = &fences;
+        r->cpu_parser.flip_fill = scan.flip_fill;
+        r->cpu_parser.trap_fill = trap_fill;
+        // A run reaches PUT at every kick here, which the parser takes for
+        // the GPU running idle (the vertex output carryover's round robin
+        // starts over, fog_carryover_tests); in emulated time it is idle
+        // only once the last run's effects are committed.
+        r->cpu_parser.carry_busy = carry_busy;
+        // (And it ends where a kick ends it, not the batch: see
+        // Nv2aCpuPusher::carry_resolve_all.)
+        r->cpu_parser.carry_resolve_all = true;
+        fences.clear();
+        // (render() stops after MAX_ITERATIONS batches: the run goes on.)
+        for (int i = 0; i < 1024; ++i) {
+            r->render(p);
+            if (r->ctl()->status != 1 || gpu_fault::device_lost()) break;
+        }
+        r->cpu_parser.fetch = nullptr;
+        r->cpu_parser.fence_log = nullptr;
+        r->cpu_parser.flip_fill = false;
+        r->cpu_parser.trap_fill = false;
+        r->cpu_parser.carry_busy = false;
+        r->cpu_parser.carry_resolve_all = false;
+    }
+    void log_mismatch(uint32_t s_get, uint32_t predicted, uint32_t s_qcount) {
+        nv->s0.lag_mismatch.add();
+        if (mismatch_logged >= 8) return;
+        ++mismatch_logged;
+        const PfifoControlBlock* c = r->ctl();
+        xlog::print(xlog::Level::warning,
+                    "[nv2a] lag model: the stall scanner stopped at get=0x%08X status %u cache1 %u, the parser at "
+                    "get=0x%08X status %u cache1 %u (resynced)\n",
+                    s_get, predicted, s_qcount, c->dma_get, c->status, c->cache1_count);
+    }
+    // 3. The effects, due a lag later.
+    Pending& reserve() {
+        Pending pe;
+        pe.seq = ++seq;
+        pe.input_time = now();
+        pe.due = std::max(pe.input_time + lag, last_due);
+        last_due = pe.due;
+        pe.incr = incr;
+        pending.push_back(std::move(pe));
+        return pending.back();
+    }
+
+    // The render thread off: the three steps inline.
     // `trap_fill`: the pusher waits at a trap; this run only fetches on
     // into CACHE1.
     void run(Nv2aS0Stats::Cause cause, bool trap_fill) {
@@ -491,78 +692,90 @@ struct Nv2aLagModel {
         p.dma_get = get;
         p.subroutine = subr;
         p.pgraph_surface = surface;
-        // 1. The fetch, on this thread, at this device time.
-        Nv2aStallScanner::Env env;
-        env.ram = r->guest_ram;
-        env.ram_mask = r->ram_bytes - 1;
-        env.base = p.dma_base & (r->ram_bytes - 1);
-        env.put = p.dma_put;
-        env.dma_limit = p.dma_limit;
-        env.ramht = p.ramht;
-        env.pramin_base = p.pramin_base;
-        src.clear();
-        const uint32_t predicted = env.ram ? scan.run(env, &src, trap_fill) : uint32_t(Nv2aStallScanner::MORE);
-        n.s0.lag_fetched.add(src.words.size());
-        // 2. The puller over what was fetched; fence writes logged.
-        PfifoControlBlock* c = r->ctl();
-        r->cpu_parser.fetch = &src;
-        r->cpu_parser.fence_log = &fence_buf;
-        r->cpu_parser.flip_fill = scan.flip_fill;
-        r->cpu_parser.trap_fill = trap_fill;
-        // A run reaches PUT at every kick here, which the parser takes for
-        // the GPU running idle (the vertex output carryover's round robin
-        // starts over, fog_carryover_tests); in emulated time it is idle
-        // only once the last run's effects are committed.
-        r->cpu_parser.carry_busy = !pending.empty();
-        // (And it ends where a kick ends it, not the batch: see
-        // Nv2aCpuPusher::carry_resolve_all.)
-        r->cpu_parser.carry_resolve_all = true;
-        fence_buf.clear();
+        const uint32_t predicted = fetch(p, src, trap_fill);
+        const PfifoControlBlock* c = r->ctl();
         const uint32_t get0 = p.dma_get, methods0 = c->stat_methods, batches0 = c->stat_batches;
         n.s0.runs_by_cause[cause].add();
-        // (render() stops after MAX_ITERATIONS batches: the run goes on.)
-        for (int i = 0; i < 1024; ++i) {
-            r->render(p);
-            if (c->status != 1 || gpu_fault::device_lost()) break;
-        }
-        r->cpu_parser.fetch = nullptr;
-        r->cpu_parser.fence_log = nullptr;
-        r->cpu_parser.flip_fill = false;
-        r->cpu_parser.trap_fill = false;
-        r->cpu_parser.carry_busy = false;
-        r->cpu_parser.carry_resolve_all = false;
+        pull(p, src, fence_buf, trap_fill, !pending.empty());
+        c = r->ctl();
         s0_after_run(*r, n, p, get0, methods0, batches0);
-        if (!agrees(predicted)) {
-            n.s0.lag_mismatch.add();
-            if (mismatch_logged < 8) {
-                ++mismatch_logged;
-                xlog::print(xlog::Level::warning,
-                            "[nv2a] lag model: the stall scanner stopped at get=0x%08X status %u cache1 %u, the parser at "
-                            "get=0x%08X status %u cache1 %u (resynced)\n",
-                            scan.get, predicted, scan.qcount, c->dma_get, c->status, c->cache1_count);
-            }
-        }
+        if (!agrees(predicted)) log_mismatch(scan.get, predicted, scan.qcount);
         get = p.dma_get;
         subr = p.subroutine;
         surface = p.pgraph_surface;
         trapped = trap_fill || p.trapped;   // (a fill raises no trap of its own)
         stall = c->status >= 2 ? c->status : 0u;
         sync_scanner();   // (the same state when they agree)
-        // 3. The effects, due a lag later.
-        Pending pe;
-        pe.seq = ++seq;
-        pe.input_time = now();
-        pe.due = std::max(pe.input_time + lag, last_due);
-        last_due = pe.due;
-        pe.incr = incr;
+        Pending& pe = reserve();
         pe.e = pusher_effects(*r, p);
         pe.fences.swap(fence_buf);
-        pending.push_back(std::move(pe));
-        events->post(pending.back().due, &Nv2aLagModel::commit_event, this, pending.back().seq);
+        events->post(pe.due, &Nv2aLagModelT::commit_event, this, pe.seq);
+    }
+
+    // The render thread on: step 1 here, step 2 as a job, step 3 reserved.
+    void post(Nv2aS0Stats::Cause cause, bool trap_fill) {
+        Nv2aState& n = *nv;
+        n.gpu_pusher = true;
+        Job* j;
+        if (free_jobs.empty()) {
+            j = new Job;
+        } else {
+            j = free_jobs.back();
+            free_jobs.pop_back();
+        }
+        j->p = pusher_regs(n);
+        j->p.dma_get = get;
+        j->p.subroutine = subr;
+        j->p.pgraph_surface = surface;
+        j->trap_fill = trap_fill;
+        j->carry_busy = !pending.empty();
+        const uint32_t get0 = get;
+        j->predicted = fetch(j->p, j->src, trap_fill);
+        j->s_get = scan.get; j->s_pm = scan.pm; j->s_pc = scan.pc; j->s_subr = scan.subr;
+        j->s_surface = scan.surface; j->s_qcount = scan.qcount;
+        for (int i = 0; i < 8; ++i) j->s_cls[i] = scan.cls[i];
+        n.s0.runs_by_cause[cause].add();
+        // The pusher's state after the run: where the scanner stopped.
+        get = scan.get;
+        subr = scan.subr;
+        surface = scan.surface;
+        trapped = trap_fill || j->predicted == Nv2aStallScanner::TRAP;
+        stall = j->predicted >= 2 ? j->predicted : 0u;
+        s0_run_stop(n, get != get0, j->predicted, scan.qcount);
+        Pending& pe = reserve();
+        pe.job = j;
+        n.s0.rt_jobs.add();
+        pe.job_seq = worker.post(j);
+        events->post(pe.due, &Nv2aLagModelT::commit_event, this, pe.seq);
+    }
+    // The render thread: one job.
+    void run_job(Job& j) {
+        std::unique_lock<std::mutex> g;
+        if (lock) g = std::unique_lock<std::mutex>(*lock);
+        if (rt_diverged) {
+            j.p.dma_get = rt_get;
+            j.p.subroutine = rt_subr;
+            j.p.pgraph_surface = rt_surface;
+        }
+        const PfifoControlBlock* c = r->ctl();
+        const uint32_t methods0 = c->stat_methods, batches0 = c->stat_batches;
+        pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy);
+        c = r->ctl();
+        nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
+        nv->s0.batches.add(uint32_t(c->stat_batches - batches0));
+        if (!rt_diverged && !job_agrees(j)) {
+            log_mismatch(j.s_get, j.predicted, j.s_qcount);
+            rt_diverged = true;
+            rt_mismatch.store(true, std::memory_order_release);
+        }
+        rt_get = j.p.dma_get;
+        rt_subr = j.p.subroutine;
+        rt_surface = j.p.pgraph_surface;
+        j.e = pusher_effects(*r, j.p);
     }
 
     static void commit_event(void* u, uint64_t s) {
-        auto* m = static_cast<Nv2aLagModel*>(u);
+        auto* m = static_cast<Nv2aLagModelT*>(u);
         // (Already committed by a barrier: nothing left of it.)
         if (!m->pending.empty() && m->pending.front().seq == s) m->commit_front(false);
     }
@@ -570,6 +783,15 @@ struct Nv2aLagModel {
         Nv2aState& n = *nv;
         Pending pe = std::move(pending.front());
         pending.pop_front();
+        if (Job* j = pe.job) {
+            // The job's results, once it is done.
+            wait_job(pe.job_seq, early ? Nv2aS0Stats::RT_BARRIER : Nv2aS0Stats::RT_COMMIT);
+            pe.e = j->e;
+            pe.fences.swap(j->fences);
+            j->fences.clear();
+            if (free_jobs.size() < 16) free_jobs.push_back(j);
+            else delete j;
+        }
         // The guest's INCREMENTs since the run apply on top of the flip
         // counters it left.
         for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);
@@ -584,13 +806,15 @@ struct Nv2aLagModel {
     }
 
     // Commit everything pending now; the pusher's state is reloaded from
-    // the registers at the next input.
+    // the registers at the next input.  (The render thread: every job is
+    // done first, each waited for by its commit.)
     void barrier() {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
         valid = false;
     }
 };
+using Nv2aLagModel = Nv2aLagModelT<Nv2aVkRenderer>;
 
 // Lets the emulated CPU run the GPU pusher when it reads DMA_GET
 // (Nv2aState::get_for_cpu).  When the CPU runs on another thread than the
@@ -621,12 +845,37 @@ struct PusherSync {
     // the machine whose device time is `device_time`.  After install().
     // No-op in the default sync model.
     void install_lag(DeviceEventQueue& q, const uint64_t* device_time) {
-        if (!renderer || !nv || !Nv2aState::gpu_model_lag()) return;
+        if (!renderer || !nv) return;
+        if (!Nv2aState::gpu_model_lag()) {
+            if (const char* e = getenv("XERMU_VK_RENDER_THREAD"); e && e[0] == '1')
+                xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_RENDER_THREAD=1 needs XERMU_GPU_MODEL=lag: off\n");
+            return;
+        }
         lag = std::make_unique<Nv2aLagModel>();
         lag->install(*renderer, *nv, q, device_time, lock);
+        if (lag->threaded) {
+            // A CPU-thread store into a RAM-watched page while jobs are
+            // pending waits for them, inside the fault handler (and before
+            // a C helper's or the IDE's stores): Executor::gpu_flush_inline.
+            if (set_flush)
+                set_flush(const_cast<void*>(exec_ptr),
+                          [](void* u) { return static_cast<Nv2aLagModel*>(u)->jobs_pending(); },
+                          [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); }, lag.get());
+            xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s\n",
+                        set_flush ? "" : "; no RAM watch: stores do not wait for it");
+        }
     }
-    // A barrier (a capture): the pending effects commit now.
+    // A barrier (a capture): the pending effects commit now (the render
+    // thread: every job is done first).
     void lag_barrier() { if (lag) lag->barrier(); }
+    // The render thread ends, its queued jobs done: before the renderer
+    // lets go of the machine's RAM (attach_guest_ram(nullptr, 0)).
+    void lag_stop() { if (lag) lag->stop_thread(); }
+    // The render thread has run every input so far (no commit): before the
+    // CPU thread reads or writes the parser's state.
+    void lag_sync(Nv2aS0Stats::RtWait cause) { if (lag && lag->threaded) lag->sync(cause); }
+    // Sets the executor's GPU flush hooks to run inline (install_write_flush).
+    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void* user) = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
         renderer = &r; nv = &n; lock = l;
@@ -642,14 +891,17 @@ struct PusherSync {
         };
         // PGRAPH RDI: the live vertex constants are in the renderer's state buffer.
         n.rdi_user = this;
+        // (The render thread: once it has run every input so far.)
         n.rdi_const_read = [](void* u, uint32_t dw) {
             auto* s = static_cast<PusherSync*>(u);
+            s->lag_sync(Nv2aS0Stats::RT_RDI);
             if (!s->lock) return s->renderer->vsh_const_read(dw);
             std::lock_guard<std::mutex> g(*s->lock);
             return s->renderer->vsh_const_read(dw);
         };
         n.rdi_const_write = [](void* u, uint32_t dw, uint32_t v) {
             auto* s = static_cast<PusherSync*>(u);
+            s->lag_sync(Nv2aS0Stats::RT_RDI);
             if (!s->lock) { s->renderer->vsh_const_write(dw, v); return; }
             std::lock_guard<std::mutex> g(*s->lock);
             s->renderer->vsh_const_write(dw, v);
@@ -674,6 +926,13 @@ struct PusherSync {
         if (!nv) return;
         exec_ptr = &e;
         exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
+        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void* user) {
+            auto* ex = static_cast<Exec*>(x);
+            ex->gpu_flush_wanted = wanted;
+            ex->gpu_flush = flush;
+            ex->gpu_flush_user = user;
+            ex->gpu_flush_inline = true;
+        };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).
         if (Nv2aS0Stats::store_stats_on()) {
