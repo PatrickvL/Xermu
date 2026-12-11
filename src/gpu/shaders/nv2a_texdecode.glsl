@@ -45,14 +45,6 @@ vec4 nv_rgba8(uint r, uint g, uint b, uint a) { return vec4(nv_u8(r), nv_u8(g), 
 // NV097_SET_TEXTURE_FORMAT's fields and the linear formats: nv2a_texfmt.glsl
 // (shared with the push buffer parser).
 #include "nv2a_texfmt.glsl"
-uint nv_fmt_bpp(uint cf) {
-    // Two disjoint bit planes: "one" = Y8 AY8 A8 I8 (P8), LU_ Y8 AY8 A8;
-    // "two" = the 16-bit and 4:2:2 formats.  Neither set: 4 bytes.
-    uint i   = cf & 31u;
-    uint one = cf < 32u ? (0x8A080803u >> i) & 1u : 0u;
-    uint two = ((cf < 32u ? 0x3483003Cu : cf < 64u ? 0x002733B1u : 0u) >> i) & 1u;
-    return 4u >> (one * 2u + two);                // 4 >> 2 = 1, 4 >> 1 = 2, 4 >> 0 = 4
-}
 bool nv_fmt_dxt(uint cf) { return cf < 16u && ((0xD000u >> cf) & 1u) != 0u; }   // 0x0C 0x0E 0x0F
 bool nv_fmt_yuv(uint cf) { return (cf | 1u) == 0x25u; }                         // 0x24 0x25
 // Depth formats: 1 = 24-bit (X8_Y24), 2 = 16-bit (Y16), 0 = colour.
@@ -70,7 +62,7 @@ uint nv_fmt_depth(uint cf) {
 // or 255 with fill.  An n-bit field times 2^n + 1 is the field twice, 2n
 // bits, whose top 8 are the replication (n = 4, 5, 6, 8: rsh = 2n - 8); a
 // 1-bit field times 255.  Word 0 also: [27] DXT, [28] linear (nv_fmt_dxt(),
-// nv_fmt_linear()), [31:29] bytes per texel (nv_fmt_bpp()).
+// nv_fmt_linear()), [31:29] bytes per texel (1, 2 or 4).
 // Generated: test_nv2a_texdecode --fmt-records prints this table from the
 // formats' channel layouts and those functions, and checks it against them.
 CONST_ARRAY(uvec4, NV_FMT_RECORD, 67)

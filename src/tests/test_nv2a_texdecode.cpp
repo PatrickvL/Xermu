@@ -200,12 +200,24 @@ static uint fmt_def_channels(const FmtDef& d) {
     return r;
 }
 
+// Bytes per texel of a format code: the table generator's formula (it was
+// the shader's nv_fmt_bpp() until nv_tex_setup() took the record's field;
+// checked against ref_fmt_bpp() for every code below).
+static uint gen_fmt_bpp(uint cf) {
+    // Two disjoint bit planes: "one" = Y8 AY8 A8 I8 (P8), LU_ Y8 AY8 A8;
+    // "two" = the 16-bit and 4:2:2 formats.  Neither set: 4 bytes.
+    uint i   = cf & 31u;
+    uint one = cf < 32u ? (0x8A080803u >> i) & 1u : 0u;
+    uint two = ((cf < 32u ? 0x3483003Cu : cf < 64u ? 0x002733B1u : 0u) >> i) & 1u;
+    return 4u >> (one * 2u + two);                // 4 >> 2 = 1, 4 >> 1 = 2, 4 >> 0 = 4
+}
+
 // The setup's fields from the format code by formula (the code the table
 // replaced): the channel fields of nv_texel_bytes().
 struct RefFmt { uint bpp; bool lin, dxt; uvec4 sh, mask, mul, rsh, fill; };
 static RefFmt ref_fmt(uint cf) {
     RefFmt r;
-    r.bpp = ref_fmt_bpp(cf);
+    r.bpp = gen_fmt_bpp(cf);
     r.lin = g_d.nv_fmt_in(cf, 0xF9FF0000u, 0x80E3C031u, 0x00000003u);
     r.dxt = ref_fmt_dxt(cf);
     const uint d = k_fmt_channels[cf < 66u ? cf : 66u];
@@ -320,7 +332,7 @@ int main(int argc, char** argv) {
             check_bits("nv_fmt_bytes4", cf, 0, uint(g_d.nv_fmt_bytes4(cf)),
                        uint(cf == 0x06u || cf == 0x07u || cf == 0x12u || cf == 0x1Eu || (cf >= 0x3Au && cf <= 0x3Cu) ||
                             (cf >= 0x3Fu && cf <= 0x41u)));
-            check_bits("nv_fmt_bpp", cf, 0, g_d.nv_fmt_bpp(cf), ref_fmt_bpp(cf));
+            check_bits("gen_fmt_bpp", cf, 0, gen_fmt_bpp(cf), ref_fmt_bpp(cf));
             check_bits("nv_fmt_dxt", cf, 0, uint(g_d.nv_fmt_dxt(cf)), uint(ref_fmt_dxt(cf)));
             check_bits("nv_fmt_yuv", cf, 0, uint(g_d.nv_fmt_yuv(cf)), uint(ref_fmt_yuv(cf)));
             check_bits("nv_fmt_depth", cf, 0, g_d.nv_fmt_depth(cf), ref_fmt_depth(cf));
@@ -340,7 +352,7 @@ int main(int argc, char** argv) {
     g_ram[0] = 0x00000000u; g_ram[255] = 0xFFFFFFFFu;
     for (uint cf : colour) {
         NvTex t = g_d.nv_tex_setup(cf << 8, 0, 0, 0, 0);
-        uint bpp = g_d.nv_fmt_bpp(cf);
+        uint bpp = t.bpp;
         uint n = bpp == 1 ? 256u : bpp == 2 ? 65536u : 1u << 20;
         for (uint k = 0; k < n; ++k) {
             uint v = bpp == 4 ? (k < 16 ? (k & 1 ? 0xFFFFFFFFu : 0u) ^ (k << 28) : uint(rng())) : k;
