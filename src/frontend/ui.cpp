@@ -110,11 +110,12 @@ void end_setting(bool locked) {
 // After a setting's control (and its help marker): when it takes effect,
 // on the same line if it fits.  Restart settings changed since the running
 // title started are marked in the warning colour.
-void setting_note(const UiState& ui, const char* id) {
+// The note after a setting's control (setting_note), nullptr if none.
+const char* setting_note_text(const UiState& ui, const char* id, ImVec4& col) {
     const SettingInfo* info = setting_info(id);
-    if (!info) return;
+    if (!info) return nullptr;
     const char* text = nullptr;
-    ImVec4 col = kDim;
+    col = kDim;
     if (info->fairness_locked && ui.networked_play) {
         text = "locked during network play";
         col = kWarn;
@@ -125,7 +126,21 @@ void setting_note(const UiState& ui, const char* id) {
     } else if (info->cls == SettingClass::XermuRestart) {
         text = "applies when Xermu starts";
     }
+    return text;
+}
+
+// The width setting_note takes on the line (0 if none).
+float setting_note_width(const UiState& ui, const char* id) {
+    ImVec4 col;
+    const char* text = setting_note_text(ui, id, col);
+    return text ? ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(text).x : 0.0f;
+}
+
+void setting_note(const UiState& ui, const char* id) {
+    ImVec4 col;
+    const char* text = setting_note_text(ui, id, col);
     if (!text) return;
+    const SettingInfo* info = setting_info(id);
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
     ImGui::TextColored(col, "%s", text);
@@ -253,7 +268,13 @@ void tab_general(UiState& ui) {
 
     char dvd[1024];
     snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
-    ImGui::SetNextItemWidth(-px(170));
+    {   // The path takes what the buttons, (?) and the note leave.
+        const ImGuiStyle& st = ImGui::GetStyle();
+        auto button_w = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2 + st.ItemSpacing.x; };
+        const float rest = button_w("Browse...") + button_w("Eject") + st.ItemSpacing.x + ImGui::CalcTextSize("(?)").x +
+                           setting_note_width(ui, "dvd");
+        ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - rest, px(160)));
+    }
     if (ImGui::InputTextWithHint("##dvd", "DVD drive: disc image (.iso), BIOS / kernel boots", dvd, sizeof dvd)) {
         s.dvd_path = dvd;
         ui.act.settings_changed = true;
@@ -1058,16 +1079,42 @@ void draw_library(UiState& ui) {
             if (ImGui::SmallButton(ui.extra_boots[i].c_str())) ui.act.extra_boot = int(i);
         }
     }
-    if (ui.gamepad_mode)
-        ImGui::TextColored(kDim, "%zu titles  |  D-pad select, A launches  |  hold Back + Start or press Guide: menu  |",
-                           ui.library->size());
-    else
-        ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
-                           ui.library->size(), s.hotkeys.shown(HotkeyAction::Library).c_str(),
-                           s.hotkeys.shown(HotkeyAction::Settings).c_str());
-    ImGui::SameLine();
-    ImGui::TextUnformatted(ui.status.c_str());
+    // The hints and the last status line, in what the Log checkbox leaves:
+    // the hints shortened, the status cut with "..." (larger text sizes).
     const float log_w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Log").x;
+    const float gap = ImGui::GetStyle().ItemSpacing.x;
+    const float line_end = ImGui::GetContentRegionMax().x - log_w - gap;
+    char hint[256];
+    if (ui.gamepad_mode)
+        snprintf(hint, sizeof hint, "%zu titles  |  D-pad select, A launches  |  hold Back + Start or press Guide: menu  |",
+                 ui.library->size());
+    else
+        snprintf(hint, sizeof hint, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
+                 ui.library->size(), s.hotkeys.shown(HotkeyAction::Library).c_str(),
+                 s.hotkeys.shown(HotkeyAction::Settings).c_str());
+    if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(hint).x > line_end)
+        snprintf(hint, sizeof hint, "%zu titles  |", ui.library->size());
+    ImGui::TextColored(kDim, "%s", hint);
+    ImGui::SameLine();
+    {
+        const float room = line_end - ImGui::GetCursorPosX();
+        const std::string& st = ui.status;
+        if (ImGui::CalcTextSize(st.c_str()).x <= room) {
+            ImGui::TextUnformatted(st.c_str());
+        } else if (room > ImGui::CalcTextSize("...").x) {
+            // The longest prefix that fits with "..." (binary search).
+            const float avail = room - ImGui::CalcTextSize("...").x;
+            size_t lo = 0, hi = st.size();
+            while (lo < hi) {
+                const size_t mid = (lo + hi + 1) / 2;
+                if (ImGui::CalcTextSize(st.data(), st.data() + mid).x <= avail) lo = mid; else hi = mid - 1;
+            }
+            while (lo > 0 && lo < st.size() && (uint8_t(st[lo]) & 0xC0) == 0x80) --lo;   // not inside a UTF-8 sequence
+            const std::string cut = st.substr(0, lo) + "...";
+            ImGui::TextUnformatted(cut.c_str());
+            ImGui::SetItemTooltip("%s", st.c_str());
+        }
+    }
     ImGui::SameLine(ImGui::GetContentRegionMax().x - log_w);
     bool show_log = ui.settings->show_log;
     if (ImGui::Checkbox("Log", &show_log)) { ui.settings->show_log = show_log; ui.act.settings_changed = true; }
