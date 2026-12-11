@@ -140,7 +140,7 @@ struct Nv2aStallScanner {
                 d = en.d;
             } else {
                 if (prefetch && qcount == CACHE1_DEPTH) break;
-                if (get > e.dma_limit) { stall = FAULT; break; }
+                if (get > e.dma_limit) { if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
                 if (pc == 0u) {
                     if (get == e.put) break;
                     const uint32_t hdr = pb(get);
@@ -149,15 +149,17 @@ struct Nv2aStallScanner {
                     if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; }  // OLD_JUMP
                     if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; continue; }               // JUMP
                     if ((hdr & 3u) == 2u) {                                               // CALL
-                        if ((subr & 1u) == 0u) { subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu; }
+                        if ((subr & 1u) != 0u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (CALL_SUBR_ACTIVE)
+                        subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
                         continue;
                     }
                     if (hdr == 0x00020000u) {                                             // RETURN
-                        if ((subr & 1u) != 0u) { get = subr & 0x1FFFFFFCu; subr = 0u; }
+                        if ((subr & 1u) == 0u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
+                        get = subr & 0x1FFFFFFCu; subr = 0u;
                         continue;
                     }
                     const uint32_t masked = hdr & 0xE0030003u;
-                    if (masked != 0u && masked != 0x40000000u) continue;                   // (a parse error)
+                    if (masked != 0u && masked != 0x40000000u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
                     pm = hdr;
                     pc = (hdr >> 18) & 0x7FFu;
                     continue;

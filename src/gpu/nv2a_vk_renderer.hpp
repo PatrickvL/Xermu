@@ -182,7 +182,8 @@ struct PfifoControlBlock {
     uint32_t vs_const_pos;       // 32 vertex constant upload position
     uint32_t status;             // 33 0 = idle (GET == PUT), 1 = more to do,
                                  //    2 = trapped (software method), 3 = flip stall,
-                                 //    4 = DMA fault (GET beyond the push buffer's limit)
+                                 //    4 = DMA pusher error (dma_error), e.g. GET beyond the
+                                 //    push buffer's limit
     uint32_t batch_has_draws;    // 34
     uint32_t batch_surface[7];   // 35..41 colour offset, pitch, format, clip x/y/w/h
     uint32_t dispatch[3];        // 42..44 surface load/store dispatch (x, y, z)
@@ -316,7 +317,12 @@ struct PfifoControlBlock {
     // vertices } pairs.
     uint32_t cxt_count;                       // 3667
     uint32_t cxt_list[256];                   // 3668..3923
-    uint32_t reserved_list[172];              // 3924..4095
+    // The DMA pusher error that stopped it (status 4, or 2 with a trap in
+    // front of it; 0 = none): NV_PFIFO_CACHE1_DMA_STATE
+    // [31:29] (1 CALL_SUBR_ACTIVE, 3 RET_SUBR_INACTIVE, 4 INVALID_CMD,
+    // 6 MEM_FAULT); GET is left at the command (MEM_FAULT: at the fetch).
+    uint32_t dma_error;                       // 3924
+    uint32_t reserved_list[171];              // 3925..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -346,6 +352,7 @@ static_assert(offsetof(PfifoControlBlock, stat_s0) == 3656 * 4 &&
 static_assert(offsetof(PfifoControlBlock, opt_off) == 3664 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, ptimer_lo) == 3665 * 4 && offsetof(PfifoControlBlock, cxt_count) == 3667 * 4,
               "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, dma_error) == 3924 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, cxt_list) == 3668 * 4 && offsetof(PfifoControlBlock, clear_list) == 4096 * 4,
               "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
@@ -978,7 +985,9 @@ struct Nv2aVkRenderer {
         uint32_t ref = 0, pgraph_ref = 0;
         bool     ref_valid = false;         // the parser has seen SET_REFERENCE
         bool     pgraph_ref_valid = false;  //   / NV044 SET_MONOCHROME_COLOR0
-        bool     dma_fault = false;         // GET went beyond dma_limit
+        bool     dma_fault = false;         // stopped at a DMA pusher error (status 4)
+        uint32_t dma_error = 0;             // the error: NV_PFIFO_CACHE1_DMA_STATE [31:29]
+                                            //   (also behind a trap, status 2)
         bool     trapped = false;           // stopped at a software method:
         uint32_t trap_addr = 0, trap_data = 0;  //   method | subchannel << 16, data
     };

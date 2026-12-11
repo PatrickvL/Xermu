@@ -3019,6 +3019,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     regs.pgraph_surface = c->pgraph_surface;
     regs.trapped    = c->trap_pending != 0;
     regs.dma_fault  = c->status == 4;
+    regs.dma_error  = c->dma_error;   // (also behind a trap: status 2)
     regs.trap_addr  = c->trap_addr;
     regs.trap_data  = c->trap_data;
     regs.dma_get    = c->dma_get;

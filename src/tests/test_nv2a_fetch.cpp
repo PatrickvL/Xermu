@@ -184,6 +184,13 @@ void run_seed(uint32_t seed, bool flip_fill, bool scramble, bool parser_flip_fil
         // Fence writes are logged, not made.
         for (const auto& f : rig.fences) check(f.addr >= SEM && f.addr < SEM + 0x1000 && rig.r32(f.addr) == 0,
                                                "fence write logged only", seed, step);
+        // The guest's handler of a pusher error (the generator's parse
+        // errors), as pbkit's: GET past the command, DMA_STATE cleared.
+        if (rig.c->status == Nv2aStallScanner::FAULT) {
+            get += 4;
+            rig.scan.get = get;
+            stall = 0;
+        }
     }
 }
 

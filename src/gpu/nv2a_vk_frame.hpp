@@ -38,6 +38,7 @@ struct Nv2aPusherEffects {
     bool     ref_valid = false, pgraph_ref_valid = false;
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
+    uint32_t dma_error = 0;         // CACHE1_DMA_STATE [31:29] the pusher stopped at
 };
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
@@ -56,6 +57,7 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.pgraph_ref_valid = p.pgraph_ref_valid;
     e.pgraph_ref = p.pgraph_ref;
     e.cache1_held = r.ctl()->cache1_count != 0;
+    e.dma_error = p.dma_error;
     return e;
 }
 inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
@@ -79,6 +81,7 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     if (e.ref_valid) regs[pfifo::CACHE1_REF / 4] = e.ref;
     if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
     nv.set_dma_get(e.dma_get);
+    if (e.dma_error) nv.raise_pusher_error(e.dma_error);
     // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
     // trap's handler) keep CACHE1 from reading empty, as on hardware:
     // pbkit's pb_assign_tile waits for that before it changes the tile
@@ -162,6 +165,19 @@ void s0_after_run(R& r, Nv2aState& nv, const Nv2aVkRenderer::PusherRegs& p, uint
 // Run the GPU pusher over the pending push buffer, if any.  Makes the GPU
 // the push buffer's only consumer (Nv2aState::gpu_pusher).  True when the
 // run stopped at a software method trap.
+// A guest write of CACHE1_DMA_STATE, into the parser's method state:
+// METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT [28:18]
+// (the control block's partial method is in header form).  Only while the
+// CPU thread owns the control block (no job pending).
+inline void apply_dma_state_write(Nv2aState& nv, PfifoControlBlock* c) {
+    if (!nv.dma_state_written || !c) return;
+    nv.dma_state_written = false;
+    const uint32_t v = nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4];
+    const uint32_t count = (v >> 18) & 0x7FFu;
+    c->partial_count = count;
+    c->partial_method = ((v & 1u) << 30) | (count << 18) | (v & 0xFFFCu);
+}
+
 inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     nv.gpu_pusher = true;
     auto& regs = nv.pfifo_regs;
@@ -176,9 +192,10 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         if (nv.s0.stall_open == Nv2aS0Stats::STALL_TRAP) nv.s0.stall_close(nv.device_clock ? *nv.device_clock : 0);
     }
     if (!(regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) ||
-        !(regs[pfifo::CACHE1_PUSH0 / 4] & 1))
+        !(regs[pfifo::CACHE1_PUSH0 / 4] & 1) || nv.pusher_error())
         return false;
     if (regs[pfifo::CACHE1_DMA_PUT / 4] == regs[pfifo::CACHE1_DMA_GET / 4] && r.ctl()->cache1_count == 0) return false;
+    apply_dma_state_write(nv, r.ctl());
     Nv2aVkRenderer::PusherRegs p = pusher_regs(nv);
     // XERMU_GPU_PUSHER_TRACE=1: one line per render (and the first dwords
     // at GET, from guest RAM).
@@ -524,7 +541,10 @@ struct Nv2aLagModelT {
         surface = n.pgraph_regs[pgraph_ctl::SURFACE / 4];
         trapped = n.pgraph_trap_pending;
         stall = trapped ? uint32_t(Nv2aStallScanner::TRAP) : 0u;
-        if (r->state_ptr) sync_scanner();
+        if (r->state_ptr) {
+            apply_dma_state_write(*nv, r->ctl());   // (after the write's barrier: no job pending)
+            sync_scanner();
+        }
         valid = true;
     }
 
@@ -603,16 +623,19 @@ struct Nv2aLagModelT {
         const auto& regs = n.pfifo_regs;
         const uint32_t put = regs[pfifo::CACHE1_DMA_PUT / 4];
         const bool enabled = (regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
-                             (regs[pfifo::CACHE1_PUSH0 / 4] & 1) && r->state_ptr;
+                             (regs[pfifo::CACHE1_PUSH0 / 4] & 1) && !n.pusher_error() && r->state_ptr;
         const bool trap_fill = trapped && kind == Nv2aState::INPUT_KICK;
         // (CACHE1's entries: the scanner's count while the render thread
         // owns the control block; the two agree.)
         const uint32_t held = !enabled ? 0u : threaded ? scan.qcount : r->ctl()->cache1_count;
+        // (A pusher error stops it until the guest clears DMA_STATE: its
+        // register writes reload this state, barrier().)
+        const bool fault = stall == Nv2aStallScanner::FAULT;
         bool can_run;
         if (trapped)
-            can_run = trap_fill && enabled && put != get && held < PfifoControlBlock::CACHE1_DEPTH;
+            can_run = trap_fill && enabled && !fault && put != get && held < PfifoControlBlock::CACHE1_DEPTH;
         else
-            can_run = enabled &&
+            can_run = enabled && !fault &&
                   !((kind == Nv2aState::INPUT_KICK || kind == Nv2aState::INPUT_REG) && stall == Nv2aStallScanner::FLIP &&
                     !scan.flip_fill) &&
                       !(put == get && held == 0);

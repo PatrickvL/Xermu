@@ -173,6 +173,7 @@ struct ParserRenderer {
         regs.pgraph_surface = c->pgraph_surface;
         regs.trapped = c->trap_pending != 0;
         regs.dma_fault = c->status == 4;
+        regs.dma_error = c->dma_error;
         regs.trap_addr = c->trap_addr;
         regs.trap_data = c->trap_data;
         regs.dma_get = c->dma_get;
@@ -241,6 +242,19 @@ struct Machine {
         s = Nv2aStallScanner::increment_read(s);
         nv.resume_fifo(Nv2aS0Stats::REL_INCREMENT);
     }
+    // The guest's handler of a pusher error (the generator's parse errors),
+    // as pbkit's: DMA_STATE cleared, GET past the command, the interrupt
+    // acknowledged.
+    bool pusher_error_visible() const { return (nv.pfifo_regs[pfifo::INTR / 4] & pfifo::INTR_DMA_PUSHER) != 0; }
+    void ack_pusher_error() {
+        nv.pusher_barrier(nv.lag_user);
+        nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4] = 0;
+        nv.dma_state_written = true;
+        nv.set_dma_get(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] + 4);
+        nv.pfifo_regs[pfifo::INTR / 4] &= ~pfifo::INTR_DMA_PUSHER;
+        nv.update_irq();
+        nv.pusher_input(nv.lag_user, Nv2aState::INPUT_REG);
+    }
     // A write of a pusher register (here: DMA_PUSH rewritten with its value).
     void write_pusher_reg() {
         nv.pusher_barrier(nv.lag_user);
@@ -261,6 +275,8 @@ struct Machine {
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_REF / 4]);
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4]);
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_STATUS / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::INTR / 4]);
         log.push_back(nv.pgraph_regs[pgraph_ctl::SURFACE / 4]);
         log.push_back(nv.pgraph_regs[pgraph_ctl::INTR / 4]);
         log.push_back(nv.pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4]);
@@ -295,6 +311,8 @@ std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats
         const uint32_t k = rng.below(100);
         if (m.trap_visible() && k < 60) {
             m.ack_trap();
+        } else if (m.pusher_error_visible() && k < 60) {
+            m.ack_pusher_error();
         } else if (k < 12) {
             m.increment();
         } else if (k < 15) {
@@ -335,7 +353,7 @@ void test_equivalence() {
         const std::vector<uint32_t> a2 = play(seed, false, 0, off);
         const std::vector<uint32_t> b = play(seed, true, 0, on);
         const std::vector<uint32_t> c = play(seed, true, 400, slow, 250);
-        const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > 45 ? c.size() - 45 : 0));
+        const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > 47 ? c.size() - 47 : 0));
         char what[96];
         std::snprintf(what, sizeof what, "seed %u: the thread off twice gives one log (the play is deterministic)", seed);
         check(a == a2, what);

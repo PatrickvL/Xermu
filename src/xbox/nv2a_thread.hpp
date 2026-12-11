@@ -67,7 +67,7 @@ private:
 
     bool needs_processing() const {
         return (nv2a->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] & 1) &&
-               (nv2a->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] & 1) &&
+               (nv2a->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] & 1) && !nv2a->pusher_error() &&
                (nv2a->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] !=
                 nv2a->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]);
     }

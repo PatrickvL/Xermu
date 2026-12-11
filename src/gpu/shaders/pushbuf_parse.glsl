@@ -2192,7 +2192,11 @@ void parse_begin() {
     gpu.data[CTL_CLEAR + 2u] = 0u;
     gpu.data[CTL_CLEAR + 3u] = 1u;
 
-    stall = 0u;               // 2 = trapped, 3 = flip stall, 4 = DMA fault
+    // 2 = trapped, 3 = flip stall, 4 = pusher error (CTL_DMA_ERROR; a trap
+    // pending in front of the error stays the stop, the error is reported
+    // all the same).
+    stall = 0u;
+    gpu.data[CTL_DMA_ERROR] = 0u;
     // A trap or flip stall from an earlier dispatch of this render: wait
     // for the CPU (it re-runs the pusher once it is resolved).
     if (gpu.data[CTL_TRAP_PENDING] != 0u) stall = 2u;
@@ -2243,7 +2247,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             if (prefetch && qcount == CACHE1_DEPTH) break;
             // The push buffer DMA object bounds GET (a derailed pusher faults
             // instead of walking through memory).
-            if (get > g_dma_limit) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
+            if (get > g_dma_limit) { if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_MEM_FAULT; gpu.data[CTL_ERROR] += 1u; break; }
             if (pc == 0u) {
                 if (get == put) break;
                 uint hdr = pb_read(get);
@@ -2255,16 +2259,21 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
                 if ((hdr & 3u) == 2u) {                                       // CALL
                     gpu.data[CTL_S0_CALLS] += 1u;
-                    if ((subr & 1u) == 0u) { subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu; }
+                    // (Titles end a subroutine with a JUMP, RETURN not working on
+                    // NV2A, and clear DMA_SUBROUTINE themselves before the next
+                    // CALL; nxbx raises the error too.)
+                    if ((subr & 1u) != 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_CALL_SUBR_ACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                    subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
                     continue;
                 }
                 if (hdr == 0x00020000u) {                                     // RETURN
                     gpu.data[CTL_S0_RETURNS] += 1u;
-                    if ((subr & 1u) != 0u) { get = subr & 0x1FFFFFFCu; subr = 0u; }
+                    if ((subr & 1u) == 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_RET_SUBR_INACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                    get = subr & 0x1FFFFFFCu; subr = 0u;
                     continue;
                 }
                 uint masked = hdr & 0xE0030003u;
-                if (masked != 0u && masked != 0x40000000u) { gpu.data[CTL_ERROR] += 1u; continue; }
+                if (masked != 0u && masked != 0x40000000u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_INVALID_CMD; gpu.data[CTL_ERROR] += 1u; break; }
                 pm = hdr;
                 pc = (hdr >> 18) & 0x7FFu;
                 continue;

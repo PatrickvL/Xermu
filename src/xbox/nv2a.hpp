@@ -90,6 +90,8 @@ static constexpr uint32_t DMA           = 0x0508;
 // Status bits
 static constexpr uint32_t STATUS_IDLE     = 0x10;    // CACHE1_STATUS / RUNOUT idle
 static constexpr uint32_t DMA_PUSH_ENABLE = 0x01;    // CACHE1_DMA_PUSH enable bit
+static constexpr uint32_t INTR_DMA_PUSHER = 0x1000;  // INTR / INTR_EN: DMA pusher error
+static constexpr uint32_t DMA_STATE_ERROR = 0xE0000000;   // CACHE1_DMA_STATE [31:29]
 } // namespace pfifo
 
 namespace pvideo {
@@ -540,6 +542,20 @@ struct Nv2aState {
     // raised); it resumes once the interrupt is acknowledged and PGRAPH
     // FIFO access is enabled again.
     bool pgraph_trap_pending = false;
+
+    // A DMA pusher error (CACHE1_DMA_STATE [31:29] nonzero) stops the pusher
+    // until the guest clears it (pbkit's handler writes DMA_STATE = 0).
+    // The guest wrote CACHE1_DMA_STATE (pbkit's pusher error handler writes
+    // METHOD_COUNT_0): the pusher's method state takes the written method,
+    // subchannel and count before its next run (apply_dma_state_write).
+    bool dma_state_written = false;
+    bool pusher_error() const { return (pfifo_regs[pfifo::CACHE1_DMA_STATE / 4] & pfifo::DMA_STATE_ERROR) != 0; }
+    void raise_pusher_error(uint32_t code) {
+        uint32_t& state = pfifo_regs[pfifo::CACHE1_DMA_STATE / 4];
+        state = (state & ~pfifo::DMA_STATE_ERROR) | (code << 29);
+        pfifo_regs[pfifo::INTR / 4] |= pfifo::INTR_DMA_PUSHER;
+        update_irq();
+    }
     // tick_fifo stopped inside a method run (at a software method trap):
     // the rest of the run, resumed after the trap.
     struct FifoRun { uint32_t get = 0, method = 0, subchan = 0, left = 0; bool increasing = false; } fifo_run;
@@ -1004,6 +1020,7 @@ struct Nv2aState {
         }
         if (!(dma_push & pfifo::DMA_PUSH_ENABLE)) return;
         if (!(push0 & 1)) return;
+        if (pusher_error()) return;
         // Initialize fifo_get from dma_get once push is first enabled with data
         if (!fifo_get_valid && dma_put != 0) {
             fifo_get = dma_get;
@@ -1117,21 +1134,20 @@ struct Nv2aState {
             }
 
             // CALL: bits[1:0]=10
+            // A pusher error stops GET at the command (see raise_pusher_error).
             if ((hdr & 3) == 2) {
-                if (!(subr & 1)) {
-                    subr = (get & 0x1FFFFFFC) | 1;
-                    get = hdr & 0xFFFFFFFCu;
-                    diag_calls++;
-                }
+                if (subr & 1) { get -= 4; raise_pusher_error(1); goto fifo_done; }   // CALL_SUBR_ACTIVE
+                subr = (get & 0x1FFFFFFC) | 1;
+                get = hdr & 0xFFFFFFFCu;
+                diag_calls++;
                 continue;
             }
 
             if (hdr == 0x00020000u) {
                 // RETURN: restore GET from saved address.
-                if (subr & 1) {
-                    get = subr & 0x1FFFFFFC;
-                    subr = 0;
-                }
+                if (!(subr & 1)) { get -= 4; raise_pusher_error(3); goto fifo_done; }   // RET_SUBR_INACTIVE
+                get = subr & 0x1FFFFFFC;
+                subr = 0;
                 continue;
             }
 
@@ -1169,7 +1185,7 @@ struct Nv2aState {
                 if (run_methods(method, subchan, count, masked == 0) != 0)
                     goto fifo_done;
             }
-            // else: unknown command, skip header only
+            else { get -= 4; raise_pusher_error(4); goto fifo_done; }   // INVALID_CMD
         }
     fifo_done:
         diag_dwords += consumed;
@@ -1436,12 +1452,14 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PFIFO (0x002000) ---
     if (off < 0x004000) {
         uint32_t r = off - 0x002000;
-        // DMA_STATE is computed: busy if push enabled and GET != PUT.
+        // DMA_STATE is computed: busy if push enabled and GET != PUT (and no
+        // pusher error stopped it), with the error code [31:29].
         if (r == pfifo::CACHE1_DMA_STATE) {
-            bool busy = (nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
+            const uint32_t error = nv->pfifo_regs[r / 4] & pfifo::DMA_STATE_ERROR;
+            bool busy = !error && (nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
                         (nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] !=
                          nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]);
-            return busy ? 1u : 0u;
+            return error | (busy ? 1u : 0u);
         }
         // Emulator extension (not on hardware; PFIFO 0x1F00-0x1F0C is unused):
         // DMA pusher statistics for tests.
@@ -1627,7 +1645,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // The lag model: a write of the pusher's own state commits what is
         // pending first.
         if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
-                                   r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE))
+                                   r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
+                                   r == pfifo::CACHE1_DMA_STATE))
             nv->pusher_barrier(nv->lag_user);
         // (The lag model: bit 4 of DMA_PUSH, busy, is status the read adds;
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
@@ -1636,11 +1655,17 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;
         if (r == pfifo::INTR_EN) nv->update_irq();
+        if (r == pfifo::CACHE1_DMA_STATE) nv->dma_state_written = true;
 
         // DMA_GET is the pusher's position: a write moves it.
         if (r == pfifo::CACHE1_DMA_GET) {
             nv->fifo_get = val;
             nv->fifo_get_valid = true;
+            // GET moved onto PUT with nothing in flight (CACHE1 empty, as
+            // after pbkit's recovery from a pusher error): the pusher will
+            // not run to say it is idle.
+            if (val == nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] && !nv->lag_busy && !nv->pgraph_trap_pending)
+                nv->pfifo_regs[pfifo::CACHE1_STATUS / 4] = pfifo::STATUS_IDLE;
         }
         // Diagnostic: DMA_GET writes
         if (r == pfifo::CACHE1_DMA_GET) {
@@ -1716,13 +1741,15 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // The lag model: such a write (after the barrier above) can start
         // the pusher, as the sync model's next idle poll or step would.
         if (nv->pusher_input && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
-                                 r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE))
+                                 r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
+                                 r == pfifo::CACHE1_DMA_STATE))
             nv->pusher_input(nv->lag_user, Nv2aState::INPUT_REG);
 
         bool notify = (r == pfifo::CACHE1_DMA_PUT  ||
                        r == pfifo::CACHE1_PUSH0     ||
                        r == pfifo::CACHE1_DMA_PUSH  ||
-                       r == pfifo::CACHE1_DMA_GET);
+                       r == pfifo::CACHE1_DMA_GET   ||
+                       r == pfifo::CACHE1_DMA_STATE);
 
 
         if (notify && nv->fifo_notify)

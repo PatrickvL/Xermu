@@ -328,6 +328,12 @@ CONST uint CTL_PTIMER_LO      = CTL_DW + 3665; // see PfifoControlBlock::ptimer_
 CONST uint CTL_PTIMER_HI      = CTL_DW + 3666;
 CONST uint CTL_CXT_COUNT      = CTL_DW + 3667; // see PfifoControlBlock::cxt_count
 CONST uint CTL_CXT_LIST       = CTL_DW + 3668; // [128][2]: draw, stream vertices
+CONST uint CTL_DMA_ERROR      = CTL_DW + 3924; // see PfifoControlBlock::dma_error
+// DMA pusher errors (NV_PFIFO_CACHE1_DMA_STATE [31:29], envytools).
+CONST uint DMA_ERROR_CALL_SUBR_ACTIVE  = 1u;
+CONST uint DMA_ERROR_RET_SUBR_INACTIVE = 3u;
+CONST uint DMA_ERROR_INVALID_CMD       = 4u;
+CONST uint DMA_ERROR_MEM_FAULT         = 6u;
 CONST uint CXT_LIST_MAX       = 128u;
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
