@@ -384,6 +384,22 @@ int main(int argc, char** argv) {
     }
     // nv_u8 itself, every byte.
     for (uint v = 0; v < 256u; ++v) check_bits("nv_u8", v, 0, floatBitsToUint(g_d.nv_u8(v)), floatBitsToUint(ref_u8(v)));
+    // The integer filter's bytes (nv2a_draw.frag.glsl fetch(), want_bytes):
+    // a decoded byte's value gives the byte back as the colour key takes it,
+    // uint(v * 255 + 0.5) (contracted or not), and as the filter does, round(v * 255); and so do
+    // the floats around it (a device's division for the border colour,
+    // b / 255 within 2.5 ulp; 8 ulp either side here).
+    for (uint b = 0; b < 256u; ++b) {
+        const uint bits = floatBitsToUint(g_d.nv_u8(b));
+        for (int k = b == 0u ? 0 : -8; k <= 8; ++k) {
+            const float v = uintBitsToFloat(uint(int(bits) + k));
+            check_bits("byte key", b, uint(k), uint(v * 255.0f + 0.5f), b);
+            check_bits("byte round", b, uint(k), uint(std::round(v * 255.0f)), b);
+            // (a device may contract the key's multiply-add)
+            check_bits("byte key fma", b, uint(k), uint(std::fma(v, 255.0f, 0.5f)), b);
+        }
+        check_bits("byte / 255", b, 0, uint(std::round(float(b) / 255.0f * 255.0f)), b);
+    }
     // Spot checks against hand-decoded texels.
     auto val = [](uint cf, uint v) { return g_d.nv_texel_value(g_d.nv_tex_setup(cf << 8, 0, 0, 0, 0), v); };
     check4("A1R5G5B5 7C1F", 0x02, 0x7C1F, val(0x02, 0x7C1F), ref_rgba(255, 0, 255, 0));

@@ -132,8 +132,33 @@ vec4 wide16_values(vec4 c) {
 // [31:28]) converted, and for depth textures the depth comparison against
 // the reference (SET_SHADOW_DEPTH_FUNC: texel depth FUNC r), so that
 // filtering averages the comparison results.
-vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
-    vec4 c = texel(base, x, y, z, s);
+// want_bytes (the integer filter, sample_level(): an unsigned 8-bit colour
+// texel): the texel's bytes in `ob` instead, no value.  A decoded byte b
+// has the value nv_u8(b), whose colour key byte uint(v * 255 + 0.5) and
+// filter byte round(v * 255) are both b (test_nv2a_texdecode, every byte),
+// so the bytes skip the conversion to float and back.
+vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s, bool want_bytes, out uvec4 ob) {
+    uvec4 cb;
+    vec4 c;
+    bool is_bytes = texel_core(base, x, y, z, s, cb, c);
+    ob = uvec4(0u);
+    if (want_bytes) {
+        // (A texel that is no byte quadruple, the texture unit's fetch: its
+        // key and filter bytes as the float path takes them.)
+        uvec4 k = is_bytes ? cb : uvec4(c * 255.0 + 0.5);
+        if (!is_bytes) cb = uvec4(round(c * 255.0));
+        if (TK_HAS_CKEY && g_tex.ckey_mode != 0u) {
+            uint argb = (k.a << 24) | (k.r << 16) | (k.g << 8) | k.b;
+            if (((argb ^ g_tex.ckey) & g_tex.ckey_mask) == 0u) {
+                if (g_tex.ckey_mode == 1u) cb.a = 0u;
+                else if (g_tex.ckey_mode == 2u) cb = uvec4(0u);
+                else g_tex.ckey_hit = true;
+            }
+        }
+        ob = cb;
+        return vec4(0.0);
+    }
+    if (is_bytes) c = nv_rgba8(cb.x, cb.y, cb.z, cb.w);
     if (TK_HAS_CKEY && g_tex.ckey_mode != 0u) {
         // Colour key (CONTROL0 [1:0]): the texel as A8R8G8B8 against the
         // stage's SET_COLOR_KEY_COLOR, before filtering.
@@ -206,6 +231,10 @@ int address(int c, int size, uint mode) {
 // exact half up.  sample_level() then returns S itself (exact as a float,
 // S < 2^24).
 bool g_tex_isum = false;
+// Specialization constant 21 (the renderer's XERMU_VK_ISUM_BYTES, default
+// on): the integer filter sums the texels' bytes as decoded (fetch()'s
+// want_bytes), not their float values rounded back to bytes.
+layout(constant_id = 21) const bool OPT_ISUM_BYTES = true;
 
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
@@ -243,6 +272,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
     uint corners = conv != 0u ? 9u : !linear ? 1u : TK_HAS_FILT_GENERIC && vol && s.z > 1u ? 8u : 4u;
     bool isum = g_tex_isum && corners == 4u;
+    bool bytes_sum = OPT_ISUM_BYTES && isum;
     uvec2 fw = uvec2(f.xy * 256.0);
     uvec4 sum = uvec4(0u);
     vec4 r = vec4(0.0);
@@ -257,8 +287,11 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
         ivec3 i = i0 + o;
         ivec3 a = ivec3(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y),
                         vol ? address(i.z, is.z, modes.z) : 0);
-        vec4 t = any(lessThan(a, ivec3(0))) ? g_tex.border_color : fetch(base, uint(a.x), uint(a.y), uint(a.z), ss);
-        if (isum) sum += (o.x != 0 ? fw.x : 256u - fw.x) * (o.y != 0 ? fw.y : 256u - fw.y) * uvec4(round(t * 255.0));
+        vec4 t = g_tex.border_color;
+        uvec4 tb = g_tex.border_bytes;
+        if (!any(lessThan(a, ivec3(0)))) t = fetch(base, uint(a.x), uint(a.y), uint(a.z), ss, bytes_sum, tb);
+        if (isum) sum += (o.x != 0 ? fw.x : 256u - fw.x) * (o.y != 0 ? fw.y : 256u - fw.y) *
+                         (bytes_sum ? tb : uvec4(round(t * 255.0)));
         else r += w * t;
     }
     return isum ? vec4(sum) : r;
@@ -365,7 +398,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = nv_fmt_no_alpha(g_tex.d.cf) ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    g_tex.border_color = unpack_color(vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t));
+    uint border = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t);
+    g_tex.border_color = unpack_color(border);
+    // (The integer filter's border texel: round(border_color * 255) is the
+    // register's bytes, whatever the device's division rounds to.)
+    g_tex.border_bytes = uvec4((border >> 16) & 0xFFu, (border >> 8) & 0xFFu, border & 0xFFu, border >> 24);
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
     // BorderSigned: border 00 / 7F / 80 / FF read -1, -1/127, 0, 1).

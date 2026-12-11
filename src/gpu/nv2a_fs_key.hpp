@@ -13,7 +13,10 @@
 //   16       TC_ON: the texture cache's paths compiled in (texcache)
 //   17 - 20  per texture stage: the sample-path class word (texcache,
 //            nv2a_tex_stage_key)
-//   21 - 31  reserved (texcache)
+//   21       OPT_ISUM_BYTES: the integer filter sums decoded bytes (a
+//            renderer switch, set in every pipeline's constants, not part
+//            of a draw's key)
+//   22 - 31  reserved (texcache)
 //   32 - 68  the combiner configuration (see nv2a_draw.frag.glsl SC_COMB_*)
 #pragma once
 #include <cstddef>
@@ -35,6 +38,7 @@ struct Nv2aFsKey {
     static constexpr uint32_t COUNT = 69;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
+    static constexpr uint32_t OPT_ISUM_BYTES = 21;
     static constexpr uint32_t COMB_ON = 32, COMB_STAGES = 33, COMB_CONTROL = 34;
     static constexpr uint32_t COMB_CICW = 35, COMB_COCW = 43, COMB_AICW = 51, COMB_AOCW = 59;   // + stage
     static constexpr uint32_t COMB_CW0 = 67, COMB_CW1 = 68;

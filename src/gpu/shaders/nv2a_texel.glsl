@@ -140,6 +140,7 @@ struct TexState {
     bool ckey_hit;         // a discard-keyed texel was sampled
     bool wide16;           // Y16 / YB16YA16: 16-bit pairs filtered as 16-bit values
     vec4 border_color;     // SET_TEXTURE_BORDER_COLOR (address mode 4)
+    uvec4 border_bytes;    // its bytes (R, G, B, A), for the integer filter
     uint crec;             // decoded-texture cache record (TC_NONE: guest RAM)
     uint ckind, cbase, cstride;   // its kind, arena dword offset, face stride
 };
@@ -175,17 +176,23 @@ uint texel_raw(uint base, uint x, uint y, uint z, uvec3 s) {
 // The texel decode point: texel (x, y, z) of the level at `base`, of size `s`.
 // (Cached: `base` is cached_level_base(), the texel what this function
 // returned for it from guest RAM.)
-vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
+// texel_core(): true with the texel's four bytes in `c` (its value is
+// nv_rgba8(c)), or false with its value in `f` (the texture unit's unorm8
+// fetch, the depth formats).
+bool texel_core(uint base, uint x, uint y, uint z, uvec3 s, out uvec4 c, out vec4 f) {
     uint cf = g_tex.d.cf;
     uint v = 0u;
     uint dfmt = nv_fmt_depth(cf);
-    uvec4 c = uvec4(0u);
+    c = uvec4(0u);
+    f = vec4(0.0);
     bool bytes = false;                   // c: the texel's 8-bit channels
 #ifndef NV2A_TEXCACHE_DECODE
     if (TC_ON && g_tex.crec != TC_NONE) {
         uint i = base + (z * s.y + y) * s.x + x;
-        if (g_tex.ckind == 4u)            // RGBA8, the texture unit's exact unorm8
-            return texelFetch(tcb, int(g_tex.cbase + i));
+        if (g_tex.ckind == 4u) {          // RGBA8, the texture unit's exact unorm8
+            f = texelFetch(tcb, int(g_tex.cbase + i));
+            return false;
+        }
         if (g_tex.ckind == 1u) {          // RGBA8
             c = (uvec4(tca.d[g_tex.cbase + i]) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;
             bytes = true;
@@ -209,19 +216,29 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
         c = nv_texel_bytes(g_tex.d, v);
         bytes = true;
     }
-    if (bytes || !TK_HAS_DEPTH) return nv_rgba8(c.x, c.y, c.z, c.w);
+    if (bytes || !TK_HAS_DEPTH) return true;
     switch (cf) {
     case 0x2Au: case 0x2Eu:                                    // depth X8_Y24 (fixed)
-        return g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
+        f = g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
+        break;
     case 0x2Cu: case 0x30u:                                    // depth Y16 (fixed)
-        return g_tex.shadow ? vec4(float(v)) : vec4(float(v) / 65535.0, 0.0, 0.0, 0.0);
+        f = g_tex.shadow ? vec4(float(v)) : vec4(float(v) / 65535.0, 0.0, 0.0, 0.0);
+        break;
     case 0x2Bu: case 0x2Fu: {                                  // depth X8_Y24 (float)
         float d = (v >> 8) == 0u ? 0.0 : uintBitsToFloat((v >> 8) << 7);
-        return g_tex.shadow ? vec4(d) : vec4(d / ZETA_F24_MAX, 1.0, 0.0, 0.0);
+        f = g_tex.shadow ? vec4(d) : vec4(d / ZETA_F24_MAX, 1.0, 0.0, 0.0);
+        break;
     }
     default: {                                                 // depth Y16 (float)
         float d = v == 0u ? 0.0 : uintBitsToFloat((v << 11) + 0x3C000000u);
-        return g_tex.shadow ? vec4(d) : vec4(d / ZETA_F16_MAX, 0.0, 0.0, 0.0);
+        f = g_tex.shadow ? vec4(d) : vec4(d / ZETA_F16_MAX, 0.0, 0.0, 0.0);
+        break;
     }
     }
+    return false;
+}
+vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
+    uvec4 c;
+    vec4 f;
+    return texel_core(base, x, y, z, s, c, f) ? nv_rgba8(c.x, c.y, c.z, c.w) : f;
 }

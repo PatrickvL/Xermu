@@ -942,7 +942,9 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     // the key's, or the uber shader's (all generic but TC_ON).
     Nv2aFsKey uber;
     uber.sc[Nv2aFsKey::TC_ON] = texcache.enabled ? 1u : 0u;
-    const Nv2aFsKey& fk = key ? *key : uber;
+    // (The shader tuning switches are the renderer's, the same in every key.)
+    Nv2aFsKey fk = key ? *key : uber;
+    fk.sc[Nv2aFsKey::OPT_ISUM_BYTES] = opt_isum_bytes ? 1u : 0u;
     VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
     for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
@@ -1455,6 +1457,9 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
 
     // XERMU_VK_STATE_SLOTS=1..4 (see state_slots).
     state_slots_max = 3;
+    // The integer filter on the texels' decoded bytes (default on; 0: on
+    // their float values rounded back, as before).
+    if (const char* e = getenv("XERMU_VK_ISUM_BYTES")) opt_isum_bytes = *e != '0';
     if (const char* e = getenv("XERMU_VK_STATE_SLOTS"); e && *e)
         state_slots_max = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
     if (!create_state_buffer()) return false;

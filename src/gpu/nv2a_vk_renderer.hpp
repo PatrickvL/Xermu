@@ -784,6 +784,7 @@ struct Nv2aVkRenderer {
     // 5 and 6; used for batches whose draws the CPU knows (raster_parts).
     Nv2aTexCache texcache;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
+    bool opt_isum_bytes = true;              // XERMU_VK_ISUM_BYTES: fragment shader constant 21 (init())
     // Submission time budget.  A driver resets the GPU when one submission
     // runs too long (Windows' TDR: ~2 s by default), and a batch's raster
     // passes or a long parser dispatch can take far more than a frame
