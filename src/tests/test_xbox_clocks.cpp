@@ -294,6 +294,11 @@ void test_encoder_field() {
 // read 438 ms, 8.8 times too long.
 void test_tsc_frequency() {
     std::printf("Guest TSC frequency\n");
+#if !defined(__x86_64__) && !defined(_M_X64)
+    // The RDMSR below runs guest code; hosts without the x86-64 backend
+    // (doc/design/arm64-host.md) cannot.
+    std::printf("  [skip] no CPU backend on this host\n");
+#else
     Machine m;
     // PCI 0:0.3, register 0x6C, as HalReadWritePCISpace(0, 0x60, 0x6C) reads it.
     m.exec->io_write(0x0CF8, 0x80000000u | (0u << 16) | (0u << 11) | (3u << 8) | 0x6Cu, 4);
@@ -327,6 +332,7 @@ void test_tsc_frequency() {
     const double tsc_ms = double(tsc) * 1000.0 / double(freq), pm_ms = double(pm) * 1000.0 / 3'375'000.0;
     std::snprintf(what, sizeof what, "50 ms of device time: TSC %.3f ms, PM timer %.3f ms", tsc_ms, pm_ms);
     check(tsc_ms > 49.99 && tsc_ms < 50.01 && pm_ms > 49.99 && pm_ms < 50.01, what);
+#endif
 }
 
 int main() {

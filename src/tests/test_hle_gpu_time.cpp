@@ -16,6 +16,7 @@
 // has nothing to parse).  Every step must still pass about GPU_TRAP_TICKS.
 // No GPU.
 // ---------------------------------------------------------------------------
+#include <memory>
 #include "xbox/setup.hpp"
 #include "xbox/hle/bootstrap.hpp"
 
@@ -84,7 +85,9 @@ void test_gpu_release_takes_time() {
         xbox::BootConfig cfg;
         cfg.xbe_path = (dir / "default.xbe").string();
         cfg.hdd_dir = (dir / "hdd").string();
-        xbox::XboxSystem sys;
+        // On the heap: MSVC threads get a 1 MB stack and the system is about that big.
+        auto sys_p = std::make_unique<xbox::XboxSystem>();
+        xbox::XboxSystem& sys = *sys_p;
         const bool ok = xbox::boot_hle(sys, cfg);
         check(ok, "the generated XBE boots (HLE)");
         if (ok) {
