@@ -73,7 +73,7 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else if (nv_fmt_dxt(cf)) f = TK_FMT_DXT;
     else if (nv_fmt_yuv(cf)) f = TK_FMT_YUV;
     else if (cf == 0x0Bu) f = TK_FMT_P8;
-    else if (cf == 0x32u || cf == 0x33u || cf == 0x35u || cf == 0x36u) f = TK_FMT_WIDE16;
+    else if (nv_fmt_wide16(cf)) f = TK_FMT_WIDE16;
     else f = TK_FMT_BYTES;
 
     // sample_stage(): MAG at LOD <= 0, MIN above; *_MIPMAP_* with one level

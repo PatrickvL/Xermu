@@ -151,7 +151,7 @@ void tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
     g_tex.d = nv_tex_setup(fmt, offset, ctl1, palette, rect);
     g_tex.size = uvec3(g_tex.d.sx, g_tex.d.sy, g_tex.d.sz);
     uint cf = g_tex.d.cf;
-    g_tex.wide16 = cf == 0x32u || cf == 0x35u || cf == 0x33u || cf == 0x36u;
+    g_tex.wide16 = nv_fmt_wide16(cf);
     g_tex.shadow = false;
     g_tex.crec = TC_NONE;
 }

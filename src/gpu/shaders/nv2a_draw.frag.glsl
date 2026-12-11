@@ -364,8 +364,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
-    g_tex.ckey_mask = g_tex.d.cf == 0x03u || g_tex.d.cf == 0x07u || g_tex.d.cf == 0x1Cu || g_tex.d.cf == 0x1Eu
-                    ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
+    g_tex.ckey_mask = nv_fmt_no_alpha(g_tex.d.cf) ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
     g_tex.border_color = unpack_color(vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t));
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
@@ -423,7 +422,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     }
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
-    bool dfloat = g_tex.d.cf == 0x2Bu || g_tex.d.cf == 0x2Fu || g_tex.d.cf == 0x2Du || g_tex.d.cf == 0x31u;
+    bool dfloat = nv_fmt_depth_float(g_tex.d.cf);
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
     g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dmax) : 0.0;
     // The reference is compared at the depth format's precision: truncated
@@ -546,8 +545,7 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         // X8R8G8B8 (alpha 1), 0x7855 as B8G8R8A8; ZSprite XDK sample: a
         // D24S8 depth buffer read as A8R8G8B8, HI = z[23:8]).
         uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
-        if (f == 0x06u || f == 0x07u || f == 0x12u || f == 0x1Eu || f == 0x33u || f == 0x36u ||
-            (f >= 0x3Au && f <= 0x3Cu) || (f >= 0x3Fu && f <= 0x41u)) {
+        if (nv_fmt_bytes4(f) || f == 0x33u || f == 0x36u) {
             // (Filtered texels keep their fractions: the byte pairs are
             // filtered as 16-bit values, Bump_map R16B16 pages.)
             // The bytes are read unsigned whatever the sign flags (Bump_map
@@ -585,8 +583,7 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         // two's complement 16-bit / 32767 (Texture_cubemap *_HiLoHemi:
         // an A8B8G8R8 normal map; whether the stage's sign flags matter is
         // not tested).
-        if (f == 0x06u || f == 0x07u || f == 0x12u || f == 0x1Eu ||
-            (f >= 0x3Au && f <= 0x3Cu) || (f >= 0x3Fu && f <= 0x41u)) {
+        if (nv_fmt_bytes4(f)) {
             vec4 b = round(c * 255.0);
             float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
             vec2 hl = vec2(hi >= 32768.0 ? hi - 65536.0 : hi, lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0;

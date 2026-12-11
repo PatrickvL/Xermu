@@ -143,6 +143,15 @@ int main() {
     // ---- format classes: every 16-bit code and words around the wraps ----
     {
         auto fmt = [](uint cf) {
+            check_bits("nv_fmt_wide16", cf, 0, uint(g_d.nv_fmt_wide16(cf)),
+                       uint(cf == 0x32u || cf == 0x35u || cf == 0x33u || cf == 0x36u));
+            check_bits("nv_fmt_no_alpha", cf, 0, uint(g_d.nv_fmt_no_alpha(cf)),
+                       uint(cf == 0x03u || cf == 0x07u || cf == 0x1Cu || cf == 0x1Eu));
+            check_bits("nv_fmt_depth_float", cf, 0, uint(g_d.nv_fmt_depth_float(cf)),
+                       uint(cf == 0x2Bu || cf == 0x2Fu || cf == 0x2Du || cf == 0x31u));
+            check_bits("nv_fmt_bytes4", cf, 0, uint(g_d.nv_fmt_bytes4(cf)),
+                       uint(cf == 0x06u || cf == 0x07u || cf == 0x12u || cf == 0x1Eu || (cf >= 0x3Au && cf <= 0x3Cu) ||
+                            (cf >= 0x3Fu && cf <= 0x41u)));
             check_bits("nv_fmt_bpp", cf, 0, g_d.nv_fmt_bpp(cf), ref_fmt_bpp(cf));
             check_bits("nv_fmt_dxt", cf, 0, uint(g_d.nv_fmt_dxt(cf)), uint(ref_fmt_dxt(cf)));
             check_bits("nv_fmt_yuv", cf, 0, uint(g_d.nv_fmt_yuv(cf)), uint(ref_fmt_yuv(cf)));
@@ -150,7 +159,8 @@ int main() {
         };
         for (uint cf = 0; cf < 65536u; ++cf) fmt(cf);
         for (uint cf : {0xFFFFFFFFu, 0x80000000u, 0x8000000Cu, 0x80000025u, 0x8000002Au, 0xFFFFFF24u, 0x00010024u,
-                        0x7FFFFFFFu, 0x0001002Au, 0xFFFFFFD6u})
+                        0x7FFFFFFFu, 0x0001002Au, 0xFFFFFFD6u, 0x80000032u, 0x80000003u, 0x8000002Bu, 0x80000006u,
+                        0x00010033u, 0xFFFFFF07u, 0x0001002Du, 0x0001003Au})
             fmt(cf);
     }
     std::mt19937 rng(12345);

@@ -19,3 +19,13 @@ bool nv_fmt_in(uint cf, uint w0, uint w1, uint w2) {
 // (0x18) AY8 X1R5G5B5 A4R4G4B4 X8R8G8B8 A8 A8Y8, YUY2 UYVY, DEPTH X8_Y24 /
 // Y16 (FIXED, FLOAT), Y16 (0x36-0x37), A8B8G8R8 B8G8R8A8 R8G8B8A8.
 bool nv_fmt_linear(uint cf) { return nv_fmt_in(cf, 0xF9FF0000u, 0x80E3C031u, 0x00000003u); }
+// Y16 and YB16YA16 (0x32, 0x33, 0x35, 0x36): the 16-bit pairs.
+bool nv_fmt_wide16(uint cf) { return cf - 0x32u < 5u && cf != 0x34u; }
+// X1R5G5B5 and X8R8G8B8 (0x03, 0x07, 0x1C, 0x1E): no alpha in the texel.
+bool nv_fmt_no_alpha(uint cf) { return cf < 32u && ((0x50000088u >> cf) & 1u) != 0u; }
+// The float depth formats (0x2B, 0x2D, 0x2F, 0x31): the odd ones of 0x2B..0x31.
+bool nv_fmt_depth_float(uint cf) { return cf - 0x2Bu < 7u && (cf & 1u) != 0u; }
+// The four-byte colour formats the HILO dot mappings split into 16-bit
+// pairs: A8R8G8B8 X8R8G8B8 (0x06 0x07 0x12 0x1E), A8B8G8R8 B8G8R8A8
+// R8G8B8A8 (0x3A-0x3C, 0x3F-0x41).
+bool nv_fmt_bytes4(uint cf) { return nv_fmt_in(cf, 0x400400C0u, 0x9C000000u, 0x00000003u); }
