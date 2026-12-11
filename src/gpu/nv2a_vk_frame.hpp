@@ -852,7 +852,16 @@ struct PusherSync {
             return;
         }
         lag = std::make_unique<Nv2aLagModel>();
-        lag->install(*renderer, *nv, q, device_time, lock);
+        // The render thread needs the CPU parser (XERMU_PUSHER=cpu): its jobs
+        // run what the scanner fetched, and the GPU parser's stops are not
+        // the scanner's in every case (then the thread off resyncs at once,
+        // the thread on only at the next input).
+        bool thread = Nv2aLagModel::render_thread_from_env();
+        if (thread && renderer->pusher_mode != Nv2aVkRenderer::PusherMode::Cpu) {
+            xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_RENDER_THREAD=1 needs XERMU_PUSHER=cpu: off\n");
+            thread = false;
+        }
+        lag->install(*renderer, *nv, q, device_time, lock, thread);
         if (lag->threaded) {
             // A CPU-thread store into a RAM-watched page while jobs are
             // pending waits for them, inside the fault handler (and before
