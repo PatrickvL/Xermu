@@ -129,14 +129,16 @@ static uvec4 ref_texel_bytes(uint cf, uint palette, uint v) {
 }
 
 // The swizzle, independently: the bit-by-bit interleave.
+// (64-bit, so the bits past 31 drop by truncation, as the shader's do.)
 static uint ref_swizzle(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
-    uint off = 0u, bit = 0u;
+    uint64_t off = 0u;
+    uint bit = 0u;
     for (uint i = 0u; i < 12u; i++) {
-        if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
-        if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
-        if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
+        if (i < lw) { off |= uint64_t((x >> i) & 1u) << bit; bit++; }
+        if (i < lh) { off |= uint64_t((y >> i) & 1u) << bit; bit++; }
+        if (i < ld) { off |= uint64_t((z >> i) & 1u) << bit; bit++; }
     }
-    return off;
+    return uint(off);
 }
 
 // ---- The format records (NV_FMT_RECORD), independently ----

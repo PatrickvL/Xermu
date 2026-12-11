@@ -249,11 +249,13 @@ uint nv_swizzle_offset(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
         uint xm = x & ((1u << w) - 1u), ym = y & ((1u << h) - 1u), lo = (1u << m) - 1u;
         return nv_spread12(xm & lo) | (nv_spread12(ym & lo) << 1) | (((xm >> m) | (ym >> m)) << (2u * m));
     }
+    // (Bits past 31 drop: lw + lh + ld above 32 only from garbage registers;
+    // a shift by 32 or more is undefined in GLSL and C++.)
     uint off = 0u, bit = 0u;
     [[dont_unroll]] for (uint i = 0u; i < 12u; i++) {
-        if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
-        if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
-        if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
+        if (i < lw) { off |= bit < 32u ? ((x >> i) & 1u) << bit : 0u; bit++; }
+        if (i < lh) { off |= bit < 32u ? ((y >> i) & 1u) << bit : 0u; bit++; }
+        if (i < ld) { off |= bit < 32u ? ((z >> i) & 1u) << bit : 0u; bit++; }
     }
     return off;
 }
