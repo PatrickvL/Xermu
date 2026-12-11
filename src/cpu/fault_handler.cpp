@@ -451,8 +451,15 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         bool run_lift = false;      // JIT store, CPU thread, no flush wanted: lift the GPU-read run
         // (Statistics, XERMU_PB_STORE_STATS=1: the store, counted once, before a flush.)
         const bool store_probe = exec->ram_store_probe && ram_pa != ~0u && exec->ram_write_watched(ram_pa);
-        if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
-            !tl_smc_step.exec) {
+        if (exec->gpu_flush_inline) {
+            // (A host wait only, Executor::gpu_flush_inline: no trace exit.)
+            if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
+                exec->gpu_flush_wanted(exec->gpu_flush_user)) {
+                exec->watch_fault_flush.fetch_add(1, std::memory_order_relaxed);
+                exec->gpu_flush(exec->gpu_flush_user);
+            }
+        } else if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
+                   !tl_smc_step.exec) {
             auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
             const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
             const uint32_t geip = t ? t->guest_eip_at(jit_rip) : ~0u;

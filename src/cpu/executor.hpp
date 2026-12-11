@@ -851,6 +851,11 @@ struct Executor {
     bool (*gpu_flush_wanted)(void* user) = nullptr;
     void (*gpu_flush)(void* user)        = nullptr;
     void* gpu_flush_user                 = nullptr;
+    // The flush only waits on the host (the NV2A render thread's pending
+    // jobs, Nv2aLagModel) and changes nothing the guest sees: the fault
+    // handler then calls gpu_flush itself and the store goes on in its
+    // trace, so that trace cuts do not depend on it.
+    bool gpu_flush_inline                = false;
     uint32_t gpu_flush_eip_ = ~0u;   // the store just flushed for: not again (fault handler)
     // Statistics only (XERMU_PB_STORE_STATS=1; Nv2aState::s0_pb_store): a
     // store into a RAM-watched page, by its address, before a GPU flush
