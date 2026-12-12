@@ -1673,14 +1673,16 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             if (get_diag < 10) { get_diag++; xlog::print(xlog::Level::debug, "[diag] PFIFO DMA_GET write: val=0x%X (count=%d)\n", val, get_diag); }
         }
 
-        // When DMA_PUT is written directly (Xbox D3D uses PFIFO CACHE1_DMA_PUT
-        // at 0xFD003240 rather than USER channel PUT at 0xFD800040), ensure push
-        // is enabled. Do NOT seed GET — the kernel sets GET via RAMFC context.
+        // A direct DMA_PUT write (Xbox D3D writes PFIFO CACHE1_DMA_PUT at
+        // 0xFD003240, not the USER channel's PUT at 0xFD800040) is a kick.  It
+        // does not enable the pusher: D3D's device set-up writes PUT = 0 with
+        // PUSH0 off, while GET still holds the old buffer's end, and enables
+        // the pusher only after GET = 0 (a kick that ran there replayed the
+        // old buffer under the lag model, Fuzion Frenzy).  Do NOT seed GET —
+        // the kernel sets GET via RAMFC context.
         if (r == pfifo::CACHE1_DMA_PUT) {
             static int put_diag_count = 0;
             if (put_diag_count < 10) { put_diag_count++; xlog::print(xlog::Level::debug, "[diag] PFIFO DMA_PUT write: val=0x%X (count=%d)\n", val, put_diag_count); }
-            nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
-            nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
             nv->kicked_since_flush = true;
             nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
