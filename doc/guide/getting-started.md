@@ -72,7 +72,7 @@ The first start, and the first start after a graphics driver update, shows
 | Cache of games read from archives | `~/.cache/xermu/vfs` | `%LOCALAPPDATA%\Xermu\cache\vfs` | `~/Library/Caches/Xermu/vfs` |
 
 The `XERMU_HDD_DIR` environment variable moves the hard disk, `XERMU_VFS_CACHE`
-the archive cache (`XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default).
+the archive cache (`XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default; it also leaves 2 GB of its disk free).
 A `data` folder next to the program, or in the settings folder, holds the
 optional files for the other boot modes (kernels, BIOS images, a dashboard).
 

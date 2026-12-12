@@ -186,7 +186,7 @@ The headless tools always log to the console.
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 | `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |
 | `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning); at `debug` the renderer also logs a `[host-perf]` line every half second: the shares of wall time the GPU was busy, the CPU waited for it, and the renderer worked (measured, smoothed) |
-| `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB) |
+| `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB; the cache also leaves 2 GB of its disk free) |
 | `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
 | `XERMU_TEXCACHE=0` | turn off the decoded-texture cache (on by default) |
 | `XERMU_VK_SPIN_US=<n>` | poll the renderer's fence for up to n µs before sleeping on it (default 100; 0 turns it off) |

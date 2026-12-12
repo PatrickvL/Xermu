@@ -207,16 +207,27 @@ void touch(const fs::path& p) {
 std::string g_used_dir;
 uint64_t g_used = 0;
 
+// The cache leaves this much of its disk free whatever its limit: a full
+// disk breaks the decode and everything else on that disk.
+constexpr uint64_t KEEP_FREE = 2ull << 30;
+
+// Bytes the cache may still add on its disk (statfs: cheap).
+uint64_t disk_room(const fs::path& dir) {
+    std::error_code ec;
+    const fs::space_info s = fs::space(dir, ec);
+    return ec || s.available < KEEP_FREE ? 0 : s.available - KEEP_FREE;
+}
+
 // Make room for `need` more bytes: while the running total fits under the
-// limit, just count them; else scan the folder and remove least recently
-// used members (not in use) until they fit, old partial files of crashed
-// runs too.  (A scan per member made a solid archive of thousands of small
-// files decode ~10x slower.)
+// limit and the disk has room, just count them; else scan the folder and
+// remove least recently used members (not in use) until they fit, old
+// partial files of crashed runs too.  (A scan per member made a solid
+// archive of thousands of small files decode ~10x slower.)
 void evict(const fs::path& dir, uint64_t need) {
     std::lock_guard<std::mutex> lock(g_cache_m);
-    const uint64_t limit = vfs::cache_limit();
+    const uint64_t room = disk_room(dir);
     const std::string dir_s = u8str(dir);
-    if (dir_s == g_used_dir && g_used + need <= limit) { g_used += need; return; }
+    if (dir_s == g_used_dir && g_used + need <= vfs::cache_limit() && need <= room) { g_used += need; return; }
     std::error_code ec;
     struct Item { fs::file_time_type t; uint64_t size; fs::path bin, ok; };
     std::vector<Item> done;
@@ -241,6 +252,8 @@ void evict(const fs::path& dir, uint64_t need) {
         }
     }
     std::sort(done.begin(), done.end(), [](const Item& a, const Item& b) { return a.t < b.t; });
+    // Removing a member gives its bytes back to the disk as well.
+    const uint64_t limit = (std::min)(vfs::cache_limit(), total + room);
     for (const Item& i : done) {
         if (total + need <= limit) break;
         fs::remove(i.ok, ec);
