@@ -365,6 +365,46 @@ inline void write_hle_stubs(uint8_t* ram) {
     emit({0xD3, 0xE8, 0xD1, 0xE8, 0x75, 0x01, 0xC3, 0xB8}); emit32(HLE_IRQL_LOWERED);
     emit({0xCD, HLE_INT_VECTOR, 0xC3});
     entries.push_back({163, entries.back().off});
+    // RtlEnterCriticalSection / RtlLeaveCriticalSection: as the kernel's,
+    // x86 code (WMV decoders call them around every packet, millions of
+    // times a second).  The layout is the one the HLE handler keeps (its
+    // cases stay for the rest): LockCount (+0x10, -1 when free),
+    // RecursionCount (+0x14), OwningThread (+0x18, the KPCR's current
+    // thread).  Each step is one instruction, so a thread switch between
+    // them leaves a state the others handle.  An enter that finds another
+    // owner traps to the HLE's (it counts itself in and waits on the event);
+    // the last leave with a thread waiting sets the event (KeSetEvent).
+    auto rel_to = [&](uint32_t stub_off) {   // CALL rel32's operand, the call's 5 bytes just emitted
+        emit32(stub_off - (HLE_NATIVE_OFF + (uint32_t)code.size() + 4));
+    };
+    constexpr uint8_t KPCR_THREAD = 0x28;
+    auto get_thread = [&] { emit({0x64, 0xA1, KPCR_THREAD, 0, 0, 0}); };   // MOV EAX, FS:[28h]
+    start(277);
+    emit({0x8B, 0x4C, 0x24, 0x04,                          // MOV ECX, [ESP+4]
+          0x83, 0xC8, 0xFF, 0x31, 0xD2,                    // OR EAX, -1; XOR EDX, EDX
+          0xF0, 0x0F, 0xB1, 0x51, 0x10,                    // LOCK CMPXCHG [ECX+10h], EDX: free -> 0
+          0x75, 0x13});                                    // JNZ busy
+    get_thread();
+    emit({0x89, 0x41, 0x18,                                // MOV [ECX+18h], EAX
+          0xC7, 0x41, 0x14, 1, 0, 0, 0,                    // MOV DWORD [ECX+14h], 1
+          0xC2, 0x04, 0x00});                              // RET 4
+    get_thread();                                          // busy:
+    emit({0x39, 0x41, 0x18, 0x75, 0x09,                    // CMP [ECX+18h], EAX; JNZ trap
+          0xFF, 0x41, 0x10, 0xFF, 0x41, 0x14,              // INC [ECX+10h]; INC [ECX+14h]
+          0xC2, 0x04, 0x00,                                // RET 4
+          0xB8, 0x15, 0x01, 0x00, 0x00, 0xCD, HLE_INT_VECTOR, 0xC3});  // trap: MOV EAX, 277; INT 20h; RET
+    start(294);
+    emit({0x8B, 0x4C, 0x24, 0x04,                          // MOV ECX, [ESP+4]
+          0xFF, 0x49, 0x14, 0x75, 0x1C,                    // DEC [ECX+14h]; JNZ rec
+          0xC7, 0x41, 0x18, 0, 0, 0, 0,                    // MOV DWORD [ECX+18h], 0
+          0xFF, 0x49, 0x10, 0x7D, 0x03,                    // DEC [ECX+10h]; JGE waiters
+          0xC2, 0x04, 0x00,                                // RET 4
+          0x6A, 0x00, 0x6A, 0x01, 0x51,                    // waiters: PUSH 0; PUSH 1; PUSH ECX
+          0xE8});                                          // CALL KeSetEvent
+    rel_to(145 * HLE_STUB_SIZE);
+    emit({0xC2, 0x04, 0x00,                                // RET 4
+          0xFF, 0x49, 0x10, 0xC2, 0x04, 0x00});            // rec: DEC [ECX+10h]; RET 4
+    if (code.size() > HLE_NATIVE_SIZE) std::abort();
     uint8_t* native = ram + HLE_STUB_BASE + HLE_NATIVE_OFF;
     memset(native, 0xCC, HLE_NATIVE_SIZE);
     memcpy(native, code.data(), code.size());
