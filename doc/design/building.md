@@ -149,6 +149,7 @@ The headless tools always log to the console.
 |---|---|
 | `XERMU_HDD_DIR` | host folder backing the virtual hard disk |
 | `XERMU_DEVICE_THREADS=0` | run device emulation on the CPU thread (deterministic) |
+| `XERMU_INPUT_RECORD=1\|<file>\|0` | frontend: record controller 1 to an input script `xermu_capture --input-script` replays (default file: `perf/input/<Title>.txt` in the data folder); device threads off |
 | `XERMU_BOOT_TIME=<unix-seconds>` | set the console clock at boot (UTC; default: the host clock; never earlier than 2002-01-01) |
 | `XERMU_INSN_TRACE=translate\|execute` | instruction trace |
 | `XERMU_HLE_TRACE=1` | trace every HLE kernel call (default: the first 16 per ordinal) |

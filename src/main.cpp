@@ -47,6 +47,7 @@
 #include "gpu/vk_loader.hpp"
 #include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
+#include "frontend/input_script.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/disc_set.hpp"
@@ -934,6 +935,15 @@ struct App {
     frontend::UiState      ui;
     std::vector<int>       extra_boot_ids;   // per ui.extra_boots
     bool                   device_threads_env = false;
+    // Input recording (frontend/input_script.hpp): XERMU_INPUT_RECORD (1, 0
+    // or a file) overrides Settings > Record controller input.
+    bool                   record_env = false;
+    std::string            record_env_value;
+    frontend::InputRecorder recorder;        // written on the emulation thread
+    xbox::XboxPadInput     rec_posted;       // controller 1 as last posted to it
+    uint64_t               rec_base_ticks = 0;   // device time of the machines before a relaunch
+    bool                   rec_set_boot_time = false;   // XERMU_BOOT_TIME is ours (a recording's)
+    bool record_wanted() const { return record_env ? record_env_value != "0" : settings.record_input; }
     bool                   network_env = false;       // XERMU_NET set: it decides
     bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
     uint32_t               title_update_blocks_seen = 0;   // HleFs refusals told about
@@ -1249,6 +1259,7 @@ struct App {
         // fair values (settings_class.hpp).
         const frontend::Settings settings = networked_play() ? frontend::fair_settings(this->settings) : this->settings;
         if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
+        if (record_wanted()) cfg.options.device_threads = false;   // deterministic: a replay reaches the same point
         if (!network_env)
             cfg.options.network = settings.network_nat ? xbox::NetworkMode::Nat : xbox::NetworkMode::Off;
         if (!title_updates_env)
@@ -1374,7 +1385,20 @@ struct App {
     // settings applied); `last` stays what the user started.
     bool boot(const Launch& l, bool relaunch = false) {
         cancel_library_scan();   // the title's disc reads come first
+        // A relaunch goes on recording: its guest time counts on from the
+        // machine before (as xermu_capture counts it).
+        const uint64_t rec_ticks = relaunch && sys.hw ? rec_base_ticks + sys.hw->device_time : 0;
         stop_title();
+        rec_base_ticks = rec_ticks;
+        rec_posted = xbox::XboxPadInput{};
+        if (!relaunch) {
+            recorder.close();
+            // A recording's boot time is fixed (XERMU_BOOT_TIME) and in its header.
+            if (rec_set_boot_time || (record_wanted() && !getenv("XERMU_BOOT_TIME"))) {
+                rec_set_boot_time = record_wanted();
+                set_env("XERMU_BOOT_TIME", rec_set_boot_time ? std::to_string(time(nullptr)).c_str() : nullptr);
+            }
+        }
         const size_t first_line = log_lines.size();
         // A restart starts from the launch's own configuration, so settings
         // changed since (DVD drive, fast disc loading, ...) take effect.
@@ -1491,7 +1515,9 @@ struct App {
             resolve_recent();
             save_settings();
         }
+        if (!relaunch && record_wanted()) start_recording(cfg);
         std::string caption = "Xermu \xe2\x80\x94 " + title;
+        if (recorder.on()) caption += " \xe2\x80\x94 recording input (deterministic)";
         SDL_SetWindowTitle(window, caption.c_str());
         log(("[ui] Started " + title).c_str());
         ui.show_settings = false;
@@ -1504,6 +1530,58 @@ struct App {
             watch_dev_based = false;
         }
         return true;
+    }
+
+    static void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+        _putenv_s(name, value ? value : "");
+#else
+        if (value) setenv(name, value, 1);
+        else unsetenv(name);
+#endif
+    }
+
+    // Controller 1's input from now on to a new script (frontend/input_script.hpp):
+    // XERMU_INPUT_RECORD's file, else perf/input/<title>.txt in the data
+    // folder; a number added rather than a file overwritten.
+    void start_recording(const xbox::BootConfig& cfg) {
+        const std::string launched = !cfg.xiso_path.empty() ? cfg.xiso_path : cfg.xbe_path;
+        std::string stem;
+        if (record_env && record_env_value != "1") {
+            stem = record_env_value;
+            if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".txt") == 0) stem.resize(stem.size() - 4);
+        } else {
+            std::error_code ec;
+            std::filesystem::create_directories(frontend::path_from_utf8(frontend::input_record_dir()), ec);
+            stem = frontend::input_record_dir() + "/" + frontend::input_record_name(launched);
+        }
+        const std::string path = frontend::input_record_unused_path(stem);
+        char date[32];
+        const time_t now = time(nullptr);
+        strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S", localtime(&now));
+        const char* boot_time = getenv("XERMU_BOOT_TIME");
+        const char* gpu_model = getenv("XERMU_GPU_MODEL");
+        const char* ide = sys.hw && sys.hw->ide_timing == xbox::IdeTiming::Instant ? "instant" : "accurate";
+        const std::string pusher = xbox::Nv2aVkRenderer::pusher_mode_name(nv2a_renderer.pusher_mode);
+        std::string h = "# Xermu input recording: controller 1, T:B=V from guest ms T on (frontend/input_script.hpp)\n";
+        h += "# title: " + title + " (" + launched + ")\n";
+        h += std::string("# xermu: ") + XERMU_VERSION + ", recorded " + date + "\n";
+        const std::string ram = std::to_string(sys.hw ? sys.hw->ram_size >> 20 : 64);
+        const std::string av = settings.av_pack == "rf" ? "rfu" : settings.av_pack;
+        h += std::string("# settings: device threads off, GPU model ") + (gpu_model ? gpu_model : "sync") +
+             ", pusher " + pusher + ", IDE timing " + ide + ", RAM " + ram + " MB, AV pack " + av +
+             ", video standard " + settings.video_standard + ", boot time " + (boot_time ? boot_time : "host") + "\n";
+        h += std::string("# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=") + (boot_time ? boot_time : "") +
+             (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher +
+             " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --av-pack " + av +
+             " --video-standard " + settings.video_standard + " --input-script <this file> '" + launched + "'\n";
+        if (!recorder.open(path, h)) {
+            ui.notify("Cannot record input to " + path);
+            log(("[ui] Cannot record input to " + path).c_str());
+            return;
+        }
+        ui.notify("Recording controller 1 to " + path + " (device threads off)");
+        log(("[ui] Recording controller 1 to " + path + " (device threads off, deterministic)").c_str());
     }
 
     // A running title that shows nothing, or can't find its data on D:
@@ -1852,6 +1930,27 @@ struct App {
             }
     }
 
+    // Controller `p`'s state to the guest.  While recording, controller 1's
+    // goes in on the emulation thread between time slices, stamped there
+    // with the device time: the time a replay applies it at.
+    static void copy_pad(const xbox::XboxPadInput& in, xbox::XboxPadInput& d) {
+        d.buttons = in.buttons;
+        memcpy(d.analog, in.analog, sizeof d.analog);
+        memcpy(d.thumb, in.thumb, sizeof d.thumb);
+    }
+    void set_guest_pad(int p, const xbox::XboxPadInput& in) {
+        if (p != 0 || !recorder.on()) { copy_pad(in, sys.hw->pads[p]); return; }
+        if (in.buttons == rec_posted.buttons && !memcmp(in.analog, rec_posted.analog, sizeof in.analog) &&
+            !memcmp(in.thumb, rec_posted.thumb, sizeof in.thumb))
+            return;
+        copy_pad(in, rec_posted);
+        post([this, in](xbox::XboxSystem& s) {
+            if (!s.hw) return;
+            copy_pad(in, s.hw->pads[0]);
+            recorder.record((rec_base_ticks + s.hw->device_time) * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND, in);
+        });
+    }
+
     // Host input → the controller ports, once per frame.
     void update_input(float dt, bool focused) {
         if (!held_keys.empty() && state == AppState::Running) {
@@ -1903,12 +2002,7 @@ struct App {
             if (ui_has_pad) {
                 // The title runs on behind the UI during networked play: its
                 // pads rest (nothing held down from before the UI came up).
-                if (!paused) {
-                    xbox::XboxPadInput& d = sys.hw->pads[p];
-                    d.buttons = 0;
-                    memset(d.analog, 0, sizeof d.analog);
-                    memset(d.thumb, 0, sizeof d.thumb);
-                }
+                if (!paused) set_guest_pad(p, xbox::XboxPadInput{});
                 continue;
             }
             if (r.connected != port_connected[p]) {
@@ -1916,10 +2010,8 @@ struct App {
                 const bool c = r.connected;
                 post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
             }
-            xbox::XboxPadInput& dst = sys.hw->pads[p];
-            dst.buttons = pad_out[p].buttons;
-            memcpy(dst.analog, pad_out[p].analog, sizeof dst.analog);
-            memcpy(dst.thumb, pad_out[p].thumb, sizeof dst.thumb);
+            set_guest_pad(p, pad_out[p]);
+            const xbox::XboxPadInput& dst = sys.hw->pads[p];
             // Rumble back to the host gamepad (re-sent while on: SDL's is timed).
             if (r.pad >= 0) {
                 const uint16_t l = dst.rumble_left, rr = dst.rumble_right;
@@ -2431,6 +2523,17 @@ struct ScriptHost : frontend::UiScriptHost {
                 return true;
             }
             if (app.script_pads.empty()) { detail = "no virtual gamepad attached"; return false; }
+            std::istringstream in(l.arg);
+            std::string kind, name, value;
+            in >> kind >> name >> value;
+            if (kind == "button" || kind == "axis") {   // NAME down|up, NAME VALUE: the last pad's
+                SDL_Joystick* j = SDL_GetJoystickFromID(app.script_pads.back());
+                const bool ok = kind == "button"
+                    ? SDL_SetJoystickVirtualButton(j, SDL_GetGamepadButtonFromString(name.c_str()), value == "down")
+                    : SDL_SetJoystickVirtualAxis(j, SDL_GetGamepadAxisFromString(name.c_str()), Sint16(atoi(value.c_str())));
+                if (!ok) detail = std::string("virtual gamepad: ") + SDL_GetError();
+                return ok;
+            }
             SDL_DetachVirtualJoystick(app.script_pads.back());
             app.script_pads.pop_back();
             return true;
@@ -2742,6 +2845,11 @@ int main(int argc, char** argv) {
     };
     apply_log_settings();
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
+    if (const char* e = SDL_getenv("XERMU_INPUT_RECORD"); e && *e) {
+        app.record_env = true;
+        app.record_env_value = e;
+    }
+    app.ui.record_input_env = app.record_env;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
     if (app.network_env) app.ui.network_env_value = SDL_getenv("XERMU_NET");
@@ -3159,7 +3267,9 @@ int main(int argc, char** argv) {
             xlog::print(xlog::Level::warning, "%s\n", msg);
         }
         last_ticks = ticks;
-        app.update_input(dt, focused);
+        // (The scripted test's gamepads: by its focus lines, SDL's dummy
+        // video driver gives the window no input focus.)
+        app.update_input(dt, focused || (app.script && app.window_focused));
 
         // A gamepad drives ImGui's nav while the UI is in front: the
         // library, the controller menu, the settings, the browser, an error.

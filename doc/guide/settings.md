@@ -43,6 +43,9 @@ video mode until it restarts.
   the faster; both give the same picture.
 - **Device threads**: emulate the sound hardware on its own thread (the
   default). Off is slower and fully deterministic, for debugging.
+- **Record controller input**: write controller 1's input to a script the
+  headless capture tool replays (device threads are then off); see
+  [Recording controller input](controls.md#recording-controller-input).
 - **DVD drive**: a disc image kept in the emulated drive for the guest-kernel
   and BIOS boot modes. HLE boots use the title's own folder or image.
 

@@ -52,6 +52,7 @@ inline const SettingInfo kSettingInfo[] = {
     {"render_scale", "Render scale", SettingClass::XermuRestart, false, XERMU_SETTING_DIFFERS(render_scale)},
     {"pusher", "Push buffer parser", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(pusher)},
     {"device_threads", "Device threads", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(device_threads)},
+    {"record_input", "Record controller input", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(record_input)},
     {"video_encoder", "Video encoder", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(video_encoder)},
     {"dvd", "DVD drive", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(dvd_path)},
     // The AV pack: a cable swap at once (the SMC reports it); the title

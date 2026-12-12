@@ -280,6 +280,16 @@ void tab_general(UiState& ui) {
                                         "deterministic.  Applies when a title starts.");
     setting_note(ui, "device_threads");
 
+    ImGui::BeginDisabled(ui.record_input_env);
+    if (ImGui::Checkbox("Record controller input", &s.record_input)) ui.act.settings_changed = true;
+    ImGui::EndDisabled();
+    help_marker(ui.record_input_env ? "Set by XERMU_INPUT_RECORD in the environment."
+                                    : "Write controller 1's input, stamped with the guest time, to a script "
+                                      "xermu_capture replays (--input-script): one new file per title start, "
+                                      "in perf/input of Xermu's data folder.  Runs the title with device "
+                                      "threads off (deterministic).  Applies when a title starts.");
+    setting_note(ui, "record_input");
+
     char dvd[1024];
     snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
     {   // The path takes what the buttons, (?) and the note leave.

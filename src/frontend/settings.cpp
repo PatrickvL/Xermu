@@ -81,6 +81,7 @@ std::string settings_to_text(const Settings& s) {
     o << "render_scale = " << s.render_scale << "\n";
     o << "pusher = " << s.pusher << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
+    o << "record_input = " << fmt_bool(s.record_input) << "\n";
     o << "video_encoder = " << s.video_encoder << "\n";
     o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
     o << "av_pack = " << s.av_pack << "\n";
@@ -225,6 +226,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 if (good) s.pusher = v;
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
+            else if (key == "record_input") good = parse_bool(v, s.record_input);
             else if (key == "video_encoder") {
                 if (v == "conexant" || v == "focus" || v == "xcalibur") s.video_encoder = std::string(v);
                 else good = false;

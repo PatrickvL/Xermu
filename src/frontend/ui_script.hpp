@@ -23,6 +23,8 @@
 //   launch PATH               start PATH as the library does (a double-click)
 //   keys +Left Ctrl,+Left Alt,-Left Alt,-Left Ctrl   keys down (+) / up (-) in order
 //   pad attach|detach         plug in / pull a virtual gamepad (SDL's)
+//   pad button NAME down|up   the last one's button (SDL name: a, start, dpup, ...)
+//   pad axis NAME VALUE       the last one's axis (SDL name: leftx, righttrigger, ...)
 //   focus lost|gained|minimized|restored   the window's state (as SDL reports it)
 //   netplay on|off|auto       force networked play on / off; auto: the NIC decides
 //   shot PATH                 write the window (with the UI) to PATH (PNG)

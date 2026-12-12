@@ -80,6 +80,7 @@ struct UiState {
     xbox::XboxPadInput pad_preview[xbox::XBOX_PAD_PORTS];
     bool        port_connected[xbox::XBOX_PAD_PORTS] = {};
     bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
+    bool        record_input_env = false;              // XERMU_INPUT_RECORD overrides
     bool        pusher_env = false;                    // XERMU_PUSHER overrides
     bool        network_env = false;                   // XERMU_NET overrides
     bool        title_updates_env = false;             // XERMU_TITLE_UPDATES overrides

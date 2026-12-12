@@ -111,3 +111,30 @@ A gamepad also drives Xermu itself:
   hidden until the mouse moves.
 
 `--fullscreen` and `--windowed` choose how Xermu starts.
+
+## Recording controller input
+
+Xermu can write what you play on controller 1 to a script that the headless
+capture tool replays, for example to get an automated run to a game's
+menu or a scene:
+
+- Turn on **Settings > General > Record controller input**, or start Xermu
+  with `XERMU_INPUT_RECORD=1` (or `XERMU_INPUT_RECORD=<file>` for a file of
+  your choice; `0` turns it off).
+- Each title start writes a new file,
+  `~/.local/share/xermu/perf/input/<Title>.txt` on Linux (the `perf/input`
+  folder of Xermu's data folder elsewhere). `<Title>` is the archive's,
+  image's or folder's name; an existing file is never overwritten, a number
+  is added instead (`<Title>_2.txt`).
+- While it records, the title runs with device threads off (deterministic
+  mode) and with a fixed boot clock; the window title and a notice say so.
+- Every change of the buttons, triggers and sticks is a line `T:B=V`: from
+  guest millisecond `T` on, control `B` reads `V` (the exact analog value).
+  The header names the Xermu version and the settings, and ends with a
+  `# replay:` line with the `xermu_capture` command that replays it with the
+  same settings (`--input-script <file>`).
+
+Limits: only controller 1 is recorded. A replay was checked to reach the
+same screen as the session it came from with the same Xermu build, under
+HLE; another build, other settings (language, EEPROM, a hard disk with
+other saves) or a guest kernel may take the title elsewhere.

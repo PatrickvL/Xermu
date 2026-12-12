@@ -101,6 +101,9 @@ struct Settings {
     int  render_scale = 1;                  // 1 = native
     std::string pusher = "auto";            // push buffer parser: auto (measured), cpu or gpu
     bool device_threads = true;
+    // Record controller 1 to a script xermu_capture replays (input_script.hpp),
+    // with device threads off; XERMU_INPUT_RECORD overrides.
+    bool record_input = false;
     std::string video_encoder = "conexant"; // the board's: conexant, focus or xcalibur
     // The AV pack (kAvPacks id): the kernel offers video modes by it (HD
     // modes only on HDTV / VGA).  Applies when a title starts; changed
