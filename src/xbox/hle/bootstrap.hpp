@@ -1595,6 +1595,42 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
     return dl == heap.wait_deadline.end() && t.blocked_gen != sys.signal_gen;
 }
 
+// Diagnostics (xermu_capture's end of run): each live thread's EIP, the
+// kernel call it waits in (an HLE stub: its ordinal, return address and
+// first arguments), the objects it waits on (type, signal state) and the
+// return addresses on its stack that point into the title's code (the
+// slots as run_step saved them after the last step).
+inline void hle_dump_threads(const XboxSystem& sys, FILE* out) {
+    auto rd = [&](uint32_t va) {
+        uint32_t v = 0;
+        const uint32_t pa = xbe::hle_ram_pa(sys.exec->ctx, va);
+        if (pa + 4 <= sys.exec->ram_size) memcpy(&v, sys.exec->phys + pa, 4);
+        return v;
+    };
+    const uint32_t lo = sys.xbe_info.base_address, hi = lo + sys.xbe_info.image_size;
+    const uint32_t stubs = xbe::hle_stub_addr(0), stubs_end = xbe::hle_stub_addr(xbe::MAX_KERNEL_ORDINALS);
+    for (int i = 0; i < (int)sys.threads.size(); ++i) {
+        const ThreadSlot& t = sys.threads[i];
+        if (!t.alive) continue;
+        const uint32_t esp = t.gp[GP_ESP];
+        fprintf(out, "[threads] %d handle=%X prio=%d eip=%08X esp=%08X%s", i, t.handle, hle_thread_priority(sys, i),
+                t.eip, esp, sys.waiting.count(t.fs_base) ? " waiting" : "");
+        if (t.eip >= stubs && t.eip < stubs_end)
+            fprintf(out, " in ordinal %u ret=%08X args=%08X %08X %08X %08X", (t.eip - stubs) / xbe::HLE_STUB_SIZE, rd(esp),
+                    rd(esp + 4), rd(esp + 8), rd(esp + 12), rd(esp + 16));
+        if (auto on = sys.hle_heap.waiting_on.find(t.fs_base); on != sys.hle_heap.waiting_on.end())
+            for (const uint32_t pa : on->second) {
+                uint32_t h[2] = {};
+                if (pa + 8 <= sys.exec->ram_size) memcpy(h, sys.exec->phys + pa, 8);
+                fprintf(out, " obj@%08X type=%u state=%d", pa, h[0] & 0xFF, (int32_t)h[1]);
+            }
+        fprintf(out, "\n[threads] %d stack:", i);
+        for (uint32_t a = esp, n = 0; a < esp + 0x800 && n < 12; a += 4)
+            if (const uint32_t v = rd(a); v >= lo && v < hi) { fprintf(out, " %08X", v); ++n; }
+        fprintf(out, "\n");
+    }
+}
+
 // The thread the next step runs, as NT schedules: the ready thread of the
 // highest priority, in turn with the others of that priority (the first
 // after the thread of the last step), so a thread an interrupt's DPC

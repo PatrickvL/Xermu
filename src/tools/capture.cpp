@@ -908,6 +908,7 @@ int capture_main(int argc, char** argv) {
         xbox::s0_exec_counters(*sys.exec, s0);
         printf("%s", s0.format("[capture] S0 ").c_str());
     }
+    if (!sys.threads.empty()) xbox::hle_dump_threads(sys, stdout);
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND,
