@@ -409,9 +409,6 @@ struct Nv2aLagModelT {
     uint32_t stall = 0;         // the last run's stop (Nv2aStallScanner::Status; 0 = none)
     Nv2aStallScanner scan;
     Nv2aKickReads kick_reads;   // (threaded: see watch_kicked)
-    // XERMU_LAG_KICK_WATCH=0: off (the pages are watched only once the
-    // render thread has parsed the draws; debugging).
-    const bool kick_reads_on = [] { const char* e = getenv("XERMU_LAG_KICK_WATCH"); return !(e && e[0] == '0'); }();
     bool kick_reads_loaded = false;
     Nv2aFetchSource  src;
     std::vector<Nv2aFenceWrite> fence_buf;
@@ -527,12 +524,6 @@ struct Nv2aLagModelT {
     }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
-    // With the render thread: render() leaves its GPU work in flight
-    // (Nv2aVkRenderer::defer_drain).  XERMU_VK_DEFER_DRAIN=0: off.
-    static bool defer_drain_from_env() {
-        const char* e = getenv("XERMU_VK_DEFER_DRAIN");
-        return !(e && e[0] == '0');
-    }
     // CPU thread: the GPU work the renders left in flight is done (after
     // sync(): the jobs that left it).
     void wait_gpu(Nv2aS0Stats::RtWait cause) {
@@ -758,8 +749,8 @@ struct Nv2aLagModelT {
         env.pramin_base = p.pramin_base;
         out.clear();
         // (The render thread parses later: the pages the fetched methods
-        // read are watched now, kick_reads_on.)
-        const bool note = kick_reads_on && threaded && kick_reads_loaded && env.ram && kick_watch_ready();
+        // read are watched now.)
+        const bool note = threaded && kick_reads_loaded && env.ram && kick_watch_ready();
         if (note) {
             kick_reads.begin_walk(env.ram_mask);
             scan.reads = &kick_reads;
@@ -1019,39 +1010,31 @@ struct PusherSync {
                     if (m->r->vertex_arena_on) m->sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
-            // Deferred render end (XERMU_VK_DEFER_DRAIN=0: off): renders
+            // Deferred render end (with the executor's RAM guard): renders
             // leave their GPU work in flight.  A store into a page it reads waits for it too (after
-            // the jobs); the pages it writes are guarded against every
+            // the jobs; the GPU work: the executor waits for the renders
+            // that read the stored-to pages, read_wait); the pages it writes are guarded against every
             // access (Executor::guard_gpu_writes, Nv2aLagModelT::guard_wait).
-            const bool defer = Nv2aLagModel::defer_drain_from_env() && set_flush && set_guard;
-            if (set_flush && !defer)
-                set_flush(const_cast<void*>(exec_ptr),
-                          [](void* u) { return static_cast<Nv2aLagModel*>(u)->jobs_pending(); },
+            const bool defer = set_flush && set_guard;
+            using Pending = bool (*)(void*);
+            const Pending pending = defer ? Pending([](void* u) {
+                auto* m = static_cast<Nv2aLagModel*>(u);
+                return m->jobs_pending() || m->r->gpu_pending_mt();
+            }) : Pending([](void* u) { return static_cast<Nv2aLagModel*>(u)->jobs_pending(); });
+            if (set_flush)
+                set_flush(const_cast<void*>(exec_ptr), pending,
                           [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); },
                           flush_parse, lag.get());
             if (defer) {
-                set_flush(const_cast<void*>(exec_ptr),
-                          [](void* u) {
-                              auto* m = static_cast<Nv2aLagModel*>(u);
-                              return m->jobs_pending() || m->r->gpu_pending_mt();
-                          },
-                          [](void* u) {
-                              // (The GPU work: the executor waits for the
-                              // renders that read the stored-to pages, read_wait.)
-                              static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE);
-                          },
-                          flush_parse, lag.get());
                 set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, &Nv2aLagModel::read_wait, lag.get());
                 renderer->guard_user = const_cast<void*>(exec_ptr);
                 renderer->guard_writes = guard_exec;
                 renderer->note_reads = reads_exec;
                 renderer->defer_drain = true;
-            } else if (const char* e = getenv("XERMU_VK_DEFER_DRAIN"); e && e[0] == '1') {
-                xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_DEFER_DRAIN=1 needs the RAM watch: off\n");
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s%s\n",
                         set_flush ? "" : "; no RAM watch: stores do not wait for it",
-                        renderer->defer_drain ? "; deferred render end (XERMU_VK_DEFER_DRAIN=0: off)" : "");
+                        renderer->defer_drain ? "; deferred render end" : "");
         }
     }
     // A barrier (a capture): the pending effects commit now (the render

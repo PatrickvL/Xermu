@@ -1139,7 +1139,7 @@ private:
     bool zpass_pending_ = false;                      // a queued batch counts ZPASS pixels
 public:
     // Deferred render end (the render thread's lag model sets this, see
-    // Nv2aLagModelT::install; XERMU_VK_DEFER_DRAIN=0: off): a CPU-parser render() ends without waiting
+    // PusherSync::install_lag): a CPU-parser render() ends without waiting
     // for its GPU work.  Its batches parse into state slots 1.. only, so
     // slot 0, the current one between renders, is never in flight; the RAM
     // pages the queued work writes (clears, surface stores) are handed to
