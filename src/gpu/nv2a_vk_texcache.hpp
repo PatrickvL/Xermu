@@ -212,6 +212,11 @@ struct Nv2aTexCache {
     // read their RAM: no hooks.gpu_read; watched as vertex-only pages
     // (ram_watch.watch_vtx), since the parse that copies them must still run
     // before a store there.
+    // The guest RAM a texture's draws read: [lo, lo + size) (its levels and
+    // faces) and, for P8, the 1 KB palette at pal_lo (else ~0u).  From the
+    // stage's TEXTURE_FORMAT, OFFSET, CONTROL1, PALETTE and IMAGE_RECT.
+    static bool texture_source(uint32_t fmt, uint32_t off, uint32_t control1, uint32_t palette, uint32_t rect,
+                               uint32_t ram_bytes, uint32_t& lo, uint32_t& size, uint32_t& pal_lo);
     void watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
                        uint32_t color_pa, uint32_t color_bytes,
                        uint32_t zeta_pa, uint32_t zeta_bytes, bool watch = true,

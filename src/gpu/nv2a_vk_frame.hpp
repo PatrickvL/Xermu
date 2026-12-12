@@ -302,6 +302,7 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     for (uint32_t k = 0; k < Nv2aS0Stats::STORE_N; ++k) o.pb_stores[k] = s.pb_stores[k].get();
     o.lag_inputs = s.lag_inputs.get(); o.lag_commits = s.lag_commits.get(); o.lag_commits_early = s.lag_commits_early.get();
     o.lag_barriers = s.lag_barriers.get(); o.lag_mismatch = s.lag_mismatch.get(); o.lag_fetched = s.lag_fetched.get();
+    o.lag_kick_watches = s.lag_kick_watches.get(); o.lag_kick_watch_ns = s.lag_kick_watch_ns.get();
     o.lag_ticks_sum = s.lag_ticks_sum.get();
     o.rt_jobs = s.rt_jobs.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
@@ -407,6 +408,11 @@ struct Nv2aLagModelT {
     bool     trapped = false;   // stopped at a software method, not released
     uint32_t stall = 0;         // the last run's stop (Nv2aStallScanner::Status; 0 = none)
     Nv2aStallScanner scan;
+    Nv2aKickReads kick_reads;   // (threaded: see watch_kicked)
+    // XERMU_LAG_KICK_WATCH=0: off (the pages are watched only once the
+    // render thread has parsed the draws; debugging).
+    const bool kick_reads_on = [] { const char* e = getenv("XERMU_LAG_KICK_WATCH"); return !(e && e[0] == '0'); }();
+    bool kick_reads_loaded = false;
     Nv2aFetchSource  src;
     std::vector<Nv2aFenceWrite> fence_buf;
 
@@ -579,6 +585,41 @@ struct Nv2aLagModelT {
         scan.qcount = std::min<uint32_t>(c->cache1_count, Nv2aStallScanner::CACHE1_DEPTH);
         for (uint32_t i = 0; i < Nv2aStallScanner::CACHE1_DEPTH; ++i)
             scan.q[i] = Nv2aStallScanner::Entry{c->cache1[i * 3], c->cache1[i * 3 + 1]};
+        // (The method registers: the parser's own copy when it has one.)
+        if constexpr (requires { r->cpu_parser.host_state(); r->texcache.ram_watch; }) {
+            const uint32_t* pg = r->cpu_parser.host_state() ? r->cpu_parser.host_state()
+                                                             : static_cast<const uint32_t*>(r->state_ptr);
+            kick_reads.init(pg + GpuBufferLayout::PGRAPH_STATE_OFFSET / 4);
+            kick_reads_loaded = true;
+        }
+    }
+    // The fetch's pages (Nv2aKickReads), watched now, on the CPU thread at
+    // the kick: a store there before the render thread has parsed the
+    // draws runs them first.  Vertex arrays the vertex arena copies at the
+    // parse: watched for the parse only (watch_gpu_vertex_reads).
+    void watch_kicked() {
+        if constexpr (requires { r->texcache.ram_watch; }) {
+        const auto& w = r->texcache.ram_watch;
+        const auto t0 = std::chrono::steady_clock::now();
+        uint64_t n = 0;
+        auto vtx = r->vertex_arena_on && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
+        for (const auto& v : kick_reads.vertex) { vtx(w.user, v.lo, v.hi - v.lo); ++n; }
+        for (const auto& v : kick_reads.surfaces) { w.watch_gpu(w.user, v.lo, v.hi - v.lo); ++n; }
+        for (const auto& t : kick_reads.textures) {
+            uint32_t lo, size, pal_lo;
+            if (!Nv2aTexCache::texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, lo, size, pal_lo)) continue;
+            if (size) { w.watch_gpu(w.user, lo, size); ++n; }
+            if (pal_lo != ~0u) { w.watch_gpu(w.user, pal_lo, 1024); ++n; }
+        }
+        if (!n) return;
+        nv->s0.lag_kick_watches.add(n);
+        nv->s0.lag_kick_watch_ns.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - t0).count()));
+        }
+    }
+    bool kick_watch_ready() {
+        if constexpr (requires { r->texcache.ram_watch; }) return r->texcache.ram_watch.watch_gpu != nullptr;
+        else return false;
     }
     void load() {
         const Nv2aState& n = *nv;
@@ -715,7 +756,19 @@ struct Nv2aLagModelT {
         env.ramht = p.ramht;
         env.pramin_base = p.pramin_base;
         out.clear();
+        // (The render thread parses later: the pages the fetched methods
+        // read are watched now, kick_reads_on.)
+        const bool note = kick_reads_on && threaded && kick_reads_loaded && env.ram && kick_watch_ready();
+        if (note) {
+            kick_reads.begin_walk(env.ram_mask);
+            scan.reads = &kick_reads;
+        }
         const uint32_t predicted = env.ram ? scan.run(env, &out, trap_fill) : uint32_t(Nv2aStallScanner::MORE);
+        if (note) {
+            scan.reads = nullptr;
+            kick_reads.end_walk();
+            watch_kicked();
+        }
         nv->s0.lag_fetched.add(out.words.size());
         return predicted;
     }

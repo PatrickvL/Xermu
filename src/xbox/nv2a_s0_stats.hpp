@@ -110,6 +110,7 @@ struct Nv2aS0Stats {
     // (nv2a_fetch.hpp), the dwords the CPU thread fetched, and how far
     // effects lagged their input (device ticks, sum).
     S0Counter lag_inputs, lag_commits, lag_commits_early, lag_barriers, lag_mismatch, lag_fetched, lag_ticks_sum;
+    S0Counter lag_kick_watches, lag_kick_watch_ns;   // RAM ranges watched at the fetch (Nv2aKickReads), time
 
     // The render thread (XERMU_VK_RENDER_THREAD=1, Nv2aLagModel): jobs
     // posted, and the CPU thread's waits for it by cause (only waits for a
@@ -172,7 +173,7 @@ struct Nv2aS0Snapshot {
     uint64_t pb_arms = 0;
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
-    uint64_t lag_fetched = 0, lag_ticks_sum = 0;
+    uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
     uint64_t rt_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
@@ -313,6 +314,11 @@ struct Nv2aS0Snapshot {
                      (unsigned long long)lag_barriers, (unsigned long long)lag_mismatch,
                      (unsigned long long)lag_fetched);
             line(buf);
+            if (lag_kick_watches) {
+                snprintf(buf, sizeof buf, "lag model: RAM ranges watched at the fetch %llu (%.1f ms)",
+                         (unsigned long long)lag_kick_watches, double(lag_kick_watch_ns) * 1e-6);
+                line(buf);
+            }
         }
         if (rt_jobs) {
             const double fl = flips ? double(flips) : 1.0;

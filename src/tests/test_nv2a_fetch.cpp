@@ -249,7 +249,48 @@ void fixed_case(bool flip_fill) {
 
 } // namespace
 
+// Nv2aKickReads: the ranges noted from the methods (bindings carried over).
+void kick_reads_case() {
+    Nv2aKickReads k;
+    std::vector<uint32_t> pg(0x2000, 0);
+    pg[0x1720 / 4 + 3] = 0x00100000u;                 // attribute 3 at 1 MB
+    pg[0x1760 / 4 + 3] = (16u << 8) | (4u << 4) | 2u;   // float4, stride 16
+    k.init(pg.data());
+    auto dma = [](uint32_t) { return 0u; };
+    k.begin_walk((64u << 20) - 1);
+    k.method(0x17FC, 5, dma);                       // BEGIN (bound before the walk)
+    k.method(0x1810, (5u << 24) | 10u, dma);        // DRAW_ARRAYS 10..15
+    k.method(0x17FC, 0, dma);
+    k.end_walk();
+    check(k.vertex.size() == 1 && k.vertex[0].lo == 0x00100000u + 10 * 16 && k.vertex[0].hi == 0x00100000u + 15 * 16 + 16,
+          "kick reads: a live binding's draw", 0, 0);
+    k.begin_walk((64u << 20) - 1);
+    k.method(0x1720 + 3 * 4, 0x00200000u, dma);     // rebound in the walk
+    k.method(0x17FC, 5, dma);
+    k.method(0x1800, (7u << 16) | 2u, dma);         // ARRAY_ELEMENT16 2, 7
+    k.method(0x1808, 4u, dma);                      // ARRAY_ELEMENT32 4
+    k.method(0x17FC, 0, dma);
+    k.method(0x1B00, 0x00300000u, dma);             // texture 0: offset, enabled
+    k.method(0x1B04, 0x00110C00u | (6u << 8) | (2u << 4) | 0x0u, dma);
+    k.method(0x1B0C, 0x40000000u, dma);
+    k.method(0x17FC, 5, dma);
+    k.method(0x17FC, 5, dma);                       // (the same texture again: once)
+    k.end_walk();
+    check(k.vertex.size() == 1 && k.vertex[0].lo == 0x00200000u + 2 * 16 && k.vertex[0].hi == 0x00200000u + 7 * 16 + 16,
+          "kick reads: indexed draw", 0, 0);
+    check(k.textures.size() == 1 && k.textures[0].off == 0x00300000u, "kick reads: texture once", 0, 0);
+    // Far apart: two spans.
+    k.begin_walk((64u << 20) - 1);
+    k.method(0x17FC, 5, dma);
+    k.method(0x1810, 0u, dma);
+    k.method(0x1720 + 3 * 4, 0x01000000u, dma);
+    k.method(0x1810, 0u, dma);
+    k.end_walk();
+    check(k.vertex.size() == 2, "kick reads: distant arrays apart", 0, 0);
+}
+
 int main() {
+    kick_reads_case();
     fixed_case(false);
     fixed_case(true);
     for (uint32_t seed = 1; seed <= 40; ++seed) run_seed(seed, false, seed % 2 == 0, false);

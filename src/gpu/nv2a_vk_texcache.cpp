@@ -1253,6 +1253,26 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     return id;
 }
 
+bool Nv2aTexCache::texture_source(uint32_t fmt, uint32_t off, uint32_t control1, uint32_t palette, uint32_t rect,
+                                  uint32_t ram_bytes, uint32_t& lo, uint32_t& size, uint32_t& pal_lo) {
+    if (!ram_bytes) return false;
+    const uint32_t cf = (fmt >> 8) & 0xFF;
+    const bool lin = fmt_linear(cf);
+    const uint32_t pal = cf == 0x0B ? palette & ~63u : 0;
+    const NvTex tx = g_layout.nv_tex_setup(fmt, off, lin ? control1 & 0xFFFF0000u : 0, pal, lin ? rect : 0);
+    uint64_t src;
+    if (tx.lin) {
+        src = uint64_t(tx.sy ? tx.sy - 1 : 0) * tx.pitch + uint64_t(tx.sx) * tx.bpp + 4;
+    } else {
+        const uint64_t chain = g_layout.nv_chain_bytes(tx);
+        src = tx.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
+    }
+    lo = off & (ram_bytes - 1);
+    size = uint32_t(std::min<uint64_t>(src, ram_bytes - lo));
+    pal_lo = cf == 0x0B ? pal & (ram_bytes - 1) : ~0u;
+    return true;
+}
+
 void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
                                  uint32_t color_pa, uint32_t color_bytes,
                                  uint32_t zeta_pa, uint32_t zeta_bytes, bool watch, const uint32_t* arena_masks) {
@@ -1289,22 +1309,11 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             const uint32_t off = ds[DS_TEX_OFFSET + t], fmt = ds[DS_TEX_FORMAT + t], rect = ds[DS_TEX_IMAGE_RECT + t];
             if (last_valid[t] && off == last_off[t] && fmt == last_fmt[t] && rect == last_rect[t]) continue;
             last_valid[t] = true; last_off[t] = off; last_fmt[t] = fmt; last_rect[t] = rect;
-            const uint32_t cf = (fmt >> 8) & 0xFF;
-            const bool lin = fmt_linear(cf);
-            const uint32_t pal = cf == 0x0B ? ext[EXT_TEX_PALETTE + t] & ~63u : 0;
-            const NvTex tx = g_layout.nv_tex_setup(fmt, off, lin ? ext[EXT_TEX_CONTROL1 + t] & 0xFFFF0000u : 0, pal,
-                                                   lin ? rect : 0);
-            uint64_t src;
-            if (tx.lin) {
-                src = uint64_t(tx.sy ? tx.sy - 1 : 0) * tx.pitch + uint64_t(tx.sx) * tx.bpp + 4;
-            } else {
-                const uint64_t chain = g_layout.nv_chain_bytes(tx);
-                src = tx.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
+            uint32_t lo, size, pal_lo;
+            if (texture_source(fmt, off, ext[EXT_TEX_CONTROL1 + t], ext[EXT_TEX_PALETTE + t], rect, ram_bytes, lo, size, pal_lo)) {
+                if (size) emit(lo, size, 2);
+                if (pal_lo != ~0u) emit(pal_lo, 1024, 2);
             }
-            const uint32_t lo = off & (ram_bytes - 1);
-            src = std::min<uint64_t>(src, ram_bytes - lo);
-            if (src) emit(lo, uint32_t(src), 2);
-            if (cf == 0x0B) emit(pal & (ram_bytes - 1), 1024, 2);
         }
         // Vertex arrays: the vertices the draw fetches from guest RAM.  Inline
         // and immediate vertices live in the state buffer; indexed draws keep

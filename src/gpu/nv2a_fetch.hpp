@@ -34,6 +34,7 @@
 // ---------------------------------------------------------------------------
 
 #include "nv2a_ramht.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -73,6 +74,166 @@ struct Nv2aFetchSource {
     }
 };
 
+// The guest RAM the fetched methods will read (the lag model with the render
+// thread): the walk notes, per kick, the vertex arrays the draws fetch, the
+// textures and surfaces they use, from the Kelvin methods that carry those
+// addresses and the bindings already live (this state persists across
+// walks; init() loads it from the parser's method registers).  The lag
+// model watches those pages at once (Nv2aLagModelT::watch_kicked): a CPU
+// store there, before the render thread has parsed the draw, runs it first,
+// as the real GPU has fetched it within microseconds of the kick.  Only
+// noted here: no RAM is read but the DMA objects of the surfaces.
+struct Nv2aKickReads {
+    // Method registers (by method / 4): what the parser keeps in pg_read.
+    uint32_t attr_off[16] = {}, attr_fmt[16] = {};
+    uint32_t tex_off[4] = {}, tex_fmt[4] = {}, tex_ctl0[4] = {}, tex_ctl1[4] = {}, tex_rect[4] = {}, tex_pal[4] = {};
+    uint32_t dma_color = 0, dma_zeta = 0, clip_h = 0, clip_v = 0, surf_fmt = 0, surf_pitch = 0, color_off = 0, zeta_off = 0;
+    bool in_draw = false, idx_any = false;
+    uint32_t idx_min = 0, idx_max = 0;
+    // This walk's output.  Vertex ranges: one span per attribute, extended
+    // while the next range lies within MERGE bytes of it (else the span is
+    // emitted first).  Textures: the stage parameters, a repeat of a stage's
+    // last one skipped.  Surfaces: RAM ranges.
+    static constexpr uint64_t MERGE = 64 * 1024;
+    struct Range { uint32_t lo, hi; };
+    std::vector<Range> vertex, surfaces;
+    struct Tex { uint32_t fmt, off, ctl1, pal, rect; };
+    std::vector<Tex> textures;
+    uint64_t span_lo[16] = {}, span_hi[16] = {};
+    bool span_valid[16] = {};
+    Tex last_tex[4] = {};
+    bool last_tex_valid[4] = {};
+    uint32_t ram_mask = 0;
+
+    void init(const uint32_t* pg) {   // pg: the parser's method registers (dword per method)
+        for (uint32_t i = 0; i < 16; ++i) { attr_off[i] = pg[(0x1720 + 4 * i) / 4]; attr_fmt[i] = pg[(0x1760 + 4 * i) / 4]; }
+        for (uint32_t t = 0; t < 4; ++t) {
+            const uint32_t m = 0x1B00 + 64 * t;
+            tex_off[t] = pg[m / 4]; tex_fmt[t] = pg[(m + 4) / 4]; tex_ctl0[t] = pg[(m + 0xC) / 4];
+            tex_ctl1[t] = pg[(m + 0x10) / 4]; tex_rect[t] = pg[(m + 0x1C) / 4]; tex_pal[t] = pg[(m + 0x20) / 4];
+        }
+        dma_color = pg[0x194 / 4]; dma_zeta = pg[0x198 / 4];
+        clip_h = pg[0x200 / 4]; clip_v = pg[0x204 / 4]; surf_fmt = pg[0x208 / 4]; surf_pitch = pg[0x20C / 4];
+        color_off = pg[0x210 / 4]; zeta_off = pg[0x214 / 4];
+        in_draw = false; idx_any = false;
+    }
+    void begin_walk(uint32_t mask) {
+        ram_mask = mask;
+        vertex.clear(); surfaces.clear(); textures.clear();
+        for (bool& v : span_valid) v = false;
+        for (bool& v : last_tex_valid) v = false;
+    }
+    void end_walk() {
+        for (uint32_t i = 0; i < 16; ++i)
+            if (span_valid[i]) { vertex.push_back(Range{uint32_t(span_lo[i]), uint32_t(span_hi[i])}); span_valid[i] = false; }
+    }
+    // Vertices [first, last] of every array the draw fetches.
+    void vertices(uint32_t first, uint32_t last) {
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint32_t fmt = attr_fmt[i], comps = (fmt >> 4) & 0xFu;
+            if (!comps) continue;
+            const uint32_t type = fmt & 0xFu;
+            const uint32_t bytes = type == 0u || type == 4u || type == 6u ? 4u : type == 1u || type == 5u ? comps * 2u : comps * 4u;
+            const uint32_t stride = fmt >> 8;
+            const uint64_t base = attr_off[i] & 0x0FFFFFFFu;
+            const uint64_t lo = base + uint64_t(first) * stride, hi = base + uint64_t(last) * stride + bytes;
+            if (lo > ram_mask) continue;
+            const uint64_t h = std::min<uint64_t>(hi, uint64_t(ram_mask) + 1);
+            if (span_valid[i] && lo + MERGE >= span_lo[i] && lo <= span_hi[i] + MERGE) {
+                span_lo[i] = std::min(span_lo[i], lo);
+                span_hi[i] = std::max(span_hi[i], h);
+                continue;
+            }
+            if (span_valid[i]) vertex.push_back(Range{uint32_t(span_lo[i]), uint32_t(span_hi[i])});
+            span_lo[i] = lo; span_hi[i] = h; span_valid[i] = true;
+        }
+    }
+    // A draw starts: its textures and surfaces.  `dma_base(handle)`: the
+    // RAM base of a DMA object.
+    template <class DmaBase> void draw_starts(DmaBase&& dma_base) {
+        for (uint32_t t = 0; t < 4; ++t) {
+            if (!(tex_ctl0[t] & 0x40000000u)) continue;
+            const Tex x{tex_fmt[t], tex_off[t], tex_ctl1[t], tex_pal[t], tex_rect[t]};
+            if (last_tex_valid[t] && std::memcmp(&x, &last_tex[t], sizeof x) == 0) continue;
+            last_tex[t] = x; last_tex_valid[t] = true;
+            textures.push_back(x);
+        }
+        surfaces_used(dma_base);
+    }
+    // The surfaces a draw or clear loads and stores: every byte of rows
+    // [0, y1) and columns [0, x1) at 4 bytes per pixel, or the whole
+    // swizzled surface (an upper bound, as the renderer's hz_mark_batch).
+    template <class DmaBase> void surfaces_used(DmaBase&& dma_base) {
+        const uint32_t x1 = (clip_h & 0xFFFFu) + (clip_h >> 16), y1 = (clip_v & 0xFFFFu) + (clip_v >> 16);
+        auto add = [&](uint32_t base, uint32_t pitch) {
+            uint64_t bytes;
+            if (((surf_fmt >> 8) & 0xFu) == 2u)
+                bytes = 4ull << std::min(((surf_fmt >> 16) & 0xFFu) + ((surf_fmt >> 24) & 0xFFu), 40u);
+            else
+                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
+            const uint32_t lo = base & ram_mask;
+            const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(ram_mask) + 1);
+            if (hi <= lo) return;
+            for (const Range& r : surfaces) if (r.lo == lo && r.hi == hi) return;
+            surfaces.push_back(Range{lo, uint32_t(hi)});
+        };
+        if ((surf_fmt & 0xFu) && dma_color) add(dma_base(dma_color) + color_off, surf_pitch & 0xFFFFu);
+        if (dma_zeta) add(dma_base(dma_zeta) + zeta_off, surf_pitch >> 16);
+    }
+    template <class DmaBase> void method(uint32_t m, uint32_t d, DmaBase&& dma_base) {
+        if (m >= 0x1720u && m < 0x1760u) { attr_off[(m - 0x1720u) / 4] = d; return; }
+        if (m >= 0x1760u && m < 0x17A0u) { attr_fmt[(m - 0x1760u) / 4] = d; return; }
+        if (m >= 0x1B00u && m < 0x1C00u) {
+            const uint32_t t = (m - 0x1B00u) / 64, r = (m - 0x1B00u) % 64;
+            switch (r) {
+            case 0x00: tex_off[t] = d; break;
+            case 0x04: tex_fmt[t] = d; break;
+            case 0x0C: tex_ctl0[t] = d; break;
+            case 0x10: tex_ctl1[t] = d; break;
+            case 0x1C: tex_rect[t] = d; break;
+            case 0x20: tex_pal[t] = d; break;
+            default: break;
+            }
+            return;
+        }
+        switch (m) {
+        case 0x0194: dma_color = d; break;
+        case 0x0198: dma_zeta = d; break;
+        case 0x0200: clip_h = d; break;
+        case 0x0204: clip_v = d; break;
+        case 0x0208: surf_fmt = d; break;
+        case 0x020C: surf_pitch = d; break;
+        case 0x0210: color_off = d; break;
+        case 0x0214: zeta_off = d; break;
+        case 0x1D94: surfaces_used(dma_base); break;   // CLEAR_SURFACE
+        case 0x17FC:                                    // SET_BEGIN_END
+            if (d != 0u) { in_draw = true; idx_any = false; draw_starts(dma_base); break; }
+            if (idx_any) vertices(idx_min, idx_max);
+            in_draw = false; idx_any = false;
+            break;
+        case 0x1800: {   // ARRAY_ELEMENT16: two indices
+            const uint32_t a = d & 0xFFFFu, b = d >> 16;
+            const uint32_t lo = std::min(a, b), hi = std::max(a, b);
+            idx_min = idx_any ? std::min(idx_min, lo) : lo;
+            idx_max = idx_any ? std::max(idx_max, hi) : hi;
+            idx_any = true;
+            break;
+        }
+        case 0x1808:     // ARRAY_ELEMENT32
+            idx_min = idx_any ? std::min(idx_min, d) : d;
+            idx_max = idx_any ? std::max(idx_max, d) : d;
+            idx_any = true;
+            break;
+        case 0x1810: {   // DRAW_ARRAYS: start [23:0], count - 1 [31:24]
+            const uint32_t start = d & 0xFFFFFFu, count = (d >> 24) + 1u;
+            vertices(start, start + count - 1u);
+            break;
+        }
+        default: break;
+        }
+    }
+};
+
 // The stall scanner (see above).  Its state is the parser's pusher state
 // (PfifoControlBlock: dma_get, partial method, subroutine, subchannel
 // classes, NV_PGRAPH_SURFACE, CACHE1); run() is one render() of the CPU
@@ -86,6 +247,8 @@ struct Nv2aStallScanner {
     struct Entry { uint32_t mw, d; };   // method | subchannel << 13, data
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
+    // (Set: the walk notes the RAM the methods it passes will read.)
+    Nv2aKickReads* reads = nullptr;
     // Fill CACHE1 at a flip stall as at a trap (off: stop in front of it).
     bool flip_fill = false;
     static bool flip_fill_from_env() {
@@ -184,6 +347,9 @@ struct Nv2aStallScanner {
                 if (prefetch) {
                     q[(qhead + qcount) % CACHE1_DEPTH] = Entry{method | (subch << 13), d};
                     ++qcount;
+                    // (Behind a trap: run as soon as it is released; their
+                    // RAM is noted now too, and again when they run.)
+                    if (reads && kelvin && method != 0x0000u) note_reads(e, method, d);
                     continue;
                 }
             }
@@ -194,6 +360,7 @@ struct Nv2aStallScanner {
                 continue;
             }
             if (!kelvin) continue;
+            if (reads) note_reads(e, method, d);
             switch (method) {
             case 0x0120u: surface = (surface & ~0x7u) | (d & 7u); break;            // SET_FLIP_READ
             case 0x0124u: surface = (surface & ~0x70u) | ((d & 7u) << 4); break;    // SET_FLIP_WRITE
@@ -211,6 +378,15 @@ struct Nv2aStallScanner {
             }
         }
         return stall != 0u ? stall : (pc == 0u && get == e.put && qcount == 0u) ? uint32_t(IDLE) : uint32_t(MORE);
+    }
+
+    void note_reads(const Env& e, uint32_t method, uint32_t d) {
+        reads->method(method, d, [&](uint32_t handle) {
+            const uint32_t inst = ramht_lookup(e, handle);
+            const uint32_t o = inst != 0xFFFFFFFFu ? inst : (handle & 0xFFFFu) << 4;
+            const uint32_t flags = pramin_read(e, o), frame = pramin_read(e, o + 8u);
+            return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFFu)) & e.ram_mask;
+        });
     }
 
     // The parser's instance memory and RAMHT reads (pushbuf_parse.glsl
