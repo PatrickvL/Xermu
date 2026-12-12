@@ -847,6 +847,9 @@ struct Nv2aVkRenderer {
     enum class PusherMode { Auto, Cpu, Gpu };
     PusherMode pusher_mode = PusherMode::Auto;   // set before init() / attach_guest_ram()
     bool pusher_mode_env = false;                // XERMU_PUSHER set (init())
+    // The CPU parser for good, before the title's first render (the lag
+    // model's puller, PusherSync::install_lag).
+    void use_cpu_pusher() { pusher_mode = PusherMode::Cpu; cpu_pusher = true; choice.phase = PusherChoice::Decided; }
     static const char* pusher_mode_name(PusherMode m) {
         return m == PusherMode::Cpu ? "cpu" : m == PusherMode::Gpu ? "gpu" : "auto";
     }
