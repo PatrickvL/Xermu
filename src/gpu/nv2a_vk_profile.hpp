@@ -117,7 +117,7 @@ struct Nv2aVkProfiler {
         if (!ts_pool) return;
         Totals t = total;
         t.add(window);   // the open window
-        report("total", t, std::chrono::duration<double>(clock::now() - start).count());
+        report("total", t, std::chrono::duration<double>(clock::now() - start).count(), xlog::Level::info);
         for (VkQueryPool& q : ts_pools) if (q) { vkDestroyQueryPool(device, q, nullptr); q = VK_NULL_HANDLE; }
         for (VkQueryPool& q : stats_pools) if (q) { vkDestroyQueryPool(device, q, nullptr); q = VK_NULL_HANDLE; }
         ts_pool = stats_pool = VK_NULL_HANDLE;
@@ -254,7 +254,7 @@ private:
         }
     };
 
-    void report(const char* what, const Totals& t, double secs) {
+    void report(const char* what, const Totals& t, double secs, xlog::Level level = xlog::Level::trace) {
         double gpu = 0;
         for (double v : t.gpu_ns) gpu += v;
         // One line, built first and logged once.
@@ -288,7 +288,7 @@ private:
             for (uint32_t p = 0; p < PHASES; ++p) add(" %s %.3f", phase_name(p), t.small_gpu_ns[p] * 1e-6 / n);
             add(", span %.3f, CPU %.3f", t.small_span_ns * 1e-6 / n, t.small_cpu_ns * 1e-6 / n);
         }
-        xlog::print(xlog::Level::trace, "%s\n", line.c_str());
+        xlog::print(level, "%s\n", line.c_str());
     }
 
     VkDevice    device     = VK_NULL_HANDLE;
