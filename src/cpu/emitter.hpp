@@ -2,6 +2,7 @@
 #include "context.hpp"
 #include "x64.hpp"
 #include "cycle_cost.hpp"
+#include "trace.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cassert>
@@ -85,24 +86,15 @@ struct Emitter {
     PendingLink pending_links[MAX_PENDING_LINKS] = {};
     int num_pending_links = 0;
 
-    // Memory-op site table: accumulated during emit, transferred to Trace.
-    // host_offset is provided explicitly by the caller (offset of the patchable region).
-    struct MemSite {
-        uint32_t host_offset;
-        uint32_t guest_eip;
-        uint8_t  patch_len;
-        bool     rmw;        // padded generic site: patched to a resolve thunk
-    };
-    static constexpr int MAX_MEM_SITES = 256;
-    MemSite mem_sites[MAX_MEM_SITES] = {};
-    int num_mem_sites = 0;
-
-    // Record a mem_site.  For patchable sites, host_off is the start of the
-    // patchable region and plen is the total bytes (fastmem insn + pad NOPs).
-    // Non-patchable sites (ALU/FPU/SSE) pass plen=0.
-    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0, bool rmw = false) {
-        if (num_mem_sites < MAX_MEM_SITES)
-            mem_sites[num_mem_sites++] = { host_off, geip, plen, rmw };
+    // The trace's memory-op sites (Trace::MemSite), in host order: a
+    // scratch table the builder reuses (none in thunks).  For patchable
+    // sites host_off is the start of the region and plen its bytes
+    // (fastmem insn + pad NOPs); plen 0: not patchable (ALU/FPU/SSE).
+    std::vector<Trace::MemSite>* sites = nullptr;
+    void add_mem_site(uint32_t host_off, uint32_t plen = 0, bool rmw = false) {
+        assert(host_off < (1u << 20) && plen < 64);
+        assert(!sites || sites->empty() || sites->back().host_offset() < host_off);
+        if (sites) sites->push_back(Trace::MemSite::make(host_off, plen, rmw));
     }
 
     void add_pending_link(uint8_t* site, uint32_t target, bool budgeted = false) {

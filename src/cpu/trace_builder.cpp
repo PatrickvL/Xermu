@@ -10,6 +10,7 @@
 #include "jit_helpers.hpp"
 #include "disasm.hpp"
 #include "cycle_cost.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -108,7 +109,7 @@ static bool writes_memory(const ZydisDecodedInstruction& insn, const ZydisDecode
 }
 
 // Room for the host code of a trace at the guest limits (MAX_INSN_COUNT
-// instructions, Trace::MAX_MEM_SITES memory sites, each with its cold stub):
+// instructions, each with its memory sites and cold stubs):
 // where a trace ends must depend on the guest code alone, never on how many
 // host bytes it took (trace ends are where device ticks and interrupts can
 // land under cycle time).  The host-buffer check in the emit loop is only a
@@ -321,6 +322,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.bmi2         = host_has_bmi2();
     std::vector<Emitter::ColdStub> cold_stubs;
     e.cold         = &cold_stubs;
+    sites_.clear();
+    e.sites        = &sites_;
     e.mem_handlers = ctx->mem_handlers;
     e.count_tlb_hits = ctx->stats != nullptr;
     e.link_back_edges = ctx->link_back_edges;
@@ -352,7 +355,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         // per-instruction expansion with paging is ~300 bytes
         // (emit_translate_r14 + rewrite + epilog), plus its cold stubs
         // (emit_cold_stubs) and those of the instructions before it.
-        if (e.pos + e.cold_reserve + 512 + 2048 > e.cap) {
+        if (e.pos + e.cold_reserve + 4 * sites_.size() + 512 + 2048 > e.cap) {
             static bool warned = false;
             if (!warned) {
                 warned = true;
@@ -780,12 +783,6 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_epilog_static(e, guest_pc);
             done_flag = true;
         }
-        // Stop the trace if mem_sites table is getting full (leave headroom
-        // for the next instruction which may record multiple sites).
-        if (!done_flag && e.num_mem_sites >= Emitter::MAX_MEM_SITES - 8) {
-            emit_epilog_static(e, guest_pc);
-            done_flag = true;
-        }
     }
 
     if (e.vwin && !ctx->mem_handlers) e.mem_handlers = e.resolve_mmio_only = false;
@@ -825,12 +822,18 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 #endif
         if (FILE* f = std::fopen(path, "wb")) { std::fwrite(emit_buf, 1, e.pos, f); std::fclose(f); }
     }
-    {
-        const size_t map_at = (e.pos + 7) & ~size_t(7);
+    {   // insn_map, then the mem sites, after the code
+        const size_t map_at   = (e.pos + 7) & ~size_t(7);
+        const size_t sites_at = map_at + num_mapped * sizeof *insn_map;
+        const size_t end      = sites_at + sites_.size() * sizeof(Trace::MemSite);
+        assert(end <= MAX_TRACE_BYTES);
         std::memcpy(emit_buf + map_at, insn_map, num_mapped * sizeof *insn_map);
-        t->insn_map  = reinterpret_cast<const uint64_t*>(emit_buf + map_at);
-        t->num_insns = num_mapped;
-        cc.shrink_last(emit_buf, map_at + num_mapped * sizeof *insn_map);
+        t->insn_map      = reinterpret_cast<const uint64_t*>(emit_buf + map_at);
+        t->num_insns     = num_mapped;
+        t->mem_sites     = reinterpret_cast<Trace::MemSite*>(emit_buf + sites_at);
+        std::copy(sites_.begin(), sites_.end(), t->mem_sites);
+        t->num_mem_sites = uint32_t(sites_.size());
+        cc.shrink_last(emit_buf, end);
     }
     t->valid     = true;
     t->loop_cycles = e.loop_cycles;
@@ -845,13 +848,6 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             t->add_link(e.pending_links[i].patch_site,
                          e.pending_links[i].target_eip,
                          e.pending_links[i].budgeted);
-    }
-
-    // Transfer memory-op site table from emitter to trace (for VEH lookup).
-    t->num_mem_sites = 0;
-    for (int i = 0; i < e.num_mem_sites; ++i) {
-        const auto& ms = e.mem_sites[i];
-        t->add_mem_site(ms.host_offset, ms.guest_eip, ms.patch_len, ms.rmw);
     }
 
     return t;

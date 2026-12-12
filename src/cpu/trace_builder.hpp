@@ -98,6 +98,7 @@ private:
         uint32_t                off;   // offset into the code buffer
     };
     std::unique_ptr<DecodedInsn[]> decoded_;   // MAX_INSN_COUNT + 1 (the last: emit-pass scratch)
+    std::vector<Trace::MemSite>    sites_;     // the emit pass's mem sites (Emitter::sites)
     void verify_reused_decode(const DecodedInsn& d, const uint8_t* code, size_t avail,
                               uint32_t guest_pc) const;
 

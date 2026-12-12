@@ -65,7 +65,7 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
                 // The target through the inline access path (TLB, pages,
                 // #PF exit; MMIO via the fault handler) into R8D.
                 emit_guest_access(e, GuestAccess{4, true, false});
-                e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+                e.add_mem_site((uint32_t)e.pos);
                 x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
                 emit_save_all_gp(e);
                 x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R8d);
@@ -109,7 +109,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
                 // it in ctx->scratch (the push's translation may call C),
                 // push the return address, then leave for the target.
                 emit_guest_access(e, GuestAccess{4, true, false});
-                e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+                e.add_mem_site((uint32_t)e.pos);
                 x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
                 x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
                 emit_push_imm32(e, pc_after);
@@ -196,8 +196,7 @@ void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, GP_EAX, 32, true);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, GuestAccess{4, true, false});
 
     // Step 4: ctx->esp += 4 + extra_pop.

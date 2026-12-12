@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#include <span>
 
 // A compiled trace: a run of guest instructions from guest_eip up to (but not
 // including) the first branch/call/ret, emitted into the code cache.
@@ -67,27 +68,6 @@ struct Trace {
             links[num_links++] = { patch_site, target, false, budgeted };
     }
 
-    // Memory-op site table: maps host code offset → guest EIP for VEH lookup.
-    // Patchable sites have patch_len ≥ 5: the VEH decodes the intact fastmem
-    // instruction bytes to derive (direction, reg, size), selects a pre-generated
-    // helper, and overwrites the region with CALL rel32 + NOP fill.
-    // Non-patchable sites (ALU/FPU/SSE) have patch_len == 0.
-    static constexpr int MAX_MEM_SITES = 256;
-    struct MemOpSite {
-        uint32_t host_offset;   // offset of patchable region from host_code
-        uint32_t guest_eip;     // guest instruction EIP
-        uint8_t  patch_len;     // patchable bytes (≥5) or 0 if not patchable
-        bool     rmw = false;   // generic site padded to patch_len: on its first
-                                // MMIO fault it jumps to a resolve thunk
-    };
-    MemOpSite mem_sites[MAX_MEM_SITES] = {};
-    int       num_mem_sites = 0;
-
-    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0, bool rmw = false) {
-        if (num_mem_sites < MAX_MEM_SITES)
-            mem_sites[num_mem_sites++] = { host_off, geip, plen, rmw };
-    }
-
     // Where each guest instruction's host code starts, in guest order:
     // host offset in the low 32 bits, guest offset (from guest_eip) in the
     // high 32 bits.  Stored in the code cache right after host_code.
@@ -108,21 +88,55 @@ struct Trace {
         return lo == 0 ? ~0u : guest_eip + uint32_t(insn_map[lo - 1] >> 32);
     }
 
-    // Lookup guest EIP by host code address. Returns 0 on miss.
-    uint32_t lookup_guest_eip(const uint8_t* host_addr) const {
-        uint32_t off = (uint32_t)(host_addr - host_code);
-        for (int i = 0; i < num_mem_sites; ++i)
-            if (mem_sites[i].host_offset == off)
-                return mem_sites[i].guest_eip;
-        return 0;
+    // Memory-op sites: where the trace's guest memory accesses are in its
+    // host code, for the fault handler.  Stored in the code cache after
+    // insn_map, sorted by host offset, one packed MemSite each.  A site's
+    // guest EIP is that of the instruction containing it (guest_eip_at).
+    //   patch_len >= 5: the fastmem instruction plus NOP pad, which
+    //     patch_mem_site may overwrite with a JMP to a thunk;
+    //   patch_len == 0: not patchable (ALU/FPU/SSE forms, DIV): emulated;
+    //   rmw: a padded generic site, patched to a resolve thunk on its
+    //     first MMIO fault.
+    // API: find_mem_site (the site of a fault RIP), sites() (iterate),
+    // patch_mem_site (back-patch a padded site).
+    struct MemSite {
+        uint32_t bits;   // host offset (20 bits), patch_len (6), rmw (1)
+        static MemSite make(uint32_t off, uint32_t plen, bool rmw) {
+            return { off | plen << 20 | uint32_t(rmw) << 26 };
+        }
+        uint32_t host_offset() const { return bits & 0xFFFFF; }
+        uint32_t patch_len()   const { return bits >> 20 & 63; }
+        bool     rmw()         const { return (bits >> 26) & 1; }
+    };
+    MemSite* mem_sites     = nullptr;
+    uint32_t num_mem_sites = 0;
+    std::span<MemSite> sites() const { return { mem_sites, num_mem_sites }; }
+
+    // The site whose region holds host_addr (the last one starting at or
+    // before it, if host_addr is within its patch_len bytes, or within
+    // `span` bytes for a site without one), or nullptr.
+    MemSite* find_mem_site(const uint8_t* host_addr, uint32_t span) const {
+        if (host_addr < host_code) return nullptr;
+        const uint32_t off = uint32_t(host_addr - host_code);
+        uint32_t lo = 0, hi = num_mem_sites;  // first site starting after off
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2;
+            if (mem_sites[mid].host_offset() <= off) lo = mid + 1; else hi = mid;
+        }
+        if (lo == 0) return nullptr;
+        MemSite* s = &mem_sites[lo - 1];
+        return off < s->host_offset() + (s->patch_len() ? s->patch_len() : span) ? s : nullptr;
     }
 
-    // Lookup host code offset by guest EIP. Returns ~0u on miss.
-    uint32_t lookup_host_offset(uint32_t eip) const {
-        for (int i = 0; i < num_mem_sites; ++i)
-            if (mem_sites[i].guest_eip == eip)
-                return mem_sites[i].host_offset;
-        return ~0u;
+    // Overwrite a padded site (patch_len >= 5) with JMP rel32 `target` and
+    // NOP fill; it is not patchable afterwards (its faults are emulated).
+    void patch_mem_site(MemSite& s, const uint8_t* target) const {
+        uint8_t* p = host_code + s.host_offset();
+        const int32_t rel = int32_t(target - (p + 5));
+        p[0] = 0xE9;
+        std::memcpy(p + 1, &rel, 4);
+        std::memset(p + 5, 0x90, s.patch_len() - 5);
+        s = MemSite::make(s.host_offset(), 0, false);
     }
 };
 

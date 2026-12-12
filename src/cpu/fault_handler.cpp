@@ -317,18 +317,9 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         Trace* t = find_trace(*exec, rip);
         if (!t) return Result::not_handled;
 
-        uint32_t rip_off = (uint32_t)(rip - t->host_code);
-        uint32_t guest_eip = 0;
-        bool found = false;
-        for (int i = 0; i < t->num_mem_sites; ++i) {
-            if (rip_off >= t->mem_sites[i].host_offset &&
-                rip_off <  t->mem_sites[i].host_offset + 8) {
-                guest_eip = t->mem_sites[i].guest_eip;
-                found = true;
-                break;
-            }
-        }
-        if (!found) return Result::not_handled;
+        const Trace::MemSite* site = t->find_mem_site(rip, 8);
+        if (!site) return Result::not_handled;
+        const uint32_t guest_eip = t->guest_eip_at(t->host_code + site->host_offset());
         count(CpuStats::FAULT_OTHER);
 
         // Write stop_reason and next_eip into GuestContext via R13.
@@ -589,44 +580,18 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         return Result::not_handled;
     }
 
-    // Step 4: Look up the MemOpSite for this faulting instruction.
-    // First try exact match, then try range match (the fault may occur a few
-    // bytes into the recorded patchable region due to prefix bytes).
-    uint32_t rip_off = (uint32_t)(rip - faulting_trace->host_code);
-    Trace::MemOpSite* site = nullptr;
-    for (int i = 0; i < faulting_trace->num_mem_sites; ++i) {
-        if (faulting_trace->mem_sites[i].host_offset == rip_off) {
-            site = &faulting_trace->mem_sites[i];
-            break;
-        }
-    }
+    // Step 4: Look up the mem site of this faulting instruction: the fault
+    // may be a few bytes into its region (prefix bytes, or non-patchable
+    // rewrites where the offset is approximate).
+    Trace::MemSite* site = faulting_trace->find_mem_site(rip, 16);
     if (!site) {
-        // Range match: the faulting RIP is within the patchable region.
-        // This handles cases where prefix bytes (0x66, REX) precede the
-        // actual memory access, or non-patchable rewrites where the offset
-        // is approximate.
-        for (int i = 0; i < faulting_trace->num_mem_sites; ++i) {
-            auto& ms = faulting_trace->mem_sites[i];
-            uint32_t end = ms.host_offset + (ms.patch_len ? ms.patch_len : 16);
-            if (rip_off >= ms.host_offset && rip_off < end) {
-                site = &ms;
-                break;
-            }
-        }
-    }
-
-    if (!site) {
-        xlog::print(xlog::Level::error, "[fault] FAULT in trace @%08X - no mem site for RIP %p (off=%u, %d sites)\n",
-                faulting_trace->guest_eip, (void*)rip, rip_off,
+        xlog::print(xlog::Level::error, "[fault] FAULT in trace @%08X - no mem site for RIP %p (off=%u, %u sites)\n",
+                faulting_trace->guest_eip, (void*)rip, uint32_t(rip - faulting_trace->host_code),
                 faulting_trace->num_mem_sites);
-        // Dump all mem sites for debugging
-        for (int i = 0; i < faulting_trace->num_mem_sites; ++i) {
-            auto& ms = faulting_trace->mem_sites[i];
-            xlog::print(xlog::Level::debug, "  site[%d]: host_off=%u guest_eip=%08X patch_len=%d\n",
-                    i, ms.host_offset, ms.guest_eip, ms.patch_len);
-        }
         return Result::not_handled;
     }
+    uint8_t* const site_ptr = faulting_trace->host_code + site->host_offset();
+    const uint32_t site_eip = faulting_trace->guest_eip_at(site_ptr);
 
     // Out of thunk space (e.g. runaway code full of MMIO read-modify-writes):
     // emulate this access and drop all translations at the next trace
@@ -638,45 +603,27 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // Generic site padded for patching: jump to a resolve thunk from now on.
     // Paged fastmem, a page that is not RAM: the site takes the TLB path
     // in a thunk from now on.
-    if (vwin_pa != ~0u && site->patch_len >= 5 && !slab_full) {
-        uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
-        if (uint8_t* thunk = build_vwin_thunk(*exec, site_ptr, site->patch_len, site->guest_eip)) {
-            const int32_t rel = int32_t(thunk - (site_ptr + 5));
-            site_ptr[0] = 0xE9;
-            std::memcpy(site_ptr + 1, &rel, 4);
-            for (int i = 5; i < site->patch_len; ++i) site_ptr[i] = 0x90;
-            site->rmw = false;
-            site->patch_len = 0;
-            count(CpuStats::FAULT_MMIO_PATCHED);
-            regs.rip = (uint64_t)(uintptr_t)site_ptr;
-            return Result::resume;
-        }
-    }
-
-    if (site->rmw && !slab_full && vwin_pa == ~0u) {
-        uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
-        if (uint8_t* thunk = build_rmw_thunk(*exec, site_ptr, site->patch_len)) {
-            const int32_t rel = int32_t(thunk - (site_ptr + 5));
-            site_ptr[0] = 0xE9;
-            std::memcpy(site_ptr + 1, &rel, 4);
-            for (int i = 5; i < site->patch_len; ++i) site_ptr[i] = 0x90;
-            site->rmw = false;
-            site->patch_len = 0;  // later faults (none expected) are emulated
-            count(CpuStats::FAULT_MMIO_PATCHED);
-            regs.rip = (uint64_t)(uintptr_t)site_ptr;
-            return Result::resume;
-        }
+    uint8_t* thunk = nullptr;
+    if (vwin_pa != ~0u && site->patch_len() >= 5 && !slab_full)
+        thunk = build_vwin_thunk(*exec, site_ptr, uint8_t(site->patch_len()), site_eip);
+    else if (site->rmw() && !slab_full && vwin_pa == ~0u)
+        thunk = build_rmw_thunk(*exec, site_ptr, uint8_t(site->patch_len()));
+    if (thunk) {
+        faulting_trace->patch_mem_site(*site, thunk);  // later faults (none expected) are emulated
+        count(CpuStats::FAULT_MMIO_PATCHED);
+        regs.rip = (uint64_t)(uintptr_t)site_ptr;
+        return Result::resume;
     }
 
     // Non-patchable site (ALU/TEST/SETcc/CMOVcc/FPU/SSE MMIO).
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
-    if (site->patch_len == 0 || site->rmw || slab_full || vwin_pa != ~0u) {
+    if (site->patch_len() == 0 || site->rmw() || slab_full || vwin_pa != ~0u) {
         count(CpuStats::FAULT_MMIO_EMULATED);
         // Through the paged window, a page it does not map (MMIO) at a site
         // no thunk can take: this access is emulated, the instruction's next
         // ones resolve in line (its trace is built anew), not by a fault each.
-        if (vwin_pa != ~0u) exec->vwin_resolve_in_line(faulting_trace, site->guest_eip);
+        if (vwin_pa != ~0u) exec->vwin_resolve_in_line(faulting_trace, site_eip);
         uint32_t mmio_pa = vwin_pa != ~0u ? vwin_pa : (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 
@@ -1060,13 +1007,13 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
 
         // Unhandled non-patchable mnemonic — halt gracefully instead of crashing.
         xlog::print(xlog::Level::error, "[fault] MMIO fault at guest EIP %08X - unhandled non-patchable op (mnemonic=%d)\n",
-                site->guest_eip, (int)mnem);
+                site_eip, (int)mnem);
         // Set halt flag and stop_reason so the run loop can terminate cleanly.
         // Redirect to exception_exit stub to stop immediately (avoiding
         // cascading faults from subsequent instructions in this trace).
         exec->ctx.halted = true;
         exec->ctx.stop_reason = StopReason::invalid_opcode;
-        exec->ctx.next_eip = site->guest_eip;
+        exec->ctx.next_eip = site_eip;
         regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
         return Result::resume;
     }
@@ -1184,7 +1131,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // Step 7: Patch the patchable region with CALL rel32 + trailing NOPs.
     // The CALL's return address (rip + 5) lands in the NOP'd tail, which
     // slides execution to the code after the patchable region.
-    uint8_t patch_len = site->patch_len;
+    uint8_t patch_len = uint8_t(site->patch_len());
     int32_t call_rel = (int32_t)(call_target - (rip + 5));
     rip[0] = 0xE8;
     memcpy(rip + 1, &call_rel, 4);

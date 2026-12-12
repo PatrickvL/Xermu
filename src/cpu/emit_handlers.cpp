@@ -30,8 +30,7 @@ static bool emit_fastmem_dispatch(Emitter& e, const ZydisDecodedOperand& mem_op,
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, guest_enc, size_bits, is_load);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, GuestAccess{size_bits / 8, is_load, !is_load});
     return true;
 }
@@ -49,8 +48,7 @@ static bool emit_fastmem_dispatch_store_imm(Emitter& e,
     else if (size_bits == 16) emit_fastmem_store_imm16(e, (uint16_t)imm);
     else                      emit_fastmem_store_imm8(e, (uint8_t)imm);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, GuestAccess{size_bits / 8, false, true});
     return true;
 }
@@ -195,7 +193,7 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp);
         if (site < 0) return false;
         if (esp && is_load) emit_store_r8_to_esp(e);
-        e.add_mem_site((uint32_t)site, e.fault_eip);
+        e.add_mem_site((uint32_t)site);
         emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
         return true;
     }
@@ -413,7 +411,7 @@ bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
     const bool rmw = !e.mem_handlers && !esp_in_reg && !names_high_byte_reg(insn, ops);
     if (rmw) emit_pad_to(e, (uint32_t)site, 5);
     if (esp_written) emit_store_r8_to_esp(e);
-    e.add_mem_site((uint32_t)site, e.fault_eip, rmw ? uint8_t(e.pos - site) : 0, rmw);
+    e.add_mem_site((uint32_t)site, rmw ? uint8_t(e.pos - site) : 0, rmw);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
@@ -449,7 +447,7 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                        insn.mnemonic == ZYDIS_MNEMONIC_IDIV);
         uint32_t insn_start = (uint32_t)e.pos;
         emit_clean_insn(e, insn, ops, raw);
-        if (is_div) e.add_mem_site(insn_start, e.fault_eip);
+        if (is_div) e.add_mem_site(insn_start);
         return true;
     }
 
@@ -557,7 +555,7 @@ void emit_push_imm32(Emitter& e, uint32_t value) {
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_store_imm32(e, value);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip, (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, GuestAccess{4, false, true});
     emit_sub_ctx_esp(e, 4);
 }
@@ -625,8 +623,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_op(e, reg_enc, 32, false);
         emit_pad_to(e, patch_start, 5);
-        e.add_mem_site(patch_start, e.fault_eip,
-                       (uint8_t)(e.pos - patch_start));
+        e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, GuestAccess{4, false, true});
         emit_sub_ctx_esp(e, 4);
         return true;
@@ -637,14 +634,14 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
         if (!emit_ea_to_r14(e, ops[0])) return false;
         emit_guest_access(e, GuestAccess{4, true, false});
-        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        e.add_mem_site((uint32_t)e.pos);
         x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
         x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
 
         emit_push_slot_to_r14(e);
         emit_guest_access(e, GuestAccess{4, false, true});
         x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
-        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        e.add_mem_site((uint32_t)e.pos);
         x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
         emit_guest_access_done(e, GuestAccess{4, false, true});
         emit_sub_ctx_esp(e, 4);
@@ -692,8 +689,7 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_op(e, reg_enc, 32, true);
         emit_pad_to(e, patch_start, 5);
-        e.add_mem_site(patch_start, e.fault_eip,
-                       (uint8_t)(e.pos - patch_start));
+        e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, GuestAccess{4, true, false});
         emit_add_ctx_esp(e, 4);
         return true;
@@ -705,7 +701,7 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
         emit_load_esp_to_r14(e);
         emit_guest_access(e, GuestAccess{4, true, false});
-        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        e.add_mem_site((uint32_t)e.pos);
         x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
         x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
 
@@ -716,7 +712,7 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
         if (!ea_ok) return false;
         emit_guest_access(e, GuestAccess{4, false, true});
         x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
-        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        e.add_mem_site((uint32_t)e.pos);
         x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
         emit_guest_access_done(e, GuestAccess{4, false, true});
         emit_add_ctx_esp(e, 4);
@@ -783,8 +779,7 @@ bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, GP_EBP, 32, true);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, GuestAccess{4, true, false});
     emit_add_ctx_esp(e, 4);
     return true;
@@ -981,8 +976,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_movzx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
         emit_pad_to(e, patch_start, 5);
-        e.add_mem_site(patch_start, e.fault_eip,
-                       (uint8_t)(e.pos - patch_start));
+        e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, guest_access_of(ops[1]));
         return true;
     }
@@ -1000,8 +994,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_fastmem_movzx(e, dst_enc, src_bits, esp_dst);
     if (esp_dst) emit_store_r8_to_esp(e);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, guest_access_of(ops[1]));
     return true;
 }
@@ -1028,8 +1021,7 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_movsx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
         emit_pad_to(e, patch_start, 5);
-        e.add_mem_site(patch_start, e.fault_eip,
-                       (uint8_t)(e.pos - patch_start));
+        e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, guest_access_of(ops[1]));
         return true;
     }
@@ -1045,8 +1037,7 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_fastmem_movsx(e, dst_enc, src_bits, esp_dst);
     if (esp_dst) emit_store_r8_to_esp(e);
     emit_pad_to(e, patch_start, 5);
-    e.add_mem_site(patch_start, e.fault_eip,
-                   (uint8_t)(e.pos - patch_start));
+    e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
     emit_guest_access_done(e, guest_access_of(ops[1]));
     return true;
 }
