@@ -45,6 +45,8 @@
 //   scheduler step of the host-side kernel.  The same step number is about,
 //   not exactly, the same point in a title (CreateDevice: 84 frames under
 //   the kernel at step 1000, 93 under HLE).
+//     --input-script FILE  --press-ms values, one per line ('#' comments); the
+//                          XERMU_INPUT_SCRIPT environment variable names one too
 //     --press S:B[:N]      hold controller 1's button B from step S for N
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
@@ -151,7 +153,39 @@ bool parse_press(const std::string& v, Options::Press& p) {
     return false;
 }
 
+// One --press-ms value: "T:B[:D]", D defaulting to 150 ms.
+bool add_press_ms(const std::string& v, Options& o) {
+    Options::Press p;
+    const bool dflt = v.find(':', v.find(':') + 1) == std::string::npos;
+    if (!parse_press(v, p)) return false;
+    p.ms = true;
+    if (dflt) p.len = 150;
+    o.presses.push_back(p);
+    return true;
+}
+
+// --input-script FILE (or XERMU_INPUT_SCRIPT): one --press-ms value per line,
+// blank lines and '#' comments skipped.
+bool load_input_script(const char* path, Options& o) {
+    FILE* f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "cannot read input script %s\n", path); return false; }
+    char line[256];
+    bool ok = true;
+    while (ok && fgets(line, sizeof line, f)) {
+        std::string v = line;
+        while (!v.empty() && isspace((unsigned char)v.back())) v.pop_back();
+        if (!v.empty() && v[0] != '#' && !add_press_ms(v, o)) {
+            fprintf(stderr, "bad input script line: %s\n", v.c_str());
+            ok = false;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
 bool parse_args(int argc, char** argv, Options& o) {
+    const char* script = std::getenv("XERMU_INPUT_SCRIPT");
+    if (script && *script && !load_input_script(script, o)) return false;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
@@ -193,12 +227,10 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (!xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
         }
         else if (a == "--press-ms" && (v = next())) {
-            Options::Press p;
-            const bool dflt = std::string(v).find(':', std::string(v).find(':') + 1) == std::string::npos;
-            if (!parse_press(v, p)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
-            p.ms = true;
-            if (dflt) p.len = 150;
-            o.presses.push_back(p);
+            if (!add_press_ms(v, o)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
+        }
+        else if (a == "--input-script" && (v = next())) {
+            if (!load_input_script(v, o)) return false;
         }
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
