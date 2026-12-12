@@ -202,15 +202,26 @@ void touch(const fs::path& p) {
     fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
 }
 
-// Remove least recently used members (not in use) until `need` more
-// bytes fit under the limit; old partial files of crashed runs too.
+// The cache folder's bytes as of its last scan, plus the members started
+// since (guarded by g_cache_m).
+std::string g_used_dir;
+uint64_t g_used = 0;
+
+// Make room for `need` more bytes: while the running total fits under the
+// limit, just count them; else scan the folder and remove least recently
+// used members (not in use) until they fit, old partial files of crashed
+// runs too.  (A scan per member made a solid archive of thousands of small
+// files decode ~10x slower.)
 void evict(const fs::path& dir, uint64_t need) {
+    std::lock_guard<std::mutex> lock(g_cache_m);
+    const uint64_t limit = vfs::cache_limit();
+    const std::string dir_s = u8str(dir);
+    if (dir_s == g_used_dir && g_used + need <= limit) { g_used += need; return; }
     std::error_code ec;
     struct Item { fs::file_time_type t; uint64_t size; fs::path bin, ok; };
     std::vector<Item> done;
     uint64_t total = 0;
     const auto now = fs::file_time_type::clock::now();
-    std::lock_guard<std::mutex> lock(g_cache_m);
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const fs::path p = it->path();
         const std::string fn = u8str(p.filename());
@@ -229,7 +240,6 @@ void evict(const fs::path& dir, uint64_t need) {
             if (!g_in_use.count(key)) done.push_back({fs::last_write_time(p, e2), n, bin, p});
         }
     }
-    const uint64_t limit = vfs::cache_limit();
     std::sort(done.begin(), done.end(), [](const Item& a, const Item& b) { return a.t < b.t; });
     for (const Item& i : done) {
         if (total + need <= limit) break;
@@ -237,6 +247,8 @@ void evict(const fs::path& dir, uint64_t need) {
         fs::remove(i.bin, ec);
         total -= (std::min)(total, i.size);
     }
+    g_used_dir = dir_s;
+    g_used = total + need;
 }
 
 } // namespace
