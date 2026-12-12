@@ -5,6 +5,7 @@
 // mode 0 (load):  RAM surface → render target, before a batch's draws.
 // mode 1 (store): render target → RAM surface, after them; only inside the
 //                 surface clip rectangle (the NV2A clips there).
+// mode 4 (store by rows): the same, one workgroup per surface row.
 // mode 2 (clear): one of the batch's colour / Z / stencil clears, in RAM
 //                 (before the load; see clear_slot).
 // mode 3 (cull):  zero the instance count of the draw command slots past
@@ -33,7 +34,7 @@ layout(set = 0, binding = 2, rgba8) uniform image2D rt;
 layout(set = 0, binding = 3, r32ui) uniform uimage2D zt;
 
 layout(push_constant) uniform PushConstants {
-    uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull
+    uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull, 4 = store by rows
     uint scale;    // internal render scale (1 = native)
     uint clear_slot; // clear: n = the batch's clear n (0: CTL_CLEAR, else CTL_CLEAR_LIST slot n - 1)
     uint pc_pad1;
@@ -186,14 +187,8 @@ void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
     }
 }
 
-void main() {
-    if (mode == 2u) { clear_pixel(); return; }
-    if (mode == 3u) {
-        uint slot = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
-        if (slot < MAX_DRAWS && slot >= gpu.data[CTL_DRAW_COUNT])
-            gpu.data[DRAW_CMD_DW + slot * 4u + 1u] = 0u;
-        return;
-    }
+// Load / store surface pixel (x, y).
+void surface_pixel(uint mode, uint x, uint y) {
     uint color  = gpu.data[CTL_BATCH_SURFACE + 0u];
     uint pitch  = gpu.data[CTL_BATCH_SURFACE + 1u];
     uint format = gpu.data[CTL_BATCH_SURFACE + 2u];
@@ -201,7 +196,6 @@ void main() {
     uint clip_y = gpu.data[CTL_BATCH_SURFACE + 4u];
     uint clip_w = gpu.data[CTL_BATCH_SURFACE + 5u];
     uint clip_h = gpu.data[CTL_BATCH_SURFACE + 6u];
-    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
     if (x >= clip_x + clip_w || y >= clip_y + clip_h) return;
     // Drawn rows (ROWS_DRAWN_DW): the load starts the batch with none; the
     // store skips the rows no fragment reached (it would write nothing).
@@ -261,4 +255,24 @@ void main() {
         if (surface_drawn_flag(fmt)) f.a = 0.0;
         imageStore(rt, p, f);
     }
+}
+
+void main() {
+    if (mode == 2u) { clear_pixel(); return; }
+    if (mode == 3u) {
+        uint slot = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+        if (slot < MAX_DRAWS && slot >= gpu.data[CTL_DRAW_COUNT])
+            gpu.data[DRAW_CMD_DW + slot * 4u + 1u] = 0u;
+        return;
+    }
+    if (mode == 4u) {
+        // Store by rows: one workgroup per surface row (a dispatch of
+        // (1, rows)); a row no fragment reached costs one check.
+        uint y = gl_WorkGroupID.y;
+        if (gpu.data[ROWS_DRAWN_DW + y % MAX_ROWS] == 0u) return;
+        uint x_end = gpu.data[CTL_BATCH_SURFACE + 3u] + gpu.data[CTL_BATCH_SURFACE + 5u];
+        for (uint x = gl_LocalInvocationIndex; x < x_end; x += 64u) surface_pixel(1u, x, y);
+        return;
+    }
+    surface_pixel(mode, gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
 }

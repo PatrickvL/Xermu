@@ -52,6 +52,7 @@ constexpr uint32_t SURFACE_LOAD  = 0;
 constexpr uint32_t SURFACE_STORE = 1;
 constexpr uint32_t SURFACE_CLEAR = 2;
 constexpr uint32_t SURFACE_CULL  = 3;   // draw command slots past the draw count
+constexpr uint32_t SURFACE_STORE_ROWS = 4;   // the store, one workgroup per row
 
 void barrier_all(VkCommandBuffer cmd) {
     VkMemoryBarrier bar = {};
@@ -2288,9 +2289,15 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     if (surface_store) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
-        pc = { SURFACE_STORE, render_scale, 0, 0 };
+        // CPU-known batch: by rows (the rows no fragment reached cost one
+        // check each; the batch's often few drawn rows do the work).
+        const PfifoControlBlock* cb = range ? ctl() : nullptr;
+        pc = { cb ? SURFACE_STORE_ROWS : SURFACE_STORE, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        if (cb)
+            vkCmdDispatch(cmd, 1, cb->dispatch[0] && cb->dispatch[1] ? cb->batch_surface[4] + cb->batch_surface[6] : 0, 1);
+        else
+            vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
     profiler.mark(cmd, iteration, P::STORE + 1);
