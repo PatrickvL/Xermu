@@ -207,6 +207,11 @@ public:
             std::filesystem::create_directories(dir, ec);
             devices_.push_back({ "\\device\\harddisk0\\partition" + std::to_string(p), dir, p, false });
         }
+        // The folders of a retail hard disk's data partition (E:).  Xbox
+        // Live titles open CACHE\LocalCacheNN.bin there and fail on a
+        // missing CACHE folder ("path not found").
+        for (const char* d : { "CACHE", "TDATA", "UDATA" })
+            std::filesystem::create_directories(join_ci(hdd_dir + "/Partition1", d), ec);
         devices_.push_back({ "\\device\\harddisk0\\partition0", "", 0, false });
         cluster_sectors_.clear();
         for (int p = 1; p <= 5; ++p) {

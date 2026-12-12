@@ -91,8 +91,14 @@ static void test_duplicate_handle(HleFs& fs) {
 
 static void test_dispositions_and_io(HleFs& fs) {
     printf("=== dispositions and file I/O ===\n");
-    const char* dir = "\\Device\\Harddisk0\\Partition1\\TDATA";
+    // E: starts with a retail disk's folders (CACHE: Xbox Live titles).
     uint32_t h = 0;
+    for (const char* d : { "CACHE", "TDATA", "UDATA" }) {
+        CHECK(fs.create(std::string("\\Device\\Harddisk0\\Partition1\\") + d, 0, GENERIC_READ, OPEN,
+                        FILE_DIRECTORY_FILE, h).status == SUCCESS);
+        fs.close(h);
+    }
+    const char* dir = "\\Device\\Harddisk0\\Partition1\\TDATA\\4d530004";
     CHECK(fs.create(dir, 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == OBJECT_NAME_NOT_FOUND);
     auto o = fs.create(dir, 0, GENERIC_READ, OPEN_IF, FILE_DIRECTORY_FILE, h);
     CHECK(o.status == SUCCESS && o.information == 2 /*FILE_CREATED*/);
