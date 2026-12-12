@@ -686,6 +686,7 @@ int main(int argc, char** argv) {
         xbe::write_hle_stubs(exec->ram);
         hle_heap.reset();
         hle_heap.device_clock = &hw->device_time;   // kernel time (KeQuery*), as at boot
+        xbox::hle_kernel_time_setup(hw, hle_heap.boot_system_time);
         exec->hle_handler = xbe::default_hle_handler;
         exec->hle_exception = xbe::hle_exception_handler;
         exec->hle_user    = &hle_heap;

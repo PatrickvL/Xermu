@@ -282,10 +282,28 @@ inline void hw_commit_device_events(void* user) {
     static_cast<XboxHardware*>(user)->commit_device_events();
 }
 
-// HLE kernel time from the device clock: KeTickCount about once a millisecond,
-// and KeInterruptTime / KeSystemTime with it.
+// HLE kernel time: KeInterruptTime (since boot) and KeSystemTime (boot time
+// + that), in 100 ns units, from the device clock.  KSYSTEM_TIME is
+// {LowPart, High1Time, High2Time}: High2Time first, High1Time last, so a
+// reader that finds High1Time == High2Time read a whole value (the kernel
+// image's KeQuerySystemTime, xbe_loader.hpp, reads it so).
+inline void hw_put_kernel_time(XboxHardware* hw) {
+    const uint64_t t = hw->device_time;
+    const uint64_t since_boot = (t / DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
+                                (t % DEVICE_TICKS_PER_SECOND) * 10'000'000ull / DEVICE_TICKS_PER_SECOND;
+    auto put_time = [&](uint32_t addr, uint64_t v) {
+        if (!addr || addr + 12 > hw->ram_size) return;
+        const uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+        memcpy(hw->ram + addr + 8, &hi, 4);
+        memcpy(hw->ram + addr + 0, &lo, 4);
+        memcpy(hw->ram + addr + 4, &hi, 4);
+    };
+    put_time(hw->ke_interrupt_time_addr, since_boot);
+    put_time(hw->ke_system_time_addr, hw->ke_boot_system_time + since_boot);
+}
+
+// KeTickCount about once a millisecond, and the kernel time with it.
 inline void hw_tick_kernel_time(XboxHardware* hw) {
-    // Increment KeTickCount approximately every ~1ms.
     // Each tick callback fires once per tick_period instructions (1024).
     // ~733 MHz / 1024 ≈ 716K ticks/s → 716 ticks per ms.
     // Only HLE has a KeTickCount to maintain (the address of its kernel data
@@ -297,24 +315,8 @@ inline void hw_tick_kernel_time(XboxHardware* hw) {
         memcpy(&tick, hw->ram + hw->ke_tick_addr, 4);
         ++tick;
         memcpy(hw->ram + hw->ke_tick_addr, &tick, 4);
-        // KeInterruptTime (since boot) and KeSystemTime (boot time + that),
-        // in 100 ns units, from the device clock.  KSYSTEM_TIME is
-        // {LowPart, High1Time, High2Time}: High2Time first, High1Time last,
-        // so a reader that finds High1Time == High2Time read a whole value.
-        const uint64_t t = hw->device_time;
-        const uint64_t since_boot = (t / DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
-                                    (t % DEVICE_TICKS_PER_SECOND) * 10'000'000ull / DEVICE_TICKS_PER_SECOND;
-        auto put_time = [&](uint32_t addr, uint64_t v) {
-            if (!addr || addr + 12 > hw->ram_size) return;
-            const uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
-            memcpy(hw->ram + addr + 8, &hi, 4);
-            memcpy(hw->ram + addr + 0, &lo, 4);
-            memcpy(hw->ram + addr + 4, &hi, 4);
-        };
-        put_time(hw->ke_interrupt_time_addr, since_boot);
-        put_time(hw->ke_system_time_addr, hw->ke_boot_system_time + since_boot);
+        hw_put_kernel_time(hw);
     }
-
 }
 
 // Real-time pacing (XboxHardware::realtime), from the tick callbacks: every

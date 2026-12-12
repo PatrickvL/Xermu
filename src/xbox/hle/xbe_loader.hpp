@@ -404,6 +404,19 @@ inline void write_hle_stubs(uint8_t* ram) {
     rel_to(145 * HLE_STUB_SIZE);
     emit({0xC2, 0x04, 0x00,                                // RET 4
           0xFF, 0x49, 0x10, 0xC2, 0x04, 0x00});            // rec: DEC [ECX+10h]; RET 4
+    // KeQuerySystemTime(PLARGE_INTEGER): as the kernel's, a copy of
+    // KeSystemTime, which the device clock refreshes once a millisecond
+    // (hw_put_kernel_time; WMV decoders call it millions of times a
+    // second).  High1Time, LowPart, then High2Time until both highs agree.
+    const uint32_t systime = hle_guest_addr(KDATA_BASE + KDATA_OFF_KeSystemTime);
+    start(128);
+    emit({0x8B, 0x0D}); emit32(systime + 4);              // again: MOV ECX, [High1Time]
+    emit({0xA1}); emit32(systime);                         // MOV EAX, [LowPart]
+    emit({0x3B, 0x0D}); emit32(systime + 8);              // CMP ECX, [High2Time]
+    emit({0x75, 0xED,                                      // JNZ again
+          0x8B, 0x54, 0x24, 0x04,                          // MOV EDX, [ESP+4]
+          0x89, 0x02, 0x89, 0x4A, 0x04,                    // MOV [EDX], EAX; MOV [EDX+4], ECX
+          0xC2, 0x04, 0x00});                              // RET 4
     if (code.size() > HLE_NATIVE_SIZE) std::abort();
     uint8_t* native = ram + HLE_STUB_BASE + HLE_NATIVE_OFF;
     memset(native, 0xCC, HLE_NATIVE_SIZE);

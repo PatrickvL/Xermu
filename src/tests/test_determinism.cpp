@@ -67,6 +67,7 @@ Result run_once(const std::vector<uint8_t>& bin, MemoryMode mode, uint32_t tlb_e
     xbe::write_hle_stubs(exec->ram);
     heap->reset();
     heap->device_clock = &hw->device_time;
+    xbox::hle_kernel_time_setup(hw.get(), heap->boot_system_time);
     exec->hle_handler = xbe::default_hle_handler;
     exec->hle_user    = heap.get();
 

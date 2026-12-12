@@ -39,6 +39,17 @@ namespace xbox {
 using xbe::gptr;   // guest memory access (hle_kernel.hpp)
 using xbe::pptr;
 
+// The HLE kernel's time in its image: KeTickCount, KeInterruptTime and
+// KeSystemTime (boot time `boot`), set now and kept by the device clock
+// (hw_tick_kernel_time); the image's KeQuerySystemTime reads KeSystemTime.
+inline void hle_kernel_time_setup(XboxHardware* hw, uint64_t boot) {
+    hw->ke_tick_addr = xbe::KDATA_KeTickCount();
+    hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
+    hw->ke_system_time_addr = xbe::KDATA_KeSystemTime();
+    hw->ke_boot_system_time = boot;
+    hw_put_kernel_time(hw);
+}
+
 // Guest RAM a quick reboot keeps (MmPersistContiguousMemory): its physical
 // address and contents.
 struct PersistedRange {
@@ -780,10 +791,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         memcpy(sys.exec->phys + image_ram, sys.exec->phys + image_lo, image_size);
         memset(sys.exec->phys + image_lo, 0, image_size);
     }
-    sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
-    sys.hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
-    sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
-    sys.hw->ke_boot_system_time    = xbe::xbox_boot_system_time_from_host();
+    hle_kernel_time_setup(sys.hw, xbe::xbox_boot_system_time_from_host());
     sys.hle_heap.boot_system_time  = sys.hw->ke_boot_system_time;
     sys.hle_heap.hw_boot_system_time = &sys.hw->ke_boot_system_time;
     sys.hw->cmos.set_boot_time(sys.hw->ke_boot_system_time);

@@ -713,7 +713,7 @@ inline void init_kernel_data(uint8_t* ram) {
     ram[KDATA_KdDebuggerNotPresent()] = 1;
 
     // KeInterruptTime: KSYSTEM_TIME (LowPart, High1Time, High2Time) — start at 0
-    // KeSystemTime: KSYSTEM_TIME — start at 0 (init_kernel_data is called once)
+    // KeSystemTime: KSYSTEM_TIME — start at 0 (the boot sets it: hw_put_kernel_time)
 
     // KeTimeIncrement: 10000 (= 1ms in 100ns units, matching Xbox timer tick)
     uint32_t time_inc = 10000;
@@ -5337,6 +5337,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // void KeQuerySystemTime(PLARGE_INTEGER CurrentTime): 100 ns units
         // since 1601, from the boot time (the host clock by default) plus
         // the device clock.
+        // (Titles reach the kernel image's x86 copy of KeSystemTime: write_hle_stubs.)
         uint32_t ptr = stack_arg(exec, 0);
         if (gin(exec, ptr, 8)) {
             uint64_t t100 = heap->boot_system_time;
