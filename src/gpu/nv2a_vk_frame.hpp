@@ -333,10 +333,9 @@ template <class Exec> void s0_exec_counters(const Exec& e, Nv2aS0Snapshot& o) {
 }
 
 // ---------------------------------------------------------------------------
-// The lag model (XERMU_GPU_MODEL=lag; render-thread design slice S1, with the
-// render thread off).  The default is the sync model (XERMU_GPU_MODEL=sync or
-// unset): the pusher runs lazily when a hook asks (run_gpu_pusher above) and
-// its effects are visible at once.
+// The lag model (the default; render-thread design slice S1, with the render
+// thread off).  The sync model (XERMU_GPU_MODEL=sync): the pusher runs lazily
+// when a hook asks (run_gpu_pusher above) and its effects are visible at once.
 //
 // Here kicks (DMA_PUT writes) and stall releases (PGRAPH INTR acknowledged,
 // FIFO access given back, INCREMENT READ_3D) are input events, handled in
@@ -365,7 +364,7 @@ inline uint64_t render_lag_ticks() {
     return v;
 }
 
-// The render thread (XERMU_VK_RENDER_THREAD=1, default off; design slice S5;
+// The render thread (default on, XERMU_VK_RENDER_THREAD=0: off; design slice S5;
 // needs the lag model and device threads, XERMU_DEVICE_THREADS != 0).  Step 2
 // then runs on a worker thread (Nv2aRenderWorker, nv2a_render_worker.hpp):
 // the CPU thread fetches, posts a job with the fetched dwords and the
@@ -460,10 +459,10 @@ struct Nv2aLagModelT {
 
     uint64_t now() const { return clock ? *clock : 0; }
 
-    // XERMU_VK_RENDER_THREAD=1 (and device threads on).
+    // Unless XERMU_VK_RENDER_THREAD=0 (and with device threads on).
     static bool render_thread_from_env() {
         const char* e = getenv("XERMU_VK_RENDER_THREAD");
-        return e && e[0] == '1' && device_threads_from_env();
+        return !(e && e[0] == '0') && device_threads_from_env();
     }
 
     void install(R& rr, Nv2aState& n, DeviceEventQueue& q, const uint64_t* device_time, std::mutex* l,
@@ -972,19 +971,14 @@ struct PusherSync {
     void (*exec_counters)(const void* exec, Nv2aS0Snapshot& o) = nullptr;
     const void*     exec_ptr = nullptr;
     Nv2aS0Snapshot  s0_prev;
-    // The lag model (XERMU_GPU_MODEL=lag), when installed (install_lag).
+    // The lag model (the default; XERMU_GPU_MODEL=sync: off), when installed (install_lag).
     std::unique_ptr<Nv2aLagModel> lag;
 
-    // XERMU_GPU_MODEL=lag: the lag model on the device event queue `q` of
-    // the machine whose device time is `device_time`.  After install().
-    // No-op in the default sync model.
+    // The lag model on the device event queue `q` of the machine whose
+    // device time is `device_time`.  After install().  No-op in the sync
+    // model (XERMU_GPU_MODEL=sync; no render thread then).
     void install_lag(DeviceEventQueue& q, const uint64_t* device_time) {
-        if (!renderer || !nv) return;
-        if (!Nv2aState::gpu_model_lag()) {
-            if (const char* e = getenv("XERMU_VK_RENDER_THREAD"); e && e[0] == '1')
-                xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_RENDER_THREAD=1 needs XERMU_GPU_MODEL=lag: off\n");
-            return;
-        }
+        if (!renderer || !nv || !Nv2aState::gpu_model_lag()) return;
         lag = std::make_unique<Nv2aLagModel>();
         // The puller is the CPU parser (step 2 above), also for Auto and
         // XERMU_PUSHER=gpu: the render thread's jobs run what the scanner
@@ -1002,7 +996,7 @@ struct PusherSync {
             // a C helper's or the IDE's stores): Executor::gpu_flush_inline.
             // A store into a page only vertex fetches read waits for the
             // parses only (the vertex arena copies the arrays there);
-            // arena off (the default): for the jobs, GPU work included.
+            // arena off (XERMU_VK_VERTEX_ARENA=0): for the jobs, GPU work included.
             void (*flush_parse)(void*) = nullptr;
             if (renderer->vertex_arena_on)
                 flush_parse = [](void* u) {
@@ -1032,7 +1026,7 @@ struct PusherSync {
                 renderer->note_reads = reads_exec;
                 renderer->defer_drain = true;
             }
-            xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s%s\n",
+            xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=0: off)%s%s\n",
                         set_flush ? "" : "; no RAM watch: stores do not wait for it",
                         renderer->defer_drain ? "; deferred render end" : "");
         }

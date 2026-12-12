@@ -570,7 +570,7 @@ struct Nv2aState {
     // Counters only (render-thread design S0, nv2a_s0_stats.hpp).
     Nv2aS0Stats s0;
 
-    // The lag model (XERMU_GPU_MODEL=lag; render-thread design slice S1;
+    // The lag model (the default; XERMU_GPU_MODEL=sync: off; render-thread design slice S1;
     // Nv2aLagModel in nv2a_vk_frame.hpp installs these hooks).  The pusher
     // starts at every guest PUT write and stall release, at that device
     // time, and its guest-visible effects are committed a fixed lag later
@@ -578,9 +578,8 @@ struct Nv2aState {
     // sync model (DMA_GET reads, idle polls, HLT, write flushes) then read
     // committed state only.  A guest write of the pusher's own registers
     // (GET, PUSH0 / PUSH1, DMA_PUSH, SUBROUTINE, the flip counters) is a
-    // barrier: the pending effects are committed first.  Default (sync,
-    // XERMU_GPU_MODEL unset or =sync): the hooks stay null and nothing
-    // here changes.
+    // barrier: the pending effects are committed first.  The sync model
+    // (XERMU_GPU_MODEL=sync): the hooks stay null and nothing here changes.
     // INPUT_REG: a guest write of the pusher's registers (enabling it, moving
     // GET), which can start it as a kick does.
     enum PusherInput : uint32_t { INPUT_KICK, INPUT_REL_INTR, INPUT_REL_FIFO, INPUT_INCREMENT, INPUT_REG };
@@ -602,7 +601,7 @@ struct Nv2aState {
     // HLE scheduler's GPU wait advances to it.
     uint64_t lag_next_due = ~0ull;
     static bool gpu_model_lag() {
-        static const bool on = [] { const char* e = getenv("XERMU_GPU_MODEL"); return e && strcmp(e, "lag") == 0; }();
+        static const bool on = [] { const char* e = getenv("XERMU_GPU_MODEL"); return !(e && strcmp(e, "sync") == 0); }();
         return on;
     }
 

@@ -1335,7 +1335,7 @@ struct App {
             pusher_sync.end_slice_user = sys.exec.get();
             pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
             pusher_sync.install_write_flush(*sys.exec);
-            pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // XERMU_GPU_MODEL=lag
+            pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // (XERMU_GPU_MODEL=sync: off)
         }
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }

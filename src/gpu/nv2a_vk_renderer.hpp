@@ -956,7 +956,7 @@ struct Nv2aVkRenderer {
     // Watch the RAM pages of the textures each batch's draws sample
     // (Nv2aTexCache::watch_sources; PusherSync::install_write_flush).
     bool watch_draw_reads = false;
-    // The vertex arena (nv2a_vertex_arena.hpp; XERMU_VK_VERTEX_ARENA=1: on):
+    // The vertex arena (nv2a_vertex_arena.hpp; XERMU_VK_VERTEX_ARENA=0: off):
     // with the CPU parser on imported RAM, each batch's vertex arrays are
     // copied when it has been parsed and its draws fetch from the copy.  The
     // arena follows each state slot's state (slot_size); with it off only

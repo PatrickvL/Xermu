@@ -1,6 +1,6 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// nv2a_vertex_arena.hpp — the vertex arena (XERMU_VK_VERTEX_ARENA=1, default
+// nv2a_vertex_arena.hpp — the vertex arena (default on, XERMU_VK_VERTEX_ARENA=0:
 // off; with the CPU parser): a batch's vertex array bytes, copied out of guest
 // RAM when the batch has been parsed, before its raster passes are recorded.
 // The draws then fetch their array attributes from the copy
@@ -47,12 +47,10 @@ struct Nv2aVertexArena {
     static constexpr uint32_t DS_DRAW_KIND = 126, DS_FIRST = 127;
     static constexpr uint32_t SCRATCH_DW = 0x200000 / 4, MAX_SCRATCH = 1u << 20;
 
-    // XERMU_VK_VERTEX_ARENA=1 turns it on; off, the draws read guest RAM.
-    // (Off by default until the render-end drain goes: until then it moves
-    // the CPU's waits from stores to commits instead of removing them.)
+    // On unless XERMU_VK_VERTEX_ARENA=0 (off: the draws read guest RAM).
     static bool on_from_env() {
         const char* e = std::getenv("XERMU_VK_VERTEX_ARENA");
-        return e && e[0] == '1';
+        return !(e && e[0] == '0');
     }
 
     struct Stats {
