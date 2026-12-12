@@ -875,6 +875,7 @@ bool Nv2aVkRenderer::create_render_target() {
         // Portable path: the pixel lock bits (cleared once, at first use;
         // every holder releases its bit).  R32_UINT storage atomics are
         // guaranteed.
+        surf_res.valid = false;
         if (make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2, rt_width, 0) &&
             make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0) &&
             (caps.interlock ||
@@ -2007,6 +2008,64 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     return true;
 }
 
+void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c) {
+    uint32_t n = c->dirty_count;
+    if (n > PfifoControlBlock::MAX_DIRTY) { surf_res.valid = false; return; }
+    // (The batch's own surface stores: the list's last entries.)
+    if (c->dispatch[0] && c->dispatch[1]) n -= std::min(n, c->batch_zeta[3] ? 2u : 1u);
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint64_t lo = c->dirty[i * 2], hi = lo + c->dirty[i * 2 + 1];
+        for (int s = 0; s < 2; ++s)
+            if (lo < surf_res.hi[s] && surf_res.lo[s] < hi) { surf_res.valid = false; return; }
+    }
+}
+
+bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
+    // (XERMU_CLIP_SCISSOR=0: draws may change the targets outside the clip
+    // rectangle, where the store writes nothing back.)
+    static const bool on = [] { const char* s = getenv("XERMU_CLIP_SCISSOR"); return !(s && s[0] == '0'); }();
+    // The batch's surfaces: the load's extent (from offset 0 to the clip
+    // rectangle's end; pitch-linear only), and what else it depends on.
+    const uint32_t* bs = c->batch_surface;
+    const uint32_t* bz = c->batch_zeta;
+    const uint32_t fmt = bs[2] & 0xFu, x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
+    const bool linear = ((bs[2] >> 8) & 0xFu) != 2u;
+    const uint32_t bpp = fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
+    const uint32_t key[11] = { bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bz[0], bz[1], bz[2], bz[3] };
+    uint32_t lo[2] = { bs[0], bz[0] }, hi[2] = { bs[0], bz[0] };
+    if (x1 && y1) {
+        hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
+        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * (bz[2] == 1u ? 2u : 4u);
+    }
+    const auto& w = texcache.ram_watch;
+    const bool usable = on && linear && render_scale <= 1 && texcache.use_watch && w.watched && w.gen && c->dispatch[0] && c->dispatch[1] &&
+                        hi[0] <= ram_bytes && hi[1] <= ram_bytes;
+    bool resident = usable && surf_res.valid && std::memcmp(key, surf_res.key, sizeof key) == 0;
+    if (resident) {
+        size_t g = 0;
+        for (int s = 0; s < 2 && resident; ++s)
+            for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s] && resident; p += 0x1000u)
+                resident = w.gen(w.user, p) == surf_res.gens[g++];
+    }
+    resident ? ++surf_res.skipped : ++surf_res.loaded;
+    // From here: what this batch's load (or the resident targets) holds,
+    // while a store to their RAM bumps its pages' generations: every page
+    // watched now (the batch's surfaces are, watch_sources), else none.
+    surf_res.valid = usable;
+    if (!usable) return resident;
+    std::memcpy(surf_res.key, key, sizeof key);
+    surf_res.gens.clear();
+    for (int s = 0; s < 2; ++s) {
+        surf_res.lo[s] = lo[s];
+        surf_res.hi[s] = hi[s];
+        for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s]; p += 0x1000u) {
+            if (!w.watched(w.user, p)) { surf_res.valid = false; return resident; }
+            surf_res.gens.push_back(w.gen(w.user, p));
+        }
+    }
+    return resident;
+}
+
 // One pusher iteration, all GPU-driven: parse until the end of a batch,
 // then load the batch's surface, draw, store the surface.  When the parser
 // found nothing to draw it zeroes the dispatch and draw counts.
@@ -2018,6 +2077,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     const VkDeviceSize ctl_off = slot_off + GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
+    if (parse || !range) surf_res.valid = false;   // (GPU-parsed: its RAM writes unknown here)
 
     profiler.mark(cmd, iteration, 0);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
@@ -2073,7 +2133,12 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     }
     profiler.mark(cmd, iteration, P::CLEAR + 1);
 
-    if (surface_load) {
+    if (surface_load && range && load_resident) {
+        // Resident (surface_resident): only the drawn rows start empty, as
+        // the load would leave them (ROWS_DRAWN_DW, surface.comp.glsl).
+        vkCmdFillBuffer(cmd, sbuf, slot_off + GpuBufferLayout::VS_PROGRAM_OFFSET + 0x10000, 4 * 4096, 0);
+        barrier_all(cmd);
+    } else if (surface_load) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
         pc = { SURFACE_LOAD, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
@@ -2876,6 +2941,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
+            load_resident = load && surface_resident(c);
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
@@ -2887,6 +2953,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }, store && !slotted, taken, &r);
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
+        if (gpu_fault::device_lost()) surf_res.valid = false;
         if (!slotted || gpu_fault::device_lost()) {
             s0_cause = NW_BATCH_END;
             drain();   // (a lost device ends the loop early)
@@ -2990,6 +3057,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), ram_mirror, ram_bytes, frame_id, guest_ram);
             else
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
+            if (surf_res.valid) surface_resident_writes(ctl());
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
             if (state_slots > 1) slot_sync.wrote(state_slot, cpu_parser.written);
             if (measure_cpu)

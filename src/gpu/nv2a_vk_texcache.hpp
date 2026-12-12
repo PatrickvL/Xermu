@@ -82,6 +82,8 @@ struct Nv2aTexCache {
         void* user = nullptr;
         void (*watch)(void* user, uint32_t pa, uint32_t size) = nullptr;
         uint32_t (*gen)(void* user, uint32_t pa) = nullptr;
+        // Whether a store to the page now bumps its generation (watched).
+        bool (*watched)(void* user, uint32_t pa) = nullptr;
         // Pages draws read (watch_sources(); Executor::watch_gpu_reads).
         void (*watch_gpu)(void* user, uint32_t pa, uint32_t size) = nullptr;
         // Pages only vertex fetches read, copied at the parse (the vertex
@@ -102,6 +104,7 @@ struct Nv2aTexCache {
         w.user = &exec;
         w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
         w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
+        w.watched = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_watched(pa); };
         w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };
         w.watch_vtx = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_vertex_reads(pa, size); };
         w.gpu_kind = [](void* u, uint32_t pa, uint32_t size, uint32_t kind) { static_cast<Exec*>(u)->note_gpu_kind(pa, size, kind); };

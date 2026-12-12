@@ -241,19 +241,29 @@ void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     run_program(min(start, 135u));
 }
 
-// Record RAM written by the GPU (copied back when RAM is a mirror).
-void mark_dirty(uint start, uint size) {
+// Record RAM written by the GPU (copied back when RAM is a mirror).  A
+// range equal to the list's last one is not listed again, but for the
+// batch's surface stores at its end (mark_surface_dirty): those are the
+// list's last entries then (the renderer's surface residency).
+void append_dirty(uint start, uint size) {
     uint n = gpu.data[CTL_DIRTY_COUNT];
-    if (n > 0u && n <= MAX_DIRTY &&
-        gpu.data[CTL_DIRTY + (n - 1u) * 2u] == start &&
-        gpu.data[CTL_DIRTY + (n - 1u) * 2u + 1u] == size)
-        return;
     if (n < MAX_DIRTY) {
         gpu.data[CTL_DIRTY + n * 2u] = start;
         gpu.data[CTL_DIRTY + n * 2u + 1u] = size;
     }
     gpu.data[CTL_DIRTY_COUNT] = n + 1u;
 }
+
+void mark_dirty(uint start, uint size) {
+    uint n = gpu.data[CTL_DIRTY_COUNT];
+    if (n > 0u && n <= MAX_DIRTY &&
+        gpu.data[CTL_DIRTY + (n - 1u) * 2u] == start &&
+        gpu.data[CTL_DIRTY + (n - 1u) * 2u + 1u] == size)
+        return;
+    append_dirty(start, size);
+}
+
+void mark_surface_dirty(uint start, uint size) { append_dirty(start, size); }
 
 // ===================== Instance memory (RAMHT, DMA objects) ================
 
@@ -2520,11 +2530,11 @@ void parse_end() {
     gpu.data[CTL_BATCH_ZETA + 1u] = zpitch;
     gpu.data[CTL_BATCH_ZETA + 2u] = zk;
     gpu.data[CTL_BATCH_ZETA + 3u] = zeta ? 1u : 0u;
-    if (zeta) mark_dirty(zoff, surface_bytes(format, sr, zpitch, zk == 1u ? 2u : 4u));
+    if (zeta) mark_surface_dirty(zoff, surface_bytes(format, sr, zpitch, zk == 1u ? 2u : 4u));
     if (drawable) {
         uint bpp = surface_color_bpp(fmt);
         gpu.data[CTL_STAT_BATCHES] += 1u;
-        mark_dirty(color, surface_bytes(format, sr, pitch, bpp));
+        mark_surface_dirty(color, surface_bytes(format, sr, pitch, bpp));
     } else {
         gpu.data[CTL_DRAW_COUNT] = 0u;   // nothing to render onto
     }

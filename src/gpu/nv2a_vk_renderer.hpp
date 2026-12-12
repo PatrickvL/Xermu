@@ -1160,6 +1160,21 @@ public:
     void wait_gpu_mt(uint64_t serial);
     void wait_gpu_idle_mt() { if (const uint64_t s = gpu_deferred_serial.load(std::memory_order_acquire)) wait_gpu_mt(s); }
     struct DeferStats { uint64_t renders = 0, deferred = 0, drained = 0, refused = 0; } defer_stats;
+    // Surface residency (CPU-known batches, render scale 1): the render
+    // targets still hold what the last batch's store left, which the store
+    // made equal to what a load would read back.  The next batch on the same
+    // surfaces skips its load unless their RAM changed since: a CPU or host
+    // write (the pages' write generations, watched from before that batch's
+    // load), or another load, a RAM write there the parser listed (its
+    // dirty list, but for the batch's own surface stores at its end) or a
+    // GPU-parsed iteration in between (valid cleared).
+    struct SurfaceResidency {
+        bool     valid = false;
+        uint32_t key[11] = {};
+        uint32_t lo[2] = {}, hi[2] = {};   // colour, zeta RAM [lo, hi) (hi = lo: none)
+        std::vector<uint32_t> gens;        // their pages' write generations
+        uint64_t skipped = 0, loaded = 0;
+    } surf_res;
     std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
 private:
     // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
@@ -1168,6 +1183,13 @@ private:
     // of a batch's draws continues on the render targets).
     void record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse = true, bool raster_passes = true,
                           const DrawRange* range = nullptr, bool surface_load = true, bool surface_store = true);
+    // The CPU-known batch about to be recorded: whether its surfaces are
+    // resident (surf_res; its load is then skipped), and from it on the
+    // residency's watch and key.
+    bool surface_resident(const PfifoControlBlock* c);
+    // After a parse: a RAM write it listed there ends the residency.
+    void surface_resident_writes(const PfifoControlBlock* c);
+    bool load_resident = false;   // record_iteration: skip the load pass
     // The vertex pre-transform pass for a CPU-known range's draws; returns
     // whether it ran (else the range draws with the full vertex shader).
     bool record_vxf(VkCommandBuffer cmd, const DrawRange& range);

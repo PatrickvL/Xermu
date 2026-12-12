@@ -13,6 +13,10 @@
 //                 per-draw path).  One invocation per slot.
 // The zeta surface (Z16 or Z24S8, raw words in an R32UI target) is loaded
 // and stored only when a draw of the batch depth or stencil tests.
+// The store leaves the targets as its load would read them back (at render
+// scale 1: the renderer's surface residency then skips the next load of
+// the same surfaces): a written pixel's colour converted back from RAM, the
+// drawn flag cleared, a Z16 word's upper bits cleared.
 // One invocation per surface pixel; the batch's surface comes from the
 // control block (written by the parser), the dispatch size too.  With an
 // internal render scale s, surface pixel (x, y) covers the render target's
@@ -173,8 +177,13 @@ void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
         return;
     }
     uint v = imageLoad(zt, p).r;
-    if (bpp == 2u) ram_write16_masked(addr, v, 0xFFFFu);
-    else           ram_write32(addr, v);
+    if (bpp == 2u) {
+        ram_write16_masked(addr, v, 0xFFFFu);
+        // The target as a load would read it back (surface residency).
+        if (v > 0xFFFFu) imageStore(zt, p, uvec4(v & 0xFFFFu));
+    } else {
+        ram_write32(addr, v);
+    }
 }
 
 void main() {
@@ -246,5 +255,10 @@ void main() {
         else if (fmt == 6u) a = nv_a7_store(c.a);            // X1A7: X = 0
         else if (fmt == 7u) a = 0x80u | nv_a7_store(c.a);    // X1A7: X = 1
         ram_write32(addr, (a << 24) | (c.r << 16) | (c.g << 8) | c.b);
+    }
+    if (s == 1u) {
+        vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
+        if (surface_drawn_flag(fmt)) f.a = 0.0;
+        imageStore(rt, p, f);
     }
 }
