@@ -233,6 +233,52 @@ void test_gpu_guard_hot() {
     touch(0x300000u);
 }
 
+// The renderer's RAM mirror in copy mode (Executor::ram_copy_changed): only
+// the pages written since the last copy, through any thread; no GPU flush.
+void test_ram_copy_changed() {
+    std::printf("Executor: the RAM mirror copies the pages written since its last copy\n");
+    auto exec = std::make_unique<Executor>();
+    exec->xbox = true;
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct State { int flushes = 0; std::vector<uint32_t> pages; } st;
+    exec->gpu_flush_wanted = [](void*) { return true; };
+    exec->gpu_flush = [](void* user) { ++static_cast<State*>(user)->flushes; };
+    exec->gpu_flush_user = &st;
+    const uint32_t pages = exec->ram_size >> 12;
+    std::vector<uint32_t> gen(pages, 0);
+    auto copy = [](void* user, uint32_t first, uint32_t count) {
+        for (uint32_t n = first; n < first + count; ++n) static_cast<State*>(user)->pages.push_back(n);
+    };
+    exec->ram_copy_changed(gen.data(), pages, true, copy, &st);
+    check(st.pages.size() == pages, "first: all pages");
+    st.pages.clear();
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    check(st.pages.empty(), "nothing written: nothing copied");
+    std::memcpy(exec->phys + 0x123010u, "\x11\x11\x11\x11", 4);   // (a host store: faults, lifts)
+    std::thread t([&] { std::memcpy(exec->phys + 0x200FFEu, "\x22\x22\x22\x22", 4); });   // across two pages
+    t.join();
+    exec->gpu_flush_before_store(0x123010u, 4u);
+    check(st.flushes == 0, "a mirror-watched page: no GPU flush");
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    check(st.pages == std::vector<uint32_t>({0x123u, 0x200u, 0x201u}), "the written pages, only");
+    st.pages.clear();
+    exec->watch_gpu_reads(0x300000u, 0x10u);
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    check(st.pages.empty(), "a watch of its own on a page: not a write");
+    std::memcpy(exec->phys + 0x300000u, "\x33", 1);   // (lifts the GPU's watch)
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    check(st.pages == std::vector<uint32_t>({0x300u, 0x300u}), "a GPU-read page lifted: copied while not watched");
+    check(!exec->ram_write_watched(0x300000u), "and not watched by the mirror (no GPU flush)");
+    st.pages.clear();
+    exec->rearm_gpu_reads();
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    exec->ram_copy_changed(gen.data(), pages, false, copy, &st);
+    check(st.pages == std::vector<uint32_t>({0x300u}), "watched again by the GPU: once more, then tracked");
+}
+
 }  // namespace
 
 int main() {
@@ -241,6 +287,7 @@ int main() {
     test_gpu_write_guards();
     test_gpu_read_serials();
     test_gpu_guard_hot();
+    test_ram_copy_changed();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");
     return 0;

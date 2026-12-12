@@ -452,6 +452,37 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
     protect_views_run(run_first, run_count, false);
 }
 
+void Executor::ram_copy_changed(uint32_t* gen, uint32_t pages, bool all,
+                                void (*copy)(void* user, uint32_t first, uint32_t count), void* user) {
+    pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
+    auto changed = [&](uint32_t n) {
+        return all || ram_watched_[n].load(std::memory_order_relaxed) != RAM_WATCHED ||
+               ram_write_gen_[n].load(std::memory_order_relaxed) != gen[n];
+    };
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    for (uint32_t n = 0; n < pages;) {
+        if (!changed(n)) { ++n; continue; }
+        uint32_t end = n + 1;
+        while (end < pages && changed(end)) ++end;
+        // Watched (protected) first, then copied: a store after the
+        // protection bumps the page's generation and is copied next time.
+        // Not a page the GPU reads: watching it would make its stores wait
+        // for the GPU (gpu_read_watched), which the guest may see.  Those
+        // stay as they are and are copied again next time (gen - 1), until
+        // their own watch tracks them.
+        uint32_t run_first = 0, run_count = 0;
+        for (uint32_t m = n; m < end; ++m) {
+            const bool gpu = ram_gpu_full_[m].load(std::memory_order_relaxed) || ram_gpu_read_[m].load(std::memory_order_relaxed);
+            if (!gpu) watch_ram_pages_locked(m, m, run_first, run_count);
+            const uint32_t g = ram_write_gen_[m].load(std::memory_order_acquire);
+            gen[m] = gpu && ram_watched_[m].load(std::memory_order_relaxed) != RAM_WATCHED ? g - 1 : g;
+        }
+        protect_views_run(run_first, run_count, false);
+        copy(user, n, end - n);
+        n = end;
+    }
+}
+
 void Executor::watch_gpu_vertex_reads(uint32_t pa, uint32_t size) {
     if (!size || pa >= ram_size) return;
     if (size > ram_size - pa) size = ram_size - pa;

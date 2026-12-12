@@ -461,7 +461,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         const bool store_probe = exec->ram_store_probe && ram_pa != ~0u && exec->ram_write_watched(ram_pa);
         if (exec->gpu_flush_inline) {
             // (A host wait only, Executor::gpu_flush_inline: no trace exit.)
-            if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
+            if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->gpu_read_watched(ram_pa) && exec->on_cpu_thread() &&
                 exec->gpu_flush_wanted(exec->gpu_flush_user)) {
                 exec->watch_fault_flush.fetch_add(1, std::memory_order_relaxed);
                 // (A page only vertex fetches read: they copy it at the parse.
@@ -476,7 +476,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
                                           ram_pa, 1);
                 }
             }
-        } else if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
+        } else if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->gpu_read_watched(ram_pa) && exec->on_cpu_thread() &&
                    !tl_smc_step.exec) {
             auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
             const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;

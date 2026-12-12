@@ -482,6 +482,8 @@ struct Nv2aVkRenderer {
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
     uint8_t*         ram_mirror     = nullptr;         // mapped mirror (copy mode)
+    std::vector<uint32_t> mirror_gen;                  // (copy mode: the pages' write generations at their last copy)
+    uint64_t         mirror_pages_copied = 0;
     uint8_t*         guest_ram      = nullptr;         // attached emulator RAM
     uint32_t         ram_bytes      = 0;               // guest RAM size (power of two)
     bool             ram_imported   = false;           // ram_buffer aliases guest_ram

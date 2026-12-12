@@ -535,6 +535,7 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     ram_buffer = VK_NULL_HANDLE;
     ram_memory = VK_NULL_HANDLE;
     ram_mirror = nullptr;
+    mirror_gen.clear();
     ram_imported = false;
     guest_ram = nullptr;
     ram_bytes = 0;
@@ -1774,12 +1775,12 @@ void Nv2aVkRenderer::destroy() {
         const SlotStats& t = slot_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] state slots %u: batches %llu (parsed while the GPU rastered "
                     "the previous one: %llu); waits for the GPU by cause: RAM write %llu, RAM read %llu, zpass %llu, "
-                    "texture hash %llu, host images %llu, slot reuse %llu; synced %llu MB\n", state_slots,
+                    "texture hash %llu, host images %llu, slot reuse %llu; synced %llu MB; RAM mirror copied %llu MB\n", state_slots,
                     (unsigned long long)t.batches, (unsigned long long)t.overlapped,
                     (unsigned long long)t.drain_ram_write, (unsigned long long)t.drain_ram_read,
                     (unsigned long long)t.drain_zpass, (unsigned long long)t.drain_texcache_ram,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
-                    (unsigned long long)(slot_sync.synced_bytes >> 20));
+                    (unsigned long long)(slot_sync.synced_bytes >> 20), (unsigned long long)(mirror_pages_copied >> 8));
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
@@ -1917,9 +1918,19 @@ void Nv2aVkRenderer::set_overlay(const Overlay& o) {
     ctl_written(v, sizeof ctl()->overlay);
 }
 
+// Copy mode: the pages written since the last sync (Executor::ram_copy_changed),
+// or all of RAM without an executor's watch.
 void Nv2aVkRenderer::sync_ram_to_gpu() {
-    if (ram_mirror && guest_ram)
-        memcpy(ram_mirror, guest_ram, ram_bytes);
+    if (!ram_mirror || !guest_ram) return;
+    const auto& w = texcache.ram_watch;
+    if (!w.copy_changed) { memcpy(ram_mirror, guest_ram, ram_bytes); return; }
+    const bool all = mirror_gen.size() != ram_bytes >> 12;
+    if (all) mirror_gen.assign(ram_bytes >> 12, 0);
+    w.copy_changed(w.user, mirror_gen.data(), uint32_t(mirror_gen.size()), all, [](void* u, uint32_t first, uint32_t count) {
+        auto* r = static_cast<Nv2aVkRenderer*>(u);
+        memcpy(r->ram_mirror + (size_t(first) << 12), r->guest_ram + (size_t(first) << 12), size_t(count) << 12);
+        r->mirror_pages_copied += count;
+    }, this);
 }
 
 // The vertex pre-transform pass: each stream vertex of the range's draws

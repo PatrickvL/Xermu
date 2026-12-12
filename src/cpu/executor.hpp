@@ -808,6 +808,18 @@ struct Executor {
     // protected).  A cache keeps the generations of its pages and re-checks
     // only what changed.  Thread-safe.
     void watch_ram_writes(uint32_t pa, uint32_t size);
+    // A host copy of RAM (the NV2A renderer's mirror without
+    // VK_EXT_external_memory_host): the pages [0, pages) written since
+    // gen[n] was taken (all with `all`) are watched again (not as GPU reads),
+    // gen[n] updated, and passed to copy(user, first_page, count) in runs.
+    void ram_copy_changed(uint32_t* gen, uint32_t pages, bool all,
+                          void (*copy)(void* user, uint32_t first, uint32_t count), void* user);
+    // Watched for a reader on the GPU: a store waits for its pending work.
+    bool gpu_read_watched(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return ram_write_watched(pa) && (ram_gpu_full_[n].load(std::memory_order_relaxed) ||
+                                         ram_gpu_read_[n].load(std::memory_order_relaxed));
+    }
     uint32_t ram_write_gen(uint32_t pa) const {
         const uint32_t n = pa >> 12;
         return n < RAM_PAGES ? ram_write_gen_[n].load(std::memory_order_acquire) : 0;
@@ -916,7 +928,7 @@ struct Executor {
         if (!gpu_flush_wanted || !size) return;
         bool any = false, full = !gpu_flush_parse;
         for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
-            if (ram_write_watched(p)) {
+            if (gpu_read_watched(p)) {
                 any = true;
                 if (!gpu_page_vertex_only(p)) { full = true; break; }
             }
@@ -925,12 +937,12 @@ struct Executor {
             gpu_flush_parse(gpu_flush_user);
             // (A parse may have found a page read by the GPU after all.)
             for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
-                if (ram_write_watched(p) && !gpu_page_vertex_only(p)) { full = true; break; }
+                if (gpu_read_watched(p) && !gpu_page_vertex_only(p)) { full = true; break; }
         }
         if (full) {
             uint32_t kind = 0;
             for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
-                if (ram_write_watched(p) && (p >> 12) < RAM_PAGES) kind |= ram_gpu_kind_[p >> 12].load(std::memory_order_relaxed);
+                if (gpu_read_watched(p) && (p >> 12) < RAM_PAGES) kind |= ram_gpu_kind_[p >> 12].load(std::memory_order_relaxed);
             gpu_flush_timed(kind, pa, size);
         }
     }

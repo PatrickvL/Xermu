@@ -90,6 +90,9 @@ struct Nv2aTexCache {
         // (Statistics: what the GPU reads there, 1 surface, 2 texture or
         // palette, 4 vertex array on RAM; Executor::note_gpu_kind.)
         void (*gpu_kind)(void* user, uint32_t pa, uint32_t size, uint32_t kind) = nullptr;
+        // (The renderer's RAM mirror: Executor::ram_copy_changed.)
+        void (*copy_changed)(void* user, uint32_t* gen, uint32_t pages, bool all,
+                             void (*copy)(void*, uint32_t, uint32_t), void* copy_user) = nullptr;
     };
     RamWatch ram_watch;
     bool use_watch = true;
@@ -102,6 +105,8 @@ struct Nv2aTexCache {
         w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };
         w.watch_vtx = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_vertex_reads(pa, size); };
         w.gpu_kind = [](void* u, uint32_t pa, uint32_t size, uint32_t kind) { static_cast<Exec*>(u)->note_gpu_kind(pa, size, kind); };
+        w.copy_changed = [](void* u, uint32_t* gen, uint32_t pages, bool all, void (*copy)(void*, uint32_t, uint32_t),
+                            void* cu) { static_cast<Exec*>(u)->ram_copy_changed(gen, pages, all, copy, cu); };
         return w;
     }
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;
