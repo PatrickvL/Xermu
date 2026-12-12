@@ -1130,8 +1130,8 @@ private:
     uint64_t slot_serial_[MAX_STATE_SLOTS] = {};      // each state slot's last submission
     bool zpass_pending_ = false;                      // a queued batch counts ZPASS pixels
 public:
-    // XERMU_VK_DEFER_DRAIN=1 (the render thread's lag model sets this, see
-    // Nv2aLagModelT::install): a CPU-parser render() ends without waiting
+    // Deferred render end (the render thread's lag model sets this, see
+    // Nv2aLagModelT::install; XERMU_VK_DEFER_DRAIN=0: off): a CPU-parser render() ends without waiting
     // for its GPU work.  Its batches parse into state slots 1.. only, so
     // slot 0, the current one between renders, is never in flight; the RAM
     // pages the queued work writes (clears, surface stores) are handed to

@@ -935,7 +935,7 @@ struct Executor {
         }
     }
     // Pages the GPU writes with its work still running (the NV2A renderer's
-    // deferred render end, XERMU_VK_DEFER_DRAIN=1): no access through any
+    // deferred render end; XERMU_VK_DEFER_DRAIN=0: off): no access through any
     // view until that work is done.  Any thread's access faults, waits for
     // the GPU (gpu_guard_wait) and lifts the guard (gpu_guard_fault); a host
     // write (prepare_host_write, gpu_flush_before_store) does the same

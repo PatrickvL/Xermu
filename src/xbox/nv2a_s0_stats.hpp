@@ -121,7 +121,7 @@ struct Nv2aS0Stats {
         RT_STORE,     // a CPU-thread store into a RAM-watched page while jobs are pending
         RT_RDI,       // a PGRAPH RDI access (the parser's vertex constants)
         RT_STORE_VTX, // a store into a page only vertex fetches read: its parse (the vertex arena)
-        RT_GPU,       // GPU work a render left running (XERMU_VK_DEFER_DRAIN=1): a store, barrier or RDI write
+        RT_GPU,       // GPU work a render left running (deferred render end): a store, barrier or RDI write
         RT_GUARD,     // the same: an access (any thread) to a page that work writes (Executor::guard_gpu_writes)
         RT_N
     };

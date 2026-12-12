@@ -527,11 +527,11 @@ struct Nv2aLagModelT {
     }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
-    // XERMU_VK_DEFER_DRAIN=1 (with the render thread): render() leaves its
-    // GPU work in flight (Nv2aVkRenderer::defer_drain).
+    // With the render thread: render() leaves its GPU work in flight
+    // (Nv2aVkRenderer::defer_drain).  XERMU_VK_DEFER_DRAIN=0: off.
     static bool defer_drain_from_env() {
         const char* e = getenv("XERMU_VK_DEFER_DRAIN");
-        return e && e[0] == '1';
+        return !(e && e[0] == '0');
     }
     // CPU thread: the GPU work the renders left in flight is done (after
     // sync(): the jobs that left it).
@@ -1018,8 +1018,8 @@ struct PusherSync {
                     if (m->r->vertex_arena_on) m->sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
-            // XERMU_VK_DEFER_DRAIN=1: renders leave their GPU work in
-            // flight.  A store into a page it reads waits for it too (after
+            // Deferred render end (XERMU_VK_DEFER_DRAIN=0: off): renders
+            // leave their GPU work in flight.  A store into a page it reads waits for it too (after
             // the jobs); the pages it writes are guarded against every
             // access (Executor::guard_gpu_writes, Nv2aLagModelT::guard_wait).
             const bool defer = Nv2aLagModel::defer_drain_from_env() && set_flush && set_guard;
@@ -1045,12 +1045,12 @@ struct PusherSync {
                 renderer->guard_writes = guard_exec;
                 renderer->note_reads = reads_exec;
                 renderer->defer_drain = true;
-            } else if (Nv2aLagModel::defer_drain_from_env()) {
+            } else if (const char* e = getenv("XERMU_VK_DEFER_DRAIN"); e && e[0] == '1') {
                 xlog::print(xlog::Level::warning, "[nv2a] XERMU_VK_DEFER_DRAIN=1 needs the RAM watch: off\n");
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s%s\n",
                         set_flush ? "" : "; no RAM watch: stores do not wait for it",
-                        renderer->defer_drain ? "; deferred render end (XERMU_VK_DEFER_DRAIN=1)" : "");
+                        renderer->defer_drain ? "; deferred render end (XERMU_VK_DEFER_DRAIN=0: off)" : "");
         }
     }
     // A barrier (a capture): the pending effects commit now (the render
