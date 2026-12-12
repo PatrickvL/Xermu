@@ -569,23 +569,25 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     // own.  Not the emulator's view: its code pages are made read-only for
     // SMC detection, and the import (an i915 userptr on Mesa anv) pins its
     // pages for writing, so the first GPU access to it lost the device.
-    // XERMU_VK_IMPORT=0 forces copy mode.
+    // XERMU_VK_IMPORT=0 forces copy mode.  (Copy mode keeps the view: the
+    // GPU's writes go back to RAM through it, as they land on imported RAM:
+    // write_back_dirty.)
     const char* import_env = getenv("XERMU_VK_IMPORT");
     const bool import_off = import_env && *import_env == '0';
 #ifdef _WIN32
     // Windows: a view of the pagefile-backed section behind guest RAM (RAM
     // at offset 0), mapped by us, outside the fastmem window.
     (void)backing_fd;
-    if (backing_section && !import_off && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT)
+    if (backing_section)
         import_view = MapViewOfFile(static_cast<HANDLE>(backing_section), FILE_MAP_ALL_ACCESS, 0, 0, size);
 #else
     (void)backing_section;
-    if (backing_fd >= 0 && !import_off && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT) {
+    if (backing_fd >= 0) {
         void* v = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, backing_fd, 0);
         if (v != MAP_FAILED) import_view = v;
     }
 #endif
-    if (import_view) {
+    if (import_view && !import_off && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT) {
         VkMemoryHostPointerPropertiesEXT hp = {};
         hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
         VkResult r = vkGetMemoryHostPointerPropertiesEXT(
@@ -624,12 +626,6 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
                 ram_buffer = VK_NULL_HANDLE;
             }
         }
-#ifdef _WIN32
-        if (!ram_imported) UnmapViewOfFile(import_view);
-#else
-        if (!ram_imported) munmap(import_view, size);
-#endif
-        if (!ram_imported) import_view = nullptr;
     }
 
     // 2. Fallback: a mirror, synced around each render.
@@ -2231,19 +2227,23 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     profiler.mark(cmd, iteration, P::STORE + 1);
 }
 
+// Copy mode: the GPU's writes to RAM.  Through our own view of RAM when
+// there is one: no write watch or code page protection meets them, as on
+// imported RAM, and the mirror's copies stay current (sync_ram_to_gpu).
 void Nv2aVkRenderer::write_back_dirty() {
     if (!ram_mirror || !guest_ram) return;
+    uint8_t* const ram = import_view ? static_cast<uint8_t*>(import_view) : guest_ram;
     PfifoControlBlock* c = ctl();
     if (c->dirty_count > PfifoControlBlock::MAX_DIRTY) {
         // Overflow: everything (the guest did not run meanwhile).
-        memcpy(guest_ram, ram_mirror, ram_bytes);
+        memcpy(ram, ram_mirror, ram_bytes);
         return;
     }
     for (uint32_t i = 0; i < c->dirty_count; ++i) {
         uint32_t start = c->dirty[i * 2], size = c->dirty[i * 2 + 1];
         if (start >= ram_bytes) continue;
         size = std::min(size, ram_bytes - start);
-        memcpy(guest_ram + start, ram_mirror + start, size);
+        memcpy(ram + start, ram_mirror + start, size);
     }
 }
 
