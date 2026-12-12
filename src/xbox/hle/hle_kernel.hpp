@@ -2114,28 +2114,30 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
+        const uint32_t fsb = exec.ctx.fs_base;
+        // An asynchronous read returns STATUS_PENDING and completes (data,
+        // status block, event, APC) at `ready` (hle_complete_dvd_reads).
+        auto pend_read = [&](uint64_t ready) {
+            uint32_t event = 0;
+            if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end()) {
+                event = it->second;
+                mem.wr32(event + 4, 0);      // NtReadFile clears the caller's event
+            }
+            heap->pending_reads.push_back({ready, off, fsb, handle, buf, len, iosb, event, arg(2), arg(3)});
+            set_iosb(iosb, io::ST_PENDING, 0);
+            return finish(io::ST_PENDING, 8);
+        };
         if (is_read && heap->dvd_mech && heap->device_clock && (!len || gok(exec, buf, len))) {
             // Drive timing: a synchronous read of the title media waits for
             // the drive (the call retries, as a wait does, until the data is
-            // in); an asynchronous one returns STATUS_PENDING and completes
-            // when it is (hle_complete_dvd_reads).
-            const uint32_t fsb = exec.ctx.fs_base;
+            // in); an asynchronous one pends until it is.
             const uint64_t now = *heap->device_clock;
             auto pend = heap->io_ready_at.find(fsb);
             if (pend == heap->io_ready_at.end()) {
                 HleFs::DvdExtent ext;
                 if (fs.dvd_extent(handle, off, len, ext)) {
                     const uint64_t ready = hle_dvd_drive_ready(*heap, ext, now);
-                    if (!ext.synchronous) {
-                        uint32_t event = 0;
-                        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end()) {
-                            event = it->second;
-                            mem.wr32(event + 4, 0);      // NtReadFile clears the caller's event
-                        }
-                        heap->pending_reads.push_back({ready, off, fsb, handle, buf, len, iosb, event, arg(2), arg(3)});
-                        set_iosb(iosb, io::ST_PENDING, 0);
-                        return finish(io::ST_PENDING, 8);
-                    }
+                    if (!ext.synchronous) return pend_read(ready);
                     if (ready > now) pend = heap->io_ready_at.emplace(fsb, ready).first;
                 }
             }
@@ -2149,6 +2151,13 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 heap->io_ready_at.erase(pend);
             }
         }
+        // An asynchronous unbuffered read of any other file (the hard disk):
+        // the disk driver queues it, so it pends too and completes at the
+        // next scheduling step.  (Steel Battalion: Line of Contact polls the
+        // OVERLAPPED of such a ReadFile only after ERROR_IO_PENDING.)
+        if (is_read && heap->device_clock && len && gok(exec, buf, len))
+            if (const HleFs::Handle* f = fs.get(handle); f && f->unbuffered && !f->synchronous && !f->dir)
+                return pend_read(*heap->device_clock);
         if (len && (!buf || !gok(exec, buf, len))) status = INVALID_PARAMETER;
         else status = hle_file_span_io(exec, fs, is_read, handle, buf, len, off, done);
         complete_io(iosb, status, done);
