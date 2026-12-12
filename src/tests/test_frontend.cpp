@@ -22,6 +22,7 @@
 #include "frontend/patch_db.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
+#include "frontend/input_script.hpp"
 #include "xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/present_params.hpp"
@@ -1400,6 +1401,74 @@ static void test_patch_db(const std::filesystem::path& base) {
     CHECK(!pdb::remove_source(root.string(), "../x", err));
 }
 
+// Input scripts (input_script.hpp): what the recorder writes the parser
+// reads back to the same pad at the same guest times; the older press lines.
+static void test_input_script(const std::filesystem::path& dir) {
+    xbox::XboxPadInput s1{}, s2{}, s3{};
+    s1.buttons = xbox::XPAD_START | xbox::XPAD_DPAD_LEFT;
+    s1.analog[0] = 200;
+    s1.thumb[0] = -12345;
+    s2 = s1;
+    s2.buttons = xbox::XPAD_DPAD_LEFT;
+    s2.analog[7] = 17;
+    s2.thumb[3] = 32767;
+    const std::string stem = (dir / "Some_Game").string();
+    const std::string path = input_record_unused_path(stem);
+    CHECK(path == stem + ".txt");
+    {
+        InputRecorder r;
+        CHECK(r.open(path, "# header\n# " + std::string(300, 'x') + "\n"));   // a long comment line
+        r.record(1000, s3);            // no change: nothing written
+        r.record(2'500'123, s1);
+        r.record(4'000'000, s2);
+        r.record(5'000'001, s3);
+    }
+    CHECK(input_record_unused_path(stem) == stem + "_2.txt");
+    InputRecorder again;
+    CHECK(!again.open(path, ""));     // never over an existing file
+    std::ifstream in(path);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("2500.123:a=200\n") != std::string::npos);
+    CHECK(text.find("2500.123:lx=-12345\n") != std::string::npos);
+    CHECK(text.find("4000:start=0\n") != std::string::npos);
+    CHECK(text.find("5000.001:left=0\n") != std::string::npos);
+
+    InputScript sc;
+    std::string err;
+    CHECK(sc.load(path.c_str(), err));
+    auto same = [](const xbox::XboxPadInput& a, const xbox::XboxPadInput& b) {
+        return a.buttons == b.buttons && !memcmp(a.analog, b.analog, sizeof a.analog) && !memcmp(a.thumb, b.thumb, sizeof a.thumb);
+    };
+    xbox::XboxPadInput pad{};
+    sc.apply(2'500'122, 0, pad); CHECK(same(pad, s3));
+    sc.apply(2'500'123, 0, pad); CHECK(same(pad, s1));
+    sc.apply(3'999'999, 0, pad); CHECK(same(pad, s1));
+    sc.apply(4'000'000, 0, pad); CHECK(same(pad, s2));
+    sc.apply(5'000'001, 0, pad); CHECK(same(pad, s3));
+
+    // The press lines of older scripts: held for D ms (150) or N steps (10),
+    // on top of the = state.
+    InputScript p;
+    CHECK(p.add("1000:start:200"));
+    CHECK(p.add("1100:lx-"));
+    CHECK(p.add("1050:rt=10"));
+    CHECK(p.add("3:a", true));
+    CHECK(!p.add("10:lx"));           // a stick takes a value
+    CHECK(!p.add("10:lx+=5"));        // a direction is a press
+    CHECK(!p.add("10:nope"));
+    CHECK(!p.add("x:a"));
+    pad = {};
+    p.apply(1'100'000, 5, pad);
+    CHECK(pad.buttons == xbox::XPAD_START && pad.thumb[0] == -32768 && pad.analog[7] == 10 && pad.analog[0] == 255);
+    p.apply(1'250'000, 13, pad);
+    CHECK(pad.buttons == 0 && pad.thumb[0] == 0 && pad.analog[7] == 10 && pad.analog[0] == 0);
+
+    CHECK(input_record_name("/x/games/Zapper [!].7z") == "Zapper");
+    CHECK(input_record_name("/x/Gauntlet Dark Legacy [!].7z!/Gauntlet/default.xbe") == "Gauntlet_Dark_Legacy");
+    CHECK(input_record_name("/x/Halo 2/default.xbe") == "Halo_2");
+    CHECK(input_record_name("/x/Crazy Taxi 3.iso") == "Crazy_Taxi_3");
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -1427,6 +1496,7 @@ int main() {
     test_media_control();
     test_power_watch();
     test_ui_script();
+    test_input_script(dir);
     test_present_rect();
     test_hotkeys();
     test_netplay();

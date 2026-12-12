@@ -1,0 +1,261 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// input_script.hpp — controller 1 input scripts: what xermu_capture replays
+// (--input-script, --press, --press-ms) and what the frontend records
+// (XERMU_INPUT_RECORD, Settings > Record controller input).  One parser and
+// one writer for both.
+//
+// One event per line; blank lines and '#' comments are skipped:
+//   T:B[:D]   hold control B from guest millisecond T for D ms (default 150)
+//   T:B=V     from guest millisecond T on, control B reads V (until the next
+//             T:B= of it); what a recording writes, one line per change
+// T may carry a fraction: 1234.567 (µs; recordings stamp the exact device
+// time of the change).  The pad reads the = values with the presses on top.
+// B: a b x y black white lt rt (analog 0..255; a press: 255), up down left
+// right start back lthumb rthumb (0 / 1; a press: 1), lx ly rx ry (thumb
+// sticks, -32768..32767; = only), lx+ lx- ly+ ly- rx+ rx- ry+ ry- (a press
+// only: the stick fully deflected).
+// ---------------------------------------------------------------------------
+
+#include "xbox/usb.hpp"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace frontend {
+
+struct ScriptControl {
+    const char* name;
+    int8_t   analog;   // analog[] index, or -1
+    uint16_t button;   // XPAD_* bit, or 0
+    int8_t   thumb;    // thumb[] index, or -1
+    int8_t   dir;      // a stick direction (press only): +1 / -1; 0 otherwise
+};
+inline constexpr ScriptControl kScriptControls[] = {
+    {"a", 0, 0, -1, 0}, {"b", 1, 0, -1, 0}, {"x", 2, 0, -1, 0}, {"y", 3, 0, -1, 0},
+    {"black", 4, 0, -1, 0}, {"white", 5, 0, -1, 0}, {"lt", 6, 0, -1, 0}, {"rt", 7, 0, -1, 0},
+    {"up", -1, xbox::XPAD_DPAD_UP, -1, 0}, {"down", -1, xbox::XPAD_DPAD_DOWN, -1, 0},
+    {"left", -1, xbox::XPAD_DPAD_LEFT, -1, 0}, {"right", -1, xbox::XPAD_DPAD_RIGHT, -1, 0},
+    {"start", -1, xbox::XPAD_START, -1, 0}, {"back", -1, xbox::XPAD_BACK, -1, 0},
+    {"lthumb", -1, xbox::XPAD_LEFT_THUMB, -1, 0}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB, -1, 0},
+    {"lx", -1, 0, 0, 0}, {"ly", -1, 0, 1, 0}, {"rx", -1, 0, 2, 0}, {"ry", -1, 0, 3, 0},
+    {"lx+", -1, 0, 0, 1}, {"lx-", -1, 0, 0, -1}, {"ly+", -1, 0, 1, 1}, {"ly-", -1, 0, 1, -1},
+    {"rx+", -1, 0, 2, 1}, {"rx-", -1, 0, 2, -1}, {"ry+", -1, 0, 3, 1}, {"ry-", -1, 0, 3, -1},
+};
+inline constexpr int kScriptControlCount = int(sizeof kScriptControls / sizeof kScriptControls[0]);
+
+inline int32_t script_control_value(const ScriptControl& c, const xbox::XboxPadInput& p) {
+    if (c.analog >= 0) return p.analog[c.analog];
+    if (c.button) return (p.buttons & c.button) ? 1 : 0;
+    return p.thumb[c.thumb];
+}
+
+inline void script_control_set(const ScriptControl& c, int32_t v, xbox::XboxPadInput& p) {
+    if (c.analog >= 0) p.analog[c.analog] = uint8_t(std::clamp(v, 0, 255));
+    else if (c.button) p.buttons = uint16_t(v ? p.buttons | c.button : p.buttons & ~c.button);
+    else p.thumb[c.thumb] = int16_t(std::clamp(v, -32768, 32767));
+}
+
+// Fully pressed: 255, 1, or the stick at its end.
+inline void script_control_press(const ScriptControl& c, xbox::XboxPadInput& p) {
+    script_control_set(c, c.analog >= 0 ? 255 : c.button ? 1 : c.dir < 0 ? -32768 : 32767, p);
+}
+
+// "1234" or "1234.567" (ms) -> µs; false on anything else.
+inline bool script_parse_us(const std::string& s, uint64_t& us) {
+    if (s.empty() || !isdigit((unsigned char)s[0])) return false;
+    char* end = nullptr;
+    us = uint64_t(strtoull(s.c_str(), &end, 10)) * 1000;
+    if (*end == '.') {
+        uint64_t scale = 100;
+        for (++end; isdigit((unsigned char)*end); ++end, scale /= 10) us += uint64_t(*end - '0') * scale;
+    }
+    return *end == '\0';
+}
+
+// "1234" or "1234.567": µs as the ms the script format writes.
+inline std::string script_format_ms(uint64_t us) {
+    char b[32];
+    if (us % 1000) snprintf(b, sizeof b, "%llu.%03u", (unsigned long long)(us / 1000), unsigned(us % 1000));
+    else snprintf(b, sizeof b, "%llu", (unsigned long long)(us / 1000));
+    return b;
+}
+
+struct InputScript {
+    // A press from `at` for `len`: µs of guest time, or (--press) scheduler steps.
+    struct Press { uint64_t at, len; int8_t control; bool ms; };
+    struct Set { uint64_t at; int8_t control; int32_t value; };   // µs
+    std::vector<Press> presses;
+    std::vector<Set>   sets;      // in time order
+    size_t             next = 0;  // the first set not applied yet
+    xbox::XboxPadInput held;      // the sets applied so far
+
+    bool empty() const { return presses.empty() && sets.empty(); }
+
+    // One event: "T:B[:D]" or "T:B=V" (`steps`: --press, T and D in
+    // scheduler steps, D defaulting to 10; no = there).
+    bool add(const std::string& v, bool steps = false) {
+        const size_t c1 = v.find(':');
+        if (c1 == std::string::npos) return false;
+        const size_t eq = v.find('=', c1);
+        const size_t c2 = eq == std::string::npos ? v.find(':', c1 + 1) : std::string::npos;
+        const size_t name_end = eq != std::string::npos ? eq : c2;
+        const std::string name = v.substr(c1 + 1, name_end == std::string::npos ? std::string::npos : name_end - c1 - 1);
+        int control = -1;
+        for (int i = 0; i < kScriptControlCount; ++i)
+            if (name == kScriptControls[i].name) control = i;
+        if (control < 0) return false;
+        const ScriptControl& c = kScriptControls[control];
+        uint64_t at = 0;
+        if (steps) at = strtoull(v.substr(0, c1).c_str(), nullptr, 10);
+        else if (!script_parse_us(v.substr(0, c1), at)) return false;
+        if (eq != std::string::npos) {   // T:B=V
+            if (steps || c.dir) return false;
+            const Set s{at, int8_t(control), int32_t(strtol(v.c_str() + eq + 1, nullptr, 10))};
+            sets.insert(std::upper_bound(sets.begin(), sets.end(), s,
+                                         [](const Set& a, const Set& b) { return a.at < b.at; }), s);
+            return true;
+        }
+        if (c.thumb >= 0 && !c.dir) return false;   // lx etc.: values only
+        uint64_t len = steps ? 10 : 150'000;
+        if (c2 != std::string::npos) {
+            len = strtoull(v.c_str() + c2 + 1, nullptr, 10);
+            if (!steps) len *= 1000;
+        }
+        presses.push_back({at, len, int8_t(control), !steps});
+        return true;
+    }
+
+    // A script file; `err` names the bad line.
+    bool load(const char* path, std::string& err) {
+        std::ifstream f(path);
+        if (!f) { err = std::string("cannot read input script ") + path; return false; }
+        for (std::string v; std::getline(f, v);) {
+            while (!v.empty() && isspace((unsigned char)v.back())) v.pop_back();
+            if (!v.empty() && v[0] != '#' && !add(v)) {
+                err = "bad input script line: " + v;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The pad at guest time `now_us` (step `step`): the sets up to now, the
+    // presses held now on top.
+    void apply(uint64_t now_us, uint64_t step, xbox::XboxPadInput& pad) {
+        for (; next < sets.size() && sets[next].at <= now_us; ++next)
+            script_control_set(kScriptControls[sets[next].control], sets[next].value, held);
+        pad.buttons = held.buttons;
+        memcpy(pad.analog, held.analog, sizeof pad.analog);
+        memcpy(pad.thumb, held.thumb, sizeof pad.thumb);
+        for (const Press& p : presses) {
+            const uint64_t at = p.ms ? now_us : step;
+            if (at >= p.at && at - p.at < p.len) script_control_press(kScriptControls[p.control], pad);
+        }
+    }
+};
+
+// The writer: each change of the pad as T:B=V lines, flushed at once (a
+// crash keeps what was played).
+class InputRecorder {
+public:
+    InputRecorder() = default;
+    InputRecorder(const InputRecorder&) = delete;
+    InputRecorder& operator=(const InputRecorder&) = delete;
+    ~InputRecorder() { close(); }
+
+    // A new file at `path` with `header` (its lines '#' comments already).
+    bool open(const std::string& path, const std::string& header) {
+        close();
+        f_ = fopen(path.c_str(), "wx");   // never over an existing file
+        if (!f_) return false;
+        path_ = path;
+        last_ = xbox::XboxPadInput{};
+        fputs(header.c_str(), f_);
+        fflush(f_);
+        return true;
+    }
+    void close() {
+        if (f_) fclose(f_);
+        f_ = nullptr;
+    }
+    bool on() const { return f_ != nullptr; }
+    const std::string& path() const { return path_; }
+
+    // The pad at guest time `us`: a line per control that changed.
+    void record(uint64_t us, const xbox::XboxPadInput& pad) {
+        if (!f_) return;
+        bool any = false;
+        for (const ScriptControl& c : kScriptControls) {
+            if (c.dir) continue;
+            const int32_t v = script_control_value(c, pad);
+            if (v == script_control_value(c, last_)) continue;
+            fprintf(f_, "%s:%s=%d\n", script_format_ms(us).c_str(), c.name, int(v));
+            any = true;
+        }
+        last_ = pad;
+        if (any) fflush(f_);
+    }
+
+private:
+    FILE*              f_ = nullptr;
+    std::string        path_;
+    xbox::XboxPadInput last_;
+};
+
+// A recording's name for a title started from `path` (an archive, a disc
+// image, a folder or an XBE in one; "!/" inside an archive): the archive's,
+// image's or folder's name without " [!]", other than letters and digits
+// '_' (as perf/scripts/allgames_run.sh names its input scripts).
+inline std::string input_record_name(std::string path) {
+    if (const size_t bang = path.find("!/"); bang != std::string::npos) path.resize(bang);
+    while (!path.empty() && (path.back() == '/' || path.back() == '\\')) path.pop_back();
+    auto base = [&] { const size_t s = path.find_last_of("/\\"); return s == std::string::npos ? path : path.substr(s + 1); };
+    std::string name = base();
+    const size_t dot = name.find_last_of('.');
+    std::string ext = dot == std::string::npos ? "" : name.substr(dot);
+    for (char& ch : ext) ch = char(tolower((unsigned char)ch));
+    if (ext == ".xbe") {   // the folder it is in
+        const size_t s = path.find_last_of("/\\");
+        path.resize(s == std::string::npos ? 0 : s);
+        name = base();
+    } else if (ext == ".7z" || ext == ".zip" || ext == ".rar" || ext == ".iso" || ext == ".xiso") {
+        name.resize(dot);
+    }
+    if (const size_t tag = name.find(" [!]"); tag != std::string::npos) name.erase(tag, 4);
+    for (char& ch : name)
+        if (!isalnum((unsigned char)ch)) ch = '_';
+    return name.empty() ? "Xbox" : name;
+}
+
+// Where recordings go: perf/input in Xermu's per-user data folder (beside
+// hdd/ and patches/), where perf/scripts/allgames_run.sh looks for them.
+inline std::string input_record_dir() {
+#ifdef _WIN32
+    if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\xermu\\perf\\input";
+#elif defined(__APPLE__)
+    if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/Library/Application Support/xermu/perf/input";
+#else
+    if (const char* e = getenv("XDG_DATA_HOME"); e && *e) return std::string(e) + "/xermu/perf/input";
+    if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.local/share/xermu/perf/input";
+#endif
+    return "input";
+}
+
+// `stem` + ".txt", or the first of stem_2.txt, stem_3.txt, ... not there yet.
+inline std::string input_record_unused_path(const std::string& stem) {
+    std::string p = stem + ".txt";
+    for (int n = 2; FILE* f = fopen(p.c_str(), "r"); ++n) {
+        fclose(f);
+        p = stem + "_" + std::to_string(n) + ".txt";
+    }
+    return p;
+}
+
+} // namespace frontend

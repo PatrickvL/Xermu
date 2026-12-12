@@ -45,8 +45,11 @@
 //   scheduler step of the host-side kernel.  The same step number is about,
 //   not exactly, the same point in a title (CreateDevice: 84 frames under
 //   the kernel at step 1000, 93 under HLE).
-//     --input-script FILE  --press-ms values, one per line ('#' comments); the
-//                          XERMU_INPUT_SCRIPT environment variable names one too
+//     --input-script FILE  --press-ms values, one per line ('#' comments), and
+//                          T:B=V lines (from guest ms T on, control B reads V:
+//                          exact analog values, as the frontend records them;
+//                          frontend/input_script.hpp); the XERMU_INPUT_SCRIPT
+//                          environment variable names one too
 //     --press S:B[:N]      hold controller 1's button B from step S for N
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
@@ -91,6 +94,7 @@
 #include "gpu/vk_loader.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "tools/png_write.hpp"
+#include "frontend/input_script.hpp"
 #include "cpu/log.hpp"
 
 #include <volk.h>
@@ -121,66 +125,16 @@ struct Options {
     double guest_seconds = 0;     // --guest-seconds: device-time budget
     uint32_t progress = 0;        // --progress N
     bool ramfb = false;
-    // A press from step `step` for `len` steps, or (--press-ms, `ms`) from
-    // guest millisecond `step` for `len` ms of device time.
-    struct Press { uint32_t step, len; int analog; uint16_t buttons; bool ms = false; };
-    std::vector<Press> presses;   // scripted controller 1 input (--press)
+    frontend::InputScript input;  // scripted controller 1 input (--press, --press-ms, --input-script)
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
 };
 
-// "S:B[:N]" -> a press of button B at step S for N steps.
-bool parse_press(const std::string& v, Options::Press& p) {
-    static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
-        {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
-        {"lt", 6, 0}, {"rt", 7, 0},
-        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
-        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
-        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
-        {"lthumb", -1, xbox::XPAD_LEFT_THUMB}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB},
-        // Thumbsticks: analog 8 + 2 · axis (+1 for the negative direction).
-        {"lx+", 8, 0}, {"lx-", 9, 0}, {"ly+", 10, 0}, {"ly-", 11, 0},
-        {"rx+", 12, 0}, {"rx-", 13, 0}, {"ry+", 14, 0}, {"ry-", 15, 0},
-    };
-    const size_t c1 = v.find(':');
-    if (c1 == std::string::npos) return false;
-    const size_t c2 = v.find(':', c1 + 1);
-    const std::string name = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
-    p.step = uint32_t(strtoul(v.substr(0, c1).c_str(), nullptr, 10));
-    p.len = c2 == std::string::npos ? 10u : uint32_t(strtoul(v.substr(c2 + 1).c_str(), nullptr, 10));
-    for (const auto& b : kButtons)
-        if (name == b.name) { p.analog = b.analog; p.buttons = b.buttons; return true; }
-    return false;
-}
-
-// One --press-ms value: "T:B[:D]", D defaulting to 150 ms.
-bool add_press_ms(const std::string& v, Options& o) {
-    Options::Press p;
-    const bool dflt = v.find(':', v.find(':') + 1) == std::string::npos;
-    if (!parse_press(v, p)) return false;
-    p.ms = true;
-    if (dflt) p.len = 150;
-    o.presses.push_back(p);
-    return true;
-}
-
-// --input-script FILE (or XERMU_INPUT_SCRIPT): one --press-ms value per line,
-// blank lines and '#' comments skipped.
 bool load_input_script(const char* path, Options& o) {
-    FILE* f = fopen(path, "r");
-    if (!f) { fprintf(stderr, "cannot read input script %s\n", path); return false; }
-    char line[256];
-    bool ok = true;
-    while (ok && fgets(line, sizeof line, f)) {
-        std::string v = line;
-        while (!v.empty() && isspace((unsigned char)v.back())) v.pop_back();
-        if (!v.empty() && v[0] != '#' && !add_press_ms(v, o)) {
-            fprintf(stderr, "bad input script line: %s\n", v.c_str());
-            ok = false;
-        }
-    }
-    fclose(f);
-    return ok;
+    std::string err;
+    if (o.input.load(path, err)) return true;
+    fprintf(stderr, "%s\n", err.c_str());
+    return false;
 }
 
 bool parse_args(int argc, char** argv, Options& o) {
@@ -227,15 +181,13 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (!xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
         }
         else if (a == "--press-ms" && (v = next())) {
-            if (!add_press_ms(v, o)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
+            if (!o.input.add(v)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
         }
         else if (a == "--input-script" && (v = next())) {
             if (!load_input_script(v, o)) return false;
         }
         else if (a == "--press" && (v = next())) {
-            Options::Press p{};
-            if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
-            o.presses.push_back(p);
+            if (!o.input.add(v, true)) { fprintf(stderr, "bad --press %s\n", v); return false; }
         }
         else if (a == "--panel" && (v = next())) {
             const std::string pv = v;
@@ -771,20 +723,8 @@ int capture_main(int argc, char** argv) {
             }
             printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.tray_state());
         }
-        if (!opt.presses.empty()) {             // controller 1 as the script says
-            xbox::XboxPadInput& pad = sys.hw->pads[0];
-            pad.buttons = 0;
-            std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
-            std::fill(std::begin(pad.thumb), std::end(pad.thumb), int16_t(0));
-            const uint64_t now_ms = guest_ticks() * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
-            for (const auto& p : opt.presses) {
-                const uint64_t at = p.ms ? now_ms : step;
-                if (at < p.step || at >= uint64_t(p.step) + p.len) continue;
-                if (p.analog >= 8) pad.thumb[(p.analog - 8) / 2] = (p.analog & 1) ? int16_t(-32768) : int16_t(32767);
-                else if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
-                else pad.buttons |= p.buttons;
-            }
-        }
+        if (!opt.input.empty())                 // controller 1 as the script says
+            opt.input.apply(guest_ticks() * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND, step, sys.hw->pads[0]);
         bool alive;
         if (xkernel) {   // a kernel of its own: plain execution, real interrupts
             sys.exec->ctx.halted = false;
