@@ -187,6 +187,12 @@ public:
     }
     bool on() const { return f_ != nullptr; }
     const std::string& path() const { return path_; }
+    // A '#' comment line (`text` without the '#').
+    void comment(const std::string& text) {
+        if (!f_) return;
+        fprintf(f_, "# %s\n", text.c_str());
+        fflush(f_);
+    }
 
     // The pad at guest time `us`: a line per control that changed.
     void record(uint64_t us, const xbox::XboxPadInput& pad) {

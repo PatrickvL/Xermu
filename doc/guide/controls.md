@@ -133,6 +133,11 @@ menu or a scene:
   The header names the Xermu version and the settings, and ends with a
   `# replay:` line with the `xermu_capture` command that replays it with the
   same settings (`--input-script <file>`).
+- When the recorded title ends (another title started, Stop, Restart, or
+  Xermu closed), its last picture, without the menus, is saved next to the
+  recording as `<Title>.png`, and a line `# end: <guest ms> <Title>.png`
+  (`no picture` if it showed none) goes into the recording. A title that
+  switches to another XBE by itself goes on in the same recording.
 
 Limits: only controller 1 is recorded. A replay was checked to reach the
 same screen as the session it came from with the same Xermu build, under

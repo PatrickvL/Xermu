@@ -11,7 +11,9 @@ notices and the settings file.  The settings window's place (the right
 65 % over the title, translucent: a screenshot check; the whole window
 over the library), closing it over the library returns there, the restart
 confirmation, and networked play (forced: the menus don't pause, Pause is
-off).
+off).  Under HLE also input recording's end pictures: a title recorded,
+another launched over it, then Xermu quit; each recording gets its
+<stem>.png and a "# end:" line.
 
 usage: frontend_ui_test.py --xermu XERMU --sample DIR --work DIR [--xkernel KERNEL]
   DIR: a compiled sample folder (<Name>.xbe and media/).
@@ -244,6 +246,38 @@ def script(other, xkernel, work):
     return '\n'.join(lines) + '\n'
 
 
+def check_record_ends(xermu, work, d1, other):
+    """Recording on: launching another title and quitting save the
+    title's last picture next to each recording, with its end line."""
+    rec = os.path.join(work, 'rec')
+    lines = ['expect state running within 90', 'expect picture within 90', 'wait 2', f'launch {other}',
+             'expect disc Other within 90', 'expect picture within 90', 'wait 2', 'quit']
+    with open(os.path.join(work, 'record.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0',
+               XERMU_INPUT_RECORD=rec + '.txt')
+    cmd = [xermu, '--config', os.path.join(work, 'xermu.ini'), '--log-level', 'info', '--log-console',
+           '--windowed', '--ui-script', os.path.join(work, 'record.txt'), d1]
+    r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    if r.returncode != 0:
+        print('\n'.join(r.stdout.splitlines()[-40:]))
+        print(f'recording run: xermu exited with {r.returncode}')
+        return False
+    for stem in (rec, rec + '_2'):   # launched over, quit
+        png = stem + '.png'
+        with open(stem + '.txt') as f:
+            ends = [l.split() for l in f if l.startswith('# end:')]
+        if len(ends) != 1 or len(ends[0]) != 4 or ends[0][3] != os.path.basename(png):
+            print(f'{stem}.txt: end lines {ends}, expected one naming {os.path.basename(png)}')
+            return False
+        if not os.path.isfile(png) or os.path.getsize(png) == 0:
+            print(f'no {png}')
+            return False
+        w, h, _ = read_png(png)
+        print(f'recording end: {os.path.basename(png)} {w}x{h} at guest {ends[0][2]} ms')
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--xermu', required=True)
@@ -287,6 +321,8 @@ def main():
         return 1
     if not check_side_panel(os.path.join(a.work, 'base.png'), os.path.join(a.work, 'side.png')):
         print('the settings panel over the title is not the right 65 %, translucent')
+        return 1
+    if not a.xkernel and not check_record_ends(a.xermu, a.work, d1, other):
         return 1
     keep = os.environ.get('XERMU_UI_TEST_KEEP_SHOTS')
     if keep:   # the screenshots, for a look

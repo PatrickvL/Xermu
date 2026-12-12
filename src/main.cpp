@@ -88,6 +88,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -2556,7 +2557,7 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = "screenshot not written yet";
             return false;
         }
-        if (l.verb == "launch") { app.launch_xbe(l.arg); return true; }
+        if (l.verb == "launch") { app.ui.act.launch = l.arg; return true; }   // as the library does
         // expect WHAT ARGS
         const size_t sp = l.arg.find(' ');
         const std::string what = l.arg.substr(0, sp), arg = sp == std::string::npos ? "" : l.arg.substr(sp + 1);
@@ -3061,6 +3062,25 @@ int main(int argc, char** argv) {
     int stats_frames = 0;
     UiScreenshot user_shot;                    // the screenshot hotkey
     UiScreenshot script_shot;                  // the scripted test's "shot PATH" (the window with the UI)
+    // While recording input, a request that ends the title (another title,
+    // stop, restart) waits a frame: that frame, without the UI, is saved
+    // next to the recording as the title's last picture (quitting saves the
+    // frame it quits in), with a "# end:" line in the recording.
+    UiScreenshot end_shot;
+    std::optional<frontend::UiState::Actions> end_act;   // the request, carried out once the picture is taken
+    bool end_taken = false;
+    uint64_t end_us = 0;                                  // its guest time
+    auto end_line = [&](const std::string& what) {
+        app.recorder.comment("end: " + frontend::script_format_ms(end_us) + " " + what);
+    };
+    auto defer_end = [&](const frontend::UiState::Actions& a) {
+        if (end_act || !app.recorder.on() || app.state == AppState::Menu) return false;
+        if (a.launch.empty() && a.extra_boot < 0 && !a.stop_title && !a.force_stop && !a.restart &&
+            a.picked_kind != DIALOG_XBE && a.picked_kind != DIALOG_XISO)
+            return false;
+        end_act = a;
+        return true;
+    };
     while (!quit) {
         bool want_fullscreen = false;
         const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -3110,7 +3130,12 @@ int main(int argc, char** argv) {
                 app.gamepad_removed(event.gdevice.which);
                 break;
             case SDL_EVENT_DROP_FILE:
-                if (event.drop.data) app.dropped(event.drop.data);
+                if (event.drop.data) {
+                    frontend::UiState::Actions a;   // (picked as an XBE is a drop)
+                    a.picked_kind = DIALOG_XBE;
+                    a.picked_path = event.drop.data;
+                    if (!defer_end(a)) app.dropped(event.drop.data);
+                }
                 break;
             // The last input decides how the UI presents itself (frontend/ui.hpp).
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -3205,7 +3230,10 @@ int main(int argc, char** argv) {
                 std::swap(kind, g_dialog.kind);
                 path.swap(g_dialog.path);
             }
-            if (kind) app.picked(kind, path);
+            frontend::UiState::Actions a;
+            a.picked_kind = kind;
+            a.picked_path = path;
+            if (kind && !defer_end(a)) app.picked(kind, path);
         }
 
         // A title waiting for the renderer's pipelines: start it once they are.
@@ -3427,7 +3455,9 @@ int main(int argc, char** argv) {
         app.kbm_allowed = app.state == AppState::Running && !app.library_over_title && focused && !ui.rebind.active &&
                           (app.mouse_captured || !io.WantCaptureKeyboard);
 
-        // Requests from the UI.
+        // Requests from the UI (one that ends a recorded title after its last picture).
+        if (end_act && end_taken) { ui.act = std::move(*end_act); end_act.reset(); end_taken = false; }
+        else if (defer_end(ui.act)) ui.act = {};
         const auto& act = ui.act;
         if (act.settings_changed) app.mark_settings();
         audio_machine_notices(ui);
@@ -3590,8 +3620,14 @@ int main(int argc, char** argv) {
             else if (!user_shot.buffer) user_shot_now = true;
         }
 
+        bool end_now = false;
+        if (!end_taken && (end_act || quit)) {
+            end_taken = true;
+            end_now = app.recorder.on() && app.state != AppState::Menu;
+        }
+
         // ImGui overlay on top of scanout.
-        if (!user_shot_now) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+        if (!user_shot_now && !end_now) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
         vkCmdEndRenderPass(cmd);
         ++frame_number;
@@ -3613,6 +3649,17 @@ int main(int argc, char** argv) {
             if (user_shot.path.empty() || !record_screenshot(vk, user_shot, cmd, img_idx)) {
                 discard_screenshot(vk, user_shot);
                 ui.notify("Screenshot failed: cannot create the screenshots folder or buffer");
+            }
+        }
+        if (end_now) {
+            end_us = app.sys.hw ? (app.rec_base_ticks + std::atomic_ref<uint64_t>(app.sys.hw->device_time).load(std::memory_order_relaxed)) *
+                                      1'000'000 / xbox::DEVICE_TICKS_PER_SECOND : 0;
+            std::string png = app.recorder.path();
+            if (png.size() > 4 && png.compare(png.size() - 4, 4, ".txt") == 0) png.resize(png.size() - 4);
+            end_shot.path = png + ".png";
+            if (!(has_display && vk.swapchain_readable && record_screenshot(vk, end_shot, cmd, img_idx))) {
+                discard_screenshot(vk, end_shot);
+                end_line("no picture");
             }
         }
         vkEndCommandBuffer(cmd);
@@ -3677,6 +3724,16 @@ int main(int argc, char** argv) {
             app.log(((ok ? "[ui] Screenshot saved: " : "[ui] Screenshot FAILED: ") + user_shot.path).c_str());
             ui.notify(ok ? "Screenshot saved: " + user_shot.path : "Screenshot failed: " + user_shot.path);
             user_shot.recorded = false;
+        }
+        if (end_shot.recorded && end_shot.buffer) {
+            bool ok;
+            {
+                std::lock_guard<std::mutex> g(app.gpu_lock);
+                ok = write_screenshot(vk, end_shot);
+            }
+            end_shot.recorded = false;
+            end_line(ok ? frontend::path_to_utf8(frontend::path_from_utf8(end_shot.path).filename()) : "no picture");
+            app.log(((ok ? "[ui] The title's last picture: " : "[ui] The title's last picture FAILED: ") + end_shot.path).c_str());
         }
 
         vk.current_frame = (fi + 1) % VulkanContext::FRAMES;
