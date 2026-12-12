@@ -566,7 +566,8 @@ open build/Xermu.app</pre></div>
       <h3>First start</h3>
       <p>Xermu opens on a title library and suggests folders to scan. Drop an <code>.xbe</code>,
          a title folder, a disc image or an archive on the window to start it. The last title is one key press
-         away.</p>
+         away. The scan follows sub-folders to any depth; titles whose file or archive is gone are
+         dimmed, and Xermu offers to remove them from the library.</p>
       <p>Xermu is also written to be used from a gamepad: hold <kbd>Back</kbd> + <kbd>Start</kbd>
          for a second, or press <kbd>Guide</kbd>, for the menu. On a Steam Deck, add Xermu as a
          non-Steam game; in Gaming Mode it is meant to start fullscreen with a larger interface
@@ -593,11 +594,14 @@ open build/Xermu.app</pre></div>
     <p>Work in progress, with no releases yet. Releases for end users wait until Xermu runs
        faster than the real console, is fully accurate, and runs every title out of the box.</p>
     <p>In headless runs with scripted controller input, these titles reach gameplay with
-       graphics and sound in HLE mode: AMF Xtreme Bowling 2006, Blowout, Crazy Taxi 3,
-       Gauntlet: Dark Legacy, Gunvalkyrie, Halo: Combat Evolved, Kabuki Warriors, Midtown
-       Madness 3, Namco Museum 50th Anniversary, Rayman Arena, Smashing Drive, The Elder
-       Scrolls III: Morrowind, The Simpsons: Road Rage, Turok: Evolution, Ultra Bust-A-Move and
-       Zapper. Many still run below real-time speed; speed and timing are the focus now.</p>
+       graphics and sound in HLE mode: AMF Bowling 2004, AMF Xtreme Bowling 2006, Bass Trophy
+       Fishing 2007, Black, Blowout, Burnout Revenge, Crazy Taxi 3, Doom 3, Ford Racing 2,
+       Fuzion Frenzy, Gauntlet: Dark Legacy, Grooverider: Slot Car Thunder, Gunvalkyrie,
+       Half-Life 2, Halo: Combat Evolved, IHRA Drag Racing 2004, Kabuki Warriors, Midtown
+       Madness 3, Mojo!, Namco Museum 50th Anniversary, Otogi: Myth of Demons, Pure Pinball,
+       Rayman Arena, Smashing Drive, The Elder Scrolls III: Morrowind, The Simpsons: Road Rage,
+       Turok: Evolution, Ultra Bust-A-Move and Zapper. Many still run below real-time speed;
+       speed and timing are the focus now.</p>
     <p>Guest timing under the guest kernels follows a Pentium III cycle table (not yet
        calibrated against hardware); it cut Zapper's host time for 20 guest seconds under the
        open kernel from 252 to 17&nbsp;s. The console's eject, disc swap and power buttons, the
