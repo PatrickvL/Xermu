@@ -921,6 +921,9 @@ struct Nv2aVkRenderer {
     // not rendered and occlusion reports count no pixels.  Default true.
     bool raster = true;
     void destroy();
+    // A renderer dropped without destroy() (a failed boot) must still stop its threads.
+    ~Nv2aVkRenderer() { stop_threads(); }
+    void stop_threads();
     // The GPU-side machine state (pusher control block, PGRAPH method
     // registers, vertex program and constants, draw records) as at power-on.
     // The device must be idle.

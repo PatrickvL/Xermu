@@ -1752,12 +1752,16 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     return cmd_slots[SUBMIT_SLOTS - 1] && slot_fences[SUBMIT_SLOTS - 1];
 }
 
-void Nv2aVkRenderer::destroy() {
-    // The builds first: they use the device and write the pipeline handles.
+void Nv2aVkRenderer::stop_threads() {
     for (std::thread& t : pipeline_threads)
         if (t.joinable()) t.join();
     pipeline_threads.clear();
     fs_stop();
+}
+
+void Nv2aVkRenderer::destroy() {
+    // The builds first: they use the device and write the pipeline handles.
+    stop_threads();
     if (!device) return;
     profiler.destroy();
     if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
