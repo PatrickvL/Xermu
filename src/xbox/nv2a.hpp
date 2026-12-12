@@ -592,6 +592,12 @@ struct Nv2aState {
     // guest's idle waits test is not verified on hardware, design H1), and
     // CACHE1_STATUS does not read idle.
     bool lag_busy = false;
+    // The pusher's own GET meanwhile (ahead of the register by the pending
+    // runs): what DMA_GET reads.  The fetch is at the input's device time, so
+    // GET, the fetch pointer on hardware, has moved there; D3D patches a
+    // fence slot in the push buffer only while GET reads far enough before
+    // it (Smashing Drive waited for a trap from a slot already fetched).
+    uint32_t lag_get = 0;
     // The device time the next pending effects commit at (~0: none): the
     // HLE scheduler's GPU wait advances to it.
     uint64_t lag_next_due = ~0ull;
@@ -1367,6 +1373,7 @@ struct Nv2aState {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (pull0_stopped) return stalled_get();
+        if (lag_busy) return lag_get;
         if (pusher_sync && !pusher_syncing && put < get && !pusher_input) {
             s0.runs_by_cause[Nv2aS0Stats::GET_WRAP].add();
             pusher_syncing = true;

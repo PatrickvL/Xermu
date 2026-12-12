@@ -662,6 +662,7 @@ struct Nv2aLagModelT {
     void update_busy() {
         Nv2aState& n = *nv;
         n.lag_busy = !pending.empty();
+        n.lag_get = get;
         n.lag_next_due = pending.empty() ? ~0ull : pending.front().due;
         if (n.lag_busy) n.pfifo_regs[pfifo::CACHE1_STATUS / 4] = 0;
     }
