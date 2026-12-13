@@ -1331,41 +1331,60 @@ struct Nv2aState {
     }
 
     // CACHE1 with the puller stopped (CACHE1_PULL0 access disabled by the guest): the
-    // pusher goes on fetching into CACHE1 and stalls when it is full, with
-    // CACHE1_STATUS reporting full (nxdk_low_level_nv2a_tests pfifo CACHE1 Depth).  The
+    // pusher goes on fetching into CACHE1 and stalls when it is full.  On hardware
+    // (nxdk_low_level_nv2a_tests pfifo CACHE1 Depth) words reach CACHE1 in 8-byte
+    // aligned pairs, a pair is only taken if CACHE1 then holds at most 127 method data
+    // entries (headers are not entries), so a stalled batch holds 127 entries when its
+    // header is 8-byte aligned and 126 otherwise, and CACHE1 never reads full.  The
     // parser does not run meanwhile (run_gpu_pusher); what the fetcher would have
-    // reached is computed from the push buffer: up to PULL_STOP_CACHE1_DEPTH method data
-    // dwords, stopping at a JUMP / CALL / RETURN (not modelled).  The depth is a guess:
-    // the hardware's is not measured yet.
-    static constexpr uint32_t PULL_STOP_CACHE1_DEPTH = 128;
+    // reached is computed from the push buffer, stopping at a JUMP / CALL / RETURN (not
+    // modelled).  CACHE1_PUT and DMA_STATE's method count follow it.
+    static constexpr uint32_t PULL_STOP_CACHE1_DEPTH = 127;
     bool pull0_stopped = false;
-    uint32_t stall_key_get = ~0u, stall_key_put = ~0u, stall_get = 0;
-    bool stall_full = false;
+    uint32_t stall_key_get = ~0u, stall_key_put = ~0u, stall_get = 0, stall_dma_state = 0;
     void pull0_written(uint32_t val) {
         pull0_stopped = !(val & 1);
         stall_key_get = stall_key_put = ~0u;
-        if (!pull0_stopped) idle_sync_put = idle_sync_get = 0xFFFFFFFFu;   // run the parser again
+        if (!pull0_stopped) {
+            idle_sync_put = idle_sync_get = 0xFFFFFFFFu;   // run the parser again
+            pfifo_regs[pfifo::CACHE1_GET / 4] = pfifo_regs[pfifo::CACHE1_PUT / 4];   // the puller drains CACHE1
+        }
     }
-    // GET as the stalled fetcher reports it (and whether CACHE1 is full).
+    // GET as the stalled fetcher reports it.
     uint32_t stalled_get() {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4], get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (get == stall_key_get && put == stall_key_put) return stall_get;
-        uint32_t pos = get, entries = 0;
         const uint32_t base = resolve_dma_base();
         auto word = [&](uint32_t g) {
             uint32_t v = 0;
             if (pramin_ram && ram_bytes) memcpy(&v, pramin_ram + ((base + g) & (ram_bytes - 1) & ~3u), 4);
             return v;
         };
-        while (pos != put && entries < PULL_STOP_CACHE1_DEPTH) {
-            const uint32_t hdr = word(pos);
-            if ((hdr & 0xE0000003u) == 0x20000000u || (hdr & 3u) == 1u || (hdr & 3u) == 2u) break;   // JUMP / CALL / RETURN
-            uint32_t count = (hdr >> 18) & 0x7FF;
-            pos += 4;
-            while (count > 0 && pos != put && entries < PULL_STOP_CACHE1_DEPTH) { pos += 4; ++entries; --count; }
+        uint32_t pos = get, entries = 0, left = 0, hdr = 0;
+        for (bool jump = false; pos != put && !jump;) {
+            uint32_t p = pos, e = entries, l = left, h = hdr;
+            for (const uint32_t pair_end = (pos | 4u) + 4u; p != pair_end && p != put; p += 4) {
+                if (l) { --l; ++e; continue; }
+                h = word(p);
+                if ((h & 0xE0000003u) == 0x20000000u || (h & 3u) == 1u || (h & 3u) == 2u) { jump = true; break; }   // JUMP / CALL / RETURN
+                l = (h >> 18) & 0x7FF;
+            }
+            if (e > PULL_STOP_CACHE1_DEPTH) break;   // the pair does not fit
+            pos = p; entries = e; left = l; hdr = h;
         }
-        stall_key_get = get; stall_key_put = put; stall_get = pos; stall_full = entries >= PULL_STOP_CACHE1_DEPTH;
+        stall_key_get = get; stall_key_put = put; stall_get = pos;
+        // DMA_STATE: METHOD_TYPE [0] (non-increasing), METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT [28:18].
+        stall_dma_state = left ? (left << 18) | (hdr & 0xE000u) | (hdr & 0x1FFCu) | ((hdr >> 30) == 2u ? 1u : 0u) : 0u;
+        if (entries)
+            pfifo_regs[pfifo::CACHE1_PUT / 4] = (pfifo_regs[pfifo::CACHE1_GET / 4] + entries * 4) & 0x3FCu;
         return pos;
+    }
+    // CACHE1_STATUS from CACHE1's PUT and GET entry indices [9:2]: LOW_MARK EMPTY (bit 4)
+    // only when they are equal, HIGH_MARK FULL (bit 8) only at exactly 128 entries
+    // (nxdk_low_level_nv2a_tests pfifo CACHE1 Status Flags).
+    uint32_t cache1_status_from_put_get() const {
+        const uint32_t n = ((pfifo_regs[pfifo::CACHE1_PUT / 4] - pfifo_regs[pfifo::CACHE1_GET / 4]) >> 2) & 0xFFu;
+        return n == 0 ? pfifo::STATUS_IDLE : n == 128 ? 0x100u : 0u;
     }
 
     uint32_t get_for_cpu(bool user_area) {
@@ -1462,6 +1481,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         // pusher error stopped it), with the error code [31:29].
         if (r == pfifo::CACHE1_DMA_STATE) {
             const uint32_t error = nv->pfifo_regs[r / 4] & pfifo::DMA_STATE_ERROR;
+            if (nv->pull0_stopped && !error) { nv->stalled_get(); return nv->stall_dma_state; }
             bool busy = !error && (nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
                         (nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] !=
                          nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]);
@@ -1475,9 +1495,11 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
         if (r == pfifo::CACHE1_DMA_PUSH && nv->lag_busy) return nv->pfifo_regs[r / 4] | 0x10u;
-        if (r == pfifo::CACHE1_STATUS && nv->pull0_stopped) {
-            nv->stalled_get();
-            return nv->stall_full ? 0x100u : 0u;   // bit 8: full; none of empty / full while it holds fewer
+        if (r == pfifo::CACHE1_STATUS || r == pfifo::CACHE1_PUT) {
+            if (nv->pull0_stopped) nv->stalled_get();
+            // CACHE1 holds entries only while the puller is stopped or the guest moved PUT / GET.
+            if (nv->pull0_stopped || ((nv->pfifo_regs[pfifo::CACHE1_PUT / 4] ^ nv->pfifo_regs[pfifo::CACHE1_GET / 4]) & 0x3FCu))
+                return r == pfifo::CACHE1_PUT ? nv->pfifo_regs[r / 4] : nv->cache1_status_from_put_get();
         }
         if (r == pfifo::CACHE1_STATUS || r == pfifo::RUNOUT_STATUS || r == pfifo::CACHE1_DMA_PUSH)
             nv->sync_for_idle_poll(r == pfifo::CACHE1_STATUS   ? Nv2aS0Stats::POLL_CACHE1_STATUS

@@ -200,10 +200,43 @@ static void test_pfifo() {
     wr(nv, PFIFO + pfifo::CACHE1_PULL0, 0);
     wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, put);
     const uint32_t get = rd(nv, PFIFO + pfifo::CACHE1_DMA_GET);
-    check(get == start + 4 + Nv2aState::PULL_STOP_CACHE1_DEPTH * 4, "puller stopped: the pusher stalls after CACHE1_DEPTH entries");
-    check((rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x100) != 0, "puller stopped: CACHE1_STATUS full");
+    // Hardware (nxdk_low_level_nv2a_tests pfifo CACHE1 Depth): 127 entries behind an
+    // 8-byte aligned header, 126 behind an unaligned one; neither empty nor full.
+    auto cache1_entries = [&] {
+        return ((rd(nv, PFIFO + pfifo::CACHE1_PUT) - rd(nv, PFIFO + pfifo::CACHE1_GET)) >> 2) & 0xFFu;
+    };
+    check(get == start + 4 + 127 * 4, "puller stopped: the pusher stalls after 127 entries (aligned header)");
+    check(cache1_entries() == 127, "puller stopped: CACHE1 PUT - GET = 127 entries");
+    check(((rd(nv, PFIFO + pfifo::CACHE1_DMA_STATE) >> 18) & 0x7FF) == words - 127, "puller stopped: DMA_STATE method count");
+    check((rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x110) == 0, "puller stopped: CACHE1_STATUS neither empty nor full");
     wr(nv, PFIFO + pfifo::CACHE1_PULL0, 1);
     check(rd(nv, PFIFO + pfifo::CACHE1_DMA_GET) == start, "puller enabled again: GET is the parser's");
+    check(cache1_entries() == 0 && (rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x10), "puller enabled again: CACHE1 drained");
+    {
+        const uint32_t s4 = start + 4;   // an unaligned header
+        w32(s4, (words << 18) | 0x40000000u | 0x100);
+        wr(nv, PFIFO + pfifo::CACHE1_DMA_GET, s4);
+        wr(nv, PFIFO + pfifo::CACHE1_PULL0, 0);
+        wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, s4 + 4 + words * 4);
+        check(rd(nv, PFIFO + pfifo::CACHE1_DMA_GET) == s4 + 4 + 126 * 4 && cache1_entries() == 126,
+              "puller stopped: 126 entries behind an unaligned header");
+        wr(nv, PFIFO + pfifo::CACHE1_PULL0, 1);
+        wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, s4);
+        wr(nv, PFIFO + pfifo::CACHE1_DMA_GET, start);
+        w32(start, (words << 18) | 0x40000000u | 0x100);
+    }
+    // CACHE1_STATUS follows CACHE1 PUT / GET (Status Flags): empty only at 0 entries, full only at 128.
+    {
+        const uint32_t g = rd(nv, PFIFO + pfifo::CACHE1_GET);
+        bool ok = true;
+        for (uint32_t i = 0; i < 256; ++i) {
+            wr(nv, PFIFO + pfifo::CACHE1_PUT, (g + i * 4) & 0x3FCu);
+            const uint32_t st = rd(nv, PFIFO + pfifo::CACHE1_STATUS) & 0x110;
+            ok &= st == (i == 0 ? 0x10u : i == 128 ? 0x100u : 0u);
+        }
+        wr(nv, PFIFO + pfifo::CACHE1_PUT, g);
+        check(ok, "CACHE1_STATUS: empty only at PUT == GET, full only at 128 entries");
+    }
     // A short batch is fetched whole and does not read full.
     wr(nv, PFIFO + pfifo::CACHE1_PULL0, 0);
     wr(nv, PFIFO + pfifo::CACHE1_DMA_PUT, start + 4 + 16 * 4);
