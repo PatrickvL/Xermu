@@ -66,7 +66,7 @@ inline void setup_cpu_state(Executor& exec) {
     auto& ctx = exec.ctx;
 
     // Control registers.
-    ctx.cr0 = 0x80000021u;   // PE + NE + PG
+    ctx.cr0 = 0x80000031u;   // PE + ET + NE + PG
     ctx.cr3 = PAGE_DIR_PA;
     ctx.cr4 = 0x00000610u;   // PSE + OSFXSR + OSXMMEXCPT
 

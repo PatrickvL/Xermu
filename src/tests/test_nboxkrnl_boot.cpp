@@ -104,7 +104,7 @@ static bool test_cpu_state() {
         }
     };
 
-    check("CR0",    exec->ctx.cr0,         0x80000021u);
+    check("CR0",    exec->ctx.cr0,         0x80000031u);
     check("CR3",    exec->ctx.cr3,         nboxkrnl::PAGE_DIR_PA);
     check("CR4",    exec->ctx.cr4,         0x00000610u);
     check("ESP",    exec->ctx.gp[GP_ESP],  nboxkrnl::STACK_VA);

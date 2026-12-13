@@ -42,7 +42,7 @@ inline void xkernel_setup_2bl_state(Executor& exec) {
         pd[(xkernel::CONTIGUOUS_VA + pa) >> 22] = pa | 0xE3u;       // contiguous view
     }
     auto& ctx = exec.ctx;
-    ctx.cr0 = 0x80000021u;   // PE, NE, PG
+    ctx.cr0 = 0x80000031u;   // PE, ET, NE, PG
     ctx.cr3 = xkernel::PAGE_DIR_PA;
     ctx.cr4 = 0x00000610u;   // PSE, OSFXSR, OSXMMEXCPT
     ctx.cs_sel = 0x08;

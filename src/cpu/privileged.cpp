@@ -22,6 +22,7 @@
 #endif
 
 static constexpr uint32_t CR0_TS       = 0x00000008u;
+static constexpr uint32_t CR0_ET       = 0x00000010u;
 static constexpr uint32_t CR0_FPU_BITS = 0x0000000Eu;  // MP | EM | TS
 
 // ---------------------------------------------------------------------------
@@ -530,6 +531,8 @@ void Executor::handle_privileged() {
             if (cr && gp >= 0) {
                 const uint32_t old = *cr;
                 *cr = ctx.gp[gp];
+                // CR0.ET is hardwired to 1 on the P6 family.
+                if (ops[0].reg.value == ZYDIS_REGISTER_CR0) *cr |= CR0_ET;
                 // Flush TLB on CR3 write; invalidate all traces when a CR0 write
                 // changes a bit that emitted code depends on (CR0.PG is baked in
                 // at build time).  MP/EM/TS (0x0E) are not: kernels with lazy FPU

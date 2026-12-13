@@ -247,12 +247,20 @@
     ASSERT_EQ ecx, ebx                      ; 24 — CLTS cleared only TS
     xor  eax, eax
 
-; ========================= CPUID leaf 2 ====================================
-; Leaf 2 as an Xbox's (Emusyne hardware research, raddad772: sy_cpuid).
+; ========================= CPUID leaf 2 / CR0.ET ===========================
+; Leaf 2 as an Xbox's (Emusyne hardware research, raddad772: sy_cpuid); CR0.ET
+; reads 1 after a write that clears it (hardwired on the P6 family).
     mov  eax, 2
     cpuid
     ASSERT_EQ eax, 0x03020101               ; 25 — leaf 2 EAX
     ASSERT_EQ edx, 0x0C040841               ; 26 — leaf 2 EDX
+    mov  eax, cr0
+    mov  ebx, eax
+    and  eax, ~0x10
+    mov  cr0, eax
+    mov  ecx, cr0
+    and  ecx, 0x10
+    ASSERT_EQ ecx, 0x10                     ; 27 — CR0.ET stays set
     xor  eax, eax
 
 ; ========================= ALL PASSED =====================================

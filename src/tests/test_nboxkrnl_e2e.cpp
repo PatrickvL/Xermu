@@ -264,8 +264,8 @@ static bool test_e2e_mock_boot() {
     }
 
     // Verify CPU state.
-    if (sys.exec->ctx.cr0 != 0x80000021u) {
-        printf("  CR0 = 0x%08X (expected 0x80000021)\n", sys.exec->ctx.cr0);
+    if (sys.exec->ctx.cr0 != 0x80000031u) {
+        printf("  CR0 = 0x%08X (expected 0x80000031)\n", sys.exec->ctx.cr0);
         ok = false;
     }
 

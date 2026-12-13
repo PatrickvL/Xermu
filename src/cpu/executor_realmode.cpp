@@ -109,7 +109,7 @@ bool Executor::interpret_real_mode_boot() {
             if (b1 == 0x22) {
                 uint8_t modrm = fetch_byte(pa + 2);
                 uint8_t rm = modrm & 7;
-                ctx.cr0 = ctx.gp[rm];
+                ctx.cr0 = ctx.gp[rm] | 0x10u;   // ET: hardwired to 1 on the P6 family
                 eip += 3;
                 // If PE is now set, next instruction should be a far JMP.
                 continue;
