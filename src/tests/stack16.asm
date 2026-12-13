@@ -3,7 +3,8 @@
 ;
 ; PUSHFW / POPFW (66 9C / 66 9D), PUSH r16 / POP r16 (66 50+r / 66 58+r) and
 ; PUSH imm16 (66 6A / 66 68) move ESP by 2 and touch only the low word of
-; the guest stack.  They must not run on the host stack.
+; the guest stack.  They must not run on the host stack.  PUSHA / POPA
+; (66 60 / 66 61) move ESP by 16 and keep the registers' upper words.
 ; ===========================================================================
 
 %include "harness.inc"
@@ -67,7 +68,40 @@ ORG 0x1000
     ASSERT_EQ eax, 0x4321
     add esp, 2
 
-; === 5. Odd ESP: a 32-bit call / ret still pairs ===
+; === 5. PUSHA / POPA: eight words; POPA keeps the upper words ===
+; (GTA: Vice City brackets RDTSC with them and stores through [ESP+0x24],
+; its pointer above the 16 bytes; 32 bytes pushed overwrote an object.)
+    mov dword [esp-20], 0xDEADBEEF
+    mov eax, 0x11110001
+    mov ecx, 0x22220002
+    mov edx, 0x33330003
+    mov esi, 0x55550005
+    mov edi, 0x66660006
+    o16 pusha
+    mov ebp, ebx
+    sub ebp, esp
+    ASSERT_EQ ebp, 16
+    movzx ebp, word [esp+14]    ; AX first, at the top
+    ASSERT_EQ ebp, 0x0001
+    movzx ebp, word [esp+6]     ; SP as it was
+    xor bp, bx
+    ASSERT_EQ ebp, 0
+    movzx ebp, word [esp]       ; DI last, at the bottom
+    ASSERT_EQ ebp, 0x0006
+    mov ebp, [esp-4]            ; nothing written below
+    ASSERT_EQ ebp, 0xDEADBEEF
+    mov word [esp+14], 0x00AA   ; AX
+    mov word [esp+12], 0x00CC   ; CX
+    mov word [esp], 0x00DD      ; DI
+    o16 popa
+    ASSERT_EQ eax, 0x111100AA
+    ASSERT_EQ ecx, 0x222200CC
+    ASSERT_EQ edi, 0x666600DD
+    ASSERT_EQ esi, 0x55550005
+    mov eax, esp
+    ASSERT_EQ eax, ebx
+
+; === 6. Odd ESP: a 32-bit call / ret still pairs ===
     sub esp, 2
     call .leaf
     add esp, 2

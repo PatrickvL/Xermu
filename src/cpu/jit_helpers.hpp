@@ -66,8 +66,8 @@ void     pop16_reg_helper(GuestContext* ctx, uint32_t reg);
 void     pop_esp_helper(GuestContext* ctx);
 
 // Complex instruction helpers.
-void     pushad_helper(GuestContext* ctx);
-void     popad_helper(GuestContext* ctx);
+void     pushad_helper(GuestContext* ctx, uint32_t size);   // size 4: PUSHAD, 2: PUSHA
+void     popad_helper(GuestContext* ctx, uint32_t size);
 void     enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting);
 void     xlatb_helper(GuestContext* ctx);
 void     rdtsc_helper(GuestContext* ctx, uint32_t pre);  // pre: the trace's cycles before it

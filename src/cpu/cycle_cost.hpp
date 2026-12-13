@@ -822,7 +822,8 @@ inline uint32_t estimate_cycles(ZydisMnemonic mn) {
     case ZYDIS_MNEMONIC_IN:     case ZYDIS_MNEMONIC_OUT:  return 1;   // the bus time is charged as I/O cost
     case ZYDIS_MNEMONIC_PUSHFD: case ZYDIS_MNEMONIC_PUSHF:  return 3;
     case ZYDIS_MNEMONIC_POPFD:  case ZYDIS_MNEMONIC_POPF:   return 8;
-    case ZYDIS_MNEMONIC_PUSHAD: case ZYDIS_MNEMONIC_POPAD:  return 8;
+    case ZYDIS_MNEMONIC_PUSHAD: case ZYDIS_MNEMONIC_POPAD:
+    case ZYDIS_MNEMONIC_PUSHA:  case ZYDIS_MNEMONIC_POPA:   return 8;
     case ZYDIS_MNEMONIC_ENTER:  return 12;
     case ZYDIS_MNEMONIC_CALL:   return 2;    // indirect and far forms
     case ZYDIS_MNEMONIC_RET:    return 2;    // RET imm16

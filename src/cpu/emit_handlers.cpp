@@ -732,14 +732,15 @@ bool emit_handler_push_imm(Emitter& e, const ZydisDecodedInstruction& insn,
 }
 
 // ---------------------------------------------------------------------------
-// emit_handler_pushad — PUSHAD: push all 8 GP regs onto guest stack.
+// emit_handler_pushad — PUSHAD / PUSHA: push all 8 GP regs (PUSHA: their words) onto guest stack.
 // ---------------------------------------------------------------------------
-bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& insn,
                          const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                          GuestContext* /*ctx*/, bool save_flags) {
     if (save_flags) emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_imm(e, insn.operand_width / 8);
     emit_call_abs(e, reinterpret_cast<void*>(pushad_helper));
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
@@ -748,14 +749,15 @@ bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 }
 
 // ---------------------------------------------------------------------------
-// emit_handler_popad — POPAD: pop all 8 GP regs from guest stack (skip ESP).
+// emit_handler_popad — POPAD / POPA: pop all 8 GP regs (POPA: their words) from guest stack (skip ESP).
 // ---------------------------------------------------------------------------
-bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                         GuestContext* /*ctx*/, bool save_flags) {
     if (save_flags) emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_imm(e, insn.operand_width / 8);
     emit_call_abs(e, reinterpret_cast<void*>(popad_helper));
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);

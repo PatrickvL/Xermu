@@ -484,23 +484,24 @@ void pop16_reg_helper(GuestContext* ctx, uint32_t reg) {
 }
 
 // ---------------------------------------------------------------------------
-// PUSHAD / POPAD helpers.
+// PUSHAD / POPAD helpers; `size` 2: PUSHA / POPA (66 60 / 66 61), the
+// registers' low words.
 // ---------------------------------------------------------------------------
 
-void pushad_helper(GuestContext* ctx) {
+void pushad_helper(GuestContext* ctx, uint32_t size) {
     // EAX ECX EDX EBX (original) ESP EBP ESI EDI, at decreasing addresses.
-    uint32_t frame[8];
-    for (int i = 0; i < 8; ++i) frame[7 - i] = ctx->gp[i];
-    const uint32_t esp = ctx->gp[GP_ESP] - 32;
-    if (guest_rw(ctx, esp, frame, 32, true)) ctx->gp[GP_ESP] = esp;
+    uint8_t frame[32];
+    for (int i = 0; i < 8; ++i) std::memcpy(frame + (7 - i) * size, &ctx->gp[i], size);
+    const uint32_t esp = ctx->gp[GP_ESP] - 8 * size;
+    if (guest_rw(ctx, esp, frame, 8 * size, true)) ctx->gp[GP_ESP] = esp;
 }
 
-void popad_helper(GuestContext* ctx) {
-    uint32_t frame[8];
-    if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 32, false)) return;
-    for (int i = 0; i < 8; ++i)
-        if (i != GP_ESP) ctx->gp[i] = frame[7 - i];  // the saved ESP is skipped
-    ctx->gp[GP_ESP] += 32;
+void popad_helper(GuestContext* ctx, uint32_t size) {
+    uint8_t frame[32];
+    if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 8 * size, false)) return;
+    for (int i = 0; i < 8; ++i)      // the saved ESP is skipped; POPA keeps the upper words
+        if (i != GP_ESP) std::memcpy(&ctx->gp[i], frame + (7 - i) * size, size);
+    ctx->gp[GP_ESP] += 8 * size;
 }
 
 // ---------------------------------------------------------------------------

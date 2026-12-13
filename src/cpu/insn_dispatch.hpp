@@ -367,8 +367,6 @@ inline void init_mnemonic_table() {
         ZYDIS_MNEMONIC_DAA,    ZYDIS_MNEMONIC_DAS,
         ZYDIS_MNEMONIC_AAA,    ZYDIS_MNEMONIC_AAS,
         ZYDIS_MNEMONIC_AAM,    ZYDIS_MNEMONIC_AAD,
-        ZYDIS_MNEMONIC_PUSHA,  ZYDIS_MNEMONIC_PUSHAD,
-        ZYDIS_MNEMONIC_POPA,   ZYDIS_MNEMONIC_POPAD,
         ZYDIS_MNEMONIC_SALC,   ZYDIS_MNEMONIC_BOUND,
         ZYDIS_MNEMONIC_ARPL,
     }) MNEMONIC_CLASS[m] = IC_PRIVILEGED;
@@ -446,9 +444,11 @@ inline void init_mnemonic_table() {
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHF]   = IC_PUSHFD;  // 66 9C: the handler pushes a word
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_POPF]    = IC_POPFD;   // 66 9D
 
-    // ---- PUSHAD / POPAD (guest stack, all GP regs) ----
+    // ---- PUSHAD / POPAD, PUSHA / POPA (66: words) (guest stack, all GP regs) ----
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHAD]  = IC_PUSHAD;
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_POPAD]   = IC_POPAD;
+    MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHA]   = IC_PUSHAD;
+    MNEMONIC_CLASS[ZYDIS_MNEMONIC_POPA]    = IC_POPAD;
 
     // ---- String instructions (with optional REP/REPE/REPNE prefix) ----
     // Note: MOVSD and CMPSD share Zydis mnemonic with SSE2 scalar-double ops.

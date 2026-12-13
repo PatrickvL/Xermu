@@ -1175,63 +1175,6 @@ void Executor::handle_privileged() {
         ctx.eip += insn.length;
         return;
 
-    case ZYDIS_MNEMONIC_PUSHA:
-    case ZYDIS_MNEMONIC_PUSHAD: {
-        // PUSHAD: push EAX, ECX, EDX, EBX, original ESP, EBP, ESI, EDI
-        uint32_t sp = ctx.gp[GP_ESP];
-        uint32_t orig_esp = sp;
-        auto push32 = [&](uint32_t val) {
-            sp -= 4;
-            uint32_t pa = sp;
-            if (paging_enabled()) {
-                pa = translate_va(sp, true);
-                if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
-            }
-            if (pa < ram_size) memcpy(ram + pa, &val, 4);
-            else if (ctx.mmio) ctx.mmio->write(pa, val, 4);
-        };
-        push32(ctx.gp[GP_EAX]);
-        push32(ctx.gp[GP_ECX]);
-        push32(ctx.gp[GP_EDX]);
-        push32(ctx.gp[GP_EBX]);
-        push32(orig_esp);
-        push32(ctx.gp[GP_EBP]);
-        push32(ctx.gp[GP_ESI]);
-        push32(ctx.gp[GP_EDI]);
-        ctx.gp[GP_ESP] = sp;
-        ctx.eip += insn.length;
-        return;
-    }
-
-    case ZYDIS_MNEMONIC_POPA:
-    case ZYDIS_MNEMONIC_POPAD: {
-        // POPAD: pop EDI, ESI, EBP, skip ESP, EBX, EDX, ECX, EAX
-        uint32_t sp = ctx.gp[GP_ESP];
-        auto pop32 = [&]() -> uint32_t {
-            uint32_t pa = sp;
-            if (paging_enabled()) {
-                pa = translate_va(sp, false);
-                if (pa == ~0u) return 0;
-            }
-            uint32_t val = 0;
-            if (pa < ram_size) memcpy(&val, ram + pa, 4);
-            else if (ctx.mmio) val = ctx.mmio->read(pa, 4);
-            sp += 4;
-            return val;
-        };
-        ctx.gp[GP_EDI] = pop32();
-        ctx.gp[GP_ESI] = pop32();
-        ctx.gp[GP_EBP] = pop32();
-        (void)pop32(); // skip ESP
-        ctx.gp[GP_EBX] = pop32();
-        ctx.gp[GP_EDX] = pop32();
-        ctx.gp[GP_ECX] = pop32();
-        ctx.gp[GP_EAX] = pop32();
-        ctx.gp[GP_ESP] = sp;
-        ctx.eip += insn.length;
-        return;
-    }
-
     case ZYDIS_MNEMONIC_BOUND:
         // BOUND r32, m32&32: check array index.  Xbox code rarely uses this;
         // for now, always pass (no #BR).
