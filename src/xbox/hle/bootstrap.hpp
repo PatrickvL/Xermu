@@ -1547,11 +1547,13 @@ inline int hle_thread_priority(const XboxSystem& sys, int i) {
     uint32_t kthread = 0;
     const uint32_t fs_pa = xbe::hle_ram_pa(sys.exec->ctx, fs + xboxkrnl::kpcr::CURRENT_THREAD);
     if (fs && fs_pa + 4 <= sys.exec->ram_size) memcpy(&kthread, sys.exec->phys + fs_pa, 4);
-    // The priority calls name the thread by the object of its handle
-    // (ObReferenceObjectByHandle) or by the KPCR's current thread.
+    // The priority calls name the thread by its object or by the KPCR's
+    // current thread (hle_thread_key).  The object stays the thread's after
+    // the title closes its handle (Panzer Dragoon Orta closes its main
+    // thread's, then raises that thread to time critical).
     uint32_t keys[2] = {kthread ? xbe::hle_ram_pa(sys.exec->ctx, kthread) : 0u, 0u};
     if (const uint32_t h = sys.threads[i].handle)
-        if (auto it = heap.objects.find(h); it != heap.objects.end()) keys[1] = xbe::hle_ram_pa(sys.exec->ctx, it->second);
+        if (auto it = heap.thread_objects.find(h); it != heap.thread_objects.end()) keys[1] = xbe::hle_ram_pa(sys.exec->ctx, it->second);
     for (const uint32_t pa : keys)
         if (auto it = heap.thread_abs_priority.find(pa); pa && it != heap.thread_abs_priority.end())
             return std::clamp<int>((int)it->second, 0, 31);
