@@ -136,8 +136,14 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     const bool split = in_user_paged(*ctx, pa) && (pa & (GUEST_PAGE_SIZE - 1)) + size > GUEST_PAGE_SIZE;
     if (!split) {
         pa = unpaged_alias(*ctx, pa);
-        if (pa < ctx->ram_size && size <= ctx->ram_size - pa)
-            return pa;  // RAM: [R12 + pa]
+        if (pa < ctx->ram_size && size <= ctx->ram_size - pa) {
+            // RAM: [R12 + pa], but the window holds the remapped XBE image
+            // where its RAM is (Executor::set_identity_remap): RAM there
+            // (paged user or contiguous memory on it) through the physical view.
+            if (pa < ctx->remap_va + ctx->remap_size && pa + size > ctx->remap_va)
+                return ctx->phys_base - ctx->fastmem_base + pa;
+            return pa;
+        }
     }
 
     if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);

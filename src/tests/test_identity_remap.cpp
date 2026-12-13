@@ -3,9 +3,12 @@
 // image's virtual addresses reach the remapped RAM, while the physical RAM
 // at those addresses stays reachable through the contiguous (0x80000000)
 // view and, for devices, through Executor::phys.  One content per physical
-// address, in both memory modes.
+// address, in both memory modes, also for accesses resolved through the JIT
+// helpers (fault thunks), which address [fastmem_base + result]: the HLE
+// commits paged user memory and contiguous memory on the image's RAM.
 
 #include "executor.hpp"
+#include "jit_helpers.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -47,6 +50,15 @@ int main() {
         ok &= unpaged_alias(exec->ctx, REMAP_VA + 8) == REMAP_RAM + 8 &&
               unpaged_alias(exec->ctx, 0x80000000u + REMAP_VA + 8) == REMAP_VA + 8 &&
               unpaged_alias(exec->ctx, REMAP_VA + REMAP_SIZE) == REMAP_VA + REMAP_SIZE;
+        // Resolved accesses to the RAM under the image: its contiguous view
+        // and a paged user page on it read the PA write, not the image.
+        exec->map_user_page(USER_PAGED_BASE, REMAP_VA);
+        auto resolved = [&](uint32_t a) {
+            const uint64_t off = mem_resolve(&exec->ctx, a, 4 | MEM_ACCESS_READ);
+            return rd32(reinterpret_cast<const uint8_t*>(uintptr_t(exec->ctx.fastmem_base + off)));
+        };
+        ok &= resolved(0x80000000u + REMAP_VA + 4) == 0x22222222u && resolved(USER_PAGED_BASE + 4) == 0x22222222u &&
+              resolved(REMAP_VA) == 0x11111111u;
         std::printf("  %-9s %s eax=%08X ebx=%08X ecx=%08X edx=%08X phys[va]=%08X phys[va+4]=%08X phys[X]=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX], exec->ctx.gp[GP_ECX], exec->ctx.gp[GP_EDX], rd32(exec->phys + REMAP_VA), rd32(exec->phys + REMAP_VA + 4), rd32(exec->phys + REMAP_RAM));
         if (!ok) ++failures;
         exec->destroy();
