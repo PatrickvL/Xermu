@@ -332,6 +332,21 @@ public:
     };
 
     // Resolve an Xbox object name, relative to `root_handle` when non-zero.
+    // A name that reaches no device: a name missing from an object
+    // directory (\, \??, \Device) is a missing name, one under a missing
+    // component a missing path, as the object manager answers.  GTA III
+    // opens a bare file name (CreateFile("x.dds")) and shows its bad-disc
+    // screen on a missing path (xbased, native/kernel/io.c).
+    uint32_t missing_object_status(const std::string& name, uint32_t root_handle) const {
+        std::string p = normalize(name);
+        if (root_handle == 0xFFFFFFFDu) p = "\\??\\" + p;
+        else if (root_handle) return fs_status::OBJECT_PATH_NOT_FOUND;
+        const size_t last = p.rfind('\\');
+        const std::string dir = lower(p.substr(0, last == std::string::npos ? 0 : last));
+        return dir.empty() || dir == "\\??" || dir == "\\device" ? fs_status::OBJECT_NAME_NOT_FOUND
+                                                                  : fs_status::OBJECT_PATH_NOT_FOUND;
+    }
+
     Resolved resolve(const std::string& name, uint32_t root_handle = 0) const {
         // "\Device\Harddisk0\Partition5" is the volume, "...Partition5\" (or
         // "Z:\") its root directory.
@@ -431,7 +446,7 @@ public:
         out_handle = 0;
 
         Resolved r = resolve(name, root_handle);
-        if (r.device < 0) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+        if (r.device < 0) return { missing_object_status(name, root_handle), DOES_NOT_EXIST };
         if (title_update_hidden(r)) {
             // Not there to open; no room to create it.
             note_title_update_block(name, disposition);

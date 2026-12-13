@@ -98,6 +98,12 @@ static void test_dispositions_and_io(HleFs& fs) {
                         FILE_DIRECTORY_FILE, h).status == SUCCESS);
         fs.close(h);
     }
+    // No device: a name missing from an object directory is a missing name,
+    // one under a missing component a missing path (GTA III: "x.dds").
+    CHECK(fs.create("simpletree_leavesc256.dds", 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_NAME_NOT_FOUND);
+    CHECK(fs.create("x.dds", 0xFFFFFFFDu, GENERIC_READ, OPEN, 0, h).status == OBJECT_NAME_NOT_FOUND);
+    CHECK(fs.create("\\Device\\Nothing", 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_NAME_NOT_FOUND);
+    CHECK(fs.create("\\??\\Q:\\x.dds", 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_PATH_NOT_FOUND);
     const char* dir = "\\Device\\Harddisk0\\Partition1\\TDATA\\4d530004";
     CHECK(fs.create(dir, 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == OBJECT_NAME_NOT_FOUND);
     auto o = fs.create(dir, 0, GENERIC_READ, OPEN_IF, FILE_DIRECTORY_FILE, h);
