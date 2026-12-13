@@ -50,6 +50,7 @@ layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE
 // plus a half, both in samples across the line ((0, 0) for everything
 // else; see main).
 layout(location = 13, component = 1) noperspective out vec2 v_lsmooth;
+layout(location = 13, component = 3) noperspective out float v_lalong;   // smoothed lines: 0..1 along the segment
 // Smoothed polygons (SET_POLY_SMOOTH_ENABLE, multisample off): the
 // triangle's three vertices on the 1/16 pixel grid (floor, in 1/16 pixels)
 // as a, b, c = (xy of v_psa.xy, v_psa.zw, v_psc.xy); v_psc.z 1 when used.
@@ -292,6 +293,7 @@ void main() {
     vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
     v_point = vec2(0.0);
     v_lsmooth = vec2(0.0);
+    v_lalong = 0.5;
     v_psa = vec4(0.0);
     v_psc = vec4(0.0);
     // The stream vertices to transform (one call site of transform_vertex:
@@ -490,21 +492,33 @@ void main() {
         vec2 ad = abs(d);
         if (dot(d, d) > 0.0) width *= (max(ad.x, ad.y) + 0.5 * min(ad.x, ad.y)) / length(d);
         // SET_LINE_SMOOTH_ENABLE with SET_SMOOTHING_CONTROL's multisample
-        // enable [3:0] clear: the coverage of a one-sample box filter
-        // across the line, in samples (k: one sample across the line in
-        // pixels), which the fragment shader multiplies into alpha.  The
-        // quad grows by k so that it reaches coverage 0.  3D_primitive
-        // Line*-ls (2 x 1 samples): a horizontal line at y + 0.75 covers
-        // its rows 0.75 / 0.25 (a tent); a vertical one covers its
-        // samples 1 / 0.76 / 0.24 (a trapezoid two samples wide).
+        // enable [3:0] clear: the coverage of a one-pixel box filter across
+        // the line, per pixel (every sample of a pixel alike), which the
+        // fragment shader quantizes and multiplies into alpha.  The quad
+        // grows by a pixel on each side, so that every sample of a pixel
+        // with coverage is drawn (coverage is 0 half a pixel out).  v_lsmooth: the
+        // distance from the line's centre and the half width plus a half,
+        // in pixels.  The box of a vertical line is centred 1/8 pixel to the
+        // right of a horizontal one's (hardware, Smoothed_line_coverage: a
+        // vertical line at offset k stores what a horizontal one stores at
+        // k + 1/8).
         bool smooth_line = !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
-        float k = smooth_line ? length(nrm / aa) : 0.0;
+        float k = smooth_line ? 2.0 : 0.0;
         screen.xy += nrm * (corner.y - 0.5) * (width + k);
         // Ties: an edge on a pixel centre covers it on the right, not the
         // left (Line_width 0003.0 / 0005.0: a vertical line at x = 160.0
         // draws 159..161 / 158..162).
-        screen.x += 1.0 / 256.0;
-        if (smooth_line) v_lsmooth = vec2((corner.y - 0.5) * (width + k), 0.5 * (width + k)) / k;
+        screen.x += smooth_line ? 0.125 : 1.0 / 256.0;
+        if (smooth_line) {
+            v_lsmooth = vec2((corner.y - 0.5) * (width + k), 0.5 * (width + 1.0));
+            // The ends are cut per pixel too (at its centre, see the
+            // fragment shader): the quad grows a pixel along the segment.
+            float len = length(d);
+            if (len > 0.0) {
+                screen.xy += d / len * (corner.x * 2.0 - 1.0);
+                v_lalong = corner.x + (corner.x * 2.0 - 1.0) / len;
+            }
+        }
     }
 
     // Polygon smoothing, in samples (render target pixels / scale; the

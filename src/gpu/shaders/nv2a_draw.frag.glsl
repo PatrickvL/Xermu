@@ -64,6 +64,7 @@ layout(location = 11, component = 1) noperspective in float v_zlo;   // exact de
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
 layout(location = 13, component = 1) noperspective in vec2 v_lsmooth;   // smoothed lines (vertex shader)
+layout(location = 13, component = 3) noperspective in float v_lalong;
 layout(location = 14) flat in vec4 v_psa;   // smoothed polygons (vertex shader)
 layout(location = 15) flat in vec4 v_psc;
 layout(location = 13) noperspective in float v_rw;   // 1 / w, for TEXTURE_PERSPECTIVE_ENABLE off   // z in the clip range, 0..1 (unclamped)
@@ -1423,8 +1424,27 @@ void main() {
     precise vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
     vec4 color = csc(q8(vec4(rgb, alpha)));
-    // Smoothed lines (see the vertex shader): alpha times the coverage.
-    if (v_lsmooth.y > 0.0) color.a *= clamp(v_lsmooth.y - abs(v_lsmooth.x), 0.0, 1.0);
+    // Smoothed lines (see the vertex shader): alpha times the coverage at
+    // the surface pixel's centre (the sample's distance moved there along
+    // its gradient), in eighths: n / 8 stores 32 n - 1, 0 nothing
+    // (hardware, Smoothed_line_coverage, raw samples of 1x1, 2x1 and 2x2
+    // surfaces).
+    vec2 lgrad = vec2(dFdx(v_lsmooth.x), dFdy(v_lsmooth.x));
+    vec2 agrad = vec2(dFdx(v_lalong), dFdy(v_lalong));
+    if (v_lsmooth.y > 0.0) {
+        float rs = float(max(scale, 1u));
+        vec2 aaf = vec2(aa_factor(ds(g_draw, DS_SURFACE_FORMAT)));
+        vec2 s = gl_FragCoord.xy / rs;                     // (in samples)
+        vec2 pc = (floor(s / aaf) + 0.5) * aaf;           // its pixel's centre
+        float d = v_lsmooth.x + dot(lgrad, (pc - s) * rs);
+        float n = floor(clamp(v_lsmooth.y - abs(d), 0.0, 1.0) * 8.0 + 1.0 / 64.0);
+        // The segment's ends cut whole pixels, at their centres (hardware,
+        // Line_width AntiAliasedSurfaceLS_*: both samples of a
+        // CENTER_CORNER_2 pixel alike at a line's start).
+        float a = v_lalong + dot(agrad, (pc - s) * rs);
+        if (a < 0.0 || a >= 1.0) n = 0.0;
+        color.a *= n == 0.0 ? 0.0 : (32.0 * n - 1.0) / 255.0;
+    }
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
