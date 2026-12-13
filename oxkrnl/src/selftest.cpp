@@ -2182,13 +2182,19 @@ __attribute__((noinline)) void test_xermu_branch_exports() {
     outb(0x70, 0x08);
     const UCHAR month = inb(0x71);
     ok = ok && year == 0x01 && month == (binary ? 9 : 0x09);
+    // ... and the CMOS is marked valid (port 0x72 selects linearly, data on 0x71).
+    outb(0x72, 0x10);
+    const UCHAR mark0 = inb(0x71);
+    outb(0x72, 0xFF);
+    const UCHAR mark1 = inb(0x71);
+    ok = ok && mark0 == 0x55 && mark1 == 0xAA;
     LARGE_INTEGER too_late;   // HighPart above 0x20000000: refused (nboxkrnl)
     too_late.QuadPart = 0x2000000100000000LL;
-    ok = ok && NtSetSystemTime(&too_late, nullptr) == X_STATUS_INVALID_PARAMETER;
+    ok = ok && NtSetSystemTime(&too_late, nullptr) == STATUS_INVALID_PARAMETER;
     LARGE_INTEGER back;
     back.QuadPart = previous.QuadPart + (now.QuadPart - t.QuadPart);
     ok = ok && NT_SUCCESS(NtSetSystemTime(&back, nullptr));
-    check("NtSetSystemTime sets the system time and the RTC", ok);
+    check("NtSetSystemTime sets the system time and the RTC, marks the CMOS valid", ok);
 
     // Rtl strings.
     WCHAR wide[] = {'A', 'b', 'c'};

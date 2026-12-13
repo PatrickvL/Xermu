@@ -1,6 +1,10 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// cmos.hpp — MC146818-compatible CMOS/RTC (ports 0x70-0x71) of the MCPX.
+// cmos.hpp — MC146818-compatible CMOS/RTC (ports 0x70-0x71) of the MCPX,
+// with 256 bytes of RAM: port 0x72 selects any of them linearly, and the
+// data still goes through port 0x71 (not a PC's 0x73; nxbx f28c410, from
+// the CMOS accesses of a kernel dump).  The kernel marks the CMOS valid at
+// bytes 0x10-0x6F and 0x80-0xFF.
 //
 // Follows the MC146818A data sheet in device time:
 //   - time, alarm and date registers in BCD or binary (register B DM) and in
@@ -42,7 +46,8 @@ struct CmosState {
     static constexpr uint64_t RTC_HZ = 32768;
 
     uint8_t  selected_reg = 0;
-    uint8_t  regs[128]    = {};
+    uint8_t  index        = 0;      // the byte port 0x71 reaches (0x70: 0-0x7F, 0x72: 0-0xFF)
+    uint8_t  regs[256]    = {};
     PicPair* pic          = nullptr;
 
     // Device clock (the same one the kernel keeps time with).  The RTC
@@ -281,6 +286,13 @@ struct CmosState {
         schedule();
     }
 
+    // The kernel's "CMOS valid" mark (nboxkrnl's HalpSetCmosAsValid, written
+    // by NtSetSystemTime): 0x55, 0xAA, ... over bytes 0x10-0x6F and 0x80-0xFF.
+    void set_valid() {
+        for (unsigned i = 0x10; i < 0x100; ++i)
+            if (i < 0x70 || i >= 0x80) regs[i] = (i & 1) ? 0xAA : 0x55;
+    }
+
     static uint64_t host_filetime() {
         const std::time_t t = std::time(nullptr);
         return t > 0 ? (uint64_t)(t + 11644473600ll) * 10'000'000ull : kUnixEpochFiletime;
@@ -368,11 +380,12 @@ struct CmosState {
 
 // Port 0x70 write: select a register (bit 7: NMI mask).
 // Port 0x71 read/write: the selected register.
+// Port 0x72 write: select any of the 256 bytes (data through port 0x71).
 
 inline uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
     if (port == 0x70) return cmos->selected_reg;
-    if (port == 0x71) return cmos->read(cmos->selected_reg & 0x7F);
+    if (port == 0x71) return cmos->read(cmos->index);
     return 0xFF;
 }
 
@@ -380,9 +393,11 @@ inline void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* 
     auto* cmos = static_cast<CmosState*>(user);
     if (port == 0x70) {
         cmos->selected_reg = (uint8_t)(val & 0xFF);
+        cmos->index = (uint8_t)(val & 0x7F);
         return;
     }
-    if (port == 0x71) cmos->write(cmos->selected_reg & 0x7F, (uint8_t)(val & 0xFF));
+    if (port == 0x72) cmos->index = (uint8_t)(val & 0xFF);
+    if (port == 0x71) cmos->write(cmos->index, (uint8_t)(val & 0xFF));
 }
 
 } // namespace xbox

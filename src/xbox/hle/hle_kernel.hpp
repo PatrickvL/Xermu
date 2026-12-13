@@ -13,6 +13,7 @@
 #include "hle_des.hpp"
 #include "xbox/nvnet.hpp"
 #include "xbox/smbus.hpp"
+#include "xbox/cmos.hpp"
 #include "xbox/device_clock.hpp"
 #include "xbox/drive_mechanics.hpp"
 #include "xbox/sha1.hpp"
@@ -812,6 +813,7 @@ struct XbeHeap {
     uint32_t gpu_instance_size = 0;
     void*    nv2a_ptr = nullptr;  // pointer to Nv2aState, set during boot
     xbox::SmbusState* smbus_ptr = nullptr;   // the SMBus devices (HalRead/WriteSMBusValue)
+    xbox::CmosState* cmos_ptr = nullptr;     // NtSetSystemTime marks the CMOS valid
     xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
     // Report a game region the title's certificate allows when the console's
@@ -6884,7 +6886,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // passes (the boot time moves; interrupt time and timers do not).
         // A time with HighPart above 0x20000000 (or negative) is refused with
         // STATUS_INVALID_PARAMETER, and then nothing changes (nboxkrnl).
-        // PreviousTime gets the time before.  Not written to the CMOS clock.
+        // PreviousTime gets the time before.  The CMOS is marked valid; the
+        // time is not written to the CMOS clock.
         GuestMem mem = guest_mem(exec);
         const uint32_t now_ptr = stack_arg(exec, 0), prev_ptr = stack_arg(exec, 1);
         const uint64_t elapsed = heap->interrupt_time();
@@ -6904,6 +6907,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         if (status == 0 && now_ptr) {
             heap->boot_system_time = t - elapsed;
             if (heap->hw_boot_system_time) *heap->hw_boot_system_time = heap->boot_system_time;
+            if (heap->cmos_ptr) heap->cmos_ptr->set_valid();
             // KeSystemTime at once (the device clock refreshes it at its next tick)
             const uint32_t ks = hle_guest_addr(KDATA_KeSystemTime());
             if (mem.ok(ks, 12)) { mem.wr32(ks + 8, uint32_t(t >> 32)); mem.wr32(ks, uint32_t(t)); mem.wr32(ks + 4, uint32_t(t >> 32)); }

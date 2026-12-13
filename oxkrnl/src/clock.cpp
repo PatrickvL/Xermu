@@ -73,6 +73,23 @@ UCHAR cmos(UCHAR reg) {
     return inb(0x71);
 }
 
+// Mark the CMOS as holding valid data, as nboxkrnl's HalpSetCmosAsValid
+// does: 0x55, 0xAA, ... at bytes 0x10-0x6F and 0x80-0xFF.  The Xbox's
+// extended index port (0x72) selects the byte linearly and the data still
+// goes through port 0x71 (nxbx f28c410).
+void cmos_write_pattern(ULONG start, ULONG count) {
+    UCHAR pattern = 0x55;
+    for (ULONG i = 0; i < count; ++i, pattern = (UCHAR)~pattern) {
+        outb(0x72, (UCHAR)(start + i));
+        outb(0x71, pattern);
+    }
+}
+
+void cmos_set_valid() {
+    cmos_write_pattern(0x10, 0x60);
+    cmos_write_pattern(0x80, 0x80);
+}
+
 ULONG bcd(UCHAR v, bool binary) { return binary ? v : (v & 0xF) + (v >> 4) * 10; }
 
 void cmos_write(UCHAR reg, UCHAR value) {
@@ -247,7 +264,10 @@ extern "C" NTSTATUS XBOXAPI NtSetSystemTime(LARGE_INTEGER* system_time, LARGE_IN
         KeSystemTime.High1Time = (LONG)(now >> 32);
     }
     xk_restore_flags(flags);
-    if (system_time) rtc_set((ULONGLONG)system_time->QuadPart);
+    if (system_time) {
+        rtc_set((ULONGLONG)system_time->QuadPart);
+        cmos_set_valid();
+    }
     if (previous_time) previous_time->QuadPart = (LONGLONG)previous;
     return X_STATUS_SUCCESS;
 }

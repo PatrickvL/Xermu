@@ -1461,7 +1461,11 @@ static void test_system_time_and_settings(Kernel& k) {
     const uint32_t now = SCRATCH + 0xB00, prev = SCRATCH + 0xB08, q = SCRATCH + 0xB10;
     const uint64_t t = 0x01D0000000000000ull, saved = k.heap.boot_system_time;
     memcpy(k.ram.data() + now, &t, 8);
+    xbox::CmosState cmos;            // the CMOS is marked valid
+    k.heap.cmos_ptr = &cmos;
     CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0 && k.pops == 2);
+    CHECK(cmos.regs[0x10] == 0x55 && cmos.regs[0x6F] == 0xAA && cmos.regs[0x80] == 0x55 && cmos.regs[0xFF] == 0xAA);
+    k.heap.cmos_ptr = nullptr;
     uint64_t p = 0, got = 0;
     memcpy(&p, k.ram.data() + prev, 8);
     CHECK(p == saved);

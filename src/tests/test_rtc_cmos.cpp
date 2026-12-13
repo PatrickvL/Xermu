@@ -388,6 +388,34 @@ static void long_gap() {
     CHECK_EQ(lazy.rd(SEC), eager.rd(SEC));
 }
 
+// The upper RAM: port 0x72 selects any of the 256 bytes linearly and the data
+// goes through port 0x71 (nxbx f28c410); port 0x70 reaches the lower 128 only.
+// The kernel's "CMOS valid" mark lands at 0x10-0x6F and 0x80-0xFF.
+static void extended_index() {
+    Rtc r;
+    for (unsigned i = 0x80; i < 0x100; ++i) { cmos_io_write(0x72, i, 1, &r.c); CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0); }
+    cmos_io_write(0x72, 0x90, 1, &r.c);
+    cmos_io_write(0x71, 0x5A, 1, &r.c);
+    CHECK_EQ(r.rd(0x10), 0);                            // not the lower byte (0x70 drops bit 7)
+    r.wr(0x90, 0x33);                                   // 0x70 with bit 7 (NMI mask): byte 0x10
+    CHECK_EQ(r.rd(0x10), 0x33);
+    cmos_io_write(0x72, 0x90, 1, &r.c);
+    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0x5A);
+    cmos_io_write(0x72, 0x10, 1, &r.c);                 // the lower bytes through 0x72 too
+    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0x33);
+    cmos_io_write(0x72, RD, 1, &r.c);                   // ... registers included
+    CHECK(cmos_io_read(0x71, 1, &r.c) & 0x80);
+    r.c.set_valid();                                    // NtSetSystemTime's mark
+    for (unsigned i : {0x10u, 0x6Fu, 0x80u, 0xFFu}) {
+        cmos_io_write(0x72, i, 1, &r.c);
+        CHECK_EQ(cmos_io_read(0x71, 1, &r.c), (i & 1) ? 0xAA : 0x55);
+    }
+    CHECK_EQ(r.rd(CENTURY), 0x20);                      // the clock bytes are untouched
+    r.c.init();
+    cmos_io_write(0x72, 0x90, 1, &r.c);
+    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0);
+}
+
 int main() {
     boot_time_registers();
     alarm_interrupt();
@@ -400,6 +428,7 @@ int main() {
     periodic_accuracy();
     kernel_stall_calibration();
     long_gap();
+    extended_index();
     printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }
