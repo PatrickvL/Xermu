@@ -101,6 +101,34 @@ int main() {
         if (!ok) ++failures;
         exec->destroy();
     }
+    // A RET whose stack is in the system region (a fiber's stack from
+    // MmCreateKernelStack: Dead or Alive 3) takes the return address from
+    // there and leaves EAX alone.
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
+        auto exec = std::make_unique<Executor>();
+        MmioMap mmio;
+        exec->xbox = true;
+        exec->unpaged_aliases = true;
+        exec->memory_mode = mode;
+        if (!exec->init(&mmio)) { std::printf("init (system stack) failed\n"); return 1; }
+        mmio.add(SYSTEM_VA_BASE, SYSTEM_VA_SIZE, Executor::system_region_read, Executor::system_region_write, exec.get());
+        bool ok = exec->map_system_page(0xD0002000u, 0x6000);
+        const uint8_t code[] = {
+            0xBC, 0x00, 0x28, 0x00, 0xD0,   // mov esp, 0xD0002800
+            0x68, 0x10, 0x10, 0x00, 0x00,   // push 0x1010
+            0xB8, 0x11, 0x11, 0x11, 0x11,   // mov eax, 0x11111111
+            0xC3,                           // ret (to 0x1010)
+            0xF4,                           // hlt
+        };
+        exec->load_guest(0x1000, code, sizeof code);
+        exec->ctx.gp[GP_ESP] = 0x80000;
+        exec->run(0x1000, 1000);
+        ok = ok && exec->ctx.gp[GP_EAX] == 0x11111111u && exec->ctx.gp[GP_ESP] == 0xD0002800u;
+        std::printf("  %-9s RET on a system-region stack %s (EAX %08X)\n", mode == MemoryMode::fastmem ? "fastmem" : "handlers",
+                    ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX]);
+        if (!ok) ++failures;
+        exec->destroy();
+    }
     // The page-mapped user range (Executor::map_user_page): pages scattered
     // in RAM, reached through the JIT in both modes; an access straddling
     // two pages that are not adjacent in RAM takes each part from its own

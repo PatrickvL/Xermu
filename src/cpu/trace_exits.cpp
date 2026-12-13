@@ -179,13 +179,18 @@ void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
 
 // ---------------------------------------------------------------------------
 // RET exit: save GP regs FIRST (preserving live EAX), then read return address
-// from guest stack, write it directly to ctx->next_eip, restore EAX from ctx.
+// from guest stack, write it directly to ctx->next_eip, restore EAX.  EAX is
+// parked in ctx->next_eip across the load: a load the fault handler sends to
+// an MMIO helper (a stack in the system region) writes its result to
+// ctx->gp[EAX] too, so that slot no longer holds the guest's EAX after it.
 // ---------------------------------------------------------------------------
 
 void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
                                   uint16_t extra_pop) {
     // Step 1: save all live guest GP regs (EAX = in-trace value, e.g. sum=55).
     emit_save_all_gp(e);
+
+    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);   // park the guest's EAX
 
     // Step 2: R14D = ctx->esp (ESP was never in a host register; read from ctx).
     emit_load_esp_to_r14(e);
@@ -204,13 +209,12 @@ void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
     // removing the return address, matching stdcall/thiscall conventions).
     emit_add_ctx_esp(e, 4 + extra_pop);
 
-    // Step 6: ctx->next_eip = EAX  (direct write; bypass gpreg slot).
-    //   MOV [R13+next_eip], EAX  →  REX.B=0x41  MOV-store=0x89  ModRM mod=01 reg=0 rm=5=0x45
-    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
-
-    // Step 7: restore EAX from ctx->gp[0] (the value saved in Step 1).
-    // The trampoline will re-save it, but now it will see the correct value.
-    emit_load_gp(e, GP_EAX, gp_offset(GP_EAX));
+    // Step 6: ctx->next_eip = the return address; EAX and ctx->gp[EAX] get
+    // the guest's EAX back from where it was parked.
+    x64::mov(e, x64::R14d, x64::EAX);
+    x64::mov(e, x64::EAX, x64::mem(x64::R13, CTX_NEXT_EIP));
+    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R14d);
+    x64::mov(e, x64::mem(x64::R13, gp_offset(GP_EAX)), x64::EAX);
 
     emit_exit_dynamic(e);  // to the cache or the trampoline
 }
