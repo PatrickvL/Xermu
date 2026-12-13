@@ -1057,12 +1057,26 @@ struct XbeHeap {
     std::unordered_map<uint32_t, uint64_t> wait_order;
     uint64_t wait_seq = 0;
     std::unordered_set<uint32_t> waiting_all;
+    // Whether the thread on FS base `fs` is suspended.
+    bool suspended(uint32_t fs) const {
+        for (const auto& [h, f] : thread_fs)
+            if (f == fs) {
+                const auto it = thread_suspend.find(h);
+                return it != thread_suspend.end() && it->second;
+            }
+        return false;
+    }
     // The threads waiting on the object at physical address `key`, oldest
-    // wait first.
+    // wait first.  A suspended thread is not among them: on a console its
+    // suspend APC took it out of its wait (it waits on its suspend semaphore
+    // and waits again once resumed), so a set event goes to another waiter
+    // or stays signaled.  AMF Bowling 2004 suspends a thread that waits for
+    // a critical section; given the critical section, it held it suspended
+    // and the other threads waited for it forever.
     std::vector<uint32_t> waiters_of(uint32_t key) const {
         std::vector<std::pair<uint64_t, uint32_t>> w;
         for (const auto& [fs, keys] : waiting_on)
-            if (std::find(keys.begin(), keys.end(), key) != keys.end()) {
+            if (std::find(keys.begin(), keys.end(), key) != keys.end() && !suspended(fs)) {
                 const auto o = wait_order.find(fs);
                 w.push_back({o == wait_order.end() ? ~0ull : o->second, fs});
             }
