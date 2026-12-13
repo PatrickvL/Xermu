@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 
@@ -314,10 +315,20 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         if (!exec->cc.contains(rip))
             return Result::not_handled;
 
-        Trace* t = find_trace(*exec, rip);
+        // A DIV [mem] whose site was patched to an MMIO thunk runs there:
+        // the site stands for it.
+        const uint8_t* at = rip;
+        if (rip >= exec->cc.thunk_base) {
+            const auto& th = exec->mmio_thunks_;
+            auto it = std::upper_bound(th.begin(), th.end(), rip,
+                                       [](const uint8_t* r, const auto& e) { return r < e.first; });
+            if (it == th.begin()) return Result::not_handled;
+            at = std::prev(it)->second;
+        }
+        Trace* t = find_trace(*exec, at);
         if (!t) return Result::not_handled;
 
-        const Trace::MemSite* site = t->find_mem_site(rip, 8);
+        const Trace::MemSite* site = t->find_mem_site(at, 8);
         if (!site) return Result::not_handled;
         const uint32_t guest_eip = t->guest_eip_at(t->host_code + site->host_offset());
         count(CpuStats::FAULT_OTHER);
@@ -609,6 +620,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     else if (site->rmw() && !slab_full && vwin_pa == ~0u)
         thunk = build_rmw_thunk(*exec, site_ptr, uint8_t(site->patch_len()));
     if (thunk) {
+        exec->mmio_thunks_.emplace_back(thunk, site_ptr);
         faulting_trace->patch_mem_site(*site, thunk);  // later faults (none expected) are emulated
         count(CpuStats::FAULT_MMIO_PATCHED);
         regs.rip = (uint64_t)(uintptr_t)site_ptr;

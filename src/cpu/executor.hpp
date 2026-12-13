@@ -371,6 +371,10 @@ struct Executor {
         uint32_t size    = 0;
         uint64_t r14     = 0;  // R14 before the redirection
     } mmio_step_;
+    // The MMIO thunks the fault handler built, by address (the slab fills
+    // upwards), each with the trace site that jumps to it: a #DE of the
+    // instruction a thunk runs is its site's.
+    std::vector<std::pair<const uint8_t*, const uint8_t*>> mmio_thunks_;
 
     // Physical 0x80000000 and 0xF0000000 (+ RAM size) alias RAM even with
     // paging off (Xbox HLE, which runs unpaged).  Not for LLE: the flash is

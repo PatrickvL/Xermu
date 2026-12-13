@@ -522,6 +522,7 @@ void Executor::reset_translations() {
     tcache.clear();
     step_traces_.clear();
     cc.reset();
+    mmio_thunks_.clear();
     arena.reset();
     check_pool_.clear();
 }

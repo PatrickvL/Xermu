@@ -5,6 +5,8 @@
 ;   1. DIV reg32 by zero → #DE ISR fires, IRETD resumes at skip label
 ;   2. IDIV reg32 by zero → #DE ISR fires
 ;   3. DIV reg16 by zero → #DE ISR fires
+;   4. DIV by a zero device register, twice (generic map: the register
+;      file at 0x08000000): in fastmem mode the site's MMIO thunk runs it
 ;
 ; The ISR uses a monotonically-increasing de_count (never reset) as an index
 ; into skip_table to know where to resume after each #DE.
@@ -74,6 +76,22 @@ skip3:
     hlt
 .t3_ok:
 
+    ; ==== Test 4: DIV dword [MMIO] = 0, twice → #DE each time ====
+    mov dword [0x08000000], 0
+    mov esi, 2
+t4_loop:
+    xor edx, edx
+    mov eax, 42
+    div dword [0x08000000]
+skip4:
+    dec esi
+    jnz t4_loop
+    cmp dword [de_count], 5
+    je .t4_ok
+    mov eax, 4
+    hlt
+.t4_ok:
+
     PASS
 
 ; ---------------------------------------------------------------------------
@@ -116,6 +134,8 @@ skip_table:
     dd skip1
     dd skip2
     dd skip3
+    dd skip4
+    dd skip4
 
 idt_desc:
     dw 256*8 - 1      ; limit
