@@ -137,7 +137,8 @@ menu or a scene:
 - When the recorded title ends (another title started, Stop, Restart, or
   Xermu closed), its last picture, without the menus, is saved next to the
   recording as `<Title>.png`, and a line `# end: <guest ms> <Title>.png`
-  (`no picture` if it showed none) goes into the recording. A title that
+  (`no picture` if it showed none, or if it ended another way: a power-off,
+  a reset, or a picture that could not be saved) goes into the recording. A title that
   switches to another XBE by itself goes on in the same recording.
 
 Limits: only controller 1 is recorded. A replay was checked to reach the

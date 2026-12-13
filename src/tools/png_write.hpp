@@ -96,6 +96,7 @@ inline bool write(const char* path, uint32_t width, uint32_t height,
     if (!f) return false;
     bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
     ok = (fclose(f) == 0) && ok;
+    if (!ok) std::remove(path);   // no truncated file (a full disk)
     return ok;
 }
 

@@ -1212,8 +1212,21 @@ struct App {
         xlog::print(xlog::Level::info, "%s\n", msg);
         run_started = {};
     }
-    // Stop the title and drop the emulated machine (back to the library).
-    void stop_title() {
+    // The recording's guest time in µs (the machines before a relaunch count on).
+    uint64_t rec_us() const {
+        if (!sys.hw) return 0;
+        const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
+        return (rec_base_ticks + dev) * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND;
+    }
+    // A recorded title ended: a "# end: <guest ms> <what>" line closes its recording.
+    void end_recording(uint64_t us, const std::string& what) {
+        recorder.comment("end: " + frontend::script_format_ms(us) + " " + what);
+        recorder.close();
+    }
+    // Stop the title and drop the emulated machine (back to the library);
+    // a relaunch goes on recording.
+    void stop_title(bool relaunch = false) {
+        if (!relaunch) end_recording(rec_us(), "no picture");   // ended without its last picture
         log_run_time();
         ui.alerts.clear();
         alert_parked_seen = alert_misses_seen = 0;
@@ -1389,11 +1402,10 @@ struct App {
         // A relaunch goes on recording: its guest time counts on from the
         // machine before (as xermu_capture counts it).
         const uint64_t rec_ticks = relaunch && sys.hw ? rec_base_ticks + sys.hw->device_time : 0;
-        stop_title();
+        stop_title(relaunch);
         rec_base_ticks = rec_ticks;
         rec_posted = xbox::XboxPadInput{};
         if (!relaunch) {
-            recorder.close();
             // A recording's boot time is fixed (XERMU_BOOT_TIME) and in its header.
             if (rec_set_boot_time || (record_wanted() && !getenv("XERMU_BOOT_TIME"))) {
                 rec_set_boot_time = record_wanted();
@@ -3067,14 +3079,14 @@ int main(int argc, char** argv) {
     // While recording input, a request that ends the title (another title,
     // stop, restart) waits a frame: that frame, without the UI, is saved
     // next to the recording as the title's last picture (quitting saves the
-    // frame it quits in), with a "# end:" line in the recording.
+    // frame it quits in), with a "# end:" line in the recording.  Other
+    // ends (a power-off, a reset, a quit with no frame drawn) write the line
+    // without a picture (App::stop_title, the cleanup).
     UiScreenshot end_shot;
     std::optional<frontend::UiState::Actions> end_act;   // the request, carried out once the picture is taken
     bool end_taken = false;
     uint64_t end_us = 0;                                  // its guest time
-    auto end_line = [&](const std::string& what) {
-        app.recorder.comment("end: " + frontend::script_format_ms(end_us) + " " + what);
-    };
+    auto end_line = [&](const std::string& what) { app.end_recording(end_us, what); };
     auto defer_end = [&](const frontend::UiState::Actions& a) {
         if (end_act || !app.recorder.on() || app.state == AppState::Menu) return false;
         if (a.launch.empty() && a.extra_boot < 0 && !a.stop_title && !a.force_stop && !a.restart &&
@@ -3654,8 +3666,7 @@ int main(int argc, char** argv) {
             }
         }
         if (end_now) {
-            end_us = app.sys.hw ? (app.rec_base_ticks + std::atomic_ref<uint64_t>(app.sys.hw->device_time).load(std::memory_order_relaxed)) *
-                                      1'000'000 / xbox::DEVICE_TICKS_PER_SECOND : 0;
+            end_us = app.rec_us();
             std::string png = app.recorder.path();
             if (png.size() > 4 && png.compare(png.size() - 4, 4, ".txt") == 0) png.resize(png.size() - 4);
             end_shot.path = png + ".png";
@@ -3742,6 +3753,7 @@ int main(int argc, char** argv) {
     }
 
     // Cleanup
+    app.end_recording(app.rec_us(), "no picture");   // a quit that drew no last frame
     app.library_scan.cancel();   // ends at its next archive
     app.cancel_unpack();         // ends at its next file
     if (app.settings_dirty) app.save_settings();

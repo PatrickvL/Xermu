@@ -12,8 +12,8 @@ notices and the settings file.  The settings window's place (the right
 over the library), closing it over the library returns there, the restart
 confirmation, and networked play (forced: the menus don't pause, Pause is
 off).  Under HLE also input recording's end pictures: a title recorded,
-another launched over it, then Xermu quit; each recording gets its
-<stem>.png and a "# end:" line.
+another launched over it, powered off, launched again, then Xermu quit;
+each recording gets a "# end:" line, and its <stem>.png unless powered off.
 
 usage: frontend_ui_test.py --xermu XERMU --sample DIR --work DIR [--xkernel KERNEL]
   DIR: a compiled sample folder (<Name>.xbe and media/).
@@ -248,10 +248,12 @@ def script(other, xkernel, work):
 
 def check_record_ends(xermu, work, d1, other):
     """Recording on: launching another title and quitting save the
-    title's last picture next to each recording, with its end line."""
+    title's last picture next to each recording, with its end line; a
+    power-off ends one with a "no picture" line."""
     rec = os.path.join(work, 'rec')
-    lines = ['expect state running within 90', 'expect picture within 90', 'wait 2', f'launch {other}',
-             'expect disc Other within 90', 'expect picture within 90', 'wait 2', 'quit']
+    title = ['expect disc Other within 90', 'expect picture within 90', 'wait 2']
+    lines = ['expect state running within 90', 'expect picture within 90', 'wait 2', f'launch {other}', *title,
+             'key F9', 'expect state menu within 60', f'launch {other}', *title, 'quit']
     with open(os.path.join(work, 'record.txt'), 'w') as f:
         f.write('\n'.join(lines) + '\n')
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0',
@@ -263,13 +265,20 @@ def check_record_ends(xermu, work, d1, other):
         print('\n'.join(r.stdout.splitlines()[-40:]))
         print(f'recording run: xermu exited with {r.returncode}')
         return False
-    for stem in (rec, rec + '_2'):   # launched over, quit
+    for stem, shot in ((rec, True), (rec + '_2', False), (rec + '_3', True)):   # launched over, powered off, quit
         png = stem + '.png'
         with open(stem + '.txt') as f:
-            ends = [l.split() for l in f if l.startswith('# end:')]
-        if len(ends) != 1 or len(ends[0]) != 4 or ends[0][3] != os.path.basename(png):
-            print(f'{stem}.txt: end lines {ends}, expected one naming {os.path.basename(png)}')
+            ends = [l.split(None, 3) for l in f if l.startswith('# end:')]
+        want = os.path.basename(png) if shot else 'no picture'
+        if len(ends) != 1 or len(ends[0]) != 4 or ends[0][3].rstrip('\n') != want:
+            print(f'{stem}.txt: end lines {ends}, expected one naming {want!r}')
             return False
+        if not shot:
+            if os.path.exists(png):
+                print(f'{png} written for a power-off')
+                return False
+            print(f'recording end: no picture at guest {ends[0][2]} ms')
+            continue
         if not os.path.isfile(png) or os.path.getsize(png) == 0:
             print(f'no {png}')
             return False
