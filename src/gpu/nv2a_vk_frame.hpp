@@ -34,7 +34,7 @@ struct Nv2aPusherEffects {
     uint32_t dma_get = 0, subroutine = 0, surface = 0;
     uint32_t mirrors[std::size(pgraph_ctl::METHOD_MIRRORS)] = {};
     bool     trapped = false;
-    uint32_t trap_addr = 0, trap_data = 0;
+    uint32_t trap_addr = 0, trap_data = 0, trap_nsource = 0;
     bool     ref_valid = false, pgraph_ref_valid = false;
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
@@ -52,6 +52,7 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.trapped = p.trapped;
     e.trap_addr = p.trap_addr;
     e.trap_data = p.trap_data;
+    e.trap_nsource = p.trap_nsource;
     e.ref_valid = p.ref_valid;
     e.ref = p.ref;
     e.pgraph_ref_valid = p.pgraph_ref_valid;
@@ -68,12 +69,15 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = e.surface;
     if (e.trapped) {
         // As xemu: TRAPPED_ADDR = method [12:2] | subchannel [18:16] |
-        // channel [24:20], TRAPPED_DATA_LOW, NSOURCE = NOTIFICATION,
-        // PGRAPH_INTR ERROR.
+        // channel [24:20], TRAPPED_DATA_LOW, NSOURCE (the parser's:
+        // NOTIFICATION for a software method), PGRAPH_INTR ERROR.  A method
+        // error also takes FIFO access away (hardware, nxdk_pgraph_tests
+        // PR #410; nv2a_method_error.glsl).
         uint32_t channel = regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
         nv.pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = (e.trap_addr & 0x7FFFC) | (channel << 20);
         nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = e.trap_data;
-        nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] = 1;
+        nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] = e.trap_nsource;
+        if (e.trap_nsource != 1u) nv.pgraph_regs[pgraph_ctl::FIFO / 4] &= ~1u;
         nv.pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
         nv.pgraph_trap_pending = true;
         nv.update_irq();

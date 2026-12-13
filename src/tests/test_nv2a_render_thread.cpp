@@ -183,6 +183,7 @@ struct ParserRenderer {
         regs.dma_error = c->dma_error;
         regs.trap_addr = c->trap_addr;
         regs.trap_data = c->trap_data;
+        regs.trap_nsource = c->trap_pending;
         regs.dma_get = c->dma_get;
         regs.subroutine = c->subroutine;
         regs.ref = c->ref;

@@ -64,6 +64,7 @@ struct Rig {
         const struct { uint32_t handle, inst, cls; } objs[] = {
             {0x11, 0x2000, 0x97}, {0x22, 0x2010, 0x44}, {0x33, 0x2020, 0x62}, {0x44, 0x2030, 0x97},
             {0x55, 0x2040, 0x02},   // a DMA object (class 2), for the semaphore / notifiers
+            {0x66, 0x2050, 0x9F},   // an image blit
         };
         for (const auto& o : objs) {
             const uint32_t e = 0x1000 + o.handle * 8;   // its hashed entry (nv2a_ramht.glsl: a handle below 512 hashes to itself)
@@ -247,6 +248,50 @@ void fixed_case(bool flip_fill) {
           "fixed: idle after INCREMENT", 0, 0);
 }
 
+// Method errors (nv2a_method_error.glsl): the parser and the scanner stop at
+// them as at a trap, with the error's NSOURCE, and the method has no effect.
+void method_error_case() {
+    Rig rig;
+    rig.parser.fetch = &rig.src;
+    rig.parser.fence_log = &rig.fences;
+    std::vector<uint32_t> pb;
+    auto m1 = [&](uint32_t sc, uint32_t m, uint32_t d) { pb.push_back((1u << 18) | (sc << 13) | m); pb.push_back(d); };
+    m1(0, 0x0000, 0x11);    // Kelvin on subchannel 0
+    m1(0, 0x176C, 0x42);    // diffuse: float x4
+    m1(0, 0x176C, 0x10);    // UB_D3D x1: refused (DATA_ERROR)
+    m1(0, 0x1D90, 1);
+    const uint32_t blit_at = uint32_t(4 * pb.size());
+    m1(1, 0x0000, 0x33);    // NV062 on subchannel 1
+    m1(1, 0x0300, 0x0A);    //   A8R8G8B8
+    m1(2, 0x0000, 0x66);    // NV09F on subchannel 2
+    m1(2, 0x02FC, 2);       //   BLEND_AND
+    m1(2, 0x0308, 0x00010001u);   // SIZE: refused (FORMAT_EXCEPTION)
+    m1(0, 0x1D90, 2);
+    for (size_t i = 0; i < pb.size(); ++i) rig.w32(PB_BASE + uint32_t(4 * i), pb[i]);
+    const uint32_t put = uint32_t(4 * pb.size());
+    uint32_t get = 0, subr = 0, surface = 0;
+    bool trapped = false;
+    Nv2aStallScanner::Env env;
+    env.ram = rig.ram.data(); env.ram_mask = RAM - 1; env.base = PB_BASE; env.put = put;
+    env.ramht = RAMHT_REG; env.pramin_base = PRAMIN;
+    auto step = [&](uint32_t nsource, uint32_t addr, uint32_t data, uint32_t at, const char* what) {
+        rig.src.clear();
+        const uint32_t st = rig.scan.run(env, &rig.src);
+        rig.render(put, get, subr, surface, trapped);
+        const bool ok = st == Nv2aStallScanner::TRAP && rig.c->status == 2 && trapped && rig.c->trap_pending == nsource &&
+                        rig.c->trap_addr == addr && rig.c->trap_data == data && rig.c->cache1_count == (put - at) / 8u &&
+                        rig.scan.qcount == rig.c->cache1_count && rig.scan.get == get;
+        check(ok, what, 0, 0);
+    };
+    step(2u, 0x176C, 0x10, 8 * 3, "method error: UB_D3D x1 traps (DATA_ERROR)");
+    check(rig.state[0x176C / 4] == 0x42, "method error: the refused format is not stored", 0, 0);
+    step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
+    rig.src.clear();
+    const uint32_t st = rig.scan.run(env, &rig.src);
+    rig.render(put, get, subr, surface, trapped);
+    check(st == Nv2aStallScanner::IDLE && rig.c->status == 0 && get == put, "method error: idle after the release", 0, 0);
+}
+
 } // namespace
 
 // Nv2aKickReads: the ranges noted from the methods (bindings carried over).
@@ -291,6 +336,7 @@ void kick_reads_case() {
 
 int main() {
     kick_reads_case();
+    method_error_case();
     fixed_case(false);
     fixed_case(true);
     for (uint32_t seed = 1; seed <= 40; ++seed) run_seed(seed, false, seed % 2 == 0, false);

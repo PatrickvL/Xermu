@@ -229,6 +229,7 @@ vec4 current_attribute(uint i) {
 }
 #include "nv2a_fetch.glsl"
 #include "nv2a_ramht.glsl"
+#include "nv2a_method_error.glsl"
 
 void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     g_work += 4096u;
@@ -2149,18 +2150,27 @@ bool r_pending = false;
 uint r_subch, r_method, r_d, r_addr;
 bool r_kelvin;
 
-// Software method: NO_OPERATION with a parameter traps to the CPU (PGRAPH
-// ERROR interrupt); PGRAPH waits until it is handled, while the pusher goes
-// on fetching into CACHE1.
+// A trap to the CPU (PGRAPH ERROR interrupt, `nsource` its NV_PGRAPH_NSOURCE
+// bits): PGRAPH waits until it is handled, while the pusher goes on fetching
+// into CACHE1.
+void pgraph_trap(uint subch, uint method, uint d, uint nsource) {
+    gpu.data[CTL_TRAP_PENDING] = nsource;
+    gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
+    gpu.data[CTL_TRAP_DATA] = d;
+    stall = 2u;
+    prefetch = true;
+}
+
+// Software method: NO_OPERATION with a parameter traps (NOTIFICATION).  An
+// image blit the surface format refuses traps instead of running
+// (nv2a_method_error.glsl).
 void method_done(bool tail, bool kelvin, uint subch, uint method, uint d) {
-    if (tail) process_method_tail(subch, method, d);
-    if (kelvin && method == NV097_NO_OPERATION && d != 0u) {
-        gpu.data[CTL_TRAP_PENDING] = 1u;
-        gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
-        gpu.data[CTL_TRAP_DATA] = d;
-        stall = 2u;
-        prefetch = true;
+    if (!kelvin && method == 0x0308u && g_cls[subch] == 0x9Fu) {
+        uint ns = nv_blit_format_error(s2d(BLT_OP), s2d(S2D_FORMAT));
+        if (ns != 0u) { pgraph_trap(subch, method, d, ns); return; }
     }
+    if (tail) process_method_tail(subch, method, d);
+    if (kelvin && method == NV097_NO_OPERATION && d != 0u) pgraph_trap(subch, method, d, nv_nsource_notification());
 }
 
 void parse_begin() {
@@ -2388,6 +2398,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 } else {
                     gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
                 }
+            } else if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u && nv_vertex_format_error(d) != 0u) {
+                pgraph_trap(subch, method, d, nv_vertex_format_error(d));   // (refused: not stored)
             } else if (method != NV097_SET_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
                 // (see kelvin_method(): an invalid depth function is ignored)
                 if (mc == MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;

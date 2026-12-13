@@ -225,8 +225,9 @@ struct PfifoControlBlock {
     uint32_t clear[16];             // 2112..
     // PGRAPH synchronisation with the CPU side: NV_PGRAPH_SURFACE (flip
     // read/write/modulo counters; CPU → GPU before, GPU → CPU after) and
-    // the software method trap (NO_OPERATION with a parameter): pending,
-    // TRAPPED_ADDR (method | subchannel << 16), TRAPPED_DATA.
+    // a trap (NO_OPERATION with a parameter, a method error): pending (its
+    // NV_PGRAPH_NSOURCE bits), TRAPPED_ADDR (method | subchannel << 16),
+    // TRAPPED_DATA.
     uint32_t pgraph_surface;        // 2128
     uint32_t trap_pending;          // 2129
     uint32_t trap_addr;             // 2130
@@ -997,8 +998,9 @@ struct Nv2aVkRenderer {
         bool     dma_fault = false;         // stopped at a DMA pusher error (status 4)
         uint32_t dma_error = 0;             // the error: NV_PFIFO_CACHE1_DMA_STATE [31:29]
                                             //   (also behind a trap, status 2)
-        bool     trapped = false;           // stopped at a software method:
-        uint32_t trap_addr = 0, trap_data = 0;  //   method | subchannel << 16, data
+        bool     trapped = false;           // stopped at a trap:
+        uint32_t trap_addr = 0, trap_data = 0;  //   method | subchannel << 16, data,
+        uint32_t trap_nsource = 0;          //   NV_PGRAPH_NSOURCE
     };
 
     // Run the GPU pusher over [dma_get, dma_put) and everything it draws.

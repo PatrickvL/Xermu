@@ -3208,6 +3208,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     regs.dma_error  = c->dma_error;   // (also behind a trap: status 2)
     regs.trap_addr  = c->trap_addr;
     regs.trap_data  = c->trap_data;
+    regs.trap_nsource = c->trap_pending;
     regs.dma_get    = c->dma_get;
     regs.subroutine = c->subroutine;
     regs.ref        = c->ref;

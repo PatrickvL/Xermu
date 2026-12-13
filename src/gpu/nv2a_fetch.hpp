@@ -40,6 +40,14 @@
 #include <cstdlib>
 #include <vector>
 
+// The method errors (shaders/nv2a_method_error.glsl).
+namespace nv2a_merr {
+using uint = uint32_t;
+#define NV2A_MERR_FN inline
+#include "shaders/nv2a_method_error.glsl"
+#undef NV2A_MERR_FN
+}  // namespace nv2a_merr
+
 namespace xbox {
 
 // Push buffer dwords as the fetcher read them, by GET offset (from the push
@@ -244,6 +252,10 @@ struct Nv2aStallScanner {
 
     uint32_t get = 0, pm = 0, pc = 0, subr = 0, surface = 0;
     uint32_t cls[8] = {};
+    // The 2D state a blit's format exception depends on (the parser's
+    // CTL_2D S2D_FORMAT and BLT_OP), followed from power-on like the
+    // parser's (not resynced: neither changes outside these methods).
+    uint32_t fmt2d = 0, op2d = 0;
     struct Entry { uint32_t mw, d; };   // method | subchannel << 13, data
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
@@ -359,7 +371,15 @@ struct Nv2aStallScanner {
                 cls[subch] = inst != 0xFFFFFFFFu ? (pramin_read(e, inst) & 0xFFu) : 0u;
                 continue;
             }
-            if (!kelvin) continue;
+            if (!kelvin) {
+                const uint32_t c = cls[subch];
+                if ((c == 0x42u || c == 0x62u) && method == 0x0300u) fmt2d = d & 0xFFu;
+                else if (c == 0x9Fu && method == 0x02FCu) op2d = d;
+                else if (c == 0x9Fu && method == 0x0308u && nv2a_merr::nv_blit_format_error(op2d, fmt2d)) {
+                    stall = TRAP; prefetch = true;   // a method error (nv2a_method_error.glsl)
+                }
+                continue;
+            }
             if (reads) note_reads(e, method, d);
             switch (method) {
             case 0x0120u: surface = (surface & ~0x7u) | (d & 7u); break;            // SET_FLIP_READ
@@ -374,7 +394,9 @@ struct Nv2aStallScanner {
             case 0x0100u:   // NO_OPERATION with a parameter: a software method trap
                 if (d != 0u) { stall = TRAP; prefetch = true; }
                 break;
-            default: break;
+            default:
+                if (method - 0x1760u < 64u && nv2a_merr::nv_vertex_format_error(d)) { stall = TRAP; prefetch = true; }
+                break;
             }
         }
         return stall != 0u ? stall : (pc == 0u && get == e.put && qcount == 0u) ? uint32_t(IDLE) : uint32_t(MORE);
