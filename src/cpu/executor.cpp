@@ -1835,14 +1835,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         }
                         // else: let the loop continue naturally
                     }
-                    // An iteration that changed registers and was neither
-                    // fast-forwarded nor yielded computed (a polling loop
-                    // changes none; a delay loop that only counts is fast-
-                    // forwarded).  Enough of those in a row and the loop runs
+                    // An iteration that changed registers or stored and was
+                    // neither fast-forwarded nor yielded computed (a polling
+                    // loop changes none; a delay loop that only counts in a
+                    // register is fast-forwarded).  Enough of those in a row and the loop runs
                     // linked (see the budget above); any other iteration
                     // resets the streak.  (Not "not yielded" alone: the store
                     // scan above misreads some loops that change nothing.)
-                    if (!handled && !yield_pending && changed != 0) {
+                    if (!handled && !yield_pending && (changed != 0 || stores)) {
                         if (t->compute_streak < Trace::COMPUTE_STREAK) ++t->compute_streak;
                     } else {
                         t->compute_streak = 0;
@@ -1856,8 +1856,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             // loop runs many per dispatch).
                             stale_count += std::max<uint32_t>(1, spin_iters / SPIN_THRESHOLD);
                             // A loop that only waits yields soon; one that
-                            // computes only after ~1M iterations, for fairness.
-                            if (stale_count >= (changed == 0 ? 64u : 65536u)) {
+                            // computes (in registers or memory: a delay loop
+                            // counting in a stack variable) only after ~1M
+                            // iterations, for fairness.
+                            if (stale_count >= (changed == 0 && !stores ? 64u : 65536u)) {
                                 static int stale_diag = 0;
                                 if (stale_diag < 3) {
                                     stale_diag++;

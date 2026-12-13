@@ -117,6 +117,33 @@ int main() {
         check(ticks >= 1'000'000 / 1024 - 2, "countdown loop: skipped iterations tick the devices");
         e->destroy();
     }
+    {
+        // mov eax, 3000000 ; push 0
+        // l: add dword [esp], 1 ; cmp [esp], eax ; jl l ; hlt
+        // A delay loop counting up in memory (Rockstar's GTA III and Vice
+        // City time 0x0FFFFFFF such iterations at boot) works, like a loop
+        // that computes in registers: it runs, not one yield to the
+        // scheduler (a millisecond of device time each under HLE) per 1024
+        // iterations.
+        const uint8_t code[] = { 0xB8, 0xC0, 0xC6, 0x2D, 0x00, 0x6A, 0x00,
+                                 0x83, 0x04, 0x24, 0x01, 0x39, 0x04, 0x24, 0x7C, 0xF7, 0xF4 };
+        auto e = make();
+        e->load_guest(0x1000, code, sizeof code);
+        const uint32_t esp0 = e->ctx.gp[GP_ESP];
+        uint32_t eip = 0x1000;
+        RunExit why = RunExit::yielded;
+        int yields = 0;
+        while (why == RunExit::yielded && yields < 1000) {
+            why = e->run(eip, 100'000'000);
+            eip = e->ctx.eip;
+            if (why == RunExit::yielded) ++yields;
+        }
+        uint32_t slot = 0;
+        std::memcpy(&slot, e->ram + esp0 - 4, 4);
+        check(e->ctx.halted && slot == 3000000, "memory counter loop: counts to its end");
+        check(yields < 10, "memory counter loop: few yields");
+        e->destroy();
+    }
     // Counting loops: fast-forwarded exactly (counter_loop.hpp), so the
     // counter and the flags end as if every iteration had run.
     // run_to_halt: resume after yields; returns EFLAGS at the HLT.
