@@ -8,6 +8,7 @@
 #include "xbox/hle/hle_kernel.hpp"
 
 #include <cstdio>
+#include <memory>
 
 using namespace xbe;
 
@@ -147,6 +148,15 @@ int main() {
         CHECK(hle_av_mode_refused(heap, 0, 0x11, 1920 * 2));                  // SCART, 16-bit 1080i
         CHECK(!hle_av_mode_refused(heap, 6, 0x12, 640 * 4));                  // composite, 480i
         CHECK(!hle_av_mode_refused(heap, 6, 0x11, 1280 * 2 / 2));             // 640 wide at 2 bytes
+        // A mode sets the scan-out; mode 0 (AV_MODE_OFF, Dead or Alive 3's
+        // D3D) keeps it and moves only the frame buffer.
+        auto nv = std::make_unique<xbox::Nv2aState>();
+        heap.nv2a_ptr = nv.get();
+        hle_av_set_display_mode(heap, 1, 0x0802020Eu, 0x12, 640 * 4, 0x02E54000u);
+        hle_av_set_display_mode(heap, 1, 0, 0, 0, 0x02F00000u);
+        CHECK(nv->av_mode == 0x0802020Eu && nv->av_format == 0x12 && nv->av_pitch == 640 * 4);
+        CHECK(nv->pcrtc_regs[xbox::pcrtc::START / 4] == 0x02F00000u);
+        heap.nv2a_ptr = nullptr;
         uint8_t user[0x60];
         hle_user_settings(heap, user);
         memcpy(&vf, user + 0x34, 4);

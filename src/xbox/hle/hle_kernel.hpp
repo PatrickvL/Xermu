@@ -4450,6 +4450,30 @@ inline void hle_av_mode_refresh(const XbeHeap& heap, uint32_t smc_video_mode, ui
     else heap.set_refresh(heap.set_refresh_user, 60000, 1001, lines);
 }
 
+// AvSetDisplayMode's effect on the scan-out: the CRTC start moves to the
+// frame buffer; a mode (not 0, AV_MODE_OFF, which keeps the scan-out as it
+// is) also sets the format, pitch and refresh rate, unless the pack cannot
+// carry it (hle_av_mode_refused).
+inline void hle_av_set_display_mode(const XbeHeap& heap, uint32_t smc_mode, uint32_t mode, uint32_t format,
+                                    uint32_t pitch, uint32_t fb) {
+    if (mode && hle_av_mode_refused(heap, smc_mode, format, pitch)) {
+        xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: pitch %u (format %X) needs an HDTV or VGA pack: refused\n",
+                    pitch, format);
+        return;
+    }
+    auto* nv = static_cast<xbox::Nv2aState*>(heap.nv2a_ptr);
+    if (!nv) return;
+    nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
+    if (mode) {
+        hle_av_mode_refresh(heap, smc_mode, mode, format, pitch);
+        nv->av_mode = mode;
+        nv->av_format = format;
+        nv->av_pitch = pitch;
+    }
+    xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: mode=%08X format=%X pitch=%u fb=%08X\n", mode, format,
+                pitch, fb);
+}
+
 // The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
 // (0x03) masked to its state bits (0x70); a state other than "closed, no
 // media" (0x40) or "closed, media detected" (0x60) reads as open (0x10), as
@@ -4796,23 +4820,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // non-zero.  Points the CRTC at the new framebuffer, as the real
         // kernel does (NV_PCRTC_START).  720p / 1080i on an SD pack: refused,
         // the scan-out stays (hle_av_mode_refused; still STATUS_SUCCESS, as
-        // oxkrnl, so D3D does not repeat the call).
+        // oxkrnl, so D3D does not repeat the call).  Mode 0 (AV_MODE_OFF)
+        // keeps the scan-out as it is and only moves the frame buffer.
         uint32_t smc_mode = 0;
         memcpy(&smc_mode, pptr(exec, KDATA_HalBootSMCVideoMode()), 4);
-        if (hle_av_mode_refused(*heap, smc_mode, stack_arg(exec, 3), stack_arg(exec, 4))) {
-            xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: pitch %u (format %X) needs an HDTV or VGA pack: refused\n",
-                        stack_arg(exec, 4), stack_arg(exec, 3));
-        } else if (heap->nv2a_ptr) {
-            hle_av_mode_refresh(*heap, smc_mode, stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4));
-            auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
-            const uint32_t fb = stack_arg(exec, 5);
-            nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
-            nv->av_mode   = stack_arg(exec, 2);
-            nv->av_format = stack_arg(exec, 3);
-            nv->av_pitch  = stack_arg(exec, 4);
-            xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: mode=%08X format=%X pitch=%u fb=%08X\n",
-                        nv->av_mode, nv->av_format, nv->av_pitch, fb);
-        }
+        hle_av_set_display_mode(*heap, smc_mode, stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4),
+                                stack_arg(exec, 5));
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 6);
         return true;
