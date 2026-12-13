@@ -21,11 +21,12 @@
 //   IRP            Type, Size, Flags (0x04), ThreadListEntry, IoStatus (0x10),
 //                  StackCount (0x18), CurrentLocation (0x19),
 //                  PendingReturned (0x1A), Cancel, UserIosb (0x1C),
-//                  UserEvent (0x20), Overlay (0x24), UserBuffer (0x2C),
+//                  UserEvent (0x20), Overlay (0x28: a union with a
+//                  LARGE_INTEGER, so 8-aligned), UserBuffer (0x30),
 //                  SegmentArray, LockedBufferLength, Tail.Overlay:
-//                  DeviceQueueEntry (0x38: {ListEntry, SortKey (0x40),
-//                  Inserted (0x44)}), Thread (0x4C), ListEntry,
-//                  CurrentStackLocation (0x58), OriginalFileObject; 0x60
+//                  DeviceQueueEntry (0x3C: {ListEntry, SortKey (0x44),
+//                  Inserted (0x48)}), Thread (0x50), ListEntry,
+//                  CurrentStackLocation (0x5C), OriginalFileObject; 0x68
 //                  bytes, then StackCount IO_STACK_LOCATIONs
 //   IO_STACK_LOCATION  MajorFunction, MinorFunction, Flags, Control,
 //                  Parameters (0x04, 16 bytes), DeviceObject (0x14),
@@ -48,9 +49,9 @@ constexpr uint32_t X_DEV_DRIVER = 0x08, X_DEV_CURRENT_IRP = 0x10, X_DEV_FLAGS = 
 constexpr uint32_t X_DRV_START_IO = 0x00, X_DRV_DELETE_DEVICE = 0x04, X_DRV_MAJOR = 0x0C;
 constexpr uint32_t X_IRP_FLAGS = 0x04, X_IRP_THREAD_LIST = 0x08, X_IRP_STATUS = 0x10, X_IRP_INFORMATION = 0x14,
                    X_IRP_STACK_COUNT = 0x18, X_IRP_CURRENT_LOCATION = 0x19, X_IRP_PENDING_RETURNED = 0x1A,
-                   X_IRP_USER_IOSB = 0x1C, X_IRP_USER_EVENT = 0x20, X_IRP_USER_BUFFER = 0x2C,
-                   X_IRP_QUEUE_ENTRY = 0x38, X_IRP_SORT_KEY = 0x40, X_IRP_INSERTED = 0x44, X_IRP_THREAD = 0x4C,
-                   X_IRP_CURRENT_STACK = 0x58, X_IRP_SIZE = 0x60;
+                   X_IRP_USER_IOSB = 0x1C, X_IRP_USER_EVENT = 0x20, X_IRP_USER_BUFFER = 0x30,
+                   X_IRP_QUEUE_ENTRY = 0x3C, X_IRP_SORT_KEY = 0x44, X_IRP_INSERTED = 0x48, X_IRP_THREAD = 0x50,
+                   X_IRP_CURRENT_STACK = 0x5C, X_IRP_SIZE = 0x68;
 constexpr uint32_t X_SL_MAJOR = 0x00, X_SL_CONTROL = 0x03, X_SL_PARAMS = 0x04, X_SL_DEVICE = 0x14,
                    X_SL_FILE = 0x18, X_SL_COMPLETION = 0x1C, X_SL_CONTEXT = 0x20, X_SL_SIZE = 0x24;
 constexpr uint8_t  X_SL_PENDING_RETURNED = 0x01, X_SL_MUST_COMPLETE = 0x02, X_SL_INVOKE_ON_SUCCESS = 0x40,

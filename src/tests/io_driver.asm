@@ -41,8 +41,8 @@ ORG 0x1000
 ; IRP and IO_STACK_LOCATION fields
 %define IRP_STATUS   0x10
 %define IRP_INFO     0x14
-%define IRP_BUFFER   0x2C
-%define IRP_CSL      0x58
+%define IRP_BUFFER   0x30
+%define IRP_CSL      0x5C
 %define SL_SIZE      0x24
 %define SL_CONTROL   0x03
 %define SL_P0        0x04

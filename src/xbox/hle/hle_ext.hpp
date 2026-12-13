@@ -512,7 +512,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(irp, 9);
     }
     case 77: {  // VOID IoQueueThreadIrp(PIRP): the IRP's ThreadListEntry (0x08) goes at the
-        // head of its Tail.Overlay.Thread's (0x4C) ETHREAD IrpList (0x134, after
+        // head of its Tail.Overlay.Thread's (0x50) ETHREAD IrpList (0x134, after
         // UniqueThread 0x12C and StartAddress 0x130); the thread is not set here
         // (NT IopQueueThreadIrp; Xbox kernel test suite).
         const uint32_t irp = arg(0), thread = mem.rd32(irp + io::X_IRP_THREAD);
