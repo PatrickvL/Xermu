@@ -399,11 +399,15 @@ vec4 transform_vertex(uint draw, uint s) {
         // draw as w = +2^-64), which hw_dot4 already gives.
         float w = bits_isnan(h.w) ? -1.0f : clamp_away_zero_inf(h.w);
         screen = vec4(XYZ(h) / w, w);
-        // SET_VIEWPORT_OFFSET is added after the divide (as xemu's
-        // vsh-ff.c); the composite matrix holds only the viewport scale
-        // part D3D folds in.  (Golden: W_param ff_w_zero*: scale 0, offset
-        // (320, 240), identity matrices draw at the screen centre.)
-        SET_XY(screen, XY(screen) + vec2(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u))));
+        // SET_VIEWPORT_OFFSET x, y and z are added after the divide; the
+        // composite matrix holds the viewport scale part D3D folds in, and
+        // SET_VIEWPORT_SCALE is not applied.  (Golden: W_param ff_w_zero*:
+        // scale 0, offset (320, 240), identity matrices draw at the screen
+        // centre; hardware, Screen_z_precision
+        // ScreenZ_FixedFunction_Assumptions: z offset 1000 adds 1000 to the
+        // depth word, z scale 16777215 changes nothing.)
+        SET_XYZ(screen, XYZ(screen) + vec3(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u)),
+                                           uintBitsToFloat(ds(draw, 6u))));
         if (!lighting) {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
