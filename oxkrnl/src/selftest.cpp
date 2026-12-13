@@ -1794,14 +1794,16 @@ __attribute__((noinline)) void test_display_mode() {
         return v;
     };
 
+    check("AV: the memory and video PLLs as a console's kernel leaves them",
+          reg32(0x680504) == 0x00007702 && reg32(0x680508) == 0x0003C20D);
     AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);   // LIN_X8R8G8B8
     check("AvSetDisplayMode: 640x480, 32 bpp", (cr(0x28) & 3) == 3 && pitch() == 2560 && width() == 640 &&
                                                    height() == 480 && reg32(0x600800) == 0x00200000);
     // 480i (the default AV settings: NTSC-M, no HDTV flags): 858 x 525 at
     // 27 MHz, 640 pixels centred in the 720 of BT.601.
     check("AvSetDisplayMode: 480i timing in the PRAMDAC and the CRTC",
-          reg32(0x680824) == 857 && reg32(0x680820) == 639 && reg32(0x68082C) == 699 && reg32(0x680830) == 761 &&
-              reg32(0x680804) == 524 && reg32(0x680800) == 479 && reg32(0x68080C) == 488 && reg32(0x680810) == 494 &&
+          reg32(0x680824) == 857 && reg32(0x680820) == 639 && reg32(0x68082C) == 698 && reg32(0x680830) == 760 &&
+              reg32(0x680804) == 524 && reg32(0x680800) == 479 && reg32(0x68080C) == 487 && reg32(0x680810) == 493 &&
               reg32(0x680838) == 639 && reg32(0x680818) == 479 && htotal() == 856 && vtotal() == 525 &&
               cr(0x04) == 699 / 8 && cr(0x10) == 487 - 256);
     if (enc == AvEncoder::Conexant) {
@@ -1826,8 +1828,8 @@ __attribute__((noinline)) void test_display_mode() {
           (cr(0x28) & 3) == 2 && (reg32(0x680600) & 0x1000) && pitch() == 2560 && width() == 1280 &&
               height() == 720 && reg32(0x600800) == 0x00300000);
     check("AvSetDisplayMode: 720p timing (1650 x 750)",
-          reg32(0x680824) == 1649 && reg32(0x680804) == 749 && reg32(0x68082C) == 1390 && reg32(0x68080C) == 725 &&
-              htotal() == 1648 && vtotal() == 750);
+          reg32(0x680824) == 1649 && reg32(0x680804) == 749 && reg32(0x68082C) == 1389 && reg32(0x680830) == 1429 &&
+              reg32(0x68080C) == 724 && reg32(0x680810) == 729 && htotal() == 1648 && vtotal() == 750);
     if (enc == AvEncoder::Conexant)
         check("AvSetDisplayMode: Conexant 720p registers",
               enc_rd(0x2E) == 0xEA && enc_rd(0x32) == 0x49 && enc_rd(0xA0) == 33 && enc_rd(0xD6) == 0x0C);

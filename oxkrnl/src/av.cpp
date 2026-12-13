@@ -55,8 +55,12 @@ AvEncoder g_encoder = AvEncoder::None;
 
 AvEncoder xk_av_encoder() { return g_encoder; }
 
-// At boot, after the SMBus: the AV pack and the encoder on the board.
+// At boot, after the SMBus: the memory and video PLLs as a console's
+// kernel leaves them (Emusyne hardware research, raddad772: sy_vblank), the
+// AV pack and the encoder on the board.
 void xk_av_init() {
+    *reinterpret_cast<volatile ULONG*>(0xFD680504u) = 0x00007702;   // NV_PRAMDAC_MPLL_COEFF
+    *reinterpret_cast<volatile ULONG*>(0xFD680508u) = 0x0003C20D;   // NV_PRAMDAC_VPLL_COEFF
     ULONG v = 0;
     if (XK_NT_SUCCESS(HalReadSMBusValue(0x21, 0x04, false, &v))) HalBootSMCVideoMode = v & 0xFF;
     if (XK_NT_SUCCESS(HalReadSMBusValue(AV_CONEXANT_ADDRESS | 1, 0x00, false, &v))) g_encoder = AvEncoder::Conexant;
@@ -168,8 +172,11 @@ void set_timing(Nv& nv, const AvRaster& r, ULONG pitch, UCHAR depth) {
     nv.r32(FP_HTOTAL) = htotal - 1;
     nv.r32(FP_HCRTC) = width - 1;
     nv.r32(FP_HVALID_START) = 0;
-    nv.r32(FP_HSYNC_START) = hss;
-    nv.r32(FP_HSYNC_END) = hse;
+    // The flat-panel syncs start a pixel (a line) before the CRTC's: a
+    // console's 720p reads 1389-1429 and 724-729 (Emusyne hardware
+    // research, raddad772: preamble).
+    nv.r32(FP_HSYNC_START) = hss - 1;
+    nv.r32(FP_HSYNC_END) = hse - 1;
     nv.r32(FP_HVALID_END) = width - 1;
 
     // Horizontal, in characters of 8 pixels.
@@ -192,8 +199,8 @@ void set_timing(Nv& nv, const AvRaster& r, ULONG pitch, UCHAR depth) {
     nv.r32(FP_VTOTAL) = vtotal - 1;
     nv.r32(FP_VCRTC) = height - 1;
     nv.r32(FP_VVALID_START) = 0;
-    nv.r32(FP_VSYNC_START) = vss;
-    nv.r32(FP_VSYNC_END) = vse;
+    nv.r32(FP_VSYNC_START) = vss - 1;
+    nv.r32(FP_VSYNC_END) = vse - 1;
     nv.r32(FP_VVALID_END) = height - 1;
 
     // Vertical, in lines (VGA: the total less two, the others less one).
