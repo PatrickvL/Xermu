@@ -83,9 +83,7 @@ bool run_title(const std::filesystem::path& dir, const char* launch_path, bool& 
     }
     // The title starts once the kernel has loaded its XBE (drive timing).
     for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
-    xbe::PendingThread t{};
-    t.start_routine = BASE + SPIN;
-    sys.hle_heap.pending_threads.push_back(t);
+    xbe::ps_create_thread(sys.hle_heap, *sys.exec, xbe::PendingThread{BASE + SPIN, 0}, false);
     if (*launch_path) {
         xbe::RelaunchRequest rq;
         rq.set_launch_path(launch_path);

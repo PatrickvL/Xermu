@@ -229,6 +229,14 @@ static void test_thread_handles(Kernel& k) {
     k.heap.signal_thread_object(k.ram.data(), (uint32_t)k.ram.size(), th);
     CHECK(k.rd32(obj + 4) == 1 && k.ram[obj + 0x77] == 1);      // signaled, HasTerminated
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
+    // Without memory for its stack, a thread is not created (nboxkrnl:
+    // MmCreateKernelStack fails, STATUS_INSUFFICIENT_RESOURCES).
+    const auto free_blocks = k.heap.free_blocks;
+    const size_t queued = k.heap.pending_threads.size();
+    k.heap.free_blocks.clear();
+    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, tid, 0x11000, 0, 0, 0, 0}) == 0xC000009Au);
+    CHECK(k.heap.pending_threads.size() == queued);
+    k.heap.free_blocks = free_blocks;
 }
 
 static void test_mutants_and_signal_and_wait(Kernel& k) {

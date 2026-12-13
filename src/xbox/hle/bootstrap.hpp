@@ -240,6 +240,7 @@ struct ThreadSlot {
     uint32_t eflags  = 0x202;
     uint32_t fs_base = 0;
     uint32_t handle  = 0;     // kernel thread handle (0 = main thread)
+    uint32_t stack   = 0;     // its stack's allocation (freed when it exits)
     bool     alive   = true;  // false = finished, can be removed
     // Scheduling (hle_choose_thread): the device time this thread's last
     // step ended, and the signal generation its last wait failed at
@@ -1446,10 +1447,6 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
 // environment the kernel builds for it (ps_start_thread).
 inline void materialize_thread(XboxSystem& sys, const xbe::PendingThread& t) {
     const xbe::ThreadStart start = xbe::ps_start_thread(sys.hle_heap, *sys.exec, t, sys.xbe_info.tls_addr);
-    if (!start.fs_base) {
-        xlog::print(xlog::Level::error, "[sched] out of memory for a thread\n");
-        return;
-    }
     ThreadSlot slot;
     memset(slot.gp, 0, sizeof(slot.gp));
     slot.gp[GP_ESP] = start.esp;
@@ -1457,6 +1454,7 @@ inline void materialize_thread(XboxSystem& sys, const xbe::PendingThread& t) {
     slot.handle  = t.handle;
     slot.eflags  = 0x0000'0202u;
     slot.fs_base = start.fs_base;
+    slot.stack   = t.stack;
     slot.alive   = true;
     sys.threads.push_back(slot);
 
@@ -2106,8 +2104,11 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
          eip == xbe::hle_stub_addr(xbe::ORD_HalReturnToFirmware));
 
     if (real_halt) {
-        // This thread is done
+        // This thread is done; its stack goes back, as the kernel deletes
+        // a terminated thread's kernel stack (its KPCR stays: the HLE keys
+        // threads by it).
         sys.threads[cur].alive = false;
+        sys.hle_heap.free(sys.threads[cur].stack);
         sys.hle_heap.signal_thread_object(sys.exec->phys, sys.exec->ram_size, sys.threads[cur].handle);
         xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 

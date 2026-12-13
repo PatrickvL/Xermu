@@ -782,6 +782,7 @@ struct PendingThread {
     uint32_t tls_size   = 0;   // TlsDataSize
     uint32_t system_routine = 0; // runs SystemRoutine(StartRoutine, StartContext) when set
     uint32_t handle     = 0;
+    uint32_t stack = 0, stack_total = 0, fs = 0;   // its memory (ps_create_thread)
 };
 
 // Pending DPC (Deferred Procedure Call) from KeSetTimer/KeSetTimerEx
@@ -3814,7 +3815,21 @@ inline void hle_call_thread_notify(Executor& exec, XbeHeap& heap, uint32_t ethre
     exec.ctx.gp[GP_ESP] = esp;
 }
 
+// A thread's memory, taken when it is created, as the kernel's
+// MmCreateKernelStack: its stack (with the FX save area and TLS data) and
+// its KPCR + KTHREAD, at VA = PA.  False (nothing taken) without the memory.
+inline bool ps_alloc_thread(XbeHeap& heap, PendingThread& t) {
+    t.stack_total = (std::max<uint32_t>(t.stack_size, 0x10000u) + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
+    t.stack = heap.alloc(t.stack_total);
+    t.fs = t.stack ? heap.alloc(0x2000) : 0;
+    if (!t.fs && t.stack) heap.free(t.stack);
+    return t.fs != 0;
+}
+
+// A new thread, queued for the scheduler; its handle, 0 without the memory
+// for it (PsCreateSystemThreadEx: STATUS_INSUFFICIENT_RESOURCES).
 inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
+    if (!ps_alloc_thread(heap, t)) return 0;
     // The thread object: signaled when the thread exits; referenced by
     // its handle and by the running thread.
     // ETHREAD-sized (0x140): XAPI's GetExitCodeThread reads it (HasTerminated
@@ -3834,6 +3849,14 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
     if (suspended) heap.thread_suspend[t.handle] = 1;
     heap.pending_threads.push_back(t);
     return t.handle;
+}
+
+// PsCreateSystemThread(Ex) without the memory for the thread.
+inline bool ps_create_failed(Executor& exec, int nargs) {
+    xlog::print(xlog::Level::warning, "[hle] PsCreateSystemThread: no memory for the thread\n");
+    exec.ctx.gp[GP_EAX] = 0xC000009Au;   // STATUS_INSUFFICIENT_RESOURCES
+    stdcall_cleanup(exec, nargs);
+    return true;
 }
 
 // A KTHREAD's fields the guest reads (Xbox kernel test suite): Alerted
@@ -3937,16 +3960,13 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
 // its stack (with the FX save area and TLS data at its top), a KPCR +
 // KTHREAD of its own, and a frame that calls SystemRoutine(StartRoutine,
 // StartContext) or StartRoutine(StartContext), returning into
-// PsTerminateSystemThread.  fs_base is 0 when memory ran out.
+// PsTerminateSystemThread.
 struct ThreadStart { uint32_t esp = 0, eip = 0, fs_base = 0; };
 
 inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingThread& t, uint32_t tls_dir) {
-    const uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
-    const uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
-    const uint32_t stack_base = heap.alloc(total);
-    const uint32_t fs = heap.alloc(0x2000);
-    if (!stack_base || !fs) return {};
-    uint32_t esp = init_thread(exec, fs, stack_base + total, stack_size, t.tls_size, tls_dir);
+    const uint32_t fs = t.fs;
+    uint32_t esp = init_thread(exec, fs, t.stack + t.stack_total, std::max<uint32_t>(t.stack_size, 0x10000u),
+                               t.tls_size, tls_dir);
     // The thread's id (the one PsCreateSystemThread(Ex) returned) in the
     // KTHREAD its KPCR names.  Black compares GetCurrentThreadId with the
     // ids CreateThread gave it to choose its render thread's memory arena.
@@ -5374,6 +5394,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t start_routine = stack_arg(exec, 2);
         uint32_t start_context = stack_arg(exec, 3);
         const uint32_t handle = ps_create_thread(*heap, exec, PendingThread{start_routine, start_context}, false);
+        if (!handle) return ps_create_failed(exec, 5);
         if (handle_ptr && gin(exec, handle_ptr, 4))
             memcpy(gptr(exec, handle_ptr), &handle, 4);
         if (tid_ptr && gin(exec, tid_ptr, 4))
@@ -5408,6 +5429,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         PendingThread t {start_routine, start_context, stack_arg(exec, 2), stack_arg(exec, 3)};
         t.system_routine = stack_arg(exec, 9);
         const uint32_t handle = ps_create_thread(*heap, exec, t, (stack_arg(exec, 7) & 0xFF) != 0);
+        if (!handle) return ps_create_failed(exec, 10);
         if (gin(exec, handle_ptr, 4))
             memcpy(gptr(exec, handle_ptr), &handle, 4);
         if (tid_ptr && gin(exec, tid_ptr, 4)) {
