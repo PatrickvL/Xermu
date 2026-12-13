@@ -283,7 +283,8 @@ private:
     uint32_t* table = nullptr;     // mapped (written only)
     uint32_t arena_dwords = 0;
     std::vector<Entry> entries;    // by record id
-    std::vector<uint32_t> free_ids;
+    std::vector<uint32_t> free_ids;   // (the lowest id taken first)
+    uint32_t ids_used = 0;            // ids below it may be live: the scans stop there
     std::unordered_map<Key, uint32_t, KeyHash> index;
     std::map<uint32_t, uint32_t> free_space;   // arena dword offset -> dwords
     uint32_t epoch = 1;

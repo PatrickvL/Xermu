@@ -956,6 +956,7 @@ void Nv2aTexCache::reset() {
     entries.assign(MAX_RECORDS, Entry{});
     free_ids.clear();
     for (uint32_t i = MAX_RECORDS; i-- > 0;) free_ids.push_back(i);
+    ids_used = 0;
     index.clear();
     free_space.clear();
     if (arena_dwords) free_space[0] = arena_dwords & ~15u;
@@ -1075,7 +1076,8 @@ uint64_t Nv2aTexCache::gen_sum(const Entry& e) const {
 }
 
 void Nv2aTexCache::invalidate_range(uint32_t lo, uint32_t hi) {
-    for (Entry& e : entries) {
+    for (uint32_t i = 0; i < ids_used; ++i) {
+        Entry& e = entries[i];
         if (!e.live) continue;
         if ((lo < e.src_hi && e.src_lo < hi) || (lo < e.pal_hi && e.pal_lo < hi)) {
             e.needs_decode = true;
@@ -1085,7 +1087,8 @@ void Nv2aTexCache::invalidate_range(uint32_t lo, uint32_t hi) {
 }
 
 void Nv2aTexCache::invalidate_all() {
-    for (Entry& e : entries) {
+    for (uint32_t i = 0; i < ids_used; ++i) {
+        Entry& e = entries[i];
         e.needs_decode = true;
         e.hash_valid = false;
     }
@@ -1223,6 +1226,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
         if (!evict_one(true)) { ++stats.uncached; return NONE; }
     const uint32_t id = free_ids.back();
     free_ids.pop_back();
+    ids_used = std::max(ids_used, id + 1);
     Entry& e = entries[id];
     e = Entry{};
     e.key = k;

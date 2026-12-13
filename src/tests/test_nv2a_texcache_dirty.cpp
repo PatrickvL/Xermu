@@ -7,6 +7,7 @@
 // was decoded must still invalidate the entry: render to texture, sampled
 // by the next batch (Vertex_shader_rounding_tests Compositing_*).  No GPU:
 // the cache's bookkeeping only.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -28,6 +29,7 @@ struct TexCacheTest {
     uint32_t add(uint32_t lo, uint32_t hi) {
         const uint32_t id = c.free_ids.back();
         c.free_ids.pop_back();
+        c.ids_used = std::max(c.ids_used, id + 1);
         auto& e = c.entries[id];
         e.live = true;
         e.src_lo = lo;
