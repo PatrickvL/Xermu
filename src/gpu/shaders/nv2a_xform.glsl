@@ -321,19 +321,30 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
     // change with the eye w (fog_eye_space_w_tests).  The divide is a
     // multiply by 1 / w where 0 times anything is 0 (eye (0, 0, 0, 0) gives
     // distance 0); RADIAL is r² · rsq(r²), 0 for an infinite r² (eye w 0)
-    // (MVZeroW pages; ABS_PLANAR with eye w -1e-6 is still unexplained).
+    // (MVZeroW pages).
     vec4 ep = eye_position(position);
     float rw = 1.0f / ep.w;
     vec3 e = mix(XYZ(ep) * rw, vec3(0.0), equal(XYZ(ep), vec3(0.0)));
     vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
     switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
-    case 0u: return clamp(specular.w, 0.0, 1.0);
+    // Specular alpha is not clamped (hardware, Fog_eye_space_W SpecAlphaFF:
+    // every value reads as the same FOG_X coordinate).
+    case 0u: return specular.w;
     case 1u: {
         float r2 = dot(e, e);
         return r2 == 0.0f || bits_isinf(r2) ? 0.0f : sqrt(r2);
     }
-    case 2u: return dot(XYZ(plane), e) + plane.w;
-    case 3u: return abs(dot(XYZ(plane), e) + plane.w);
+    // PLANAR and ABS_PLANAR alike: the signed plane distance, the plane's w
+    // scaled with the eye w, (plane · eye) / eye w (hardware,
+    // Fog_eye_space_W ConstEyePosSign / ConstEyePosAbs / ConstEyePlaneW:
+    // absolute planar reads as planar, z / w + plane w, and eye
+    // (0, 0, 0, 0) with plane w 10 gives distance 0).  Only the
+    // LINEAR_ABS / EXP*_ABS fog modes take the absolute value.
+    case 2u:
+    case 3u: {
+        float n = dot(XYZ(plane), XYZ(ep)) + plane.w * ep.w;
+        return n == 0.0f ? 0.0f : n * rw;
+    }
     default: return fog_coord.x;
     }
 }
