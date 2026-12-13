@@ -119,10 +119,52 @@ void test_relaunch_stops_machine() {
     fs::remove_all(dir, ec);
 }
 
+// The x87 control word a thread starts with: 027F (53-bit precision), as
+// the kernel sets it (hardware, oxkrnl), for the main thread and a new one.
+void test_fpu_control_word() {
+    std::printf("Threads start with the x87 control word 027F\n");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_hle_fcw_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    std::vector<uint8_t> xbe = relaunch_xbe();
+    const uint32_t main_cw = BASE + 0xC00, new_cw = BASE + 0xC04;
+    const uint8_t main_code[] = {0xD9, 0x3D, uint8_t(main_cw), uint8_t(main_cw >> 8), uint8_t(main_cw >> 16), 0,
+                                 0xEB, 0xFE};   // fnstcw [main_cw]; jmp $
+    const uint8_t new_code[] = {0xD9, 0x3D, uint8_t(new_cw), uint8_t(new_cw >> 8), uint8_t(new_cw >> 16), 0,
+                                0xF3, 0x90, 0xEB, 0xFC};   // fnstcw [new_cw]; spin
+    memcpy(&xbe[ENTRY], main_code, sizeof main_code);
+    memcpy(&xbe[SPIN], new_code, sizeof new_code);
+    std::ofstream(dir / "default.xbe", std::ios::binary)
+        .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+    xbox::BootConfig cfg;
+    cfg.xbe_path = (dir / "default.xbe").string();
+    cfg.hdd_dir = (dir / "hdd").string();
+    xbox::XboxSystem sys;
+    if (xbox::boot_hle(sys, cfg)) {
+        for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
+        xbe::ps_create_thread(sys.hle_heap, *sys.exec, xbe::PendingThread{BASE + SPIN, 0}, false);
+        uint16_t a = 0, b = 0;
+        for (int i = 0; i < 200 && !(a && b); ++i) {
+            xbox::run_step(sys, 10000);
+            memcpy(&a, sys.exec->phys + xbe::hle_ram_pa(sys.exec->ctx, main_cw), 2);
+            memcpy(&b, sys.exec->phys + xbe::hle_ram_pa(sys.exec->ctx, new_cw), 2);
+        }
+        check(a == 0x027F, "the main thread's control word is 027F");
+        check(b == 0x027F, "a new thread's control word is 027F");
+        sys.shutdown();
+    } else {
+        check(false, "the generated XBE boots (HLE)");
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_relaunch_stops_machine();
+    test_fpu_control_word();
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

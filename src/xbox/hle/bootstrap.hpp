@@ -247,10 +247,11 @@ struct ThreadSlot {
     // (~0: it is not blocked).
     uint64_t last_run    = 0;
     uint64_t blocked_gen = ~0ull;
-    // x87/SSE state (FXSAVE image): FNINIT-like for a new thread.
+    // x87/SSE state (FXSAVE image) of a new thread: FNINIT, then the
+    // kernel's control word 027F (53-bit precision; hardware and oxkrnl).
     alignas(16) uint8_t fpu[512] = {};
     ThreadSlot() {
-        uint16_t fcw = 0x037F;
+        uint16_t fcw = 0x027F;
         uint32_t mxcsr = 0x1F80;
         memcpy(fpu + 0, &fcw, 2);
         memcpy(fpu + 24, &mxcsr, 4);
@@ -1736,7 +1737,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         main_t.eflags  = sys.exec->ctx.eflags;
         main_t.fs_base = sys.exec->ctx.fs_base;
         main_t.alive   = true;
-        sys.exec->save_fpu_state(main_t.fpu);
+        if (sys.started) sys.exec->save_fpu_state(main_t.fpu);
+        else sys.exec->load_fpu_state(main_t.fpu);   // a new thread's (control word 027F)
         sys.threads.push_back(main_t);
         sys.current_thread = 0;
     } else if (sys.current_thread < 0) {
