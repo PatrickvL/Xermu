@@ -177,12 +177,12 @@ static NTSTATUS CdromScsiPassThrough(PIRP Irp)
 		return STATUS_INVALID_PARAMETER;
 	}
 	PSCSI_PASS_THROUGH_DIRECT PassThrough = (PSCSI_PASS_THROUGH_DIRECT)IrpStackPointer->Parameters.DeviceIoControl.InputBuffer;
-	if ((PassThrough->CdbLength == 0) || (PassThrough->CdbLength > ATAPI_PACKET_SIZE)) {
-		return STATUS_INVALID_PARAMETER;
-	}
 
-	UCHAR Cdb[ATAPI_PACKET_SIZE] = {};
-	memcpy(Cdb, PassThrough->Cdb, PassThrough->CdbLength);
+	// The packet is the CDB's first 12 bytes whatever CdbLength says:
+	// titles leave it 0 (Otogi's MODE SENSE of the security page) and expect
+	// the command to run (nboxkrnl ignores the field too).
+	UCHAR Cdb[ATAPI_PACKET_SIZE];
+	memcpy(Cdb, PassThrough->Cdb, ATAPI_PACKET_SIZE);
 	AtapiDirection Direction = AtapiDirection::None;
 	if (PassThrough->DataTransferLength) {
 		Direction = (PassThrough->DataIn == SCSI_IOCTL_DATA_OUT) ? AtapiDirection::Out : AtapiDirection::In;

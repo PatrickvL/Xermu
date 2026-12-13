@@ -2035,7 +2035,7 @@ __attribute__((noinline)) void test_xdvdfs() {
         ULONG DataTransferLength, TimeOutValue; void* DataBuffer; ULONG SenseInfoOffset; UCHAR Cdb[16];
     } spt = {};
     spt.Length = sizeof spt;
-    spt.CdbLength = 10;
+    spt.CdbLength = 0;   // as titles leave it (Otogi): the packet is sent anyway
     spt.DataIn = 1;
     spt.DataTransferLength = sizeof page;
     spt.DataBuffer = page;
