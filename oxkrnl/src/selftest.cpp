@@ -2196,6 +2196,11 @@ __attribute__((noinline)) void test_xermu_branch_exports() {
     ok = ok && NT_SUCCESS(NtSetSystemTime(&back, nullptr));
     check("NtSetSystemTime sets the system time and the RTC, marks the CMOS valid", ok);
 
+    // The SMC's events reach the SCI: the HAL routed the SMI to it and enabled
+    // EXTSMI and SMIs (nboxkrnl's HalpInitACPI).
+    check("HAL: SCI_EN, GPE0 EXTSMI and the global SMI enable are set",
+          (inw(0x8004) & 1) && (inw(0x8022) & 2) && (inw(0x8028) & 1));
+
     // Rtl strings.
     WCHAR wide[] = {'A', 'b', 'c'};
     UNICODE_STRING us = {sizeof wide, sizeof wide, wide};

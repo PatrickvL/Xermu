@@ -29,12 +29,12 @@
 //
 // SCI: IRQ 12, level, while GPE0_STS & GPE0_EN is non-zero (the EXTSMI
 // path: SMC event -> GPE0_STS bit 1 -> IRQ 12 until the kernel writes the
-// bit back).  Not gated by PM1a_CNT.SCI_EN: Xbox Linux sets it, but the
-// Xbox kernel (as nboxkrnl reconstructs it) never does and still takes
-// the interrupt.  GPE0_EN starts with EXTSMI enabled for the same reason:
-// that kernel never writes GPE0_EN and neither do the MCPX X-codes, so the
-// enable is taken to be the power-on state (inferred; not measured on a
-// console).  PM1 events (TMR_STS with TMR_EN) do not raise the SCI: the
+// bit back).  The kernel sets PM1a_CNT.SCI_EN, GPE0_EN EXTSMI and bit 0 of
+// 0x8028 (the global SMI enable) at boot (nboxkrnl's HalpInitACPI, nxbx
+// 02f84b5; oxkrnl does the same), and so does Xbox Linux for SCI_EN.  The
+// SCI is still not gated by SCI_EN or 0x8028, and GPE0_EN still starts
+// with EXTSMI enabled, so a kernel that does not write them still takes
+// the interrupt.  The power-on values have not been measured on a console.  PM1 events (TMR_STS with TMR_EN) do not raise the SCI: the
 // timer's overflow is only latched lazily.
 #include "device_events.hpp"
 #include "pic.hpp"

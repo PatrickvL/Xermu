@@ -143,8 +143,8 @@ constexpr UCHAR SMC = 0x10;
 constexpr UCHAR SMC_TRAY_STATE = 0x03, SMC_AV_PACK = 0x04, SMC_TRAY_EJECT = 0x0C, SMC_INTERRUPT_REASON = 0x11,
                 SMC_INTERRUPT_ENABLE = 0x1A;
 constexpr ULONG TRAY_OPEN = 0x10, TRAY_NO_MEDIA = 0x40, TRAY_MEDIA = 0x60;
-constexpr USHORT ACPI_GPE0_STS = 0x8020;
-constexpr USHORT GPE0_EXTSMI = 0x0002;
+constexpr USHORT ACPI_PM1_CNT = 0x8004, ACPI_GPE0_STS = 0x8020, ACPI_GPE0_EN = 0x8022, ACPI_GLOBAL_SMI_CNT = 0x8028;
+constexpr USHORT SCI_EN = 0x0001, GPE0_EXTSMI = 0x0002, GLOBAL_SMI_EN = 0x0001;
 
 KDPC g_sci_dpc;
 KEVENT g_power_event;
@@ -199,6 +199,10 @@ void xk_smc_start() {
     xk_create_thread(nullptr, 0, 0x2000, 0, nullptr, reinterpret_cast<void*>(power_thread), nullptr, false, nullptr,
                      nullptr);
     xk_set_irq_handler(12, sci_isr, 0);
+    // The SMI routed to the SCI, EXTSMI and SMIs enabled (nboxkrnl's HalpInitACPI).
+    outw(ACPI_PM1_CNT, (USHORT)(inw(ACPI_PM1_CNT) | SCI_EN));
+    outw(ACPI_GPE0_EN, (USHORT)(inw(ACPI_GPE0_EN) | GPE0_EXTSMI));
+    outw(ACPI_GLOBAL_SMI_CNT, (USHORT)(inw(ACPI_GLOBAL_SMI_CNT) | GLOBAL_SMI_EN));
     ULONG one = 1;
     transact(SMC, SMC_INTERRUPT_ENABLE, false, true, &one);
 }
