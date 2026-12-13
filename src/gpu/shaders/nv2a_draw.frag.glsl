@@ -86,6 +86,7 @@ vec4 unpack_color(uint c) {
 #include "nv2a_texel.glsl"
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
+#include "nv2a_dither.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
@@ -1038,16 +1039,20 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 // #spot_1-dstA_ADD and more).  X1A7R8G8B8 keeps a 7-bit alpha
 // (nv2a_surface_a7.glsl): a blend reading the destination alpha sees it
 // whether the pixel went through RAM or not (Blend_surface
-// DstAlpha_XA_*: 129, not 128, over a 0x80 background).
-vec4 surface_quantize(vec4 c, uint fmt) {
+// DstAlpha_XA_*: 129, not 128, over a 0x80 background).  With
+// SET_DITHER_ENABLE the 16-bit fields are dithered at surface pixel sp
+// (nv2a_dither.glsl).  (The dither of a blended colour is the 8-bit blend
+// result's here; the hardware's differs, see nv2a_dither.glsl.)
+vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     c = clamp(c, 0.0, 1.0);
     if (fmt == 6u || fmt == 7u) return vec4(round(c.rgb * 255.0) / 255.0, nv_a7_quantize(c.a));
     if (fmt > 3u) return round(c * 255.0) / 255.0;
     uvec3 c8 = uvec3(round(c.rgb * 255.0));
-    if (fmt == 3u)                                      // R5G6B5
-        return vec4(expand5(c8.r >> 3), expand6(c8.g >> 2), expand5(c8.b >> 3), 255u) / 255.0;
-    // X1R5G5B5
-    return vec4(expand5(c8.r >> 3), expand5(c8.g >> 3), expand5(c8.b >> 3), 255u) / 255.0;
+    uint gbits = fmt == 3u ? 6u : 5u;                   // R5G6B5 / X1R5G5B5
+    uvec3 f = dither ? uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y), nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y),
+                             nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y))
+                     : uvec3(c8.r >> 3, c8.g >> (8u - gbits), c8.b >> 3);
+    return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
 }
 
 // The source colour the blender sees on a 16-bit surface: the 8-bit
@@ -1164,7 +1169,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
                             dst, blend_factor(ds(g_draw, 14u), color, dst, k));
             }
-            src = surface_quantize(src, sfmt);
+            src = surface_quantize(src, sfmt, uvec2(p) / max(scale, 1u),
+                                   vs_read(NV097_SET_DITHER_ENABLE) != 0u);
             vec4 o = mix(dst, src, vec4(wm));
             if (no_alpha) o.a = 1.0;                // drawn
             imageStore(rt, p, o);
