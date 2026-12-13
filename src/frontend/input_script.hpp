@@ -177,8 +177,7 @@ public:
         if (!f_) return false;
         path_ = path;
         last_ = xbox::XboxPadInput{};
-        fputs(header.c_str(), f_);
-        fflush(f_);
+        put(header);
         return true;
     }
     void close() {
@@ -186,27 +185,29 @@ public:
         f_ = nullptr;
     }
     bool on() const { return f_ != nullptr; }
+    void put(const std::string& text) {
+        fwrite(text.data(), 1, text.size(), f_);
+        fflush(f_);
+    }
     const std::string& path() const { return path_; }
     // A '#' comment line (`text` without the '#').
     void comment(const std::string& text) {
         if (!f_) return;
-        fprintf(f_, "# %s\n", text.c_str());
-        fflush(f_);
+        put("# " + text + "\n");
     }
 
     // The pad at guest time `us`: a line per control that changed.
     void record(uint64_t us, const xbox::XboxPadInput& pad) {
         if (!f_) return;
-        bool any = false;
+        std::string line;
         for (const ScriptControl& c : kScriptControls) {
             if (c.dir) continue;
             const int32_t v = script_control_value(c, pad);
             if (v == script_control_value(c, last_)) continue;
-            fprintf(f_, "%s:%s=%d\n", script_format_ms(us).c_str(), c.name, int(v));
-            any = true;
+            line += script_format_ms(us) + ":" + c.name + "=" + std::to_string(v) + "\n";
         }
         last_ = pad;
-        if (any) fflush(f_);
+        if (!line.empty()) put(line);
     }
 
 private:
