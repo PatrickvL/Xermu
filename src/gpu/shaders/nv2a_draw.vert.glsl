@@ -362,12 +362,14 @@ void main() {
     // vertex gives a reference z; each vertex passes its z minus that,
     // which interpolates precisely, and the fragment shader adds the two
     // as integers.  Costs one more vertex transform for two of the three
-    // vertices of each triangle.  Vertex programs only: the fixed
-    // function's own screen z is a few units off hardware (W buffering
-    // ZBuf24D FloorQuad_V0 prints z 1-2 low), and exact interpolation of it
-    // moved those pages further from golden.
-    bool zexact = program && prim >= 5u && !fill_line && !fill_point &&
-                  (vs_read(NV097_SET_CONTROL0) & 0x11000u) == 0u;   // not w-buffered, not float zeta
+    // vertices of each triangle.  The fixed function too: its screen z is
+    // stored as exactly as a program's (hardware, Screen_z_precision: one
+    // word per unit up to FFFFFF, identical pages; FF_composite_rounding
+    // PrimitiveDepth: z = 2^24 - 2 stores FFFFFE for points, quads and
+    // triangles).  Points: their own z (one for the whole point).
+    bool zfixed = (vs_read(NV097_SET_CONTROL0) & 0x11000u) == 0u;   // not w-buffered, not float zeta
+    bool zexact = prim >= 5u && !fill_line && !fill_point && zfixed;
+    bool zpoint = prim == 1u && zfixed;
     // Polygon smoothing: the triangle's coverage in the fragment shader
     // needs all three vertices (see where v_psa is set).
     bool psmooth = prim >= 5u && !fill_line && !fill_point &&
@@ -586,8 +588,8 @@ void main() {
     v_rw = 1.0 / w;
     v_zn = zn;
     v_wslope = 0.0;
-    float zref = k == 0u ? zown : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
-    v_zok = zexact && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
+    float zref = k == 0u || zpoint ? zown : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
+    v_zok = (zexact || zpoint) && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
     v_zhi = floor(zref);
     v_zlo = screen.z - v_zhi;
     // Float zeta (CONTROL0 [12]): the screen z itself, interpolated
