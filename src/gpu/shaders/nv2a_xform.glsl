@@ -445,7 +445,11 @@ vec4 transform_vertex(uint draw, uint s) {
     // vertices too (Pixel_shader DotZW: its z / w from interpolated
     // texture coordinates matches an exact model at the centres; a 1/128
     // pixel nudge put the depth up to 5 units low).
-    SET_XY(screen, trunc(XY(screen) * 16.0) / 16.0);
+    // (Only below 2^20, where there is a fraction to cut: x · 16 would
+    // overflow to infinity from 2^124 on, and Huge_screen_xy's (+inf, 2^125)
+    // keeps its 2^125.)
+    if (abs(screen.x) < 1048576.0f) screen.x = trunc(screen.x * 16.0f) / 16.0f;
+    if (abs(screen.y) < 1048576.0f) screen.y = trunc(screen.y * 16.0f) / 16.0f;
 
     return screen;
 }

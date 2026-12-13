@@ -561,11 +561,13 @@ void main() {
     // interpolation stays perspective-correct.
     float w = clamp_away_zero_inf(screen.w);
     if (flip_w) w = abs(w);
-    // An infinite screen position (an RCC result of 2^64 times a large x)
-    // is drawn as a far but finite one: the hardware draws the triangle
-    // towards it (W_param rcc_w_zero_inf_*), where Vulkan would drop it.
-    // Finite positions stay (clamping them breaks ff_w_zero_inf_* w-1e-34).
-    screen.xy = mix(screen.xy, sign(screen.xy) * 1099511627776.0, isinf(screen.xy));   // 2^40
+    // Screen x and y saturate per axis at ±2^127: FLT_MAX and infinity
+    // draw as 2^127 (hardware, Huge_screen_xy: a far vertex at (+inf, 2^125)
+    // gives a slope of 1/4, (FLT_MAX, FLT_MAX / 2) one of 1; 2^127 itself
+    // is kept), where Vulkan would drop an infinite one (W_param
+    // rcc_w_zero_inf_*: an RCC result of 2^64 times a large x).
+    float xy_max = uintBitsToFloat(0x7F000000u);   // 2^127
+    screen.xy = mix(screen.xy, sign(screen.xy) * xy_max, greaterThan(abs(screen.xy), vec2(xy_max)));
     // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1]; the
     // fragment shader turns it back into zeta units.  Geometry outside it
     // is culled or clamped per pixel there (depth_unclipped), else Vulkan
@@ -575,8 +577,9 @@ void main() {
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
     // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit.
     vec2 sc = aa * float(max(scale, 1u));
-    vec3 ndc = vec3(2.0 * screen.x * sc.x / float(rt_width) - 1.0,
-                    2.0 * screen.y * sc.y / float(rt_height) - 1.0,
+    // (Scale first: 2 · 2^127 overflows.)
+    vec3 ndc = vec3(screen.x * (2.0 * sc.x / float(rt_width)) - 1.0,
+                    screen.y * (2.0 * sc.y / float(rt_height)) - 1.0,
                     zn);
     // CONTROL0 TEXTURE_PERSPECTIVE_ENABLE [20] off: every attribute, the
     // colours too, is interpolated linearly in screen space (W_param
