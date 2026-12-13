@@ -2434,6 +2434,40 @@ __attribute__((noinline)) void test_title_exports() {
     check("IoSynchronousFsdRequest and IoSynchronousDeviceIoControlRequest", ok);
 }
 
+// A file grown across a cluster boundary: the FAT entry that ended its chain
+// now links to the new cluster, which ends the chain (nxbx 0ddb9e1 lost this
+// link).  The FAT16 of the self-test disk is read raw before and after.
+extern "C" NTSTATUS XBOXAPI NtFlushBuffersFile(HANDLE, SELFTEST_IOSB*);
+__attribute__((noinline)) void test_fatx_chain_extend() {
+    static USHORT before[2048], after[2048];   // the FAT: 0x1000 bytes at 0x1000
+    char dev_name[] = "\\Device\\Harddisk0\\Partition1";
+    ANSI_STRING dn = {sizeof dev_name - 1, sizeof dev_name, dev_name};
+    void* dev = nullptr;
+    LARGE_INTEGER at; at.QuadPart = 0x1000;
+    static char block[512];
+    for (char& c : block) c = 'x';
+    HANDLE h = nullptr;
+    SELFTEST_IOSB f = {};
+    bool ok = NT_SUCCESS(ObReferenceObjectByName(&dn, OBJ_CASE_INSENSITIVE, &IoDeviceObjectType, nullptr, &dev)) && dev;
+    ok = ok && NT_SUCCESS(st_create(&h, "chain.bin", ST_GENERIC_WRITE | ST_GENERIC_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE));
+    ok = ok && st_write(h, block, 512, 0) == 512 && NT_SUCCESS(NtFlushBuffersFile(h, &f)) &&
+         NT_SUCCESS(IoSynchronousFsdRequest(0x02, dev, before, sizeof before, &at));
+    ok = ok && st_write(h, block, 512, 512) == 512 && NT_SUCCESS(NtFlushBuffersFile(h, &f)) &&
+         NT_SUCCESS(IoSynchronousFsdRequest(0x02, dev, after, sizeof after, &at));
+    // Exactly two entries changed: the old end of chain now names the new
+    // cluster, and the new cluster (free before) ends the chain.
+    ULONG changed = 0, old_eoc = 0, linked = 0;
+    for (ULONG c = 1; c < 2048; ++c) {
+        if (before[c] == after[c]) continue;
+        ++changed;
+        if (before[c] == 0xFFFF) { old_eoc = c; linked = after[c]; }
+    }
+    ok = ok && changed == 2 && old_eoc && linked > 1 && linked < 2048 && before[linked] == 0 && after[linked] == 0xFFFF;
+    if (h) NtClose(h);
+    if (dev) ObfDereferenceObject(dev);
+    check("FATX: a file grown past a cluster links its old end of chain to the new cluster", ok);
+}
+
 // ---- Page protection -----------------------------------------------------------------
 
 extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
@@ -2917,6 +2951,7 @@ void XBOXAPI selftest_main(void*) {
     test_symbolic_links();
     test_rtl_time();
     test_fatx();
+    test_fatx_chain_extend();
     test_async_io();
     test_fatx_times();
     test_fatx_info_classes();
