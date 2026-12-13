@@ -393,7 +393,11 @@ vec4 transform_vertex(uint draw, uint s) {
             // that the transform runs on that MAC is inferred.
             h[j] = hw_dot4(src, row);
         }
-        float w = clamp_away_zero_inf(h.w);
+        // A NaN w draws nothing, unlike a vertex program's (hardware,
+        // FF_w_exceptional FF_W_NaN): it is made negative, as a vertex
+        // behind the eye.  Denormal w reads as +0 (FF_W_Denormal: both signs
+        // draw as w = +2^-64), which hw_dot4 already gives.
+        float w = bits_isnan(h.w) ? -1.0f : clamp_away_zero_inf(h.w);
         screen = vec4(XYZ(h) / w, w);
         // SET_VIEWPORT_OFFSET is added after the divide (as xemu's
         // vsh-ff.c); the composite matrix holds only the viewport scale
