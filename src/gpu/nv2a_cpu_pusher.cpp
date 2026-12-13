@@ -21,8 +21,8 @@
 //   - shared variables: members of Parser, a fresh object per dispatch (as
 //                 are the shader's other globals, with their initial values).
 //   - barriers:   nothing to order with one lane.
-//   - s_draw_copy[] / s_mclass[]: their set-up loops (the same every
-//                 dispatch) are copies of tables built once per process.
+//   - s_draw_copy[]: its set-up loop (the same every dispatch) is a copy
+//                 of a table built once per process.
 // ---------------------------------------------------------------------------
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_fetch.hpp"
@@ -282,7 +282,6 @@ struct Parser {
 
     // ---- The per-dispatch tables, built once ----
     void cpp_draw_copy_init(uint lane);
-    void cpp_method_class_init(uint lane);
     // A Kelvin method Xermu does not implement (it is stored and has no
     // effect): logged at warning level, once per method and run.
     static void cpp_note_unhandled(uint method);
@@ -313,11 +312,10 @@ struct Parser {
 };
 static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the evaluator's working set");
 
-// The tables of draw_copy_init() / method_class_init(), computed by the
-// source's own functions on first use.
+// The table of draw_copy_init(), computed by the source's own functions on
+// first use.
 struct ConstTables {
     uint draw_copy[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL];
-    uint mclass[2048u / 16u];
 };
 const ConstTables& const_tables(Parser& p) {
     static const ConstTables t = [&p] {
@@ -328,10 +326,6 @@ const ConstTables& const_tables(Parser& p) {
                 : uvec2(Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].x,
                         Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].y / 4u);
             c.draw_copy[f] = e.x | (e.y << 16);
-        }
-        for (uint i = 0u; i < 2048u; i++) {
-            uint m = p.method_class_of(i * 4u);
-            if (m != 0u) c.mclass[i / 16u] |= m << ((i % 16u) * 2u);
         }
         return c;
     }();
@@ -362,9 +356,6 @@ void Parser::cpp_note_unhandled(uint method) {
 
 void Parser::cpp_draw_copy_init(uint) {
     std::memcpy(s_draw_copy, const_tables(*this).draw_copy, sizeof s_draw_copy);
-}
-void Parser::cpp_method_class_init(uint) {
-    std::memcpy(s_mclass, const_tables(*this).mclass, sizeof s_mclass);
 }
 
 } // namespace

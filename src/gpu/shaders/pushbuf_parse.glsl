@@ -230,6 +230,19 @@ vec4 current_attribute(uint i) {
 #include "nv2a_fetch.glsl"
 #include "nv2a_ramht.glsl"
 #include "nv2a_method_error.glsl"
+#include "nv2a_method_code.glsl"
+
+// The method codes (nv2a_method_code.glsl) in shared memory, copied in at the
+// start of each dispatch: a large constant array indexed at run time can
+// land in per-invocation scratch memory on some drivers.
+shared uint s_mcode[512];
+void method_code_init(uint lane) {
+    for (uint i = lane; i < 512u; i += PARSE_LANES) s_mcode[i] = NV_METHOD_CODE[i];
+    g_work += (512u + PARSE_LANES - 1u) / PARSE_LANES;
+    memoryBarrierShared(); barrier();
+}
+// A Kelvin method's code: byte (m / 4) % 4 of word m / 16.
+uint method_code(uint m) { return (s_mcode[m >> 4] >> ((m & 0xCu) << 1)) & 0xFFu; }
 
 void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     g_work += 4096u;
@@ -1286,22 +1299,6 @@ void immediate_vertex_now() {
         start_pending(KIND_IMMEDIATE, n, 1u);
 }
 
-// The other current-attribute methods: the named ones (SET_VERTEX3F ..
-// SET_WEIGHT1F) as {method, attribute, kind (0 = float, 1 = two s16 per
-// dword, 2 = 4 unorm bytes), components}, and SET_VERTEX_DATA2S /
-// SET_VERTEX_DATA4S_M.  The components a method leaves out take (0, 0, 0,
-// 1); completing attribute 0 emits an immediate-mode vertex.
-CONST_ARRAY(uvec4, NAMED_ATTRIBUTE, 29)
-    uvec4(0x1500u, 0u, 0u, 3u), uvec4(0x1518u, 0u, 0u, 4u), uvec4(0x1528u, 0u, 1u, 4u),   // VERTEX
-    uvec4(0x1530u, 2u, 0u, 3u), uvec4(0x1540u, 2u, 1u, 3u),                             // NORMAL
-    uvec4(0x1550u, 3u, 0u, 4u), uvec4(0x1560u, 3u, 0u, 3u), uvec4(0x156Cu, 3u, 2u, 4u),   // DIFFUSE
-    uvec4(0x1570u, 4u, 0u, 4u), uvec4(0x1580u, 4u, 0u, 3u), uvec4(0x158Cu, 4u, 2u, 4u),   // SPECULAR
-    uvec4(0x1590u, 9u, 0u, 2u), uvec4(0x1598u, 9u, 1u, 2u), uvec4(0x15A0u, 9u, 0u, 4u), uvec4(0x15B0u, 9u, 1u, 4u),
-    uvec4(0x15B8u, 10u, 0u, 2u), uvec4(0x15C0u, 10u, 1u, 2u), uvec4(0x15C8u, 10u, 0u, 4u), uvec4(0x15D8u, 10u, 1u, 4u),
-    uvec4(0x15E0u, 11u, 0u, 2u), uvec4(0x15E8u, 11u, 1u, 2u), uvec4(0x15F0u, 11u, 0u, 4u), uvec4(0x1600u, 11u, 1u, 4u),
-    uvec4(0x1608u, 12u, 0u, 2u), uvec4(0x1610u, 12u, 1u, 2u), uvec4(0x1620u, 12u, 0u, 4u), uvec4(0x1630u, 12u, 1u, 4u),
-    uvec4(0x1698u, 5u, 0u, 1u), uvec4(0x169Cu, 1u, 0u, 1u) CONST_ARRAY_END;                             // FOG, WEIGHT
-
 // Attribute `a` is about to be written.  Inside BEGIN/END, its first
 // write adds it to the immediate-vertex attribute mask; the vertices of
 // the pending immediate draw recorded before get its value until now.
@@ -1340,45 +1337,9 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     if (a == 0u) immediate_vertex();
 }
 
-// The candidate NAMED_ATTRIBUTE entry for a method in 0x1500..0x169F (the
-// caller checks the method lies in it), or 29.  Texture coordinate sets
-// 0-2 repeat every 0x28 bytes from 0x1590 (2F, 2S, 4F, 4S at +0, +8,
-// +0x10, +0x20); set 3 (0x1608) has 4F / 4S at +0x18 / +0x28.
-uint named_attribute_index(uint m) {
-    if (m >= 0x1608u && m < 0x1638u) {
-        uint o = m - 0x1608u;
-        return o < 0x08u ? 23u : o < 0x10u ? 24u : o < 0x28u ? 25u : 26u;
-    }
-    if (m >= 0x1590u && m < 0x1608u) {
-        uint t = (m - 0x1590u) / 0x28u, o = (m - 0x1590u) % 0x28u;
-        return 11u + t * 4u + (o < 0x08u ? 0u : o < 0x10u ? 1u : o < 0x20u ? 2u : 3u);
-    }
-    if (m < 0x150Cu) return 0u;                                  // VERTEX3F
-    if (m >= 0x1518u && m < 0x1528u) return 1u;                  // VERTEX4F
-    if (m >= 0x1528u && m < 0x1530u) return 2u;                  // VERTEX4S
-    if (m >= 0x1530u && m < 0x153Cu) return 3u;                  // NORMAL3F
-    if (m >= 0x1540u && m < 0x1548u) return 4u;                  // NORMAL3S
-    if (m >= 0x1550u && m < 0x1560u) return 5u;                  // DIFFUSE4F
-    if (m >= 0x1560u && m < 0x156Cu) return 6u;                  // DIFFUSE3F
-    if (m == 0x156Cu) return 7u;                                 // DIFFUSE4UB
-    if (m >= 0x1570u && m < 0x1580u) return 8u;                  // SPECULAR4F
-    if (m >= 0x1580u && m < 0x158Cu) return 9u;                  // SPECULAR3F
-    if (m == 0x158Cu) return 10u;                                // SPECULAR4UB
-    if (m == 0x1698u) return 27u;                                // FOG1F
-    if (m == 0x169Cu) return 28u;                                // WEIGHT1F
-    return 29u;
-}
-
+// SET_VERTEX_DATA2S / SET_VERTEX_DATA4S_M (the named attributes:
+// kelvin_method()).
 bool attribute_method(uint method, uint d) {
-    if (method >= 0x1500u && method < 0x16A0u) {
-        uint i = named_attribute_index(method);
-        if (i >= 29u) return false;
-        uvec4 e = NAMED_ATTRIBUTE[i];
-        uint dwords = e.z == 0u ? e.w : e.z == 1u ? (e.w + 1u) / 2u : 1u;
-        if (method < e.x || method >= e.x + dwords * 4u) return false;
-        set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
-        return true;
-    }
     if (method >= 0x1900u && method < 0x1940u) {          // SET_VERTEX_DATA2S
         set_attribute_dword((method - 0x1900u) / 4u, 1u, 2u, 0u, d);
         return true;
@@ -1662,6 +1623,13 @@ bool evaluator_method(uint method, uint d) {
 }
 
 void kelvin_method(uint method, uint d, uint addr) {
+    uint mc = method_code(method);
+    if (mc < MC_ATTRS) {   // a named current-attribute method (NAMED_ATTRIBUTE)
+        uvec4 e = NAMED_ATTRIBUTE[mc];
+        set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
+        pg_write(method, d);
+        return;
+    }
     if (evaluator_method(method, d)) return;
     // A depth function outside NEVER..ALWAYS (0x200..0x207) is ignored:
     // the old one stays.
@@ -1846,7 +1814,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         s_set(S_CONST + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u, d);
         const_dirty(0x3Au);
     }
-    if (vstate_has(method) && pg_read(method) != d) vstate_regs_dirty = true;
+    if (mc == MC_GENERAL_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
 }
 
@@ -2085,62 +2053,6 @@ bool ends_batch(uint subch, uint method, uint d) {
 
 uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
 
-// ===================== Fast path ===========================================
-// Most Kelvin methods of a frame only store their register (and mark the
-// vertex state dirty when it changed), or extend the pending DRAW_ARRAYS
-// range.  Going through process_method() and kelvin_method() cost such a
-// method ~10 times what it needs on an Intel Xe: the serial walk is
-// latency bound, and the general path is long branchy code with register
-// spills.  (Gauntlet Dark Legacy in-game: ~1 M methods per 1000 steps, half
-// of them plain register writes; INVALIDATE_VERTEX_CACHE_FILE, 0x1710, alone
-// is one per draw.)  A class per method, computed by the workgroup at the
-// start of each dispatch, sends those past the general path.
-CONST uint MC_GENERAL = 0u, MC_PLAIN = 1u, MC_VERSIONED = 2u, MC_DRAW_ARRAYS = 3u;
-shared uint s_mclass[2048u / 16u];   // 2 bits per method dword
-
-// Every Kelvin method that process_method(), kelvin_method(), ends_batch()
-// or method_done() treat as more than a register write must be MC_GENERAL
-// here.
-uint method_class_of(uint m) {
-    if (m < 0x0200u) {
-        // NO_OPERATION (software method), NOTIFY, flips, context DMAs
-        // (notifier, colour / zeta: they move the surfaces, semaphore).
-        if (m < 0x0140u || m == 0x0180u || m == 0x0194u || m == 0x0198u || m == 0x01A4u) return MC_GENERAL;
-    }
-    if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
-    if ((m >= NV097_SET_SURFACE_CLIP_HORIZONTAL && m <= NV097_SET_SURFACE_ZETA_OFFSET) ||
-        (m >= 0x02C0u && m < 0x0300u) ||                                      // window clip
-        m == NV097_SET_POINT_SIZE ||
-        (m >= NV097_SET_VIEWPORT_OFFSET && m < NV097_SET_VIEWPORT_OFFSET + 16u) ||
-        (m >= NV097_SET_VIEWPORT_SCALE && m < NV097_SET_VIEWPORT_SCALE + 16u) ||
-        (m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
-        (m >= 0x1500u && m < 0x16A0u) ||                                      // named attributes
-        (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET) ||       // vertices, attributes
-        m == NV097_SET_BEGIN_END || m == NV097_GET_REPORT || m == NV097_CLEAR_REPORT_VALUE ||
-        m == NV097_SET_SEMAPHORE_OFFSET || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE ||
-        m == NV097_CLEAR_SURFACE || m == NV097_LAUNCH_TRANSFORM_PROGRAM ||
-        m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD ||
-        (m >= 0x1DE0u && m < 0x1E20u))   // the evaluator (patches, curves): not implemented, the CPU parser reports it
-        return MC_GENERAL;
-    return vstate_has(m) ? MC_VERSIONED : MC_PLAIN;
-}
-
-void method_class_init(uint lane) {
-#ifdef NV2A_CPP
-    cpp_method_class_init(lane);   // (a copy of the table below, built once per process)
-#else
-    for (uint i = lane; i < 2048u / 16u; i += PARSE_LANES) s_mclass[i] = 0u;
-    memoryBarrierShared(); barrier();
-    for (uint i = lane; i < 2048u; i += PARSE_LANES) {
-        uint c = method_class_of(i * 4u);
-        if (c != 0u) atomicOr(s_mclass[i / 16u], c << ((i % 16u) * 2u));
-    }
-#endif
-    g_work += (2048u + PARSE_LANES - 1u) / PARSE_LANES;
-    memoryBarrierShared(); barrier();
-}
-
-uint method_class(uint m) { return (s_mclass[m >> 6] >> ((m >> 1) & 30u)) & 3u; }
 
 // Parser state (invocation 0), kept across the yields.
 uint get, put, base, subr, pm, pc, stall, budget, qhead, qcount, loop_budget;
@@ -2356,7 +2268,11 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             addr   = (base + get) & ram_mask();
         }
         bool kelvin = ((g_kelvin >> subch) & 1u) != 0u;
-        uint mc = !prefetch && kelvin ? method_class(method) : MC_GENERAL;
+        // The fast path (nv2a_method_code.glsl, from MC_FAST on): most Kelvin
+        // methods of a frame only store their register or extend the pending
+        // DRAW_ARRAYS range, and the general path (process_method(),
+        // kelvin_method()) cost them ~10 times what they need on an Intel Xe.
+        uint mc = !prefetch && kelvin ? method_code(method) : MC_GENERAL;
         bool start = false;
         if (mc == MC_DRAW_ARRAYS) {
             // Extends the pending range, or starts one when none is pending
@@ -2367,7 +2283,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] != (d & 0x00FFFFFFu)))
                 mc = MC_GENERAL;
         }
-        if (mc != MC_GENERAL) {
+        if (mc >= MC_FAST) {
             PROF_ZONE(PC_DECODE);
             PROF_COUNT(dw[PD_STATE]++);
             // ends_batch() for these: only when the vertex state versions
@@ -2398,11 +2314,11 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 } else {
                     gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
                 }
-            } else if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u && nv_vertex_format_error(d) != 0u) {
+            } else if (mc == MC_VERTEX_FORMAT && nv_vertex_format_error(d) != 0u) {
                 pgraph_trap(subch, method, d, nv_vertex_format_error(d));   // (refused: not stored)
-            } else if (method != NV097_SET_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
+            } else if (mc != MC_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
                 // (see kelvin_method(): an invalid depth function is ignored)
-                if (mc == MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
+                if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
                 pg_write(method, d);
             }
             continue;
@@ -2576,7 +2492,7 @@ void main() {
     for (uint i = lane; i < S_REGS; i += PARSE_LANES) s_reg[i] = gpu.data[s_reg_source(i)];
     g_work += (S_REGS + PARSE_LANES - 1u) / PARSE_LANES;
     draw_copy_init(lane);
-    method_class_init(lane);   // (its barriers order the loads and the copy table)
+    method_code_init(lane);   // (its barriers order the loads and the copy table)
     if (lane == 0u) {
         s_copy_draw = COPY_NONE;
         s_copy4_n = 0u;
