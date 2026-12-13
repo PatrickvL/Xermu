@@ -1470,6 +1470,13 @@ static void test_system_time_and_settings(Kernel& k) {
     CHECK(got == t);
     memcpy(k.ram.data() + now, &saved, 8);
     CHECK(k.call(ORD_NtSetSystemTime, {now, 0}) == 0 && k.heap.boot_system_time == saved);
+    // HighPart above 0x20000000: refused, PreviousTime and the clock untouched (nboxkrnl).
+    const uint64_t too_late = 0x2000000100000000ull, marker = 0x1234;
+    memcpy(k.ram.data() + now, &too_late, 8);
+    memcpy(k.ram.data() + prev, &marker, 8);
+    CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0xC000000Du && k.heap.boot_system_time == saved);
+    memcpy(&p, k.ram.data() + prev, 8);
+    CHECK(p == marker);
     const uint32_t v = SCRATCH + 0xB20;
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 4, v, 4}) == 0xC000000Du && k.pops == 4);
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 4}) == 0);

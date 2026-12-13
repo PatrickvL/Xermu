@@ -233,9 +233,11 @@ XK_EXPORT(KeQuerySystemTime);
 // NtSetSystemTime(SystemTime, PreviousTime): the new time goes to the system
 // clock and the CMOS RTC.  A null SystemTime only returns the current time.
 // Timers already set keep their interrupt-time due times (absolute timers
-// are not moved).  (nboxkrnl's fork has a stub that only reads the time.)
+// are not moved).
 extern "C" NTSTATUS XBOXAPI NtSetSystemTime(LARGE_INTEGER* system_time, LARGE_INTEGER* previous_time) {
-    if (system_time && system_time->QuadPart < 0) return X_STATUS_INVALID_PARAMETER;
+    // HighPart above 0x20000000 (or negative): refused, nothing changes (nboxkrnl).
+    if (system_time && (system_time->u.HighPart < 0 || system_time->u.HighPart > 0x20000000))
+        return X_STATUS_INVALID_PARAMETER;
     ULONG flags = xk_save_flags_cli();
     const ULONGLONG previous = read(KeSystemTime);
     if (system_time) {

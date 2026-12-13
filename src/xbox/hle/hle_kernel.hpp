@@ -6882,30 +6882,31 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS NtSetSystemTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER PreviousTime):
         // the system time from now on is SystemTime plus the time that
         // passes (the boot time moves; interrupt time and timers do not).
+        // A time with HighPart above 0x20000000 (or negative) is refused with
+        // STATUS_INVALID_PARAMETER, and then nothing changes (nboxkrnl).
         // PreviousTime gets the time before.  Not written to the CMOS clock.
         GuestMem mem = guest_mem(exec);
         const uint32_t now_ptr = stack_arg(exec, 0), prev_ptr = stack_arg(exec, 1);
         const uint64_t elapsed = heap->interrupt_time();
         uint32_t status = 0;
-        if (prev_ptr) {
+        uint64_t t = 0;
+        if (now_ptr) {
+            if (!mem.ok(now_ptr, 8)) status = 0xC0000005u;          // STATUS_ACCESS_VIOLATION
+            else {
+                t = ((uint64_t)mem.rd32(now_ptr + 4) << 32) | mem.rd32(now_ptr);
+                if ((t >> 32) > 0x20000000u || t < elapsed) status = 0xC000000Du;
+            }
+        }
+        if (status == 0 && prev_ptr) {
             if (mem.ok(prev_ptr, 8)) mem.wr64(prev_ptr, heap->boot_system_time + elapsed);
-            else status = 0xC0000005u;                              // STATUS_ACCESS_VIOLATION
+            else status = 0xC0000005u;
         }
         if (status == 0 && now_ptr) {
-            if (!mem.ok(now_ptr, 8)) {
-                status = 0xC0000005u;
-            } else {
-                const uint64_t t = ((uint64_t)mem.rd32(now_ptr + 4) << 32) | mem.rd32(now_ptr);
-                if (t >= elapsed) {
-                    heap->boot_system_time = t - elapsed;
-                    if (heap->hw_boot_system_time) *heap->hw_boot_system_time = heap->boot_system_time;
-                    // KeSystemTime at once (the device clock refreshes it at its next tick)
-                    const uint32_t ks = hle_guest_addr(KDATA_KeSystemTime());
-                    if (mem.ok(ks, 12)) { mem.wr32(ks + 8, uint32_t(t >> 32)); mem.wr32(ks, uint32_t(t)); mem.wr32(ks + 4, uint32_t(t >> 32)); }
-                } else {
-                    status = 0xC000000Du;
-                }
-            }
+            heap->boot_system_time = t - elapsed;
+            if (heap->hw_boot_system_time) *heap->hw_boot_system_time = heap->boot_system_time;
+            // KeSystemTime at once (the device clock refreshes it at its next tick)
+            const uint32_t ks = hle_guest_addr(KDATA_KeSystemTime());
+            if (mem.ok(ks, 12)) { mem.wr32(ks + 8, uint32_t(t >> 32)); mem.wr32(ks, uint32_t(t)); mem.wr32(ks + 4, uint32_t(t >> 32)); }
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 2);

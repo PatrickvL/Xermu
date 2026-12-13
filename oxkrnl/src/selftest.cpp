@@ -2182,6 +2182,9 @@ __attribute__((noinline)) void test_xermu_branch_exports() {
     outb(0x70, 0x08);
     const UCHAR month = inb(0x71);
     ok = ok && year == 0x01 && month == (binary ? 9 : 0x09);
+    LARGE_INTEGER too_late;   // HighPart above 0x20000000: refused (nboxkrnl)
+    too_late.QuadPart = 0x2000000100000000LL;
+    ok = ok && NtSetSystemTime(&too_late, nullptr) == X_STATUS_INVALID_PARAMETER;
     LARGE_INTEGER back;
     back.QuadPart = previous.QuadPart + (now.QuadPart - t.QuadPart);
     ok = ok && NT_SUCCESS(NtSetSystemTime(&back, nullptr));
