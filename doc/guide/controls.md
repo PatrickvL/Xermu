@@ -2,7 +2,8 @@
 
 ## Keyboard and mouse
 
-Click in the game to capture the mouse; Esc releases it. The default
+Click in the game to capture the mouse; Esc releases it. In fullscreen a
+title starts with the mouse captured, so the menu bar stays hidden. The default
 mapping for controller 1 (primary key, alternate key):
 
 | Xbox control | Keys and mouse |

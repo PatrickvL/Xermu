@@ -1522,6 +1522,9 @@ struct App {
         SDL_SetWindowTitle(window, caption.c_str());
         log(("[ui] Started " + title).c_str());
         ui.show_settings = false;
+        // Fullscreen: the title starts as after a click into it (mouse
+        // captured, so the menu bar is hidden).
+        if (!relaunch && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) capture_mouse(true);
         // Under HLE the XBE's folder (or media_dir) is D: unless an XISO is.
         {
             const bool folder_is_d = boot_mode == xbox::BootMode::Hle && cfg.xiso_path.empty() && !cfg.xbe_path.empty();
@@ -1606,8 +1609,7 @@ struct App {
                         title.empty() ? "The title" : title.c_str(), first.c_str(), misses - 1,
                         title_watch.lone_xbe ? " (its folder holds only .xbe files)" : "");
             log(("[ui] Missing on D: " + first).c_str());
-            if (ui.error_title.empty()) ui.error("The title can't find its data", frontend::missing_data_hint(first, misses));
-            else ui.notify("The title can't find " + first + ": load its complete folder or its XISO");
+            ui.notify("The title can't find " + first + ": load its complete folder or its XISO");
             break;
         }
         case frontend::TitleWatch::Notice::NoPicture: {
