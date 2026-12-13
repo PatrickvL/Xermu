@@ -43,7 +43,7 @@ it.
 | Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | a (298c3c0) | Combiner UnboundTex |
 | r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | a (298c3c0): r0.a = t0.a, which is 1.0 for a NONE stage | as above |
 | Colour/alpha portions of one stage independent | 7d6da227ba | Both portions read their inputs before either writes | a: all inputs are read before the writes | — |
-| AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a. Outputs naming the same register: CD wins, also over AB + SUM with CD discarded (hardware, Combiner SameDestination; xemu writes AB, CD, SUM). Blue-to-alpha is written last (no golden page tells it apart from the alpha portion's write, see "Needs hardware") | combiner tests |
+| AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a. Outputs naming the same register: CD wins, also over AB + SUM with CD discarded (hardware, Combiner SameDestination; xemu writes AB, CD, SUM). Blue-to-alpha together with an alpha-portion write to the same register raises a PGRAPH exception on hardware (see "Settled by hardware", round 2) | combiner tests |
 | Output clamping | f21c2d7ddb | Results clamp to [-1, 1] (NV_register_combiners) | a: `q9` | — |
 | LSB / MSB mux select | cb0a92b46c | `COMBINER_CONTROL` bit 8 picks the r0.a MSB (≥ 0.5) or the LSB | a | — |
 | V1+R0 sum flags | 2ff5f23235 | Final combiner: clamp the sum and invert V1 or R0 | a | — |
@@ -52,7 +52,7 @@ it.
 | HILO modifier | 2be220df98 | HILO dot mappings (HI, LO, 1 / hemisphere) | a: `dot_map` 4..7 | — |
 | DOT_ZW depth units | — (golden images, ZSprite XDK sample) | DOT_ZW's quotient (dot of stage 2 / dot of stage 3) is the fragment's depth **in zeta units** (0..0xFFFFFF on Z24, as the screen z), not a 0..1 fraction: ZSprite divides by 1 / D3DZ_MAX_D24S8 to get "Zfinal [0..Zmax]" | a: clamped to the zeta range. Pixel shader DotZW mean 33 → 1.3 (it printed an all-white Z before). The remaining ~1–5 units were the fixed-function 1/128 pixel vertex nudge moving the interpolated texture coordinates: without it DotZW is ok, matching an exact (f64) model of the attributes at the pixel centres in 99.8 % of pixels. ZSprite: the teapot sprite's depth was the far plane, so the green bar covered it; the bar is now hidden where the sprite is nearer. Float zeta (value in float-zeta units, assumed) and a Z16 target not checked (see "Settled by hardware") | pixel_shader_tests.cpp |
 | HILO_1 on an A8R8G8B8 texel | — (ZSprite XDK sample) | The dot mapping takes the texel's 16-bit halves, HI = A:R and LO = G:B, scaled to 0..1 (ZSprite reads a D24S8 depth buffer as A8R8G8B8 and computes HI + LO / 65535) | a for A8R8G8B8 (0x06, 0x12); other 8-bit-per-channel formats still use (R, G) (not checked) | — |
-| HILO_HEMISPHERE on a 32-bit texel | — (golden images) | As HILO_1, the texel's 16-bit halves HI = A:R and LO = G:B, but two's complement / 32767; z = √(1 − HI² − LO²) | a for the 32-bit formats HILO_1 splits: Texture_cubemap 10 *_HiLoHemi pages BAD → ok, DotSTR3D_HiLoHemi with the DOT_STR_3D q = 0 row (A8B8G8R8 normal map); whether the stage's sign flags matter is not tested | texture_cubemap_tests.cpp |
+| HILO_HEMISPHERE on a 32-bit texel | — (golden images) | As HILO_1, the texel's 16-bit halves HI = A:R and LO = G:B, but two's complement / 32767; z = √(1 − HI² − LO²) | a for the 32-bit formats HILO_1 splits: Texture_cubemap 10 *_HiLoHemi pages BAD → ok, DotSTR3D_HiLoHemi with the DOT_STR_3D cube map row (A8B8G8R8 normal map); whether the stage's sign flags matter is not tested | texture_cubemap_tests.cpp |
 | DOT_RFLCT_SPEC with a zero normal | — (golden images) | R = 2·N·(N·E) / (N·N) − E degenerates for N = 0: the lookup is the zero vector (its cube map texel), whatever E | a (was −E): Texture_cubemap DotReflectSpecZeroVector, DotReflectSpecConstZeroVector BAD → ok (N = 0 with E = +X / +Z) | texture_cubemap_tests.cpp |
 | Bump env matrix layout | — (golden images) | BUMP_ENV_MAT's four words (m00, m01, m10, m11 as pbkit passes them) act as s += m00·B + m11·G, t += m01·B + m10·G (Pixel shader BumpEnvMapChannels: B 40 moves x with m00 and y with m01, G 40 moves y with m10 and x with m11) | a: Bump_map 3 → 32 / 41, Bump_env_lum 0 → 36 / 42, Pixel shader +2, Texture signed component tests +3 (BumpEnvDecode / BumpEnvFiltered), no page worse | bump_map_tests.cpp, pixel_shader_tests.cpp |
 
@@ -64,7 +64,7 @@ it.
 | 2D texture in a cube-map mode | e6e828362e, #1622 (Dinosaur Hunting water) | A 2D texture in CUBEMAP / DOT_RFLCT / DOT_STR_CUBE is remapped (`remapCubeTo2D`): the major axis's face coordinates in [−1, 1] address it, with its own wrap modes | a: as xemu | Texture 2D as cubemap (mean 5–28 → 0–0.55; the rest are edge pixels) |
 | 3D texture in PROJECT2D | a143f66ce4 | Samples the volume at r = 0 | a | Texture 3D as 2D Volumetric_as_2D (close) |
 | 2D texture in DOT_STR_3D | 6e513ed948 | Uses .xy | a: `vol` is false for 2D | — |
-| Cube map in DOT_STR_3D with q = 0 | — (golden images) | With stage 3's texture coordinate q = 0, a cube map texture shows only its +X face's corner texels under clamp-to-edge, chosen by the signs of the dot products: as if (s, t) / q went to ±∞, **with s mirrored** (texel 0 in x where s > 0). Empirical fit, the mirror unexplained; a 2D texture with q = 0 is not divided (Texture_2D_as_cubemap DotSTR3D_Bad2D); q ≠ 0 and 3D textures unknown | a for cube maps with q = 0 only: Texture_cubemap DotSTR3D_0to1 / -1to1 / -1to1D3D / -1to1GL / HiLo_1 / HiLoHemi BAD → ok. See "Needs hardware" | texture_cubemap_tests.cpp |
+| Cube map in DOT_STR_3D | — (hardware readback, golden images) | Stage 3's cube map is read as its +X face, a 2D texture at ((1 + s) / 2, (1 - t) / 2), whatever r and q (Dot_STR_3D_cube_q @tc DotSTR3D_CubeQ_PlusX / _MinusX: s = ±1 alike, column 0 under wrap, row (1 - t) · 32, q = 0, 1, −1 alike). The sign of s is fixed by Texture_cubemap DotSTR3D_* (small s, t under clamp read column 32, not 31). A volume texture is read at (s, t, r), q ignored (@tc DotSTR3D_Volume_Q); a 2D texture with q = 0 is not divided (Texture_2D_as_cubemap DotSTR3D_Bad2D) | a: Dot_STR_3D_cube_q 1/3 → 3/3; Texture_cubemap DotSTR3D_* (6) and Texture_2D_as_cubemap stay ok | dot_str3d_cube_q_tests.cpp, texture_cubemap_tests.cpp |
 | 3D texture in BUMPENVMAP | 8f478e017a | Volume texture allowed | c | — |
 | 3D texture in PROJECT3D | — | — | a | volume_texture (likely) |
 | Cube q ignored | 02659dd3cc | The cube map lookup ignores the 4th coordinate | a: uses `tc.xyz` | — |
@@ -124,7 +124,7 @@ it.
 | Comparisons, MIN / MAX, NaN, overflow | — (golden images) | SLT / SGE compare the operands' bits in sign-magnitude order, a total order: SGE(NaN, NaN) = 1, -0 < +0 < denormals. MIN / MAX select an operand in the same order (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0). Arithmetic (MUL, ADD, MAD, DP*, RCP, RSQ, RCC, ...) returns the canonical NaN 0x7FFFFFFF for any NaN result, inf - inf included. Finite results don't overflow to infinity: they saturate at ±MAX (MUL MAX·2, ADD MAX + MAX). Denormal results flush to zero (signed for products), and denormal operands count as zero in products | a. Vertex_shader_exceptional_MAC 0 → 22/22, _ILU 1 → 19/53 (RCC of -inf is -2^-64: W_param rcc_w_zero_inf__z-inf mismatch → close). EXPP / LOGP's reduced-precision z and LIT's power: next row | vertex_shader_exceptional_value_tests.cpp |
 | EXP / LOG z and LIT's power (ILU tables) | — (golden images, nxdk_pgraph_tests ILU precision pages) | EXP.z = 2^floor(x) × E(frac): the fraction truncated to 13 bits, a 5-bit index into a 33-entry table and an 8-bit linear interpolation between neighbours (EXPP(-1.5).z = 0x3EB50600). LOG.z = the exponent plus a 33-entry table interpolated the same way, computed exactly and then truncated toward zero. LIT.z = EXP(w × LOG(y)) through the same tables. EXP.y of a negative integer is 0 | a: `ilu_expp_table` / `ilu_logp_table` in nv2a_vsh.glsl. Vertex_shader_ILU_precision 3 → 10/13, Vertex_shader_exceptional_ILU 35 → 51/53 on Intel; no other page changed verdict. Still wrong: RCP / RSQ precision (3 pages; no truncation rule tried fits all of them), and 2 exceptional_ILU pages, not analysed yet | vertex_shader_ilu_precision_tests.cpp, vertex_shader_exceptional_value_tests.cpp |
 | LAUNCH_TRANSFORM_PROGRAM | 9d2d8691b5 | State shaders write constants | a | — |
-| Specular enable for programs | 672e9cd553; vsh.c | With `SPECULAR_ENABLE` off, D1/B1 = (0,0,0,1) for programs too; without ALPHA_FROM_MATERIAL_SPECULAR, D1.a = 1 | a (2c76792), also fixed function without SEPARATE_SPECULAR (D0 += lit specular, D1 = vertex specular). With SPECULAR_ENABLE off the fixed function still adds the lit specular to D0 (Lighting_control FF_*NoSpec now equal to their SPECULAR_ENABLE pages). Fixed-function back side (Specular_back): with lighting off, the back colours are (0, 0, 0, 1), not the vertex back colours (ControlFlagsLightDisable_FF); without SEPARATE_SPECULAR both sides pass the *front* vertex specular through (ControlFlagsNoLight_FF). The ControlFlags_FF quads were the light direction (see the specular power row). Specular 15/22, Specular_back 7/17 on Intel. Still wrong: the SpecParams_FF_Pow0_1 / Pow1_0 / Pow2_0 / InvMechAssault highlights (5–15 % off in both directions, low powers only), and the ControlFlags*_VS pages, whose golden quads are the fixed function's lit colours (see "Needs hardware") | specular_tests.cpp |
+| Specular enable for programs | 672e9cd553; vsh.c | With `SPECULAR_ENABLE` off, D1/B1 = (0,0,0,1) for programs too; without ALPHA_FROM_MATERIAL_SPECULAR, D1.a = 1 | a (2c76792), also fixed function without SEPARATE_SPECULAR (D0 += lit specular, D1 = vertex specular). With SPECULAR_ENABLE off the fixed function still adds the lit specular to D0 (Lighting_control FF_*NoSpec now equal to their SPECULAR_ENABLE pages). Fixed-function back side (Specular_back): with lighting off, the back colours are (0, 0, 0, 1), not the vertex back colours (ControlFlagsLightDisable_FF); without SEPARATE_SPECULAR both sides pass the *front* vertex specular through (ControlFlagsNoLight_FF). The ControlFlags_FF quads were the light direction (see the specular power row). Specular 15/22, Specular_back 7/17 on Intel. Still wrong: the SpecParams_FF_Pow0_1 / Pow1_0 / Pow2_0 / InvMechAssault highlights (5–15 % off in both directions, low powers only), and the ControlFlags*_VS pages, whose golden quads are the fixed function's lit colours (lighting with a vertex program is not deterministic on hardware, see "Settled by hardware", round 2) | specular_tests.cpp |
 
 ### Fixed-function T&L
 
@@ -143,7 +143,7 @@ it.
 | Fog: clamping | 634577c753, db8d27b9f4, #2474 #2412 #2200 #632 | The [0, 1] clamp is **per pixel**, and so is the curve: hardware evaluates it on the interpolated distance (interpolating the factor, as xemu, leaves ~0.05 too little fog inside large EXP triangles; Fog_vsh). Infinite t and a NaN factor give mode-dependent constants | a (aee6a8e): Fog_vsh and Fog_inf_coord 6/6 up to edge pixels. Fog_exceptional_value 96/96 on Intel: a NaN distance stays NaN times a multiplier of 0, an infinite one times 0 is 0 for the EXP modes but NaN for LINEAR / LINEAR_ABS. With multiplier 0, x = b − 1.5 holds: b = 1 gives 2^-8, which the hardware shows as no fog at all (Xermu: 1 LSB off) | fog_tests.cpp, fog_exceptional_value_tests.cpp |
 | Fog off | vsh.c | With fog off, the FOG register alpha is still oFog.x | c: Xermu forces 1.0 | fog_tests.cpp |
 | Fog generator with programs | — (golden images) | A vertex program uses oFog.x, but with the RADIAL generator the distance is huge: fully fogged in every mode | a: FLT_MAX for RADIAL; Fog_gen 60/60 on Intel. The fixed-function SPEC_ALPHA LINEAR / LINEAR_ABS pages ("0.05 more fogged") were a half-pixel shift of the gradient: they match with the viewport offset and pixel centre (subpixel row) | fog_gen_tests.cpp |
-| Fog distance and eye w | — (golden images) | Planar / radial fog use the eye position after its w divide: scaling the model view (eye w = k) or the vertex w leaves the fog unchanged. xemu ignores the eye w | a (aee6a8e); Intel: Fog_eye_space_W 34/36. The divide is a multiply by 1/w with 0 · x = 0 (eye (0, 0, 0, 0): distance 0); RADIAL is r² · rsq(r²), 0 when r² is infinite (eye w 0). Still wrong: ABS_PLANAR with eye w −1e-6 (hardware: unfogged, as if the sign of w survived the abs, while MVScale k = −1 keeps \|d\|) | fog_eye_space_w_tests.cpp |
+| Fog distance and eye w | — (golden images) | Planar / radial fog use the eye position after its w divide: scaling the model view (eye w = k) or the vertex w leaves the fog unchanged. xemu ignores the eye w | a (aee6a8e); Intel: Fog_eye_space_W 34/36. The divide is a multiply by 1/w with 0 · x = 0 (eye (0, 0, 0, 0): distance 0); RADIAL is r² · rsq(r²), 0 when r² is infinite (eye w 0). ABS_PLANAR is PLANAR: the signed distance (plane · eye) / eye w, the plane's w scaled with the eye w; only the *_ABS fog modes take the absolute value (hardware, ConstEyePosSign / ConstEyePosAbs / ConstEyePlaneW). Specular alpha (SPEC_ALPHA) is not clamped (SpecAlphaFF). Fog_eye_space_W 38/38 (the published goldens; the #425 pages ConstEyePosAbs, ConstEyePlaneW, ConstEyePosExp, FogCoordFF and SpecAlphaFF have none yet, so the last two rules are implemented from their `@tc` text, untested) | fog_eye_space_w_tests.cpp |
 | Point params | febb54bd4d, #2378 (Stolen) | Size clamped to [min(p7, 63.875), min(p3 + min, 63.875)] | a (03b8d57); Point_params 24/25 with the pixel centre (the SmoothOn pages were edges); Detailed_FF still differs in ~450 interior pixels (open) | point_params_tests.cpp |
 | SET_POINT_SIZE | aa496f863f, #1913 | Without point params, programs also use SET_POINT_SIZE (not oPts); values > 0x1FF are ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
 | SET_POINT_SIZE inside BEGIN/END | e0f44c1cb9, #3173 | Ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
@@ -187,7 +187,7 @@ it.
 | X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1, but only in the pixels drawn: pixels no draw touched keep their memory | a (0ded88a; drawn mask): formats without stored alpha (X1R5G5B5, R5G6B5, X8R8G8B8, B8, G8B8) mark drawn pixels in the render target's alpha, which the blender reads as one; the store writes exactly those. X1A7 keeps a real alpha, so there the store skips unchanged pixels | Surface format (3 → 5 match; X1R5G5B5_O mean 30.7 → 1.2) |
 | 16-bit surface quantisation | — (golden images) | With `DITHER_ENABLE` off, R5G6B5 / X1R5G5B5 keep the top bits of the 8-bit colour (truncation, not rounding). When blending, the blender sees the source colour with the bits below the surface depth cleared (`c & 0xF8`, green `& 0xFC` in R5G6B5), blends in 8 bits with rounding, then truncates. 32-bit surfaces blend the full colour, round(c·a / 255) | a | Surface format: R5G6B5 mean 0.97 → 0, X1R5G5B5_Z 0.86 → 0 (match), X1R5G5B5_O 1.22 → 0 (close; with the drawn mask, pixels drawn with colour 0 get the X bit) |
 | 32-bit blend result rounding | — (golden images) | A 32-bit surface stores the blend result rounded to nearest 8-bit value, also when its remainder is 127/255 (199 + 127/255 → 200) | a (2026-12-05): `surface_quantize()` rounds 32-bit colours to 8 bits itself. The storage image write on an Intel Xe (Mesa ANV) had stored such values one low. Found by comparing with Vulkan's fixed-function blend, which matched the hardware there | Blend_tests: 19 pages change, 5932 pixels become exact (#spot_srcA_ADD, #spot_1-dstA_ADD, the REVSUB pages, …); Surface_format +745, Color_mask_blend +6, Blend_surface −2 exact pixels; page verdicts unchanged |
-| Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | c: Xermu truncates, as with dithering off; no golden page enables it; xemu relies on GL_DITHER | — |
+| Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | a for opaque colours (nv2a_dither.glsl: the hardware's 16 × 16 masks from the Surface_format Dither_* goldens): Dither_Opaque_Ranges BAD → ok; blended colours are dithered with the 8-bit blend result's low bits, which hardware does not do (see "Settled by hardware") | surface_format_tests.cpp |
 | Logic op | — | `SET_LOGIC_OP_ENABLE` | c: neither emulator implements it | — |
 | Gamma ramp | 69ceec4446, #2955 (Terminator 3) | The PRMDIO / PUSERDAC palette applies at scanout | a: PRMDIO 0x3C7–0x3C9 ports; scanout passes the framebuffer (not the overlay, whose colour key compares the raw value) through it once the guest wrote it | — (scanout, not in the test images) |
 
@@ -288,8 +288,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     CD target one register, or blue-to-alpha meets an alpha-portion write
     (Xermu and xemu disagree; no golden page tells them apart, so Xermu's
     order stays). The FOG register when fog is off. Anisotropy. Dithering
-    of 16-bit surfaces (their rounding is done: truncation, see the
-    quantisation row).
+    of blended colours on 16-bit surfaces (opaque colours are done, see
+    the dithering row).
 
 The best follow-up for all of these is the golden-image comparison: every
 item marked with a test above should show as a diff in that suite before and
@@ -314,8 +314,16 @@ than 20 mismatching core pixels).
   checkerboard, and they are not nested from one level to the next. Red and
   blue share a pattern, green has its own (also X1R5G5B5's 5-bit green).
   Blending is dithered too. With dithering off the store truncates
-  (the _Off pages). *Xermu:* _Off pages match; _On pages BAD (dithering
-  not modelled; the 16 × 16 masks could be read from the goldens).
+  (the _Off pages). Dither_Opaque_Ranges / Dither_Anchor: the masks depend
+  only on the dropped bits and are anchored to the surface origin;
+  R5G6B5's 6-bit green at level k uses green's 5-bit pattern at level 2k.
+  Blended colours (Dither_Blend_Model, the blended rows): the pixels
+  incremented rise by one eighth per source grey step (alpha 0x80 over
+  0x00: none for 0x80-0x84, 1/8 at 0x85 .. all at 0x8C in red and blue),
+  not with the blended value; no rule found yet. *Xermu:*
+  (nv2a_dither.glsl) _Off pages, Dither_Opaque_Ranges and the opaque rows
+  of the _On pages match; the _On pages' blended LSB rows, Dither_Blend_Model
+  and Dither_Anchor's blended sections stay BAD.
 - **Destination expansion of 16-bit surfaces when blending.** *Hardware*
   (DstExpand_R5G6B5 / _X1R5G5B5): the stored words of the page, e.g.
   DST_COLOR, ZERO with source 0x80 stores 7, 8, 3, 0, 16 from 5-bit fields
@@ -380,19 +388,93 @@ than 20 mismatching core pixels).
   the sample point (an edge selects the texel to its right or below) and
   does not move with the fraction. *Xermu:* matches (4 / 4).
 
+### Round 2 (nxdk_pgraph_tests #401-#422, hardware results 2026-12-13)
+
+"Xermu" gives main (8898c0ba's NV2A code) → this change, on the e7644d50e
+disc against the published goldens.
+
+- **Fixed-function w.** *Hardware* (FF_w_exceptional): denormal w of
+  either sign draws as w = +2^-64; |w| is clamped to [2^-64, 2^64]; a
+  negative or NaN w draws nothing. *Xermu:* 3/4 → 4/4 (FF_W_NaN: a NaN w
+  is made negative). With the round's changes together, W_param
+  ff_w_zero_inf_* (12 pages) went BAD → ok; which change fixed them was
+  not isolated.
+- **Fixed-function composite transform rounding.** *Hardware*
+  (FF_composite_rounding): the composite matrix runs on the vertex
+  programs' MAC (products truncated, the 2^-28 sum window), row vector
+  convention; points, quads and triangles at one z store one depth word.
+  *Xermu:* 7/8 → 8/8 (PrimitiveDepth: z = 2^24 - 2 stored FFFFFF until the
+  fixed function and points took the exact-depth path).
+- **Huge screen x, y.** *Hardware* (Huge_screen_xy): finite coordinates up
+  to 2^127 are used as they are; FLT_MAX and infinity saturate per axis to
+  2^127; a program draws the same. *Xermu:* 0/2 → 2/2 (saturation at 2^127
+  instead of 2^40; the 1/16-pixel snap no longer overflows from 2^124).
+- **Polygon offset slope** (Polygon_offset_slope): offset = factor ×
+  max(|dz/dx|, |dz/dy|), added before the depth is truncated. *Xermu:*
+  4/4 on main already.
+- **Screen z precision and viewport z** (Screen_z_precision): z is stored
+  one word per unit up to FFFFFF and saturates above, fractions truncate,
+  the same for programs and the fixed function; the fixed function adds
+  SET_VIEWPORT_OFFSET x, y and z (xemu's vsh-ff.c adds only x and y) but
+  not SET_VIEWPORT_SCALE; float zeta is
+  z interpolated at the pixel centre with the mantissa truncated to 16
+  bits. *Xermu:* 7/8 → 8/8 (the viewport z offset).
+- **DOT_ZW precision** (DotZW_gradient): z and w are interpolated to the
+  pixel centre, divided per pixel and the quotient truncated. *Xermu:* 8/8
+  on main already.
+- **UB attribute fill** (UB_attribute_fill): missing UB_OGL components
+  read (0, 0, 0, 1). *Xermu:* 1/1 on main already. UB_D3D with fewer than
+  4 components raises a PGRAPH error on hardware (PR #410 discussion).
+- **ABS_PLANAR fog and the fog plane's w** (Fog_eye_space_W): see the fog
+  distance row. *Xermu:* 34/38 → 38/38 (MVZeroW-abs_planar-*, ConstEyePos-lin,
+  ConstEyePosSign-lin).
+- **Smoothed line coverage** (Smoothed_line_coverage, raw samples): per
+  pixel (every sample of a pixel alike), n/8 coverage stores 32n - 1, a
+  one-pixel box filter across the line, vertical lines centred 1/8 pixel
+  right of horizontal ones. The line's ends cut whole pixels too (Line_width
+  @tc AntiAliasedSurfaceLS_*: the three AA panels identical). *Xermu:*
+  0/3 → 3/3; Line_width AntiAliasedSurfaceLS_0001.4 BAD → ok,
+  AntiAliasedSurfaceLS_0002.0 ok → BAD (core pixels 7 → 24, differing
+  pixels 6563 → 2136; the remaining error is on the diagonal line, whose
+  coverage model is open); AntiAliasedSurfaceLS_0001.0 stays BAD.
+- **DOT_STR_3D on cube and volume textures** (Dot_STR_3D_cube_q): a cube
+  map is read as its +X face at ((1 + s) / 2, (1 - t) / 2) whatever r and
+  q (q = 0, 1, -1 alike); a volume texture is read at (s, t, r), q
+  ignored. The cube_q pages have |s| = 1 and can't tell (1 + s) / 2 from
+  (1 - s) / 2; Texture_cubemap DotSTR3D_* (small s and t, clamp-to-edge)
+  read column 32, which only (1 + s) / 2 gives. *Xermu:* 1/3 → 3/3, and
+  the six Texture_cubemap DotSTR3D_* pages stay ok (the q = 0 fit they
+  matched before is gone).
+- **Window clip and occlusion counts** (ZPass_pixel_count ZPassClip*):
+  window clip right and bottom edges are inclusive; clipped pixels are not
+  counted. *Xermu:* the four ZPassClip pages match on main already.
+- **2D blend and lines on 16-bit surfaces** (2D_Blend_Formats
+  Blend_16bit_Line_Pack): solid line colours are truncated, X1R5G5B5's X
+  bit is written as 1 (84F0 / C270 for 0x00879F87); BLEND_AND on 16-bit
+  formats stores R5G6B5 39E7 / 01E0 (beta 0x3C) and 7BEF / 0400 (0x80),
+  X1R5G5B5 9D07 / 80E0 and BDEF / 8200 for white / green over black: the
+  same source green differs by one in its second pixel, as a dither would
+  give. BLEND_AND with NV062 A8R8G8B8 raises a PGRAPH format exception.
+  *Xermu:* BAD on main and here: the page reads 0000 for every word, also
+  the line's, so the operations on the test's own system-memory buffers
+  are not seen by the CPU; 16-bit BLEND_AND is not implemented.
+  envytools (docs/hw/graph/2d/intro.rst) orders the 2D pipeline blend,
+  then dither, which fits the dither-like difference; its blending and
+  dithering sections are empty, and xemu's image blit has no BLEND_AND
+  for 16-bit formats, so neither settles the values.
+- **States the hardware rejects.** Combiner blue-to-alpha with an
+  alpha-portion write to the same register (PR #374 / #407) and undefined
+  blend factors / equations (#409) raise PGRAPH exceptions; lighting with
+  a vertex program (#379 / #408) carries state over from earlier draws and
+  is not deterministic. No test can settle what a title would see, and no
+  title is known to do it.
+
 ## Needs hardware
 
 Cases the existing golden images can't settle. Each entry gives the question,
 why no `nxdk_pgraph_tests` page answers it, and what a new test would have to
 render. The list is meant to become new tests for abaire's repository.
 
-- **Combiner: blue-to-alpha vs the alpha portion's write.** *Question:* when
-  the RGB portion's AB_BLUE_TO_ALPHA (or CD_) is set and the alpha portion
-  writes the same register's alpha, which alpha survives? *Why open:*
-  Combiner AlphaFromBlue discards the alpha portion's outputs. *Test:* RGB
-  portion AB = (0, 0, 1) with blue-to-alpha into r0; alpha portion writes 0.25
-  to r0.a; the final combiner outputs r0.a as grey. The result is 1.0 or
-  0.25.
 - **SET_SMOOTHING_CONTROL (0x1D7C), multisample edges.** *Question:* why do the three
   MultisampleEdges pages (Center1, CenterCorner2, SquareOffset4) differ from hardware
   in the Smoothing_control golden suite, while the other 19 pages of that suite match?
@@ -402,74 +484,3 @@ render. The list is meant to become new tests for abaire's repository.
   (`nv2a_draw.frag.glsl`, SET_SMOOTHING_CONTROL block) and uses the register to pick smooth
   lines (`nv2a_draw.vert.glsl`). The three mismatching pages fail in both the baseline and the
   perf branch (`s6-nv2a`, `s6-perf14`), so this is an implementation gap. No new test is needed.
-- **DOT_ZW precision on a gradient quad.** *Question:* how precisely does the NV2A interpolate DOT_ZW's two dot
-  products and divide them? *Why open:* the Pixel shader DotZW page (Z16, its four corners with very different z
-  and w, the depth read back raw) shows the golden depth 0 to 5 units above Xermu's float32 quotient: 1 to 3 in
-  the upper-right triangle, 0 to 1 in the lower-left one, growing with the depth (about 1e-4 relative), and a
-  band of 2 to 20 pixels along the quad diagonal where the values alternate by several hundred units from pixel
-  to pixel. The DotZW_Z16 / Z24 pages draw constant z / w per quad and match exactly, so they don't show the
-  interpolation. *Test:* DOT_ZW quads on Z24 where only one dot product varies: z = s interpolated from 0 to
-  2^k across 256 pixels with w = 1, then w interpolated from 1 to 2 with z constant, per triangle of the quad,
-  reading back the stored depth of every pixel of one row and one column; and a quad whose z and w ramps run
-  across the diagonal to show the band.
-- **Cube map in DOT_STR_3D with q = 0: the s mirror.** *Question:* why does
-  a cube map texture in DOT_STR_3D, with stage 3's q = 0, take texel 0 in x
-  where s > 0 (and texel 63 in y where t > 0)? Is the coordinate divided by
-  q for cube maps only, and what happens for q != 0 and for 3D textures?
-  *Why open:* Texture_cubemap DotSTR3D_* only show the +X face's corner
-  texels under clamp-to-edge (Xermu fits them with (s, t) going to ±∞,
-  s mirrored), and Texture_2D_as_cubemap DotSTR3D_Bad2D shows that a 2D
-  texture with q = 0 is not divided. *Test:* DOT_STR_3D on a cube map whose
-  +X face encodes each texel's position, wrap mode, with stage 3's q = 0,
-  1 and 2 and dot products of both signs, plus the same with a 3D texture.
-  The texel read shows the scale and whether s is mirrored.
-- **Screen z precision (fixed function).** *Question:* is screen z kept
-  with fewer bits than fp32 before interpolation, e.g. a 22-bit mantissa?
-  *Why open:* W_buffering ZBuf24D_FloorQuad_V0 prints depth samples 2 below
-  an exact model of the floor at the pixel centres on every sample (the
-  fp32 and f64 transforms agree). Clearing the fp32 screen z's lowest
-  mantissa bit fits all 10 samples, but that is 1 of about 15 quantisations
-  tried, and in Xermu it changed no golden verdict. *Test:* a fixed-function
-  quad whose vertex screen z values sit just above and below 2^23 and 2^24,
-  depth read back at several pixels: the steps show the stored precision.
-
-### Vertex and fog side
-
-### ABS_PLANAR fog with a negative eye w
-- **Question.** In ABS_PLANAR, is the abs applied before or after the
-  eye-space w divide, and how does a tiny negative w behave?
-- **Why no page settles it.** Two pages disagree with every single
-  formula tried. Fog_eye_space_W MVZeroW w = −1e-6 acts like a large
-  negative distance (unfogged). MVScale k = −1 (xyz and w negated) keeps
-  the reference distance.
-- **Hardware so far.** Fog eye space W ConstEyePos-lin (eye position
-  (0, 0, z, w) for every vertex, linear, bias 1.5, multiplier -1/60) reads
-  170, 85, 85 for (z, w) = (10, 1), (-10, 1), (10, -1), the same for planar
-  and absolute planar: d = 60 - z / w would fit, and the abs is not applied
-  to it. Xermu is BAD there (4328 pixels); the tiny-w case is still open.
-- **New test.** ABS_PLANAR, LINEAR, plane (0, 0, 1, 0). Draw strips with
-  eye position (0, 0, z, w) for z ∈ {+10, −10} × w ∈ {1, −1, 1e-6, −1e-6,
-  0.5, −0.5}, by putting the w into the model view's last column. Read the
-  fog factor per strip. That gives d's sign and magnitude for each
-  sign / size combination of z and w.
-
-### Specular ControlFlags_VS: lit quads from a vertex program
-- **Question.** Does the NV2A apply any fixed-function lighting or
-  LIGHT_CONTROL behaviour to vertex-program output, or did the golden
-  ControlFlags_VS / ControlFlagsNoLight_VS pages (Specular, Specular_back)
-  run without the program?
-- **Why no page settles it.** The golden VS quads are the fixed function's
-  lit colours, pixel for pixel like the _FF pages: lit diffuse instead of the
-  vertex diffuse, and the SEPARATE_SPECULAR columns differing as in the
-  fixed function, although the test's program (PerspectiveVertexShader
-  NoLighting) only copies the vertex colours. A program can't see
-  SEPARATE_SPECULAR, so either the program did not run on the machine that
-  made the images (an older test build whose shader computed lighting?) or
-  the hardware overrides oD0 / oD1. With lighting disabled (LightDisable_VS)
-  the program output matches.
-- **New test.** The same quads with a program writing constant, distinctive
-  oD0 / oD1 (e.g. (0.1, 0.2, 0.3, 0.4) / (0.5, 0.6, 0.7, 0.8)) under
-  LIGHTING_ENABLE on and off, SPECULAR_ENABLE on and off and each
-  LIGHT_CONTROL value, plus one page with SET_TRANSFORM_EXECUTION_MODE read
-  back. Constant colours prove whether the program's outputs reach the
-  combiners.

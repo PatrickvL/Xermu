@@ -973,8 +973,10 @@ uint line_color_argb() {
     if (f == 2u) return 0xFF000000u | (expand5((c >> 10) & 31u) << 16) | (expand5((c >> 5) & 31u) << 8) | expand5(c & 31u);
     return 0xFF000000u | (c & 0x00FFFFFFu);
 }
-// A8R8G8B8 in a surfaces 2D colour format (untested for the 16-bit ones:
-// truncated).
+// A8R8G8B8 in a surfaces 2D colour format: the 16-bit ones truncate the
+// 8-bit channels (hardware, 2D_Blend_Formats Blend_16bit_Line_Pack:
+// 0x00879F87 stores R5G6B5 84F0 and X1R5G5B5 C270, X bit 1; Xermu's
+// readback of that page is still 0000, so this code is not checked by it).
 uint pack_s2d(uint argb, uint fmt) {
     if (fmt == 4u) return ((argb >> 8) & 0xF800u) | ((argb >> 5) & 0x07E0u) | ((argb >> 3) & 0x001Fu);
     if (fmt == 2u || fmt == 3u) return (fmt == 3u ? 0x8000u : 0u) | ((argb >> 9) & 0x7C00u) | ((argb >> 6) & 0x03E0u) | ((argb >> 3) & 0x001Fu);
