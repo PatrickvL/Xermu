@@ -62,6 +62,7 @@
 #include "vfs/disc.hpp"
 
 #include "xbox/drive_mechanics.hpp"
+#include "xbox/io_activity.hpp"
 
 namespace xbox {
 
@@ -503,6 +504,7 @@ struct IdeDevice {
         if (lba >= capacity) return false;
         if (!media_read((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE))
             memset(buf, 0, SECTOR_SIZE);
+        io_activity::hdd_read.add(SECTOR_SIZE);
         buf_pos = 0;
         buf_len = SECTOR_SIZE;
         return true;
@@ -510,6 +512,7 @@ struct IdeDevice {
     bool ata_store(uint32_t lba) {
         if (lba >= capacity) return false;
         media_write((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE);
+        io_activity::hdd_write.add(SECTOR_SIZE);
         return true;
     }
 
@@ -891,6 +894,7 @@ struct IdeDevice {
     void atapi_load_sector() {
         if (!media_read(image_offset + (uint64_t)disc_lba * DVD_SECTOR_SIZE, buf, DVD_SECTOR_SIZE))
             memset(buf, 0, DVD_SECTOR_SIZE);
+        io_activity::dvd_read.add(DVD_SECTOR_SIZE);
         ++disc_lba;
         --disc_sectors_left;
         buf_pos = 0;

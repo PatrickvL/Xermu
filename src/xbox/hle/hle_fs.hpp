@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 #include "xbox/hle/title_updates.hpp"
 #include "xbox/hle/xiso.hpp"
+#include "xbox/io_activity.hpp"
 #include "cpu/log.hpp"
 
 #include <algorithm>
@@ -622,6 +623,7 @@ public:
             if (done == 0 && length > 0) return END_OF_FILE;
         }
         h->pos = pos + done;
+        (h->device >= 0 && devices_[h->device].partition < 0 ? xbox::io_activity::dvd_read : xbox::io_activity::hdd_read).add(done);
         return SUCCESS;
     }
 
@@ -643,6 +645,7 @@ public:
             fflush(h->fp);
             stamp(h->host);
         }
+        xbox::io_activity::hdd_write.add(done);
         h->pos = pos + done;
         return SUCCESS;
     }

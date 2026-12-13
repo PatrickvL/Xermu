@@ -34,7 +34,7 @@ alternative key; on a Mac keyboard the function keys may need Fn.
 | Esc, Ctrl+Alt | Esc, Ctrl+Cmd | release the mouse |
 | Ctrl+O, F1 | Cmd+O, F1 | the library over the running title (which pauses, except in network play); Esc goes back to it, starting another title replaces it; without a title: open a title |
 | Ctrl+Comma, F2 | Cmd+Comma, F2 | settings; Esc closes them, back to what was behind |
-| F3 | F3 | FPS / emulation speed overlay |
+| F3 | F3 | FPS / emulation speed / activity overlay |
 | Ctrl+R, F5 | Cmd+R, F5 | restart the title, after a confirmation (unsaved progress is lost) |
 | F6, Pause | F6, Cmd+Shift+P | pause / resume (off during network play) |
 | F7 | F7 | the console's eject button: open / close the DVD tray |
@@ -44,6 +44,14 @@ alternative key; on a Mac keyboard the function keys may need Fn.
 | F12 | F12, Cmd+Shift+S | screenshot (PNG in the `screenshots` folder next to `xermu.ini`) |
 | Alt+F4 (Windows), Ctrl+Q (Linux) | Cmd+Q | quit |
 | ?, Help | ?, Help | the list of shortcuts with their current keys (also from the `?` in the menu bar and the library, and from the controller menu) |
+
+The overlay (F3, top right) shows the frames presented per second, the
+emulation speed (100 % = a console's), and what the emulated console does,
+each over the last half second: `CPU` the share of time the emulation
+thread works (the rest it waits to keep real-time speed), `GPU` the host
+GPU busy with the title's graphics, `APU` the host time of the audio
+processor's work; `DVD` the disc reads and `HDD` the hard disk reads /
+writes in MB/s. A title that stalls shows all of them going quiet.
 
 Restart works only with a title running, and always asks first ("Restart
 <title>? Unsaved progress is lost.", Cancel focused; B or Esc cancels). A

@@ -39,6 +39,7 @@
 #include "xbox/xkernel_boot.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
+#include "xbox/io_activity.hpp"
 #include "audio_sdl.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
@@ -528,6 +529,25 @@ static void cleanup_vulkan(VulkanContext& vk) {
     if (vk.device)          vkDestroyDevice(vk.device, nullptr);
     if (vk.surface)         vkDestroySurfaceKHR(vk.instance, vk.surface, nullptr);
     if (vk.instance)        vkDestroyInstance(vk.instance, nullptr);
+}
+
+// The overlay's activity counters: totals that only grow while one machine
+// runs (a new one starts them over; activity_rates takes that as no work).
+struct ActivityTotals {
+    uint64_t paced_ns = 0, gpu_ns = 0, apu_ns = 0;   // the emulation thread asleep, GPU and APU busy
+    uint64_t dvd = 0, hdd_read = 0, hdd_write = 0;   // bytes
+};
+
+// Over `secs` of wall time from `a` to `b`: the overlay's shares and MB/s.
+static void activity_rates(frontend::UiState& ui, const ActivityTotals& a, const ActivityTotals& b, double secs, bool paused) {
+    auto d = [secs](uint64_t x, uint64_t y) { return y > x ? double(y - x) / secs : 0.0; };
+    auto share = [](double v) { return float(std::clamp(v, 0.0, 1.0)); };
+    ui.cpu_load = paused ? 0.0f : share(1.0 - d(a.paced_ns, b.paced_ns) * 1e-9);
+    ui.gpu_load = share(d(a.gpu_ns, b.gpu_ns) * 1e-9);
+    ui.apu_load = share(d(a.apu_ns, b.apu_ns) * 1e-9);
+    ui.dvd_mbs = float(d(a.dvd, b.dvd) * 1e-6);
+    ui.hdd_read_mbs = float(d(a.hdd_read, b.hdd_read) * 1e-6);
+    ui.hdd_write_mbs = float(d(a.hdd_write, b.hdd_write) * 1e-6);
 }
 
 // --screenshot-ui: copy a swapchain image (after the frame's render pass)
@@ -3074,6 +3094,17 @@ int main(int argc, char** argv) {
     int frame_number = 0;
     uint64_t stats_start = 0, stats_dev = 0;   // overlay
     int stats_frames = 0;
+    ActivityTotals stats_act;
+    auto activity_totals = [&app] {
+        ActivityTotals t;
+        t.paced_ns = app.emu_thread.paced_ns();
+        for (const xbox::S0Counter& c : app.nv2a_renderer.s0_submit_gpu_ns) t.gpu_ns += c.get();
+        t.apu_ns = app.sys.hw ? app.sys.hw->apu.busy_ns.get() : 0;
+        t.dvd = xbox::io_activity::dvd_read.get();
+        t.hdd_read = xbox::io_activity::hdd_read.get();
+        t.hdd_write = xbox::io_activity::hdd_write.get();
+        return t;
+    };
     UiScreenshot user_shot;                    // the screenshot hotkey
     UiScreenshot script_shot;                  // the scripted test's "shot PATH" (the window with the UI)
     // While recording input, a request that ends the title (another title,
@@ -3348,18 +3379,23 @@ int main(int argc, char** argv) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
-        // Overlay numbers, over half-second windows: frames presented, and
-        // the device clock against the wall clock (1 = real-time speed).
+        // Overlay numbers, over half-second windows: frames presented, the
+        // device clock against the wall clock (1 = real-time speed), and the
+        // activity (ActivityTotals).
         {
             const uint64_t dev = app.state == AppState::Running && app.sys.hw
                 ? std::atomic_ref<uint64_t>(app.sys.hw->device_time).load(std::memory_order_relaxed) : 0;
-            if (stats_start == 0 || dev < stats_dev) { stats_start = ticks; stats_dev = dev; stats_frames = 0; }
+            if (stats_start == 0 || dev < stats_dev) {
+                stats_start = ticks; stats_dev = dev; stats_frames = 0; stats_act = activity_totals();
+            }
             ++stats_frames;
             const double secs = double(ticks - stats_start) * 1e-9;
             if (secs >= 0.5) {
                 app.ui.host_fps = float(stats_frames / secs);
                 app.ui.emu_speed = dev && !app.paused ? float(double(dev - stats_dev) / xbox::DEVICE_TICKS_PER_SECOND / secs) : 0.0f;
-                stats_start = ticks; stats_dev = dev; stats_frames = 0;
+                const ActivityTotals now = activity_totals();
+                activity_rates(app.ui, stats_act, now, secs, app.paused || !dev);
+                stats_start = ticks; stats_dev = dev; stats_frames = 0; stats_act = now;
             }
         }
 

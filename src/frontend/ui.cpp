@@ -1678,6 +1678,9 @@ void draw_overlay(UiState& ui) {
         if (begin_corner("##overlay", 1)) {
             ImGui::Text("%.0f FPS", ui.host_fps);
             if (ui.emu_speed > 0) ImGui::Text("%.0f%% speed", ui.emu_speed * 100.0f);
+            // What runs: a stall shows as all of it going quiet.
+            ImGui::Text("CPU %.0f%%  GPU %.0f%%  APU %.0f%%", ui.cpu_load * 100.0f, ui.gpu_load * 100.0f, ui.apu_load * 100.0f);
+            ImGui::Text("DVD %.1f  HDD %.1f / %.1f MB/s", ui.dvd_mbs, ui.hdd_read_mbs, ui.hdd_write_mbs);
         }
         ImGui::End();
     }

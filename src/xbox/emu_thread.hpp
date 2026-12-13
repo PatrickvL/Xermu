@@ -102,6 +102,10 @@ struct EmuThread {
     uint32_t halt_eip() const { return halt_eip_.load(std::memory_order_relaxed); }
     uint32_t halt_eax() const { return halt_eax_.load(std::memory_order_relaxed); }
 
+    /// The time the thread slept holding the guest to real time (ns, all
+    /// titles): the rest of the time it was busy.
+    uint64_t paced_ns() const { return pacer.slept_ns.get(); }
+
 private:
     platform::HostThread    worker;   // 8 MB stack (macOS: 512 KB otherwise)
     std::mutex              mtx;
@@ -112,6 +116,7 @@ private:
     std::atomic<bool>       pusher_requested{false};
     std::atomic<uint32_t>   halt_eip_{0};
     std::atomic<uint32_t>   halt_eax_{0};
+    RealtimePacer           pacer{DEVICE_TICKS_PER_SECOND};
     std::mutex              post_mtx;
     std::vector<std::function<void(XboxSystem&)>> posted;
 
@@ -144,9 +149,10 @@ private:
         // time (the device clock counts executed instructions and skips
         // through idle and spin loops), and the title's timing and audio
         // with it: the host audio sink then drops what does not fit.
-        RealtimePacer pacer(DEVICE_TICKS_PER_SECOND);
+        // (A new machine's device clock starts below the last one's: the
+        // pacer starts over.)
         XboxHardware* paced = nullptr;
-        struct Unpace {   // the pacer lives here: no machine keeps it after run()
+        struct Unpace {   // no machine keeps the pacer after run()
             XboxHardware*& hw;
             ~Unpace() { if (hw) hw->realtime = nullptr; }
         } unpace{paced};

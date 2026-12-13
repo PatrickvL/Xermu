@@ -27,6 +27,8 @@
 // match the digests in its headers) gets a warning before it goes online,
 // not a block: xbe_integrity.hpp.
 // ---------------------------------------------------------------------------
+#include "gpu/s0_counter.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -100,8 +102,10 @@ public:
         if (ahead <= nanoseconds(0)) return nanoseconds(0);
         const auto nap = std::min<nanoseconds>(ahead, milliseconds(100));
         std::this_thread::sleep_for(nap);
+        slept_ns.add(uint64_t(nap.count()));
         return nap;
     }
+    S0Counter slept_ns;   // all it slept (the frontend's CPU load: the rest of the time)
 private:
     uint64_t hz_;
     uint64_t start_ticks_ = 0;

@@ -28,8 +28,8 @@ The dialog ends with the log file's path, or where to turn logging on.
 
 **A title runs slowly.**
 Many do; speed is being worked on. **Fast disc loading** shortens loading
-(offline only, and inaccurate). The FPS overlay (F3) shows the emulation
-speed.
+(offline only, and inaccurate). The overlay (F3) shows the emulation
+speed and the CPU, GPU, APU, disc and hard disk activity.
 
 **Xermu says the GPU device was lost.**
 A GPU operation took longer than 60 seconds; Xermu stops instead of hanging.

@@ -91,6 +91,11 @@ struct UiState {
     std::vector<std::string> extra_boots;              // other boot options (labels)
     float       host_fps = 0;                          // overlay: frames presented per second
     float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)
+    // Overlay activity (share of the wall time, MB/s): the emulation
+    // thread busy, the GPU's submissions, the APU's frames; disc reads, hard
+    // disk reads and writes.
+    float       cpu_load = 0, gpu_load = 0, apu_load = 0;
+    float       dvd_mbs = 0, hdd_read_mbs = 0, hdd_write_mbs = 0;
     bool        gamepad_mode = false;                  // the last input came from a gamepad
     bool        gaming_mode = false;                   // Steam Gaming Mode (frontend/host_env.hpp)
     std::string log_file_path;                         // the log file written now ("" none)

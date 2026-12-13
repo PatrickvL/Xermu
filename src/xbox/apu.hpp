@@ -28,6 +28,8 @@
 #include "surround_tap.hpp"
 #include "device_events.hpp"
 #include "cpu/log.hpp"
+#include "gpu/s0_counter.hpp"
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -546,6 +548,7 @@ struct ApuState {
     ApuDmaLog*        dma_log = nullptr;   // set while a frame job runs: its DMA writes go there
     bool              frame_in_flight = false;
     uint64_t          frame_seq = 0;       // frames started
+    S0Counter         busy_ns;             // host time of the frames' work (apu_frame_run): the overlay's APU load
     DeviceWorker      worker{"APU"};
 
     ApuState();
@@ -1844,6 +1847,7 @@ inline void apu_ep_frame(ApuState& apu) {
 
 // The frame's work: no access to the register file.
 inline void apu_frame_run(ApuState& apu) {
+    const auto t0 = std::chrono::steady_clock::now();
     ApuFrameJob& j = apu.job;
     j.dma_log.clear();
     apu.dma_log = &j.dma_log;
@@ -1885,6 +1889,8 @@ inline void apu_frame_run(ApuState& apu) {
     if (j.ep) apu_ep_frame(apu);
     apu.dma_log = nullptr;
     if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
+    apu.busy_ns.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - t0).count()));
 }
 
 // Write a frame's logged DMA writes to guest RAM (CPU thread, at the
