@@ -1109,6 +1109,7 @@ struct XbeHeap {
             if (state <= 0) break;
             if (waiting_all.count(fs) || pulsed.count(fs)) continue;
             pulsed[fs] = key;
+            readied.push_back(fs);
             sync_progress = true;
             if (type == EVENT_SYNCHRONIZATION || type == TIMER_SYNCHRONIZATION) state = 0;
             else if (type == SEMAPHORE) --state;
@@ -1145,6 +1146,10 @@ struct XbeHeap {
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
+    // Threads (FS bases) whose waits a signal satisfied since run_step last
+    // looked: a thread that readies one of higher priority than its own
+    // loses the processor at once, as NT's KiReadyThread preempts.
+    std::vector<uint32_t> readied;
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
     // The DVD tray as HalReadSMCTrayState reports it (nboxkrnl's
     // HalpTrayState / HalpTrayStateChangeCount): TRAY_UNKNOWN until read
@@ -1857,6 +1862,7 @@ struct XbeHeap {
         wait_retry = yield_step = sync_progress = in_dispatch = irql_exit = false;
         wake_fs = 0;
         resume_handle = 0;
+        readied.clear();
         av_saved_data = 0;
         tray_state = TRAY_UNKNOWN;
         tray_changes = 0;
@@ -2983,7 +2989,15 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     };
     auto obj_key = [&](uint32_t obj) { return hle_ram_pa(exec.ctx, obj); };
     // The object was signaled: its waiters are satisfied now (KiWaitTest).
-    auto wake = [&](uint32_t obj) { heap->satisfy_waiters(exec.phys, exec.ram_size, obj_key(obj)); };
+    // A thread (not a DPC) below DISPATCH_LEVEL that readies a waiting
+    // thread stops after this call: run_step lets the scheduler choose
+    // (it keeps the processor unless that thread's priority is higher).
+    auto wake = [&](uint32_t obj) {
+        const size_t before = heap->readied.size();
+        heap->satisfy_waiters(exec.phys, exec.ram_size, obj_key(obj));
+        if (heap->readied.size() > before && !heap->in_dispatch && hle_irql(exec, exec.ctx.fs_base) < 2)
+            exec.ctx.halted = true;
+    };
     auto wait_pass = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
                          bool alertable) {
         const uint32_t fs = exec.ctx.fs_base;
