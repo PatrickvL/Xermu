@@ -1415,7 +1415,8 @@ struct XbeHeap {
     }
     // Physical memory behind paged regions: per 64 KB VA chunk a 64 KB-aligned
     // 64 KB cluster of RAM while one is free (so that hosts whose views are
-    // 64 KB granular can map the chunk directly), else scattered 4 KB pages.
+    // 64 KB granular can map the chunk directly), else scattered 4 KB pages,
+    // the physical pages under the XBE image too.
     // Clusters by VA chunk, with their count of committed pages.
     struct VmCluster { uint32_t pa, used; };
     struct VmPiece { uint32_t va, pa, len; };
@@ -1441,7 +1442,7 @@ struct XbeHeap {
                 for (uint32_t q = std::max(chunk, r.base); q - chunk < 0x10000u && q - r.base < r.size; q += 0x1000)
                     if (r.pa[(q - r.base) >> 12]) { scattered = true; break; }
             if (c == vm_clusters.end() && !scattered)
-                if (const uint32_t cl = alloc(0x10000, 0x10000)) {
+                if (const uint32_t cl = alloc(0x10000, 0x10000, false, 0xFFFFFFFFu, 0, true)) {
                     c = vm_clusters.emplace(chunk, VmCluster{cl, 0}).first;
                     fresh.push_back({chunk, cl, 0x10000});
                 }
@@ -1449,7 +1450,7 @@ struct XbeHeap {
                 pa = c->second.pa + (a & 0xF000u);
                 ++c->second.used;
                 ++vm_cluster_pages;
-            } else if ((pa = alloc(0x1000, 0x1000)) != 0) {
+            } else if ((pa = alloc(0x1000, 0x1000, false, 0xFFFFFFFFu, 0, true)) != 0) {
                 ++vm_scattered_pages;
                 fresh.push_back({a, pa, 0x1000});
             } else {
@@ -1608,6 +1609,16 @@ struct XbeHeap {
         (void)size;
         return base ? base | 0x80000000u : base;
     }
+    // Pool memory: at VA = PA while more than VA_PA_RESERVE of it is left
+    // (see alloc), else through the contiguous view (the kernel's pool is in
+    // system space on a console), on the physical pages under the XBE image
+    // too.
+    uint32_t alloc_pool(uint32_t size) {
+        if (va_pa_free() >= uint64_t(VA_PA_RESERVE) + size)
+            if (const uint32_t a = alloc(size)) return a;
+        if (const uint32_t a = alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true)) return contiguous_va(a, size);
+        return alloc(size);
+    }
 
     // Top-down, as the kernel's allocators: the highest free placement
     // below the limit (contiguous_limit and `max_end` for contiguous memory,
@@ -1616,8 +1627,20 @@ struct XbeHeap {
     // of it (MmAllocateContiguousMemoryEx with a narrow range).  The image's
     // physical pages are used only with `image_pa_ok` (see contiguous_va).
     // Blocks are kept in 16-byte units; `align` must be a power of two.
+    //
+    // The image's pages are RAM only allocations the CPU does not reach at
+    // VA = PA can use (image_pa_ok), while thread stacks and KPCRs need VA =
+    // PA RAM.  So that some of it lasts, an image_pa_ok allocation of any
+    // address takes the image's pages first (top-down there) once VA = PA
+    // RAM is down to VA_PA_RESERVE.  Burnout: Revenge's contiguous memory
+    // took all VA = PA RAM, and its next threads had no stack, with
+    // megabytes of the image's pages free.
+    static constexpr uint32_t VA_PA_RESERVE = 0x100000;
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000, bool contiguous = false,
                    uint32_t max_end = 0xFFFFFFFFu, uint32_t min_start = 0, bool image_pa_ok = false) {
+        if (image_pa_ok && image_pa_hi && max_end == 0xFFFFFFFFu && min_start == 0 &&
+            va_pa_free() < uint64_t(VA_PA_RESERVE) + size)
+            if (const uint32_t b = alloc(size, align, true, image_pa_hi, image_pa_lo, true)) return b;
         if (align < 16) align = 16;
         const uint32_t cap = contiguous ? std::min(contiguous_limit, max_end) : title_ram_limit;
         const uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
@@ -1683,6 +1706,18 @@ struct XbeHeap {
         if (va >= 0xFD000000u) return X_PAGE_READWRITE | X_PAGE_NOCACHE;   // devices
         auto it = page_protect.find(ram_alias_pa(va) >> 12);
         return it != page_protect.end() ? it->second : X_PAGE_READWRITE;
+    }
+
+    // Free RAM outside the image's pages (see alloc).
+    uint64_t va_pa_free() const {
+        uint64_t n = 0;
+        for (const auto& [a, len] : free_blocks) {
+            const uint64_t end = uint64_t(a) + len;
+            n += len;
+            if (a < image_pa_hi && end > image_pa_lo)
+                n -= std::min<uint64_t>(end, image_pa_hi) - std::max<uint32_t>(a, image_pa_lo);
+        }
+        return n;
     }
 
     // Hand a free range to the allocator.
@@ -4768,10 +4803,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // PVOID MmAllocateContiguousMemory(ULONG size)
         uint32_t size = stack_arg(exec, 0);
         const bool contiguous = ordinal == ORD_MmAllocateContiguousMemory;
-        uint32_t addr = heap->alloc(size, 0x1000, contiguous, 0xFFFFFFFFu, 0, contiguous);
-        if (addr) memset(pptr(exec, addr), 0, size);
-        if (addr && contiguous) heap->set_page_protect(addr, size, XbeHeap::X_PAGE_READWRITE);
-        exec.ctx.gp[GP_EAX] = contiguous ? heap->contiguous_va(addr, size) : addr;
+        uint32_t addr = contiguous ? heap->contiguous_va(heap->alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true), size)
+                                   : heap->alloc_pool(size);
+        if (addr) memset(pptr(exec, XbeHeap::ram_alias_pa(addr)), 0, size);
+        if (addr && contiguous) heap->set_page_protect(XbeHeap::ram_alias_pa(addr), size, XbeHeap::X_PAGE_READWRITE);
+        exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 1);
         return true;
     }
@@ -5520,8 +5556,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_ExAllocatePoolWithTag: {
         // PVOID ExAllocatePoolWithTag(ULONG size, ULONG tag)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->alloc(size);
-        if (addr) memset(gptr(exec, addr), 0, size);
+        uint32_t addr = heap->alloc_pool(size);
+        if (addr) memset(pptr(exec, XbeHeap::ram_alias_pa(addr)), 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
         return true;
@@ -6029,7 +6065,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // an unmapped guard page below it (the RAM comes from the allocator).
         uint32_t size = (stack_arg(exec, 0) + 0xFFFu) & ~0xFFFu;
         if (size == 0) size = 0x10000;
-        const uint32_t pa = heap->alloc(size, 0x1000, true);
+        const uint32_t pa = heap->alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true);
         uint32_t va = 0;
         if (pa) {
             memset(pptr(exec, pa), 0, size);
@@ -6058,7 +6094,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // The memory is mapped in the system region (0xD0000000 up), as
         // the kernel's system PTEs do.
         const uint32_t size = stack_arg(exec, 0), pages = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
-        const uint32_t pa = XbeHeap::valid_system_protect(stack_arg(exec, 1)) ? heap->alloc(pages, 0x1000, true) : 0;
+        const uint32_t pa = XbeHeap::valid_system_protect(stack_arg(exec, 1)) ? heap->alloc(pages, 0x1000, true, 0xFFFFFFFFu, 0, true) : 0;
         uint32_t va = 0;
         if (pa) {
             memset(pptr(exec, pa), 0, pages);
