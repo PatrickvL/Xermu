@@ -933,6 +933,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->irq_check   = hle_irq_check;   // device interrupts: see run_step
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
+    sys.hw->nv2a.pmc_regs[xbox::pmc::ENABLE / 4] = xbox::pmc::ENABLE_LAUNCH;   // as the kernel leaves it
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
     sys.hle_heap.cmos_ptr = &sys.hw->cmos;
     sys.hle_heap.set_refresh = [](void* u, uint64_t num, uint64_t den, uint32_t lines) {

@@ -3,8 +3,9 @@
 ;
 ; Tests PMC_ENABLE, PMC_INTR_0 aggregation, PMC_INTR_EN:
 ;   1. PMC_BOOT_0 = NV2A chip ID
-;   2. PMC_ENABLE default = 0xFFFFFFFF (all subsystems)
-;   3. PMC_ENABLE write + readback
+;   2. PMC_ENABLE default = 0x13111113 (all subsystems, the writable bits)
+;   3. PMC_ENABLE write + readback: only the writable bits stick (pmc_clear
+;      on hardware, Emusyne hardware research, raddad772)
 ;   4. PMC_INTR_0 = 0 when no sub-block interrupts pending
 ;   5. PMC_INTR_EN write + readback
 ;   6. Trigger PBUS interrupt, verify PMC_INTR_0 bit 28
@@ -38,12 +39,15 @@ PTIMER_INTR_EN equ NV2A + 0x009140
 
 ; === 2. PMC_ENABLE default ===
     mov eax, [PMC_ENABLE]
-    ASSERT_EQ eax, 0xFFFFFFFF
+    ASSERT_EQ eax, 0x13111113
 
 ; === 3. PMC_ENABLE write + readback ===
-    mov dword [PMC_ENABLE], 0x0000000F
+    mov dword [PMC_ENABLE], 0x11111110
     mov eax, [PMC_ENABLE]
-    ASSERT_EQ eax, 0x0000000F
+    ASSERT_EQ eax, 0x11111110
+    mov dword [PMC_ENABLE], 0xFFFFFFFF
+    mov eax, [PMC_ENABLE]
+    ASSERT_EQ eax, 0x13111113
     ; Restore
     mov dword [PMC_ENABLE], 0xFFFFFFFF
 

@@ -30,6 +30,11 @@ static constexpr uint32_t BOOT_0    = 0x000;   // chip ID (NV2A derivative)
 static constexpr uint32_t INTR_0    = 0x100;   // master interrupt status (computed)
 static constexpr uint32_t INTR_EN   = 0x140;   // master interrupt enable
 static constexpr uint32_t ENABLE    = 0x200;   // subsystem enable
+// PMC_ENABLE's writable bits (all else reads 0), and its value when a
+// title starts: PTIMER, PFB and PCRTC on, PFIFO and PGRAPH off until D3D
+// turns them on (Emusyne hardware research, raddad772: pmc_clear, inherit).
+static constexpr uint32_t ENABLE_MASK   = 0x13111113;
+static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
 
 // BOOT_0 default: NV2A chip revision
 static constexpr uint32_t NV2A_CHIP_ID     = 0x02A000A1;
@@ -617,7 +622,7 @@ struct Nv2aState {
     Nv2aState() {
         pmc_regs[pmc::BOOT_0 / 4]             = pmc::NV2A_CHIP_ID;
         pmc_regs[0x044 / 4]                   = pmc::NV2A_CHIP_ID; // BOOT_42 mirror
-        pmc_regs[pmc::ENABLE / 4]             = 0xFFFFFFFF;  // all subsystems enabled
+        pmc_regs[pmc::ENABLE / 4]             = pmc::ENABLE_MASK;  // all subsystems enabled
         pbus_regs[pbus::FBIO_RAM / 4]         = pbus::FBIO_DDR_SDRAM;
         // The ratio a booted Xbox runs PTIMER at (1 reg-time unit per ns; the value
         // nxdk_low_level_nv2a_tests observed in a title), not the 1 / 1 power-on
@@ -1646,6 +1651,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->update_irq();
             return;
         }
+        if (off == pmc::ENABLE) val &= pmc::ENABLE_MASK;
         if (off / 4 < Nv2aState::PMC_COUNT) nv->pmc_regs[off / 4] = val;
         if (off == pmc::INTR_EN) nv->update_irq();
         return;

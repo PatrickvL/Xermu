@@ -219,6 +219,9 @@ void test_video_standard() {
         cfg.options.pal60 = c.pal60;
         xbox::XboxSystem sys;
         if (!xbox::boot_hle(sys, cfg)) { check(false, c.what); continue; }
+        if (&c == cases)   // the NV2A's subsystems as the kernel leaves them
+            check(sys.hw->nv2a.pmc_regs[xbox::pmc::ENABLE / 4] == xbox::pmc::ENABLE_LAUNCH,
+                  "PMC_ENABLE 01110000 at the title's start");
         xbe::XbeHeap& heap = sys.hle_heap;
         uint8_t user[0x60];
         xbe::hle_user_settings(heap, user);

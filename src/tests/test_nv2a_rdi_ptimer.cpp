@@ -255,7 +255,19 @@ static void test_pfifo() {
     check(runs == 1, "a DMA_GET read runs the pusher once per (PUT, GET) pair");
 }
 
+// PMC_ENABLE keeps only its writable bits (pmc_clear on hardware: FFFFFFFFh
+// reads back 13111113h, 11111110h as written).
+static void test_pmc_enable() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    wr(nv, pmc::ENABLE, 0xFFFFFFFFu);
+    check(rd(nv, pmc::ENABLE) == 0x13111113u, "PMC_ENABLE: FFFFFFFF reads back 13111113");
+    wr(nv, pmc::ENABLE, 0x11111110u);
+    check(rd(nv, pmc::ENABLE) == 0x11111110u, "PMC_ENABLE: 11111110 reads back as written");
+}
+
 int main() {
+    test_pmc_enable();
     test_pfifo();
     test_rdi();
     test_ptimer();
