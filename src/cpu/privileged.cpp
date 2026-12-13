@@ -213,7 +213,9 @@ void Executor::handle_privileged() {
 
     case ZYDIS_MNEMONIC_CPUID: {
         uint32_t leaf = ctx.gp[GP_EAX];
-        // Pentium III Coppermine: Family 6, Model 8, Stepping 3
+        // Pentium III Coppermine as the Xbox's: family 6, model 8, stepping
+        // 0Ah, and leaf 2's cache and TLB descriptors (128 KB L2) - read on a
+        // console (Emusyne hardware research, raddad772: sy_cpuid).
         switch (leaf) {
         case 0:
             ctx.gp[GP_EAX] = 2;               // max standard leaf
@@ -222,12 +224,18 @@ void Executor::handle_privileged() {
             ctx.gp[GP_ECX] = 0x6C65746E;       // "ntel"
             break;
         case 1:
-            ctx.gp[GP_EAX] = 0x00000683;       // family=6 model=8 stepping=3
+            ctx.gp[GP_EAX] = 0x0000068A;       // family=6 model=8 stepping=0Ah
             ctx.gp[GP_EBX] = 0x00000000;
             ctx.gp[GP_ECX] = 0x00000000;
             // EDX: FPU, DE, PSE, TSC, MSR, PAE, MCE, CX8, SEP, MTRR,
             //       PGE, MCA, CMOV, PAT, PSE-36, MMX, FXSR, SSE
             ctx.gp[GP_EDX] = 0x0383F9FF;
+            break;
+        case 2:
+            ctx.gp[GP_EAX] = 0x03020101;       // one pass; ITLB 4K, ITLB 4M, DTLB 4K
+            ctx.gp[GP_EBX] = 0x00000000;
+            ctx.gp[GP_ECX] = 0x00000000;
+            ctx.gp[GP_EDX] = 0x0C040841;       // L2 128 KB, L1 I 16 KB, DTLB 4M, L1 D 16 KB
             break;
         default:
             ctx.gp[GP_EAX] = 0;

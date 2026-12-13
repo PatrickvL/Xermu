@@ -39,11 +39,10 @@
 ; Leaf 1: processor info — Family 6, Model 8 (Pentium III Coppermine)
     mov  eax, 1
     cpuid
-    ; EAX should have family=6 model=8 → signature 0x683
-    ; Bits: family=6 (bits 11:8), model=8 (bits 7:4), stepping=3 (bits 3:0)
+    ; EAX: family=6 model=8 stepping=0Ah → signature 0x68A (an Xbox's)
     mov  ebx, eax
     and  ebx, 0xFFF                          ; mask family/model/stepping
-    ASSERT_EQ ebx, 0x683                     ; 6 — CPUID leaf 1 signature
+    ASSERT_EQ ebx, 0x68A                     ; 6 — CPUID leaf 1 signature
 
     ; EDX bit 0 (FPU), bit 23 (MMX), bit 25 (SSE) should all be set
     mov  ebx, edx
@@ -246,6 +245,14 @@
     clts
     mov  ecx, cr0
     ASSERT_EQ ecx, ebx                      ; 24 — CLTS cleared only TS
+    xor  eax, eax
+
+; ========================= CPUID leaf 2 ====================================
+; Leaf 2 as an Xbox's (Emusyne hardware research, raddad772: sy_cpuid).
+    mov  eax, 2
+    cpuid
+    ASSERT_EQ eax, 0x03020101               ; 25 — leaf 2 EAX
+    ASSERT_EQ edx, 0x0C040841               ; 26 — leaf 2 EDX
     xor  eax, eax
 
 ; ========================= ALL PASSED =====================================
