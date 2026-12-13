@@ -4729,9 +4729,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         last_ordinal = ordinal;
     }
 
-    // File system calls return an NTSTATUS: log it with the traced call.
+    // File system calls return an NTSTATUS: log it with the traced call
+    // (not for a call that waits for the drive and runs again).
     if (hle_fs_ordinal(exec, heap, ordinal)) {
-        if (traced && traced_all)
+        if (traced && traced_all && !exec.ctx.halted)
             xlog::print(xlog::Level::info, "[hle]   -> 0x%08X\n", exec.ctx.gp[GP_EAX]);
         return true;
     }
