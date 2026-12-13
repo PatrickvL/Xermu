@@ -6,6 +6,7 @@
 #include "log.hpp"
 #include "jit_helpers.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -295,6 +296,20 @@ void Executor::protect_views_run(uint32_t first, uint32_t count, bool writable) 
     protect_views_run_raw(first, count, writable ? 1 : 0);
 }
 
+// f(n) for each page n < `pages` whose bit is set in `bits` (one per page,
+// LSB first), 64 at a time: the zero words cost one test.  Stops when f
+// returns false (then false).
+template <class F> static bool each_page_bit(const uint8_t* bits, uint32_t pages, F&& f) {
+    for (uint32_t w = 0; w < pages; w += 64) {
+        uint64_t v = 0;
+        std::memcpy(&v, bits + w / 8, std::min<uint32_t>(8, (pages - w + 7) / 8));
+        if (pages - w < 64) v &= (uint64_t(1) << (pages - w)) - 1;
+        for (; v; v &= v - 1)
+            if (!f(w + uint32_t(std::countr_zero(v)))) return false;
+    }
+    return true;
+}
+
 bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t serial) {
     if (vwin_on() || !gpu_guard_wait || !serial) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
@@ -302,36 +317,39 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     const uint32_t calls = gpu_guard_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
     if (gpu_guard_hot_window && !ram_gpu_hot_) ram_gpu_hot_.reset(new std::atomic<uint32_t>[RAM_PAGES]());
     const bool hot_on = gpu_guard_hot_window && ram_gpu_hot_;
-    for (uint32_t n = 0; n < pages; ++n) {
-        if (!((bits[n >> 3] >> (n & 7)) & 1u)) continue;
+    const bool ok = each_page_bit(bits, pages, [&](uint32_t n) {
         if (is_code_page(n << 12)) return false;
         const uint32_t hot = hot_on ? ram_gpu_hot_[n].load(std::memory_order_relaxed) : 0;
         if (hot && calls - hot < gpu_guard_hot_window) {
             gpu_guard_refused_hot.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-    }
+        return true;
+    });
+    if (!ok) return false;
     uint32_t run_first = 0, run_count = 0;
     auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
-    for (uint32_t n = 0; n < pages; ++n) {
-        if (!((bits[n >> 3] >> (n & 7)) & 1u)) continue;
+    each_page_bit(bits, pages, [&](uint32_t n) {
         const uint64_t old = ram_gpu_guard_[n].exchange(serial, std::memory_order_acq_rel);
-        if (old) continue;   // (no access already)
+        if (old) return true;   // (no access already)
         gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
         gpu_guard_pages_set.fetch_add(1, std::memory_order_relaxed);
-        if (run_count && n == run_first + run_count) { ++run_count; continue; }
+        if (run_count && n == run_first + run_count) { ++run_count; return true; }
         flush();
         run_first = n;
         run_count = 1;
-    }
+        return true;
+    });
     flush();
     return true;
 }
 
 void Executor::note_gpu_reads(const uint8_t* bits, uint32_t pages, uint64_t serial) {
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
-    for (uint32_t n = 0; n < pages; ++n)
-        if ((bits[n >> 3] >> (n & 7)) & 1u) ram_gpu_read_serial_[n].store(serial, std::memory_order_release);
+    each_page_bit(bits, pages, [&](uint32_t n) {
+        ram_gpu_read_serial_[n].store(serial, std::memory_order_release);
+        return true;
+    });
 }
 
 void Executor::gpu_flush_timed(uint32_t kind, uint32_t pa, uint32_t size) {
