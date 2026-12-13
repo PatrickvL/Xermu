@@ -983,6 +983,7 @@ struct Nv2aState {
     bool pusher_sync_in_release = false;
     void resume_fifo(Nv2aS0Stats::Cause cause) {
         if (pusher_input) {   // the lag model: a release is an input event
+            if (pull0_stopped) return;   // (the puller's re-enable runs it, CACHE1_PULL0)
             const uint32_t k = cause == Nv2aS0Stats::REL_INTR_ACK    ? INPUT_REL_INTR
                              : cause == Nv2aS0Stats::REL_FIFO_ENABLE ? INPUT_REL_FIFO
                              : cause == Nv2aS0Stats::REL_INCREMENT   ? INPUT_INCREMENT : ~0u;
@@ -1674,7 +1675,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // pending first.
         if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
                                    r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
-                                   r == pfifo::CACHE1_DMA_STATE))
+                                   r == pfifo::CACHE1_DMA_STATE || r == pfifo::CACHE1_PULL0))
             nv->pusher_barrier(nv->lag_user);
         // (The lag model: bit 4 of DMA_PUSH, busy, is status the read adds;
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
@@ -1714,7 +1715,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->kicked_since_flush = true;
             nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
-            if (nv->pusher_input) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
+            if (nv->pusher_input && !nv->pull0_stopped) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
         }
 
         // When CACHE1_PUSH1 is written (channel select), load DMA_PUT/DMA_GET
@@ -1770,9 +1771,11 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
 
         // The lag model: such a write (after the barrier above) can start
         // the pusher, as the sync model's next idle poll or step would.
-        if (nv->pusher_input && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
-                                 r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
-                                 r == pfifo::CACHE1_DMA_STATE))
+        // (Not while the puller is stopped: the kick waits for CACHE1_PULL0, stalled_get.)
+        if (nv->pusher_input && !nv->pull0_stopped &&
+            (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
+             r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE || r == pfifo::CACHE1_DMA_STATE ||
+             r == pfifo::CACHE1_PULL0))
             nv->pusher_input(nv->lag_user, Nv2aState::INPUT_REG);
 
         bool notify = (r == pfifo::CACHE1_DMA_PUT  ||
@@ -1934,7 +1937,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->kicked_since_flush = true;
             nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
-            if (nv->pusher_input) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
+            if (nv->pusher_input && !nv->pull0_stopped) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
             if (nv->fifo_notify)
                 nv->fifo_notify(nv->fifo_notify_user);
         }
