@@ -141,29 +141,37 @@ void test_gpu_write_guards() {
     exec->gpu_guard_user = &gpu;
     std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0);
     auto set = [&](uint32_t pa) { bits[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7)); };
-    set(0x300000u); set(0x301000u); set(0x305000u);
+    auto guard = [&](std::initializer_list<uint32_t> pas, uint64_t serial) {
+        std::fill(bits.begin(), bits.end(), 0);
+        for (uint32_t pa : pas) set(pa);
+        return exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, serial);
+    };
     std::memcpy(exec->phys + 0x300010u, "\x22\x22\x22\x22", 4);
     std::memcpy(exec->phys + 0x301020u, "\x33\x33\x33\x33", 4);
-    check(exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, 5), "guarded");
+    std::memcpy(exec->phys + 0x305020u, "\x44\x44\x44\x44", 4);
+    check(guard({0x300000u, 0x301000u, 0x303000u}, 5) && guard({0x305000u}, 6) && guard({0x308000u}, 7), "guarded");
     check(exec->gpu_write_guarded(0x300000u) && exec->gpu_write_guarded(0x305FFFu) && !exec->gpu_write_guarded(0x302000u),
           "the pages set, no others");
+    // A RAM watch armed on a guarded page keeps it guarded.
+    exec->watch_ram_writes(0x301000u, 16);
+    check(exec->gpu_write_guarded(0x301000u), "a watch does not lift the guard");
     uint32_t v = 0;
     std::memcpy(&v, exec->phys + 0x300010u, 4);   // (a host-code read: faults, waits)
     check(gpu.waits == 1 && gpu.done == 5 && v == 0x22222222u, "a read waits for the serial, then reads");
-    check(!exec->gpu_write_guarded(0x300000u) && exec->gpu_write_guarded(0x301000u), "only that page is lifted");
-    std::memcpy(&v, exec->phys + 0x300014u, 4);
-    check(gpu.waits == 1, "the lifted page: no more waits");
-    // A RAM watch armed on a guarded page keeps it guarded.
-    exec->watch_ram_writes(0x301000u, 16);
-    std::thread t([&] { uint32_t w; std::memcpy(&w, exec->phys + 0x301020u, 4); v = w; });   // another thread
-    t.join();
-    check(gpu.waits == 2 && v == 0x33333333u, "a watch does not lift the guard; another thread's read waits too");
+    check(!exec->gpu_write_guarded(0x300000u) && !exec->gpu_write_guarded(0x301000u) && !exec->gpu_write_guarded(0x303000u) &&
+          exec->gpu_write_guarded(0x305000u) && exec->gpu_write_guarded(0x308000u),
+          "every page of that work is lifted at once; later work's stay guarded");
     check(exec->ram_write_watched(0x301000u), "the watch is back after the guard");
+    std::memcpy(&v, exec->phys + 0x301020u, 4);
+    check(gpu.waits == 1 && v == 0x33333333u, "the lifted pages: no more waits");
+    std::thread t([&] { uint32_t w; std::memcpy(&w, exec->phys + 0x305020u, 4); v = w; });   // another thread
+    t.join();
+    check(gpu.waits == 2 && v == 0x44444444u, "another thread's read waits too");
     // A host write (prepare_host_write) waits first.
-    exec->prepare_host_write(0x305000u, 8);
-    check(gpu.waits == 3 && !exec->gpu_write_guarded(0x305000u), "a host write waits first");
-    std::memcpy(exec->phys + 0x305000u, "\x55\x55\x55\x55", 4);
-    std::memcpy(&v, exec->phys + 0x305000u, 4);
+    exec->prepare_host_write(0x308000u, 8);
+    check(gpu.waits == 3 && !exec->gpu_write_guarded(0x308000u), "a host write waits first");
+    std::memcpy(exec->phys + 0x308000u, "\x55\x55\x55\x55", 4);
+    std::memcpy(&v, exec->phys + 0x308000u, 4);
     check(v == 0x55555555u, "then lands");
     check(exec->gpu_guards_.load() == 0 && exec->gpu_guard_faults.load() == 3, "no guard left; three waits");
     // A code page among them: refused, nothing guarded.
@@ -206,31 +214,6 @@ void test_gpu_read_serials() {
     check(st.flushes == 3 && st.waits == 2 && st.serial == 7, "a store across both pages: the serial");
     exec->gpu_flush_timed(0);
     check(st.waits == 3 && st.serial == ~uint64_t(0), "an unknown page: all the GPU work");
-}
-
-// The hot rule (XERMU_VK_DEFER_HOT): a render whose written pages met a
-// guard lately is not guarded (it drains).
-void test_gpu_guard_hot() {
-    std::printf("Executor: pages that met a guard lately are not guarded again\n");
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
-    exec->unpaged_aliases = true;
-    exec->memory_mode = MemoryMode::fastmem;
-    if (!exec->init()) { check(false, "executor init"); return; }
-    exec->gpu_guard_wait = [](void*, uint64_t) {};
-    exec->gpu_guard_hot_window = 2;
-    std::vector<uint8_t> a((exec->ram_size >> 12) / 8 + 1, 0), b = a;
-    a[0x300000u >> 15] |= uint8_t(1u << ((0x300000u >> 12) & 7));
-    b[0x310000u >> 15] |= uint8_t(1u << ((0x310000u >> 12) & 7));
-    check(exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 1), "first: guarded");
-    auto touch = [&](uint32_t pa) { return *reinterpret_cast<volatile uint32_t*>(exec->phys + pa); };
-    touch(0x300000u);   // (meets the guard)
-    check(!exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 2) && exec->gpu_guard_refused_hot.load() == 1,
-          "met lately: refused");
-    check(exec->guard_gpu_writes(b.data(), exec->ram_size >> 12, 3), "other pages: guarded");
-    touch(0x310000u);
-    check(exec->guard_gpu_writes(a.data(), exec->ram_size >> 12, 4), "after the window: guarded again");
-    touch(0x300000u);
 }
 
 // The renderer's RAM mirror in copy mode (Executor::ram_copy_changed): only
@@ -286,7 +269,6 @@ int main() {
     test_executor_flush();
     test_gpu_write_guards();
     test_gpu_read_serials();
-    test_gpu_guard_hot();
     test_ram_copy_changed();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");

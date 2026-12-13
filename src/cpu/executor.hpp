@@ -964,7 +964,9 @@ struct Executor {
         const uint32_t n = pa >> 12;
         return n < MAX_GUEST_RAM_SIZE / 4096 && ram_gpu_guard_[n].load(std::memory_order_acquire) != 0;
     }
-    bool gpu_guard_fault(uint32_t pa);   // waits and lifts; false: the page is not guarded
+    // Waits for the page's serial, then lifts every guard of work done by
+    // then (lift_gpu_guards); false: the page is not guarded.
+    bool gpu_guard_fault(uint32_t pa);
     void gpu_guard_range(uint32_t pa, uint32_t size) {
         if (!gpu_guards_.load(std::memory_order_acquire) || !size) return;
         for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
@@ -983,15 +985,12 @@ struct Executor {
     std::atomic<uint32_t> gpu_guards_{0};          // pages guarded now
     std::atomic<uint64_t> gpu_guard_faults{0};     // accesses that met a guard
     std::atomic<uint64_t> gpu_guard_pages_set{0};  // pages guarded (each time)
-    std::atomic<uint64_t> gpu_guard_refused_hot{0};   // guard_gpu_writes refused: a page met a guard lately
-    // A page that met a guard: the guard_gpu_writes call count then (0:
-    // never).  guard_gpu_writes refuses (the render then drains) while one
-    // of its pages met a guard within the last gpu_guard_hot_window calls.
-    // (Allocated at the first guard_gpu_writes; the fault handler only reads
-    // the pointer, set before any page is guarded.)
-    std::unique_ptr<std::atomic<uint32_t>[]> ram_gpu_hot_;
-    std::atomic<uint32_t> gpu_guard_calls_{0};
-    uint32_t gpu_guard_hot_window = 0;   // (0: off)
+    // The guarded pages (bit n % 64 of word n / 64; under ram_watch_mutex_).
+    uint64_t gpu_guard_bits_[MAX_GUEST_RAM_SIZE / 4096 / 64] = {};
+    // Every page guarded for GPU work up to serial `done` gets back the
+    // protection its other watches want, one host call per run of pages
+    // with the same protection; caller holds ram_watch_mutex_.
+    void lift_gpu_guards(uint64_t done);
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary

@@ -823,9 +823,8 @@ int capture_main(int argc, char** argv) {
         printf("[capture] surface residency: %llu loads skipped, %llu loaded (CPU-known batches)\n",
                (unsigned long long)renderer.surf_res.skipped, (unsigned long long)renderer.surf_res.loaded);
     if (sys.exec->gpu_guard_pages_set.load())
-        printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one, %llu refused (hot)\n",
-               (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load(),
-               (unsigned long long)sys.exec->gpu_guard_refused_hot.load());
+        printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
+               (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());
     {
         std::string k;
         for (int i = 0; i < 8; ++i)

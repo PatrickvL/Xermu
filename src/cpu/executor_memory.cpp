@@ -314,24 +314,13 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     if (vwin_on() || !gpu_guard_wait || !serial) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    const uint32_t calls = gpu_guard_calls_.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (gpu_guard_hot_window && !ram_gpu_hot_) ram_gpu_hot_.reset(new std::atomic<uint32_t>[RAM_PAGES]());
-    const bool hot_on = gpu_guard_hot_window && ram_gpu_hot_;
-    const bool ok = each_page_bit(bits, pages, [&](uint32_t n) {
-        if (is_code_page(n << 12)) return false;
-        const uint32_t hot = hot_on ? ram_gpu_hot_[n].load(std::memory_order_relaxed) : 0;
-        if (hot && calls - hot < gpu_guard_hot_window) {
-            gpu_guard_refused_hot.fetch_add(1, std::memory_order_relaxed);
-            return false;
-        }
-        return true;
-    });
-    if (!ok) return false;
+    if (!each_page_bit(bits, pages, [&](uint32_t n) { return !is_code_page(n << 12); })) return false;
     uint32_t run_first = 0, run_count = 0;
     auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
     each_page_bit(bits, pages, [&](uint32_t n) {
         const uint64_t old = ram_gpu_guard_[n].exchange(serial, std::memory_order_acq_rel);
         if (old) return true;   // (no access already)
+        gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
         gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
         gpu_guard_pages_set.fetch_add(1, std::memory_order_relaxed);
         if (run_count && n == run_first + run_count) { ++run_count; return true; }
@@ -377,19 +366,33 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
         gpu_guard_wait(gpu_guard_user, s);
         std::lock_guard<std::mutex> lock(ram_watch_mutex_);
         const uint64_t now = ram_gpu_guard_[n].load(std::memory_order_acquire);
-        if (!now) return true;            // (lifted by another thread meanwhile)
-        if (now != s) { s = now; continue; }   // guarded again for later work
-        ram_gpu_guard_[n].store(0, std::memory_order_release);
-        gpu_guards_.fetch_sub(1, std::memory_order_acq_rel);
-        if (ram_gpu_hot_)
-            ram_gpu_hot_[n].store(std::max<uint32_t>(gpu_guard_calls_.load(std::memory_order_relaxed), 1u),
-                                  std::memory_order_relaxed);
-        // Back to the protection its other watches want.
-        const uint32_t p = n << 12;
-        const bool ro = (is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p);
-        protect_views_run_raw(n, 1, ro ? 0 : 1);
+        if (!now) return true;                 // (lifted by another thread meanwhile)
+        if (now > s) { s = now; continue; }    // guarded again for later work
+        lift_gpu_guards(s);
         return true;
     }
+}
+
+void Executor::lift_gpu_guards(uint64_t done) {
+    uint32_t run_first = 0, run_count = 0;
+    int run_mode = 0;
+    auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, run_mode); run_count = 0; };
+    for (uint32_t w = 0; w < RAM_PAGES / 64; ++w)
+        for (uint64_t v = gpu_guard_bits_[w]; v; v &= v - 1) {
+            const uint32_t n = w * 64 + uint32_t(std::countr_zero(v));
+            if (ram_gpu_guard_[n].load(std::memory_order_acquire) > done) continue;   // (later work)
+            ram_gpu_guard_[n].store(0, std::memory_order_release);
+            gpu_guard_bits_[w] &= ~(uint64_t(1) << (n % 64));
+            gpu_guards_.fetch_sub(1, std::memory_order_acq_rel);
+            const uint32_t p = n << 12;
+            const int mode = (is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p) ? 0 : 1;
+            if (run_count && n == run_first + run_count && mode == run_mode) { ++run_count; continue; }
+            flush();
+            run_first = n;
+            run_count = 1;
+            run_mode = mode;
+        }
+    flush();
 }
 
 void Executor::protect_views_run_raw(uint32_t first, uint32_t count, int mode) {
