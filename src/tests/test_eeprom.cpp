@@ -55,6 +55,17 @@ int main() {
         const uint8_t plain[8] = { 1, 0, 0, 0, 2, 0, 0, 0 };   // no carries: ~3
         CHECK(XboxEeprom::checksum(plain, 8) == ~3u);
     }
+    // The built-in EEPROM, encrypted with a key as boot_xkernel does when one
+    // is given, decrypts to its plain values: North America, HDD key zero.
+    {
+        xbox::SmbusState smb;
+        XboxEeprom e;
+        XboxEeprom::encrypt_security(smb.eeprom, TEST_KEY);
+        memcpy(e.raw, smb.eeprom, XboxEeprom::SIZE);
+        static const uint8_t zero[16] = {};
+        CHECK(e.decrypt_security(TEST_KEY) && e.game_region == XboxEeprom::REGION_NA &&
+              memcmp(e.hdd_key, zero, 16) == 0);
+    }
     uint8_t img[XboxEeprom::SIZE];
     build_image(img);
     CHECK(memcmp(img + XboxEeprom::HDD_KEY, HDD_KEY, 16) != 0);     // encrypted at rest

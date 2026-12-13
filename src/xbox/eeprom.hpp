@@ -98,7 +98,8 @@ struct XboxEeprom {
     }
 
     // Encrypt a plain security section in place (the inverse of
-    // decrypt_security); for building test images.
+    // decrypt_security): the built-in EEPROM when a key is given, and test
+    // images.
     static void encrypt_security(uint8_t image[SIZE], const uint8_t key[KEY_SIZE]) {
         sha1_detail::hmac_sha1(key, KEY_SIZE, image + CONFOUNDER, SECURE_LEN, nullptr, 0, image + HASH);
         uint8_t seed[20];

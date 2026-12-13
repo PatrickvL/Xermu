@@ -303,6 +303,9 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             static_assert(sizeof info.eeprom_key == XboxEeprom::KEY_SIZE, "EEPROM key size");
             memcpy(info.eeprom_key, key, sizeof info.eeprom_key);
             info.flags |= XK_BOOT_HAVE_KEYS;
+            // A console's EEPROM holds its security section encrypted with
+            // that key (nxbx b6e26e8): so does the built-in one, then.
+            if (!sys.eeprom.imported) XboxEeprom::encrypt_security(sys.hw->smbus.eeprom, key);
             memset(key, 0, sizeof key);
         }
     }
