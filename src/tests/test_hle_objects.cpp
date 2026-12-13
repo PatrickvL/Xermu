@@ -1233,6 +1233,10 @@ static void test_virtual_memory(Kernel& k) {
     CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RW, old}) == X_STATUS_SUCCESS && k.rd32(old) == RO);
     k.wr32(pb, v + 0xF000); k.wr32(ps, 0x2000);
     CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RW, old}) == 0xC0000018u);   // past the region
+    k.wr32(pb, v + 0x2000); k.wr32(ps, 0xFFFFF000u);                         // past 4 GB (no wrap into it)
+    CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RO, old}) == 0xC0000018u);
+    k.wr32(pb, v + 0x2000); k.wr32(ps, 0xFFFFF000u);                         // a commit past 4 GB: a new region
+    CHECK(k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, COMMIT, RW}) != X_STATUS_SUCCESS || k.rd32(pb) != v + 0x2000);
     CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
     CHECK(query(v) == 0x10000u && k.rd32(mbi + 4) == 0 && k.rd32(mbi + 20) == 0x01);
     // A region reserved without a commit reads as reserved.

@@ -1342,6 +1342,11 @@ struct XbeHeap {
     VmRegion* vm_find(uint32_t addr) {
         return const_cast<VmRegion*>(static_cast<const XbeHeap*>(this)->vm_find(addr));
     }
+    // The region holding all of [addr, addr + size) (no wrap past 4 GB), or null.
+    VmRegion* vm_holding(uint32_t addr, uint32_t size) {
+        VmRegion* r = vm_find(addr);
+        return r && uint64_t(addr) + size <= uint64_t(r->base) + r->size ? r : nullptr;
+    }
     static void vm_set_pages(VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
         for (uint32_t a = base; a - r.base < r.size && a - base < size; a += 0x1000) r.page[(a - r.base) >> 12] = protect;
     }
@@ -4931,12 +4936,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t status = 0, base = 0, size = 0;
         if (req_size == 0 || !(type & (X_MEM_COMMIT | X_MEM_RESERVE))) {
             status = 0xC000000Du; // STATUS_INVALID_PARAMETER
-        } else if (req_base && heap->vm_find(req_base) &&
-                   heap->vm_find(req_base + req_size - 1) == heap->vm_find(req_base)) {
+        } else if (XbeHeap::VmRegion* in = req_base ? heap->vm_holding(req_base, req_size) : nullptr) {
             base = req_base & ~0xFFFu;
             size = ((req_base + req_size + 0xFFFu) & ~0xFFFu) - base;
             if (type & X_MEM_COMMIT) {
-                XbeHeap::VmRegion& r = *heap->vm_find(base);
+                XbeHeap::VmRegion& r = *in;
                 if (r.paged()) {
                     if (!heap->vm_commit(exec, r, base, size, protect)) status = 0xC0000017u;   // STATUS_NO_MEMORY
                 } else {
@@ -5321,9 +5325,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         gread(exec, base_ptr, &req_base, 4);
         gread(exec, size_ptr, &req_size, 4);
         if (XbeHeap::VmRegion* r = heap->vm_find(req_base)) {
+            // (64-bit end: a size past 4 GB, as Ford Mustang Racing's
+            // 0xFFFFF000, must not wrap around into the region.)
             const uint32_t base = req_base & ~0xFFFu;
-            const uint32_t size = uint32_t(((uint64_t)req_base + (req_size ? req_size : 1) + 0xFFFu) >> 12 << 12) - base;
-            if (base + size - r->base > r->size) {
+            const uint64_t end = ((uint64_t)req_base + (req_size ? req_size : 1) + 0xFFFu) >> 12 << 12;
+            const uint32_t size = uint32_t(end - base);
+            if (end - r->base > r->size) {
                 status = 0xC0000018u;                               // STATUS_CONFLICTING_ADDRESSES
             } else {
                 if (r->page[(base - r->base) >> 12]) old = r->page[(base - r->base) >> 12];
