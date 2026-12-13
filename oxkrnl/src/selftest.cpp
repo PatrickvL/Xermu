@@ -1741,7 +1741,8 @@ extern "C" NTSTATUS XBOXAPI NtDeviceIoControlFile(HANDLE, HANDLE, void*, void*, 
 
 namespace {
 // Open a path on the disc ("\Device\CdRom0\" + name) for reading.
-NTSTATUS st_cd_open(HANDLE* h, const char* name, ULONG options = 0, ACCESS_MASK access = ST_GENERIC_READ) {
+NTSTATUS st_cd_open(HANDLE* h, const char* name, ULONG options = 0, ACCESS_MASK access = ST_GENERIC_READ,
+                   bool sync = true) {
     char buf[96];
     const char* prefix = "\\Device\\CdRom0\\";
     USHORT n = 0;
@@ -1754,7 +1755,7 @@ NTSTATUS st_cd_open(HANDLE* h, const char* name, ULONG options = 0, ACCESS_MASK 
     SELFTEST_IOSB iosb = {};
     *h = nullptr;
     return NtOpenFile(h, access | ST_SYNCHRONIZE, &attr, &iosb, ST_FILE_SHARE_READ,
-                      options | ST_FILE_SYNCHRONOUS_IO_NONALERT);
+                      options | (sync ? ST_FILE_SYNCHRONOUS_IO_NONALERT : 0));
 }
 
 ULONG st_read(HANDLE h, void* buf, ULONG n, LONGLONG offset, NTSTATUS* status = nullptr) {
@@ -1961,6 +1962,25 @@ __attribute__((noinline)) void test_xdvdfs() {
     bool ok = NT_SUCCESS(s) && h && st_read(h, data, sizeof data, 0) == 15 && st_bytes_are(data, "Hello, XDVDFS!\n", 15);
     if (h) NtClose(h);
     check("XDVDFS: open and read a file", ok);
+
+    // Overlapped: a read pends although its data is in at once (the drive
+    // pends every transfer: Otogi), and completes through the status block
+    // and the file handle; a read at the end of the file fails at once and
+    // leaves the status block alone.
+    s = st_cd_open(&h, "TEST.txt", ST_FILE_NON_DIRECTORY_FILE, ST_GENERIC_READ, false);
+    ok = NT_SUCCESS(s) && h;
+    if (h) {
+        LARGE_INTEGER off; off.QuadPart = 0;
+        SELFTEST_IOSB r = {(NTSTATUS)0x103, 0};
+        ok = ok && NtReadFile(h, nullptr, nullptr, nullptr, &r, data, sizeof data, &off) == STATUS_PENDING &&
+             NtWaitForSingleObject(h, 0, nullptr) == X_STATUS_SUCCESS && r.Status == 0 && r.Information == 15;
+        off.QuadPart = 15;
+        r = {(NTSTATUS)0x103, 7};
+        ok = ok && NtReadFile(h, nullptr, nullptr, nullptr, &r, data, sizeof data, &off) == STATUS_END_OF_FILE &&
+             r.Status == (NTSTATUS)0x103 && r.Information == 7;
+        NtClose(h);
+    }
+    check("XDVDFS: an overlapped read pends; one at the end of the file fails at once", ok);
 
     // A file in a subdirectory, and the left side of the tree.
     s = st_cd_open(&h, "media\\readme.txt");

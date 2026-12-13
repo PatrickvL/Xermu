@@ -631,6 +631,18 @@ static NTSTATUS XBOXAPI XdvdfsIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 			FileObject->CurrentByteOffset.QuadPart = FileOffset.QuadPart + Length;
 		}
 		Irp->IoStatus.Information = Length;
+		// The drive pends every transfer: an overlapped read returns
+		// STATUS_PENDING even when its data is in at once, and completes
+		// through the status block, event (or the file object's) and APC.
+		// Otogi's stream reader (XDK 5455) counts the bytes only after
+		// ERROR_IO_PENDING and took a read done in the call as 0 bytes, a
+		// dirty disc (xbased, native/kernel/io.c).  A failure up front
+		// (end of file, above) still returns at once.
+		if (!(FileObject->Flags & FO_SYNCHRONOUS_IO)) {
+			IoMarkIrpPending(Irp);
+			XdvdfsCompleteRequest(Irp, Status, VolumeExtension);
+			return STATUS_PENDING;
+		}
 	}
 
 	return XdvdfsCompleteRequest(Irp, Status, VolumeExtension);
