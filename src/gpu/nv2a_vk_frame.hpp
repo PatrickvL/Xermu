@@ -1147,6 +1147,7 @@ struct PusherSync {
 struct DisplayMode {
     uint32_t start = 0, width = 640, height = 480, pitch = 640 * 4;
     uint32_t line_shift = 0;   // 1: field buffer, display line y shows buffer line y / 2
+    bool blank = false;        // no mode programmed: no picture (black), not RAM at START
     Nv2aVkRenderer::DisplayFormat format = Nv2aVkRenderer::DisplayFormat::X8R8G8B8;
     uint32_t bpp() const { return format == Nv2aVkRenderer::DisplayFormat::X8R8G8B8 ? 4 : 2; }
 };
@@ -1201,7 +1202,11 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
             m.line_shift = 1;
         }
     } else {
+        // Neither: nothing programmed the display yet (HLE before the title's
+        // first AvSetDisplayMode, which no boot animation precedes; a guest
+        // kernel before its CRTC setup), so it shows no picture.
         m.pitch = m.width * m.bpp();
+        m.blank = true;
     }
     return m;
 }
@@ -1244,7 +1249,7 @@ inline Nv2aVkRenderer::Overlay overlay_state(const Nv2aState& nv) {
 // (Nv2aVkRenderer::latch_display): with the pusher idle, once per frame.
 inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     DisplayMode m = display_mode(nv);
-    r.set_display(m.start, m.width, m.height, m.pitch, m.format, m.line_shift);
+    r.set_display(m.start, m.width, m.height, m.pitch, m.format, m.line_shift, m.blank);
     r.set_overlay(overlay_state(nv));
     r.set_gamma(nv.dac_palette, nv.dac_palette_written);
     r.latch_display();   // the picture of now, whatever the pusher does next

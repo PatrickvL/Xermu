@@ -1871,9 +1871,10 @@ void Nv2aVkRenderer::destroy() {
 // ---------------------------------------------------------------------------
 
 void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height,
-                                 uint32_t pitch, DisplayFormat format, uint32_t line_shift) {
+                                 uint32_t pitch, DisplayFormat format, uint32_t line_shift, bool blank) {
     if (!state_ptr) return;
     display_line_shift = line_shift;
+    display_blank = blank;
     PfifoControlBlock* c = ctl();
     c->pcrtc_start    = ram_bytes ? (start & (ram_bytes - 1)) : start;
     c->display_width  = width;
@@ -3349,7 +3350,8 @@ void Nv2aVkRenderer::latch_display() {
         if (first < n) std::memcpy(dst + first, guest_ram, n - first);
     };
     const uint32_t fb_at = base + DISPLAY_HEADER_BYTES, ov_at = fb_at + fb_bytes;
-    copy(display_ptr + fb_at, c->pcrtc_start, fb_bytes);
+    if (display_blank) std::memset(display_ptr + fb_at, 0, fb_bytes);
+    else copy(display_ptr + fb_at, c->pcrtc_start, fb_bytes);
     if (ov_bytes) copy(display_ptr + ov_at, ov[1], ov_bytes);
     // The header (DISPLAY_HDR_* in scanout.frag.glsl): the overlay's
     // address and the framebuffer's are offsets in the display buffer.

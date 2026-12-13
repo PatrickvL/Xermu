@@ -504,6 +504,7 @@ struct Nv2aVkRenderer {
     bool             display_latched = false;
     uint32_t         latched_width = 640, latched_height = 480;
     uint32_t         display_line_shift = 0;           // set_display
+    bool             display_blank = false;            // set_display
     // Vertex pre-transform records (nv2a_vxf.glsl), device local: the
     // CPU-known raster parts transform each stream vertex once
     // (nv2a_vxf.comp.glsl) and draw with the NV2A_VXF vertex shader.
@@ -1008,8 +1009,9 @@ struct Nv2aVkRenderer {
     // pitch in bytes and pixel format.
     enum class DisplayFormat : uint32_t { X8R8G8B8 = 0, R5G6B5 = 1, X1R5G5B5 = 2 };
     // line_shift 1: a field buffer, display line y shows buffer line y / 2.
+    // blank: no mode programmed, the framebuffer scans out black.
     void set_display(uint32_t start, uint32_t width, uint32_t height,
-                     uint32_t pitch, DisplayFormat format, uint32_t line_shift = 0);
+                     uint32_t pitch, DisplayFormat format, uint32_t line_shift = 0, bool blank = false);
 
     // The PVIDEO video overlay, composited over the framebuffer by scanout
     // (PVIDEO registers of the buffer in use; see update_display).
