@@ -533,6 +533,25 @@ struct Nv2aVkRenderer {
     VkDescriptorSet  desc_set       = VK_NULL_HANDLE;   // the current state slot's (desc_sets[state_slot])
     VkDescriptorSet  desc_sets[MAX_STATE_SLOTS] = {};
     VkPipelineLayout layout         = VK_NULL_HANDLE;  // push constants: 16 B, all stages
+    // Set 1 (the draw fragment shader's): the texture stages' host images,
+    // a combined image sampler per stage (nv2a_texel.glsl tc_stage0-3).  One
+    // set per tuple of the stages' image slots and samplers, kept and found
+    // again by the tuple (stage_set_for()); a set whose slot got another
+    // image is replaced.  The pool is reset when it fills, with no batch
+    // on the GPU (stage_sets_trim()).
+    static constexpr uint32_t STAGE_SETS_MAX = 8192;
+    struct StageSet { VkDescriptorSet set = VK_NULL_HANDLE; uint32_t gen[4] = {}; };
+    VkDescriptorSetLayout stage_dsl = VK_NULL_HANDLE;
+    VkDescriptorPool stage_pool     = VK_NULL_HANDLE;
+    VkDescriptorSet  stage_default  = VK_NULL_HANDLE;   // the placeholder in every stage
+    std::unordered_map<uint64_t, StageSet> stage_sets;
+    uint32_t stage_sets_used = 0;
+    uint64_t stage_last_key = ~0ull;                     // (the last draw's tuple and set)
+    VkDescriptorSet stage_last_set = VK_NULL_HANDLE;
+    bool create_stage_sets();
+    VkDescriptorSet write_stage_set(const uint32_t slot[4], const uint32_t smp[4]);
+    VkDescriptorSet stage_set_for(uint32_t draw);   // null: the draw samples no host image
+    void stage_sets_trim();
     VkPipeline       pushbuf_pipeline = VK_NULL_HANDLE;
     VkPipeline       surface_pipeline = VK_NULL_HANDLE; // surface load (compute)
     VkPipeline       surface_store_pipeline = VK_NULL_HANDLE; // same shader, store
@@ -615,6 +634,7 @@ struct Nv2aVkRenderer {
         uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
         uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
         uint64_t host_image_draws = 0;   // keys with a host image stage (class bit 9)
+        uint64_t stage_set_binds = 0, stage_sets_made = 0, stage_set_resets = 0;   // set 1 (stage_set_for())
         double build_seconds = 0;
     } fs_stats;
     void fs_start();
@@ -624,6 +644,7 @@ struct Nv2aVkRenderer {
     // variant if ready, else the uber pipeline.
     VkPipeline fs_pipeline_for(uint32_t draw, bool vxf);
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
+    std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,

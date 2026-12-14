@@ -319,7 +319,20 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
 // mode, power-of-two sizes: exact in float), which the device filters to
 // S / (255 * 65536) closely enough for nv_unorm_sum() (the renderer's filter
 // self-test found this device exact, or no stage has bit 9).
-vec4 sample_host_level(uint img, uint smp, uint level, vec3 p, bool linear, uvec3 modes) {
+// Stage t's host image: one texel of a level / the device's filter at uv.
+vec4 host_texel(uint t, ivec2 a, int level) {
+    if (t == 0u) return texelFetch(tc_stage0, a, level);
+    if (t == 1u) return texelFetch(tc_stage1, a, level);
+    if (t == 2u) return texelFetch(tc_stage2, a, level);
+    return texelFetch(tc_stage3, a, level);
+}
+vec4 host_filter(uint t, vec2 uv, float level) {
+    if (t == 0u) return textureLod(tc_stage0, uv, level);
+    if (t == 1u) return textureLod(tc_stage1, uv, level);
+    if (t == 2u) return textureLod(tc_stage2, uv, level);
+    return textureLod(tc_stage3, uv, level);
+}
+vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     ivec2 is = ivec2(max(g_tex.size.xy >> level, uvec2(1u)));
     vec2 q = linear ? p.xy - 0.5 : p.xy;
     // (As sample_level(): the point-sampling y tie rule.)
@@ -327,8 +340,8 @@ vec4 sample_host_level(uint img, uint smp, uint level, vec3 p, bool linear, uvec
     ivec2 i0 = ivec2(floor(q));
     if (!linear) {
         ivec2 a = ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y));
-        vec4 t = texelFetch(sampler2D(tc_img[nonuniformEXT(img)], tc_smp[nonuniformEXT(smp)]), a, int(level));
-        uvec4 b = uvec4(round(t * 255.0));
+        vec4 tx = host_texel(t, a, int(level));
+        uvec4 b = uvec4(round(tx * 255.0));
         return nv_rgba8(b.x, b.y, b.z, b.w);
     }
     uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
@@ -336,7 +349,7 @@ vec4 sample_host_level(uint img, uint smp, uint level, vec3 p, bool linear, uvec
     ivec2 per = mix(is, 2 * is, equal(modes.xy, uvec2(2u)));
     ivec2 r = mix(i0 & (per - 1), clamp(i0, ivec2(-1), is - 1), equal(modes.xy, uvec2(3u)));
     vec2 uv = (vec2(r) + vec2(w) / 256.0 + 0.5) / vec2(is);
-    vec4 v = textureLod(sampler2D(tc_img[nonuniformEXT(img)], tc_smp[nonuniformEXT(smp)]), uv, float(level));
+    vec4 v = host_filter(t, uv, float(level));
     return vec4(uvec4(nv_unorm_sum(v.x), nv_unorm_sum(v.y), nv_unorm_sum(v.z), nv_unorm_sum(v.w)));
 }
 #endif
@@ -586,20 +599,15 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // A host image stage: its image and sampler (and the same arithmetic as
     // the integer filter below: g_tex_isum = linear for its states).
     bool host = false;
-    uint himg = 0u, hsmp = 0u;
 #ifdef NV2A_HOST_IMAGES
     host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
-    if (host) {
-        himg = tct.d[g_tex.crec + TC_REC_IMAGE];
-        hsmp = (modes.x - 1u) * 3u + (modes.y - 1u);
-    }
 #endif
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         vec4 s = vec4(0.0);
 #ifdef NV2A_HOST_IMAGES
-        if (host) s = sample_host_level(himg, hsmp, l, p0 / float(1u << l), linear, modes);
+        if (host) s = sample_host_level(t, l, p0 / float(1u << l), linear, modes);
         else
 #endif
         if (TK_HAS_NONHOST) s = sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);

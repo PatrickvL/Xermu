@@ -39,13 +39,20 @@ layout(set = 0, binding = 7) readonly buffer TexCacheArena { uint d[]; } tca;
 // to nv_u8() for every byte).
 layout(set = 0, binding = 8) uniform samplerBuffer tcb;
 #ifdef NV2A_HOST_IMAGES
-// Binding 10: the cache's host images (RGBA8, an entry's levels; texel()'s
-// bytes), indexed by the record's TC_REC_IMAGE; binding 11: samplers,
-// linear, mip level nearest, by address mode (U - 1) * 3 + (V - 1) (wrap,
-// mirror, clamp to edge).  Class bit 9 (nv2a_tex_key.glsl) samples them.
-// The index is per draw: non-uniform where draws share a subgroup.
-layout(set = 0, binding = 10) uniform texture2D tc_img[];
-layout(set = 0, binding = 11) uniform sampler tc_smp[9];
+// Set 1, bindings 0-3: texture stage t's host image (the cache's RGBA8
+// image of an entry's levels; texel()'s bytes) with the sampler of its
+// address modes (linear, mip level nearest; wrap, mirror, clamp to edge).
+// The renderer binds the draw's set (Nv2aVkRenderer::stage_set_for()).
+// Class bit 9 (nv2a_tex_key.glsl) samples them.  One binding per stage and
+// no array: every sample's descriptor is a constant.  (Indexed per draw
+// from an array of images, the sampler message's descriptor is a register;
+// Mesa 22.3.6 ANV on an Intel Xe counts that one-register scalar as two in
+// a SIMD16 shader's bank-conflict pass and, when it is allocated r127,
+// writes out of bounds: fs_visitor::opt_bank_conflicts() segfaults.)
+layout(set = 1, binding = 0) uniform sampler2D tc_stage0;
+layout(set = 1, binding = 1) uniform sampler2D tc_stage1;
+layout(set = 1, binding = 2) uniform sampler2D tc_stage2;
+layout(set = 1, binding = 3) uniform sampler2D tc_stage3;
 #endif
 #endif
 

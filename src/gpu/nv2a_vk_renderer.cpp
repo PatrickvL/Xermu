@@ -762,11 +762,26 @@ bool Nv2aVkRenderer::create_descriptors() {
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
+    // Set 1: a combined image sampler per texture stage.
+    VkDescriptorSetLayoutBinding sb[4] = {};
+    for (uint32_t t = 0; t < 4; ++t) {
+        sb[t].binding = t;
+        sb[t].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        sb[t].descriptorCount = 1;
+        sb[t].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo sci = {};
+    sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    sci.bindingCount = 4;
+    sci.pBindings = sb;
+    vk_check(vkCreateDescriptorSetLayout(device, &sci, nullptr, &stage_dsl), "stage set layout");
+
     VkPushConstantRange pc = { VK_SHADER_STAGE_ALL, 0, sizeof(PushConstants) };
+    const VkDescriptorSetLayout set_layouts[2] = { dsl, stage_dsl };
     VkPipelineLayoutCreateInfo pli = {};
     pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pli.setLayoutCount = 1;
-    pli.pSetLayouts = &dsl;
+    pli.setLayoutCount = 2;
+    pli.pSetLayouts = set_layouts;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pc;
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
@@ -801,7 +816,92 @@ bool Nv2aVkRenderer::create_descriptors() {
 
     write_slot_set(0);
     texcache.bind_host_images(desc_sets, state_slots);
-    return true;
+    return create_stage_sets();
+}
+
+// ---- The texture stages' host image sets (set 1) ----
+
+bool Nv2aVkRenderer::create_stage_sets() {
+    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * (STAGE_SETS_MAX + 1) };
+    VkDescriptorPoolCreateInfo pci = {};
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.maxSets = STAGE_SETS_MAX + 1;
+    pci.poolSizeCount = 1;
+    pci.pPoolSizes = &size;
+    vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &stage_pool), "stage set pool");
+    const uint32_t none[4] = { Nv2aTexCache::NONE, Nv2aTexCache::NONE, Nv2aTexCache::NONE, Nv2aTexCache::NONE };
+    const uint32_t smp[4] = {};
+    stage_default = write_stage_set(none, smp);
+    return stage_default != VK_NULL_HANDLE;
+}
+
+VkDescriptorSet Nv2aVkRenderer::write_stage_set(const uint32_t slot[4], const uint32_t smp[4]) {
+    VkDescriptorSetAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = stage_pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &stage_dsl;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkDescriptorImageInfo ii[4];
+    for (uint32_t t = 0; t < 4; ++t)
+        ii[t] = { texcache.host_sampler(smp[t]), texcache.slot_view(slot[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    VkWriteDescriptorSet w = {};
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w.dstSet = set;
+    w.dstBinding = 0;
+    w.descriptorCount = 4;   // (bindings 0-3: consecutive, one descriptor each)
+    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w.pImageInfo = ii;
+    vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    return set;
+}
+
+// The set of draw slot `draw`: its stages' host images, each with the
+// sampler of the stage's address modes (as nv_tex_host_ok(): U and V wrap,
+// mirror or clamp to edge; another mode's stage samples no host image and
+// gets the placeholder).  Null: no stage has one (any bound set serves).
+VkDescriptorSet Nv2aVkRenderer::stage_set_for(uint32_t draw) {
+    if (!texcache.host_images || !texcache.host_mask(draw)) return VK_NULL_HANDLE;
+    const uint32_t* ext = reinterpret_cast<const uint32_t*>(read_state() + GpuBufferLayout::DRAW_EXT_OFFSET) +
+                          size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
+    uint32_t slot[4], smp[4];
+    uint64_t key = 0;
+    for (uint32_t t = 0; t < 4; ++t) {
+        const uint32_t am = ext[8 + t], u = am & 15u, v = (am >> 8) & 15u;   // (EXT_TEX_ADDRESS, nv2a_common.glsl)
+        const bool ok = u >= 1 && u <= 3 && v >= 1 && v <= 3;
+        slot[t] = ok ? texcache.host_slot(draw, t) : Nv2aTexCache::NONE;
+        smp[t] = slot[t] != Nv2aTexCache::NONE ? (u - 1) * 3 + (v - 1) : 0u;
+        key |= uint64_t(((slot[t] & 0xFFFu) << 4) | smp[t]) << (16 * t);   // (NONE: FFF; slots are < 1024)
+    }
+    if (key == stage_last_key) return stage_last_set;
+    StageSet& s = stage_sets[key];
+    bool fresh = s.set != VK_NULL_HANDLE;
+    for (uint32_t t = 0; t < 4 && fresh; ++t) fresh = s.gen[t] == texcache.slot_gen(slot[t]);
+    if (!fresh) {
+        s.set = write_stage_set(slot, smp);
+        for (uint32_t t = 0; t < 4; ++t) s.gen[t] = texcache.slot_gen(slot[t]);
+        ++stage_sets_used;
+        ++fs_stats.stage_sets_made;
+    }
+    stage_last_key = key;
+    stage_last_set = s.set;
+    return s.set;
+}
+
+// Before a batch is recorded: room for a set per draw, else every set goes
+// (with no batch on the GPU: the texture cache's wait for its images).
+void Nv2aVkRenderer::stage_sets_trim() {
+    stage_last_key = ~0ull;   // (a slot's image may have changed)
+    if (stage_sets_used + GpuBufferLayout::MAX_DRAWS <= STAGE_SETS_MAX) return;
+    if (texcache.hooks.images) texcache.hooks.images(texcache.hooks.user);
+    vkResetDescriptorPool(device, stage_pool, 0);
+    ++fs_stats.stage_set_resets;
+    stage_sets.clear();
+    stage_sets_used = 0;
+    const uint32_t none[4] = { Nv2aTexCache::NONE, Nv2aTexCache::NONE, Nv2aTexCache::NONE, Nv2aTexCache::NONE };
+    const uint32_t smp[4] = {};
+    stage_default = write_stage_set(none, smp);
 }
 
 bool Nv2aVkRenderer::create_render_target() {
@@ -1139,12 +1239,13 @@ void Nv2aVkRenderer::fs_stop() {
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] fs variants: %llu keys, %llu built (%.1f s), %llu failed, %llu evicted, max %llu live; "
                     "draws: %llu variant, %llu uber while building (first use), %llu generic key; %llu with host image "
-                    "stages\n",
+                    "stages; host image sets: %llu binds, %llu made, %llu pool resets\n",
                     (unsigned long long)fs_stats.keys, (unsigned long long)fs_stats.built, fs_stats.build_seconds,
                     (unsigned long long)fs_stats.failed, (unsigned long long)fs_stats.evicted,
                     (unsigned long long)fs_stats.max_live, (unsigned long long)fs_stats.variant_draws,
                     (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws,
-                    (unsigned long long)fs_stats.host_image_draws);
+                    (unsigned long long)fs_stats.host_image_draws, (unsigned long long)fs_stats.stage_set_binds,
+                    (unsigned long long)fs_stats.stage_sets_made, (unsigned long long)fs_stats.stage_set_resets);
     if (opt_xf_split && (xf_stats.class_draws[0] || xf_stats.class_draws[1] || xf_stats.class_draws[2]))
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
@@ -1852,6 +1953,8 @@ void Nv2aVkRenderer::destroy() {
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
     if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
     if (layout)           vkDestroyPipelineLayout(device, layout, nullptr);
+    if (stage_pool)       vkDestroyDescriptorPool(device, stage_pool, nullptr);
+    if (stage_dsl)        vkDestroyDescriptorSetLayout(device, stage_dsl, nullptr);
     if (desc_pool)        vkDestroyDescriptorPool(device, desc_pool, nullptr);
     if (desc_pool2)       vkDestroyDescriptorPool(device, desc_pool2, nullptr);
     desc_pool2 = VK_NULL_HANDLE;
@@ -2179,6 +2282,8 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // (The draws' pipelines are bound below: per draw on the range path,
     // else the full uber pipeline.)
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
+    // (Set 1, the stages' host images: the placeholders until a draw brings its own.)
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &stage_default, 0, nullptr);
     // Render target size, internal render scale, depth unclipped.
     PushConstants dpc = { rt_width, rt_height, render_scale, caps.depth_clamp ? 1u : 0u };
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof dpc, &dpc);
@@ -2225,21 +2330,32 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         // (fs_pipeline_for), else the uber pipeline (the lean or the full
         // one, uber_pipeline()).  An empty slot keeps the pipeline bound.
         // Without a pipeline for some draw (a failed build) none is drawn.
+        // Each draw's host image set (stage_set_for): a draw without host
+        // images keeps the set bound.
         fs_draw_pipes.resize(range->count);
+        fs_draw_sets.resize(range->count);
         bool have_pipes = true;
         for (uint32_t i = range->first; i < end; ++i) {
             VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(cmds[i].first_instance, vxf) : VK_NULL_HANDLE;
             if (cmds[i].instance_count && !q) have_pipes = false;
             fs_draw_pipes[i - range->first] = q;
+            fs_draw_sets[i - range->first] = cmds[i].instance_count ? stage_set_for(cmds[i].first_instance) : VK_NULL_HANDLE;
         }
         VkPipeline bound = VK_NULL_HANDLE;
+        VkDescriptorSet bound_set = stage_default;
         auto pipe_of = [&](uint32_t i) { VkPipeline q = fs_draw_pipes[i - range->first]; return q ? q : bound; };
+        auto set_of = [&](uint32_t i) { VkDescriptorSet s = fs_draw_sets[i - range->first]; return s ? s : bound_set; };
         for (uint32_t i = have_pipes ? range->first : end; i < end;) {
             if (VkPipeline q = pipe_of(i); q != bound) {
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, q);
                 bound = q;
             }
             if (!bound) { ++i; continue; }   // (empty slots before the first draw)
+            if (VkDescriptorSet s = set_of(i); s != bound_set) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &s, 0, nullptr);
+                bound_set = s;
+                ++fs_stats.stage_set_binds;
+            }
             if (i != range->first && !caps.interlock)
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -2255,7 +2371,8 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
             // Whole draws: as many as one call may take.
             uint32_t n = 1;
             if (caps.interlock && caps.multi_draw_indirect)
-                while (i + n < end && !(i + n + 1 == end && tail_part) && pipe_of(i + n) == bound) ++n;
+                while (i + n < end && !(i + n + 1 == end && tail_part) && pipe_of(i + n) == bound &&
+                       set_of(i + n) == bound_set) ++n;
             vkCmdDrawIndirect(cmd, sbuf,
                               slot_off + GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
                               sizeof(GpuDrawCommand));
@@ -2913,6 +3030,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const bool arena = cpu_pusher && arena_fill(host_state, draws);
         const uint32_t* masks = arena ? arena_masks : nullptr;
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
+        stage_sets_trim();
         hz_reads.clear();
         if (slotted && !watch_draw_reads)   // (the read ranges only: hooks.gpu_read)
             texcache.watch_sources(host_state, draws, ram_bytes, 0, 0, 0, 0, false, masks);

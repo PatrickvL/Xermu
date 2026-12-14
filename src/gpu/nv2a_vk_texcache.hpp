@@ -199,6 +199,18 @@ struct Nv2aTexCache {
     // Stage t's texture has a host image this batch in draw slot `draw`:
     // bit t (prepare_batch()).
     uint32_t host_mask(uint32_t draw) const { return draw < MAX_DRAWS ? host_masks[draw] : 0u; }
+    // For the renderer's per-stage image bindings: stage t's host image
+    // slot in draw slot `draw` this batch (NONE: none), a slot's view (the
+    // placeholder for NONE or an empty slot) and generation (it changes
+    // whenever the slot's view does), and sampler i of the 9.
+    uint32_t host_slot(uint32_t draw, uint32_t t) const {
+        return draw < MAX_DRAWS && host_slots[draw][t] != 0xFFFFu ? host_slots[draw][t] : NONE;
+    }
+    VkImageView slot_view(uint32_t slot) const {
+        return slot < images.size() && images[slot].view ? images[slot].view : dummy_view;
+    }
+    uint32_t slot_gen(uint32_t slot) const { return slot < slot_gens.size() ? slot_gens[slot] : 0u; }
+    VkSampler host_sampler(uint32_t i) const { return samplers[i]; }
 
     // A render() starts / its dirty list restarts at 0.
     void begin_render();
@@ -317,6 +329,8 @@ private:
     VkSampler samplers[9] = {};
     std::vector<uint32_t> copies;               // entry ids whose image is (re)filled this batch
     uint8_t host_masks[MAX_DRAWS] = {};
+    uint16_t host_slots[MAX_DRAWS][4] = {};     // (0xFFFF: none)
+    std::vector<uint32_t> slot_gens;            // by slot
     bool make_image(uint32_t id);
     void drop_image(uint32_t id);
     void write_image_descriptor(uint32_t slot);

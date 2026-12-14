@@ -953,6 +953,7 @@ void Nv2aTexCache::reset() {
     free_images();
     copies.clear();
     std::memset(host_masks, 0, sizeof host_masks);
+    std::memset(host_slots, 0xFF, sizeof host_slots);
     entries.assign(MAX_RECORDS, Entry{});
     free_ids.clear();
     for (uint32_t i = MAX_RECORDS; i-- > 0;) free_ids.push_back(i);
@@ -1375,6 +1376,7 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
     jobs_recorded = false;
     draws = std::min(draws, MAX_DRAWS);
     std::memset(host_masks, 0, sizeof host_masks);
+    std::memset(host_slots, 0xFF, sizeof host_slots);
     Key last[4] = {};
     uint32_t last_id[4] = { NONE, NONE, NONE, NONE };
     bool last_valid[4] = {};
@@ -1459,7 +1461,11 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     last_valid[t] = true;
                 }
                 if (id != NONE) slot = REC_DW + id * REC_DWORDS;
-                if (id != NONE && entries[id].img != NONE) { mask |= 1u << t; ++stats.host_stages; }
+                if (id != NONE && entries[id].img != NONE) {
+                    mask |= 1u << t;
+                    host_slots[d][t] = uint16_t(entries[id].img);
+                    ++stats.host_stages;
+                }
             }
             table[SLOT_DW + d * 4 + t] = slot;
         }
@@ -1611,6 +1617,8 @@ void Nv2aTexCache::write_host_bindings(VkDescriptorSet set, bool with_images) co
 // (Descriptor writes between submits: the renderer waits for each submit,
 // and prepare_batch() runs before the batch's commands are recorded.)
 void Nv2aTexCache::write_image_descriptor(uint32_t slot) {
+    if (slot_gens.size() <= slot) slot_gens.resize(slot + 1);
+    ++slot_gens[slot];
     if (img_sets.empty()) return;
     VkDescriptorImageInfo ii = { VK_NULL_HANDLE, images[slot].view ? images[slot].view : dummy_view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
