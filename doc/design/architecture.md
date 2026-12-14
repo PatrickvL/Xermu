@@ -32,7 +32,7 @@ compromise that.
 | Kernels | `src/xbox/hle/`, `oxkrnl/` | HLE by default; oxkrnl, nboxkrnl, kernel images and BIOS boots. [kernels.md](kernels.md) |
 | GPU | `src/gpu/`, `src/xbox/nv2a.hpp` | Vulkan renderer with NV2A arithmetic in shaders. [nv2a-renderer.md](nv2a-renderer.md) |
 | Audio | `src/xbox/apu*.hpp`, `ac97.hpp` | Voice processor, DSP56300 interpreter and JIT, AC'97 to the host. [apu.md](apu.md) |
-| Threads | | Only the APU runs on a device thread; results commit on emulated time. [device-threading.md](device-threading.md) |
+| Threads | | The APU and the NV2A render thread run beside the CPU; their results commit on emulated time. [device-threading.md](device-threading.md) |
 | Media | `src/vfs/` | Folders, disc images (XISO, CCI, CSO) and archives as discs, streamed. |
 | Frontend | `src/frontend/`, `src/main.cpp` | Library, settings, input bindings, console controls, network UI. [User guide](../guide/README.md) |
 | Library use | `include/xermu/` | The CPU core alone, or as a lib86cpu drop-in. [cpu-library.md](cpu-library.md) |
@@ -55,16 +55,27 @@ compromise that.
 - **Portable.** Every optional Vulkan feature is detected at run time, with
   a fallback.
 - **Clean sources.** No Microsoft- or Dolby-derived code or data. Other
-  projects are learn-only references, credited by name: xemu, Cxbx-Reloaded,
-  nxdk_pgraph_tests, nboxkrnl, nxbx, Xenia.
+  projects are learn-only references, credited by name under
+  [References](#references).
 
 ## References
 
-| Project | Used for |
-|---|---|
-| [xemu](https://github.com/xemu-project/xemu) | hardware behaviour of the NV2A, APU and devices (learn-only) |
-| [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) | kernel behaviour and structure layouts (learn-only) |
-| [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) | NV2A behaviour captured on hardware |
-| [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite) | kernel behaviour recorded on a console |
-| [nboxkrnl](https://github.com/ergo720/nboxkrnl), [nxbx](https://github.com/ergo720/nxbx) | a guest kernel to boot, and a lib86cpu user of the CPU core |
-| [Xenia](https://github.com/xenia-project/xenia) | CPU↔GPU memory sharing techniques (learn-only) |
+Learn-only unless the row says otherwise; licences as stated in each
+project's licence file or source headers.
+
+| Project | Licence | Used for |
+|---|---|---|
+| [xemu](https://github.com/xemu-project/xemu) | GPL-2.0 | hardware behaviour of the NV2A, APU and devices |
+| [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) | GPL-2.0-or-later | kernel behaviour and structure layouts |
+| [nboxkrnl](https://github.com/ergo720/nboxkrnl) | GPL-2.0-or-later | a guest kernel to boot; files ported into oxkrnl, listed in [oxkrnl/NOTICE](../../oxkrnl/NOTICE) |
+| [nxbx](https://github.com/ergo720/nxbx) | GPL-3.0-only | a lib86cpu user of the CPU core; CMOS and EEPROM details |
+| [xbased](https://github.com/crazyriddler/xbased) | GPL-3.0-or-later | root causes of kernel I/O bugs (missing names, pending disc reads), the HRTF tap format, AvSetDisplayMode |
+| [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause | CPU↔GPU memory sharing techniques |
+| [Emusyne](https://codeberg.org/raddad772/emusyne) | PolyForm Noncommercial 1.0.0 | read for reference only; no code (the licence is not GPL-compatible) |
+| [Emusyne hardware research](https://github.com/raddad772/emusyne-hw-research), raddad772 | results and notes CC-BY-4.0; probe code GPL-2.0-or-later or PolyForm Noncommercial | console register and pixel values for the NV2A, CPU and PFIFO ([nv2a-renderer.md](nv2a-renderer.md#checking-accuracy)) |
+| [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) | MIT | NV2A behaviour captured on hardware |
+| [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests) | public domain (Unlicense) | NV2A register behaviour (PGRAPH RDI, M2MF, PTIMER, PFIFO) |
+| [envytools](https://github.com/envytools/envytools) | MIT | NV2A register and method documentation, PGRAPH and pusher errors |
+| nouveau ([Linux](https://www.kernel.org/), [Mesa](https://gitlab.freedesktop.org/mesa/mesa)) | MIT | register bit and method names (NSOURCE bits, point sprite modes) |
+| [pbkit](https://github.com/XboxDev/nxdk) (nxdk) | MIT | how titles built with nxdk drive the NV2A (RAMHT, pusher error handling) |
+| [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite) | GPL-3.0 | kernel behaviour recorded on a console |

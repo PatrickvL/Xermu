@@ -76,10 +76,45 @@ in about one-second windows (CPU, GPU, CPU) and keeps the cheaper parser for
 the rest of the title. Both keep the same state, so the switch happens
 between renders.
 
-The parser runs on the emulation thread: once per frame when the frontend
-asks for it, and synchronously when the guest needs a result (a DMA_GET read
-that would see the parser behind, idle polling loops, HLT, the release of a
-software-method trap). A software-method trap ends the guest's time slice.
+Under the lag model (the default, below) the CPU parser is always used;
+the GPU parser and Auto apply only to the sync model (`XERMU_GPU_MODEL=sync`).
+In the sync model the parser runs on the emulation thread: once per frame
+when the frontend asks for it, and synchronously when the guest needs a
+result (a DMA_GET read that would see the parser behind, idle polling loops,
+HLT, the release of a software-method trap). A software-method trap ends the
+guest's time slice.
+
+## Lag model and render thread
+
+By default (`XERMU_GPU_MODEL=lag`, since da419de3) the GPU runs a fixed
+emulated time behind the guest, as a real GPU works behind the CPU:
+
+1. A kick (a write of DMA_PUT) or a stall release is an input event, handled
+   in order at its device time. A guest write of GET, PUSH0/1, DMA_PUSH or
+   SUBROUTINE starts the pusher too.
+2. The pusher runs, and its guest-visible effects (registers, the trap,
+   flip counters, fence writes to RAM) are committed on the device event
+   queue at `max(now + LAG, last due)`. LAG is 72 device ticks (about
+   0.1 ms; `XERMU_RENDER_LAG_TICKS`, not measured on hardware).
+3. Register reads see committed state; PGRAPH STATUS and DMA_PUSH read busy
+   while effects are pending. A guest write of a pusher register, the PGRAPH
+   surface, or a capture is a barrier that commits everything first.
+
+With device threads on, the parse and render of each input run as a job on
+a **render thread** (`XERMU_VK_RENDER_THREAD`, on by default); the effects
+still commit at the same due times, so the guest sees the same state as
+with the thread off. The emulation thread waits for the render thread only
+at a commit whose job is not done, at a barrier, at a CPU store into a page
+a pending job reads (the RAM watch), and at a PGRAPH RDI access. A batch's
+vertex arrays are copied out of guest RAM at the parse into a **vertex
+arena** (`XERMU_VK_VERTEX_ARENA`), and a render's surface store is deferred
+until something reads its pages. `XERMU_GPU_MODEL=sync` brings back the
+previous model, in which the GPU's work finishes at the kick.
+
+Measured when it became the default (45 guest seconds, against the sync
+model): Gauntlet, Zapper, Half-Life 2 and Smashing Drive took less wall
+time; Galleon and Fuzion Frenzy took more, where the CPU waits for the
+render thread at most commits.
 
 ## Shared GLSL and C++ sources
 
@@ -233,8 +268,34 @@ effect on the suites they touch in their commit messages, for example:
 | 3b1e911 | attributes at exact pixel centres | Depth_buffer_fixed_function 60 → 80 of 80 |
 
 Speed-only changes (fragment-shader variants, the pre-transform pass, host
-images) were checked to change no page in either direction. Known gaps:
-RCP/RSQ precision in the vertex unit, field parity, the guest flicker
+images) were checked to change no page in either direction.
+
+Beyond the golden images, the renderer and the NV2A's registers are checked
+against values read on a console:
+
+- The **Emusyne hardware research** probe (raddad772; results and notes
+  CC-BY-4.0, [emusyne-hw-research](https://github.com/raddad772/emusyne-hw-research))
+  reads registers and pixels on a retail console. Xermu runs the same probe
+  and compares its output per section. Its results set, among others, the
+  vertex fetch decoding of bytes and shorts, ARL, the pixel output
+  conversions of the combiners, the PFIFO pusher's method state and
+  shadows, PMC_ENABLE, the polygon offset slope and its depth clamp, the
+  point sprite r coordinate, and the CPU's CPUID and CR0.ET.
+- abaire's **nxdk_low_level_nv2a_tests** (public domain) check registers
+  rather than images: PGRAPH RDI, M2MF strides and notifiers, the PTIMER
+  alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1.
+- Questions only hardware can answer are written as new nxdk_pgraph_tests
+  and run on a console ([nv2a-xemu-lessons.md](nv2a-xemu-lessons.md)).
+  The anti-aliased sample points come from the Smoothing_control hardware
+  images.
+
+The DMA pusher stops on a nested CALL, a RETURN with no subroutine, a
+reserved command and GET past the push buffer's limit, stores the error
+code in DMA_STATE as envytools documents it, and raises the DMA_PUSHER
+interrupt. Each Kelvin method's parse path is
+decided by one generated code per method (`nv2a_method_code.glsl`).
+
+Known gaps: RCP/RSQ precision in the vertex unit, field parity, the guest flicker
 filter, and the hardware unknowns listed in
 [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md).
 

@@ -111,6 +111,24 @@ play.
 
 See [Controls](controls.md).
 
+## Game patches
+
+Community patches (widescreen, 720p, 480p and others, in the .JMP, IPS and
+BPS formats) can be applied to a title's XBE as it loads; the file on disk
+is never changed. Xermu ships no patch data, because no source states a
+licence. **Settings → Patches** fetches a known source (with git, when it is
+installed) or imports a folder or archive you downloaded, and lists each
+source with its licence status. To turn patches on for one title,
+right-click it in the library and choose **Game patches...** (gamepad: X):
+the window checks each patch against the title's XBE and shows its notes,
+author, source and licence.
+
+Nothing is applied unless you enable it, and only to the XBE the patch was
+made for. Patches are off while the network is on (see
+[fair play](#fair-play-online)). Every kernel gets them. The on-screen effect
+of the patches has not been tested yet. Details and the command-line tool:
+[tools/patches/README.md](../../tools/patches/README.md).
+
 ## Network and online play
 
 The emulated Ethernet port has no cable by default. **Settings → Network →

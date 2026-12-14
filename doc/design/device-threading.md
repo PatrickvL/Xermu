@@ -20,10 +20,12 @@ time. Every ctest runs in both modes.
   frame's voice-list scan and sample generation, and the GP DSP; the EP's DMA
   reads guest RAM from that thread too.
 
-The NV2A's push buffer parser runs on the emulation thread
-([nv2a-renderer.md](nv2a-renderer.md#parsing-the-push-buffer)); a separate
-render thread is planned. The renderer's own helper threads only compile
-pipelines.
+- **The NV2A render thread** (on by default with device threads,
+  `XERMU_VK_RENDER_THREAD`): under the lag model each kick's parse and
+  render run as a job; their guest-visible effects commit at their due
+  device time ([nv2a-renderer.md](nv2a-renderer.md#lag-model-and-render-thread)).
+
+The renderer's other helper threads only compile pipelines.
 
 ## How results are committed
 
