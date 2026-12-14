@@ -4,7 +4,7 @@
 // Flat register file indexed by MMIO offset / 4, matching the PGRAPH
 // pattern.  Named constants in the papu:: namespace mirror NV_PAPU_*
 // register offsets from the hardware documentation.  The Global Processor
-// DSP runs DirectSound's DSP program (apu_dsp.hpp); the GP window at
+// DSP runs DirectSound's DSP program (chip/sound/mcpx_apu/mcpx_dsp.hpp); the GP window at
 // +0x30000 maps its memories and reset control.
 //
 // Threads (device_events.hpp).  The register file, the voice processor's
@@ -23,7 +23,7 @@
 // on the CPU thread, never races the frame, and threaded and inline runs
 // see the same memory at every device tick (see ApuDmaLog).
 #include "xbox_constants.hpp"
-#include "apu_dsp.hpp"
+#include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include "apu_vp.hpp"
 #include "surround_tap.hpp"
 #include "device_events.hpp"
@@ -506,7 +506,7 @@ struct ApuState {
     // 32 samples at 48 kHz.
     static constexpr uint64_t DSP_CLOCK_HZ = 160000000;
     static constexpr uint32_t SAMPLE_RATE  = 48000;
-    McpxDsp  gp;
+    chip::McpxDsp  gp;
     uint32_t gp_ctl[papu::DSP_CTL_WORDS] = {};   // GP window +0xFF00.. (GPRST last)
     uint32_t ep_ctl[papu::DSP_CTL_WORDS] = {};   // EP window +0xFF00.. (EPRST last)
     uint32_t& gp_rst() { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
@@ -515,7 +515,7 @@ struct ApuState {
 
     // Encode Processor DSP: runs every EP_FRAME_DIV frames while EPRST has
     // both reset bits set, for that many frames' worth of cycles.
-    McpxDsp  ep;
+    chip::McpxDsp  ep;
     uint32_t& ep_rst() { return ep_ctl[(papu::EPRST - papu::DSP_CTL) / 4]; }
     uint32_t  ep_rst() const { return ep_ctl[(papu::EPRST - papu::DSP_CTL) / 4]; }
     uint32_t ep_frame_div = 0;   // frames since EPRST was written (CPU thread)
@@ -929,7 +929,7 @@ inline bool apu_fe_stopped(const ApuState& apu) {
 // Copy between `buf` and the scatter-gather buffer described by the table at
 // physical `table` (max_sge + 1 entries), at byte offset `addr`, for the DSP
 // `core` (its warnings).  Runs where the DSP runs (the APU thread for frames).
-inline bool apu_sge_rw(ApuState& apu, dsp56k::Core& core, uint32_t table, uint32_t max_sge,
+inline bool apu_sge_rw(ApuState& apu, chip::dsp563xx::Core& core, uint32_t table, uint32_t max_sge,
                        uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
     while (len > 0) {
         const uint32_t entry = addr / papu::SGE_PAGE;
@@ -938,7 +938,7 @@ inline bool apu_sge_rw(ApuState& apu, dsp56k::Core& core, uint32_t table, uint32
         const uint32_t pte = table + entry * papu::SGE_ENTRY;
         uint32_t page = 0;
         if (entry > max_sge || !apu.ram || apu.ram_size < 4 || pte > apu.ram_size - 4) {
-            if (dsp56k::warn_ok(core))
+            if (chip::dsp563xx::warn_ok(core))
                 xlog::print(xlog::Level::warning,
                             "[APU] %s scatter-gather entry %u outside table %08X (max %u)\n",
                             core.name, entry, table, max_sge);
@@ -959,7 +959,7 @@ inline bool apu_sge_rw(ApuState& apu, dsp56k::Core& core, uint32_t table, uint32
                         core.name, entry, table, page, page == 0 ? "zero" : "inside the XBE image");
         }
         if (pa > apu.ram_size || apu.ram_size - pa < chunk) {
-            if (dsp56k::warn_ok(core))
+            if (chip::dsp563xx::warn_ok(core))
                 xlog::print(xlog::Level::warning, "[APU] %s scatter-gather page %08X outside RAM\n",
                             core.name, page);
             if (!to_guest) memset(buf, 0, len);
@@ -1010,7 +1010,7 @@ inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
     auto& d = *static_cast<ApuGpDma*>(host);
     ApuState& apu = *d.apu;
     if (index >= (to_guest ? papu::GP_OUTPUT_FIFOS : papu::GP_INPUT_FIFOS)) {
-        if (dsp56k::warn_ok(apu.gp.core))
+        if (chip::dsp563xx::warn_ok(apu.gp.core))
             xlog::print(xlog::Level::warning, "[APU] GP %s FIFO %u does not exist\n",
                         to_guest ? "output" : "input", index);
         if (!to_guest) memset(buf, 0, len);
@@ -1108,7 +1108,7 @@ inline void apu_ep_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
     auto& d = *static_cast<ApuEpDma*>(host);
     ApuState& apu = *d.apu;
     if (index >= (to_guest ? papu::EP_OUTPUT_FIFOS : papu::EP_INPUT_FIFOS)) {
-        if (dsp56k::warn_ok(apu.ep.core))
+        if (chip::dsp563xx::warn_ok(apu.ep.core))
             xlog::print(xlog::Level::warning, "[APU] EP %s FIFO %u does not exist\n",
                         to_guest ? "output" : "input", index);
         if (!to_guest) memset(buf, 0, len);
@@ -1155,7 +1155,7 @@ inline bool apu_ep_yrom_load(ApuState& apu, const char* path) {
                     f ? "not 8 KB (2048 32-bit words)" : "cannot open");
         return false;
     }
-    for (uint32_t& v : w) v &= dsp56k::kMask24;
+    for (uint32_t& v : w) v &= chip::dsp563xx::kMask24;
     apu.ep_yrom = std::move(w);
     apu.ep.core.yrom = apu.ep_yrom.data();
     if (apu.surround) apu.surround->ep_rom = true;
@@ -1204,7 +1204,7 @@ inline bool apu_gp_running(const ApuState& apu) {
 // third.  Started only at the first frame, each EP block landed 256
 // samples later, behind the AC'97's position, and the AC'97 played the
 // samples of that block before its position one ring lap stale.
-inline void apu_dsp_run_from_reset(McpxDsp& d, uint64_t budget) {
+inline void apu_dsp_run_from_reset(chip::McpxDsp& d, uint64_t budget) {
     d.core.idle = false;
     d.frame_cycles = mcpx_dsp_run(d, budget);
 }
@@ -1230,7 +1230,7 @@ inline void apu_gp_reset_write(ApuState& apu, uint32_t val) {
 
 inline uint32_t apu_gp_read(ApuState& apu, uint32_t off) {
     using namespace papu;
-    const dsp56k::Core& c = apu.gp.core;
+    const chip::dsp563xx::Core& c = apu.gp.core;
     if (off < GPXMEM + GP_XMEM_WORDS * 4) return c.xmem[(off - GPXMEM) / 4];
     if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
         return c.xmem[GP_MIXBUF_RAM + (off - GPMIXBUF) / 4];
@@ -1242,8 +1242,8 @@ inline uint32_t apu_gp_read(ApuState& apu, uint32_t off) {
 
 inline void apu_gp_write(ApuState& apu, uint32_t off, uint32_t val) {
     using namespace papu;
-    dsp56k::Core& c = apu.gp.core;
-    val &= dsp56k::kMask24;
+    chip::dsp563xx::Core& c = apu.gp.core;
+    val &= chip::dsp563xx::kMask24;
     if (off < GPXMEM + GP_XMEM_WORDS * 4)
         c.xmem[(off - GPXMEM) / 4] = val;
     else if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
@@ -1251,7 +1251,7 @@ inline void apu_gp_write(ApuState& apu, uint32_t off, uint32_t val) {
     else if (off >= GPYMEM && off < GPYMEM + GP_YMEM_WORDS * 4)
         c.ymem[(off - GPYMEM) / 4] = val;
     else if (off >= GPPMEM && off < GPPMEM + GP_PMEM_WORDS * 4)
-        dsp56k::load_p(c, (off - GPPMEM) / 4, val);
+        chip::dsp563xx::load_p(c, (off - GPPMEM) / 4, val);
 }
 
 inline void apu_gp_ctl_write(ApuState& apu, uint32_t off, uint32_t val) {
@@ -1288,7 +1288,7 @@ inline void apu_ep_reset_write(ApuState& apu, uint32_t val) {
 
 inline uint32_t apu_ep_read(ApuState& apu, uint32_t off) {
     using namespace papu;
-    const dsp56k::Core& c = apu.ep.core;
+    const chip::dsp563xx::Core& c = apu.ep.core;
     if (off < EPXMEM + EP_XMEM_WORDS * 4) return c.xmem[(off - EPXMEM) / 4];
     if (off >= EPYMEM && off < EPYMEM + EP_YMEM_WORDS * 4) return c.ymem[(off - EPYMEM) / 4];
     if (off >= EPPMEM && off < EPPMEM + EP_PMEM_WORDS * 4) return c.pmem[(off - EPPMEM) / 4];
@@ -1303,14 +1303,14 @@ inline void apu_ep_write(ApuState& apu, uint32_t off, uint32_t val) {
         else apu.ep_ctl[(off - DSP_CTL) / 4] = val;
         return;
     }
-    dsp56k::Core& c = apu.ep.core;
-    val &= dsp56k::kMask24;
+    chip::dsp563xx::Core& c = apu.ep.core;
+    val &= chip::dsp563xx::kMask24;
     if (off < EPXMEM + EP_XMEM_WORDS * 4)
         c.xmem[(off - EPXMEM) / 4] = val;
     else if (off >= EPYMEM && off < EPYMEM + EP_YMEM_WORDS * 4)
         c.ymem[(off - EPYMEM) / 4] = val;
     else if (off >= EPPMEM && off < EPPMEM + EP_PMEM_WORDS * 4)
-        dsp56k::load_p(c, (off - EPPMEM) / 4, val);
+        chip::dsp563xx::load_p(c, (off - EPPMEM) / 4, val);
 }
 
 // Whether voice `v` is, in guest memory now, inactive and still in one of
@@ -1833,7 +1833,7 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
 // ApuState::ep_parked.
 inline void apu_ep_frame(ApuState& apu) {
     if (apu.ep_parked) return;
-    dsp56k::Core& c = apu.ep.core;
+    chip::dsp563xx::Core& c = apu.ep.core;
     mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
     if (c.yrom || c.idle || !c.yrom_missed) { apu.ep_stuck_runs = 0; return; }
     if (++apu.ep_stuck_runs < papu::EP_STUCK_RUNS) return;
@@ -1922,7 +1922,7 @@ inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
         else { if (cur >= end) cur = cur % (end - base); if (cur < base) cur = base; }
         const uint32_t table = apu.reg(gp ? papu::GPFADDR : papu::EPFADDR);
         const uint32_t max_sge = apu.reg(gp ? papu::GPFMAXSGE : papu::EPFMAXSGE);
-        dsp56k::Core& core = gp ? apu.gp.core : apu.ep.core;
+        chip::dsp563xx::Core& core = gp ? apu.gp.core : apu.ep.core;
         for (uint32_t done = 0; done < e.len;) {
             const uint32_t chunk = e.len - done < end - cur ? e.len - done : end - cur;
             // (a write to the guest only reads the buffer)

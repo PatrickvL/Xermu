@@ -4,7 +4,7 @@
 // A block starts at a P address and runs instructions in sequence until the
 // first one it leaves to the interpreter (control flow, loops, peripherals,
 // control registers, ...), at most kMaxWords words.  It is bit-exact with
-// the interpreter in apu_dsp.hpp: the same steps in the same order, the
+// the interpreter in dsp56300.hpp: the same steps in the same order, the
 // flags, the limiter, rounding, scaling and the AGU's modulo /
 // reverse-carry modes.
 //
@@ -27,7 +27,7 @@
 //
 // Thread safety: each Core owns its JIT (code buffer, blocks); a core is run
 // by one thread at a time (the APU worker, or the CPU thread inline).
-#include "systems/microsoft/xbox/apu_dsp.hpp"
+#include "chip/dsp/dsp563xx/dsp56300.hpp"
 
 #include <cstddef>
 #include <cstdio>
@@ -41,8 +41,7 @@
 #include "cpu/x64.hpp"
 #endif
 
-namespace systems::inline microsoft::xbox {
-namespace dsp56k {
+namespace chip::inline dsp::dsp563xx {
 
 #if !XERMU_DSP_JIT_X64
 
@@ -2481,5 +2480,4 @@ bool jit_run(Core& c, uint64_t cycles_left) {
 
 #endif // XERMU_DSP_JIT_X64
 
-} // namespace dsp56k
-} // namespace systems::xbox
+} // namespace chip::dsp563xx

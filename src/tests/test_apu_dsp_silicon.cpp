@@ -13,7 +13,7 @@
 // from the bank's fill pattern and the stack slots.  kKnown lists the cases
 // that still differ; a known case that now matches fails the test too, so
 // the list only shrinks.
-#include "systems/microsoft/xbox/apu_dsp.hpp"
+#include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +27,8 @@
 #include <string>
 #include <vector>
 
-using namespace systems::xbox::dsp56k;
+using namespace chip::dsp563xx;
+using namespace chip;
 
 namespace {
 

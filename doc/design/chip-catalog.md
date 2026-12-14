@@ -53,6 +53,7 @@ layout below gives their places now.
 | IDE (ATA/ATAPI), drive mechanics | `ide.hpp`, `drive_mechanics.hpp` | `IrqLine` per channel (IRQ 14/15 chosen by the machine) and `GuestMemory`; activity counters through a callback (the machine feeds `io_activity`), no `io_activity.hpp`; the drives' tick rate set by the machine, not 716 kHz constants; disc images stay on `vfs` (not Xbox code) | done |
 | AC'97 (ACI) and codec | `ac97.hpp`, `ac97_codec.hpp` | `Ac97Controller<Clock, Host>`: `IrqLine` (IRQ 6 chosen by the machine), `GuestMemory`; the host side (audio sink type, default sink, output tap and its notices) is a Host policy (`XboxAudioHost` in `chips.hpp`), so no `audio_sink.hpp`/`surround_tap.hpp` include; the codec's mixer registers are their own `Ac97Codec`; handlers decode offsets, no `ACI_*` constants | done |
 | SMBus devices split | `mcpx_smbus.hpp`, `pic16lc_smc.hpp`, `at24c02.hpp`, `adm1032.hpp`, `tv_encoder.hpp` + `tv_encoder_traits.hpp` | the controller is `McpxSmbus<Bus>`; each device is its own struct with register-level methods; the Xbox board (`smbus.hpp`: `XboxSmbusDevices`) composes them and maps the protocols; the built-in EEPROM image moved to `XboxEeprom::init_default` (one checksum function instead of two) | done |
+| DSP56300 core, MCPX DSP glue | `dsp56300.hpp`, `dsp56300_jit.cpp`, `mcpx_dsp.hpp` | split from `apu_dsp.hpp`: the core (`Dsp56300`, an alias of `dsp563xx::Core`; interpreter and x86-64 JIT) has no MCPX or machine includes; its memory sizes, X alias window, Y ROM region and peripheral space are set per instance by the owner (the peripheral space through function pointers, as before); `ChipInfo`. The MCPX side (`McpxDsp`: peripheral registers, DMA, bootstrap, frame handshake) reaches guest memory through the APU's callbacks, as before. No code change: same `.text` size | done |
 | Splits for the layout | `flash.hpp` + `lpc_flash_traits.hpp`, `cmos.hpp`, `usb_hub.hpp`, `ata_device.hpp` | `LpcFlash<Part>` with one trait per flash part (`Sst49lf040`); `Mc146818<Bank>` with the MCPX's extended bank as a trait (`McpxCmosBank`); `UsbHub` in its own header; the ATA device (with `AtaBus`, which its bus-master DMA runs on) apart from the controller (`AtaChannel`, `AtaController`) | done |
 
 ## Layout
@@ -77,6 +78,8 @@ src/chip/
   memory/at24c02.hpp           At24c02: 24C02-class serial EEPROM
   memory/lpc_flash/            LpcFlash<Part>, one trait per flash part
   sound/ac97/                  Ac97Controller<Clock, Host>, Ac97Codec
+  sound/mcpx_apu/mcpx_dsp.hpp  McpxDsp: the MCPX glue around a DSP56300 core
+  dsp/dsp563xx/                dsp56300.hpp (Dsp56300 = dsp563xx::Core), dsp56300_jit.cpp
   storage/ata/                 ata_controller.hpp (AtaChannel, AtaController),
                                ata_device.hpp (AtaBus, AtaDevice), drive_mechanics.hpp
   video/tv_encoder/            TvEncoder; CX25871, FS454, Xcalibur traits
@@ -88,7 +91,7 @@ src/devices/usb/
 `AtaBus` sits with the device, not the controller, because the device runs
 the bus-master DMA on it. Not created yet (no empty folders):
 
-- later: `cpu/famx86`, `dsp/dsp563xx`, `bus/pci`, `sound/mcpx_apu`,
+- later: `cpu/famx86`, `bus/pci`, the APU itself in `sound/mcpx_apu`,
   `network/nvnet`, `gpu/famnv`, `chipset/mcpx` composing the MCPX's
   functions; `devices/usb/xbox_memory_unit.hpp`;
 - future: `io/i8042`, `io/i8237`, `io/ioapic`, `io/hpet`, `bus/lpc`, `bus/isa`,
@@ -109,13 +112,13 @@ Namespaces follow the folder paths:
 | Level | Namespace | Kind | Why |
 |---|---|---|---|
 | Catalog root | `chip`, `device` | regular | the catalog's own names, apart from any machine's |
-| Category (`io`, `mcu`, `bus`, `memory`, `sound`, `storage`, `video`, `chipset`; later `cpu`, `dsp`, `network`, `gpu`) | `chip::io`, … | inline | `chip::io::I8254` and the short `chip::I8254` both work; a clash of two short names is a compile error, which keeps them unique |
+| Category (`io`, `mcu`, `bus`, `memory`, `sound`, `storage`, `video`, `chipset`, `dsp`; later `cpu`, `network`, `gpu`) | `chip::io`, … | inline | `chip::io::I8254` and the short `chip::I8254` both work; a clash of two short names is a compile error, which keeps them unique |
 | Grouping sub-folder (`bus/smbus`, `bus/usb`, `video/tv_encoder`, `chipset/mcpx`) | `chip::bus::usb`, … | inline | grouping only: `chip::bus::usb::Ohci` is `chip::Ohci` |
-| Family folder or chip with constant groups (`ata`, `lpc_flash`, `ohci`, `ac97`, `mcpx_smbus`, `pic16lc_smc`, `adm1032`; later `famnv`) | `chip::ata::cmd`, `chip::lpc_flash::cmd`, … | regular | the family stays in the constant's name; the chip class sits in the category, so `chip::AtaController` and `chip::ata::cmd` both hold |
+| Family folder or chip with constant groups (`ata`, `lpc_flash`, `ohci`, `ac97`, `mcpx_smbus`, `pic16lc_smc`, `adm1032`, `dsp563xx`, `mcpx_dsp`; later `famnv`) | `chip::ata::cmd`, `chip::lpc_flash::cmd`, … | regular | the family stays in the constant's name; the chip class sits in the category, so `chip::AtaController` and `chip::ata::cmd` both hold |
 | Device bus | `device::usb` | regular | the bus stays in the name: `device::usb::Hub`, `device::usb::XidGamepad`, `device::usb::XboxController`, `device::usb::UsbDevice` |
 | Machine | `systems::microsoft::xbox` | `systems` regular, maker inline, system regular | `systems::xbox` works; `namespace systems::inline microsoft::xbox {` in the sources; `xbox/xbox_parts.hpp` holds using-declarations for the chips and devices the machine uses; `xbox/chips.hpp` keeps aliases only for the templates bound to the Xbox (`PitState`, `CmosState`, `FlashState`, `AcpiState`, `OhciState`, `Ac97State`, `SmbusState`) |
 
-- A chip's class is named as its file: `I8254` (i8254.hpp), `I8259` and `PicPair`, `Mc146818`, `Ns16550`, `At24c02`, `LpcFlash`, `Ohci`, `AtaController`, `AtaDevice`, `Ac97Controller`, `Ac97Codec`, `McpxSmbus`, `McpxAcpi`, `Adm1032`, `TvEncoder`, `Pic16lcSmc`. Variant traits are named after the part: `Sst49lf040`, `Cx25871`, `Fs454`, `Xcalibur`, `McpxCmosBank`.
+- A chip's class is named as its file: `I8254` (i8254.hpp), `I8259` and `PicPair`, `Mc146818`, `Ns16550`, `At24c02`, `LpcFlash`, `Ohci`, `AtaController`, `AtaDevice`, `Ac97Controller`, `Ac97Codec`, `Dsp56300`, `McpxDsp`, `McpxSmbus`, `McpxAcpi`, `Adm1032`, `TvEncoder`, `Pic16lcSmc`. Variant traits are named after the part: `Sst49lf040`, `Cx25871`, `Fs454`, `Xcalibur`, `McpxCmosBank`.
 - Shared links sit at the root: `chip::IrqLine`, `chip::GuestMemory`, `chip::ChipInfo`.
 - No namespace aliases or using-directives at header top level; in .cpp files and function scope, `namespace ata = chip::ata;` is fine.
 - cermu adopts the `chip` scheme (phase 2 decision); Xermu does not alias it away.
@@ -175,7 +178,7 @@ local VRAM, and the wider use Windows drivers make of the chip. NV04/NV10
 
 | Phase | Work | State |
 |---|---|---|
-| 1 | Decouple inside Xermu (rules 1-8): the generic PC parts first (8259 PIC, 8254 PIT, MC146818 CMOS, 16550 UART, EEPROM, flash, SMBus, AC'97, OHCI USB, IDE), then the DSP56300, the APU and the NV2A | generic parts done, in `src/chip`; DSP56300, APU, NV2A open |
+| 1 | Decouple inside Xermu (rules 1-8): the generic PC parts first (8259 PIC, 8254 PIT, MC146818 CMOS, 16550 UART, EEPROM, flash, SMBus, AC'97, OHCI USB, IDE), then the DSP56300, the APU and the NV2A | generic parts and the DSP56300 core done, in `src/chip`; APU, NV2A open |
 | 2 | Adopt cermu's frame: `ChipBase`, registries, system registry, session, config; chips move into cermu's catalog layout, Xermu builds against it. The machine moves too: `src/xbox` to `src/systems/microsoft/xbox/` (`setup.hpp` to `xbox_system.hpp`, `address_map.hpp` to `xbox_constants.hpp`), namespace `systems::xbox`; Chihiro in `systems/arcade/sega/chihiro`, PCs in `systems/pc/` | machine move done; the rest planned |
 | 3 | Two tiers of chips: cycle/pin-level (cermu today) and transaction-level (sized reads/writes, DMA bursts; Xermu today); cermu's bus-cycle interface gains the second form | planned |
 | 4 | An x86 CPU family (`famx86`) from Xermu's JIT core, already a library ([cpu-library.md](cpu-library.md)), with traits for i386, i486, Pentium and P6; a PC needs complete real mode, V86 and the paging and FPU variants (untested today) | planned |

@@ -71,9 +71,9 @@ execution engine.  `test_fuzz` is *not* reusable as is: its oracle is the
 host CPU executing the same bytes natively.  `test_x64` checks the x86-64
 encoder.
 
-**APU DSP.**  `apu_dsp_jit.cpp` emits x86-64 through `x64.hpp`, and is
+**APU DSP.**  `dsp56300_jit.cpp` emits x86-64 through `x64.hpp`, and is
 already guarded: on other hosts `jit_enabled()` is false and the bit-exact
-interpreter in `apu_dsp.hpp` runs everything.  `test_apu_dsp_jit` compares
+interpreter in `dsp56300.hpp` runs everything.  `test_apu_dsp_jit` compares
 JIT and interpreter on random programs and needs no x86 host.
 
 **Everything else** (devices, HLE kernel, NV2A/Vulkan, frontend) is portable
@@ -274,7 +274,7 @@ interpreter's semantics library.
 * C0 (today, zero work): interpreter on non-x86 hosts.  Bit-exact, already
   tested there.  Whether it holds real time on ARM for DSP-heavy titles is
   unknown — measure first.
-* C1: port `apu_dsp_jit.cpp` to AArch64.  It is a good fit: integer-only,
+* C1: port `dsp56300_jit.cpp` to AArch64.  It is a good fit: integer-only,
   56-bit accumulators in 64-bit registers, SR flags computed explicitly
   (no lazy-flag problem), no fault recovery, and a host-independent
   differential test already exists.  The x86-64 file mixes block

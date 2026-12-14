@@ -394,9 +394,9 @@ target_include_directories(chip_headers PRIVATE src)
 # xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).
 # ---------------------------------------------------------------------------
 add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
-# The MCPX APU DSP's JIT: the Xbox device code is header-only, compiled into
-# each executable, all of which link this library.
-target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/apu_dsp_jit.cpp)
+# The DSP56300 core's JIT: the chip and machine code is header-only, compiled
+# into each executable, all of which link this library.
+target_sources(xermu_cpu PRIVATE src/chip/dsp/dsp563xx/dsp56300_jit.cpp)
 # The guest-kernel tools' title disk backing (lazy commit on Windows).
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp)
 # The NIC's user-mode NAT (src/systems/microsoft/xbox/net_nat.hpp): host sockets, a poll thread.

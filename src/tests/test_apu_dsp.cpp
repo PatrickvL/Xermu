@@ -11,7 +11,7 @@
 // ---------------------------------------------------------------------------
 
 #include "systems/microsoft/xbox/apu.hpp"
-#include "systems/microsoft/xbox/apu_dsp.hpp"
+#include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,7 +22,8 @@
 #include <vector>
 
 using namespace systems::xbox;
-using namespace systems::xbox::dsp56k;
+using namespace chip::dsp563xx;
+using namespace chip;
 
 static int g_pass = 0;
 static int g_fail = 0;
