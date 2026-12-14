@@ -59,9 +59,11 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     vec4 x;
     if (mux == 1u)      x = r_regs[min(r, 12u)];
     else if (mux == 2u) x = v_regs[v];
-    // A0 from an infinite, NaN or huge ARL operand reads zero (see ARL).
-    else if (rel && abs(a0) > 0x10000) x = vec4(0.0f);
-    else                x = vsh_const(uint(max(int(c) + (rel ? a0 : 0), 0)));
+    // A0 from an infinite, NaN or huge ARL operand reads zero (see ARL), and
+    // so does an index below c0 (Emusyne hardware research, raddad772: arl,
+    // c[a0.x + 60] with a0.x -61 to -71).
+    else if (rel && (abs(a0) > 0x10000 || int(c) + a0 < 0)) x = vec4(0.0f);
+    else                x = vsh_const(uint(int(c) + (rel ? a0 : 0)));
     x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
     // Negation flips the sign bit only: denormals and NaN payloads survive
     // (Vertex_shader_exceptional_MOV MOV_neg_*: -den = 0x80400000,
@@ -304,11 +306,15 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         case 11u: m = vec4(lessThan(order_key(A), order_key(B))); break;          // SLT
         case 12u: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;  // SGE
         case 13u:                                                   // ARL
-            // Infinite, NaN and huge operands make A0-relative constant
-            // reads return zero (Vertex_shader_exceptional_ILU ARL page:
-            // inf, NaN, ±MAX); int() of them is undefined in GLSL.
+            // A plain floor, no bias (Emusyne hardware research, raddad772:
+            // arl, 192 of 192 words; arl_s1, the index of an S1 or UB
+            // attribute times a constant).  Infinite, NaN and huge operands
+            // make A0-relative constant reads return zero
+            // (Vertex_shader_exceptional_ILU ARL page: inf, NaN, ±MAX);
+            // int() of them is undefined in GLSL.  A denormal is zero
+            // (xemu-tests exceptional values: ARL of -denormal reads c[0]).
             a0 = (floatBitsToUint(A.x) & 0x7FFFFFFFu) >= 0x4B000000u ? 0x40000000
-               : int(floor(A.x + 0.001f));
+               : (floatBitsToUint(A.x) & 0x7F800000u) == 0u ? 0 : int(floor(A.x));
             break;
         default: break;
         }
