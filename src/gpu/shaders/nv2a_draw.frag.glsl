@@ -1236,6 +1236,20 @@ bool depth_range_test(uint control0) {
     return true;
 }
 
+// Polygon stipple (SET_STIPPLE_CONTROL 1): pixel (x, y) is drawn where
+// bit (x & 24) | (7 - (x & 7)) of SET_STIPPLE_PATTERN [31 - (y & 31)] is
+// set: the rows bottom up, each byte's bits most significant first, as
+// OpenGL's glPolygonStipple.  Filled polygons only; lines are not
+// stippled.  (Emusyne hardware research, raddad772: probe px_r17, all 64
+// rows of a 64 x 64 quad under a random pattern, and eight lines.)  The
+// pixel: sp in surface samples, as window_clip_pass().
+bool stipple_pass(uvec2 sp) {
+    if (vs_read(NV097_SET_STIPPLE_CONTROL) == 0u) return true;
+    uvec2 q = sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u);
+    uint w = vs_read(NV097_SET_STIPPLE_PATTERN + (31u - (q.y & 31u)) * 4u);
+    return ((w >> ((q.x & 24u) | (7u - (q.x & 7u)))) & 1u) != 0u;
+}
+
 // Window clip: SET_WINDOW_CLIP_HORIZONTAL / _VERTICAL [i] hold rectangle
 // i's inclusive bounds [11:0] and [27:16] in surface pixels, in either
 // order: a reversed pair spans the same pixels as the ordered one (Emusyne
@@ -1506,6 +1520,7 @@ void main() {
     uvec2 sp = uvec2(p);
     if (scale > 1u) sp /= scale;
     if (!window_clip_pass(sp)) live = false;
+    if (prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
     smoothing_control(sp, color, live);
     if (v_psc.z > 0.0) {
         uint cnt = poly_smooth_count(ivec2(sp));
