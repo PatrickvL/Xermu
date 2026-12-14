@@ -228,7 +228,7 @@ int main() {
     if (!bad) {
         Pb q;
         std::vector<uint32_t> methods;
-        const uint32_t ranges[5][2] = {{0x0280, 0x0B00}, {0x1000, 0x1400}, {0x0C00, 0x0E00}, {0x17A0, 0x17C0}, {0x1E20, 0x1E40}};
+        const uint32_t ranges[6][2] = {{0x0280, 0x0B00}, {0x1000, 0x1400}, {0x0C00, 0x0E00}, {0x17A0, 0x17C4}, {0x1E20, 0x1E40}, {0x147C, 0x1500}};
         for (const auto& rg : ranges) for (uint32_t m = rg[0]; m < rg[1]; m += 4) methods.push_back(m);
         for (uint32_t t = 0; t < 4; ++t) methods.push_back(0x1B24 + t * 64);
         methods.push_back(0x1D78);

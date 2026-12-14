@@ -258,6 +258,8 @@ int main() {
             if (method >= 0x0C00u && method < 0x0E00u) return 872u + (method - 0x0C00u) / 4u;
             if (method >= 0x17A0u && method < 0x17C0u) return 1000u + (method - 0x17A0u) / 4u;
             if (method >= 0x1E20u && method < 0x1E40u) return 1008u + (method - 0x1E20u) / 4u;
+            if (method >= 0x17C0u && method < 0x17C4u) return 1016u;                      // (added: SET_LOGIC_OP)
+            if (method >= 0x147Cu && method < 0x1500u) return 1017u + (method - 0x147Cu) / 4u;   // (added: stipple)
             return 0xFFFFFFFFu;
         };
         const uint first = Xform::VSTATE_FIRST, n = Xform::VSTATE_REG_DWORDS, attr = Xform::VSTATE_CUR_ATTR;
@@ -275,7 +277,7 @@ int main() {
         }
         // (and no two old indices on one new dword: as many dwords as before)
         uint used = 0;
-        std::vector<bool> seen(1016u, false);
+        std::vector<bool> seen(1050u, false);
         for (uint i = 0; i < n; i++) {
             if (owner[i] == 0xFFFFFFFFu) continue;
             used++;
@@ -286,9 +288,10 @@ int main() {
         if (x.vstate_base(0u) + first != Xform::VSTATE_DW ||
             x.vstate_base(Xform::MAX_VSTATE - 1u) + first + n != Xform::VSTATE_CONST_DW ||
             x.vstate_base(1u) - x.vstate_base(0u) != n) bad++;
-        // (950 register dwords: 544 + 256 + 6 + 128 + 8 + 8; with the 64 of
-        // the current attributes, 1014 of the 1016 the old block had.)
-        if (bad || used != 950u) {
+        // (984 register dwords: 544 + 256 + 6 + 128 + 8 + 8 + 1 + 33; with the
+        // 64 of the current attributes, 1014 of the 1016 the old block had,
+        // then SET_LOGIC_OP and the stipple.)
+        if (bad || used != 984u) {
             std::printf("FAIL vertex state layout: %u bad, %u versioned methods, %u dwords\n", bad, versioned, used);
             g_fail++;
         }

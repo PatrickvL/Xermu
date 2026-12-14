@@ -354,7 +354,9 @@ CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [3
 // texture border colours, ZMIN_MAX_CONTROL and ANTI_ALIASING_CONTROL), the
 // back lights' colours 0x0C00..0x0E00 (128), the back scene ambient /
 // material 0x17A0..0x17C0 (8) and 0x1E20..0x1E40 (8,
-// SET_SPECULAR_PARAMS_BACK); a constant version the 192 vertex program
+// SET_SPECULAR_PARAMS_BACK), and two raster registers read per pixel: the
+// polygon stipple 0x147C..0x1500 (control and 32 pattern rows) and
+// SET_LOGIC_OP 0x17C0; a constant version the 192 vertex program
 // constants.  Each draw names the versions it uses (EXT_VSTATE).
 // A version's block is the method range 0x0280..0x1E40 itself, a dword per
 // method: the register of method m is dword m / 4 from the block's base
@@ -405,8 +407,9 @@ bool vstate_has(uint method) {
     return (method >= 0x0280u && method < 0x0B00u) || (method >= 0x1000u && method < 0x1400u) ||
            (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u) ||   // BORDER_COLOR[4]
            method == 0x1D78u || method == 0x1D7Cu ||                                 // ZMIN_MAX / AA_CONTROL
-           (method >= 0x0C00u && method < 0x0E00u) || (method >= 0x17A0u && method < 0x17C0u) ||
-           (method >= 0x1E20u && method < 0x1E40u);
+           (method >= 0x0C00u && method < 0x0E00u) || (method >= 0x17A0u && method < 0x17C4u) ||
+           (method >= 0x1E20u && method < 0x1E40u) ||
+           (method >= 0x147Cu && method < 0x1500u);                                  // STIPPLE_CONTROL, PATTERN[32]
 }
 // A versioned method register's dword from its version's vstate_base().
 uint vstate_index(uint method) { return method >> 2; }

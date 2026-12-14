@@ -417,6 +417,9 @@ uint snapshot_vstate() {
         copy4(dst + 0x0C00u / 4u, 0x0C00u / 4u, 128u / 4u);
         copy4(dst + 0x17A0u / 4u, 0x17A0u / 4u, 8u / 4u);
         copy4(dst + 0x1E20u / 4u, 0x1E20u / 4u, 8u / 4u);
+        gpu.data[dst + 0x17C0u / 4u] = pg_read(0x17C0u);                   // SET_LOGIC_OP
+        gpu.data[dst + 0x147Cu / 4u] = pg_read(0x147Cu);                   // STIPPLE_CONTROL
+        copy4(dst + 0x1480u / 4u, 0x1480u / 4u, 32u / 4u);                 // STIPPLE_PATTERN
         nr++;
         PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
