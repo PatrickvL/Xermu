@@ -39,7 +39,7 @@ uint32_t key(uint32_t mode, uint32_t fmt, uint32_t c0, uint32_t filt, unsigned s
     ds[DS_TEX_FILTER + stage] = filt;
     ext[EXT_SHADER_STAGES] = mode << (stage * 5u);
     ext[EXT_TEX_ADDRESS + stage] = am;
-    return xbox::nv2a_tex_stage_key(ds, ext, stage, host);
+    return systems::xbox::nv2a_tex_stage_key(ds, ext, stage, host);
 }
 
 // TEXTURE_FORMAT: colour format, dimensionality, levels, cube bit, log2 sizes 8x8x8.
@@ -153,7 +153,7 @@ void model() {
         // The lean pipeline's stages: none of the paths behind the flags it
         // forces off (TK_HAS_MODE_GENERIC, TK_HAS_FILT_GENERIC, TK_HAS_DEPTH,
         // TK_HAS_WIDE16).
-        const bool lean = xbox::nv2a_tex_lean_ok(k);
+        const bool lean = systems::xbox::nv2a_tex_lean_ok(k);
         if (lean) {
             ++g_lean;
             if (samples) ++g_lean_sampled;
@@ -210,7 +210,7 @@ void lean_words() {
         const uint32_t modes = 1u << (w & 7u), fmts = 1u << ((w >> 3) & 15u), filts = 1u << ((w >> 7) & 3u);
         const bool flags_off = (modes & 1u) == 0 && (filts & 1u) == 0 && (fmts & 0x41u) == 0 && (fmts & 0x05u) == 0;
         ++g_tests;
-        if (xbox::nv2a_tex_lean_ok(w) != flags_off) {
+        if (systems::xbox::nv2a_tex_lean_ok(w) != flags_off) {
             if (g_bad < 30) std::printf("FAIL lean word %03X: %d, flags off %d\n", w, int(!flags_off), int(flags_off));
             ++g_bad;
         }

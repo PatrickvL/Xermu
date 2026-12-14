@@ -4,13 +4,13 @@
 // The rules are the ones nxdk_low_level_nv2a_tests (abaire) checks on
 // hardware (RDI index / data, ctx-switch constants, the ptimer_alarm suite);
 // this test pins how Xermu models them, with no guest.
-#include "xbox/nv2a.hpp"
+#include "systems/microsoft/xbox/nv2a.hpp"
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_bad = 0;
 static void check(bool ok, const char* what) {

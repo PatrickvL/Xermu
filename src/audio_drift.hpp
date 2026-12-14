@@ -20,7 +20,7 @@
 // ---------------------------------------------------------------------------
 #include <algorithm>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct AudioDriftControl {
     double target = 0.5;          // wanted fill (fraction of the ring)
@@ -44,4 +44,4 @@ struct AudioDriftControl {
     void reset() { avg = target; integral = 0.0; ratio = 1.0; }
 };
 
-} // namespace xbox
+} // namespace systems::xbox

@@ -6,7 +6,7 @@
 //     the CPU's run (request_exit);
 //   - a disc swap: tray open, AtaDevice::open_disc(new image), tray closed
 //     -> TRAY_STATE 0x60 and UNIT ATTENTION 28/00 once at the drive.
-#include "xbox/setup.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -17,7 +17,7 @@ namespace {
 int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
-using namespace xbox;
+using namespace systems::xbox;
 
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();

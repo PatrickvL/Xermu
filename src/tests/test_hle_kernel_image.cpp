@@ -1,11 +1,11 @@
-// test_hle_kernel_image.cpp — the HLE kernel image (src/xbox/hle/
+// test_hle_kernel_image.cpp — the HLE kernel image (src/systems/microsoft/xbox/hle/
 // kernel_image.hpp): guest code finds a PE image at 0x80010000 whose export
 // directory leads to the kernel data, kernel patches are reported once per
 // function and take effect, stores to the data exports stay silent, and the
 // HLE heap never hands out the image's RAM or the frames under its
 // contiguous view.  Both memory modes.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/kernel_image.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/kernel_image.hpp"
 
 #include <cstdio>
 #include <cstring>

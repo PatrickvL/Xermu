@@ -60,7 +60,7 @@ void test_watch_sources() {
     std::printf("watch_sources: vertex arrays and the batch's surfaces\n");
     std::vector<uint32_t> state(STATE_BYTES / 4);
     Watch w;
-    xbox::Nv2aTexCache c;
+    systems::xbox::Nv2aTexCache c;
     c.ram_watch.watch_gpu = Watch::record;
     c.ram_watch.user = &w;
 
@@ -280,11 +280,11 @@ void test_write_back_changed() {
     std::vector<uint8_t> want = ram;
     want[0x1010] = 0xAA;
     std::memset(&want[0x3000], 0x55, 16);
-    xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
+    systems::xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
     check(ram == want, "the GPU's bytes in RAM, the guest's stores kept");
     check(ref == mirror, "the reference follows the mirror");
     ram[0x1010] = 0x03;                          // the guest again; the GPU wrote nothing since
-    xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
+    systems::xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
     check(ram[0x1010] == 0x03, "a byte written back once is not written again");
 }
 

@@ -35,7 +35,7 @@
 #pragma warning(disable : 4146)
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 using namespace glsl;
 using uint = uint32_t;
@@ -128,10 +128,10 @@ void attributes(uint draw, const vec4* v, uint n) {
     }
 }
 } // namespace
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    using namespace xbox;
+    using namespace systems::xbox;
     g_state[Xform::CTL_RAM_SIZE] = uint(g_ram.size() * 4u);
     const uint ext = Xform::DRAW_EXT_DW;   // draw 0's extension block
     const uint dsb = Xform::DRAW_STATE_DW;  // draw 0's state block

@@ -6,8 +6,8 @@
 // PGRAPH state shadow captures the correct values.
 // ---------------------------------------------------------------------------
 
-#include "xbox/nv2a.hpp"
-#include "xbox/pgraph.hpp"
+#include "systems/microsoft/xbox/nv2a.hpp"
+#include "systems/microsoft/xbox/pgraph.hpp"
 #include <cstdio>
 #include <memory>
 #include <cstdlib>
@@ -37,7 +37,7 @@ static uint32_t pb_ni(uint32_t method, uint32_t subchan, uint32_t count) {
 // shadow) is fed here from the same push buffer, as tick_fifo used to:
 // method byte offset, incremented per data dword unless NON_INCREASING.
 static void dispatch_pushbuffer(const uint8_t* ram, uint32_t begin, uint32_t end,
-                                xbox::PgraphState& pg) {
+                                systems::xbox::PgraphState& pg) {
     for (uint32_t p = begin; p + 4 <= end; ) {
         uint32_t hdr;
         memcpy(&hdr, ram + p, 4);
@@ -50,14 +50,14 @@ static void dispatch_pushbuffer(const uint8_t* ram, uint32_t begin, uint32_t end
         for (uint32_t i = 0; i < count && p + 4 <= end; ++i, p += 4) {
             uint32_t data;
             memcpy(&data, ram + p, 4);
-            xbox::pgraph_method_handler(&pg, subchan, non_inc ? method : method + i * 4, data);
+            systems::xbox::pgraph_method_handler(&pg, subchan, non_inc ? method : method + i * 4, data);
         }
     }
 }
 
 int main() {
-    using namespace xbox;
-    using namespace xbox::nv097;
+    using namespace systems::xbox;
+    using namespace systems::xbox::nv097;
 
     // Set up NV2A state + PGRAPH state shadow.
     auto* nv2a_ptr = new Nv2aState();

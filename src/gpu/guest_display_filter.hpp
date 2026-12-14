@@ -27,7 +27,7 @@
 
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct GuestDisplayFilter {
     bool    valid = false;        // decoded from a Conexant encoder
@@ -63,4 +63,4 @@ inline GuestDisplayFilter decode_conexant_display_filter(const uint8_t regs[256]
     return f;
 }
 
-}  // namespace xbox
+}  // namespace systems::xbox

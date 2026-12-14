@@ -13,7 +13,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct Nv2aFetchSource;   // nv2a_fetch.hpp
 
@@ -139,4 +139,4 @@ private:
     bool shadow_valid = false;
 };
 
-} // namespace xbox
+} // namespace systems::xbox

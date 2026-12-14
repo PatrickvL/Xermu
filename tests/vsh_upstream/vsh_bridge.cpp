@@ -35,7 +35,7 @@ extern "C" {
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 using namespace glsl;
 using uint = uint32_t;
@@ -208,7 +208,7 @@ vec4 load4(const float* p) { return vec4(p[0], p[1], p[2], p[3]); }
 void store4(float* p, vec4 v) { p[0] = v.x; p[1] = v.y; p[2] = v.z; p[3] = v.w; }
 
 } // namespace
-} // namespace xbox
+} // namespace systems::xbox
 
 // The encoding has one input index and one constant index per instruction
 // (upstream's own parser reads them the same way), so an op whose operands
@@ -260,7 +260,7 @@ void split_constants(const Nv2aVshStep& s, std::vector<Nv2aVshStep>* out) {
         oo->inputs[i].type = NV2ART_TEMPORARY;
         oo->inputs[i].index = uint32_t(spare);
         oo->inputs[i].is_relative = false;
-        xbox::g_split_count++;
+        systems::xbox::g_split_count++;
     }
     out->push_back(op);
 }
@@ -282,15 +282,15 @@ void io_setup() {
     if (g_replay == nullptr && getenv("VSH_REPLAY")) std::abort();
 }
 
-void put4(uint32_t* dst, xbox::glsl::vec4 v) {
+void put4(uint32_t* dst, systems::xbox::glsl::vec4 v) {
     float f[4] = {v.x, v.y, v.z, v.w};
     memcpy(dst, f, sizeof f);
 }
 void get4(const uint32_t* src, float* dst) { memcpy(dst, src, 4 * sizeof(float)); }
 
 extern "C" void nv2a_vsh_emu_execute(Nv2aVshExecutionState* state, const Nv2aVshProgram* program) {
-    using namespace xbox;
-    using xbox::glsl::vec4;
+    using namespace systems::xbox;
+    using systems::xbox::glsl::vec4;
     io_setup();
     Vsh& v = vm();
     std::vector<Nv2aVshStep> steps;
@@ -380,7 +380,7 @@ struct Report {
         if (g_record) fclose(g_record);
         if (g_replay)
             std::fprintf(stderr, "vsh_bridge: %u calls replayed, %u differ from the C++ run (%u words); %u split constants\n",
-                         g_calls, g_mismatched_calls, g_mismatched_words, xbox::g_split_count);
+                         g_calls, g_mismatched_calls, g_mismatched_words, systems::xbox::g_split_count);
     }
 } g_report;
 } // namespace

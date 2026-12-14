@@ -17,7 +17,7 @@
 
 #include "nv2a_texdecode_cpp.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 
 // Draw state snapshot / extension record fields (nv2a_common.glsl).
@@ -1794,4 +1794,4 @@ void Nv2aTexCache::end_batch() {
     if (!slots_active) table[0] = 0;
 }
 
-} // namespace xbox
+} // namespace systems::xbox

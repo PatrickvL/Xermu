@@ -4,7 +4,7 @@
 // dispatcher object types and the layouts of the kernel structures titles
 // and the kernel share (as xboxkrnl.exe has them, 32-bit).
 //
-// No dependency on the emulator: the HLE kernel (src/xbox/hle) and a kernel
+// No dependency on the emulator: the HLE kernel (src/systems/microsoft/xbox/hle) and a kernel
 // running in the guest can both use these.
 //
 // Names that <windows.h> may define as macros are avoided: the status codes

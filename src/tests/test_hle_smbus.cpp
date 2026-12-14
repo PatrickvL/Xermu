@@ -1,11 +1,11 @@
 // test_hle_smbus.cpp — HalReadSMBusValue/HalWriteSMBusValue under the HLE
-// (hle_smbus_transact in src/xbox/hle/hle_kernel.hpp) reach the SMBus device
+// (hle_smbus_transact in src/systems/microsoft/xbox/hle/hle_kernel.hpp) reach the SMBus device
 // model: the SMC's version and scratch register, EEPROM bytes, the video
 // encoder's registers by byte and word, and no acknowledge from an encoder
 // that is not on the board.  The SMC's DVD tray and events as the HLE
 // kernel takes them, the AV capabilities and saved user settings.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -17,8 +17,8 @@ static int g_failures = 0;
 
 int main() {
     constexpr uint32_t OK = 0, NO_DEVICE = 0xC0000185u;
-    xbox::SmbusState s;
-    s.encoder.part = xbox::VideoEncoder::Conexant;
+    systems::xbox::SmbusState s;
+    s.encoder.part = systems::xbox::VideoEncoder::Conexant;
     s.eeprom.data[0x58] = 0x42;
     uint32_t v = 0;
 
@@ -62,8 +62,8 @@ int main() {
     // (hle_av_encoder_option), as nboxkrnl's AvpSetFlickerFilter /
     // AvpSetLumaFilter.
     {
-        xbox::SmbusState e;
-        e.encoder.part = xbox::VideoEncoder::Conexant;
+        systems::xbox::SmbusState e;
+        e.encoder.part = systems::xbox::VideoEncoder::Conexant;
         e.encoder.regs[0xC8] = 0x80 | 0x3F;                                    // DIS_YLPF + old levels
         hle_av_encoder_option(&e, 11, 0);
         CHECK(e.encoder.regs[0xC8] == 0xFF);                                  // DIS_FFILT set, rest kept
@@ -81,8 +81,8 @@ int main() {
         CHECK(e.encoder.regs[0x96] == 0x1A);                                  // chroma bypass, LPF1
         hle_av_encoder_option(&e, 14, 0);
         CHECK(e.encoder.regs[0x96] == 0x0A);
-        xbox::SmbusState f;                                                   // Focus: nothing written
-        f.encoder.part = xbox::VideoEncoder::Focus;
+        systems::xbox::SmbusState f;                                                   // Focus: nothing written
+        f.encoder.part = systems::xbox::VideoEncoder::Focus;
         f.encoder.regs[0xC8] = 0x12;
         hle_av_encoder_option(&f, 11, 0);
         CHECK(f.encoder.regs[0xC8] == 0x12);
@@ -91,7 +91,7 @@ int main() {
     // The DVD tray (HalReadSMCTrayState's hle_smc_tray_state): open 0x10,
     // closed without a disc 0x40, closed with one 0x60.
     {
-        xbox::SmbusState t;
+        systems::xbox::SmbusState t;
         bool disc = true;
         t.smc.disc_present = [](void* u) { return *static_cast<bool*>(u); };
         t.smc.tray_user = &disc;
@@ -137,9 +137,9 @@ int main() {
         hle_save_user_setting(heap, 0x34, 0x00020000u | 0x0000FFFFu);          // 720p, junk in the pack/standard bits
         CHECK(hle_av_capabilities(heap, 1) == (4u | 0x00400100u | 0x00020000u | 0xF000u));
         uint32_t vf = 0, sum = 0;
-        memcpy(&vf, t.eeprom.data + xbox::XboxEeprom::USER + 0x34, 4);
-        memcpy(&sum, t.eeprom.data + xbox::XboxEeprom::USER, 4);
-        CHECK(vf == 0x0002FFFFu && sum == xbox::XboxEeprom::checksum(t.eeprom.data + xbox::XboxEeprom::USER + 4, 0x5C));
+        memcpy(&vf, t.eeprom.data + systems::xbox::XboxEeprom::USER + 0x34, 4);
+        memcpy(&sum, t.eeprom.data + systems::xbox::XboxEeprom::USER, 4);
+        CHECK(vf == 0x0002FFFFu && sum == systems::xbox::XboxEeprom::checksum(t.eeprom.data + systems::xbox::XboxEeprom::USER + 4, 0x5C));
         // AvSetDisplayMode: 720p / 1080i only on the HDTV or VGA pack
         // (pitch / bytes per pixel >= 1280), as oxkrnl.
         CHECK(!hle_av_mode_refused(heap, 1, 0x12, 1280 * 4));                 // HDTV pack, 720p 32-bit
@@ -150,12 +150,12 @@ int main() {
         CHECK(!hle_av_mode_refused(heap, 6, 0x11, 1280 * 2 / 2));             // 640 wide at 2 bytes
         // A mode sets the scan-out; mode 0 (AV_MODE_OFF, Dead or Alive 3's
         // D3D) keeps it and moves only the frame buffer.
-        auto nv = std::make_unique<xbox::Nv2aState>();
+        auto nv = std::make_unique<systems::xbox::Nv2aState>();
         heap.nv2a_ptr = nv.get();
         hle_av_set_display_mode(heap, 1, 0x0802020Eu, 0x12, 640 * 4, 0x02E54000u);
         hle_av_set_display_mode(heap, 1, 0, 0, 0, 0x02F00000u);
         CHECK(nv->av_mode == 0x0802020Eu && nv->av_format == 0x12 && nv->av_pitch == 640 * 4);
-        CHECK(nv->pcrtc_regs[xbox::pcrtc::START / 4] == 0x02F00000u);
+        CHECK(nv->pcrtc_regs[systems::xbox::pcrtc::START / 4] == 0x02F00000u);
         heap.nv2a_ptr = nullptr;
         uint8_t user[0x60];
         hle_user_settings(heap, user);

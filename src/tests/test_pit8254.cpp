@@ -3,13 +3,13 @@
 // effects, the count latch, the read-back command, BCD counting, port 0x61
 // (channel 2 gate and OUT), IRQ 0 on OUT 0's rising edges, and the fast
 // path (advancing many clocks at once) against clocking one at a time.
-#include "xbox/misc_io.hpp"
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/misc_io.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 #include "chip/io/i8259.hpp"
 
 #include <cstdio>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

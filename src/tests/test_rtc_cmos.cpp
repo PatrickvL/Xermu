@@ -5,14 +5,14 @@
 // time registers; the periodic rate taps the divider chain) and to the Xbox
 // (century in register 0x7F).  Plus: the guest kernel's stall calibration,
 // periodic accuracy, long gaps, and lazy against per-tick evaluation.
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 #include "chip/io/i8259.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

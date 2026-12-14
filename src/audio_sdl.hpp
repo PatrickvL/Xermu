@@ -27,8 +27,8 @@
 // whatever SDL or the platform's mixer would do.
 // ---------------------------------------------------------------------------
 #include "audio_drift.hpp"
-#include "xbox/audio_sink.hpp"
-#include "xbox/surround_tap.hpp"
+#include "systems/microsoft/xbox/audio_sink.hpp"
+#include "systems/microsoft/xbox/surround_tap.hpp"
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <algorithm>
@@ -38,7 +38,7 @@
 #include <string>
 #include <vector>
 
-class SdlAudioSink final : public xbox::AudioSink {
+class SdlAudioSink final : public systems::xbox::AudioSink {
 public:
     // `ring_ms`: how much audio the ring holds (the most latency it adds).
     explicit SdlAudioSink(SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, uint32_t ring_ms = 120,
@@ -177,7 +177,7 @@ public:
             int16_t conv[256 * 6];
             for (uint32_t done = 0; done < frames;) {
                 const uint32_t n = frames - done < 256 ? frames - done : 256;
-                xbox::to_host_layout(samples + done * channels, channels, conv, host_channels_, n);
+                systems::xbox::to_host_layout(samples + done * channels, channels, conv, host_channels_, n);
                 push(conv, n, rate, host_channels_);
                 done += n;
             }
@@ -298,7 +298,7 @@ private:
     SDL_AudioDeviceID device_ = 0;
     SDL_AudioStream* stream_ = nullptr;
     bool             subsystem_ = false;
-    xbox::AudioDriftControl drift_;                     // CPU thread (push)
+    systems::xbox::AudioDriftControl drift_;                     // CPU thread (push)
     double           ratio_set_ = 1.0;
     uint32_t         ring_ms_;
     uint32_t         rate_ = 48000, channels_ = 2;   // the current input format (CPU thread)

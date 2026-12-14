@@ -39,7 +39,7 @@ log shows one `[patch]` line per patch, saying whether it was applied or why
 not. Read the author's notes (`show`): many patches are marked untested, and
 some 720p patches need the 128 MB RAM setting.
 
-Formats: Jay's Magic Patch (.JMP), IPS and BPS (`src/xbox/hle/game_patches.hpp`).
+Formats: Jay's Magic Patch (.JMP), IPS and BPS (`src/systems/microsoft/xbox/hle/game_patches.hpp`).
 A BPS patch checks itself through the CRC32s of its source and target. An IPS
 patch carries no check at all, so it applies only to the title it was enabled
 for (`| title=XXXXXXXX` in enabled.txt; the UI adds it), and the UI marks it

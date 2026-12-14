@@ -1,8 +1,8 @@
 // library.cpp — title library scan and search (see library.hpp).
 #include "frontend/library.hpp"
 #include "frontend/paths.hpp"
-#include "xbox/hle/ucs2.hpp"
-#include "xbox/hle/xiso.hpp"
+#include "systems/microsoft/xbox/hle/ucs2.hpp"
+#include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "vfs/disc.hpp"
 #include "vfs/formats.hpp"
 

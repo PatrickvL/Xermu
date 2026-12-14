@@ -12,13 +12,13 @@
 // and the stereo downmix for devices without six channels.
 // ---------------------------------------------------------------------------
 #include "audio_drift.hpp"
-#include "xbox/surround_tap.hpp"
+#include "systems/microsoft/xbox/surround_tap.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_pass = 0, g_fail = 0;
 #define CHECK(cond, ...) do { \

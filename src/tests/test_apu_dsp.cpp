@@ -10,8 +10,8 @@
 // against frames run inline.
 // ---------------------------------------------------------------------------
 
-#include "xbox/apu.hpp"
-#include "xbox/apu_dsp.hpp"
+#include "systems/microsoft/xbox/apu.hpp"
+#include "systems/microsoft/xbox/apu_dsp.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,8 +21,8 @@
 #include <string>
 #include <vector>
 
-using namespace xbox;
-using namespace xbox::dsp56k;
+using namespace systems::xbox;
+using namespace systems::xbox::dsp56k;
 
 static int g_pass = 0;
 static int g_fail = 0;

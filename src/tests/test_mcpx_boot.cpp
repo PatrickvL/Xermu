@@ -1,4 +1,4 @@
-// test_mcpx_boot.cpp — the MCPX boot model (src/xbox/mcpx_boot.hpp): every
+// test_mcpx_boot.cpp — the MCPX boot model (src/systems/microsoft/xbox/mcpx_boot.hpp): every
 // X-code opcode against a recording bus (chaining, jump offsets, the ROM
 // control mask, unknown codes, the step limit), and an LLE boot of an open
 // BIOS image built here: X-codes that move the NV2A's BAR0 and use it, poke
@@ -6,8 +6,8 @@
 // offset 0x1000 writes RAM and halts.  With XERMU_TEST_CROMWELL set to a
 // Cromwell image, its X-codes must run to the end and execution must reach
 // Cromwell's main program in RAM (0x03A00000).
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/mcpx_boot.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/mcpx_boot.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

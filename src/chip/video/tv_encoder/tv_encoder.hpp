@@ -16,7 +16,7 @@ struct TvEncoder {
     VideoEncoder part = VideoEncoder::Conexant;
     uint8_t regs[256] = {};
     uint8_t ptr = 0;    // the register a receive byte reads next
-    // Called after the guest writes registers (setup.hpp: the refresh rate
+    // Called after the guest writes registers (xbox_system.hpp: the refresh rate
     // follows the encoder's timing).
     void (*written)(void* user) = nullptr;
     void* written_user = nullptr;

@@ -21,7 +21,7 @@
 // With a case number, only that case runs, with the cores' diagnostics.
 // ---------------------------------------------------------------------------
 
-#include "xbox/apu_dsp.hpp"
+#include "systems/microsoft/xbox/apu_dsp.hpp"
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -32,8 +32,8 @@
 #include <sys/sysctl.h>
 #endif
 
-using namespace xbox;
-using namespace xbox::dsp56k;
+using namespace systems::xbox;
+using namespace systems::xbox::dsp56k;
 
 namespace {
 

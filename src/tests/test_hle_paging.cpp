@@ -6,9 +6,9 @@
 // store to a mapped code page is not a page fault.  And a reservation the HLE cannot place at
 // its requested address keeps that address's offset in its 4 MiB span.
 
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
-#include "xbox/hle/hle_paging.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/hle/hle_paging.hpp"
 
 #include <cstdio>
 #include <cstring>

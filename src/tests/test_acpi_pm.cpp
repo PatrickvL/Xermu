@@ -4,13 +4,13 @@
 // bit 31 changing, and a PM-timer-against-PIT rate check in the way Linux's
 // verify_pmtmr_rate does it (PIT channel 2, mode 0, gated and read through
 // port 0x61; a 50 ms count).
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 #include "chip/io/i8259.hpp"
-#include "xbox/misc_io.hpp"
+#include "systems/microsoft/xbox/misc_io.hpp"
 
 #include <cstdio>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

@@ -30,7 +30,7 @@
 // with its default step size: a b x y black white lt rt up down left right
 // start back lthumb rthumb; repeatable.
 
-#include "xbox/xkernel_boot.hpp"
+#include "systems/microsoft/xbox/xkernel_boot.hpp"
 #include "../../oxkrnl/include/xboxkrnl/xbe.h"
 #include <algorithm>
 #include <cstdio>
@@ -367,7 +367,7 @@ int main(int argc, char** argv) {
     uint32_t expect_frames = 0, ram_mb = 0, tlb_entries = 0;
     long long boot_unix = 0;   // --boot-time
     const char* ram_dump = nullptr;   // --ram-dump
-    xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
+    systems::xbox::VideoEncoder encoder = systems::xbox::VideoEncoder::Conexant;
     std::vector<Press> presses;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
@@ -405,9 +405,9 @@ int main(int argc, char** argv) {
         }
         else if (!strcmp(argv[i], "--encoder") && i + 1 < argc) {
             const char* e = argv[++i];
-            if (!strcmp(e, "focus")) encoder = xbox::VideoEncoder::Focus;
-            else if (!strcmp(e, "xcalibur")) encoder = xbox::VideoEncoder::Xcalibur;
-            else encoder = xbox::VideoEncoder::Conexant;
+            if (!strcmp(e, "focus")) encoder = systems::xbox::VideoEncoder::Focus;
+            else if (!strcmp(e, "xcalibur")) encoder = systems::xbox::VideoEncoder::Xcalibur;
+            else encoder = systems::xbox::VideoEncoder::Conexant;
         }
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] [--device-ticks N] "
@@ -458,14 +458,14 @@ int main(int argc, char** argv) {
     }
     g_echo = true;
 
-    xbox::XboxSystem sys;
-    xbox::BootConfig cfg;
+    systems::xbox::XboxSystem sys;
+    systems::xbox::BootConfig cfg;
     cfg.kernel_path = kernel;
     cfg.xbe_path = xbe;
     cfg.dvd_path = dvd;
     cfg.options.video_encoder = encoder;
     cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
-    if (!xbox::boot_xkernel(sys, cfg)) return 1;
+    if (!systems::xbox::boot_xkernel(sys, cfg)) return 1;
     // (A/B timing of the soft TLB size from one binary.)
     if (tlb_entries) sys.exec->set_tlb_entries(tlb_entries);
     sys.hw->uart.sink = uart_sink;
@@ -475,7 +475,7 @@ int main(int argc, char** argv) {
         sys.hw->cmos.set_boot_time(uint64_t(boot_unix + 11644473600ll) * 10'000'000ull);
     std::vector<uint8_t> fatx_disk, dvd_disc, second_disc;
     int swap_step = 0;   // the self-test's disc swap: 0 waiting, 1 tray opening, 2 done
-    xbox::XkernelDisk title_disk;
+    systems::xbox::XkernelDisk title_disk;
     if (selftest) {   // XkBootInfo at EBX
         XkBootInfo bi;
         const uint32_t info = sys.exec->ctx.gp[GP_EBX];
@@ -489,11 +489,11 @@ int main(int argc, char** argv) {
         bi.flags |= XK_BOOT_HAVE_KEYS;
         memcpy(sys.exec->ram + info, &bi, sizeof bi);
         uint8_t* ee = sys.hw->smbus.eeprom.data;
-        for (int i = 0; i < 8; ++i) ee[xbox::XboxEeprom::CONFOUNDER + i] = (uint8_t)(0x31 * i + 7);
-        for (int i = 0; i < 16; ++i) ee[xbox::XboxEeprom::HDD_KEY + i] = (uint8_t)(0xA0 + i);
+        for (int i = 0; i < 8; ++i) ee[systems::xbox::XboxEeprom::CONFOUNDER + i] = (uint8_t)(0x31 * i + 7);
+        for (int i = 0; i < 16; ++i) ee[systems::xbox::XboxEeprom::HDD_KEY + i] = (uint8_t)(0xA0 + i);
         const uint32_t japan = 2;
-        memcpy(ee + xbox::XboxEeprom::GAME_REGION, &japan, 4);
-        xbox::XboxEeprom::encrypt_security(ee, test_key);
+        memcpy(ee + systems::xbox::XboxEeprom::GAME_REGION, &japan, 4);
+        systems::xbox::XboxEeprom::encrypt_security(ee, test_key);
         expect.push_back("[hal] EEPROM security section decrypted: game region 00000002");
 
         // Attach a FATX disk for the file-system self-test.
@@ -506,9 +506,9 @@ int main(int argc, char** argv) {
         second_disc = make_xdvdfs_disc("Second disc!!!\n");   // for the disc swap test
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
-        title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+        title_disk = systems::xbox::xkernel_title_disk(systems::xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         if (!cfg.xbe_path.empty() &&
-            !xbox::xkernel_disk_put_launch_files(title_disk, cfg.xbe_path, [](const char* m) { printf("%s\n", m); })) {
+            !systems::xbox::xkernel_disk_put_launch_files(title_disk, cfg.xbe_path, [](const char* m) { printf("%s\n", m); })) {
             printf("[test] FAIL: the hard disk files could not be placed\n");
             return 1;
         }
@@ -589,8 +589,8 @@ int main(int argc, char** argv) {
     uint32_t pramin_mismatch = 0, pramin_first = 0;
     if (expect_frames) {
         auto& nv = sys.hw->nv2a;
-        for (uint32_t off = 0; off < xbox::Nv2aState::PRAMIN_SIZE; off += 4) {
-            const uint32_t window = xbox::nv2a_read(xbox::NV2A_BASE + 0x700000 + off, 4, &nv);
+        for (uint32_t off = 0; off < systems::xbox::Nv2aState::PRAMIN_SIZE; off += 4) {
+            const uint32_t window = systems::xbox::nv2a_read(systems::xbox::NV2A_BASE + 0x700000 + off, 4, &nv);
             if (window != nv.pramin_gpu_read32(off) && !pramin_mismatch++) pramin_first = off;
         }
     }
@@ -601,13 +601,13 @@ int main(int argc, char** argv) {
         // trap or FLIP_STALL, a lost interrupt).
         const auto& nv = sys.hw->nv2a;
         const auto& pic = sys.hw->pic;
-        namespace pf = xbox::pfifo;
-        namespace pg = xbox::pgraph_ctl;
+        namespace pf = systems::xbox::pfifo;
+        namespace pg = systems::xbox::pgraph_ctl;
         printf("[test] PMC INTR %08X EN %08X; PGRAPH INTR %08X EN %08X FIFO %08X SURFACE %08X; PCRTC INTR %08X EN "
                "%08X; trap pending %d\n",
-               nv.pmc_regs[xbox::pmc::INTR_0 / 4], nv.pmc_regs[xbox::pmc::INTR_EN / 4], nv.pgraph_regs[pg::INTR / 4],
+               nv.pmc_regs[systems::xbox::pmc::INTR_0 / 4], nv.pmc_regs[systems::xbox::pmc::INTR_EN / 4], nv.pgraph_regs[pg::INTR / 4],
                nv.pgraph_regs[pg::INTR_EN / 4], nv.pgraph_regs[pg::FIFO / 4], nv.pgraph_regs[pg::SURFACE / 4],
-               nv.pcrtc_regs[xbox::pcrtc::INTR / 4], nv.pcrtc_regs[xbox::pcrtc::INTR_EN / 4], nv.pgraph_trap_pending);
+               nv.pcrtc_regs[systems::xbox::pcrtc::INTR / 4], nv.pcrtc_regs[systems::xbox::pcrtc::INTR_EN / 4], nv.pgraph_trap_pending);
         printf("[test] CACHE1 PUSH0 %08X DMA_PUSH %08X GET %08X PUT %08X; run left %u; %u methods\n",
                nv.pfifo_regs[pf::CACHE1_PUSH0 / 4], nv.pfifo_regs[pf::CACHE1_DMA_PUSH / 4],
                nv.pfifo_regs[pf::CACHE1_DMA_GET / 4], nv.pfifo_regs[pf::CACHE1_DMA_PUT / 4], nv.fifo_run.left,

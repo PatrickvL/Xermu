@@ -299,7 +299,7 @@ struct Executor {
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
 
-    // Device events (src/xbox/device_events.hpp): device threads publish
+    // Device events (src/systems/microsoft/xbox/device_events.hpp): device threads publish
     // guest-visible results that the CPU thread commits.  After
     // signal_device_events() (any thread) the run loop calls
     // device_commit_fn at its next trace boundary, before it checks for
@@ -888,7 +888,7 @@ struct Executor {
     // run loop calls gpu_flush, then the store runs again and lifts the
     // watch as usual.  gpu_flush_wanted runs in the fault handler: it only
     // reads.  REP MOVS / STOS (gpu_flush_before_store), HLE host writes
-    // (prepare_host_write) and the IDE's DMA (setup.hpp) run the flush
+    // (prepare_host_write) and the IDE's DMA (xbox_system.hpp) run the flush
     // first; device threads (the APU, NVNet) have no CPU-thread point to
     // run the pusher at, so their writes only lift the watch.
     bool (*gpu_flush_wanted)(void* user) = nullptr;

@@ -11,7 +11,7 @@
 //   - the TV encoder's field (ACPI GPIO 0x80C0 bit 5) changes with every
 //     vblank and holds between them.
 // The ticks are driven by hand (hw_tick_callback), as the run loop does.
-#include "xbox/setup.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -31,32 +31,32 @@ void check(bool ok, const char* what) {
 
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();
-    std::unique_ptr<xbox::XboxHardware> hw;
-    explicit Machine(xbox::VideoStandard vs = xbox::VideoStandard::Auto, bool pal60 = false) {
-        xbox::XboxOptions opts;
+    std::unique_ptr<systems::xbox::XboxHardware> hw;
+    explicit Machine(systems::xbox::VideoStandard vs = systems::xbox::VideoStandard::Auto, bool pal60 = false) {
+        systems::xbox::XboxOptions opts;
         opts.device_threads = false;   // deterministic
         opts.video_standard = vs;
         opts.pal60 = pal60;
-        hw.reset(xbox::xbox_setup(*exec, opts));
+        hw.reset(systems::xbox::xbox_setup(*exec, opts));
     }
     ~Machine() {
         if (hw) hw->stop_device_threads();
         exec->destroy();
     }
     uint32_t pm_timer() { return exec->io_read(0x8008, 4); }
-    void ticks(uint64_t n) { for (uint64_t i = 0; i < n; ++i) xbox::hw_tick_callback(hw.get()); }
+    void ticks(uint64_t n) { for (uint64_t i = 0; i < n; ++i) systems::xbox::hw_tick_callback(hw.get()); }
 };
 
 void test_pm_timer_rate() {
     std::printf("ACPI PM timer\n");
     Machine m;
     const uint32_t t0 = m.pm_timer();
-    m.ticks(xbox::DEVICE_TICKS_PER_SECOND);
+    m.ticks(systems::xbox::DEVICE_TICKS_PER_SECOND);
     const uint32_t one_second = m.pm_timer() - t0;
     char what[96];
     std::snprintf(what, sizeof what, "one second of device time: %u ticks (3,375,000)", one_second);
     check(one_second == 3'375'000, what);
-    m.ticks(xbox::DEVICE_TICKS_PER_SECOND / 100);
+    m.ticks(systems::xbox::DEVICE_TICKS_PER_SECOND / 100);
     const uint32_t ten_ms = m.pm_timer() - t0 - one_second;
     std::snprintf(what, sizeof what, "10 ms of device time: %u ticks (33,750)", ten_ms);
     check(ten_ms == 33'750, what);
@@ -64,13 +64,13 @@ void test_pm_timer_rate() {
 
 void test_pit_rate() {
     std::printf("PIT input clock\n");
-    const uint64_t ten_ms = xbox::device_time_cycles(xbox::DEVICE_TICKS_PER_SECOND / 100,
-                                                     xbox::PitState::PIT_HZ);
+    const uint64_t ten_ms = systems::xbox::device_time_cycles(systems::xbox::DEVICE_TICKS_PER_SECOND / 100,
+                                                     systems::xbox::PitState::PIT_HZ);
     char what[96];
     std::snprintf(what, sizeof what, "10 ms of device time: %llu PIT cycles (11,250)",
                   (unsigned long long)ten_ms);
     check(ten_ms == 11'250, what);
-    const uint64_t one_s = xbox::device_time_cycles(xbox::DEVICE_TICKS_PER_SECOND, xbox::PitState::PIT_HZ);
+    const uint64_t one_s = systems::xbox::device_time_cycles(systems::xbox::DEVICE_TICKS_PER_SECOND, systems::xbox::PitState::PIT_HZ);
     std::snprintf(what, sizeof what, "one second of device time: %llu PIT cycles (1,125,000)",
                   (unsigned long long)one_s);
     check(one_s == 1'125'000, what);
@@ -96,7 +96,7 @@ void test_pm_timer_against_pit() {
     const uint64_t period = next_irq0();
     const uint32_t b = m.pm_timer();
     int periods = 0;
-    for (uint64_t n = 0; n < xbox::DEVICE_TICKS_PER_SECOND;) { n += next_irq0(); ++periods; }
+    for (uint64_t n = 0; n < systems::xbox::DEVICE_TICKS_PER_SECOND;) { n += next_irq0(); ++periods; }
     char what[96];
     std::snprintf(what, sizeof what, "PM ticks per PIT period: %u (33,750; a device tick is ~4.7)", b - a);
     check(b - a >= 33'745 && b - a <= 33'755, what);
@@ -114,7 +114,7 @@ void test_realtime_pacing() {
     using clock = std::chrono::steady_clock;
     std::printf("Real-time pacing\n");
     Machine m;
-    xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);
+    systems::xbox::RealtimePacer pacer(systems::xbox::DEVICE_TICKS_PER_SECOND);
     m.hw->realtime = &pacer;
     const uint64_t t0 = m.hw->device_time;
     // Start the pacer at the test's own baseline: left to its first pace()
@@ -122,13 +122,13 @@ void test_realtime_pacing() {
     // here includes that offset.
     pacer.reset(t0);
     const auto w0 = clock::now();
-    constexpr uint64_t kTicks = xbox::DEVICE_TICKS_PER_SECOND / 5;   // 200 ms of device time
+    constexpr uint64_t kTicks = systems::xbox::DEVICE_TICKS_PER_SECOND / 5;   // 200 ms of device time
     double max_lead_ms = -1e9;
     for (uint64_t i = 0; i < kTicks; ++i) {
-        if (i % 2) xbox::hw_tick_callback(m.hw.get());
-        else xbox::hw_tick_burst_callback(m.hw.get());
+        if (i % 2) systems::xbox::hw_tick_callback(m.hw.get());
+        else systems::xbox::hw_tick_burst_callback(m.hw.get());
         if (i % 256 == 0) {
-            const double guest_ms = double(m.hw->device_time - t0) * 1e3 / xbox::DEVICE_TICKS_PER_SECOND;
+            const double guest_ms = double(m.hw->device_time - t0) * 1e3 / systems::xbox::DEVICE_TICKS_PER_SECOND;
             const double wall_ms = std::chrono::duration<double, std::milli>(clock::now() - w0).count();
             max_lead_ms = std::max(max_lead_ms, guest_ms - wall_ms);
         }
@@ -151,8 +151,8 @@ void test_realtime_pacing() {
 // Vblanks in one second of device time.
 uint32_t vblanks_per_second(Machine& m) {
     uint32_t n = 0;
-    for (uint32_t i = 0; i < xbox::DEVICE_TICKS_PER_SECOND; ++i) {
-        xbox::hw_tick_callback(m.hw.get());
+    for (uint32_t i = 0; i < systems::xbox::DEVICE_TICKS_PER_SECOND; ++i) {
+        systems::xbox::hw_tick_callback(m.hw.get());
         n += m.hw->nv2a.vblank_counter == 0;
     }
     return n;
@@ -170,7 +170,7 @@ void program_conexant(Machine& m, uint32_t htotal, uint32_t vtotal, uint64_t lin
     e[0x8A] = uint8_t(htotal); e[0x8E] = uint8_t(htotal >> 8 & 7);
     e[0x90] = uint8_t(vtotal); e[0x96] = uint8_t(vtotal >> 8 & 3); e[0x38] = uint8_t((vtotal >> 9) & 2);
     e[0x9C] = uint8_t(ratio); e[0x9E] = uint8_t(ratio >> 8); e[0xA0] = uint8_t(ratio >> 16 & 0x3F);
-    xbox::hw_encoder_written(m.hw.get());
+    systems::xbox::hw_encoder_written(m.hw.get());
 }
 
 void test_video_standard() {
@@ -178,7 +178,7 @@ void test_video_standard() {
     char what[96];
     {
         Machine m;   // Auto, built-in EEPROM: NTSC-M, unchanged
-        check(m.hw->video_standard == xbox::VideoStandard::NtscM && !m.hw->pal60, "default (auto): NTSC-M in effect");
+        check(m.hw->video_standard == systems::xbox::VideoStandard::NtscM && !m.hw->pal60, "default (auto): NTSC-M in effect");
         check(ee32(m, 0x58) == 0x00400100, "default: EEPROM 0x58 = 0x00400100");
         const uint32_t n = vblanks_per_second(m);
         std::snprintf(what, sizeof what, "default: %u vblanks a second (59.94 Hz: 59 or 60)", n);
@@ -186,10 +186,10 @@ void test_video_standard() {
         check(m.hw->nv2a.vblank_period() == 11945, "default: vblank period 11945 ticks (716000 x 1001 / 60000)");
     }
     {
-        Machine m(xbox::VideoStandard::PalI);
-        xbox::XboxEeprom ee;
+        Machine m(systems::xbox::VideoStandard::PalI);
+        systems::xbox::XboxEeprom ee;
         std::memcpy(ee.raw, m.hw->smbus.eeprom.data, 256);
-        check(m.hw->video_standard == xbox::VideoStandard::PalI, "PAL-I: in effect");
+        check(m.hw->video_standard == systems::xbox::VideoStandard::PalI, "PAL-I: in effect");
         check(ee32(m, 0x58) == 0x00800300 && ee.factory_checksum_ok(), "PAL-I: EEPROM 0x58 = 0x00800300, factory checksum ok");
         check(!(ee32(m, 0x94) & 0x00400000), "PAL-I without PAL-60: VideoFlags bit clear");
         const uint32_t n = vblanks_per_second(m);
@@ -220,15 +220,15 @@ void test_video_standard() {
         check(nv.raster_total() == 625, "CRTC not in the TV mode: the encoder's 625 lines");
     }
     {
-        Machine m(xbox::VideoStandard::PalI, true);
-        xbox::XboxEeprom ee;
+        Machine m(systems::xbox::VideoStandard::PalI, true);
+        systems::xbox::XboxEeprom ee;
         std::memcpy(ee.raw, m.hw->smbus.eeprom.data, 256);
         check(m.hw->pal60 && (ee32(m, 0x94) & 0x00400000) && ee.user_checksum_ok(),
               "PAL-I + PAL-60: VideoFlags bit 0x00400000, user checksum ok");
     }
     {
         // PAL-60 only with PAL-I: NTSC-M ignores the request.
-        Machine m(xbox::VideoStandard::NtscM, true);
+        Machine m(systems::xbox::VideoStandard::NtscM, true);
         check(!m.hw->pal60 && !(ee32(m, 0x94) & 0x00400000), "NTSC-M + PAL-60 asked: no bit, pal60 false");
         const uint32_t n = vblanks_per_second(m);
         std::snprintf(what, sizeof what, "NTSC-M + PAL-60 asked: %u vblanks a second (59.94 Hz: 59 or 60)", n);
@@ -241,19 +241,19 @@ void test_video_standard() {
         uint32_t pal = 0x00800300, flags = 0x00400000;
         std::memcpy(img + 0x58, &pal, 4);
         std::memcpy(img + 0x94, &flags, 4);
-        xbox::xbox_apply_video_standard(m.hw.get(), img);
-        check(m.hw->video_standard == xbox::VideoStandard::PalI && m.hw->pal60 && ee32(m, 0x58) == 0x00800300,
+        systems::xbox::xbox_apply_video_standard(m.hw.get(), img);
+        check(m.hw->video_standard == systems::xbox::VideoStandard::PalI && m.hw->pal60 && ee32(m, 0x58) == 0x00800300,
               "auto + imported PAL EEPROM: PAL-I and its PAL-60 bit kept");
-        m.hw->video_standard_requested = xbox::VideoStandard::NtscM;
-        xbox::xbox_apply_video_standard(m.hw.get(), img);
+        m.hw->video_standard_requested = systems::xbox::VideoStandard::NtscM;
+        systems::xbox::xbox_apply_video_standard(m.hw.get(), img);
         uint32_t v; std::memcpy(&v, img + 0x58, 4);
-        check(m.hw->video_standard == xbox::VideoStandard::NtscM && !m.hw->pal60 && v == 0x00400100 &&
+        check(m.hw->video_standard == systems::xbox::VideoStandard::NtscM && !m.hw->pal60 && v == 0x00400100 &&
               ee32(m, 0x58) == 0x00400100, "explicit NTSC-M overwrites an imported PAL EEPROM (both copies)");
     }
-    xbox::VideoStandard v{};
-    check(xbox::video_standard_from_name("pal-i", v) && v == xbox::VideoStandard::PalI &&
-          xbox::video_standard_from_name("auto", v) && v == xbox::VideoStandard::Auto &&
-          !xbox::video_standard_from_name("secam", v), "names: pal-i, auto; secam refused");
+    systems::xbox::VideoStandard v{};
+    check(systems::xbox::video_standard_from_name("pal-i", v) && v == systems::xbox::VideoStandard::PalI &&
+          systems::xbox::video_standard_from_name("auto", v) && v == systems::xbox::VideoStandard::Auto &&
+          !systems::xbox::video_standard_from_name("secam", v), "names: pal-i, auto; secam refused");
 }
 
 } // namespace
@@ -265,15 +265,15 @@ void test_encoder_field() {
     std::printf("encoder field\n");
     Machine m;
     // To the first vblank.
-    while (true) { xbox::hw_tick_callback(m.hw.get()); if (m.hw->nv2a.vblank_counter == 0) break; }
+    while (true) { systems::xbox::hw_tick_callback(m.hw.get()); if (m.hw->nv2a.vblank_counter == 0) break; }
     uint32_t prev = m.exec->io_read(0x80C0, 1) & 0x20, changes = 0, steady = 1;
     for (int field = 0; field < 8; ++field) {
         for (int i = 0; i < 1000; ++i) {        // a few reads within the field: the level holds
-            xbox::hw_tick_callback(m.hw.get());
+            systems::xbox::hw_tick_callback(m.hw.get());
             if (m.hw->nv2a.vblank_counter == 0) break;
             steady &= (m.exec->io_read(0x80C0, 1) & 0x20) == prev;
         }
-        while (m.hw->nv2a.vblank_counter != 0) xbox::hw_tick_callback(m.hw.get());
+        while (m.hw->nv2a.vblank_counter != 0) systems::xbox::hw_tick_callback(m.hw.get());
         const uint32_t now = m.exec->io_read(0x80C0, 1) & 0x20;
         changes += now != prev;
         prev = now;
@@ -320,13 +320,13 @@ void test_tsc_frequency() {
     const uint64_t freq = fsb * 55 / 10 / 1000;
     std::snprintf(what, sizeof what, "frequency a guest derives: %llu Hz (733,333,333)", (unsigned long long)freq);
     check(freq == 733'333'333, what);
-    check(freq == xbox::XBOX_CPU_HZ, "the same as the TSC's rate (XBOX_CPU_HZ)");
+    check(freq == systems::xbox::XBOX_CPU_HZ, "the same as the TSC's rate (XBOX_CPU_HZ)");
 
     // Over 50 ms of device time (what a Sleep(50) takes) the TSC, divided by
     // that frequency, and the PM timer, divided by its, both read 50 ms.
     const uint64_t tsc0 = m.exec->read_tsc();
     const uint32_t pm0 = m.pm_timer();
-    m.ticks(xbox::DEVICE_TICKS_PER_SECOND / 20);
+    m.ticks(systems::xbox::DEVICE_TICKS_PER_SECOND / 20);
     const uint64_t tsc = m.exec->read_tsc() - tsc0;
     const uint32_t pm = m.pm_timer() - pm0;
     const double tsc_ms = double(tsc) * 1000.0 / double(freq), pm_ms = double(pm) * 1000.0 / 3'375'000.0;

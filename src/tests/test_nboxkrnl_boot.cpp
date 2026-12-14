@@ -8,8 +8,8 @@
 // Also validates boot_nboxkrnl() with the mock PE.
 
 #include "cpu/executor.hpp"
-#include "xbox/nboxkrnl_boot.hpp"
-#include "xbox/nboxkrnl_host.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_boot.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_host.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>

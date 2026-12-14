@@ -16,10 +16,10 @@
 // physical addresses, and the saved frame buffer (AvSetSavedDataAddress).
 // That part boots two HLE machines on a minimal, generated XBE.
 // ---------------------------------------------------------------------------
-#include "xbox/setup.hpp"
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/hle/relaunch.hpp"
-#include "xbox/emu_thread.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/relaunch.hpp"
+#include "systems/microsoft/xbox/emu_thread.hpp"
 #ifdef XERMU_TEST_RENDERER_RESET
 #include "gpu/nv2a_vk_renderer.hpp"
 #endif
@@ -46,7 +46,7 @@ void check(bool ok, const char* what) {
 }
 
 // A host sink that only counts: the process-wide default, as the frontend's.
-struct CountingSink final : xbox::AudioSink {
+struct CountingSink final : systems::xbox::AudioSink {
     int resets = 0;
     uint64_t frames = 0;
     void push(const int16_t*, uint32_t n, uint32_t, uint32_t) override { frames += n; }
@@ -55,8 +55,8 @@ struct CountingSink final : xbox::AudioSink {
 
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();
-    std::unique_ptr<xbox::XboxHardware> hw;
-    Machine() { hw.reset(xbox::xbox_setup(*exec, xbox::XboxOptions{})); }
+    std::unique_ptr<systems::xbox::XboxHardware> hw;
+    Machine() { hw.reset(systems::xbox::xbox_setup(*exec, systems::xbox::XboxOptions{})); }
     ~Machine() {
         // (as XboxSystem::shutdown)
         if (hw) hw->stop_device_threads();
@@ -66,7 +66,7 @@ struct Machine {
     uint32_t rd(uint32_t pa) { return hw->mmio.read(pa, 4); }
     void wr(uint32_t pa, uint32_t v) { hw->mmio.write(pa, v, 4); }
     uint8_t cmos(uint8_t i) { exec->io_write(0x70, i, 1); return uint8_t(exec->io_read(0x71, 1)); }
-    void ticks(uint32_t n) { for (uint32_t i = 0; i < n; ++i) xbox::hw_tick_callback(hw.get()); }
+    void ticks(uint32_t n) { for (uint32_t i = 0; i < n; ++i) systems::xbox::hw_tick_callback(hw.get()); }
 };
 
 // What the guest sees of the devices the test dirties.
@@ -77,15 +77,15 @@ struct Probe {
     uint64_t device_time = 0;
 };
 
-constexpr uint32_t APU_REGS[] = {xbox::papu::IEN, xbox::papu::FENADDR, xbox::papu::VPVADDR,
-                                 xbox::papu::VPSGEADDR, xbox::papu::VPSSLADDR, xbox::papu::GPSADDR,
-                                 xbox::papu::GPFADDR, xbox::papu::EPSADDR, xbox::papu::EPFADDR};
-constexpr uint32_t NV2A_REGS[] = {0x002000 + xbox::pfifo::RAMFC, 0x002000 + xbox::pfifo::CACHE1_PUSH1,
-                                  0x600000 + xbox::pcrtc::START, 0x600000 + xbox::pcrtc::INTR_EN};
+constexpr uint32_t APU_REGS[] = {systems::xbox::papu::IEN, systems::xbox::papu::FENADDR, systems::xbox::papu::VPVADDR,
+                                 systems::xbox::papu::VPSGEADDR, systems::xbox::papu::VPSSLADDR, systems::xbox::papu::GPSADDR,
+                                 systems::xbox::papu::GPFADDR, systems::xbox::papu::EPSADDR, systems::xbox::papu::EPFADDR};
+constexpr uint32_t NV2A_REGS[] = {0x002000 + systems::xbox::pfifo::RAMFC, 0x002000 + systems::xbox::pfifo::CACHE1_PUSH1,
+                                  0x600000 + systems::xbox::pcrtc::START, 0x600000 + systems::xbox::pcrtc::INTR_EN};
 constexpr uint32_t GP_WORDS = 64, EP_WORDS = 64;
 
 Probe probe(Machine& m) {
-    using namespace xbox;
+    using namespace systems::xbox;
     Probe p;
     for (uint32_t r : APU_REGS) p.apu_regs.push_back(m.rd(APU_BASE + r));
     for (uint32_t i = 0; i < GP_WORDS; ++i)
@@ -102,7 +102,7 @@ Probe probe(Machine& m) {
 
 // A title's worth of device state.
 void dirty(Machine& m) {
-    using namespace xbox;
+    using namespace systems::xbox;
     uint32_t v = 0x1000;
     for (uint32_t r : APU_REGS) m.wr(APU_BASE + r, (v += 0x1000) & 0x03FFF000u);
     for (uint32_t i = 0; i < GP_WORDS; ++i)
@@ -168,7 +168,7 @@ void test_devices_at_power_on() {
 void test_audio_sink_reset() {
     std::printf("The host audio sink is reset at each power-on\n");
     CountingSink sink;
-    xbox::audio_sink_set_default(&sink);
+    systems::xbox::audio_sink_set_default(&sink);
     {
         Machine a;
         check(sink.resets == 1, "first machine: sink reset at power-on");
@@ -180,7 +180,7 @@ void test_audio_sink_reset() {
         check(sink.resets == 2, "second machine: sink reset at power-on");
         check(sink.frames == 0, "second machine: the first one's audio dropped");
     }
-    xbox::audio_sink_set_default(nullptr);
+    systems::xbox::audio_sink_set_default(nullptr);
 }
 
 #ifdef XERMU_TEST_RENDERER_RESET
@@ -189,11 +189,11 @@ void test_audio_sink_reset() {
 // writes: all zero but "no pending draw".
 void test_renderer_power_on_state() {
     std::printf("The renderer's state buffer at power-on\n");
-    using xbox::GpuBufferLayout;
+    using systems::xbox::GpuBufferLayout;
     std::vector<uint8_t> buf(GpuBufferLayout::TOTAL_SIZE, 0xA5);   // a title's leftovers
-    auto* ctl = reinterpret_cast<xbox::PfifoControlBlock*>(buf.data() + GpuBufferLayout::CTL_OFFSET);
+    auto* ctl = reinterpret_cast<systems::xbox::PfifoControlBlock*>(buf.data() + GpuBufferLayout::CTL_OFFSET);
     ctl->pending_kind = 1;
-    xbox::Nv2aVkRenderer::power_on_state(buf.data());
+    systems::xbox::Nv2aVkRenderer::power_on_state(buf.data());
     check(ctl->pending_kind == ~0u, "no pending draw");
     ctl->pending_kind = 0;
     bool zero = true;
@@ -223,11 +223,11 @@ std::vector<uint8_t> tiny_xbe() {
 }
 
 struct HleMachine {
-    xbox::XboxSystem sys;
+    systems::xbox::XboxSystem sys;
     bool ok = false;
     uint32_t scratch = 0;   // a page for the calls' stack frames
-    explicit HleMachine(const xbox::BootConfig& cfg) {
-        ok = xbox::boot_hle(sys, cfg);
+    explicit HleMachine(const systems::xbox::BootConfig& cfg) {
+        ok = systems::xbox::boot_hle(sys, cfg);
         if (ok) scratch = sys.hle_heap.alloc(0x1000);
     }
     uint8_t* ram(uint32_t pa) { return sys.exec->phys + pa; }
@@ -278,13 +278,13 @@ void test_quick_reboot_persistence() {
     const std::vector<uint8_t> xbe = tiny_xbe();
     std::ofstream(dir / "default.xbe", std::ios::binary)
         .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
-    xbox::BootConfig cold;
+    systems::xbox::BootConfig cold;
     cold.xbe_path = (dir / "default.xbe").string();
     cold.hdd_dir = (dir / "hdd").string();
 
     constexpr uint32_t KEEP = 0x3000, LOOSE = 0x2000, FB = 0x4000, UNDONE = 0x1000;
     uint32_t keep = 0, loose = 0, fb = 0, undone = 0;
-    xbox::BootConfig next = cold;
+    systems::xbox::BootConfig next = cold;
     {
         HleMachine a(cold);
         check(a.ok, "first title boots (HLE)");
@@ -301,10 +301,10 @@ void test_quick_reboot_persistence() {
         a.call(xbe::ORD_AvSetSavedDataAddress, {fb});                        // D3D's PersistDisplay
         check(a.call(xbe::ORD_AvGetSavedDataAddress, {}) == fb, "AvGetSavedDataAddress: what was set");
 
-        xbox::BootConfig full = cold;
-        xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 1, full);
+        systems::xbox::BootConfig full = cold;
+        systems::xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 1, full);
         check(full.persisted_memory.empty() && full.av_saved_data == 0, "a full reboot keeps nothing");
-        xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 2, next);
+        systems::xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 2, next);
         uint32_t bytes = 0;
         for (const auto& r : next.persisted_memory) bytes += uint32_t(r.data.size());
         check(bytes == KEEP + FB && next.av_saved_data == fb,
@@ -340,14 +340,14 @@ void test_quick_reboot_persistence() {
 
     // The next title's image pages (just below the kernel image) go around
     // persisted pages in their way, and those outside RAM are dropped.
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     cfg.persisted_memory.push_back({0x03E00000u, std::vector<uint8_t>(0x8000, 0)});
     cfg.persisted_memory.push_back({0x08000000u, std::vector<uint8_t>(0x1000, 0)});   // past 64 MB
-    const auto kept = xbox::persisted_ranges_to_keep(cfg, 0x04000000u, 0x03F00000u);
+    const auto kept = systems::xbox::persisted_ranges_to_keep(cfg, 0x04000000u, 0x03F00000u);
     check(kept.size() == 1 && kept[0]->pa == 0x03E00000u, "persisted ranges outside RAM are dropped");
-    check(xbox::place_image_pages(0x03F00000u, 0x200000u, 0x20000u, kept) == 0x03C00000u,
+    check(systems::xbox::place_image_pages(0x03F00000u, 0x200000u, 0x20000u, kept) == 0x03C00000u,
           "the image's pages go below persisted pages in their way");
-    check(xbox::place_image_pages(0x03F00000u, 0x80000u, 0x20000u, {}) == 0x03E80000u,
+    check(systems::xbox::place_image_pages(0x03F00000u, 0x80000u, 0x20000u, {}) == 0x03E80000u,
           "  and just below the kernel image otherwise");
 }
 
@@ -364,12 +364,12 @@ void test_gpu_pusher_on_emu_thread() {
         std::thread::id caller;
     } hook;
     hook.caller = std::this_thread::get_id();
-    xbox::XboxSystem sys;
-    xbox::XboxOptions opts;
+    systems::xbox::XboxSystem sys;
+    systems::xbox::XboxOptions opts;
     opts.device_threads = false;
-    sys.hw = xbox::xbox_setup(*sys.exec, opts);
+    sys.hw = systems::xbox::xbox_setup(*sys.exec, opts);
     sys.running = false;   // no guest code: the thread only serves requests
-    xbox::Nv2aState& nv = sys.hw->nv2a;
+    systems::xbox::Nv2aState& nv = sys.hw->nv2a;
     nv.gpu_pusher = true;
     nv.pusher_sync_user = &hook;
     nv.pusher_sync = [](void* u) {
@@ -377,9 +377,9 @@ void test_gpu_pusher_on_emu_thread() {
         if (std::this_thread::get_id() != h->caller) h->other_thread = true;
         ++h->runs;
     };
-    xbox::EmuThread t;
+    systems::xbox::EmuThread t;
     check(!t.request_gpu_pusher(), "not started: the caller runs the pusher itself");
-    t.start(&sys, nullptr, xbox::BootMode::Hle);
+    t.start(&sys, nullptr, systems::xbox::BootMode::Hle);
     check(t.request_gpu_pusher(), "started: the request is queued");
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (hook.runs == 0 && std::chrono::steady_clock::now() < until)

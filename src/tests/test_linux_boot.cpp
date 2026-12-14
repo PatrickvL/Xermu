@@ -24,9 +24,9 @@
 #include <sstream>
 #include <string>
 #include <vector>
-#include "xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 
-using namespace xbox;
+using namespace systems::xbox;
 
 namespace {
 

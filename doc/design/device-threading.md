@@ -10,13 +10,13 @@ device time whether threads are on or off.
 
 `XERMU_DEVICE_THREADS` (and **Settings → General → Device threads**) is
 **on by default**; `0`, `off`, `false` or `no` turns it off
-(`src/xbox/device_events.hpp`). With it off, the same jobs run inline when
+(`src/systems/microsoft/xbox/device_events.hpp`). With it off, the same jobs run inline when
 they are submitted, and their results are still committed at their due
 time. Every ctest runs in both modes.
 
 ## What runs on a device thread
 
-- **The APU** (`src/xbox/apu.hpp`, a `DeviceWorker` named "APU"): each audio
+- **The APU** (`src/systems/microsoft/xbox/apu.hpp`, a `DeviceWorker` named "APU"): each audio
   frame's voice-list scan and sample generation, and the GP DSP; the EP's DMA
   reads guest RAM from that thread too.
 
@@ -30,7 +30,7 @@ The renderer's other helper threads only compile pipelines.
 ## How results are committed
 
 - A device job's results are events in a `DeviceEventQueue`, each due at a
-  device time (`src/xbox/device_events.hpp`).
+  device time (`src/systems/microsoft/xbox/device_events.hpp`).
 - The CPU thread commits due events after each device tick
   (`hw_tick_callback` → `commit_device_events`), or at the next trace
   boundary when an event that is already due is published

@@ -1,14 +1,14 @@
-// test_nvnet.cpp — the MCPX Ethernet controller (src/xbox/nvnet.hpp), driven
+// test_nvnet.cpp — the MCPX Ethernet controller (src/systems/microsoft/xbox/nvnet.hpp), driven
 // the way XNet's driver drives it: the PHY over MDIO, descriptor rings in
 // guest RAM, the transmit kick and the receive ring refilled by the driver.
 // A loopback backend stands in for the network.
-#include "xbox/nvnet.hpp"
+#include "systems/microsoft/xbox/nvnet.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

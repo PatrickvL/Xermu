@@ -13,7 +13,7 @@
 // from the bank's fill pattern and the stack slots.  kKnown lists the cases
 // that still differ; a known case that now matches fails the test too, so
 // the list only shrinks.
-#include "xbox/apu_dsp.hpp"
+#include "systems/microsoft/xbox/apu_dsp.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +27,7 @@
 #include <string>
 #include <vector>
 
-using namespace xbox::dsp56k;
+using namespace systems::xbox::dsp56k;
 
 namespace {
 

@@ -1,8 +1,8 @@
 # The HLE reaches guest memory only through gptr() / pptr() / GuestMem
-# (src/xbox/hle/hle_kernel.hpp): exec.ram is the fastmem window in one
+# (src/systems/microsoft/xbox/hle/hle_kernel.hpp): exec.ram is the fastmem window in one
 # memory mode and plain RAM in the other, and the XBE image is remapped, so
 # indexing it with a guest address is wrong.  Fail on any raw use.
-#   cmake -DHLE_DIR=<src/xbox/hle> -P check_hle_guest_access.cmake
+#   cmake -DHLE_DIR=<src/systems/microsoft/xbox/hle> -P check_hle_guest_access.cmake
 file(GLOB sources "${HLE_DIR}/*.hpp" "${HLE_DIR}/*.cpp")
 set(bad "")
 foreach(f ${sources})

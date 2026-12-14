@@ -30,7 +30,7 @@
 #include <cstring>
 #include <vector>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct Nv2aStateSlots {
     static constexpr uint32_t MAX = 4;
@@ -129,4 +129,4 @@ struct Nv2aStateSlots {
     }
 };
 
-} // namespace xbox
+} // namespace systems::xbox

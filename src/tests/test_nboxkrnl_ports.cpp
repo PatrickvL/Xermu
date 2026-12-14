@@ -4,7 +4,7 @@
 // and ACPI timer via hand-assembled guest code running on the executor.
 
 #include "cpu/executor.hpp"
-#include "xbox/nboxkrnl_host.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_host.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -317,11 +317,11 @@ static bool test_xbe_path_addr() {
 static bool test_acpi_time_device_clock() {
     printf("=== Test: ACPI time from the device clock ===\n");
     nboxkrnl::HostState state;
-    xbox::DeviceTime t = 2 * xbox::DEVICE_TICKS_PER_SECOND;   // 2 s
+    systems::xbox::DeviceTime t = 2 * systems::xbox::DEVICE_TICKS_PER_SECOND;   // 2 s
     state.device_clock = &t;
     const uint32_t lo = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_LOW, 4, &state);
     const uint32_t hi = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_HIGH, 4, &state);
-    t = 3000ull * xbox::DEVICE_TICKS_PER_SECOND;   // 3000 s: past 2^32 ticks
+    t = 3000ull * systems::xbox::DEVICE_TICKS_PER_SECOND;   // 3000 s: past 2^32 ticks
     const uint64_t big = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_LOW, 4, &state) |
                          uint64_t(nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_HIGH, 4, &state)) << 32;
     const bool pass = lo == 6'750'000 && hi == 0 && big == 3000ull * 3'375'000;

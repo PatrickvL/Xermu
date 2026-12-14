@@ -23,7 +23,7 @@
 
 #include "gpu/nv2a_texdecode_cpp.hpp"
 
-using namespace xbox::glsl;
+using namespace systems::xbox::glsl;
 using NvTex = TexDecode::NvTex;
 
 static std::vector<uint> g_ram(1u << 16);   // 256 KB of test RAM (dwords)

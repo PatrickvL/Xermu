@@ -17,7 +17,7 @@
 
 #include "cpu/log.hpp"
 
-namespace xbox::gpu_fault {
+namespace systems::inline microsoft::xbox::gpu_fault {
 
 struct State {
     std::atomic<bool>     lost{false};
@@ -121,4 +121,4 @@ inline void reset_for_test() {
     s.gpu.clear();
 }
 
-} // namespace xbox::gpu_fault
+} // namespace systems::xbox::gpu_fault

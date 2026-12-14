@@ -23,7 +23,7 @@
 
 #include "frontend/input_map.hpp"
 #include "frontend/settings.hpp"
-#include "xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "cpu/log.hpp"
 
 #include <cstdio>
@@ -132,10 +132,10 @@ int input_test_main(int argc, char** argv) {
     if (!config.empty() && !frontend::settings_load(config, settings))
         xlog::print(xlog::Level::warning, "[input-test] no settings at %s, using defaults\n", config.c_str());
 
-    xbox::XboxSystem sys;
-    xbox::BootConfig cfg;
+    systems::xbox::XboxSystem sys;
+    systems::xbox::BootConfig cfg;
     cfg.xbe_path = xbe;
-    if (!xbox::boot_hle(sys, cfg)) {
+    if (!systems::xbox::boot_hle(sys, cfg)) {
         xlog::console("[input-test] RESULT fail (boot failed)\n");
         return 1;
     }
@@ -158,7 +158,7 @@ int input_test_main(int argc, char** argv) {
         for (uint32_t i = 0; i < n && alive; ++i) {
             update();
             kbm.end_frame();
-            alive = xbox::run_step(sys, step_size);
+            alive = systems::xbox::run_step(sys, step_size);
             ++step;
         }
     };

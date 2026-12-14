@@ -10,7 +10,7 @@
 #include "gpu/nv2a_cpu_pusher.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 
-using namespace xbox;
+using namespace systems::xbox;
 
 namespace {
 int g_bad = 0;

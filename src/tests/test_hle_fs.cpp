@@ -1,7 +1,7 @@
 // test_hle_fs.cpp — unit tests for the HLE kernel's host-backed file system
-// (src/xbox/hle/hle_fs.hpp): name resolution, create dispositions, file I/O,
+// (src/systems/microsoft/xbox/hle/hle_fs.hpp): name resolution, create dispositions, file I/O,
 // directory enumeration, raw partitions and the title media's tray.
-#include "xbox/hle/hle_fs.hpp"
+#include "systems/microsoft/xbox/hle/hle_fs.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstring>

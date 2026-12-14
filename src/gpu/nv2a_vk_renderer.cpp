@@ -24,7 +24,7 @@
 #include <sys/mman.h>
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 namespace {
 
@@ -3416,4 +3416,4 @@ void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
     vkCmdDraw(cmd, 3, 1, 0, 0);   // fullscreen triangle
 }
 
-} // namespace xbox
+} // namespace systems::xbox

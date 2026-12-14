@@ -21,7 +21,7 @@
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 using namespace glsl;
 using uint = uint32_t;
@@ -109,9 +109,9 @@ void check(bool ok, const char* what, uint m) {
 }
 
 }  // namespace
-}  // namespace xbox
+}  // namespace systems::xbox
 
-using namespace xbox;
+using namespace systems::xbox;
 
 int main(int argc, char** argv) {
     Codes c;

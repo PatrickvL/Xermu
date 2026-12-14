@@ -39,7 +39,7 @@
 #pragma warning(disable : 4146)
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 using namespace glsl;
 using uint = uint32_t;
@@ -248,10 +248,10 @@ void run(uint trials, uint data_dwords, bool hazard) {
 }
 
 } // namespace
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    using namespace xbox;
+    using namespace systems::xbox;
     run(60, Nv2aVertexArena::DATA_DWORDS, false);
     run(60, 2048, false);   // a small arena: some attributes stay on RAM
     run(60, Nv2aVertexArena::DATA_DWORDS, true);

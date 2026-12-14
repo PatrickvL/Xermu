@@ -5,8 +5,8 @@
 // via the IoSystem worker thread.
 
 #include "cpu/executor.hpp"
-#include "xbox/nboxkrnl_host.hpp"
-#include "xbox/nboxkrnl_io.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_host.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_io.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>

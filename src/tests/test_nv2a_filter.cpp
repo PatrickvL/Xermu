@@ -13,23 +13,23 @@
 
 #include "gpu/nv2a_glsl_cpp.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 struct Filter {
 #include "gpu/shaders/nv2a_filter.glsl"
 };
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    xbox::glsl::Filter f;
+    systems::xbox::glsl::Filter f;
     long bad = 0, tests = 0;
     auto check = [&](float v) {
         const uint32_t want = uint32_t(std::llround(double(v) * 16711680.0));
         const uint32_t got = f.nv_unorm_sum(v);
         ++tests;
         if (got != want) {
-            if (bad < 20) std::printf("FAIL nv_unorm_sum(%.9g = %08X): %u, expected %u\n", double(v), xbox::glsl::floatBitsToUint(v), got, want);
+            if (bad < 20) std::printf("FAIL nv_unorm_sum(%.9g = %08X): %u, expected %u\n", double(v), systems::xbox::glsl::floatBitsToUint(v), got, want);
             ++bad;
         }
     };

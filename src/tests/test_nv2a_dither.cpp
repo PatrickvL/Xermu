@@ -12,16 +12,16 @@
 #define CONST_ARRAY(T, name, n) static constexpr T name[n] = {
 #define CONST_ARRAY_END }
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 struct Dither {
 #include "gpu/shaders/nv2a_dither.glsl"
 };
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    xbox::glsl::Dither d;
+    systems::xbox::glsl::Dither d;
     int bad = 0;
     auto fail = [&](const char *what, unsigned a, unsigned b) {
         if (bad++ < 10) std::printf("FAIL %s (%u, %u)\n", what, a, b);

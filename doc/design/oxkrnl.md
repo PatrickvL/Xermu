@@ -3,7 +3,7 @@
 A freestanding, open-source replacement for the original Xbox kernel
 (`xboxkrnl.exe`) that runs as guest code: under Xermu's full-system (LLE)
 emulation now, on a modded console later.  Xermu's host-side HLE kernel
-(`src/xbox/hle/`) stays as the fast mode.
+(`src/systems/microsoft/xbox/hle/`) stays as the fast mode.
 
 ## Goals and non-goals
 
@@ -53,7 +53,7 @@ oxkrnl/
 ```
 
 Xermu side (small, separate commits): `src/chip/io/ns16550.hpp` (COM1),
-`src/xbox/xkernel_boot.hpp` (loader), `pe::load_pe(..., va_to_pa)`,
+`src/systems/microsoft/xbox/xkernel_boot.hpp` (loader), `pe::load_pe(..., va_to_pa)`,
 `src/tests/test_xkernel_boot.cpp`, and an `ExternalProject` in the top
 `CMakeLists.txt` (`XERMU_BUILD_KERNEL=AUTO|ON|OFF`).
 
@@ -136,7 +136,7 @@ way) it loads the launch XBE, `default.xbe`, from the DVD itself.  The
 kernel loads its own GDT, IDT, TSS and page tables at once, so it depends
 on nothing else the loader did.
 
-`src/xbox/xkernel_boot.hpp` implements this on top of the same machine as
+`src/systems/microsoft/xbox/xkernel_boot.hpp` implements this on top of the same machine as
 the other LLE modes (`xbox_setup`, `pe::load_pe`): kernel at its link
 address, the XBE copied 1 MB below the top of RAM, the boot information
 below it.  The run loop is the nboxkrnl one: plain `Executor::run` with
@@ -608,7 +608,7 @@ need the retail XBE public key, which Xermu does not ship: oxkrnl's
 XePublicKeyData has the key header and a zero modulus unless the loader
 hands it the key (`XK_BOOT_HAVE_PUBKEY`).  `boot_xkernel` takes it from
 the user's own BIOS image (`BootConfig::key_bios_path`, else
-`XERMU_KEY_BIOS`, else the BIOS path; `src/xbox/bios_pubkey.hpp` finds
+`XERMU_KEY_BIOS`, else the BIOS path; `src/systems/microsoft/xbox/bios_pubkey.hpp` finds
 the blob by its structure, in plain view or under the user's RC4 keys).
 Without one the suite run reports those two as skipped (needs user
 data); with `XERMU_TEST_KERNEL_SUITE_BIOS` set they must pass as well.

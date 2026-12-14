@@ -7,16 +7,16 @@
 
 #include "gpu/nv2a_glsl_cpp.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 struct Convert {
 #include "gpu/shaders/nv2a_convert.glsl"
 };
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    xbox::glsl::Convert c;
+    systems::xbox::glsl::Convert c;
     int bad = 0;
     auto check = [&](const char *what, float got, float want) {
         if (got != want) {

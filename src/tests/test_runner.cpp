@@ -17,8 +17,8 @@
 //   --mcpx: (optional with --bios) Load a 512-byte MCPX ROM dump.
 // ---------------------------------------------------------------------------
 
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/xkernel_boot.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/xkernel_boot.hpp"
 #include "log.hpp"
 #include <chrono>
 #include <cstdio>
@@ -109,7 +109,7 @@ static void io_debug_write(uint16_t, uint32_t val, unsigned, void*) {
 }
 
 static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
-    auto* pic = static_cast<xbox::PicPair*>(user);
+    auto* pic = static_cast<systems::xbox::PicPair*>(user);
     if (val < 16) pic->raise_irq((int)val);
 }
 
@@ -120,7 +120,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::time_point t0,
                             uint64_t device_time, int steps) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    const double guest = double(device_time) / xbox::DEVICE_TICKS_PER_SECOND;
+    const double guest = double(device_time) / systems::xbox::DEVICE_TICKS_PER_SECOND;
     printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), %d scheduler steps, "
            "traces built %llu, phys write faults %llu, counting-loop iterations fast-forwarded %llu, polling-loop iterations skipped %llu\n", ms, guest,
            ms > 0 ? guest * 1000.0 / ms : 0.0, steps,
@@ -132,7 +132,7 @@ static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::tim
 // registers and a hash of guest RAM (determinism: two runs must print the
 // same lines; the first differing one brackets where they part).
 static int state_hash_every = 0;
-static void print_state_hash(const xbox::XboxSystem& sys, int step) {
+static void print_state_hash(const systems::xbox::XboxSystem& sys, int step) {
     if (state_hash_every <= 0 || step % state_hash_every) return;
     const Executor& e = *sys.exec;
     uint64_t h = 1469598103934665603ull;
@@ -152,12 +152,12 @@ static double guest_seconds = 0;
 // --tlb-entries: use only that many soft TLB entries (A/B timing of the TLB
 // size from one binary; guest time does not depend on it).
 static uint32_t tlb_entries = 0;
-static void apply_tlb_entries(xbox::XboxSystem& sys) {
+static void apply_tlb_entries(systems::xbox::XboxSystem& sys) {
     if (tlb_entries && sys.exec) sys.exec->set_tlb_entries(tlb_entries);
 }
-static bool guest_time_up(const xbox::XboxSystem& sys) {
+static bool guest_time_up(const systems::xbox::XboxSystem& sys) {
     return guest_seconds > 0 && sys.hw &&
-           double(sys.hw->device_time) >= guest_seconds * xbox::DEVICE_TICKS_PER_SECOND;
+           double(sys.hw->device_time) >= guest_seconds * systems::xbox::DEVICE_TICKS_PER_SECOND;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,9 +198,9 @@ int main(int argc, char** argv) {
     uint64_t max_steps = 10'000'000;
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
     uint32_t ram_mb = 0;       // Xbox modes: guest RAM (64/128/256 MB; 0 = default)
-    xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing / XERMU_IDE_TIMING
-    xbox::VideoStandard video_standard = xbox::video_standard_from_env();   // --video-standard / XERMU_VIDEO_STANDARD
-    bool pal60 = xbox::pal60_from_env();                                    // --pal60 / XERMU_PAL60
+    systems::xbox::IdeTiming ide_timing = systems::xbox::ide_timing_from_env();   // --ide-timing / XERMU_IDE_TIMING
+    systems::xbox::VideoStandard video_standard = systems::xbox::video_standard_from_env();   // --video-standard / XERMU_VIDEO_STANDARD
+    bool pal60 = systems::xbox::pal60_from_env();                                    // --pal60 / XERMU_PAL60
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -223,7 +223,7 @@ int main(int argc, char** argv) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
             argi += 2;
         } else if (strcmp(argv[argi], "--video-standard") == 0 && argi + 1 < argc) {
-            if (!xbox::video_standard_from_name(argv[argi + 1], video_standard)) {
+            if (!systems::xbox::video_standard_from_name(argv[argi + 1], video_standard)) {
                 fprintf(stderr, "bad --video-standard %s (auto, ntsc-m, ntsc-j, pal-i or pal-m)\n", argv[argi + 1]);
                 return 1;
             }
@@ -232,7 +232,7 @@ int main(int argc, char** argv) {
             pal60 = true;
             argi += 1;
         } else if (strcmp(argv[argi], "--ide-timing") == 0 && argi + 1 < argc) {
-            if (!xbox::ide_timing_from_name(argv[argi + 1], ide_timing)) {
+            if (!systems::xbox::ide_timing_from_name(argv[argi + 1], ide_timing)) {
                 fprintf(stderr, "bad --ide-timing %s (accurate or instant)\n", argv[argi + 1]);
                 return 1;
             }
@@ -313,7 +313,7 @@ int main(int argc, char** argv) {
 
     // ---- LLE boot mode (uses shared bootstrap) ----
     if (bios_mode) {
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -324,8 +324,8 @@ int main(int argc, char** argv) {
         if (inner_key_path) cfg.inner_key_path = inner_key_path;
         if (dump_kernel_path) cfg.dump_kernel_path = dump_kernel_path;
 
-        xbox::XboxSystem sys;
-        if (!xbox::boot_lle(sys, cfg)) return 2;
+        systems::xbox::XboxSystem sys;
+        if (!systems::xbox::boot_lle(sys, cfg)) return 2;
         apply_tlb_entries(sys);
 
         // Run 2BL to completion — it processes the init table, sets up
@@ -410,14 +410,14 @@ int main(int argc, char** argv) {
         printf("[test_runner] Scanning RAM for PE images...\n");
         std::string dump_path = cfg.dump_kernel_path;
         if (dump_path.empty()) dump_path = "data/xboxkrnl_dumped.exe";
-        const uint32_t kernel_pa = xbox::scan_and_dump_kernel(
+        const uint32_t kernel_pa = systems::xbox::scan_and_dump_kernel(
             sys.exec->ram, GUEST_RAM_SIZE, dump_path);
         return kernel_pa ? 0 : 1;  // no kernel image found: failure
     }
 
     // ---- nboxkrnl boot mode ----
     if (nboxkrnl_mode && argi < argc) {
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -425,9 +425,9 @@ int main(int argc, char** argv) {
         cfg.kernel_path = nboxkrnl_path;
         cfg.xbe_path = argv[argi];
 
-        xbox::XboxSystem sys;
-        xbox::NboxkrnlState nbox;
-        if (!xbox::boot_nboxkrnl_system(sys, cfg, nbox)) return 2;
+        systems::xbox::XboxSystem sys;
+        systems::xbox::NboxkrnlState nbox;
+        if (!systems::xbox::boot_nboxkrnl_system(sys, cfg, nbox)) return 2;
         apply_tlb_entries(sys);
 
         // Run — nboxkrnl manages its own threads and scheduling.
@@ -471,7 +471,7 @@ int main(int argc, char** argv) {
 
     // ---- LLE-kernel mode (xboxkrnl.exe + XBE) ----
     if (kernel_path && argi < argc) {
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -479,8 +479,8 @@ int main(int argc, char** argv) {
         cfg.kernel_path = kernel_path;
         cfg.xbe_path = argv[argi];
 
-        xbox::XboxSystem sys;
-        if (!xbox::boot_xkernel(sys, cfg)) return 2;
+        systems::xbox::XboxSystem sys;
+        if (!systems::xbox::boot_xkernel(sys, cfg)) return 2;
         apply_tlb_entries(sys);
 
         // The kernel runs from its entry point until it halts with
@@ -496,7 +496,7 @@ int main(int argc, char** argv) {
         const bool stopped = sys.exec->ctx.halted && !sys.exec->ctx.virtual_if;
         printf("\n[test_runner] kernel %s at EIP=0x%08X\n", stopped ? "stopped" : "still running", sys.exec->ctx.eip);
         printf("[test_runner] guest %.3f s, polling-loop iterations skipped %llu\n",
-               double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, (unsigned long long)sys.exec->poll_skipped);
+               double(sys.hw->device_time) / systems::xbox::DEVICE_TICKS_PER_SECOND, (unsigned long long)sys.exec->poll_skipped);
         return stopped ? 0 : 1;
     }
 
@@ -511,23 +511,23 @@ int main(int argc, char** argv) {
             (strcmp(arg + len - 4, ".xbe") == 0 || strcmp(arg + len - 4, ".XBE") == 0));
         const bool looks_xiso = !looks_xbe && (in_archive || xbe::XisoImage::is_xiso(arg));   // booted directly
         if (looks_xbe || looks_xiso) {
-            xbox::BootConfig cfg;
+            systems::xbox::BootConfig cfg;
             cfg.options.ram_size = ram_mb << 20;
             cfg.options.ide_timing = ide_timing;
             cfg.options.video_standard = video_standard;
             cfg.options.pal60 = pal60;
             // Scan data/ for nboxkrnl, BIOS, keys, etc.
-            xbox::scan_boot_files(cfg, "data");
+            systems::xbox::scan_boot_files(cfg, "data");
             // Keep the explicit XBE (or XISO) from command line
             cfg.xbe_path = looks_xbe ? arg : "";
             if (looks_xiso) cfg.xiso_path = arg;
 
-            xbox::XboxSystem sys;
-            xbox::NboxkrnlState nbox;
-            xbox::BootMode mode = xbox::auto_boot(sys, cfg, nbox);
+            systems::xbox::XboxSystem sys;
+            systems::xbox::NboxkrnlState nbox;
+            systems::xbox::BootMode mode = systems::xbox::auto_boot(sys, cfg, nbox);
             apply_tlb_entries(sys);
 
-            if (mode == xbox::BootMode::Nboxkrnl) {
+            if (mode == systems::xbox::BootMode::Nboxkrnl) {
                 fprintf(stderr, "[test_runner] auto-detected nboxkrnl boot\n");
                 sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
 
@@ -538,20 +538,20 @@ int main(int argc, char** argv) {
                 printf("[test_runner] nboxkrnl finished: EIP=0x%08X EAX=0x%08X\n",
                        eip, sys.exec->ctx.gp[GP_EAX]);
                 return 0;
-            } else if (mode == xbox::BootMode::Lle) {
+            } else if (mode == systems::xbox::BootMode::Lle) {
                 fprintf(stderr, "[test_runner] auto-detected BIOS LLE boot\n");
                 sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
                 printf("[test_runner] LLE finished: EIP=0x%08X EAX=0x%08X\n",
                        sys.exec->ctx.eip, sys.exec->ctx.gp[GP_EAX]);
                 return 0;
-            } else if (mode == xbox::BootMode::Hle) {
+            } else if (mode == systems::xbox::BootMode::Hle) {
                 fprintf(stderr, "[test_runner] auto-detected HLE boot\n");
                 sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
                 const auto t0 = std::chrono::steady_clock::now();
                 int run_iters = 0;
                 while (run_iters < max_run_iters && !guest_time_up(sys)) {
                     apply_scripted_presses(sys.hw->pads[0], run_iters);
-                    if (!xbox::run_step(sys, 1'000'000)) break;
+                    if (!systems::xbox::run_step(sys, 1'000'000)) break;
                     ++run_iters;
                     print_state_hash(sys, run_iters);
                 }
@@ -560,9 +560,9 @@ int main(int argc, char** argv) {
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
                 printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods, ide timing %s\n",
-                       double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
+                       double(sys.hw->device_time) / systems::xbox::DEVICE_TICKS_PER_SECOND, run_iters,
                        sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods,
-                       xbox::ide_timing_name(sys.hw->ide_timing));
+                       systems::xbox::ide_timing_name(sys.hw->ide_timing));
                 uint32_t result = sys.exec->ctx.gp[GP_EAX];
                 printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
                        result == 0 ? "PASS" : "FAIL", result, sys.exec->ctx.eip);
@@ -584,7 +584,7 @@ int main(int argc, char** argv) {
 
     // Read binary file (not a disc image: its XBE is read from it).
     const bool is_xiso = vfs::is_archive_path(bin_path) || xbe::XisoImage::is_xiso(bin_path);
-    auto buf = is_xiso ? std::vector<uint8_t>(4, 0) : xbox::read_file_to_vec(bin_path);
+    auto buf = is_xiso ? std::vector<uint8_t>(4, 0) : systems::xbox::read_file_to_vec(bin_path);
     if (buf.empty()) {
         fprintf(stderr, "Cannot open '%s'\n", bin_path);
         return 2;
@@ -597,15 +597,15 @@ int main(int argc, char** argv) {
     // XBE (or an XISO, booted directly) in xbox mode → use shared bootstrap
     bool is_xbe = (file_size >= 4 && memcmp(buf.data(), "XBEH", 4) == 0) || is_xiso;
     if (is_xbe && xbox_mode) {
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
         cfg.options.pal60 = pal60;
         (is_xiso ? cfg.xiso_path : cfg.xbe_path) = bin_path;
 
-        xbox::XboxSystem sys;
-        if (!xbox::boot_hle(sys, cfg)) return 2;
+        systems::xbox::XboxSystem sys;
+        if (!systems::xbox::boot_hle(sys, cfg)) return 2;
         apply_tlb_entries(sys);
 
         // Test-only IRQ trigger port
@@ -616,7 +616,7 @@ int main(int argc, char** argv) {
         int run_iters = 0;
         while (run_iters < max_run_iters && !guest_time_up(sys)) {
             apply_scripted_presses(sys.hw->pads[0], run_iters);
-            if (!xbox::run_step(sys, 1'000'000)) break;
+            if (!systems::xbox::run_step(sys, 1'000'000)) break;
             ++run_iters;
             print_state_hash(sys, run_iters);
         }
@@ -628,9 +628,9 @@ int main(int argc, char** argv) {
         // scheduler steps, frames presented (PCRTC start writes), overlay
         // frames and push-buffer methods the pusher took.
         printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods, ide timing %s\n",
-               double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
+               double(sys.hw->device_time) / systems::xbox::DEVICE_TICKS_PER_SECOND, run_iters,
                sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods,
-                       xbox::ide_timing_name(sys.hw->ide_timing));
+                       systems::xbox::ide_timing_name(sys.hw->ide_timing));
 
         uint32_t result = sys.exec->ctx.gp[GP_EAX];
         printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
@@ -642,15 +642,15 @@ int main(int argc, char** argv) {
     auto exec = std::make_unique<Executor>();
     if (mem_handlers) exec->memory_mode = MemoryMode::handlers;
     if (generic) exec->xbox = false;
-    xbox::XboxHardware* hw = nullptr;
+    systems::xbox::XboxHardware* hw = nullptr;
     MmioMap stub_mmio;
 
     if (xbox_mode) {
-        xbox::XboxOptions xopts;
+        systems::xbox::XboxOptions xopts;
         xopts.ide_timing = ide_timing;
         xopts.video_standard = video_standard;
         xopts.pal60 = pal60;
-        hw = xbox::xbox_setup(*exec, xopts);
+        hw = systems::xbox::xbox_setup(*exec, xopts);
     } else {
         memset(test_mmio_regs, 0, sizeof(test_mmio_regs));
         stub_mmio.add(TEST_MMIO_BASE, TEST_MMIO_SIZE,
@@ -686,7 +686,7 @@ int main(int argc, char** argv) {
         xbe::write_hle_stubs(exec->ram);
         hle_heap.reset();
         hle_heap.device_clock = &hw->device_time;   // kernel time (KeQuery*), as at boot
-        xbox::hle_kernel_time_setup(hw, hle_heap.boot_system_time);
+        systems::xbox::hle_kernel_time_setup(hw, hle_heap.boot_system_time);
         exec->hle_handler = xbe::default_hle_handler;
         exec->hle_exception = xbe::hle_exception_handler;
         exec->hle_user    = &hle_heap;

@@ -4,7 +4,7 @@
 //
 // The expected digests were computed with Python's hmac/hashlib (key
 // 00..0F; LAN key A0..AF, signature key 50..5F, alternate key j: j*16..j*16+15).
-#include "xbox/cert_keys.hpp"
+#include "systems/microsoft/xbox/cert_keys.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -15,7 +15,7 @@
 #include <string>
 
 namespace fs = std::filesystem;
-using namespace xbox;
+using namespace systems::xbox;
 
 static int failures = 0;
 static void check(bool ok, const char* what) {

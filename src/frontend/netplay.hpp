@@ -12,7 +12,7 @@
 // network that is on but idle (a title that never starts its network
 // stack, a paused title) is not networked play.
 //
-// Not xbox::online_session_active() alone: that holds for any machine with
+// Not systems::xbox::online_session_active() alone: that holds for any machine with
 // the NAT attached, idle or not (online_session.hpp's gate, which keeps
 // guest timing and code original whenever the network is on, stays as it is).
 //

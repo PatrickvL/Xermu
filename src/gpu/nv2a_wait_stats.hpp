@@ -9,7 +9,7 @@
 
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // What made render() wait for the GPU.
 enum Nv2aWaitCause : uint32_t {
@@ -80,4 +80,4 @@ inline uint32_t nv2a_batch_end_of(uint32_t status, uint32_t code) {
     }
 }
 
-} // namespace xbox
+} // namespace systems::xbox

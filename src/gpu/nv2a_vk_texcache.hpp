@@ -56,7 +56,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct Nv2aTexCache {
     // Table layout (dwords), mirrored in nv2a_texel.glsl.
@@ -348,4 +348,4 @@ private:
     bool rgba_spare = true;
 };
 
-} // namespace xbox
+} // namespace systems::xbox

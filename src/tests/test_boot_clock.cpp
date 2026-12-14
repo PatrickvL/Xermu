@@ -3,15 +3,15 @@
 // (mc146818.hpp).  XCAT's launcher (XNet's DHCP stack) refuses a lease when the
 // system time is before 2002-01-01, so an HLE boot must not start at the
 // launch date; a real console's RTC is set to the current date.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
-using namespace xbox;
+using namespace systems::xbox;
 using namespace xbe;
 
 static int g_failures = 0;

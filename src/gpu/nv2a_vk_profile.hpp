@@ -23,7 +23,7 @@
 #include <string>
 #include "cpu/log.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct Nv2aVkProfiler {
     // GPU phases of one pusher iteration, in recording order.
@@ -308,4 +308,4 @@ private:
     clock::time_point start, window_start;
 };
 
-} // namespace xbox
+} // namespace systems::xbox

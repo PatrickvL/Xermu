@@ -25,7 +25,7 @@
 #define CONST_ARRAY_END }
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 
 struct TexDecode {
@@ -39,7 +39,7 @@ struct TexDecode {
 };
 
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox
 
 #if defined(__clang__)
 #pragma clang diagnostic pop

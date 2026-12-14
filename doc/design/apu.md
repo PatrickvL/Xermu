@@ -46,12 +46,12 @@ to up to eight bins, each at its own volume.
 
 | Part | File | State |
 | --- | --- | --- |
-| Front end (NV1BA0 methods), voice lists, idle-voice traps, notifiers, VOICE_LOCK, FE memory fence | `src/xbox/apu.hpp` | Implemented. The SE reports each idle voice still linked once per frame (SE2FE_IDLE_VOICE trap + interrupt); DirectSound titles were seen to take these traps and unlink the voices. |
-| Voice processor: buffers and SSL streams through the SGE tables, PCM 8/16/24/32, mono/stereo, Xbox ADPCM, pitch (windowed-sinc resampler), EA/EF envelopes, volumes and headroom, DLS2 low-pass, ParaEQ, LFOs, HRTF for 3D voices, multipass voices | `src/xbox/apu.hpp`, `src/xbox/apu_vp.hpp` | Implemented; unit-tested (`test_apu_vp`). LFO/ParaEQ/EF-cutoff maths are best guesses, untested against hardware (no traced title uses them). |
-| GP DSP: DSP56300 core (interpreter with decoded-handler cache, plus an x86-64 JIT), MCPX peripherals, DMA engine (scratch, circular scratch, FIFOs), bootstrap, frame/idle handshake | `src/xbox/apu_dsp.hpp`, `src/xbox/apu_dsp_jit.cpp` | Runs DirectSound's GP microcode every frame. Titles that used to wait on the scratch command word (scratch+0x810) were seen to get past it and to produce sound. |
+| Front end (NV1BA0 methods), voice lists, idle-voice traps, notifiers, VOICE_LOCK, FE memory fence | `src/systems/microsoft/xbox/apu.hpp` | Implemented. The SE reports each idle voice still linked once per frame (SE2FE_IDLE_VOICE trap + interrupt); DirectSound titles were seen to take these traps and unlink the voices. |
+| Voice processor: buffers and SSL streams through the SGE tables, PCM 8/16/24/32, mono/stereo, Xbox ADPCM, pitch (windowed-sinc resampler), EA/EF envelopes, volumes and headroom, DLS2 low-pass, ParaEQ, LFOs, HRTF for 3D voices, multipass voices | `src/systems/microsoft/xbox/apu.hpp`, `src/systems/microsoft/xbox/apu_vp.hpp` | Implemented; unit-tested (`test_apu_vp`). LFO/ParaEQ/EF-cutoff maths are best guesses, untested against hardware (no traced title uses them). |
+| GP DSP: DSP56300 core (interpreter with decoded-handler cache, plus an x86-64 JIT), MCPX peripherals, DMA engine (scratch, circular scratch, FIFOs), bootstrap, frame/idle handshake | `src/systems/microsoft/xbox/apu_dsp.hpp`, `src/systems/microsoft/xbox/apu_dsp_jit.cpp` | Runs DirectSound's GP microcode every frame. Titles that used to wait on the scratch command word (scratch+0x810) were seen to get past it and to produce sound. |
 | EP DSP: the same core, every 8 frames (256 samples) | same | Runs DirectSound's EP program. Observed: it reads the GP's output rings and writes the 256-sample PCM blocks the AC'97 plays. S/PDIF IEC 61937 (AC-3) bursts are recognised and not played; the AC-3 content itself is unverified. |
 | AC'97 controller: codec registers, PCM out / S/PDIF / PCM in / mic bus masters, interrupts | `src/chip/sound/ac97/ac97_controller.hpp` | Implemented; unit-tested, including six-channel PCM out in WAV/SDL order. Inputs are a silent codec. |
-| Host sink | `src/xbox/audio_sink.hpp`, `src/audio_sdl.hpp`, `src/audio_drift.hpp` | SDL3 stream with drift control (frontend), WAV writer (`XERMU_AUDIO_WAV=<file>`, headless), null sink. Reset at every machine power-on. |
+| Host sink | `src/systems/microsoft/xbox/audio_sink.hpp`, `src/audio_sdl.hpp`, `src/audio_drift.hpp` | SDL3 stream with drift control (frontend), WAV writer (`XERMU_AUDIO_WAV=<file>`, headless), null sink. Reset at every machine power-on. |
 
 ### Threads and cost
 
@@ -186,7 +186,7 @@ console mode alone no longer sends the host the GP's rings (the silent-
 output fallback below still applies).  No dump has been tried: whether
 DirectSound's EP program then produces correct output is untested.
 
-What the host plays (`src/xbox/surround_tap.hpp`, `src/chip/sound/ac97/ac97_controller.hpp`):
+What the host plays (`src/systems/microsoft/xbox/surround_tap.hpp`, `src/chip/sound/ac97/ac97_controller.hpp`):
 
 | Console mode (EEPROM) | Host stereo | Host 5.1 |
 |---|---|---|
@@ -238,7 +238,7 @@ shift (they shift the AC'97 stream by 32 samples each):
 
 records every GP DMA to guest memory with its GP frame, buffer, DSP
 address, scratch base, offset and ring size (format in `ApuState::gp_dump`,
-`src/xbox/apu.hpp`); `XERMU_APU_GP_DUMP_RING` keeps only circular-scratch
+`src/systems/microsoft/xbox/apu.hpp`); `XERMU_APU_GP_DUMP_RING` keeps only circular-scratch
 transfers into rings of that many bytes.  Off unless the variable is set.
 Seen with DirectSound's GP microcode: mixbins 0-5 (X:$1400, 32 words per
 bin) go to six 0x800-byte rings at scratch 0x8000-0xAFFF after the

@@ -331,7 +331,7 @@ element.  After the instruction the run loop moves `tick_counter` on by it and
 fires the device ticks it crosses, so the device clock (timers, TSC) sees the
 time pass while `steps`, the instruction budget, does not.  The polling-loop
 skip counts that time with each skipped iteration.  The Xbox costs are in
-`src/xbox/io_timing.hpp` (LPC-class ports 1 us, PCI functions 0.25 us;
+`src/systems/microsoft/xbox/io_timing.hpp` (LPC-class ports 1 us, PCI functions 0.25 us;
 estimates); host-side callers of `io_read`/`io_write` (the HLE kernel) spend
 no guest time.
 
@@ -487,7 +487,7 @@ cold boot after it starts empty.
 ### 2.14 Guest Time
 
 The guest's clocks run on emulated time, never on the host clock
-(`src/xbox/device_clock.hpp`, `hw_tick_callback` in `src/xbox/setup.hpp`):
+(`src/systems/microsoft/xbox/device_clock.hpp`, `hw_tick_callback` in `src/systems/microsoft/xbox/xbox_system.hpp`):
 
 * **Device time** counts ticks at 716,000 per second; a tick is 1024 CPU
   steps, about one 733 MHz cycle each.  Each tick advances the PIT, the
@@ -549,7 +549,7 @@ CPU core (`src/cpu/`):
 | `dispatch_trace.asm` | Trampoline for MSVC |
 
 Elsewhere: `src/api/cpu.cpp` (`xermu::Cpu`), `src/compat/lib86cpu.cpp`
-(lib86cpu shim), `src/xbox/` (Xbox devices, XBE/PE loaders, HLE kernel,
+(lib86cpu shim), `src/systems/microsoft/xbox/` (Xbox devices, XBE/PE loaders, HLE kernel,
 bootstrap; see [xbox-machine.md](xbox-machine.md)), `src/main.cpp` (frontend),
 `src/test_runner.cpp` (headless runner), `src/tests/` (NASM suites with
 `harness.inc`, C++ unit tests, the differential fuzzer `test_fuzz.cpp`).

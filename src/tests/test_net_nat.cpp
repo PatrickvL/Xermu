@@ -1,11 +1,11 @@
-// test_net_nat.cpp — the user-mode NAT (src/xbox/net_nat.hpp) on its own,
+// test_net_nat.cpp — the user-mode NAT (src/systems/microsoft/xbox/net_nat.hpp) on its own,
 // with the host's loopback only (no traffic leaves the machine): ARP for the
 // gateway, the DHCP exchange, a DNS lookup of "localhost" through the host
 // resolver, a UDP round trip to a socket on 127.0.0.1 through the gateway
 // address, LAN broadcasts staying inside, and TCP: a connection to a
 // listener on 127.0.0.1 (handshake, data both ways within the guest's
 // window, retransmission, the close) and a refused one.
-#include "xbox/net_nat.hpp"
+#include "systems/microsoft/xbox/net_nat.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -14,8 +14,8 @@
 #include <thread>
 #include <vector>
 
-using namespace xbox;
-using namespace xbox::netpkt;
+using namespace systems::xbox;
+using namespace systems::xbox::netpkt;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

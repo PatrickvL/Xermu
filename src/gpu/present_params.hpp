@@ -22,7 +22,7 @@
 #include <cmath>
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 enum class PresentPreset : uint8_t {
     Raw,        // the frame buffer as scanned out: no aspect / PAR / filters (captures, golden runs)
@@ -221,4 +221,4 @@ inline const char* monitor_preset_name(MonitorPreset m) {
     return "flat-panel";
 }
 
-} // namespace xbox
+} // namespace systems::xbox

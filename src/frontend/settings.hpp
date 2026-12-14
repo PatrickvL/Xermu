@@ -35,7 +35,7 @@ inline constexpr AvPackChoice kAvPacks[] = {
     {"vga", "VGA", 0x02},
     {"none", "None", 0x07},
 };
-// Video standards by their settings names (setup.hpp's video_standard_name()).
+// Video standards by their settings names (xbox_system.hpp's video_standard_name()).
 struct VideoStandardChoice { const char* id; const char* label; };
 inline constexpr VideoStandardChoice kVideoStandards[] = {
     {"auto", "Auto"}, {"ntsc-m", "NTSC-M"}, {"ntsc-j", "NTSC-J"}, {"pal-i", "PAL-I"}, {"pal-m", "PAL-M"},
@@ -171,8 +171,8 @@ struct Settings {
 
     // Display (host-side presentation, gpu/present_params.hpp): the preset,
     // and the knobs Custom uses.  Presentation only (online-safe).
-    xbox::PresentPreset display_preset = xbox::PresentPreset::Faithful;
-    xbox::PresentParams display_custom = xbox::present_params_for(xbox::PresentPreset::Faithful);
+    systems::xbox::PresentPreset display_preset = systems::xbox::PresentPreset::Faithful;
+    systems::xbox::PresentParams display_custom = systems::xbox::present_params_for(systems::xbox::PresentPreset::Faithful);
 
     // UI
     bool show_log = false;

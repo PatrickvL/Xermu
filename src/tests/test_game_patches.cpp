@@ -1,6 +1,6 @@
-// test_game_patches.cpp — the .JMP parser and applier (src/xbox/hle/game_patches.hpp).
-#include "xbox/hle/game_patches.hpp"
-#include "xbox/hle/game_patch_boot.hpp"
+// test_game_patches.cpp — the .JMP parser and applier (src/systems/microsoft/xbox/hle/game_patches.hpp).
+#include "systems/microsoft/xbox/hle/game_patches.hpp"
+#include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
 #include "vfs/disc.hpp"
 
 #include <cstdlib>
@@ -257,12 +257,12 @@ static void test_disc_overlay() {
     // diff_runs / OverlayFile on their own.
     std::vector<uint8_t> a(64, 0), b = a;
     b[3] = 1; b[10] = 2; b[60] = 3;
-    auto runs = xbox::diff_runs(a, b, 8);
+    auto runs = systems::xbox::diff_runs(a, b, 8);
     CHECK(runs.size() == 2 && runs[0].first == 3 && runs[0].second.size() == 8 && runs[1].first == 60);
     std::map<uint64_t, std::vector<uint8_t>> m;
     for (auto& r : runs) m[100 + r.first] = r.second;
     std::vector<uint8_t> base(256, 0xEE);
-    xbox::OverlayFile o(std::make_shared<vfs::MemFile>(base), m);
+    systems::xbox::OverlayFile o(std::make_shared<vfs::MemFile>(base), m);
     std::vector<uint8_t> got(20);
     CHECK(o.read(95, got.data(), got.size()) == 20);
     CHECK(got[0] == 0xEE && got[8] == 1 && got[9] == 0 && got[15] == 2 && got[16] == 0xEE);
@@ -287,7 +287,7 @@ static void test_disc_overlay() {
     CHECK(vfs::open_disc((tmp / "disc").string(), disc, err));
     std::vector<std::string> said;
     auto say = [&](const char* s) { said.push_back(s); };
-    vfs::FilePtr img = xbox::patch_disc_image(disc.image, say);
+    vfs::FilePtr img = systems::xbox::patch_disc_image(disc.image, say);
     CHECK(img != disc.image && img->size() == disc.image->size());
     xbe::XisoImage iso;
     xbe::XisoImage::Entry e;
@@ -309,7 +309,7 @@ static void test_disc_overlay() {
     vfs::Disc disc2;
     CHECK(vfs::open_disc((tmp / "disc").string(), disc2, err));
     said.clear();
-    img = xbox::patch_disc_image(disc2.image, say);
+    img = systems::xbox::patch_disc_image(disc2.image, say);
     CHECK(img != disc2.image && img->size() > disc2.image->size() && img->size() % 2048 == 0);
     CHECK(!said.empty() && said.back().find("serves 2 patched XBE") != std::string::npos &&
           said.back().find("past its end") != std::string::npos);
@@ -328,22 +328,22 @@ static void test_disc_overlay() {
         char data[4] = {};
         CHECK(iso2.lookup("other.bin", g) && iso2.read(g, 0, data, 4) == 4 && memcmp(data, "data", 4) == 0);
     }
-    CHECK(xbox::disc_xbes(iso2).size() == 2 && xbox::disc_xbes(iso2)[1].path == "sub/extra.xbe");
+    CHECK(systems::xbox::disc_xbes(iso2).size() == 2 && systems::xbox::disc_xbes(iso2)[1].path == "sub/extra.xbe");
 
     // Another title's patch: the XBE is not even read whole.
     { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=41430002\n#r\n0x200:90\n"; }
     said.clear();
-    CHECK(xbox::patch_disc_image(disc.image, say) == disc.image && said.empty());
+    CHECK(systems::xbox::patch_disc_image(disc.image, say) == disc.image && said.empty());
     CHECK(!xbe::patches::may_apply((tmp / "patches").string(), 0x4D530064u));
     CHECK(xbe::patches::may_apply((tmp / "patches").string(), 0x41430002u));
 
     // Online: nothing applies.
     { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:90\n"; }
     {
-        xbox::OnlineSession net;
+        systems::xbox::OnlineSession net;
         net.begin();
         said.clear();
-        CHECK(xbox::patch_disc_image(disc.image, say) == disc.image);
+        CHECK(systems::xbox::patch_disc_image(disc.image, say) == disc.image);
         CHECK(!said.empty() && said.back().find("off while the network is on") != std::string::npos);
     }
     std::error_code ec;

@@ -13,7 +13,7 @@
 // the user downloaded) on the user's request, and each patch keeps its
 // source, the source's commit and its license status.
 // ---------------------------------------------------------------------------
-#include "xbox/hle/game_patches.hpp"
+#include "systems/microsoft/xbox/hle/game_patches.hpp"
 
 #include <atomic>
 #include <cstdint>

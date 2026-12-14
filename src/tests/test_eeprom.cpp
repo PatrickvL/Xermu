@@ -1,15 +1,15 @@
-// test_eeprom.cpp — importing an EEPROM dump (src/xbox/eeprom.hpp): a
+// test_eeprom.cpp — importing an EEPROM dump (src/systems/microsoft/xbox/eeprom.hpp): a
 // synthetic image (made-up serial, MAC, keys and settings, encrypted with an
 // arbitrary test key, not any real console's or BIOS's) is written, loaded,
 // checksummed and its security section decrypted.
-#include "xbox/eeprom.hpp"
-#include "xbox/smbus.hpp"
+#include "systems/microsoft/xbox/eeprom.hpp"
+#include "systems/microsoft/xbox/smbus.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
@@ -57,7 +57,7 @@ int main() {
     // The built-in EEPROM, encrypted with a key as boot_xkernel does when one
     // is given, decrypts to its plain values: North America, HDD key zero.
     {
-        xbox::SmbusState smb;
+        systems::xbox::SmbusState smb;
         XboxEeprom e;
         XboxEeprom::encrypt_security(smb.eeprom.data, TEST_KEY);
         memcpy(e.raw, smb.eeprom.data, XboxEeprom::SIZE);

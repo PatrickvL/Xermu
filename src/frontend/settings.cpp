@@ -143,7 +143,7 @@ std::string settings_to_text(const Settings& s) {
     o << "# preset: faithful, authentic, custom (or raw); the rest is what custom uses\n";
     o << "preset = " << display_choice(kPresentPresets, s.display_preset)->id << "\n";
     {
-        const xbox::PresentParams& c = s.display_custom;
+        const systems::xbox::PresentParams& c = s.display_custom;
         o << "monitor = " << display_choice(kMonitorPresets, c.monitor)->id << "\n";
         o << "aspect = " << display_choice(kAspectModes, c.aspect)->id << "\n";
         o << "par_correct = " << fmt_bool(c.par_correct) << "\n";
@@ -318,7 +318,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 break;
             }
         } else if (section == "display") {
-            xbox::PresentParams& c = s.display_custom;
+            systems::xbox::PresentParams& c = s.display_custom;
             auto unit = [&](float& f, float lo, float hi) {
                 good = parse_float(v, f);
                 f = std::clamp(f, lo, hi);

@@ -3,7 +3,7 @@
 #include "frontend/paths.hpp"
 #include "vfs/file.hpp"
 #include "vfs/vfs.hpp"
-#include "xbox/hle/xiso.hpp"
+#include "systems/microsoft/xbox/hle/xiso.hpp"
 
 #include <algorithm>
 #include <cctype>

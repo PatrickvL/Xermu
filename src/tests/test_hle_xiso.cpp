@@ -8,9 +8,9 @@
 // refused writes) and a direct boot: boot_hle with only the image, no
 // dashboard, runs the image's default.xbe with D: on the image.  No GPU.
 // ---------------------------------------------------------------------------
-#include "xbox/setup.hpp"
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/hle/xiso.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/xiso.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -131,11 +131,11 @@ void test_reader(const std::string& path) {
 // Direct boot: the image alone, no dashboard and no XBE path.
 void test_direct_boot(const std::string& path, const std::filesystem::path& hdd) {
     std::printf("boot_hle from the image: default.xbe runs, D: is the image\n");
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     cfg.xiso_path = path;
     cfg.hdd_dir = hdd.string();
-    xbox::XboxSystem sys;
-    const bool ok = xbox::boot_hle(sys, cfg);
+    systems::xbox::XboxSystem sys;
+    const bool ok = systems::xbox::boot_hle(sys, cfg);
     check(ok, "boots");
     if (!ok) return;
     check(sys.entry_eip == BASE + 0x900, "at the image's entry point");
@@ -168,7 +168,7 @@ void test_direct_boot(const std::string& path, const std::filesystem::path& hdd)
         for (bool first = true; fs.next_dir_entry(*hp, "*", first, name, st); first = false) names += name + (st.dir ? "/ " : " ");
     check(names == "B.bin a.txt ", "it enumerates");
     fs.close(h);
-    xbox::run_step(sys);
+    systems::xbox::run_step(sys);
     check(true, "the title runs a step");
 }
 
@@ -190,12 +190,12 @@ int main() {
         std::printf("boot_hle with an XBE and the image: the XBE runs, as before\n");
         const std::vector<uint8_t> xbe = tiny_xbe();
         std::ofstream((dir / "host.xbe"), std::ios::binary).write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.xbe_path = (dir / "host.xbe").string();
         cfg.xiso_path = path;
         cfg.hdd_dir = (dir / "hdd").string();
-        xbox::XboxSystem sys;
-        check(xbox::boot_hle(sys, cfg) && sys.hle_heap.fs.dvd_image() == nullptr, "boots, the image not served");
+        systems::xbox::XboxSystem sys;
+        check(systems::xbox::boot_hle(sys, cfg) && sys.hle_heap.fs.dvd_image() == nullptr, "boots, the image not served");
     }
     fs::remove_all(dir);
     std::printf("test_hle_xiso: %s\n", g_failures ? "FAIL" : "PASS");

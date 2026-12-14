@@ -11,12 +11,12 @@
 // Uses a small mock kernel PE to exercise the boot path without requiring
 // a real nboxkrnl binary.
 
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/nboxkrnl_boot.hpp"
-#include "xbox/nboxkrnl_host.hpp"
-#include "xbox/nboxkrnl_io.hpp"
-#include "xbox/nboxkrnl_paths.hpp"
-#include "xbox/nboxkrnl_keys.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_boot.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_host.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_io.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_paths.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_keys.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -221,14 +221,14 @@ static bool test_e2e_mock_boot() {
     }
 
     // Set up XboxSystem using the full boot pipeline.
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     cfg.kernel_path = mock_pe_path;
     cfg.xbe_path    = mock_xbe_path;
 
-    xbox::XboxSystem sys;
-    xbox::NboxkrnlState nbox;
+    systems::xbox::XboxSystem sys;
+    systems::xbox::NboxkrnlState nbox;
 
-    if (!xbox::boot_nboxkrnl_system(sys, cfg, nbox)) {
+    if (!systems::xbox::boot_nboxkrnl_system(sys, cfg, nbox)) {
         printf("  boot_nboxkrnl_system failed\n");
         fs::remove(mock_pe_path, ec);
         fs::remove_all(mock_xbe_dir, ec);

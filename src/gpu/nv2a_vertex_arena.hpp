@@ -30,7 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct Nv2aVertexArena {
     static constexpr uint32_t MAX_DRAWS   = 1024;
@@ -208,4 +208,4 @@ struct Nv2aVertexArena {
     static void clear_masks(uint32_t* out) { std::memset(out + MASK_DW, 0, MAX_DRAWS * 4u); }
 };
 
-} // namespace xbox
+} // namespace systems::xbox

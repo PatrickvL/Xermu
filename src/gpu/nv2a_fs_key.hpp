@@ -33,7 +33,7 @@
 #define NV2A_FS_KEY_TEX 1
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 #ifndef NV2A_FS_KEY_TEX
 inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned, bool = false) { return 0; }
 inline bool nv2a_tex_lean_ok(uint32_t) { return false; }
@@ -104,4 +104,4 @@ inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool t
     return k;
 }
 
-} // namespace xbox
+} // namespace systems::xbox

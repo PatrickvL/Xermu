@@ -1,6 +1,6 @@
 # Xbox machine: devices, XBE loader, kernel modes
 
-Notes on the emulated Xbox hardware in `src/xbox/`: the address map, the
+Notes on the emulated Xbox hardware in `src/systems/microsoft/xbox/`: the address map, the
 NV2A's register blocks, the APU's place in the machine, the legacy and MCPX
 devices, networking and the online-safe gate, the flash ROM and the XBE
 loader. The section numbers are historical. The renderer is described in
@@ -23,7 +23,7 @@ Guest PA          Size       Type
 0xFF000000         1 MB      BIOS shadow (Flash alias)
 ```
 
-Implemented in `src/xbox/` component files with `xbox_setup()` in `src/xbox/setup.hpp`:
+Implemented in `src/systems/microsoft/xbox/` component files with `xbox_setup()` in `src/systems/microsoft/xbox/xbox_system.hpp`:
 - **RAM mirror** at 0x0C000000: reads/writes alias main RAM (modulo 64 MB).
 - **Flash ROM** at 0xF0000000: 1 MB read-only, defaults to 0xFF (empty).
 - **BIOS shadow** at 0xFF000000: maps to Flash ROM.
@@ -99,7 +99,7 @@ running machine the push buffer is parsed by the renderer's parser (on the
 CPU or the GPU, see [nv2a-renderer.md](nv2a-renderer.md#parsing-the-push-buffer)),
 on the emulation thread; `Nv2aState::gpu_pusher` makes the older CPU-side
 pusher described here (`tick_fifo`, with a pluggable `MethodHandler`) step
-aside. That older pusher and `src/xbox/nv2a_thread.hpp` (a PFIFO thread that
+aside. That older pusher and `src/systems/microsoft/xbox/nv2a_thread.hpp` (a PFIFO thread that
 is never started) remain for unit tests.
 
 Command format:
@@ -143,7 +143,7 @@ Standard PFIFO registers:| Register              | Offset     | Behaviour       
 
 **PGRAPH (3D engine)** ✅ DONE (register file + state shadow)
 
-Flat register file (`src/xbox/pgraph.hpp`) that captures GPU method calls
+Flat register file (`src/systems/microsoft/xbox/pgraph.hpp`) that captures GPU method calls
 from the PFIFO DMA pusher.  `PgraphState` stores a `uint32_t regs[2048]`
 array indexed by `method / 4`, covering the full 8 KB NV097 method space.
 Some slots contain integer data, others IEEE 754 floats (e.g. viewport
@@ -207,7 +207,7 @@ Status, signal path, costs and open items: [apu.md](apu.md).
 
 **Input:** SDL3 gamepads, keyboard and mouse are mapped to up to four
 Xbox controllers on the emulated USB OHCI hub (`src/frontend/input_map.hpp`,
-`src/xbox/usb.hpp`); the mapping is a persisted binding table edited in
+`src/systems/microsoft/xbox/usb.hpp`); the mapping is a persisted binding table edited in
 **Settings → Input**. The frontend UI is Dear ImGui, drawn over the
 presented picture.
 
@@ -317,7 +317,7 @@ aborts the command.
 
 **Interrupts:** INTRQ is asserted while an interrupt is pending, nIEN is clear
 and device 0 is selected; reading STATUS (not the alternate status) clears
-it.  It reaches the PIC through `IdeState::set_irq` (setup.hpp).
+it.  It reaches the PIC through `IdeState::set_irq` (xbox_system.hpp).
 
 **Software reset:** SRST set makes the channel busy and ends any transfer;
 clearing it loads the signature (sector count / LBA low = 1, LBA mid/high =
@@ -434,7 +434,7 @@ readback) and the C++ USB unit tests.
 
 **NVNet Ethernet** ✅
 
-`src/xbox/nvnet.hpp`: the MCPX Ethernet controller at `0xFEF00000` (PCI
+`src/systems/microsoft/xbox/nvnet.hpp`: the MCPX Ethernet controller at `0xFEF00000` (PCI
 0:7.0, 10DE:01C3; IRQ 4), driven by XNet's driver, which titles link in.
 
 - Transmit and receive descriptor rings in guest RAM (8 bytes: buffer,
@@ -450,7 +450,7 @@ readback) and the C++ USB unit tests.
 - A `NetBackend` takes transmitted frames; received frames are queued from
   any thread and moved into the ring every millisecond of device time.
 
-`src/xbox/net_nat.hpp` is the backend (`XboxOptions::network`): a user-mode
+`src/systems/microsoft/xbox/net_nat.hpp` is the backend (`XboxOptions::network`): a user-mode
 NAT with the guest at 10.0.2.15 (DHCP), the gateway 10.0.2.2 (the host's
 127.0.0.1) and DNS at 10.0.2.3 (answered from the host resolver), a host
 UDP socket per guest source port, and TCP connections the guest opens made
@@ -458,7 +458,7 @@ from the host (non-blocking connect; the bytes relayed in order within the
 guest's window, retransmitted toward it).  No ICMP or inbound connections;
 LAN broadcasts stay inside.
 
-The EEPROM (`src/xbox/eeprom.hpp`) can be the user's own dump: its serial,
+The EEPROM (`src/systems/microsoft/xbox/eeprom.hpp`) can be the user's own dump: its serial,
 MAC, online key, video standard and user settings back
 `ExQueryNonVolatileSetting` and the SMBus EEPROM, and with the user's
 EEPROM key its security section (HDD key → `XboxHDKey`, game region).
@@ -493,13 +493,13 @@ mechanism, read from the XAPI and XONLINE code linked into the titles
 
 Xermu's HLE kernel now relaunches: `HalReturnToFirmware(1 or 2)` with a
 launch path records the page (`XbeHeap::relaunch`) and halts the CPU; the
-frontend boots the image (`plan_relaunch`, `src/xbox/hle/relaunch.hpp`)
+frontend boots the image (`plan_relaunch`, `src/systems/microsoft/xbox/hle/relaunch.hpp`)
 with the page as its `LaunchDataPage` and `D:` still the disc.  An empty
 path (the dashboard) halts as before.  `XeImageFileName` names the running
 image.  `xermu_capture` reports a relaunch (`end=relaunch`) without
 following it.
 
-The policy (`src/xbox/hle/title_updates.hpp`; the frontend's **Title
+The policy (`src/systems/microsoft/xbox/hle/title_updates.hpp`; the frontend's **Title
 updates** setting or `XERMU_TITLE_UPDATES=block|allow`) is **block** by
 default, online or not:
 
@@ -536,7 +536,7 @@ other players cannot follow: on real hardware and other emulators its
 players teleport and are nearly impossible to hit; players with different
 patches fall out of step with each other the same way.  A machine running
 faster than real time is the same problem.  Rules while the network is on
-(`src/xbox/online_session.hpp`):
+(`src/systems/microsoft/xbox/online_session.hpp`):
 
 - `XboxHardware::online` (an `OnlineSession`) is held while a network
   backend is attached; `xbox::online_session_active()` says whether any
@@ -602,7 +602,7 @@ Implemented in `src/chip/memory/lpc_flash/lpc_flash.hpp`:
   thunk table directly.
 - **BIOS boots** (`--bios`, optionally `--mcpx`): execution starts at the
   reset vector `0xFFFFFFF0`. Without an MCPX ROM an X-code interpreter
-  (`src/xbox/mcpx_boot.hpp`) does the hidden ROM's work, so open BIOSes such
+  (`src/systems/microsoft/xbox/mcpx_boot.hpp`) does the hidden ROM's work, so open BIOSes such
   as Cromwell boot.
 
 4-assertion test (`tests/flash.asm`): 32-bit and sub-word reads from both
@@ -628,7 +628,7 @@ Hardware-only unknowns (not measured on a console; untested):
 
 #### 5.19 XBE Loader ✅
 
-Implemented in `src/xbox/hle/xbe_loader.hpp`:
+Implemented in `src/systems/microsoft/xbox/hle/xbe_loader.hpp`:
 
 - **XBE header parsing**: validates magic (`XBEH`), extracts base address
   (typically `0x00010000`), section count, entry point, kernel thunk address.
@@ -642,9 +642,9 @@ Implemented in `src/xbox/hle/xbe_loader.hpp`:
 - **TLS directory**: reads TLS raw data range, writes TLS index = 0.
 - **HLE kernel**: each thunk entry points at a stub
   (`MOV EAX, ordinal / INT 0x20 / RET`) whose trap the executor hands to the
-  HLE kernel in `src/xbox/hle/`; stdcall arguments are removed by relocating
+  HLE kernel in `src/systems/microsoft/xbox/hle/`; stdcall arguments are removed by relocating
   the return address. See [kernels.md](kernels.md#hle-kernel).
-- **Integrity**: `src/xbox/hle/xbe_integrity.hpp` checks the sections
+- **Integrity**: `src/systems/microsoft/xbox/hle/xbe_integrity.hpp` checks the sections
   against the digests in the XBE's header (used to warn before a modified
   title goes online).
 
@@ -652,7 +652,7 @@ Implemented in `src/xbox/hle/xbe_loader.hpp`:
 
 The HLE kernel, the open guest kernel (oxkrnl), nboxkrnl, a kernel image and
 full BIOS boots are described in [kernels.md](kernels.md). The PE loader
-(`src/xbox/pe_loader.hpp`) loads kernel images at their fixed base and
+(`src/systems/microsoft/xbox/pe_loader.hpp`) loads kernel images at their fixed base and
 resolves exports by ordinal; `--bios` boots from the reset vector
 (`0xFFFFFFF0`) with the flash ROM and, optionally, an MCPX ROM.
 

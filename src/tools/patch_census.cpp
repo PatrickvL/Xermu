@@ -15,7 +15,7 @@
 // only read: nothing is written anywhere.
 // ---------------------------------------------------------------------------
 #include "frontend/patch_db.hpp"
-#include "xbox/hle/game_patch_boot.hpp"
+#include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
 #include "vfs/disc.hpp"
 #include "vfs/file.hpp"
 #include "vfs/vfs.hpp"
@@ -133,7 +133,7 @@ void check_title(const fp::Database& db, const std::string& path, bool all, Tota
         fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str());
         return;
     }
-    for (const xbox::DiscXbe& d : xbox::disc_xbes(iso)) {
+    for (const systems::xbox::DiscXbe& d : systems::xbox::disc_xbes(iso)) {
         std::vector<uint8_t> x(d.entry.size);
         if (iso.read(d.entry, 0, x.data(), x.size()) != x.size()) {
             fprintf(stderr, "%s: cannot read %s\n", path.c_str(), d.path.c_str());

@@ -5,7 +5,7 @@
 // semantics.  Used by the CPU pusher (pushbuf_parse.glsl, whose
 // source macros nv2a_cpu_pusher.cpp defines, see nv2a_common.glsl) and the
 // texel decode (nv2a_texdecode.glsl, nv2a_texdecode_cpp.hpp).  Include it,
-// then the GLSL source inside a struct in namespace xbox::glsl (or with
+// then the GLSL source inside a struct in namespace systems::xbox::glsl (or with
 // `using namespace glsl`), after defining the source's resources.
 // ---------------------------------------------------------------------------
 #include <cmath>
@@ -15,7 +15,7 @@
 #include <intrin.h>
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 
 using uint = uint32_t;
@@ -232,4 +232,4 @@ inline void set_xy_(vec4& v, vec2 e) { v.x = e.x; v.y = e.y; }
 inline void set_xyz_(vec4& v, vec3 e) { v.x = e.x; v.y = e.y; v.z = e.z; }
 
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox

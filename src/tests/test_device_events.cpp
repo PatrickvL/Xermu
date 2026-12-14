@@ -1,9 +1,9 @@
-// Device events (src/xbox/device_events.hpp): the queue commits events in
+// Device events (src/systems/microsoft/xbox/device_events.hpp): the queue commits events in
 // order of due time, only once due, waits for reserved events still being
 // worked on, wakes the CPU thread's run loop for events published already
 // due, and device workers run jobs in order, threaded or inline.
 
-#include "xbox/device_events.hpp"
+#include "systems/microsoft/xbox/device_events.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 namespace {
 

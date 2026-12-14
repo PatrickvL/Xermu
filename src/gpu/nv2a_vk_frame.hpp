@@ -9,8 +9,8 @@
 #include "gpu/nv2a_fetch.hpp"
 #include "gpu/nv2a_render_worker.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
-#include "xbox/device_events.hpp"
-#include "xbox/nv2a.hpp"
+#include "systems/microsoft/xbox/device_events.hpp"
+#include "systems/microsoft/xbox/nv2a.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -24,7 +24,7 @@
 #include <vector>
 #include "cpu/log.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // The guest-visible results of one pusher run (render-thread design 1.1:
 // GET, REF, PGRAPH 0xB10, a trap, the flip counters, the method mirrors,
@@ -1284,4 +1284,4 @@ inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     r.latch_display();   // the picture of now, whatever the pusher does next
 }
 
-} // namespace xbox
+} // namespace systems::xbox

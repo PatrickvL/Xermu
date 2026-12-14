@@ -1,7 +1,7 @@
-// test_title_updates.cpp — title update policy (src/xbox/hle/title_updates.hpp):
+// test_title_updates.cpp — title update policy (src/systems/microsoft/xbox/hle/title_updates.hpp):
 // setting parsing, the hidden TDATA\<id>\$u directories of the HLE file
-// system, and relaunch redirection (src/xbox/hle/relaunch.hpp).
-#include "xbox/hle/relaunch.hpp"
+// system, and relaunch redirection (src/systems/microsoft/xbox/hle/relaunch.hpp).
+#include "systems/microsoft/xbox/hle/relaunch.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -70,7 +70,7 @@ static void test_parsing() {
     unsetenv("XERMU_TITLE_UPDATES");
 #endif
     CHECK(title_update_policy_from_env() == TitleUpdatePolicy::Block);
-    CHECK(xbox::BootConfig{}.title_updates == TitleUpdatePolicy::Block);
+    CHECK(systems::xbox::BootConfig{}.title_updates == TitleUpdatePolicy::Block);
 }
 
 static void test_paths() {
@@ -180,13 +180,13 @@ static void test_relaunch(const fsys::path& dvd, const fsys::path& hdd) {
     fs.configure(dvd.string(), hdd.string());
     fs.create_link("\\??\\D:", "\\Device\\CdRom0");
     fs.create_link("\\??\\T:", "\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c");
-    xbox::BootConfig session;
+    systems::xbox::BootConfig session;
     session.xbe_path = (dvd / "default.xbe").string();
     session.hdd_dir = hdd.string();
 
     // XAPI's relaunch into the downloaded update: the disc image instead,
     // with the launch data and the disc image's own path in the page.
-    auto plan = xbox::plan_relaunch(
+    auto plan = systems::xbox::plan_relaunch(
         request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\default.xbe", tid), fs, session);
     CHECK(plan.ok && plan.blocked);
     CHECK(plan.cfg.xbe_path == session.xbe_path);
@@ -199,35 +199,35 @@ static void test_relaunch(const fsys::path& dvd, const fsys::path& hdd) {
     CHECK(plan.message.find("blocked") != std::string::npos);
 
     // XOnlineTitleUpdate's installer on the hard disk: blocked too.
-    plan = xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\update.xbe", tid),
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\update.xbe", tid),
                                fs, session);
     CHECK(plan.ok && plan.blocked && plan.cfg.xbe_path == session.xbe_path);
     // Even when it is not there (blocked before it was ever written).
-    plan = xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\gone.xbe", tid),
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\gone.xbe", tid),
                                fs, session);
     CHECK(plan.ok && plan.blocked);
     // Another image on the hard disk with the disc's title id.
-    plan = xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\games\\same.xbe", tid), fs, session);
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\games\\same.xbe", tid), fs, session);
     CHECK(plan.ok && plan.blocked);
 
     // Another disc image ("dir;file"): launched, D: unchanged.
-    plan = xbox::plan_relaunch(request("\\Device\\Cdrom0;Other.xbe", tid), fs, session);
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Cdrom0;Other.xbe", tid), fs, session);
     CHECK(plan.ok && !plan.blocked);
     CHECK(fsys::path(plan.cfg.xbe_path) == dvd / "Other.xbe");
     CHECK(plan.cfg.image_nt_path == "\\Device\\Cdrom0\\Other.xbe");
     CHECK(plan.cfg.media_dir == dvd.string());
     // A different title on the hard disk: launched.
-    plan = xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\games\\other.xbe", tid), fs, session);
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Harddisk0\\Partition1\\games\\other.xbe", tid), fs, session);
     CHECK(plan.ok && !plan.blocked);
     // Missing image: not bootable.
-    plan = xbox::plan_relaunch(request("\\Device\\Cdrom0;missing.xbe", tid), fs, session);
+    plan = systems::xbox::plan_relaunch(request("\\Device\\Cdrom0;missing.xbe", tid), fs, session);
     CHECK(!plan.ok);
     // No request: nothing.
-    CHECK(!xbox::plan_relaunch(RelaunchRequest{}, fs, session).ok);
+    CHECK(!systems::xbox::plan_relaunch(RelaunchRequest{}, fs, session).ok);
 
     // Allow: the update runs, D: stays the disc.
     session.title_updates = TitleUpdatePolicy::Allow;
-    plan = xbox::plan_relaunch(
+    plan = systems::xbox::plan_relaunch(
         request("\\Device\\Harddisk0\\Partition1\\TDATA\\4d4a000c\\$u\\default.xbe", tid), fs, session);
     CHECK(plan.ok && !plan.blocked);
     CHECK(fsys::path(plan.cfg.xbe_path) == tdata / "$u" / "default.xbe");

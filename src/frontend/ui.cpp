@@ -481,10 +481,10 @@ void tab_general(UiState& ui) {
                     "right display aspect and pixel shape, sharp scaling.  "
                     "Authentic: Faithful plus the look of the AV pack's cable and a CRT television (approximations).  "
                     "Custom: the settings under Advanced.");
-        if (s.display_preset == xbox::PresentPreset::Custom) {
+        if (s.display_preset == systems::xbox::PresentPreset::Custom) {
             ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
             if (ImGui::TreeNode("Advanced")) {
-                xbox::PresentParams& c = s.display_custom;
+                systems::xbox::PresentParams& c = s.display_custom;
                 auto combo = [&](const char* label, auto& table, auto& value) {
                     const std::string id = std::string("settings:") + label + "=";
                     for (const auto& ch : table)
@@ -505,9 +505,9 @@ void tab_general(UiState& ui) {
                     if (ImGui::Checkbox(label, &v)) changed();
                 };
                 // The monitor model sets the CRT knobs below at once.
-                xbox::MonitorPreset m = c.monitor;
+                systems::xbox::MonitorPreset m = c.monitor;
                 combo("Monitor", kMonitorPresets, m);
-                if (m != c.monitor) c = xbox::apply_monitor(c, m);
+                if (m != c.monitor) c = systems::xbox::apply_monitor(c, m);
                 combo("Aspect", kAspectModes, c.aspect);
                 check("Pixel aspect correction", c.par_correct);
                 slider("Overscan", c.overscan, 0.0f, 0.15f);
@@ -518,7 +518,7 @@ void tab_general(UiState& ui) {
                 slider("Chroma bleed", c.chroma_bleed, 0.0f, 1.0f);
                 combo("Flicker filter", kFlickerModes, c.flicker);
                 help_marker("Not applied yet: the picture has no flicker filter, whatever is chosen here.");
-                if (c.flicker == xbox::FlickerMode::Forced) {
+                if (c.flicker == systems::xbox::FlickerMode::Forced) {
                     int lv = c.flicker_level;
                     ImGui::SetNextItemWidth(px(240));
                     if (ImGui::SliderInt("Flicker level", &lv, 0, 5)) { c.flicker_level = uint8_t(lv); changed(); }
@@ -534,7 +534,7 @@ void tab_general(UiState& ui) {
                 slider("Bloom", c.bloom, 0.0f, 1.0f);
                 slider("Curvature", c.curvature, 0.0f, 1.0f);
                 slider("Vignette", c.vignette, 0.0f, 1.0f);
-                if (ImGui::Button("Reset to Faithful")) { c = xbox::present_params_for(xbox::PresentPreset::Faithful); changed(); }
+                if (ImGui::Button("Reset to Faithful")) { c = systems::xbox::present_params_for(systems::xbox::PresentPreset::Faithful); changed(); }
                 ImGui::TreePop();
             }
         }

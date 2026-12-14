@@ -4,7 +4,7 @@
 #include "nv2a_fs_key_tex.hpp"
 #include "nv2a_texdecode_cpp.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 
 // Draw state snapshot / extension record fields (nv2a_common.glsl).
@@ -33,4 +33,4 @@ bool nv2a_tex_lean_ok(uint32_t w) {
     return k.nv_tex_lean_ok(w);
 }
 
-} // namespace xbox
+} // namespace systems::xbox

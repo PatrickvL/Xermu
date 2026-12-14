@@ -23,10 +23,10 @@
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/input_script.hpp"
-#include "xbox/hle/hle_fs.hpp"
+#include "systems/microsoft/xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/present_params.hpp"
-#include "xbox/eeprom.hpp"
+#include "systems/microsoft/xbox/eeprom.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -264,16 +264,16 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_from_text("[system]\nvideo_modes =\n", vm2) && vm2.video_modes == 0);
     CHECK(!settings_from_text("[system]\nvideo_modes = 720p, 4k\n", vm2) && vm2.video_modes == kVideoFlag720p);
     // Display: Faithful by default; preset and Custom knobs saved.
-    CHECK(Settings{}.display_preset == xbox::PresentPreset::Faithful);
+    CHECK(Settings{}.display_preset == systems::xbox::PresentPreset::Faithful);
     Settings dp;
-    dp.display_preset = xbox::PresentPreset::Custom;
-    dp.display_custom = xbox::apply_monitor(dp.display_custom, xbox::MonitorPreset::ApertureGrilleTv);
-    dp.display_custom.aspect = xbox::AspectMode::Force16x9;
+    dp.display_preset = systems::xbox::PresentPreset::Custom;
+    dp.display_custom = systems::xbox::apply_monitor(dp.display_custom, systems::xbox::MonitorPreset::ApertureGrilleTv);
+    dp.display_custom.aspect = systems::xbox::AspectMode::Force16x9;
     dp.display_custom.overscan = 0.05f;
-    dp.display_custom.flicker = xbox::FlickerMode::Forced;
+    dp.display_custom.flicker = systems::xbox::FlickerMode::Forced;
     dp.display_custom.flicker_level = 3;
     Settings dp2;
-    CHECK(settings_from_text(settings_to_text(dp), dp2) && dp2.display_preset == xbox::PresentPreset::Custom);
+    CHECK(settings_from_text(settings_to_text(dp), dp2) && dp2.display_preset == systems::xbox::PresentPreset::Custom);
     CHECK(dp2.display_custom == dp.display_custom);
     CHECK(!settings_from_text("[display]\npreset = crt\noverscan = 0.9\n", dp2) && dp2.display_custom.overscan == 0.15f);
     // Video standard: Auto by default; saved; unknown names refused.
@@ -583,14 +583,14 @@ static void test_library(const std::filesystem::path& dir) {
 static void test_network(const std::filesystem::path& dir) {
     namespace fs = std::filesystem;
     // A made-up EEPROM with valid checksums.
-    uint8_t raw[xbox::XboxEeprom::SIZE] = {};
-    memcpy(raw + xbox::XboxEeprom::SERIAL, "123456789012", 12);
+    uint8_t raw[systems::xbox::XboxEeprom::SIZE] = {};
+    memcpy(raw + systems::xbox::XboxEeprom::SERIAL, "123456789012", 12);
     const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x12, 0x34, 0x56};
-    memcpy(raw + xbox::XboxEeprom::MAC, mac, 6);
-    uint32_t sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::SERIAL, 0x2C);
-    memcpy(raw + xbox::XboxEeprom::FACTORY_CHECKSUM, &sum, 4);
-    sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C);
-    memcpy(raw + xbox::XboxEeprom::USER, &sum, 4);
+    memcpy(raw + systems::xbox::XboxEeprom::MAC, mac, 6);
+    uint32_t sum = systems::xbox::XboxEeprom::checksum(raw + systems::xbox::XboxEeprom::SERIAL, 0x2C);
+    memcpy(raw + systems::xbox::XboxEeprom::FACTORY_CHECKSUM, &sum, 4);
+    sum = systems::xbox::XboxEeprom::checksum(raw + systems::xbox::XboxEeprom::USER + 4, 0x5C);
+    memcpy(raw + systems::xbox::XboxEeprom::USER, &sum, 4);
     const fs::path eeprom = dir / "eeprom.bin", key = dir / "eeprom_key.bin", junk = dir / "notes.txt";
     std::ofstream(eeprom, std::ios::binary).write(reinterpret_cast<const char*>(raw), sizeof raw);
     std::ofstream(key, std::ios::binary) << std::string(16, '\x11');
@@ -608,7 +608,7 @@ static void test_network(const std::filesystem::path& dir) {
 
     CHECK(looks_like_eeprom(path_to_utf8(eeprom)));
     CHECK(!looks_like_eeprom(path_to_utf8(junk)) && !looks_like_eeprom(path_to_utf8(key)));
-    raw[xbox::XboxEeprom::SERIAL] ^= 1;   // factory checksum off: not taken for an EEPROM when dropped
+    raw[systems::xbox::XboxEeprom::SERIAL] ^= 1;   // factory checksum off: not taken for an EEPROM when dropped
     const fs::path bad = dir / "bad.bin";
     std::ofstream(bad, std::ios::binary).write(reinterpret_cast<const char*>(raw), sizeof raw);
     CHECK(!looks_like_eeprom(path_to_utf8(bad)));
@@ -1061,7 +1061,7 @@ static void test_ui_script() {
 }
 
 static void test_gpu_fault() {
-    namespace gf = xbox::gpu_fault;
+    namespace gf = systems::xbox::gpu_fault;
     gf::reset_for_test();
     CHECK(!gf::device_lost() && !gf::take_notice());
     gf::set_gpu_description("Test GPU, driver test 1.0 (version 0x00000001), Vulkan 1.3.0");
@@ -1089,7 +1089,7 @@ static void test_gpu_fault() {
 }
 
 static void test_present_rect() {
-    using namespace xbox;
+    using namespace systems::xbox;
     const PresentParams faithful = present_params_for(PresentPreset::Faithful);
     auto rect = [](const PresentParams& p, uint32_t sw, uint32_t sh, uint32_t ww, uint32_t wh, bool wide = false) {
         const PresentRect r = present_rect(p, sw, sh, ww, wh, wide);

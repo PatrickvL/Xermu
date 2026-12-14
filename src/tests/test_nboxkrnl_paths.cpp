@@ -3,9 +3,9 @@
 // Verifies that setup_paths() creates HDD partition directories and
 // configures the XBE path correctly.
 
-#include "xbox/nboxkrnl_host.hpp"
-#include "xbox/nboxkrnl_io.hpp"
-#include "xbox/nboxkrnl_paths.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_host.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_io.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_paths.hpp"
 #include <cstdio>
 #include <cstring>
 #include <filesystem>

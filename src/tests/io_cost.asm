@@ -1,5 +1,5 @@
 ; ===========================================================================
-; io_cost.asm — port I/O takes bus time (src/xbox/io_timing.hpp).
+; io_cost.asm — port I/O takes bus time (src/systems/microsoft/xbox/io_timing.hpp).
 ;
 ; Requires --xbox mode.  An IN or OUT to an LPC-class port (PIT, port 0x61,
 ; RTC) takes about 1 us, one to a PCI function's port (SMBus) 0.25 us; the

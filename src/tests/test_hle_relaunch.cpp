@@ -14,8 +14,8 @@
 // path, run_step returns false; without one (a plain reboot request the HLE
 // kernel does not follow), only the calling thread ends.  No GPU.
 // ---------------------------------------------------------------------------
-#include "xbox/setup.hpp"
-#include "xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -73,16 +73,16 @@ std::vector<uint8_t> relaunch_xbe() {
 // empty, publishes a launch data page naming it; then runs up to 2000 steps.
 // Returns whether the machine still runs.
 bool run_title(const std::filesystem::path& dir, const char* launch_path, bool& pending) {
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     cfg.xbe_path = (dir / "default.xbe").string();
     cfg.hdd_dir = (dir / "hdd").string();
-    xbox::XboxSystem sys;
-    if (!xbox::boot_hle(sys, cfg)) {
+    systems::xbox::XboxSystem sys;
+    if (!systems::xbox::boot_hle(sys, cfg)) {
         check(false, "the generated XBE boots (HLE)");
         return false;
     }
     // The title starts once the kernel has loaded its XBE (drive timing).
-    for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
+    for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) systems::xbox::run_step(sys);
     xbe::ps_create_thread(sys.hle_heap, *sys.exec, xbe::PendingThread{BASE + SPIN, 0}, false);
     if (*launch_path) {
         xbe::RelaunchRequest rq;
@@ -90,7 +90,7 @@ bool run_title(const std::filesystem::path& dir, const char* launch_path, bool& 
         xbe::restore_launch_data_page(sys.hle_heap, *sys.exec, rq.page.data());
     }
     bool alive = true;
-    for (int i = 0; i < 2000 && alive; ++i) alive = xbox::run_step(sys, 10000);
+    for (int i = 0; i < 2000 && alive; ++i) alive = systems::xbox::run_step(sys, 10000);
     pending = sys.hle_heap.relaunch.pending;
     sys.shutdown();
     return alive;
@@ -137,16 +137,16 @@ void test_fpu_control_word() {
     memcpy(&xbe[SPIN], new_code, sizeof new_code);
     std::ofstream(dir / "default.xbe", std::ios::binary)
         .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     cfg.xbe_path = (dir / "default.xbe").string();
     cfg.hdd_dir = (dir / "hdd").string();
-    xbox::XboxSystem sys;
-    if (xbox::boot_hle(sys, cfg)) {
-        for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
+    systems::xbox::XboxSystem sys;
+    if (systems::xbox::boot_hle(sys, cfg)) {
+        for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) systems::xbox::run_step(sys);
         xbe::ps_create_thread(sys.hle_heap, *sys.exec, xbe::PendingThread{BASE + SPIN, 0}, false);
         uint16_t a = 0, b = 0;
         for (int i = 0; i < 200 && !(a && b); ++i) {
-            xbox::run_step(sys, 10000);
+            systems::xbox::run_step(sys, 10000);
             memcpy(&a, sys.exec->phys + xbe::hle_ram_pa(sys.exec->ctx, main_cw), 2);
             memcpy(&b, sys.exec->phys + xbe::hle_ram_pa(sys.exec->ctx, new_cw), 2);
         }

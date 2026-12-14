@@ -28,7 +28,7 @@
 #include "vfs/disc.hpp"
 #include "vfs/formats.hpp"
 #include "vfs/vfs.hpp"
-#include "xbox/hle/xiso.hpp"
+#include "systems/microsoft/xbox/hle/xiso.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>

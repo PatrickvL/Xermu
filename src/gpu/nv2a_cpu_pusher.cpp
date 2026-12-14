@@ -71,7 +71,7 @@
 #pragma warning(disable : 4146)    // unary minus on unsigned (GLSL defines it)
 #endif
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace {
 
 using namespace glsl;   // (GLSL's types and built-ins: nv2a_glsl_cpp.hpp)
@@ -417,4 +417,4 @@ float Nv2aCpuPusher::unorm_to_float(uint32_t v, uint32_t n) {
     return p.nv_unorm_to_float(v, n);
 }
 
-} // namespace xbox
+} // namespace systems::xbox

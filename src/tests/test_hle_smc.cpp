@@ -11,8 +11,8 @@
 //   - a device thread storing through phys (DMA).
 // In fastmem and handlers mode, and with an identity remap (Xbox HLE: the
 // XBE image), where phys is a host mapping of its own.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 
 #include <chrono>
 #include <cstdio>

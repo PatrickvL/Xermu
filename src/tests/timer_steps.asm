@@ -1,6 +1,6 @@
 ; ===========================================================================
 ; timer_steps.asm — the CPU reads the timers to the step, not to the device
-; tick (device_step_cycles, src/xbox/device_events.hpp).
+; tick (device_step_cycles, src/systems/microsoft/xbox/device_events.hpp).
 ;
 ; Requires --xbox mode.  A device tick is 1.4 us; a port access 1 us
 ; (io_timing.hpp).  Read back to back:

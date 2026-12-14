@@ -15,7 +15,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_texcache.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 struct TexCacheTest {
     Nv2aTexCache c;
     std::vector<uint32_t> table = std::vector<uint32_t>(Nv2aTexCache::TABLE_DWORDS);
@@ -41,10 +41,10 @@ struct TexCacheTest {
     bool stale(uint32_t id) const { return c.entries[id].needs_decode; }
     void decoded(uint32_t id) { c.entries[id].needs_decode = false; }
 };
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    using namespace xbox;
+    using namespace systems::xbox;
     int bad = 0;
     auto check = [&](bool ok, const char* what) {
         if (!ok) { std::printf("FAIL %s\n", what); ++bad; }

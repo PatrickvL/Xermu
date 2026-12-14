@@ -1,7 +1,7 @@
 # NV2A renderer (Vulkan)
 
 How Xermu turns the NV2A's command stream into pictures, as the code in
-`src/gpu/` and `src/xbox/nv2a*.hpp` does it today. The NV2A's register
+`src/gpu/` and `src/systems/microsoft/xbox/nv2a*.hpp` does it today. The NV2A's register
 file, PFIFO, PTIMER, PCRTC and the other blocks are described in
 [xbox-machine.md](xbox-machine.md); accuracy notes drawn from xemu's history
 are in [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md).
@@ -313,8 +313,8 @@ filter, and the hardware unknowns listed in
 | `src/gpu/gpu_fault.hpp` | lost-device handling |
 | `src/gpu/nv2a_vk_profile.hpp` | `XERMU_GPU_PROFILE` timestamp profiler |
 | `src/gpu/shaders/` | parser, draw, vertex, texture, surface, scanout and self-test shaders |
-| `src/xbox/nv2a.hpp` | the NV2A register file and the parser hooks |
-| `src/xbox/pgraph.hpp`, `nv2a_thread.hpp` | the older CPU-side PGRAPH model (unit tests) and an unused PFIFO thread |
+| `src/systems/microsoft/xbox/nv2a.hpp` | the NV2A register file and the parser hooks |
+| `src/systems/microsoft/xbox/pgraph.hpp`, `nv2a_thread.hpp` | the older CPU-side PGRAPH model (unit tests) and an unused PFIFO thread |
 
 ## GPU Requirements and Fallbacks
 

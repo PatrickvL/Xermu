@@ -1,5 +1,5 @@
 // test_hle_objects.cpp — HLE kernel calls on handles and objects
-// (src/xbox/hle/hle_kernel.hpp), made through default_hle_handler as a title
+// (src/systems/microsoft/xbox/hle/hle_kernel.hpp), made through default_hle_handler as a title
 // makes them: stdcall arguments on the guest stack, the status in EAX.
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
@@ -11,8 +11,8 @@
 // virtual memory regions (partial release, commit state, protection) and
 // PKCS #1 signature checks, and the string initialisers on contiguous
 // memory addresses.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -1461,7 +1461,7 @@ static void test_system_time_and_settings(Kernel& k) {
     const uint32_t now = SCRATCH + 0xB00, prev = SCRATCH + 0xB08, q = SCRATCH + 0xB10;
     const uint64_t t = 0x01D0000000000000ull, saved = k.heap.boot_system_time;
     memcpy(k.ram.data() + now, &t, 8);
-    xbox::CmosState cmos;            // the CMOS is marked valid
+    systems::xbox::CmosState cmos;            // the CMOS is marked valid
     k.heap.cmos_ptr = &cmos;
     CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0 && k.pops == 2);
     CHECK(cmos.regs[0x10] == 0x55 && cmos.regs[0x6F] == 0xAA && cmos.regs[0x80] == 0x55 && cmos.regs[0xFF] == 0xAA);
@@ -1499,7 +1499,7 @@ static void test_performance_counter(Kernel& k) {
     CHECK(a == 3375000ull * 5000 && (a >> 32) != 0);    // 64 bits
     k.exec.tick_counter = 512;                          // half a device tick (0.7 us) on
     const uint64_t b = read();
-    CHECK(b == xbox::device_step_cycles(clock, 512, 3375000) && b - a >= 2 && b - a <= 3);
+    CHECK(b == systems::xbox::device_step_cycles(clock, 512, 3375000) && b - a >= 2 && b - a <= 3);
     CHECK(read() == b + 1);                             // the same step: one count on
     k.heap.device_clock = nullptr;
     k.exec.tick_counter = 0;
@@ -1529,7 +1529,7 @@ static void test_shutdown(Kernel& k) {
     CHECK(k.rd32(e + 8) == hle_stub_addr(HLE_SHUTDOWN_RETURN) && k.rd32(e + 12) == lo);
     CHECK(e + 16 == esp);
     // The routines returned: SMC POWER_OFF, the machine stops.
-    xbox::SmbusState smbus;
+    systems::xbox::SmbusState smbus;
     k.heap.smbus_ptr = &smbus;
     k.exec.ctx.halted = false;
     default_hle_handler(k.exec, HLE_SHUTDOWN_RETURN, &k.heap);

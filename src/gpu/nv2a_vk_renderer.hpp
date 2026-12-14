@@ -86,7 +86,7 @@
 #include <thread>
 #include <vector>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // ============================= GPU Buffer Layout ===========================
 
@@ -1208,4 +1208,4 @@ private:
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);
 };
 
-} // namespace xbox
+} // namespace systems::xbox

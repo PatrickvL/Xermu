@@ -48,7 +48,7 @@ using uint = uint32_t;
 #undef NV2A_MERR_FN
 }  // namespace nv2a_merr
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // Push buffer dwords as the fetcher read them, by GET offset (from the push
 // buffer DMA object's base).  The parser's push buffer reads come from here
@@ -425,4 +425,4 @@ struct Nv2aStallScanner {
     }
 };
 
-} // namespace xbox
+} // namespace systems::xbox

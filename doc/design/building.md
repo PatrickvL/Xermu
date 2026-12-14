@@ -202,8 +202,8 @@ The headless tools always log to the console.
 |---|---|
 | `src/cpu/` | JIT, executor, fault handler, privileged-instruction emulation |
 | `src/api/`, `src/compat/`, `include/` | `xermu::Cpu` and the lib86cpu-compatible shim |
-| `src/xbox/` | Xbox hardware: NV2A, APU and DSP, USB, AC'97, PIC/PIT, SMBus, IDE, PCI, … |
-| `src/xbox/hle/` | HLE kernel, XBE loader, host-backed file system, boot logic |
+| `src/systems/microsoft/xbox/` | Xbox hardware: NV2A, APU and DSP, USB, AC'97, PIC/PIT, SMBus, IDE, PCI, … |
+| `src/systems/microsoft/xbox/hle/` | HLE kernel, XBE loader, host-backed file system, boot logic |
 | `src/gpu/` | Vulkan NV2A renderer and its shaders |
 | `src/vfs/` | disc images, archives and the format registry |
 | `src/frontend/`, `src/main.cpp` | library, settings, input mapping, window |

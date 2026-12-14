@@ -365,14 +365,14 @@ endif()
 # Generic chip models (src/chip) and USB devices (src/devices): header-only,
 # one INTERFACE target per folder (chip_io, chip_bus_smbus, devices_usb, ...;
 # doc/design/chip-catalog.md).  chip_headers compiles every header on its
-# own; none may include a machine's code (src/xbox).
+# own; none may include a machine's code (src/systems).
 # ---------------------------------------------------------------------------
 file(GLOB_RECURSE CHIP_HEADERS CONFIGURE_DEPENDS
      ${CMAKE_CURRENT_SOURCE_DIR}/src/chip/*.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/devices/*.hpp)
 set(CHIP_HEADER_TUS)
 foreach(h ${CHIP_HEADERS})
     file(RELATIVE_PATH rel ${CMAKE_CURRENT_SOURCE_DIR}/src ${h})
-    file(STRINGS ${h} xbox_inc REGEX "#include \"xbox/")
+    file(STRINGS ${h} xbox_inc REGEX "#include \"systems/")
     if(xbox_inc)
         message(FATAL_ERROR "src/${rel} includes machine code: ${xbox_inc}")
     endif()
@@ -396,11 +396,11 @@ target_include_directories(chip_headers PRIVATE src)
 add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
 # The MCPX APU DSP's JIT: the Xbox device code is header-only, compiled into
 # each executable, all of which link this library.
-target_sources(xermu_cpu PRIVATE src/xbox/apu_dsp_jit.cpp)
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/apu_dsp_jit.cpp)
 # The guest-kernel tools' title disk backing (lazy commit on Windows).
-target_sources(xermu_cpu PRIVATE src/xbox/xkernel_disk.cpp)
-# The NIC's user-mode NAT (src/xbox/net_nat.hpp): host sockets, a poll thread.
-target_sources(xermu_cpu PRIVATE src/xbox/net_nat.cpp)
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp)
+# The NIC's user-mode NAT (src/systems/microsoft/xbox/net_nat.hpp): host sockets, a poll thread.
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_nat.cpp)
 if(WIN32)
     target_link_libraries(xermu_cpu PUBLIC ws2_32)
 else()
@@ -1066,7 +1066,7 @@ target_link_libraries(test_xlog PRIVATE xermu_cpu)
 xermu_warnings(test_xlog)
 
 add_test(NAME hle_guest_access
-         COMMAND ${CMAKE_COMMAND} -DHLE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/xbox/hle
+         COMMAND ${CMAKE_COMMAND} -DHLE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/systems/microsoft/xbox/hle
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/check_hle_guest_access.cmake)
 # Diagnostics go through xlog: no raw printf / std::cout outside src/tests
 # and src/tools.

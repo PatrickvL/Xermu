@@ -9,16 +9,16 @@
 
 #include "gpu/nv2a_glsl_cpp.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 namespace glsl {
 struct SurfaceA7 {
 #include "gpu/shaders/nv2a_surface_a7.glsl"
 };
 } // namespace glsl
-} // namespace xbox
+} // namespace systems::xbox
 
 int main() {
-    xbox::glsl::SurfaceA7 s;
+    systems::xbox::glsl::SurfaceA7 s;
     int bad = 0;
     for (uint32_t a8 = 0; a8 < 256; ++a8) {
         const float q = s.nv_a7_quantize(float(a8) / 255.0f);

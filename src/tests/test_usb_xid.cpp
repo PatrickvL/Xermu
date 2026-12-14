@@ -7,14 +7,14 @@
 // (frame_timing): FrameNumber on entering USBOPERATIONAL, HccaPad1,
 // FrameInterval and FRT taken at the next SOF, FmRemaining to the CPU step,
 // periodic lists from PeriodicStart, the Done Queue Interrupt Counter.
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 #include "devices/usb/xid_gamepad.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

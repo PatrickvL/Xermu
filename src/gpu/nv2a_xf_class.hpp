@@ -11,7 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // The state buffer's layout (GpuBufferLayout, nv2a_common.glsl; the
 // renderer asserts these against GpuBufferLayout).
@@ -35,4 +35,4 @@ inline uint32_t nv2a_xf_class(const uint32_t* state, uint32_t draw) {
     return regs[(L::NV097_SET_LIGHTING_ENABLE - L::VSTATE_FIRST_METHOD) / 4u] != 0u ? 3u : 1u;
 }
 
-} // namespace xbox
+} // namespace systems::xbox

@@ -4,17 +4,17 @@
 // the 8237 DMA controllers, the PCI configuration ports' byte accesses
 // (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, the ACPI
 // block's unmodelled registers and the SMC's EXTSMI path to the SCI.
-#include "xbox/chips.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
 #include "chip/io/i8259.hpp"
 #include "chip/storage/ata/ata_controller.hpp"
-#include "xbox/misc_io.hpp"
-#include "xbox/pci.hpp"
-#include "xbox/smbus.hpp"
+#include "systems/microsoft/xbox/misc_io.hpp"
+#include "systems/microsoft/xbox/pci.hpp"
+#include "systems/microsoft/xbox/smbus.hpp"
 
 #include <cstdio>
 #include <memory>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

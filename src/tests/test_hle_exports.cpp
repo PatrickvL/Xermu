@@ -6,8 +6,8 @@
 // strings and integers, interlocked lists and SLists, formatted output,
 // kernel queues, Nt timers, I/O completion, device queues, share access,
 // XcModExp / XcPKEncPublic and XcUpdateCrypto, HalReadWritePCISpace.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -295,7 +295,7 @@ static void test_timers_and_completion() {
     k.wr32(due, (uint32_t)-1000000); k.wr32(due + 4, 0xFFFFFFFFu);   // 100 ms from now
     CHECK(k.call(229, {th, due, 0x5000, 0, 0x77, 0, 0, prev}) == 0 && k.pops == 8);
     CHECK(k.call(216, {th, info}) == 0 && k.rd32(info) == 1000000 && k.ram[info + 8] == 0);
-    k.clock = xbox::DEVICE_TICKS_PER_SECOND / 5;         // 200 ms
+    k.clock = systems::xbox::DEVICE_TICKS_PER_SECOND / 5;         // 200 ms
     hle_fire_timers(k.heap, k.ram.data(), RAM_SIZE, k.heap.boot_system_time);
     CHECK(k.call(216, {th, info}) == 0 && k.rd32(info) == 0 && k.ram[info + 8] == 1);
     CHECK(k.heap.apcs[FS_BASE].size() == 1 && k.heap.apcs[FS_BASE][0].routine == 0x5000 &&
@@ -427,10 +427,10 @@ static void test_dos_errors() {
 static void test_pci_space() {
     auto kp = std::make_unique<Kernel>();
     Kernel& k = *kp;
-    auto pci = std::make_unique<xbox::PciState>();
+    auto pci = std::make_unique<systems::xbox::PciState>();
     pci->init_xbox_devices();
-    k.exec.register_io_range(0xCF8, 4, xbox::pci_io_read_cf8, xbox::pci_io_write_cf8, pci.get());
-    k.exec.register_io_range(0xCFC, 4, xbox::pci_io_read_cfc, xbox::pci_io_write_cfc, pci.get());
+    k.exec.register_io_range(0xCF8, 4, systems::xbox::pci_io_read_cf8, systems::xbox::pci_io_write_cf8, pci.get());
+    k.exec.register_io_range(0xCFC, 4, systems::xbox::pci_io_read_cfc, systems::xbox::pci_io_write_cfc, pci.get());
     const uint32_t b = SCRATCH;
     k.wr32(b, 0);
     k.call(46, {0, 1 | (1 << 5), 2, b, 2, 0});               // SMBus 0:1.1 device ID

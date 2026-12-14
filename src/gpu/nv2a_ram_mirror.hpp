@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // `ref` holds the mirror as it was last copied from or to RAM: the bytes
 // where the mirror differs from it are the GPU's, and only those go to RAM
@@ -35,4 +35,4 @@ inline void nv2a_write_back_changed(uint8_t* ram, uint8_t* ref, const uint8_t* m
     }
 }
 
-}  // namespace xbox
+}  // namespace systems::xbox

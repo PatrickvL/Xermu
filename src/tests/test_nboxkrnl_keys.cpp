@@ -6,10 +6,10 @@
 // 3. Keys are written to guest stack at the correct PA
 // 4. EEPROM defaults in SmbusState are consistent with zero keys
 
-#include "xbox/nboxkrnl_keys.hpp"
-#include "xbox/nboxkrnl_boot.hpp"
-#include "xbox/smbus.hpp"
-#include "xbox/eeprom.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_keys.hpp"
+#include "systems/microsoft/xbox/nboxkrnl_boot.hpp"
+#include "systems/microsoft/xbox/smbus.hpp"
+#include "systems/microsoft/xbox/eeprom.hpp"
 #include "cpu/executor.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -157,7 +157,7 @@ static bool test_keys_on_stack() {
 static bool test_eeprom_defaults() {
     printf("=== Test: EEPROM defaults ===\n");
 
-    xbox::SmbusState smbus;
+    systems::xbox::SmbusState smbus;
     bool ok = true;
 
     // Game region (0x2C) = NTSC-NA
@@ -190,7 +190,7 @@ static bool test_eeprom_defaults() {
 
     // Both section checksums valid, as on a real console.
     {
-        xbox::XboxEeprom ee;
+        systems::xbox::XboxEeprom ee;
         memcpy(ee.raw, smbus.eeprom.data, 256);
         if (!ee.factory_checksum_ok() || !ee.user_checksum_ok()) {
             printf("  checksums: factory %s, user %s (expected both ok)\n",

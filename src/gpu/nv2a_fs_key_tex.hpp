@@ -6,7 +6,7 @@
 // ---------------------------------------------------------------------------
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 // Stage `stage`'s class word for a draw: `ds` its state snapshot (128
 // dwords), `ext` its extension record (64 dwords, EXT_*).  Pure: the state
@@ -19,4 +19,4 @@ uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned st
 // one does (shaders/nv2a_tex_key.glsl nv_tex_lean_ok()).
 bool nv2a_tex_lean_ok(uint32_t w);
 
-} // namespace xbox
+} // namespace systems::xbox

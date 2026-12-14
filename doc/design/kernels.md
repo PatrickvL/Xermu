@@ -6,7 +6,7 @@ several ways:
 
 | Mode | Command line | What runs the kernel |
 |---|---|---|
-| **HLE** (default) | `xermu game.xbe` | Xermu's host-side kernel in C++ (`src/xbox/hle/`) |
+| **HLE** (default) | `xermu game.xbe` | Xermu's host-side kernel in C++ (`src/systems/microsoft/xbox/hle/`) |
 | **oxkrnl** | `--xkernel build/oxkrnl/xboxkrnl.exe [game.xbe]` | Xermu's open guest kernel (`oxkrnl/`), as guest code |
 | **nboxkrnl** | `--nboxkrnl nboxkrnl.exe game.xbe` | [nboxkrnl](https://github.com/ergo720/nboxkrnl), as guest code, with a host interface |
 | **Kernel image** | `--kernel xboxkrnl.exe game.xbe` | a kernel image booted from its entry point with the oxkrnl hand-off |
@@ -34,7 +34,7 @@ reported as skipped.
 
 ## HLE kernel
 
-`src/xbox/hle/`: the XBE loader points each kernel thunk at a stub that
+`src/systems/microsoft/xbox/hle/`: the XBE loader points each kernel thunk at a stub that
 traps (`INT 0x20`) into C++ implementations of the exports, and a
 synthesized `xboxkrnl.exe` image at the real kernel address carries the
 export table, data exports and the structures titles look at. It is the
@@ -89,7 +89,7 @@ open-source kernel sources it ports from.
 of the kernel by ergo720 and others, built as a 32-bit PE at `0x80010000`.
 It runs as guest code, programs the hardware itself, and talks to the
 emulator through I/O ports `0x200`–`0x210`, which do not exist on a console
-(`src/xbox/nboxkrnl_host.hpp`):
+(`src/systems/microsoft/xbox/nboxkrnl_host.hpp`):
 
 | Port | Name | Purpose |
 |---|---|---|
@@ -101,7 +101,7 @@ emulator through I/O ports `0x200`–`0x210`, which do not exist on a console
 | 0x20D–0x20E | XBE path | the launch path |
 | 0x20F–0x210 | ACPI time | the ACPI timer |
 
-`src/xbox/nboxkrnl_boot.hpp` loads the PE and builds its page tables;
+`src/systems/microsoft/xbox/nboxkrnl_boot.hpp` loads the PE and builds its page tables;
 `nboxkrnl_keys.hpp` passes the EEPROM and certificate keys;
 `nboxkrnl_paths.hpp` sets up the XBE path and partitions. The kernel itself
 is not part of Xermu: build it from its repository.
@@ -109,8 +109,8 @@ is not part of Xermu: build it from its repository.
 ## Kernel images and BIOS boots
 
 `--kernel` boots a kernel PE through the oxkrnl hand-off
-(`src/xbox/xkernel_boot.hpp`). `--bios` starts at the reset vector with the
+(`src/systems/microsoft/xbox/xkernel_boot.hpp`). `--bios` starts at the reset vector with the
 flash ROM; with `--mcpx` the hidden boot ROM runs, and without it an X-code
-interpreter (`src/xbox/mcpx_boot.hpp`) does its work, which is enough for
+interpreter (`src/systems/microsoft/xbox/mcpx_boot.hpp`) does its work, which is enough for
 the open Cromwell BIOS to boot to its menu. Files for these modes must come
 from your own console, or be open-source.

@@ -17,8 +17,8 @@
 // No GPU.
 // ---------------------------------------------------------------------------
 #include <memory>
-#include "xbox/setup.hpp"
-#include "xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -82,19 +82,19 @@ void test_gpu_release_takes_time() {
     std::ofstream(dir / "default.xbe", std::ios::binary)
         .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
     {
-        xbox::BootConfig cfg;
+        systems::xbox::BootConfig cfg;
         cfg.xbe_path = (dir / "default.xbe").string();
         cfg.hdd_dir = (dir / "hdd").string();
         // On the heap: MSVC threads get a 1 MB stack and the system is about that big.
-        auto sys_p = std::make_unique<xbox::XboxSystem>();
-        xbox::XboxSystem& sys = *sys_p;
-        const bool ok = xbox::boot_hle(sys, cfg);
+        auto sys_p = std::make_unique<systems::xbox::XboxSystem>();
+        systems::xbox::XboxSystem& sys = *sys_p;
+        const bool ok = systems::xbox::boot_hle(sys, cfg);
         check(ok, "the generated XBE boots (HLE)");
         if (ok) {
             // The title starts once the kernel has loaded its XBE (drive
             // timing; the folder is the title media): its ISR can only be
             // connected from then on.
-            for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
+            for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) systems::xbox::run_step(sys);
             check(sys.hw->device_time >= sys.hle_heap.boot_ready_at, "the XBE load ends");
             // The ISR as KeConnectInterrupt connects it; the PTIMER interrupt is
             // raised before every step (an alarm fires only when TIME_0 crosses
@@ -102,18 +102,18 @@ void test_gpu_release_takes_time() {
             const uint32_t object = sys.hle_heap.alloc(0x100);
             sys.hle_heap.isrs[3] = {object, BASE + ISR, 0};
             auto& nv = sys.hw->nv2a;
-            nv.pmc_regs[xbox::pmc::INTR_EN / 4] = 1;
-            nv.ptimer_regs[xbox::ptimer::INTR_EN / 4] = 1;
+            nv.pmc_regs[systems::xbox::pmc::INTR_EN / 4] = 1;
+            nv.ptimer_regs[systems::xbox::ptimer::INTR_EN / 4] = 1;
 
             constexpr int STEPS = 200;
-            auto raise = [&] { nv.ptimer_regs[xbox::ptimer::INTR / 4] |= 1; nv.update_irq(); };
-            for (int i = 0; i < 10; ++i) { raise(); xbox::run_step(sys); }   // past the first delivery
+            auto raise = [&] { nv.ptimer_regs[systems::xbox::ptimer::INTR / 4] |= 1; nv.update_irq(); };
+            for (int i = 0; i < 10; ++i) { raise(); systems::xbox::run_step(sys); }   // past the first delivery
             const uint64_t t0 = sys.hw->device_time;
-            const uint32_t get0 = nv.pfifo_regs[xbox::pfifo::CACHE1_DMA_GET / 4];
+            const uint32_t get0 = nv.pfifo_regs[systems::xbox::pfifo::CACHE1_DMA_GET / 4];
             bool alive = true;
-            for (int i = 0; i < STEPS && alive; ++i) { raise(); alive = xbox::run_step(sys); }
+            for (int i = 0; i < STEPS && alive; ++i) { raise(); alive = systems::xbox::run_step(sys); }
             const uint64_t ticks = sys.hw->device_time - t0;
-            const uint32_t releases = (nv.pfifo_regs[xbox::pfifo::CACHE1_DMA_GET / 4] - get0) / 4;
+            const uint32_t releases = (nv.pfifo_regs[systems::xbox::pfifo::CACHE1_DMA_GET / 4] - get0) / 4;
             std::printf("  %d steps: %llu device ticks, %u releases\n", STEPS,
                         (unsigned long long)ticks, releases);
             check(alive, "the title keeps running");

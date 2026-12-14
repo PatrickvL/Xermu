@@ -33,13 +33,13 @@
 // ---------------------------------------------------------------------------
 
 #include "xermu_version.h"
-#include "xbox/hle/bootstrap.hpp"
-#include "xbox/hle/relaunch.hpp"
-#include "xbox/hle/xbe_integrity.hpp"
-#include "xbox/xkernel_boot.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/relaunch.hpp"
+#include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
+#include "systems/microsoft/xbox/xkernel_boot.hpp"
 #include "log.hpp"
-#include "xbox/emu_thread.hpp"
-#include "xbox/io_activity.hpp"
+#include "systems/microsoft/xbox/emu_thread.hpp"
+#include "systems/microsoft/xbox/io_activity.hpp"
 #include "audio_sdl.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
@@ -131,7 +131,7 @@ struct VulkanContext {
     VkSemaphore              image_available[FRAMES] = {};
     VkFence                  in_flight[FRAMES] = {};
     uint32_t                 current_frame  = 0;
-    xbox::Nv2aVkRenderer::Capabilities caps;           // NV2A renderer paths (prepare_device)
+    systems::xbox::Nv2aVkRenderer::Capabilities caps;           // NV2A renderer paths (prepare_device)
 };
 
 static void check_vk(VkResult r, const char* msg) {
@@ -222,7 +222,7 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
         if (drv.driverInfo[0]) desc += std::string(" ") + drv.driverInfo;
         desc += ver;
         xlog::print(xlog::Level::info, "[vulkan] GPU: %s\n", desc.c_str());
-        xbox::gpu_fault::set_gpu_description(std::move(desc));
+        systems::xbox::gpu_fault::set_gpu_description(std::move(desc));
     }
 
     // Queue family — graphics + present
@@ -253,9 +253,9 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     queue_info.queueCount = 1;
     queue_info.pQueuePriorities = &priority;
 
-    xbox::Nv2aVkRenderer::DeviceSetup setup;
+    systems::xbox::Nv2aVkRenderer::DeviceSetup setup;
     // (Without what the NV2A renderer needs, the UI still comes up.)
-    xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup);
+    systems::xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup);
     vk.caps = setup.caps;
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     dev_exts.insert(dev_exts.end(), setup.extensions, setup.extensions + setup.extension_count);
@@ -710,8 +710,8 @@ static int vulkan_info() {
     for (VkPhysicalDevice d : devs) {
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(d, &props);
-        xbox::Nv2aVkRenderer::DeviceSetup setup;
-        const bool ok = xbox::Nv2aVkRenderer::prepare_device(d, setup);
+        systems::xbox::Nv2aVkRenderer::DeviceSetup setup;
+        const bool ok = systems::xbox::Nv2aVkRenderer::prepare_device(d, setup);
         xlog::console("  %s (Vulkan %u.%u.%u): %s\n", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
                       VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion),
                       ok ? "supported" : "lacks what the NV2A renderer requires");
@@ -826,7 +826,7 @@ static std::string audio_settings_changed(const frontend::Settings& settings, fr
                                           bool devices_changed = false) {
     const char* off = std::getenv("XERMU_AUDIO");
     if (std::getenv("XERMU_AUDIO_WAV") || (off && !strcmp(off, "0"))) {
-        xbox::audio_set_surround(settings.audio_output_51);          // a file can take either layout
+        systems::xbox::audio_set_surround(settings.audio_output_51);          // a file can take either layout
         ui.audio_device_channels = settings.audio_output_51 ? 6 : 2;
         return "";
     }
@@ -841,7 +841,7 @@ static std::string audio_settings_changed(const frontend::Settings& settings, fr
         g_audio_device = settings.audio_device;
         g_audio_51 = want51;
         auto sink = std::make_unique<SdlAudioSink>(SdlAudioSink::find_device(g_audio_device), 120, g_audio_51);
-        xbox::audio_sink_set_default(sink->ok() ? sink.get() : nullptr);
+        systems::xbox::audio_sink_set_default(sink->ok() ? sink.get() : nullptr);
         if (g_audio_sink) {
             g_audio_sink->set_gain(0.0f);
             g_audio_retired.push_back(std::move(g_audio_sink));
@@ -852,7 +852,7 @@ static std::string audio_settings_changed(const frontend::Settings& settings, fr
                                                 : settings.audio_volume / 100.0f *
                                                       frontend::background_gain(settings.audio_background, g_audio_in_background));
     const bool is51 = g_audio_sink->ok() && g_audio_sink->host_channels() == 6;
-    xbox::audio_set_surround(is51);
+    systems::xbox::audio_set_surround(is51);
     int channels = g_audio_sink->ok() ? int(std::max<uint32_t>(g_audio_probe.channels, 2)) : 0;
     if (want51 && !is51) channels = std::min(channels, 2);           // reported six, would not open with them
     ui.audio_device_channels = channels;
@@ -871,12 +871,12 @@ static std::string audio_settings_changed(const frontend::Settings& settings, fr
 // The machine's audio notices (surround_tap.hpp): what Xermu does when the
 // title's own output cannot be heard.  Polled by the frontend's loop.
 static void audio_machine_notices(frontend::UiState& ui) {
-    const uint32_t bits = xbox::audio_notice::take();
+    const uint32_t bits = systems::xbox::audio_notice::take();
     if (!bits) return;
     const bool six = g_audio_sink ? g_audio_sink->ok() && g_audio_sink->host_channels() == 6
-                                  : xbox::audio_surround_wanted();
+                                  : systems::xbox::audio_surround_wanted();
     const char* how = six ? "playing the title's 5.1 mix instead" : "playing the title's 5.1 mix, downmixed to stereo";
-    using namespace xbox::audio_notice;
+    using namespace systems::xbox::audio_notice;
     if (bits & (kTapSurround | kTapDolby))
         ui.notify(std::string("Console audio mode ") + ((bits & kTapDolby) ? "Dolby Digital" : "Surround") +
                   ": the title's encoder needs console data Xermu doesn't have; " + how);
@@ -886,7 +886,7 @@ static void audio_machine_notices(frontend::UiState& ui) {
                   "its mix plays instead when available");
 }
 static void audio_shutdown() {   // after emulation has stopped
-    xbox::audio_sink_set_default(nullptr);
+    systems::xbox::audio_sink_set_default(nullptr);
     g_audio_sink.reset();
     g_audio_retired.clear();
 }
@@ -915,10 +915,10 @@ static uint8_t key_mods(SDL_Keymod m) {
 // How a title was started (for restart).
 struct Launch {
     enum class Kind { None, Hle, Auto, Lle, LleKernel, Nboxkrnl } kind = Kind::None;
-    xbox::BootConfig cfg;
+    systems::xbox::BootConfig cfg;
     // App::last: cfg before the settings were applied (the command line's,
     // the disc swaps'); a restart applies the settings of now on top of it.
-    xbox::BootConfig base;
+    systems::xbox::BootConfig base;
     bool has_base = false;
 };
 
@@ -926,21 +926,21 @@ struct App {
     SDL_Window*            window = nullptr;
     VkDevice               device = VK_NULL_HANDLE;
     AppState               state = AppState::Menu;
-    xbox::XboxSystem       sys;
-    std::unique_ptr<xbox::NboxkrnlState> nbox = std::make_unique<xbox::NboxkrnlState>();
-    xbox::BootMode         boot_mode = xbox::BootMode::None;
-    xbox::XkernelDisk      title_disk;      // a guest kernel's hard disk (boot)
-    xbox::EmuThread        emu_thread;  // dedicated emulation thread
-    xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
+    systems::xbox::XboxSystem       sys;
+    std::unique_ptr<systems::xbox::NboxkrnlState> nbox = std::make_unique<systems::xbox::NboxkrnlState>();
+    systems::xbox::BootMode         boot_mode = systems::xbox::BootMode::None;
+    systems::xbox::XkernelDisk      title_disk;      // a guest kernel's hard disk (boot)
+    systems::xbox::EmuThread        emu_thread;  // dedicated emulation thread
+    systems::xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
     bool                   console_widescreen = false;   // the running console's (boot())
     bool                   gpu_attached = false;   // the machine's RAM is attached to it (start_emu)
     // The emulation thread runs the GPU pusher too (DMA_GET reads): this
     // serialises it and the shared Vulkan queue with the frame loop.
     std::mutex             gpu_lock;
-    xbox::PusherSync       pusher_sync;
+    systems::xbox::PusherSync       pusher_sync;
     std::string            status = "Ready";
     std::vector<std::string> log_lines;
-    xbox::BootConfig       detected;   // files found in data/ (other boot modes)
+    systems::xbox::BootConfig       detected;   // files found in data/ (other boot modes)
     Launch                 last;
     std::string            title;
     bool                   paused = false;
@@ -1227,7 +1227,7 @@ struct App {
         const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_started).count();
         char msg[160];
-        snprintf(msg, sizeof msg, "[ui] The title ran %.1f s of emulated time in %.1f s", double(dev) / double(xbox::DEVICE_TICKS_PER_SECOND), wall);
+        snprintf(msg, sizeof msg, "[ui] The title ran %.1f s of emulated time in %.1f s", double(dev) / double(systems::xbox::DEVICE_TICKS_PER_SECOND), wall);
         log(msg);
         xlog::print(xlog::Level::info, "%s\n", msg);
         run_started = {};
@@ -1236,7 +1236,7 @@ struct App {
     uint64_t rec_us() const {
         if (!sys.hw) return 0;
         const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
-        return (rec_base_ticks + dev) * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND;
+        return (rec_base_ticks + dev) * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND;
     }
     // A recorded title ended: a "# end: <guest ms> <what>" line closes its recording.
     void end_recording(uint64_t us, const std::string& what) {
@@ -1267,12 +1267,12 @@ struct App {
         // Nothing of this machine outlives it (doc/design/cpu-jit.md, "Machine
         // lifetime"): the renderer was reset above; the pusher hook pointed
         // into the machine; the audio sink drops what the machine queued.
-        pusher_sync = xbox::PusherSync();
+        pusher_sync = systems::xbox::PusherSync();
         if (g_audio_sink) g_audio_sink->reset();
-        sys = xbox::XboxSystem();
-        title_disk = xbox::XkernelDisk();   // after the machine that read it
-        nbox = std::make_unique<xbox::NboxkrnlState>();
-        boot_mode = xbox::BootMode::None;
+        sys = systems::xbox::XboxSystem();
+        title_disk = systems::xbox::XkernelDisk();   // after the machine that read it
+        nbox = std::make_unique<systems::xbox::NboxkrnlState>();
+        boot_mode = systems::xbox::BootMode::None;
         state = AppState::Menu;
         stop_rumble();
         for (auto& m : mappers) m.reset();
@@ -1288,14 +1288,14 @@ struct App {
 
     // Settings that apply when the machine is created (XERMU_DEVICE_THREADS
     // in the environment overrides the device-threads setting).
-    void apply_system_settings(xbox::BootConfig& cfg) const {
+    void apply_system_settings(systems::xbox::BootConfig& cfg) const {
         // During networked play the fairness-locked settings are at their
         // fair values (settings_class.hpp).
         const frontend::Settings settings = networked_play() ? frontend::fair_settings(this->settings) : this->settings;
         if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
         if (record_wanted()) cfg.options.device_threads = false;   // deterministic: a replay reaches the same point
         if (!network_env)
-            cfg.options.network = settings.network_nat ? xbox::NetworkMode::Nat : xbox::NetworkMode::Off;
+            cfg.options.network = settings.network_nat ? systems::xbox::NetworkMode::Nat : systems::xbox::NetworkMode::Off;
         if (!title_updates_env)
             cfg.title_updates = settings.title_updates_allow ? xbe::TitleUpdatePolicy::Allow
                                                              : xbe::TitleUpdatePolicy::Block;
@@ -1310,13 +1310,13 @@ struct App {
         cfg.video_flags = frontend::video_flags_to_apply(settings.video_modes, settings.video_override);
         cfg.video_flags_override = settings.video_override;
         // The video standard (Auto: the imported EEPROM's, else NTSC-M).
-        if (!xbox::video_standard_from_name(settings.video_standard.c_str(), cfg.options.video_standard))
-            cfg.options.video_standard = xbox::VideoStandard::Auto;
+        if (!systems::xbox::video_standard_from_name(settings.video_standard.c_str(), cfg.options.video_standard))
+            cfg.options.video_standard = systems::xbox::VideoStandard::Auto;
         cfg.options.pal60 = settings.pal60;
         // Fast disc loading: instant IDE timing, never with the network on
         // (online fairness; xbox_setup forces accurate then as well).
-        if (cfg.options.network != xbox::NetworkMode::Off) cfg.options.ide_timing = xbox::IdeTiming::Accurate;
-        else if (settings.fast_disc) cfg.options.ide_timing = xbox::IdeTiming::Instant;
+        if (cfg.options.network != systems::xbox::NetworkMode::Off) cfg.options.ide_timing = systems::xbox::IdeTiming::Accurate;
+        else if (settings.fast_disc) cfg.options.ide_timing = systems::xbox::IdeTiming::Instant;
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
@@ -1324,9 +1324,9 @@ struct App {
             const int pack = frontend::av_pack_index(settings.av_pack);
             cfg.options.av_pack = frontend::kAvPacks[pack < 0 ? 0 : pack].smc;
         }
-        cfg.options.video_encoder = settings.video_encoder == "focus"      ? xbox::VideoEncoder::Focus
-                                    : settings.video_encoder == "xcalibur" ? xbox::VideoEncoder::Xcalibur
-                                                                           : xbox::VideoEncoder::Conexant;
+        cfg.options.video_encoder = settings.video_encoder == "focus"      ? systems::xbox::VideoEncoder::Focus
+                                    : settings.video_encoder == "xcalibur" ? systems::xbox::VideoEncoder::Xcalibur
+                                                                           : systems::xbox::VideoEncoder::Conexant;
     }
 
     // Start the machine set up by boot(): at once when the renderer's
@@ -1348,9 +1348,9 @@ struct App {
             if (state != AppState::Starting) {
                 // The push buffer parser setting applies per title.
                 if (!nv2a_renderer.pusher_mode_env)
-                    xbox::Nv2aVkRenderer::pusher_mode_from_name(settings.pusher.c_str(), nv2a_renderer.pusher_mode);
+                    systems::xbox::Nv2aVkRenderer::pusher_mode_from_name(settings.pusher.c_str(), nv2a_renderer.pusher_mode);
                 gpu_attached = nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section);
-                if (gpu_attached) nv2a_renderer.set_ram_watch(xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
+                if (gpu_attached) nv2a_renderer.set_ram_watch(systems::xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
                 if (gpu_attached && !nv2a_renderer.pipelines_ready()) {
                     log("[ui] Waiting for the GPU shaders to compile");
                     state = AppState::Starting;
@@ -1370,7 +1370,7 @@ struct App {
         const int npads = int(gamepads.size());
         for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
             const frontend::PortRoute r = frontend::route_port(settings.ports[size_t(p)], p, npads);
-            xbox::xbox_pad_set_connected(sys.hw, p, r.connected);
+            systems::xbox::xbox_pad_set_connected(sys.hw, p, r.connected);
             port_connected[p] = r.connected;
         }
         // The GPU renderer's pusher becomes the push buffer's only consumer.
@@ -1389,12 +1389,12 @@ struct App {
     // kernel's slice can last long while the guest idles (HLT fast-forward
     // advances the device clock inside it), so the slice is ended at once:
     // a button press or a disc swap then reaches the machine without delay.
-    void post(std::function<void(xbox::XboxSystem&)> fn) {
+    void post(std::function<void(systems::xbox::XboxSystem&)> fn) {
         emu_thread.post(std::move(fn));
         end_guest_slice();
     }
     void end_guest_slice() {
-        if (boot_mode != xbox::BootMode::Hle && boot_mode != xbox::BootMode::None && sys.exec) sys.exec->request_exit();
+        if (boot_mode != systems::xbox::BootMode::Hle && boot_mode != systems::xbox::BootMode::None && sys.exec) sys.exec->request_exit();
     }
 
     // The Display settings to the renderer's presentation (host-only; at
@@ -1402,8 +1402,8 @@ struct App {
     // (NTSC until the video standard setting exists).  The Auto aspect of
     // SD modes follows the console's widescreen setting (console_widescreen).
     void apply_display() {
-        const bool pal = sys.hw && sys.hw->video_standard == xbox::VideoStandard::PalI;
-        nv2a_renderer.set_present_params(xbox::present_params_for(settings.display_preset, settings.display_custom, pal),
+        const bool pal = sys.hw && sys.hw->video_standard == systems::xbox::VideoStandard::PalI;
+        nv2a_renderer.set_present_params(systems::xbox::present_params_for(settings.display_preset, settings.display_custom, pal),
                                          console_widescreen);
     }
 
@@ -1435,8 +1435,8 @@ struct App {
         const size_t first_line = log_lines.size();
         // A restart starts from the launch's own configuration, so settings
         // changed since (DVD drive, fast disc loading, ...) take effect.
-        const xbox::BootConfig base = l.has_base ? l.base : l.cfg;
-        xbox::BootConfig cfg = relaunch ? l.cfg : base;
+        const systems::xbox::BootConfig base = l.has_base ? l.base : l.cfg;
+        systems::xbox::BootConfig cfg = relaunch ? l.cfg : base;
         if (!relaunch) {
             apply_system_settings(cfg);
             blocked_relaunches = 0;
@@ -1448,33 +1448,33 @@ struct App {
         switch (l.kind) {
         case Launch::Kind::None: break;
         case Launch::Kind::Hle:
-            ok = xbox::boot_hle(sys, cfg, log_fn);
-            boot_mode = xbox::BootMode::Hle;
+            ok = systems::xbox::boot_hle(sys, cfg, log_fn);
+            boot_mode = systems::xbox::BootMode::Hle;
             break;
         case Launch::Kind::Auto:
-            boot_mode = xbox::auto_boot(sys, cfg, *nbox, log_fn);
-            ok = boot_mode != xbox::BootMode::None;
+            boot_mode = systems::xbox::auto_boot(sys, cfg, *nbox, log_fn);
+            ok = boot_mode != systems::xbox::BootMode::None;
             break;
         case Launch::Kind::Lle:
-            ok = xbox::boot_lle(sys, cfg, log_fn);
-            boot_mode = xbox::BootMode::Lle;
+            ok = systems::xbox::boot_lle(sys, cfg, log_fn);
+            boot_mode = systems::xbox::BootMode::Lle;
             break;
         case Launch::Kind::LleKernel:
-            ok = xbox::boot_xkernel(sys, cfg, log_fn);
-            boot_mode = xbox::BootMode::LleKernel;
+            ok = systems::xbox::boot_xkernel(sys, cfg, log_fn);
+            boot_mode = systems::xbox::BootMode::LleKernel;
             if (ok) {
                 // A formatted hard disk for the title's drives (E:, the
                 // caches), as xermu_capture gives it; in memory, kept until
                 // the machine stops (XERMU_XKERNEL_CACHE_MB).
-                title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());
+                title_disk = systems::xbox::xkernel_title_disk(systems::xbox::xkernel_cache_mb_from_env());
                 sys.hw->ide.hdd.image_data = title_disk.data();
                 sys.hw->ide.hdd.image_size = title_disk.size();
             }
             break;
         case Launch::Kind::Nboxkrnl:
             cfg.kernel_path = cfg.nboxkrnl_path;   // boot_nboxkrnl_system loads kernel_path
-            ok = xbox::boot_nboxkrnl_system(sys, cfg, *nbox, log_fn);
-            boot_mode = xbox::BootMode::Nboxkrnl;
+            ok = systems::xbox::boot_nboxkrnl_system(sys, cfg, *nbox, log_fn);
+            boot_mode = systems::xbox::BootMode::Nboxkrnl;
             break;
         }
         if (!ok) {
@@ -1508,7 +1508,7 @@ struct App {
             const xbe::XbeIntegrity integrity = xbe::check_xbe_integrity(cfg.xbe_path);
             ui.modified_xbe = integrity.modified;
             ui.modified_xbe_detail = integrity.detail;
-            if (integrity.modified && cfg.options.network != xbox::NetworkMode::Off) {
+            if (integrity.modified && cfg.options.network != systems::xbox::NetworkMode::Off) {
                 log(("[ui] Going online with a modified XBE (" + integrity.detail +
                      "): other players run the original game").c_str());
                 ui.notify("Modified XBE online: other players may see it misbehave");
@@ -1516,7 +1516,7 @@ struct App {
         }
         // The disc in the drive and its set (Next disc): under HLE the XISO
         // or the title's folder (D:), else the drive's image.
-        disc_path = boot_mode != xbox::BootMode::Hle ? cfg.dvd_path
+        disc_path = boot_mode != systems::xbox::BootMode::Hle ? cfg.dvd_path
                     : !cfg.xiso_path.empty()     ? cfg.xiso_path
                     : !cfg.media_dir.empty()     ? cfg.media_dir
                     : cfg.xbe_path.empty()       ? std::string()
@@ -1528,9 +1528,9 @@ struct App {
         // display aspect of SD modes.
         {
             uint32_t vf = 0;
-            if (boot_mode == xbox::BootMode::Hle && !sys.eeprom.imported) vf = sys.hle_heap.video_flags;
-            else if (boot_mode == xbox::BootMode::Hle) memcpy(&vf, sys.eeprom.raw + xbox::XboxEeprom::USER + 0x34, 4);
-            else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom.data + xbox::XboxEeprom::USER + 0x34, 4);
+            if (boot_mode == systems::xbox::BootMode::Hle && !sys.eeprom.imported) vf = sys.hle_heap.video_flags;
+            else if (boot_mode == systems::xbox::BootMode::Hle) memcpy(&vf, sys.eeprom.raw + systems::xbox::XboxEeprom::USER + 0x34, 4);
+            else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom.data + systems::xbox::XboxEeprom::USER + 0x34, 4);
             console_widescreen = ((vf >> 16) & uint32_t(frontend::kVideoFlagWidescreen)) != 0;
         }
         start_emu();
@@ -1559,7 +1559,7 @@ struct App {
         if (!relaunch && (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN)) capture_mouse(true);
         // Under HLE the XBE's folder (or media_dir) is D: unless an XISO is.
         {
-            const bool folder_is_d = boot_mode == xbox::BootMode::Hle && cfg.xiso_path.empty() && !cfg.xbe_path.empty();
+            const bool folder_is_d = boot_mode == systems::xbox::BootMode::Hle && cfg.xiso_path.empty() && !cfg.xbe_path.empty();
             const std::filesystem::path d = !cfg.media_dir.empty() ? frontend::path_from_utf8(cfg.media_dir)
                                                                    : frontend::path_from_utf8(cfg.xbe_path).parent_path();
             title_watch.reset(folder_is_d, folder_is_d && frontend::folder_has_only_xbes(d));
@@ -1580,7 +1580,7 @@ struct App {
     // Controller 1's input from now on to a new script (frontend/input_script.hpp):
     // XERMU_INPUT_RECORD's file, else perf/input/<title>.txt in the data
     // folder; a number added rather than a file overwritten.
-    void start_recording(const xbox::BootConfig& cfg) {
+    void start_recording(const systems::xbox::BootConfig& cfg) {
         const std::string launched = !cfg.xiso_path.empty() ? cfg.xiso_path : cfg.xbe_path;
         std::string stem;
         if (record_env && record_env_value != "1") {
@@ -1597,8 +1597,8 @@ struct App {
         strftime(date, sizeof date, "%Y-%m-%d %H:%M:%S", localtime(&now));
         const char* boot_time = getenv("XERMU_BOOT_TIME");
         const char* gpu_model = getenv("XERMU_GPU_MODEL");
-        const char* ide = sys.hw && sys.hw->ide_timing == xbox::IdeTiming::Instant ? "instant" : "accurate";
-        const std::string pusher = xbox::Nv2aVkRenderer::pusher_mode_name(nv2a_renderer.pusher_mode);
+        const char* ide = sys.hw && sys.hw->ide_timing == systems::xbox::IdeTiming::Instant ? "instant" : "accurate";
+        const std::string pusher = systems::xbox::Nv2aVkRenderer::pusher_mode_name(nv2a_renderer.pusher_mode);
         std::string h = "# Xermu input recording: controller 1, T:B=V from guest ms T on (frontend/input_script.hpp)\n";
         h += "# title: " + title + " (" + launched + ")\n";
         h += std::string("# xermu: ") + XERMU_VERSION + ", recorded " + date + "\n";
@@ -1625,13 +1625,13 @@ struct App {
     // loads a frame on the UI thread; nothing on the emulation side.
     void watch_title() {
         if (!sys.hw || paused) return;
-        xbox::XboxHardware& hw = *sys.hw;
+        systems::xbox::XboxHardware& hw = *sys.hw;
         const uint64_t dev = std::atomic_ref<uint64_t>(hw.device_time).load(std::memory_order_relaxed);
         if (!watch_dev_based || dev < watch_dev_base) { watch_dev_base = dev; watch_dev_based = true; }
-        const double secs = double(dev - watch_dev_base) / double(xbox::DEVICE_TICKS_PER_SECOND);
+        const double secs = double(dev - watch_dev_base) / double(systems::xbox::DEVICE_TICKS_PER_SECOND);
         const uint32_t frames = std::atomic_ref<uint32_t>(hw.nv2a.diag_scanouts).load(std::memory_order_relaxed) +
                                 std::atomic_ref<uint32_t>(hw.nv2a.diag_overlay_frames).load(std::memory_order_relaxed);
-        const uint32_t misses = boot_mode == xbox::BootMode::Hle ? sys.hle_heap.fs.dvd_misses() : 0;
+        const uint32_t misses = boot_mode == systems::xbox::BootMode::Hle ? sys.hle_heap.fs.dvd_misses() : 0;
         alert_title(secs, misses);
         switch (title_watch.check(secs, frames, misses)) {
         case frontend::TitleWatch::Notice::None: break;
@@ -1668,7 +1668,7 @@ struct App {
         f.modified_xbe = ui.modified_xbe;
         f.modified_detail = ui.modified_xbe_detail;
         f.log_path = ui.log_file_path;
-        if (boot_mode == xbox::BootMode::Hle) {
+        if (boot_mode == systems::xbox::BootMode::Hle) {
             f.firmware_return = sys.hle_heap.relaunch.firmware_return;
             if (title_watch.folder_is_d && (f.missing_files = sys.hle_heap.fs.dvd_misses()))
                 f.first_missing = sys.hle_heap.fs.first_dvd_miss();
@@ -1696,7 +1696,7 @@ struct App {
     static constexpr double kMissAlertSeconds = 20.0;
     uint32_t alert_parked_seen = 0, alert_misses_seen = 0;
     void alert_title(double secs, uint32_t misses) {
-        if (boot_mode != xbox::BootMode::Hle) return;
+        if (boot_mode != systems::xbox::BootMode::Hle) return;
         const uint32_t parked = sys.hle_heap.seh_parked.count.load(std::memory_order_acquire);
         if (parked > alert_parked_seen) {
             const xbe::SehParked::Stop st = sys.hle_heap.seh_parked.first();
@@ -1726,7 +1726,7 @@ struct App {
         // A quick reboot keeps the pages the title persisted and its saved
         // frame buffer (the next title's loading screen), and any reboot the
         // EEPROM's user settings; nothing else.
-        xbox::RelaunchPlan plan = xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, last.cfg);
+        systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, last.cfg);
         sys.hle_heap.relaunch.pending = false;
         log(plan.message.c_str());
         if (!plan.ok) {
@@ -1979,10 +1979,10 @@ struct App {
             !memcmp(in.thumb, rec_posted.thumb, sizeof in.thumb))
             return;
         copy_pad(in, rec_posted);
-        post([this, in](xbox::XboxSystem& s) {
+        post([this, in](systems::xbox::XboxSystem& s) {
             if (!s.hw) return;
             copy_pad(in, s.hw->pads[0]);
-            recorder.record((rec_base_ticks + s.hw->device_time) * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND, in);
+            recorder.record((rec_base_ticks + s.hw->device_time) * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, in);
         });
     }
 
@@ -2043,7 +2043,7 @@ struct App {
             if (r.connected != port_connected[p]) {
                 port_connected[p] = r.connected;
                 const bool c = r.connected;
-                post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
+                post([p, c](systems::xbox::XboxSystem& s) { systems::xbox::xbox_pad_set_connected(s.hw, p, c); });
             }
             set_guest_pad(p, pad_out[p]);
             const device::usb::XboxPadInput& dst = sys.hw->pads[p];
@@ -2179,7 +2179,7 @@ struct App {
     uint64_t guest_ms() const {
         if (!sys.hw) return 0;
         const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
-        return dev * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
+        return dev * 1000 / systems::xbox::DEVICE_TICKS_PER_SECOND;
     }
     void eject() {
         if (!panel_live()) return;
@@ -2197,7 +2197,7 @@ struct App {
     }
     void press_power() {
         if (!panel_live() || power.pending()) return;
-        post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.press_power(); });
+        post([](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.press_power(); });
         power.press(SDL_GetTicks());
         log("[ui] Power button");
     }
@@ -2207,7 +2207,7 @@ struct App {
         disc_path = ev.inserted;
         discs.inserted(ev.inserted);
         // Restart boots the disc in the drive, as the console would.
-        if (boot_mode == xbox::BootMode::Hle) {
+        if (boot_mode == systems::xbox::BootMode::Hle) {
             std::error_code ec;
             const std::filesystem::path in = frontend::path_from_utf8(ev.inserted);
             if (std::filesystem::is_directory(in, ec)) {          // an extracted disc: its default.xbe
@@ -2246,7 +2246,7 @@ struct App {
             return;
         }
         const bool off = (request & chip::pic16lc_smc::POWER_SHUTDOWN) || emu_thread.halted() ||
-                         (boot_mode == xbox::BootMode::Hle &&
+                         (boot_mode == systems::xbox::BootMode::Hle &&
                           std::atomic_ref<bool>(sys.hle_heap.powered_off).load(std::memory_order_relaxed));
         if ((request & chip::pic16lc_smc::POWER_SHUTDOWN) && !power.pending()) {
             // The guest shut down by itself (a dashboard's power off).
@@ -2434,27 +2434,27 @@ bool App::FrontPanel::tray_open() const {
 }
 void App::FrontPanel::press_eject() {
     taken_ms.store(0, std::memory_order_release);
-    app->post([this](xbox::XboxSystem& s) {
+    app->post([this](systems::xbox::XboxSystem& s) {
         if (!s.hw) return;
         s.hw->smbus.smc.press_eject();
-        taken_ms.store(s.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND + 1, std::memory_order_release);
+        taken_ms.store(s.hw->device_time * 1000 / systems::xbox::DEVICE_TICKS_PER_SECOND + 1, std::memory_order_release);
     });
 }
 bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     if (!app->sys.hw) { err = "no title is running"; return false; }
     std::error_code ec;
     const bool folder = !vfs::is_archive_path(path) && std::filesystem::is_directory(frontend::path_from_utf8(path), ec);
-    if (app->boot_mode == xbox::BootMode::Hle) {
+    if (app->boot_mode == systems::xbox::BootMode::Hle) {
         // The HLE kernel's title media (HleFs; the SMC's disc detection
         // reads it too): an XISO, or an extracted disc's folder (a disc or
         // game folder in an archive is read as an image).
         if (folder) {
-            app->post([path](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
+            app->post([path](systems::xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
             return true;
         }
         auto image = std::make_shared<xbe::XisoImage>();
         if (!image->open(path, err)) return false;
-        app->post([image](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
+        app->post([image](systems::xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
         return true;
     }
     // A guest kernel reads the drive (ATAPI): the next command after the
@@ -2464,10 +2464,10 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     if (!vfs::open_disc(path, disc, err)) return false;
     // Enabled game patches go in through the drive: it serves the patched
     // XBE bytes from an overlay (the files on disk stay untouched).
-    vfs::FilePtr image = xbox::patch_disc_image(disc.image, [](const char* m) {
+    vfs::FilePtr image = systems::xbox::patch_disc_image(disc.image, [](const char* m) {
         xlog::print(xlog::Level::info, "%s\n", m);
     });
-    app->post([image](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.insert_disc(image); });
+    app->post([image](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.insert_disc(image); });
     return true;
 }
 
@@ -2690,20 +2690,20 @@ struct ScriptHost : frontend::UiScriptHost {
             return app.sys.hw && now == want;
         }
         if (what == "ide") {   // the running machine's IDE timing (fast disc loading)
-            const char* now = !app.sys.hw ? "none" : app.sys.hw->ide_timing == xbox::IdeTiming::Instant ? "instant" : "accurate";
+            const char* now = !app.sys.hw ? "none" : app.sys.hw->ide_timing == systems::xbox::IdeTiming::Instant ? "instant" : "accurate";
             detail = std::string("IDE timing ") + now;
             return arg == now;
         }
         if (what == "standard") {   // the running machine's video standard (resolved), e.g. "ntsc-m"
-            const char* now = app.sys.hw ? xbox::video_standard_name(app.sys.hw->video_standard) : "none";
+            const char* now = app.sys.hw ? systems::xbox::video_standard_name(app.sys.hw->video_standard) : "none";
             detail = std::string("video standard ") + now + (app.sys.hw && app.sys.hw->pal60 ? " pal60" : "");
             return arg == now || arg == std::string(now) + (app.sys.hw && app.sys.hw->pal60 ? " pal60" : "");
         }
         if (what == "present") {   // the renderer's presentation preset / monitor
-            const xbox::PresentParams& p = app.nv2a_renderer.present_params();
-            const std::string now = std::string(xbox::present_preset_name(p.preset)) + " " + xbox::monitor_preset_name(p.monitor);
+            const systems::xbox::PresentParams& p = app.nv2a_renderer.present_params();
+            const std::string now = std::string(systems::xbox::present_preset_name(p.preset)) + " " + systems::xbox::monitor_preset_name(p.monitor);
             detail = "presentation " + now;
-            return now == arg || xbox::present_preset_name(p.preset) == arg;
+            return now == arg || systems::xbox::present_preset_name(p.preset) == arg;
         }
         if (what == "picture") {   // the title has shown frames (scanouts or overlay)
             uint32_t frames = 0;
@@ -2726,8 +2726,8 @@ struct ScriptHost : frontend::UiScriptHost {
             int ww = 0, wh = 0;
             SDL_GetWindowSizeInPixels(app.window, &ww, &wh);
             if (!app.nv2a_renderer.state_ptr) { detail = "no renderer"; return false; }
-            const xbox::PfifoControlBlock* c = app.nv2a_renderer.ctl();
-            const xbox::PresentRect r = xbox::present_rect(app.nv2a_renderer.present_params(), c->display_width,
+            const systems::xbox::PfifoControlBlock* c = app.nv2a_renderer.ctl();
+            const systems::xbox::PresentRect r = systems::xbox::present_rect(app.nv2a_renderer.present_params(), c->display_width,
                                                            c->display_height, uint32_t(ww), uint32_t(wh),
                                                            app.console_widescreen);
             detail = "picture " + std::to_string(r.w) + " " + std::to_string(r.h) + " at " + std::to_string(r.x) +
@@ -3022,7 +3022,7 @@ int main(int argc, char** argv) {
     // pipelines build on background threads from here, while the library
     // is scanned and the user picks a title (see start_emu()).
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
-    xbox::Nv2aVkRenderer::pusher_mode_from_name(app.settings.pusher.c_str(), app.nv2a_renderer.pusher_mode);
+    systems::xbox::Nv2aVkRenderer::pusher_mode_from_name(app.settings.pusher.c_str(), app.nv2a_renderer.pusher_mode);
     if (!vk.caps.supported) {
         xlog::print(xlog::Level::error, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
     } else if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,
@@ -3031,7 +3031,7 @@ int main(int argc, char** argv) {
     }
 
     // Boot files in data/ (other boot modes), the library, audio.
-    xbox::scan_boot_files(app.detected, data_root);
+    systems::xbox::scan_boot_files(app.detected, data_root);
     app.build_extra_boots();
     // In the background (the window and UI are up meanwhile); not at all
     // when the command line starts a title (then once the library shows).
@@ -3098,11 +3098,11 @@ int main(int argc, char** argv) {
     auto activity_totals = [&app] {
         ActivityTotals t;
         t.paced_ns = app.emu_thread.paced_ns();
-        for (const xbox::S0Counter& c : app.nv2a_renderer.s0_submit_gpu_ns) t.gpu_ns += c.get();
+        for (const systems::xbox::S0Counter& c : app.nv2a_renderer.s0_submit_gpu_ns) t.gpu_ns += c.get();
         t.apu_ns = app.sys.hw ? app.sys.hw->apu.busy_ns.get() : 0;
-        t.dvd = xbox::io_activity::dvd_read.get();
-        t.hdd_read = xbox::io_activity::hdd_read.get();
-        t.hdd_write = xbox::io_activity::hdd_write.get();
+        t.dvd = systems::xbox::io_activity::dvd_read.get();
+        t.hdd_read = systems::xbox::io_activity::hdd_read.get();
+        t.hdd_write = systems::xbox::io_activity::hdd_write.get();
         return t;
     };
     UiScreenshot user_shot;                    // the screenshot hotkey
@@ -3287,11 +3287,11 @@ int main(int argc, char** argv) {
         // A title rebooting into another image (XLaunchNewImage): boot it,
         // or the disc image when it is a blocked title update.
         if (app.state == AppState::Running && app.emu_thread.halted() &&
-            app.boot_mode == xbox::BootMode::Hle && app.sys.hle_heap.relaunch.pending)
+            app.boot_mode == systems::xbox::BootMode::Hle && app.sys.hle_heap.relaunch.pending)
             app.relaunch();
 
         // A title update the file system kept out: say so once a title.
-        if (app.state == AppState::Running && app.boot_mode == xbox::BootMode::Hle) {
+        if (app.state == AppState::Running && app.boot_mode == systems::xbox::BootMode::Hle) {
             const uint32_t blocks = app.sys.hle_heap.fs.title_update_blocks();
             if (blocks > app.title_update_blocks_seen) {
                 if (app.title_update_blocks_seen == 0) {
@@ -3392,7 +3392,7 @@ int main(int argc, char** argv) {
             const double secs = double(ticks - stats_start) * 1e-9;
             if (secs >= 0.5) {
                 app.ui.host_fps = float(stats_frames / secs);
-                app.ui.emu_speed = dev && !app.paused ? float(double(dev - stats_dev) / xbox::DEVICE_TICKS_PER_SECOND / secs) : 0.0f;
+                app.ui.emu_speed = dev && !app.paused ? float(double(dev - stats_dev) / systems::xbox::DEVICE_TICKS_PER_SECOND / secs) : 0.0f;
                 const ActivityTotals now = activity_totals();
                 activity_rates(app.ui, stats_act, now, secs, app.paused || !dev);
                 stats_start = ticks; stats_dev = dev; stats_frames = 0; stats_act = now;
@@ -3422,15 +3422,15 @@ int main(int argc, char** argv) {
         }
         ui.power_pending = app.power.pending();
         ui.fast_disc_effect = app.state == AppState::Menu || !app.sys.hw ? -1
-                              : app.sys.hw->ide_timing == xbox::IdeTiming::Instant ? 1 : 0;
+                              : app.sys.hw->ide_timing == systems::xbox::IdeTiming::Instant ? 1 : 0;
         ui.video_standard_now.clear();
         if (app.state != AppState::Menu && app.sys.hw) {
-            const int vi = frontend::video_standard_index(xbox::video_standard_name(app.sys.hw->video_standard));
+            const int vi = frontend::video_standard_index(systems::xbox::video_standard_name(app.sys.hw->video_standard));
             if (vi > 0) ui.video_standard_now = frontend::kVideoStandards[vi].label;
         }
-        ui.network_on = (app.network_env ? xbox::network_mode_from_env() != xbox::NetworkMode::Off
+        ui.network_on = (app.network_env ? systems::xbox::network_mode_from_env() != systems::xbox::NetworkMode::Off
                                          : app.settings.network_nat) ||
-                        xbox::online_session_active();
+                        systems::xbox::online_session_active();
         ui.no_av_pack = app.state != AppState::Menu && app.sys.hw &&
                         app.sys.hw->smbus.smc.av_pack == chip::pic16lc_smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
@@ -3440,13 +3440,13 @@ int main(int argc, char** argv) {
         if (ui.show_settings) {
             ui.net_status = {};
             if (ui.running && app.sys.hw) {
-                xbox::XboxHardware& hw = *app.sys.hw;
+                systems::xbox::XboxHardware& hw = *app.sys.hw;
                 ui.net_status.nat = hw.net != nullptr;
                 ui.net_status.link_up =
-                    (std::atomic_ref<uint16_t>(hw.nvnet.phy[xbox::nvnet::MII_BMSR]).load(std::memory_order_relaxed) &
-                     xbox::nvnet::BMSR_LINK) != 0;
+                    (std::atomic_ref<uint16_t>(hw.nvnet.phy[systems::xbox::nvnet::MII_BMSR]).load(std::memory_order_relaxed) &
+                     systems::xbox::nvnet::BMSR_LINK) != 0;
                 if (hw.net) {
-                    const xbox::NetBackend::Status st = hw.net->status();
+                    const systems::xbox::NetBackend::Status st = hw.net->status();
                     ui.net_status.dhcp_leased = st.dhcp_leased;
                     ui.net_status.dns_answered = st.dns_answered;
                     ui.net_status.dns_failed = st.dns_failed;
@@ -3561,7 +3561,7 @@ int main(int argc, char** argv) {
             // A cable swap: the SMC reports it; the title keeps its mode.
             const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);
             const uint8_t smc = frontend::kAvPacks[pack].smc;
-            app.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
+            app.post([smc](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
             ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
         }
         if (act.cancel_unpack) app.cancel_unpack();
@@ -3588,25 +3588,25 @@ int main(int argc, char** argv) {
         // A lost device (gpu/gpu_fault.hpp): nothing can be drawn any more.
         // Say so once in a desktop message box (ImGui needs the GPU), then
         // only keep the window responsive until it is closed.
-        if (xbox::gpu_fault::take_notice()) {
+        if (systems::xbox::gpu_fault::take_notice()) {
             app.set_paused(true);
-            const std::string text = xbox::gpu_fault::notice_text();
+            const std::string text = systems::xbox::gpu_fault::notice_text();
             app.log("[ui] Vulkan device lost (see the log)");
             ui.error("The GPU driver reset the device", text);
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Xermu: GPU device lost", text.c_str(), window);
         }
-        if (xbox::gpu_fault::device_lost()) { SDL_Delay(16); continue; }
+        if (systems::xbox::gpu_fault::device_lost()) { SDL_Delay(16); continue; }
         uint32_t fi = vk.current_frame;
         // Bounded waits (2 s slices): a lost device ends them.
         {
             VkResult wr;
             for (uint32_t slice = 1; (wr = vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE,
                                                            2'000'000'000ull)) == VK_TIMEOUT; ++slice) {
-                xbox::gpu_fault::report_fence_timeout("presenter fence", 2.0 * slice);
-                if (xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", 2.0 * slice)) break;
+                systems::xbox::gpu_fault::report_fence_timeout("presenter fence", 2.0 * slice);
+                if (systems::xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", 2.0 * slice)) break;
             }
             if (wr == VK_TIMEOUT) continue;   // (gave up: the device counts as lost)
-            if (wr == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
+            if (wr == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
         }
 
         uint32_t img_idx;
@@ -3614,7 +3614,7 @@ int main(int argc, char** argv) {
         if (vk.headless) img_idx = fi % vk.image_count;
         else acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
                                          vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
-        if (acq == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkAcquireNextImageKHR"); continue; }
+        if (acq == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("vkAcquireNextImageKHR"); continue; }
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
             swapchain_stale = true;
             continue;
@@ -3639,10 +3639,10 @@ int main(int argc, char** argv) {
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
             std::lock_guard<std::mutex> g(app.gpu_lock);
             if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
-                app.sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::UI_FRAME].add();
-                xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+                app.sys.hw->nv2a.s0.runs_by_cause[systems::xbox::Nv2aS0Stats::UI_FRAME].add();
+                systems::xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             }
-            xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
+            systems::xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
             app.nv2a_renderer.sync_ram_to_gpu();
         }
 
@@ -3726,7 +3726,7 @@ int main(int argc, char** argv) {
         std::unique_lock<std::mutex> queue_lock(app.gpu_lock);
         if (vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]) == VK_ERROR_DEVICE_LOST) {
             queue_lock.unlock();
-            xbox::gpu_fault::report_device_lost("the presenter's vkQueueSubmit");
+            systems::xbox::gpu_fault::report_device_lost("the presenter's vkQueueSubmit");
             continue;
         }
 
@@ -3743,7 +3743,7 @@ int main(int argc, char** argv) {
         present.pImageIndices = &img_idx;
         VkResult pres = vk.headless ? VK_SUCCESS : vkQueuePresentKHR(vk.queue, &present);
         if (!vk.headless) queue_lock.unlock();
-        if (pres == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkQueuePresentKHR"); continue; }
+        if (pres == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("vkQueuePresentKHR"); continue; }
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
 
         if (shot.recorded && shot.buffer) {

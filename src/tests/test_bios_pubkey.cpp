@@ -1,15 +1,15 @@
 // test_bios_pubkey.cpp — finding the XBE signing key in a BIOS image
-// (src/xbox/bios_pubkey.hpp), on synthetic images only: random bytes from a
+// (src/systems/microsoft/xbox/bios_pubkey.hpp), on synthetic images only: random bytes from a
 // fixed seed, a random 2048-bit "modulus" (no real key), placed in plain
 // view or inside a region RC4-encrypted with a random test key.
-#include "xbox/bios_pubkey.hpp"
+#include "systems/microsoft/xbox/bios_pubkey.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 
-using namespace xbox::bios_pubkey;
+using namespace systems::xbox::bios_pubkey;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

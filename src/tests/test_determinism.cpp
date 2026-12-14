@@ -20,7 +20,7 @@
 //   test_determinism --tlb-sizes <tlb_time.bin>
 //   test_determinism --host-variants [fastmem | handlers] <host_timing.bin>
 
-#include "xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "log.hpp"
 
 #include <chrono>
@@ -50,9 +50,9 @@ Result run_once(const std::vector<uint8_t>& bin, MemoryMode mode, uint32_t tlb_e
     auto exec = std::make_unique<Executor>();
     exec->memory_mode = mode;
     if (tlb_entries) exec->tlb.set_entries(tlb_entries);
-    xbox::XboxOptions opts;
+    systems::xbox::XboxOptions opts;
     opts.device_threads = false;
-    std::unique_ptr<xbox::XboxHardware> hw(xbox::xbox_setup(*exec, opts));
+    std::unique_ptr<systems::xbox::XboxHardware> hw(systems::xbox::xbox_setup(*exec, opts));
     exec->load_guest(LOAD_PA, bin.data(), bin.size());
 
     static constexpr uint32_t SENTINEL_EIP = 0xFFFF'FFFFu;
@@ -67,7 +67,7 @@ Result run_once(const std::vector<uint8_t>& bin, MemoryMode mode, uint32_t tlb_e
     xbe::write_hle_stubs(exec->ram);
     heap->reset();
     heap->device_clock = &hw->device_time;
-    xbox::hle_kernel_time_setup(hw.get(), heap->boot_system_time);
+    systems::xbox::hle_kernel_time_setup(hw.get(), heap->boot_system_time);
     exec->hle_handler = xbe::default_hle_handler;
     exec->hle_user    = heap.get();
 
@@ -122,10 +122,10 @@ Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     exec->memory_mode = v.mode;
     exec->code_cache_bytes = v.cache;
     exec->flush_every_builds = v.flush_every;
-    xbox::XboxOptions opts;
+    systems::xbox::XboxOptions opts;
     opts.device_threads = false;
     opts.cycle_time = true;
-    std::unique_ptr<xbox::XboxHardware> hw(xbox::xbox_setup(*exec, opts));
+    std::unique_ptr<systems::xbox::XboxHardware> hw(systems::xbox::xbox_setup(*exec, opts));
     exec->link_traces  = v.link;
     exec->ctx.host_pad = v.pad;
     exec->load_guest(LOAD_PA, bin.data(), bin.size());
@@ -246,7 +246,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     xlog::set_level(xlog::Level::warning);
-    const std::vector<uint8_t> bin = xbox::read_file_to_vec(argv[argc - 1]);
+    const std::vector<uint8_t> bin = systems::xbox::read_file_to_vec(argv[argc - 1]);
     if (bin.empty()) {
         std::fprintf(stderr, "cannot read %s\n", argv[argc - 1]);
         return 2;

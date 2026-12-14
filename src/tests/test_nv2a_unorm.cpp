@@ -34,14 +34,14 @@ int main() {
     for (uint32_t n = 1; n <= 16; ++n) {
         const uint32_t mask = (1u << n) - 1u;
         for (uint32_t v = 0; v <= mask; ++v) {
-            check(v, n, bits(xbox::Nv2aCpuPusher::unorm_to_float(v, n)), bits(trunc_div(v, mask)));
+            check(v, n, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(v, n)), bits(trunc_div(v, mask)));
         }
-        check(mask + 1u, n, bits(xbox::Nv2aCpuPusher::unorm_to_float(mask + 1u, n)), 0u);   // masked to 0
+        check(mask + 1u, n, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(mask + 1u, n)), 0u);   // masked to 0
     }
-    check(0x1FF, 8, bits(xbox::Nv2aCpuPusher::unorm_to_float(0x1FF, 8)), 0x3F800000u);       // masked to 255
-    check(0x80, 8, bits(xbox::Nv2aCpuPusher::unorm_to_float(0x80, 8)), 0x3F008080u);         // console words
-    check(0x01, 8, bits(xbox::Nv2aCpuPusher::unorm_to_float(0x01, 8)), 0x3B808080u);
-    check(0xB3, 16, bits(xbox::Nv2aCpuPusher::unorm_to_float(0xB3, 16)), 0x3B3300B3u);      // S1 -90: (2s + 1) = -179
+    check(0x1FF, 8, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(0x1FF, 8)), 0x3F800000u);       // masked to 255
+    check(0x80, 8, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(0x80, 8)), 0x3F008080u);         // console words
+    check(0x01, 8, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(0x01, 8)), 0x3B808080u);
+    check(0xB3, 16, bits(systems::xbox::Nv2aCpuPusher::unorm_to_float(0xB3, 16)), 0x3B3300B3u);      // S1 -90: (2s + 1) = -179
     std::printf("%ld checks, %ld failures\n", tests, bad);
     return bad == 0 ? 0 : 1;
 }

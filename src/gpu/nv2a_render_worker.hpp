@@ -33,7 +33,7 @@
 #include <thread>
 #include "cpu/host_thread.hpp"
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 class Nv2aRenderWorker {
 public:
@@ -177,4 +177,4 @@ private:
     bool                    stop_ = false;
 };
 
-} // namespace xbox
+} // namespace systems::xbox

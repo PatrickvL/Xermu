@@ -6,10 +6,10 @@
 // audio sink.
 // ---------------------------------------------------------------------------
 
-#include "xbox/chips.hpp"
-#include "xbox/pci.hpp"
-#include "xbox/apu.hpp"
-#include "xbox/apu_vp.hpp"
+#include "systems/microsoft/xbox/chips.hpp"
+#include "systems/microsoft/xbox/pci.hpp"
+#include "systems/microsoft/xbox/apu.hpp"
+#include "systems/microsoft/xbox/apu_vp.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -17,7 +17,7 @@
 #include <memory>
 #include <vector>
 
-using namespace xbox;
+using namespace systems::xbox;
 
 static int g_pass = 0;
 static int g_fail = 0;

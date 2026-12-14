@@ -19,7 +19,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_texdecode_cpp.hpp"
 
-using namespace xbox;
+using namespace systems::xbox;
 
 namespace {
 

@@ -13,7 +13,7 @@
 #include <chrono>
 #include <cstdint>
 
-namespace xbox {
+namespace systems::inline microsoft::xbox {
 
 struct HostPerfMeter {
     using clock = std::chrono::steady_clock;
@@ -78,4 +78,4 @@ private:
     clock::time_point t0;
 };
 
-} // namespace xbox
+} // namespace systems::xbox

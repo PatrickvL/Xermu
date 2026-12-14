@@ -1,8 +1,8 @@
 // test_online_session.cpp — the online-safe gate and real-time pacing
-// (src/xbox/online_session.hpp), and the XBE integrity check that warns
-// about modified titles (src/xbox/hle/xbe_integrity.hpp).
-#include "xbox/online_session.hpp"
-#include "xbox/hle/xbe_integrity.hpp"
+// (src/systems/microsoft/xbox/online_session.hpp), and the XBE integrity check that warns
+// about modified titles (src/systems/microsoft/xbox/hle/xbe_integrity.hpp).
+#include "systems/microsoft/xbox/online_session.hpp"
+#include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -17,29 +17,29 @@ static int g_failures = 0;
 
 static void test_gate() {
     printf("=== gate ===\n");
-    CHECK(!xbox::online_session_active());
+    CHECK(!systems::xbox::online_session_active());
     std::string why;
-    CHECK(xbox::online_safe_allows("A frame-rate unlock", &why) && why.empty());
+    CHECK(systems::xbox::online_safe_allows("A frame-rate unlock", &why) && why.empty());
     {
-        xbox::OnlineSession a, b;
+        systems::xbox::OnlineSession a, b;
         a.begin();
         a.begin();   // once per session
-        CHECK(xbox::online_session_active());
-        CHECK(!xbox::online_safe_allows("A frame-rate unlock", &why));
+        CHECK(systems::xbox::online_session_active());
+        CHECK(!systems::xbox::online_safe_allows("A frame-rate unlock", &why));
         CHECK(why.find("A frame-rate unlock is off while the network is on") == 0);
         b.begin();
         a.end();
-        CHECK(xbox::online_session_active());   // b is still online
+        CHECK(systems::xbox::online_session_active());   // b is still online
     }
-    CHECK(!xbox::online_session_active());     // ended with its machines
-    CHECK(xbox::online_safe_allows("Fast-forward"));
+    CHECK(!systems::xbox::online_session_active());     // ended with its machines
+    CHECK(systems::xbox::online_safe_allows("Fast-forward"));
 }
 
 static void test_pacer() {
     printf("=== pacer ===\n");
     using namespace std::chrono;
     constexpr uint64_t HZ = 1'000'000;   // 1 tick = 1 us
-    xbox::RealtimePacer p(HZ);
+    systems::xbox::RealtimePacer p(HZ);
     p.reset(0);
     // 30 ms of guest time at once: about 30 ms of sleep.
     const auto t0 = steady_clock::now();

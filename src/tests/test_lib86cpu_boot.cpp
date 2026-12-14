@@ -26,7 +26,7 @@ constexpr uint32_t KERNEL_TEXT = 0x80401000;   // VA; PA = VA - 0x80000000
 constexpr uint32_t PAGE_DIR_PA = 0x0000F000;
 constexpr uint32_t STACK_VA    = 0x80430000;
 
-// Host side of nboxkrnl's port protocol (src/xbox/nboxkrnl_host.hpp has the
+// Host side of nboxkrnl's port protocol (src/systems/microsoft/xbox/nboxkrnl_host.hpp has the
 // full version for Xermu's own machine).
 struct Host {
     cpu_t*      cpu = nullptr;

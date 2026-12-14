@@ -1,10 +1,10 @@
 // test_hle_timers.cpp — HLE kernel timers (hle_fire_timers in
-// src/xbox/hle/hle_kernel.hpp): a timer set with KeSetTimer(Ex) is signaled
+// src/systems/microsoft/xbox/hle/hle_kernel.hpp): a timer set with KeSetTimer(Ex) is signaled
 // when the device clock reaches its due time, its DPC is queued once with
 // its routine and context, a one-shot timer is taken off (Inserted cleared)
 // and a periodic one comes due again a period later.
-#include "xbox/xbox.hpp"
-#include "xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/xbox.hpp"
+#include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -17,7 +17,7 @@ static int g_failures = 0;
 
 // Device ticks for `t100` units of 100 ns (rounded up).
 static uint64_t ticks_for(uint64_t t100) {
-    return (t100 * xbox::DEVICE_TICKS_PER_SECOND + 9'999'999) / 10'000'000;
+    return (t100 * systems::xbox::DEVICE_TICKS_PER_SECOND + 9'999'999) / 10'000'000;
 }
 
 static uint32_t rd32(const std::vector<uint8_t>& ram, uint32_t a) {

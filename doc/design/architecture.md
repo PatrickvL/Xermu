@@ -11,7 +11,7 @@ compromise that.
  guest code ─▶ CPU core: JIT rewriting x86-32 traces into x86-64 (src/cpu/)    │
              │   │ MMIO, port I/O, interrupts, device ticks on emulated time    │
              │   ▼                                                              │
-             │ Xbox machine (src/xbox/): PIC, PIT, PCI, SMBus (EEPROM, SMC,     │
+             │ Xbox machine (src/systems/microsoft/xbox/): PIC, PIT, PCI, SMBus (EEPROM, SMC,     │
              │ video encoder), IDE + DVD, USB OHCI, NVNet + NAT, AC'97, flash  │
              │   │                 │                         │                  │
              │   ▼                 ▼                         ▼                  │
@@ -27,11 +27,11 @@ compromise that.
 | Part | Where | Notes |
 |---|---|---|
 | CPU core | `src/cpu/` | Guest registers live in host registers; only memory accesses, privileged instructions and control flow are rewritten. Fastmem (one 4 GB host window) with MMIO through host page faults, a soft TLB for paging, self-modifying code detection, block linking. [cpu-jit.md](cpu-jit.md) |
-| Guest time | `src/xbox/device_clock.hpp` | Device ticks on emulated time; step or cycle-time cost model; held to the wall clock. [cpu-jit.md](cpu-jit.md#214-guest-time) |
-| Devices | `src/xbox/` | Modelled from data sheets and hardware behaviour, with bus timing. [xbox-machine.md](xbox-machine.md) |
-| Kernels | `src/xbox/hle/`, `oxkrnl/` | HLE by default; oxkrnl, nboxkrnl, kernel images and BIOS boots. [kernels.md](kernels.md) |
-| GPU | `src/gpu/`, `src/xbox/nv2a.hpp` | Vulkan renderer with NV2A arithmetic in shaders. [nv2a-renderer.md](nv2a-renderer.md) |
-| Audio | `src/xbox/apu*.hpp`, `ac97_controller.hpp` | Voice processor, DSP56300 interpreter and JIT, AC'97 to the host. [apu.md](apu.md) |
+| Guest time | `src/systems/microsoft/xbox/device_clock.hpp` | Device ticks on emulated time; step or cycle-time cost model; held to the wall clock. [cpu-jit.md](cpu-jit.md#214-guest-time) |
+| Devices | `src/systems/microsoft/xbox/` | Modelled from data sheets and hardware behaviour, with bus timing. [xbox-machine.md](xbox-machine.md) |
+| Kernels | `src/systems/microsoft/xbox/hle/`, `oxkrnl/` | HLE by default; oxkrnl, nboxkrnl, kernel images and BIOS boots. [kernels.md](kernels.md) |
+| GPU | `src/gpu/`, `src/systems/microsoft/xbox/nv2a.hpp` | Vulkan renderer with NV2A arithmetic in shaders. [nv2a-renderer.md](nv2a-renderer.md) |
+| Audio | `src/systems/microsoft/xbox/apu*.hpp`, `ac97_controller.hpp` | Voice processor, DSP56300 interpreter and JIT, AC'97 to the host. [apu.md](apu.md) |
 | Threads | | The APU and the NV2A render thread run beside the CPU; their results commit on emulated time. [device-threading.md](device-threading.md) |
 | Media | `src/vfs/` | Folders, disc images (XISO, CCI, CSO) and archives as discs, streamed. |
 | Frontend | `src/frontend/`, `src/main.cpp` | Library, settings, input bindings, console controls, network UI. [User guide](../guide/README.md) |

@@ -5,7 +5,7 @@
 // and verifies headers, section content, and export resolution.
 // ---------------------------------------------------------------------------
 
-#include "xbox/pe_loader.hpp"
+#include "systems/microsoft/xbox/pe_loader.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

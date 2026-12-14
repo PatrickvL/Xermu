@@ -26,7 +26,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "nv2a_pushbuf_gen.hpp"
 
-using namespace xbox;
+using namespace systems::xbox;
 using namespace nv2a_gen;
 
 namespace {
