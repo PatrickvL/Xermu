@@ -1223,7 +1223,9 @@ bool depth_range_test(uint control0) {
 }
 
 // Window clip: SET_WINDOW_CLIP_HORIZONTAL / _VERTICAL [i] hold rectangle
-// i's inclusive minimum [11:0] and maximum [27:16] in surface pixels.
+// i's inclusive bounds [11:0] and [27:16] in surface pixels, in either
+// order: a reversed pair spans the same pixels as the ordered one (Emusyne
+// hardware research, raddad772: px_r20 set 3, 20..10 x 20..30, draws 10..20).
 // SET_WINDOW_CLIP_TYPE 0 (inclusive) draws inside any rectangle, 1
 // (exclusive) only outside all of them.
 // (sp: the pixel in surface samples, main(); the multisample factors are 1
@@ -1233,8 +1235,8 @@ bool window_clip_pass(uvec2 sp) {
     bool inside = false;
     for (uint i = 0u; i < 8u; i++) {
         uint h = vs_reg(NV097_SET_WINDOW_CLIP_HORIZONTAL, i), v = vs_reg(NV097_SET_WINDOW_CLIP_VERTICAL, i);
-        inside = inside || (q.x >= (h & 0xFFFu) && q.x <= ((h >> 16) & 0xFFFu) &&
-                            q.y >= (v & 0xFFFu) && q.y <= ((v >> 16) & 0xFFFu));
+        uvec2 a = uvec2(h, v) & 0xFFFu, b = (uvec2(h, v) >> 16) & 0xFFFu;
+        inside = inside || all(greaterThanEqual(q, min(a, b))) && all(lessThanEqual(q, max(a, b)));
     }
     return (vs_read(NV097_SET_WINDOW_CLIP_TYPE) & 1u) != 0u ? !inside : inside;
 }
