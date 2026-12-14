@@ -87,6 +87,7 @@ vec4 unpack_color(uint c) {
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
 #include "nv2a_dither.glsl"
+#include "nv2a_convert.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
@@ -715,7 +716,9 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         case 1u: case 2u: case 3u:
             if (en) smode = mode;
             break;
-        case 4u: r = clamp(tc[t], 0.0, 1.0); break;
+        // PASS_THROUGH: the coordinate as an 8-bit colour (nv_float_to_u8).
+        case 4u: r = vec4(nv_float_to_u8(tc[t].x), nv_float_to_u8(tc[t].y), nv_float_to_u8(tc[t].z),
+                          nv_float_to_u8(tc[t].w)) / 255.0; break;
         case 5u: {
             // CLIP_PLANE: the fragment dies where a coordinate is < 0, or
             // with SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set,
