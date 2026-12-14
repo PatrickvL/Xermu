@@ -18,3 +18,15 @@
 float nv_float_to_u8(float x) {
     return floor(clamp(x, 0.0f, 1.0f) * 255.0f + 63.0f / 1024.0f);
 }
+
+// The final combiner's V1 + R0 sum (register 14) without CW1's clamp bit is
+// a 9-bit value (n / 255, n up to 510).  As input A (the one that also
+// gives 1 - A) it reads the sum's low 8 bits: 256 / 255 reads 0, 257 / 255
+// reads 1 / 255 (probe px_c1_final f.sum/2.00, f.sum/2.20, f.sum/2.40: A =
+// the sum, B = 1/2).  As B it keeps the full sum (nxdk_pgraph_tests
+// Combiner SpecularR0SumFlags: 0.5 x (1 + 1) reads 254), and as D the
+// output saturates (px_c1_final f.sum.00).
+float nv_final_sum_as_a(float s) {
+    float n = floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f);
+    return (n >= 256.0f ? n - 256.0f : n) / 255.0f;
+}

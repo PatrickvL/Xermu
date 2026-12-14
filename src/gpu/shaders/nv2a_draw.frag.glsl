@@ -1429,6 +1429,10 @@ void main() {
     precise vec3 vr = v1 + r0;
     regs[14] = vec4((cw1 & 0x80u) != 0u ? min(vr, 1.0) : vr, 0.0);
     vec3 fa = color_input(cw0 >> 24).rgb, fb = color_input((cw0 >> 16) & 0xFFu).rgb;
+    // The unclamped sum as A (unsigned identity): its low 8 bits
+    // (nv_final_sum_as_a).
+    if ((cw0 >> 24) == 14u && (cw1 & 0x80u) == 0u)
+        fa = vec3(nv_final_sum_as_a(fa.r), nv_final_sum_as_a(fa.g), nv_final_sum_as_a(fa.b));
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
     precise vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);

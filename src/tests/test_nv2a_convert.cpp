@@ -35,6 +35,13 @@ int main() {
         check("u8((k + .75) / 255)", c.nv_float_to_u8((static_cast<float>(k) + 0.75f) / 255.0f), k);
         check("u8(k / 255)", c.nv_float_to_u8(static_cast<float>(k) / 255.0f), k);
     }
+    // The final combiner's unclamped sum as A (px_c1_final f.sum/2.00): n
+    // up to 255 reads n, 256 reads 0, 257 reads 1, 510 reads 254.
+    for (int n = 0; n <= 510; ++n) {
+        float s = static_cast<float>(n) / 255.0f;
+        double want = (n >= 256 ? n - 256 : n) / 255.0;
+        check("sum as A", c.nv_final_sum_as_a(s), static_cast<float>(want));
+    }
     if (bad) {
         std::printf("test_nv2a_convert: %d failures\n", bad);
         return 1;
