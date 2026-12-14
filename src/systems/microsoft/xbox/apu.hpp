@@ -26,7 +26,8 @@
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include "apu_vp.hpp"
 #include "surround_tap.hpp"
-#include "device_events.hpp"
+#include "core/device_events.hpp"
+#include "device_clock.hpp"
 #include "cpu/log.hpp"
 #include "gpu/s0_counter.hpp"
 #include <chrono>

@@ -318,7 +318,7 @@ static bool test_xbe_path_addr() {
 static bool test_acpi_time_device_clock() {
     printf("=== Test: ACPI time from the device clock ===\n");
     nboxkrnl::HostState state;
-    systems::xbox::DeviceTime t = 2 * systems::xbox::DEVICE_TICKS_PER_SECOND;   // 2 s
+    DeviceTime t = 2 * systems::xbox::DEVICE_TICKS_PER_SECOND;   // 2 s
     state.device_clock = &t;
     const uint32_t lo = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_LOW, 4, &state);
     const uint32_t hi = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_HIGH, 4, &state);

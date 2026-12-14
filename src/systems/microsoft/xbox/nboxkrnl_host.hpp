@@ -11,7 +11,8 @@
 #include "cpu/executor.hpp"
 #include "cpu/log.hpp"
 #include "nboxkrnl_io.hpp"
-#include "device_events.hpp"
+#include "core/device_events.hpp"
+#include "device_clock.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -72,7 +73,7 @@ struct HostState {
 
     // The machine's device clock (XboxHardware::device_time): the ACPI
     // time is the PM timer's count on it.  Null: host time instead.
-    const systems::xbox::DeviceTime* device_clock = nullptr;
+    const DeviceTime* device_clock = nullptr;
 };
 
 // The Xbox's ACPI PM timer rate (the MCPX's, not the PC's 3.579545 MHz).

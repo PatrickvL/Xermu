@@ -9,7 +9,7 @@
 #include "gpu/nv2a_fetch.hpp"
 #include "gpu/nv2a_render_worker.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
-#include "systems/microsoft/xbox/device_events.hpp"
+#include "core/device_events.hpp"
 #include "systems/microsoft/xbox/nv2a.hpp"
 #include <algorithm>
 #include <atomic>

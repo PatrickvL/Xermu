@@ -9,8 +9,8 @@
 // them work at a device time, and each result carries the device time at
 // which it becomes visible.
 //
-// Device time counts hw ticks (DEVICE_TICKS_PER_SECOND), which the CPU
-// thread advances (hw_tick_callback).  The queue commits an event once
+// Device time counts the machine's device ticks (DeviceTime), which the
+// CPU thread advances (the machine's tick callback).  The queue commits an event once
 // device time has reached its due time:
 //   - after the CPU thread advances device time (the device tick), and
 //   - at the next trace boundary after a device thread publishes an event
@@ -21,8 +21,8 @@
 // the device thread to publish it.  That wait bounds how far a device
 // thread may lag the CPU: never past the due time it was given.
 //
-// Deterministic mode (XERMU_DEVICE_THREADS=0, or XboxOptions::device_threads
-// = false) runs the same code with every job run inline on the CPU thread
+// Deterministic mode (XERMU_DEVICE_THREADS=0, or the machine's device-threads
+// option off) runs the same code with every job run inline on the CPU thread
 // when it is submitted: results are published at once and still committed
 // at their due time, so guest-visible state is the same at every device
 // time in both modes (what device threads read from or write to guest RAM
@@ -40,10 +40,10 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
-#include "host_thread.hpp"
-#include "device_clock.hpp"
+#include "core/device_time.hpp"
+#include "cpu/host_thread.hpp"
 
-namespace systems::inline microsoft::xbox {
+// Machine-independent runtime: the global namespace, as cermu's src/core.
 
 // How long the CPU thread waits for a device thread before it says so in
 // the log (it keeps waiting).
@@ -322,4 +322,3 @@ private:
     uint64_t                          waits_ = 0;            // waiting thread only
 };
 
-} // namespace systems::xbox

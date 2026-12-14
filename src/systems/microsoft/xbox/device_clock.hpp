@@ -1,11 +1,10 @@
 #pragma once
 // device_clock.hpp — the device clock's units (no dependencies: device
 // models and their host tests include it alone).
+#include "core/device_time.hpp"
 #include <cstdint>
 
 namespace systems::inline microsoft::xbox {
-
-using DeviceTime = uint64_t;
 
 // Device ticks per second of device time (the clock KeTickCount follows:
 // 716 ticks per ms).

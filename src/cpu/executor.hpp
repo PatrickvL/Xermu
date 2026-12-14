@@ -313,7 +313,7 @@ struct Executor {
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
 
-    // Device events (src/systems/microsoft/xbox/device_events.hpp): device threads publish
+    // Device events (src/core/device_events.hpp): device threads publish
     // guest-visible results that the CPU thread commits.  After
     // signal_device_events() (any thread) the run loop calls
     // device_commit_fn at its next trace boundary, before it checks for

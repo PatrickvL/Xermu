@@ -17,7 +17,7 @@
 #include "chips.hpp"
 #include "misc_io.hpp"
 #include "io_timing.hpp"
-#include "device_events.hpp"
+#include "core/device_events.hpp"
 #include "online_session.hpp"
 #include "cpu/executor.hpp"
 #include <algorithm>

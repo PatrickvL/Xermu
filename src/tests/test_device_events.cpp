@@ -3,7 +3,7 @@
 // worked on, wakes the CPU thread's run loop for events published already
 // due, and device workers run jobs in order, threaded or inline.
 
-#include "systems/microsoft/xbox/device_events.hpp"
+#include "core/device_events.hpp"
 #include "test_executor.hpp"
 
 #include <cstdio>
@@ -13,7 +13,6 @@
 #include <thread>
 #include <vector>
 
-using namespace systems::xbox;
 
 namespace {
 
