@@ -360,8 +360,7 @@ struct VpRig {
     // Mixbin `bin`, sample `i` of the last frame the VP mixed (the GP's mix
     // buffer gets it at the next frame), as a 24-bit value.
     float mix(uint32_t bin, uint32_t i) {
-        uint32_t w;
-        apu_vp::floats_to_s24(&apu->vp_mix[bin][i], &w, 1);
+        const uint32_t w = apu_vp::float_to_s24(apu->vp_mix[bin][i]);
         return (float)((int32_t)(w << 8) >> 8) / 8388608.0f;
     }
     // A 2D voice (handle >= 64) with format `fmt`, all 8 outputs to bin 0

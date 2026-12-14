@@ -18,9 +18,10 @@ struct Convert {
 int main() {
     xbox::glsl::Convert c;
     int bad = 0;
-    auto check = [&](const char *what, double got, double want) {
+    auto check = [&](const char *what, float got, float want) {
         if (got != want) {
-            if (bad++ < 10) std::printf("FAIL %s: %g, not %g\n", what, got, want);
+            if (bad++ < 10)
+                std::printf("FAIL %s: %g, not %g\n", what, static_cast<double>(got), static_cast<double>(want));
         }
     };
     // PASS_THROUGH (px_c4, px_r15): 0.25 stores 3F, 0.75 BF; 0 and 1 exact.
@@ -32,8 +33,8 @@ int main() {
     check("u8(2)", c.nv_float_to_u8(2.0f), 255);
     // k / 255 reads k; (k + 0.75) / 255 reads k.
     for (int k = 0; k < 255; ++k) {
-        check("u8((k + .75) / 255)", c.nv_float_to_u8((static_cast<float>(k) + 0.75f) / 255.0f), k);
-        check("u8(k / 255)", c.nv_float_to_u8(static_cast<float>(k) / 255.0f), k);
+        check("u8((k + .75) / 255)", c.nv_float_to_u8((static_cast<float>(k) + 0.75f) / 255.0f), static_cast<float>(k));
+        check("u8(k / 255)", c.nv_float_to_u8(static_cast<float>(k) / 255.0f), static_cast<float>(k));
     }
     // The final combiner's unclamped sum as A (px_c1_final f.sum/2.00): n
     // up to 255 reads n, 256 reads 0, 257 reads 1, 510 reads 254.
@@ -45,8 +46,8 @@ int main() {
     // MUX_SELECT_LSB (px_c5): bit 0 of the alpha byte, -k / 255 as k.
     for (int k = 0; k < 256; ++k) {
         float a = static_cast<float>(k) / 255.0f;
-        if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", k, -1);
-        if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", k, -1);
+        if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", static_cast<float>(k), -1.0f);
+        if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", static_cast<float>(k), -1.0f);
     }
     if (bad) {
         std::printf("test_nv2a_convert: %d failures\n", bad);
