@@ -1331,13 +1331,13 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
         }
     } else if (!cfg.mcpx_path.empty()) {
         // Extract key from MCPX ROM at known offset
-        if (!sys.hw->flash.load_mcpx(cfg.mcpx_path.c_str())) {
+        if (!sys.hw->mcpx_rom.load(cfg.mcpx_path.c_str())) {
             say("[boot] Failed to load MCPX ROM");
             return false;
         }
         say("[boot] MCPX ROM loaded");
-        if (MCPX_KEY_OFF + MCPX_KEY_LEN <= FlashState::MCPX_ROM_SIZE) {
-            memcpy(rc4_key, sys.hw->flash.mcpx_rom + MCPX_KEY_OFF, MCPX_KEY_LEN);
+        if (MCPX_KEY_OFF + MCPX_KEY_LEN <= McpxRom::SIZE) {
+            memcpy(rc4_key, sys.hw->mcpx_rom.data + MCPX_KEY_OFF, MCPX_KEY_LEN);
             have_key = true;
             say("[boot] RC4 key extracted from MCPX ROM");
         }
@@ -1347,7 +1347,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     bool pre_decrypted = false;
     if (have_key) {
         // Check if the BIOS is already decrypted (copyright string visible)
-        if (is_bios_pre_decrypted(sys.hw->flash.data, FLASH_SIZE)) {
+        if (is_bios_pre_decrypted(sys.hw->flash.data, FlashState::SIZE)) {
             say("[boot] BIOS appears pre-decrypted (copyright string found) — skipping RC4");
             pre_decrypted = true;
         } else {
@@ -1378,7 +1378,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
         }
     } else {
         // No key provided — check if BIOS is pre-decrypted
-        if (is_bios_pre_decrypted(sys.hw->flash.data, FLASH_SIZE)) {
+        if (is_bios_pre_decrypted(sys.hw->flash.data, FlashState::SIZE)) {
             say("[boot] No RC4 key, but BIOS appears pre-decrypted — will boot from flash");
             pre_decrypted = true;
         } else {
@@ -1413,7 +1413,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     if (pre_decrypted) {
         // Pre-decrypted BIOS: find the 2BL code entry in flash and execute
         // from the flash-mapped address (MMIO code fetch).
-        uint32_t entry_off = find_2bl_code_entry(sys.hw->flash.data, FLASH_SIZE);
+        uint32_t entry_off = find_2bl_code_entry(sys.hw->flash.data, FlashState::SIZE);
         if (entry_off == 0) {
             say("[boot] Could not find 2BL code entry in pre-decrypted BIOS");
             return false;

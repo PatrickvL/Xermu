@@ -10,11 +10,6 @@ static constexpr uint32_t RAM_SIZE_DEVKIT   = 128u * 1024u * 1024u;  // 128 MB
 static constexpr uint32_t RAM_MIRROR_BASE   = 0x0C000000u;
 static constexpr uint32_t RAM_MIRROR_SIZE   = 0x08000000u;  // 128 MB
 
-// The flash's 1 MB, as offsets: it is mapped (mirrored) at BIOS_BASE; the
-// constant only anchors the offset arithmetic (pa - FLASH_BASE) & (size-1).
-static constexpr uint32_t FLASH_BASE        = 0xF0000000u;
-static constexpr uint32_t FLASH_SIZE        = 0x00100000u;  // 1 MB
-
 // The NV2A's framebuffer aperture (PCI BAR1): RAM again, up to 128 MB.
 static constexpr uint32_t NV2A_APERTURE_BASE = 0xF0000000u;
 static constexpr uint32_t NV2A_APERTURE_SIZE = 0x08000000u;

@@ -44,6 +44,7 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 | 8254 PIT | `pit.hpp` | `Pit8254<Clock>`: `IrqLine` for OUT 0 instead of `pic.hpp`; its 1.125 MHz input through the machine's `Clock`, no `device_clock.hpp`; registers by offset (`port & 3`) | done |
 | MC146818A RTC/CMOS | `cmos.hpp` | `IrqLine` instead of `pic.hpp` (raised by `tick()` and register writes, lowered by reading C); clock given as tick count and rate; ports by offset | done |
 | 16550A UART | `uart.hpp` | COM1 base moved to the machine; `ChipInfo`; output to a sink or the log (cold) | done |
+| Flash (SST49LF040-compatible) | `flash.hpp` | no `address_map.hpp`: decodes the low address bits; the MCPX boot ROM overlay (an MCPX part, not the flash's) moved to the machine (`McpxRom`, `bios_read`) | done |
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 

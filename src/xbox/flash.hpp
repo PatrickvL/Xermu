@@ -1,16 +1,10 @@
 #pragma once
-// Flash ROM + MCPX hidden boot ROM.
-//
-// Flash (1 MB at 0xF0000000, aliased at 0xFF000000): holds the Xbox BIOS
-// image (2BL + kernel init + certificate chain).  256 KB images are mirrored
-// 4× within the 1 MB space.
-//
-// MCPX ROM (512 bytes at physical 0xFFFFFE00): secret boot ROM baked into the
-// MCPX southbridge die.  Executes at the x86 reset vector (0xFFFFFFF0),
-// decrypts the 2BL from flash, then jumps to it.  Currently unused (HLE mode
-// only); a future LLE mode could load a dump.
+// Flash ROM: holds the Xbox BIOS image (2BL + kernel init + certificate
+// chain).  The machine maps it (on the Xbox mirrored over 0xFF000000-
+// 0xFFFFFFFF); the chip decodes the low bits of the address.  256 KB images
+// are mirrored 4x within its 1 MB.
 
-#include "address_map.hpp"
+#include "chip_link.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -42,20 +36,16 @@ static constexpr uint8_t DEV_SST49LF040  = 0x52; // SST49LF040 device ID
 } // namespace flash_cmd
 
 struct FlashState {
-    uint8_t data[FLASH_SIZE];
-
-    // MCPX hidden boot ROM (512 bytes, mapped at PA 0xFFFFFE00).
-    static constexpr uint32_t MCPX_ROM_SIZE = 512;
-    uint8_t  mcpx_rom[MCPX_ROM_SIZE];
-    bool     mcpx_loaded = false;
+    static constexpr ChipInfo INFO = {"SST49LF040", "SST", "SST49LF040-compatible flash"};
+    static constexpr uint32_t SIZE = 0x00100000u;   // 1 MB
+    uint8_t data[SIZE];
 
     // Flash command state machine
     uint8_t  mode       = 0;    // 0=read array, 1=ID, 2=status, 3=program, 4=erase
     uint8_t  status_reg = flash_cmd::SR_READY;  // power-on: ready
 
     FlashState() {
-        memset(data, 0xFF, FLASH_SIZE);
-        memset(mcpx_rom, 0xFF, MCPX_ROM_SIZE);
+        memset(data, 0xFF, SIZE);
     }
 
     // Load a BIOS image from a file into the flash region.
@@ -75,9 +65,9 @@ struct FlashState {
             memcpy(data + 0x40000, data, 0x40000);
             memcpy(data + 0x80000, data, 0x40000);
             memcpy(data + 0xC0000, data, 0x40000);
-        } else if (size == (long)FLASH_SIZE) {
+        } else if (size == (long)SIZE) {
             // 1 MB image: load directly
-            if (fread(data, 1, FLASH_SIZE, f) != FLASH_SIZE)
+            if (fread(data, 1, SIZE, f) != SIZE)
                 { fclose(f); return false; }
         } else {
             fclose(f);
@@ -86,35 +76,10 @@ struct FlashState {
         fclose(f);
         return true;
     }
-
-    // Load a 512-byte MCPX ROM dump.
-    bool load_mcpx(const char* path) {
-        FILE* f = fopen(path, "rb");
-        if (!f) return false;
-        fseek(f, 0, SEEK_END);
-        long size = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (size != MCPX_ROM_SIZE) { fclose(f); return false; }
-        if (fread(mcpx_rom, 1, MCPX_ROM_SIZE, f) != MCPX_ROM_SIZE)
-            { fclose(f); return false; }
-        fclose(f);
-        mcpx_loaded = true;
-        return true;
-    }
 };
 
 inline uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
     auto* f = static_cast<FlashState*>(user);
-
-    // MCPX hidden ROM: 0xFFFFFE00–0xFFFFFFFF (512 bytes at top of address space)
-    if (f->mcpx_loaded && pa >= 0xFFFFFE00u) {
-        uint32_t off = pa - 0xFFFFFE00u;
-        if (off + size <= FlashState::MCPX_ROM_SIZE) {
-            uint32_t val = 0;
-            memcpy(&val, f->mcpx_rom + off, size);
-            return val;
-        }
-    }
 
     // Flash command interface modes
     if (f->mode == 2) {
@@ -123,14 +88,13 @@ inline uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
     }
     if (f->mode == 1) {
         // ID mode: manufacturer/device at offsets 0,1
-        uint32_t off = (pa - FLASH_BASE) & (FLASH_SIZE - 1);
+        uint32_t off = pa & (FlashState::SIZE - 1);
         if ((off & 0xFFFF) == 0) return flash_cmd::MFG_SST;
         if ((off & 0xFFFF) == 1) return flash_cmd::DEV_SST49LF040;
         return 0;
     }
 
-    // Normal read: both FLASH_BASE (0xF0000000) and BIOS_BASE (0xFF000000) map here.
-    uint32_t off = (pa - FLASH_BASE) & (FLASH_SIZE - 1);
+    uint32_t off = pa & (FlashState::SIZE - 1);
     uint32_t val = 0;
     memcpy(&val, f->data + off, size);
     return val;
@@ -142,8 +106,8 @@ inline void flash_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user
 
     // If in program mode, the next write is the data byte
     if (f->mode == 3) {
-        uint32_t off = (pa - FLASH_BASE) & (FLASH_SIZE - 1);
-        if (off < FLASH_SIZE)
+        uint32_t off = pa & (FlashState::SIZE - 1);
+        if (off < FlashState::SIZE)
             f->data[off] &= cmd;  // flash can only clear bits
         f->status_reg = flash_cmd::SR_READY;
         f->mode = 0;
@@ -153,10 +117,10 @@ inline void flash_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user
     // If in erase-setup mode, expect confirm
     if (f->mode == 4) {
         if (cmd == flash_cmd::ERASE_CONFIRM) {
-            uint32_t off = (pa - FLASH_BASE) & (FLASH_SIZE - 1);
+            uint32_t off = pa & (FlashState::SIZE - 1);
             uint32_t sector_base = off & ~0xFFFu;
             uint32_t sector_end = sector_base + 0x1000;
-            if (sector_end <= FLASH_SIZE)
+            if (sector_end <= FlashState::SIZE)
                 memset(f->data + sector_base, 0xFF, 0x1000);
             f->status_reg = flash_cmd::SR_READY;
         }

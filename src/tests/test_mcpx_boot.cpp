@@ -146,7 +146,7 @@ void open_bios_boot() {
     CHECK(ok);
     if (!ok) return;
     CHECK(sys.entry_eip == 0);
-    CHECK(!sys.hw->flash.mcpx_loaded);
+    CHECK(!sys.hw->mcpx_rom.loaded);
     uint32_t v6, v7;
     memcpy(&v6, sys.exec->phys + 0x6000, 4);
     CHECK(v6 == 0x03070103);                       // the NV2A answered through the moved BAR0

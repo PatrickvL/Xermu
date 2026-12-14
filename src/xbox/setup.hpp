@@ -189,6 +189,24 @@ inline bool apply_ram_size(Executor& exec, const XboxOptions& opts) {
     return true;
 }
 
+// The MCPX's hidden boot ROM: 512 bytes over the top of the flash's window
+// (physical 0xFFFFFE00), where the x86 reset vector is, until the boot code
+// hides it.  Loaded from a dump; otherwise the flash shows there.
+struct McpxRom {
+    static constexpr uint32_t BASE = 0xFFFFFE00u, SIZE = 512;
+    uint8_t data[SIZE];
+    bool    loaded = false;
+
+    McpxRom() { memset(data, 0xFF, SIZE); }
+    bool load(const char* path) {
+        FILE* f = fopen(path, "rb");
+        if (!f) return false;
+        loaded = fread(data, 1, SIZE, f) == SIZE && fgetc(f) == EOF;
+        fclose(f);
+        return loaded;
+    }
+};
+
 struct XboxHardware {
     // Declared first, destroyed last: device threads (in the devices below)
     // end before the queue they publish to.
@@ -232,6 +250,7 @@ struct XboxHardware {
     Ac97State   ac97;
     SurroundTap surround;   // host 5.1 output from the GP's rings (presentation only)
     FlashState  flash;
+    McpxRom     mcpx_rom;
     RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
     PciBarMap   bars;       // where the BAR devices decode (pci_bars.hpp)
@@ -545,6 +564,20 @@ inline uint64_t xbox_guest_tsc(void* user) {
     return tsc;
 }
 
+// The flash's window: the flash, and the MCPX ROM over its top while it shows.
+inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
+    auto* hw = static_cast<XboxHardware*>(user);
+    if (hw->mcpx_rom.loaded && pa >= McpxRom::BASE && pa - McpxRom::BASE + size <= McpxRom::SIZE) {
+        uint32_t val = 0;
+        memcpy(&val, hw->mcpx_rom.data + (pa - McpxRom::BASE), size);
+        return val;
+    }
+    return flash_read(pa, size, &hw->flash);
+}
+inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+    flash_write(pa, val, size, &static_cast<XboxHardware*>(user)->flash);
+}
+
 inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {
     auto* hw = new XboxHardware();
     hw->device_threads = opts.device_threads;
@@ -668,8 +701,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                     hw->net ? "on" : "failed to start");
     }
     hw->bars.add_mmio(0, 4, 0, 0, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
-    hw->mmio.add(BIOS_BASE, BIOS_SIZE,
-                 flash_read, flash_write, &hw->flash);
+    hw->mmio.add(BIOS_BASE, BIOS_SIZE, bios_read, bios_write, hw);
 
     exec.register_io(0x20, pic_master_read, pic_master_write, &hw->pic);
     exec.register_io(0x21, pic_master_read, pic_master_write, &hw->pic);

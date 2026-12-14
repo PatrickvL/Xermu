@@ -149,7 +149,7 @@ inline XcodeResult mcpx_boot_open_bios(Executor& exec, XboxHardware& hw, uint32_
     MachineXcodeBus bus{exec, hw};
     const XcodeResult r = run_xcodes(bus);
     if (!r.ended) return r;
-    hw.flash.mcpx_loaded = false;   // the ROM is hidden
+    hw.mcpx_rom.loaded = false;   // the ROM is hidden
     exec.ctx.cr0 |= 1;              // protected mode, as the ROM left it
     exec.ctx.virtual_if = false;
     exec.ctx.eip = 0;
