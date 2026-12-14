@@ -20,6 +20,6 @@
 #include "xbox/pci.hpp"
 #include "xbox/smbus.hpp"
 #include "xbox/pic.hpp"
-#include "xbox/pit.hpp"
+#include "xbox/chips.hpp"
 #include "xbox/misc_io.hpp"
 #include "xbox/setup.hpp"

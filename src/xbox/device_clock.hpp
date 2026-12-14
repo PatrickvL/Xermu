@@ -29,4 +29,14 @@ constexpr uint64_t device_step_cycles(DeviceTime t, uint32_t sub, uint64_t hz) {
     return (s / DEVICE_STEPS_PER_SECOND) * hz + (s % DEVICE_STEPS_PER_SECOND) * hz / DEVICE_STEPS_PER_SECOND;
 }
 
+// The device clock as a chip's `Clock` (chip_link.hpp): device time and the
+// CPU's steps into the next tick (Executor::tick_counter), read in cycles
+// of the chip's own clock, to the step.
+struct DeviceClockRef {
+    const DeviceTime* time = nullptr;
+    const uint32_t*   sub  = nullptr;
+    explicit operator bool() const { return time != nullptr; }
+    uint64_t cycles(uint64_t hz) const { return device_step_cycles(*time, sub ? *sub : 0, hz); }
+};
+
 } // namespace xbox

@@ -17,7 +17,7 @@
 #include "smbus.hpp"
 #include "eeprom.hpp"
 #include "pic.hpp"
-#include "pit.hpp"
+#include "chips.hpp"
 #include "cmos.hpp"
 #include "misc_io.hpp"
 #include "uart.hpp"
@@ -685,15 +685,14 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.irq_ack   = pic_irq_ack;
     exec.irq_user  = &hw->pic;
 
-    exec.register_io(0x40, pit_io_read, pit_io_write, &hw->pit);
-    exec.register_io(0x41, pit_io_read, pit_io_write, &hw->pit);
-    exec.register_io(0x42, pit_io_read, pit_io_write, &hw->pit);
-    exec.register_io(0x43, pit_io_read, pit_io_write, &hw->pit);
+    exec.register_io(0x40, PitState::io_read, PitState::io_write, &hw->pit);
+    exec.register_io(0x41, PitState::io_read, PitState::io_write, &hw->pit);
+    exec.register_io(0x42, PitState::io_read, PitState::io_write, &hw->pit);
+    exec.register_io(0x43, PitState::io_read, PitState::io_write, &hw->pit);
 
-    hw->pit.pic  = &hw->pic;
-    hw->sub_tick     = &exec.tick_counter;
-    hw->pit.clock    = &hw->device_time;
-    hw->pit.sub_tick = &exec.tick_counter;
+    hw->pit.irq0  = hw->pic.irq_line(0);
+    hw->sub_tick  = &exec.tick_counter;
+    hw->pit.clock = {&hw->device_time, &exec.tick_counter};
     hw->nv2a.sub_tick = &exec.tick_counter;
     hw->misc.pit = &hw->pit;   // port 0x61: channel 2 gate and OUT
 

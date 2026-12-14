@@ -6,7 +6,7 @@
 // port 0x61; a 50 ms count).
 #include "xbox/acpi.hpp"
 #include "xbox/misc_io.hpp"
-#include "xbox/pit.hpp"
+#include "xbox/chips.hpp"
 
 #include <cstdio>
 
@@ -69,9 +69,9 @@ static void pm_timer_against_pit_channel2() {
     a.clock = &t;
     const uint16_t latch = uint16_t(PitState::PIT_HZ / 20);           // 56,250
     sysctl_write(0x61, (sysctl_read(0x61, 1, &misc) & ~0x02) | 0x01, 1, &misc);   // gate on, speaker off
-    pit_io_write(0x43, 0xB0, 1, &pit);                                // ch2, LSB/MSB, mode 0
-    pit_io_write(0x42, latch & 0xFF, 1, &pit);
-    pit_io_write(0x42, latch >> 8, 1, &pit);
+    PitState::io_write(0x43, 0xB0, 1, &pit);                                // ch2, LSB/MSB, mode 0
+    PitState::io_write(0x42, latch & 0xFF, 1, &pit);
+    PitState::io_write(0x42, latch >> 8, 1, &pit);
     const uint32_t start = acpi_pmtmr_read(0x8008, 4, &a);
     uint64_t guard = 0;
     while (!(sysctl_read(0x61, 1, &misc) & 0x20) && ++guard < 10 * HZ) {

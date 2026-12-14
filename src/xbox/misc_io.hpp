@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <string>
 #include "cpu/log.hpp"
-#include "pit.hpp"
+#include "chips.hpp"
 
 namespace xbox {
 

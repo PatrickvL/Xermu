@@ -17,8 +17,11 @@
 // exactly, so the result equals clocking one at a time (test_pit8254
 // checks this).  Channel 0 runs on every device tick (its OUT drives IRQ
 // 0); channels 1 and 2 only when the guest touches them.
-#include "pic.hpp"
-#include "device_clock.hpp"
+//
+// Links (chip_link.hpp): OUT 0 drives `irq0`; `Clock` gives the machine's
+// time in cycles of PIT_HZ for CPU accesses (the machine also drives
+// advance_to on its own ticks).  Registers are offsets 0-3 from the base.
+#include "chip_link.hpp"
 #include <cstdint>
 
 namespace xbox {
@@ -335,7 +338,9 @@ struct PitChannel {
     }
 };
 
-struct PitState {
+template<class Clock>
+struct Pit8254 {
+    static constexpr ChipInfo INFO = {"8254", "Intel", "8254 PIT"};
     // The 8254's input clock: 1.125 MHz on the Xbox (a PC's is 1.193182
     // MHz).  The kernel programs 1125 counts per millisecond (nboxkrnl's
     // PIT_COUNTER_1MS).  xemu uses 1125001 because its 8254 code cannot
@@ -343,16 +348,15 @@ struct PitState {
     // input cycles exactly, so this is the true rate.
     static constexpr uint64_t PIT_HZ = 1'125'000;
     PitChannel ch[3];
-    PicPair*   pic = nullptr;
+    IrqLine    irq0;             // OUT 0
     uint64_t   counted = 0;      // input clock cycles counted so far (advance_to)
     uint64_t   synced[3] = {};   // the cycle each channel has run to
     uint64_t   ch0_due   = 0;    // channel 0 must run by this cycle (OUT may change)
-    // The device clock, for CPU accesses (catch_up): the counters run to the
-    // step the access happens at, not only to the last device tick.
-    const DeviceTime* clock    = nullptr;
-    const uint32_t*   sub_tick = nullptr;   // Executor::tick_counter
+    // The machine's clock, for CPU accesses (catch_up): the counters run to
+    // the point the access happens at, not only to the last device tick.
+    Clock clock;
 
-    PitState() { ch[2].gate = false; }   // gate 2 is port 0x61 bit 0 (0 at reset)
+    Pit8254() { ch[2].gate = false; }   // gate 2 is port 0x61 bit 0 (0 at reset)
 
     void sync(int c) {
         if (synced[c] < counted) {
@@ -365,13 +369,13 @@ struct PitState {
     void irq0_edges() {
         if (ch[0].rises) {
             ch[0].rises = 0;
-            if (pic) pic->raise_irq(0);
+            irq0.raise();
         }
         ch0_due = synced[0] + ch[0].quiet_clocks() + 1;
     }
 
     // Count up to `cycles` input clock cycles in all (the caller converts
-    // device time: device_time_cycles(t, PIT_HZ)).  Channel 0 runs when its
+    // its time to PIT_HZ cycles).  Channel 0 runs when its
     // OUT can change (a rising edge requests IRQ 0), the others when next
     // accessed; until then a channel's state is brought up to date on access.
     void advance_to(uint64_t cycles) {
@@ -382,10 +386,9 @@ struct PitState {
         irq0_edges();
     }
 
-    // Before a CPU access: count up to now, to the step (1.125 MHz input
-    // clock, 1.4 us device ticks: a tick is 1.57 counts).
+    // Before a CPU access: count up to now.
     void catch_up() {
-        if (clock) advance_to(device_step_cycles(*clock, sub_tick ? *sub_tick : 0, PIT_HZ));
+        if (clock) advance_to(clock.cycles(PIT_HZ));
     }
 
     // n more input clocks (host tests).
@@ -416,22 +419,22 @@ struct PitState {
         ch[sel].control(v);
         if (sel == 0) irq0_edges();
     }
+
+    // Port handlers (Executor::register_io), registers at port & 3.
+    static uint32_t io_read(uint16_t port, unsigned /*size*/, void* user) {
+        auto* pit = static_cast<Pit8254*>(user);
+        const int c = port & 3;
+        if (c == 3) return 0xFF;   // the control port is write-only
+        pit->catch_up();
+        return pit->read(c);
+    }
+    static void io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+        auto* pit = static_cast<Pit8254*>(user);
+        pit->catch_up();
+        const int c = port & 3;
+        if (c == 3) pit->control(uint8_t(val));
+        else        pit->write(c, uint8_t(val));
+    }
 };
-
-inline uint32_t pit_io_read(uint16_t port, unsigned /*size*/, void* user) {
-    auto* pit = static_cast<PitState*>(user);
-    const int c = port - 0x40;
-    if (c < 0 || c > 2) return 0xFF;   // the control port is write-only
-    pit->catch_up();
-    return pit->read(c);
-}
-
-inline void pit_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
-    auto* pit = static_cast<PitState*>(user);
-    pit->catch_up();
-    if (port == 0x43) { pit->control(uint8_t(val)); return; }
-    const int c = port - 0x40;
-    if (c >= 0 && c <= 2) pit->write(c, uint8_t(val));
-}
 
 } // namespace xbox

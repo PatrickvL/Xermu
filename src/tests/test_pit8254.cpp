@@ -4,7 +4,8 @@
 // (channel 2 gate and OUT), IRQ 0 on OUT 0's rising edges, and the fast
 // path (advancing many clocks at once) against clocking one at a time.
 #include "xbox/misc_io.hpp"
-#include "xbox/pit.hpp"
+#include "xbox/chips.hpp"
+#include "xbox/pic.hpp"
 
 #include <cstdio>
 
@@ -13,10 +14,10 @@ using namespace xbox;
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
-static void ctl(PitState& p, uint8_t v) { pit_io_write(0x43, v, 1, &p); }
-static void wr(PitState& p, int c, uint8_t v) { pit_io_write(uint16_t(0x40 + c), v, 1, &p); }
+static void ctl(PitState& p, uint8_t v) { PitState::io_write(0x43, v, 1, &p); }
+static void wr(PitState& p, int c, uint8_t v) { PitState::io_write(uint16_t(0x40 + c), v, 1, &p); }
 static void wr16(PitState& p, int c, uint16_t v) { wr(p, c, uint8_t(v)); wr(p, c, uint8_t(v >> 8)); }
-static uint8_t rd(PitState& p, int c) { return uint8_t(pit_io_read(uint16_t(0x40 + c), 1, &p)); }
+static uint8_t rd(PitState& p, int c) { return uint8_t(PitState::io_read(uint16_t(0x40 + c), 1, &p)); }
 static uint16_t rd16(PitState& p, int c) { const uint8_t lo = rd(p, c); return uint16_t(lo | (rd(p, c) << 8)); }
 // Counter value through a latch command (LSB/MSB access).
 static uint16_t latched(PitState& p, int c) { ctl(p, uint8_t(c << 6)); return rd16(p, c); }
@@ -35,7 +36,7 @@ static void count_loads_on_next_clock() {
 static void mode2_rate_generator() {
     PicPair pic;
     PitState p;
-    p.pic = &pic;
+    p.irq0 = pic.irq_line(0);
     ctl(p, 0x34);
     wr16(p, 0, 5);
     p.tick(1);                          // load: OUT stays high, no edge
@@ -95,7 +96,7 @@ static void mode3_square_wave() {
 static void mode0_interrupt_on_terminal_count() {
     PicPair pic;
     PitState p;
-    p.pic = &pic;
+    p.irq0 = pic.irq_line(0);
     ctl(p, 0x30);                       // ch0, LSB then MSB, mode 0
     CHECK(!p.out(0));
     wr16(p, 0, 3);
