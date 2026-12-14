@@ -1553,7 +1553,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         uint32_t r = off - 0x400000;
         if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
         if (r == pgraph_ctl::RDI_DATA) return nv->rdi_read_data();
-        if (r == 0x700 && nv->lag_busy) return nv->pgraph_regs[r / 4] | 1u;
+        if (r == 0x700 && (nv->lag_busy || nv->pgraph_trap_pending)) return nv->pgraph_regs[r / 4] | 1u;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
