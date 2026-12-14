@@ -21,7 +21,6 @@
 #include "cmos.hpp"
 #include "misc_io.hpp"
 #include "uart.hpp"
-#include "acpi.hpp"
 #include "io_timing.hpp"
 #include "device_events.hpp"
 #include "online_session.hpp"
@@ -754,8 +753,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->smbus2.empty_bus = true;
     hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.irq = hw->pic.irq_line(11);
-    hw->smbus.clock_hz = DEVICE_TICKS_PER_SECOND;
     hw->smbus.clock = &hw->device_time;   // the EEPROM's write cycle
+    hw->smbus.clock_hz = DEVICE_TICKS_PER_SECOND;
     hw->smbus.video_encoder = opts.video_encoder;
     hw->smbus.encoder_written = hw_encoder_written;
     hw->smbus.encoder_written_user = hw;
@@ -809,21 +808,20 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
 
     // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
     // clock), GPE0, GPIO.
-    hw->acpi.clock = &hw->device_time;
-    hw->acpi.sub_tick = &exec.tick_counter;
-    hw->acpi.pic = &hw->pic;
+    hw->acpi.clock = {&hw->device_time, &exec.tick_counter};
+    hw->acpi.sci = hw->pic.irq_line(12);
     hw->acpi.vblank_count = &hw->nv2a.vblank_count;
     hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
     hw->smbus.extsmi_user = &hw->acpi;
     hw->bars.add_io(0, 1, 0, 0, {
-        {0x00, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi},
-        {0x08, 4, acpi_pmtmr_read, nullptr, &hw->acpi},
-        {0x20, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi},
-        {0xC0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi},
-        {0x06, 2, acpi_other_read, acpi_other_write, &hw->acpi},
-        {0x0C, 0x14, acpi_other_read, acpi_other_write, &hw->acpi},
-        {0x24, 0x9C, acpi_other_read, acpi_other_write, &hw->acpi},
-        {0xDA, 0x26, acpi_other_read, acpi_other_write, &hw->acpi},
+        {0x00, 6, AcpiState::pm1a_read, AcpiState::pm1a_write, &hw->acpi},
+        {0x08, 4, AcpiState::pmtmr_read, nullptr, &hw->acpi},
+        {0x20, 4, AcpiState::gpe0_read, AcpiState::gpe0_write, &hw->acpi},
+        {0xC0, 26, AcpiState::gpio_read, AcpiState::gpio_write, &hw->acpi},
+        {0x06, 2, AcpiState::other_read, AcpiState::other_write, &hw->acpi},
+        {0x0C, 0x14, AcpiState::other_read, AcpiState::other_write, &hw->acpi},
+        {0x24, 0x9C, AcpiState::other_read, AcpiState::other_write, &hw->acpi},
+        {0xDA, 0x26, AcpiState::other_read, AcpiState::other_write, &hw->acpi},
     });
     // No port is a pure read (Executor::add_pure_io_read: a value that only
     // changes with device ticks): the PM timer counts within a tick too.
