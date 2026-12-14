@@ -423,6 +423,16 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = no_alpha ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
+    // An 8- or 16-bit format's texel is keyed by its stored bits: the key's
+    // low bits (R5G6B5 keys 4418 and FFFF4418 match texel 4418, FF4282C6,
+    // its A8R8G8B8 expansion, does not; Y8 keys 80 and FF808080 match 80;
+    // Emusyne hardware research, raddad772: probe tx_key).  Its decoded
+    // bytes compare as the texel's (the decode is one-to-one on them).
+    if (TK_HAS_CKEY && g_tex.ckey_mode != 0u && g_tex.d.bpp < 4u && !g_tex.d.dxt &&
+        g_tex.d.cf != 0x0Bu && !nv_fmt_yuv(g_tex.d.cf) && dfmt == 0u) {
+        uvec4 kb = nv_texel_bytes(g_tex.d, g_tex.ckey & ((1u << (8u * g_tex.d.bpp)) - 1u));
+        g_tex.ckey = (kb.a << 24) | (kb.r << 16) | (kb.g << 8) | kb.b;
+    }
     uint border = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t * 16u);
     g_tex.border_color = unpack_color(border);
     // (The integer filter's border texel: round(border_color * 255) is the
