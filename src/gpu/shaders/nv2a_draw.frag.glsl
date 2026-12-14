@@ -1205,14 +1205,18 @@ float polygon_offset(uint prim, uint control0) {
 // The clip range test (without Vulkan clipping at the depth range, see
 // depth_unclipped): a depth (w with w-buffering, polygon offset included)
 // outside [CLIP_MIN, CLIP_MAX] culls the fragment, or with
-// ZMIN_MAX_CONTROL ZCLAMP_EN CLAMP [7:4] is clamped to the range.  Returns
-// whether the fragment survives.
+// ZMIN_MAX_CONTROL ZCLAMP_EN CLAMP [7:4] is clamped to the range; a B8
+// colour target clamps whatever ZCLAMP_EN says (hardware: Emusyne hardware
+// research, raddad772, probe off_title2: on B8 a title's blur, carried
+// under CLIP_MIN by its offset, draws).  Returns whether the fragment
+// survives.
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float z = ((control0 & 0x10000u) != 0u ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
     if (z >= zmin && z <= zmax) return true;
-    if (((vs_read(NV097_SET_ZMIN_MAX_CONTROL) >> 4) & 0xFu) != 1u) return false;   // ZCLAMP_EN CULL
+    if (((zmm >> 4) & 0xFu) != 1u && (ds(g_draw, DS_SURFACE_FORMAT) & 0xFu) != 9u) return false;   // ZCLAMP_EN CULL, not B8
     g_zclamped = true;
     g_zclamp_value = clamp(z, zmin, zmax);
     return true;
