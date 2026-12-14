@@ -6,7 +6,7 @@
 // audio sink.
 // ---------------------------------------------------------------------------
 
-#include "xbox/ac97.hpp"
+#include "xbox/chips.hpp"
 #include "xbox/pci.hpp"
 #include "xbox/apu.hpp"
 #include "xbox/apu_vp.hpp"
@@ -52,22 +52,20 @@ struct AciRig {
     uint32_t irq_edges = 0;
 
     AciRig() {
-        ac.ram = ram.data();
-        ac.ram_size = (uint32_t)ram.size();
+        ac.mem = {ram.data(), (uint32_t)ram.size()};
         ac.sink = &sink;
-        ac.irq_callback = [](void* u, bool level) {
+        ac.irq = {[](void* u, unsigned, bool level) {
             auto* r = static_cast<AciRig*>(u);
             if (level && !r->irq) ++r->irq_edges;
             r->irq = level;
-        };
-        ac.irq_user = this;
+        }, this, 0};
     }
-    void w8(uint32_t off, uint8_t v) { ac97_write(ACI_BASE + off, v, 1, &ac); }
-    void w16(uint32_t off, uint16_t v) { ac97_write(ACI_BASE + off, v, 2, &ac); }
-    void w32(uint32_t off, uint32_t v) { ac97_write(ACI_BASE + off, v, 4, &ac); }
-    uint32_t r8(uint32_t off) { return ac97_read(ACI_BASE + off, 1, &ac); }
-    uint32_t r16(uint32_t off) { return ac97_read(ACI_BASE + off, 2, &ac); }
-    uint32_t r32(uint32_t off) { return ac97_read(ACI_BASE + off, 4, &ac); }
+    void w8(uint32_t off, uint8_t v) { Ac97State::mmio_write(off, v, 1, &ac); }
+    void w16(uint32_t off, uint16_t v) { Ac97State::mmio_write(off, v, 2, &ac); }
+    void w32(uint32_t off, uint32_t v) { Ac97State::mmio_write(off, v, 4, &ac); }
+    uint32_t r8(uint32_t off) { return Ac97State::mmio_read(off, 1, &ac); }
+    uint32_t r16(uint32_t off) { return Ac97State::mmio_read(off, 2, &ac); }
+    uint32_t r32(uint32_t off) { return Ac97State::mmio_read(off, 4, &ac); }
     void bd(uint32_t list, uint32_t i, uint32_t addr, uint32_t samples, uint32_t flags) {
         const uint32_t d[2] = {addr, samples | flags};
         memcpy(ram.data() + list + i * 8, d, 8);

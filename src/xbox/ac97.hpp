@@ -32,10 +32,15 @@
 // same descriptor walk, status and interrupts, writing silence into the
 // guest's buffers (no host capture).  All of this runs on the CPU thread.
 // ---------------------------------------------------------------------------
-#include "address_map.hpp"
-#include "audio_sink.hpp"
-#include "surround_tap.hpp"
-#include "device_events.hpp"
+//
+// Links: guest RAM is a GuestMemory, the interrupt an IrqLine; frames are
+// clocked from the machine's ticks (Clock::TICK_HZ).  Host supplies the
+// audio sink type (Sink, default_sink()), the optional output tap (Tap: the
+// Xbox's GP rings, surround_tap.hpp) with its reports (tap_events), and
+// spdif_ac3() (a notice for the frontend).  Registers are offsets in the
+// MMIO window; the machine places it and the I/O views.
+#include "ac97_codec.hpp"
+#include "chip_link.hpp"
 #include "cpu/log.hpp"
 #include <cmath>
 #include <cstdint>
@@ -44,8 +49,10 @@
 namespace xbox {
 
 namespace ac97 {
-static constexpr uint32_t NAM          = 0x000;  // codec mixer registers
-static constexpr uint32_t NAM_SIZE     = 0x080;
+static constexpr uint32_t MMIO_SIZE    = 0x1000; // the controller's MMIO window
+static constexpr uint32_t NAM          = 0x000;  // codec mixer registers (ac97_codec.hpp)
+static constexpr uint32_t NAM_IO_SIZE  = 0x100;  // the mixer's I/O BAR
+static constexpr uint32_t NABM_IO_SIZE = 0x080;  // the bus master block's I/O BAR
 static constexpr uint32_t NABM         = 0x100;  // bus master block
 static constexpr uint32_t CH_SIZE      = 0x10;   // block stride
 static constexpr uint32_t CH_REGS      = 0x0C;   // registers in a block (mic's last 4 bytes are GLOB_CNT)
@@ -92,17 +99,6 @@ static constexpr uint32_t STA_CH_INT[CHANNELS] = { 1u << 5, 1u << 6, 1u << 7, 1u
 // Global Control: PCM out channel mode (bits 21:20: 2, 4 or 6 channels)
 static constexpr uint32_t CNT_PCM_SHIFT = 20;
 
-// Codec registers (offsets in the NAM)
-static constexpr uint32_t CODEC_RESET      = 0x00;
-static constexpr uint32_t CODEC_MASTER_VOL = 0x02;
-static constexpr uint32_t CODEC_PCM_VOL    = 0x18;
-static constexpr uint32_t CODEC_POWERDOWN  = 0x26;
-static constexpr uint32_t CODEC_EXT_AUDIO_STATUS = 0x2A;   // bit 0: variable rate audio on
-static constexpr uint32_t CODEC_FRONT_DAC_RATE   = 0x2C;
-static constexpr uint32_t CODEC_VENDOR_ID1 = 0x7C;
-static constexpr uint32_t CODEC_VENDOR_ID2 = 0x7E;
-
-static constexpr uint32_t RATE = 48000;          // the link's fixed sample rate
 static constexpr uint32_t SINK_BLOCK_FRAMES = 256;
 } // namespace ac97
 
@@ -115,21 +111,23 @@ struct Ac97Channel {
     uint32_t buffers = 0;        // buffers completed (statistics)
 };
 
-struct Ac97State {
-    uint8_t regs[ACI_SIZE] = {};
+template<class Clock, class Host>
+struct Ac97Controller {
+    using Sink = typename Host::Sink;
+    using Tap  = typename Host::Tap;
+    static constexpr ChipInfo INFO = {"MCPX ACI", "NVIDIA", "MCPX AC'97 controller (ACI)"};
+    uint8_t regs[ac97::MMIO_SIZE] = {};   // the bus master block and the rest (NAM: codec)
+    Ac97Codec codec;
 
     // Guest RAM (the DMA's address space), the interrupt line, and the host
     // sink for PCM out (null: audio_sink_default() at each push).
-    uint8_t*    ram = nullptr;
-    uint32_t    ram_size = 0;
-    using IrqCallback = void(*)(void* user, bool level);
-    IrqCallback irq_callback = nullptr;
-    void*       irq_user = nullptr;
+    GuestMemory mem;
+    IrqLine     irq;
     bool        irq_level = false;
-    AudioSink*  sink = nullptr;
+    Sink*       sink = nullptr;
     // The GP's six rings (surround_tap.hpp): while the tap is in use, the
     // stream's frames go to the host as its six channels.  Null: none.
-    SurroundTap* surround = nullptr;
+    Tap*        surround = nullptr;
     int16_t     out6[ac97::SINK_BLOCK_FRAMES * 6] = {};
 
     Ac97Channel ch[ac97::CHANNELS];
@@ -148,10 +146,9 @@ struct Ac97State {
     uint64_t    spdif_bursts = 0, spdif_frames = 0, spdif_last_burst = 0;
     bool        spdif_logged_ac3 = false, spdif_logged_pcm = false;
 
-    Ac97State() { reset_codec(); reset_channels(); }
+    Ac97Controller() { reset_channels(); }
 
-    uint16_t nam16(uint32_t off) const { uint16_t v; memcpy(&v, regs + off, 2); return v; }
-    void set_nam16(uint32_t off, uint16_t v) { memcpy(regs + off, &v, 2); }
+    uint16_t nam16(uint32_t off) const { return codec.reg16(off); }
     uint32_t glob32(uint32_t off) const { uint32_t v; memcpy(&v, regs + off, 4); return v; }
 
     uint32_t base(uint32_t c) const { return ac97::CHANNEL_BASES[c]; }
@@ -165,30 +162,6 @@ struct Ac97State {
     uint16_t picb(uint32_t c) const { uint16_t v; memcpy(&v, regs + base(c) + ac97::CH_PICB, 2); return v; }
     void set_picb(uint32_t c, uint16_t v) { memcpy(regs + base(c) + ac97::CH_PICB, &v, 2); }
 
-    // Codec register defaults after a reset (an AC'97 2.x codec; the
-    // vendor ID is a Realtek ALC650, as xemu reports).
-    void reset_codec() {
-        memset(regs + ac97::NAM, 0, ac97::NAM_SIZE);
-        set_nam16(ac97::CODEC_MASTER_VOL, 0x8000);   // muted
-        set_nam16(ac97::CODEC_PCM_VOL, 0x8808);      // muted, 0 dB
-        set_nam16(ac97::CODEC_POWERDOWN, 0x000F);    // ADC/DAC/analog/Vref ready
-        set_nam16(ac97::CODEC_FRONT_DAC_RATE, (uint16_t)ac97::RATE);
-        set_nam16(ac97::CODEC_VENDOR_ID1, 0x414C);
-        set_nam16(ac97::CODEC_VENDOR_ID2, 0x4720);
-    }
-    // Powerdown control/status (0x26, AC'97 2.3 5.8.11): the low nibble is
-    // read-only status (bit 0 ADC, 1 DAC, 2 analog mixer, 3 Vref ready);
-    // PR0-PR3 (bits 8-11) power the ADC, the DAC, the mixer and Vref down,
-    // PR2 and PR3 taking the mixer and Vref down together.  Bits 4-7 read 0.
-    void update_powerdown() {
-        const uint16_t ctl = nam16(ac97::CODEC_POWERDOWN) & 0xFF00;
-        uint16_t ready = 0;
-        if (!(ctl & 0x0100)) ready |= 0x1;
-        if (!(ctl & 0x0200)) ready |= 0x2;
-        if (!(ctl & 0x0C00)) ready |= 0x4;
-        if (!(ctl & 0x0800)) ready |= 0x8;
-        set_nam16(ac97::CODEC_POWERDOWN, uint16_t(ctl | ready));
-    }
     void reset_channel(uint32_t c) {
         memset(regs + base(c), 0, ac97::CH_REGS);
         set_sr(c, ac97::SR_DCH);
@@ -208,7 +181,7 @@ struct Ac97State {
         for (uint32_t c = 0; c < ac97::CHANNELS; ++c) level |= channel_irq(c);
         if (level != irq_level) {
             irq_level = level;
-                    if (irq_callback) irq_callback(irq_user, level);
+            irq.set(level);
         }
     }
     bool irq_pending() const { return irq_level; }
@@ -223,7 +196,7 @@ struct Ac97State {
     void fetch_bd(uint32_t c) {
         const uint32_t pa = (bdbar(c) & ~7u) + civ(c) * 8u;
         uint32_t d[2] = {0, 0};
-        if (ram && pa < ram_size && ram_size - pa >= 8) memcpy(d, ram + pa, 8);
+        if (mem.fits(pa, 8)) memcpy(d, mem.base + pa, 8);
         ch[c].bd_addr = d[0] & ~1u;           // sample (16-bit) aligned
         ch[c].bd_ctl = d[1];
         ch[c].bd_valid = true;
@@ -282,13 +255,13 @@ struct Ac97State {
     }
     void flush_out() {
         if (out_frames == 0) return;
-        AudioSink* to = sink ? sink : audio_sink_default();   // not kept: the default may change
+        Sink* to = sink ? sink : Host::default_sink();   // not kept: the default may change
         const bool heard = out_heard;
         out_heard = false;
         if (surround) {
             if (heard && !out_from_tap) surround->heard();
             const bool use = out_channels == 2 && surround->use();
-            report_tap_events();
+            Host::tap_events(*this);
             if (use) {
                 // The same frames, the tap's channels, the codec's volume.
                 surround->take(out6, out_frames);
@@ -302,32 +275,6 @@ struct Ac97State {
         if (out_from_tap) out_from_tap = false;               // the tap is out of use: its clock stops
         else to->push(out, out_frames, out_rate, out_channels);
         out_frames = 0;
-    }
-    // The tap's events: logged once, and a notice for the frontend.
-    void report_tap_events() {
-        const uint32_t ev = surround->events;
-        if (!ev) return;
-        surround->events = 0;
-        const uint32_t flags = surround->audio_flags();
-        const char* mode = (flags & 0x10000) ? "Dolby Digital" : (flags & 0x20000) ? "DTS"
-                         : (flags & 0xFFFF) == 2 ? "surround" : (flags & 0xFFFF) == 1 ? "mono" : "stereo";
-        if (ev & SurroundTap::kEvSilent)
-            xlog::print(xlog::Level::info, "[ACI] console audio mode %s (AudioFlags %08X): the console's output "
-                        "has been silent for 1 s while the GP's six output rings carry sound (PCM out %s, "
-                        "S/PDIF %s)\n", mode, flags,
-                        ch[ac97::CH_PO].samples ? "running" : "never started",
-                        spdif_bursts ? "AC-3 bursts" : ch[ac97::CH_SP].samples ? "PCM" : "not started");
-        if (ev & SurroundTap::kEvUseMode) {
-            xlog::print(xlog::Level::info, "[ACI] console audio mode %s: its EP program needs EP ROM data Xermu "
-                        "does not have (XERMU_EP_YROM: a dump of it); the host plays the GP's six rings "
-                        "instead\n", mode);
-            audio_notice::post((flags & 0x30000) ? audio_notice::kTapDolby : audio_notice::kTapSurround);
-        }
-        if (ev & SurroundTap::kEvUseSilent) {
-            xlog::print(xlog::Level::info, "[ACI] the console's output is silent: the host plays the GP's six "
-                        "rings instead\n");
-            audio_notice::post(audio_notice::kTapSilent);
-        }
     }
     // The codec's volume on a PCM-out sample: master and PCM out (each 6
     // bits of attenuation in 1.5 dB steps per side, bit 15 mute; the PCM
@@ -376,9 +323,9 @@ struct Ac97State {
         for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) {
             int16_t s = 0;
             const uint32_t pa = ch[c].bd_addr;
-            if (ram && pa < ram_size && ram_size - pa >= 2) {
-                if (input) memcpy(ram + pa, &s, 2);
-                else memcpy(&s, ram + pa, 2);
+            if (mem.fits(pa, 2)) {
+                if (input) memcpy(mem.base + pa, &s, 2);
+                else memcpy(&s, mem.base + pa, 2);
             }
             ch[c].bd_addr += 2;
             ++ch[c].samples;
@@ -415,7 +362,7 @@ struct Ac97State {
             spdif_logged_ac3 = true;
             xlog::print(xlog::Level::info, "[ACI] S/PDIF carries IEC 61937 bursts (AC3): not decoded; "
                                            "the host plays PCM out, else the GP's six rings\n");
-            audio_notice::post(audio_notice::kSpdifAc3);
+            Host::spdif_ac3();
         }
     }
 
@@ -438,8 +385,8 @@ struct Ac97State {
     // Device tick: sample frames at RATE in device time.
     void device_tick() {
         sample_accum += ac97::RATE;
-        while (sample_accum >= DEVICE_TICKS_PER_SECOND) {
-            sample_accum -= DEVICE_TICKS_PER_SECOND;
+        while (sample_accum >= Clock::TICK_HZ) {
+            sample_accum -= Clock::TICK_HZ;
             transfer_frame(ac97::CH_PI);
             transfer_frame(ac97::CH_PO);
             transfer_frame(ac97::CH_MC);
@@ -466,105 +413,109 @@ struct Ac97State {
 
     // Host side: hand what is buffered to the sink (end of the run).
     void flush() { flush_out(); }
-};
 
-inline uint32_t ac97_read(uint32_t pa, unsigned size, void* user) {
-    auto* ac = static_cast<Ac97State*>(user);
-    uint32_t off = pa - ACI_BASE;
-    if (off + size > ACI_SIZE) return 0;
-    if (off == ac97::GLOB_STA) return ac->glob_sta();
-    if (off == ac97::CAS) return 0;                         // semaphore free
-    uint32_t v = 0;
-    memcpy(&v, ac->regs + off, size);
-    return v;
-}
+    // ---- register access (offsets in the MMIO window) -----------------
+    uint32_t read(uint32_t off, unsigned size) {
+        if (off + size > ac97::MMIO_SIZE) return 0;
+        if (off == ac97::GLOB_STA) return glob_sta();
+        if (off == ac97::CAS) return 0;                         // semaphore free
+        if (off < ac97::NAM_SIZE && off + size > ac97::NAM_SIZE) return read_straddle(off, size);
+        uint32_t v = 0;
+        memcpy(&v, (off < ac97::NAM_SIZE ? codec.regs : regs) + off, size);  // codec / controller
+        return v;
+    }
+    // A read across the codec's last register: its bytes, then the controller's.
+    [[gnu::noinline, gnu::cold]] uint32_t read_straddle(uint32_t off, unsigned size) {
+        const uint32_t n = ac97::NAM_SIZE - off;
+        uint32_t v = 0;
+        memcpy(&v, codec.regs + off, n);
+        memcpy(reinterpret_cast<uint8_t*>(&v) + n, regs + ac97::NAM_SIZE, size - n);
+        return v;
+    }
 
-inline void ac97_channel_write(Ac97State* ac, uint32_t c, uint32_t reg, uint8_t b) {
-    using namespace ac97;
-    switch (reg) {
-    case CH_BDBAR: case CH_BDBAR + 1: case CH_BDBAR + 2: case CH_BDBAR + 3:
-        ac->regs[ac->base(c) + reg] = reg == CH_BDBAR ? (uint8_t)(b & ~7u) : b;
-        break;
-    case CH_CIV:
-        ac->write_civ(c, b);
-        break;
-    case CH_LVI:
-        ac->lvi(c) = b & (BD_ENTRIES - 1);
-        break;
-    case CH_PICB:
-        ac->write_picb(c, (uint16_t)((ac->picb(c) & 0xFF00) | b));
-        break;
-    case CH_PICB + 1:
-        ac->write_picb(c, (uint16_t)((ac->picb(c) & 0x00FF) | (b << 8)));
-        break;
-    case CH_SR:          // write 1 to clear the interrupt status bits
-        ac->set_sr(c, ac->sr(c) & ~(b & SR_W1C));
-        ac->update_irq();
-        break;
-    case CH_SR + 1:
-        break;
-    case CH_CR: {
-        if (b & CR_RR) {                // reset the channel's registers
-            if (c == CH_PO) ac->flush_out();
-            ac->reset_channel(c);
-            ac->update_irq();
+    void channel_write(uint32_t c, uint32_t reg, uint8_t b) {
+        using namespace ac97;
+        switch (reg) {
+        case CH_BDBAR: case CH_BDBAR + 1: case CH_BDBAR + 2: case CH_BDBAR + 3:
+            regs[base(c) + reg] = reg == CH_BDBAR ? (uint8_t)(b & ~7u) : b;
+            break;
+        case CH_CIV:
+            write_civ(c, b);
+            break;
+        case CH_LVI:
+            lvi(c) = b & (BD_ENTRIES - 1);
+            break;
+        case CH_PICB:
+            write_picb(c, (uint16_t)((picb(c) & 0xFF00) | b));
+            break;
+        case CH_PICB + 1:
+            write_picb(c, (uint16_t)((picb(c) & 0x00FF) | (b << 8)));
+            break;
+        case CH_SR:          // write 1 to clear the interrupt status bits
+            set_sr(c, sr(c) & ~(b & SR_W1C));
+            update_irq();
+            break;
+        case CH_SR + 1:
+            break;
+        case CH_CR: {
+            if (b & CR_RR) {                // reset the channel's registers
+                if (c == CH_PO) flush_out();
+                reset_channel(c);
+                update_irq();
+                break;
+            }
+            const uint8_t old = cr(c);
+            cr(c) = b & CR_MASK;
+            if (!(old & CR_RPBM) && (b & CR_RPBM)) {
+                if (sr(c) & SR_DCH) start(c);
+            } else if ((old & CR_RPBM) && !(b & CR_RPBM)) {
+                set_sr(c, sr(c) | SR_DCH);   // paused
+                if (c == CH_PO) flush_out();
+            }
+            update_irq();
             break;
         }
-        const uint8_t old = ac->cr(c);
-        ac->cr(c) = b & CR_MASK;
-        if (!(old & CR_RPBM) && (b & CR_RPBM)) {
-            if (ac->sr(c) & SR_DCH) ac->start(c);
-        } else if ((old & CR_RPBM) && !(b & CR_RPBM)) {
-            ac->set_sr(c, ac->sr(c) | SR_DCH);   // paused
-            if (c == CH_PO) ac->flush_out();
+        default:             // PIV: read-only
+            break;
         }
-        ac->update_irq();
-        break;
     }
-    default:             // PIV: read-only
-        break;
-    }
-}
 
-inline void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
-    auto* ac = static_cast<Ac97State*>(user);
-    uint32_t off = pa - ACI_BASE;
-    if (off + size > ACI_SIZE) return;
-    // Codec: a write to the reset register resets it; vendor IDs are read-only.
-    if (off < ac97::NAM_SIZE) {
-        if (off == ac97::CODEC_RESET) { ac->reset_codec(); return; }
-        if (off >= ac97::CODEC_VENDOR_ID1) return;
-        memcpy(ac->regs + off, &val, size);
-        if (off < ac97::CODEC_POWERDOWN + 2 && off + size > ac97::CODEC_POWERDOWN) ac->update_powerdown();
-        return;
-    }
-    // Bus master channels, a byte at a time.
-    for (uint32_t c = 0; c < ac97::CHANNELS; ++c) {
-        const uint32_t b = ac->base(c);
-        if (off + size <= b || off >= b + ac97::CH_REGS) continue;
-        for (uint32_t i = 0; i < size; ++i) {
-            const uint32_t o = off + i;
-            if (o >= b && o < b + ac97::CH_REGS)
-                ac97_channel_write(ac, c, o - b, (uint8_t)(val >> (8 * i)));
+    void write(uint32_t off, uint32_t val, unsigned size) {
+        if (off + size > ac97::MMIO_SIZE) return;
+        if (off < ac97::NAM_SIZE) { codec.write(off, val, size); return; }
+        // Bus master channels, a byte at a time.
+        for (uint32_t c = 0; c < ac97::CHANNELS; ++c) {
+            const uint32_t b = base(c);
+            if (off + size <= b || off >= b + ac97::CH_REGS) continue;
+            for (uint32_t i = 0; i < size; ++i) {
+                const uint32_t o = off + i;
+                if (o >= b && o < b + ac97::CH_REGS) channel_write(c, o - b, (uint8_t)(val >> (8 * i)));
+            }
+            return;
         }
-        return;
+        memcpy(regs + off, &val, size);
     }
-    memcpy(ac->regs + off, &val, size);
-}
 
-// The I/O views (BAR0: mixer at MMIO 0x000, BAR1: bus master at MMIO 0x100),
-// called with the port as if the BAR were at its canonical base.
-inline uint32_t ac97_nam_io_read(uint16_t port, unsigned size, void* user) {
-    return ac97_read(ACI_BASE + uint32_t(port - ACI_NAM_IO), size, user);
-}
-inline void ac97_nam_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
-    ac97_write(ACI_BASE + uint32_t(port - ACI_NAM_IO), val, size, user);
-}
-inline uint32_t ac97_nabm_io_read(uint16_t port, unsigned size, void* user) {
-    return ac97_read(ACI_BASE + ac97::NABM + uint32_t(port - ACI_NABM_IO), size, user);
-}
-inline void ac97_nabm_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
-    ac97_write(ACI_BASE + ac97::NABM + uint32_t(port - ACI_NABM_IO), val, size, user);
-}
+    // Handlers: the MMIO window, and the I/O views (BAR0: the mixer at
+    // MMIO 0x000, BAR1: the bus master block at MMIO 0x100).
+    static uint32_t mmio_read(uint32_t pa, unsigned size, void* user) {
+        return static_cast<Ac97Controller*>(user)->read(pa & (ac97::MMIO_SIZE - 1), size);
+    }
+    static void mmio_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+        static_cast<Ac97Controller*>(user)->write(pa & (ac97::MMIO_SIZE - 1), val, size);
+    }
+    static uint32_t nam_io_read(uint16_t port, unsigned size, void* user) {
+        return static_cast<Ac97Controller*>(user)->read(port & (ac97::NAM_IO_SIZE - 1), size);
+    }
+    static void nam_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+        static_cast<Ac97Controller*>(user)->write(port & (ac97::NAM_IO_SIZE - 1), val, size);
+    }
+    static uint32_t nabm_io_read(uint16_t port, unsigned size, void* user) {
+        return static_cast<Ac97Controller*>(user)->read(ac97::NABM + (port & (ac97::NABM_IO_SIZE - 1)), size);
+    }
+    static void nabm_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+        static_cast<Ac97Controller*>(user)->write(ac97::NABM + (port & (ac97::NABM_IO_SIZE - 1)), val, size);
+    }
+};
 
 } // namespace xbox

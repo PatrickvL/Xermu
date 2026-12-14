@@ -49,6 +49,7 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 | MCPX ACPI block | `acpi.hpp` | `McpxAcpi<Clock>`: SCI as an `IrqLine` instead of `pic.hpp`; PM timer through the machine's `Clock`, no `device_events.hpp`; registers by offset in the block, not at 0x8000; dead `set_time` dropped | done |
 | OHCI USB host controller | `ohci.hpp`, `usb_device.hpp`, `xid_gamepad.hpp` | split from `usb.hpp`: controller, generic USB device and hub, Xbox controller (XID); `Ohci<Clock>`: frame timer units derived from the machine's tick rate (exact, compile time) instead of 716 kHz constants; `IrqLine` and `GuestMemory` instead of callbacks and raw RAM fields | done |
 | IDE (ATA/ATAPI), drive mechanics | `ide.hpp`, `drive_mechanics.hpp` | `IrqLine` per channel (IRQ 14/15 chosen by the machine) and `GuestMemory`; activity counters through a callback (the machine feeds `io_activity`), no `io_activity.hpp`; the drives' tick rate set by the machine, not 716 kHz constants; disc images stay on `vfs` (not Xbox code) | done |
+| AC'97 (ACI) and codec | `ac97.hpp`, `ac97_codec.hpp` | `Ac97Controller<Clock, Host>`: `IrqLine` (IRQ 6 chosen by the machine), `GuestMemory`; the host side (audio sink type, default sink, output tap and its notices) is a Host policy (`XboxAudioHost` in `chips.hpp`), so no `audio_sink.hpp`/`surround_tap.hpp` include; the codec's mixer registers are their own `Ac97Codec`; handlers decode offsets, no `ACI_*` constants | done |
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 

@@ -6,7 +6,6 @@
 #include "nv2a_thread.hpp"
 #include "pgraph.hpp"
 #include "apu.hpp"
-#include "ac97.hpp"
 #include "ide.hpp"
 #include "io_activity.hpp"
 #include "xid_gamepad.hpp"
@@ -408,13 +407,6 @@ inline void apu_irq_callback(void* user, bool level) {
     else       pic->lower_irq(5);
 }
 
-// ACI (AC'97) interrupt: PIC IRQ 6.
-inline void ac97_irq_callback(void* user, bool level) {
-    auto* pic = static_cast<PicPair*>(user);
-    if (level) pic->raise_irq(6);
-    else       pic->lower_irq(6);
-}
-
 // The IDE drives' bytes, for the frontend's activity overlay.
 inline void ide_activity(void*, IdeBus::Io what, uint32_t bytes) {
     switch (what) {
@@ -637,10 +629,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // device event queue.
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
     // ACI: bus-master DMA from guest RAM, PCI INTA# -> PIC IRQ 6.
-    hw->ac97.ram          = exec.phys;
-    hw->ac97.ram_size     = exec.ram_size;
-    hw->ac97.irq_callback = ac97_irq_callback;
-    hw->ac97.irq_user     = &hw->pic;
+    hw->ac97.mem          = {exec.phys, exec.ram_size};
+    hw->ac97.irq          = hw->pic.irq_line(6);
     // The GP's six output rings for the host when the guest's own output
     // cannot be heard (surround_tap.hpp); the console mode from the EEPROM.
     hw->surround.eeprom   = hw->smbus.eeprom;
@@ -650,9 +640,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
     audio_sink_default()->reset();
-    hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, ac97_nam_io_read, ac97_nam_io_write, &hw->ac97}}, IO_COST_PCI);
-    hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}}, IO_COST_PCI);
-    hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
+    hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, Ac97State::nam_io_read, Ac97State::nam_io_write, &hw->ac97}}, IO_COST_PCI);
+    hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, Ac97State::nabm_io_read, Ac97State::nabm_io_write, &hw->ac97}}, IO_COST_PCI);
+    hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, Ac97State::mmio_read, Ac97State::mmio_write, &hw->ac97, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram({exec.phys, exec.ram_size});
     hw->ide.set_tick_rate(DEVICE_TICKS_PER_SECOND);
