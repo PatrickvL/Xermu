@@ -6,6 +6,7 @@
 // contiguous view.  Both memory modes.
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/kernel_image.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -28,8 +29,8 @@ static void emit32(std::vector<uint8_t>& c, uint32_t v) {
 }
 
 static void test_image(MemoryMode mode) {
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
     exec->unpaged_aliases = true;
     exec->memory_mode = mode;
     const uint32_t pa = kernel_image_pa(exec->ram_size);

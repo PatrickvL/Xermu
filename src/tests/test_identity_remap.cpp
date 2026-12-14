@@ -9,6 +9,7 @@
 
 #include "executor.hpp"
 #include "jit_helpers.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -21,8 +22,8 @@ int main() {
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
         const char* name = mode == MemoryMode::fastmem ? "fastmem" : "handlers";
-        auto exec = std::make_unique<Executor>();
-        exec->xbox = true;
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         bool ok = !exec->set_identity_remap(REMAP_VA + 0x1000, REMAP_SIZE, REMAP_RAM) &&      // unaligned

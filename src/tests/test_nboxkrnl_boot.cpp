@@ -10,6 +10,7 @@
 #include "cpu/executor.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_boot.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_host.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -91,7 +92,7 @@ static bool test_cpu_state() {
     printf("=== Test: CPU state setup ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::setup_cpu_state(*exec);
@@ -187,7 +188,7 @@ static bool test_mock_kernel_boot() {
     printf("=== Test: mock kernel boot ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     // Register host ports.

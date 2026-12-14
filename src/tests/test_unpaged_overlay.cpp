@@ -5,6 +5,7 @@
 // watches (Executor::watch_page) see stores through it.
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -30,8 +31,8 @@ bool check(bool ok, const char* what) {
 int main() {
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
-        exec->xbox = true;
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         bool ok = true;

@@ -15,6 +15,7 @@
 // about 90 s, near its 120 s per test.
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -53,8 +54,8 @@ struct Result {
 };
 
 Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost) {
-    auto e = std::make_unique<Executor>();
-    e->xbox = true;
+    auto e = make_test_executor();
+    e->set_machine_options(true);
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     g_ticks = 0;
     g_ram = e->ram;

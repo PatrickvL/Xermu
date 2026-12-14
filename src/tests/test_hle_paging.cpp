@@ -10,6 +10,7 @@
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/hle_kernel.hpp"
 #include "systems/microsoft/xbox/hle/hle_paging.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -107,9 +108,9 @@ int main() {
         if (!ok) ++failures;
     };
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
+        auto exec = make_test_executor();
         MmioMap mmio;
-        exec->xbox = true;
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         if (!exec->init(&mmio)) { std::printf("init failed\n"); return 1; }

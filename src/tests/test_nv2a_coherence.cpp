@@ -16,6 +16,7 @@
 #include "gpu/nv2a_ram_mirror.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_texcache.hpp"
+#include "test_executor.hpp"
 
 namespace {
 
@@ -99,8 +100,8 @@ void test_watch_sources() {
 
 void test_executor_flush() {
     std::printf("Executor: a store into a GPU-read page flushes pending work\n");
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
     exec->unpaged_aliases = true;
     exec->memory_mode = MemoryMode::fastmem;
     if (!exec->init()) { check(false, "executor init"); return; }
@@ -123,8 +124,8 @@ void test_executor_flush() {
 // guarded serial first; other protection changes keep the guard.
 void test_gpu_write_guards() {
     std::printf("Executor: pages the GPU still writes are guarded against every access\n");
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
     exec->unpaged_aliases = true;
     exec->memory_mode = MemoryMode::fastmem;
     if (!exec->init()) { check(false, "executor init"); return; }
@@ -188,8 +189,8 @@ void test_gpu_write_guards() {
 // another watched page waits for no GPU work; an unknown page for all.
 void test_gpu_read_serials() {
     std::printf("Executor: a store waits for the deferred renders that read its page\n");
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
     exec->unpaged_aliases = true;
     exec->memory_mode = MemoryMode::fastmem;
     if (!exec->init()) { check(false, "executor init"); return; }
@@ -221,8 +222,8 @@ void test_gpu_read_serials() {
 // the pages written since the last copy, through any thread; no GPU flush.
 void test_ram_copy_changed() {
     std::printf("Executor: the RAM mirror copies the pages written since its last copy\n");
-    auto exec = std::make_unique<Executor>();
-    exec->xbox = true;
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
     exec->unpaged_aliases = true;
     exec->memory_mode = MemoryMode::fastmem;
     if (!exec->init()) { check(false, "executor init"); return; }

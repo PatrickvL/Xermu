@@ -193,7 +193,7 @@ struct alignas(16) GuestContext {
     uint32_t  ram_size     = 0;      // guest RAM bytes (RAM is PA [0, ram_size))
     bool      mem_handlers = false;  // resolve every guest access through
                                      // mem_resolve() instead of fastmem
-    bool      xbox_aliases = false;  // page walks map PA 0x80000000 and
+    bool      ram_aliases  = false;  // page walks map PA 0x80000000 and
                                      // 0xF0000000 (+RAM size) onto RAM
     bool      unpaged_aliases = false; // Executor::unpaged_aliases
     uint32_t  overlay_va   = 0;        // Executor::set_unpaged_overlay
@@ -203,7 +203,7 @@ struct alignas(16) GuestContext {
     uint32_t  remap_size   = 0;        //   (0: none)
     uint32_t  remap_ram    = 0;
     bool      link_back_edges = false; // budgeted linking of loop back-edges
-                                       // (off while the Xbox spin heuristics,
+                                       // (off while the spin heuristics,
                                        // which need loops to exit, are on)
     // Linked back-edges the current dispatch may still take before exiting
     // to the run loop (set by the run loop before each dispatch).
@@ -257,7 +257,7 @@ struct alignas(16) GuestContext {
     // need machine hooks reach them here (rdtsc_helper: Executor::read_tsc).
     Executor* owner = nullptr;
 
-    // Xbox HLE system memory (Executor::map_system_page): one entry per
+    // HLE system memory (Executor::map_system_page): one entry per
     // page of [SYSTEM_VA_BASE, + SYSTEM_VA_SIZE), the RAM page it maps
     // (| 1), 0 if none; nullptr until a page is mapped.  Read by
     // unpaged_alias only, never by the JIT's RAM fast path.

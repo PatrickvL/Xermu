@@ -7,6 +7,7 @@
 // is complete (joined) before the trace is installed.
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -55,7 +56,7 @@ void patch_from_other_thread(Executor& exec, uint32_t eip, void* user) {
 }
 
 std::unique_ptr<Executor> make(MemoryMode mode) {
-    auto e = std::make_unique<Executor>();
+    auto e = make_test_executor();
     e->memory_mode = mode;
     if (!e->init()) return nullptr;
     e->ctx.gp[GP_ESP] = 0x8000;
@@ -84,7 +85,7 @@ void test(MemoryMode mode, bool generic) {
     {
         auto e = make(mode);
         if (!e) { check(false, "init"); return; }
-        e->xbox = !generic;
+        e->set_machine_options(!generic);
         e->ctx.link_back_edges = generic;
         e->load_guest(CODE, kLoop, sizeof kLoop);
         run_patched_loop(*e, "new code page");
@@ -96,7 +97,7 @@ void test(MemoryMode mode, bool generic) {
     {
         auto e = make(mode);
         if (!e) { check(false, "init"); return; }
-        e->xbox = !generic;
+        e->set_machine_options(!generic);
         e->ctx.link_back_edges = generic;
         const uint8_t hlt = 0xF4;
         e->load_guest(CODE, kLoop, sizeof kLoop);
@@ -112,7 +113,7 @@ void test(MemoryMode mode, bool generic) {
     {
         auto e = make(mode);
         if (!e) { check(false, "init"); return; }
-        e->xbox = !generic;
+        e->set_machine_options(!generic);
         e->ctx.link_back_edges = generic;
         for (int i = 0; i < Executor::SELF_CHECK_THRESHOLD; ++i) e->note_data_write_fault(CODE + 0x800);
         e->load_guest(CODE, kLoop, sizeof kLoop);
@@ -125,7 +126,7 @@ void test(MemoryMode mode, bool generic) {
     {
         auto e = make(mode);
         if (!e) { check(false, "init"); return; }
-        e->xbox = !generic;
+        e->set_machine_options(!generic);
         e->ctx.link_back_edges = generic;
         const uint32_t at = 0x2000 - 3;  // mov eax, imm32: 2 bytes of imm spill
         uint8_t code[sizeof kLoop];
@@ -150,9 +151,9 @@ void test_remap(MemoryMode mode) {
                 mode == MemoryMode::fastmem ? "fastmem" : "handlers");
     constexpr uint32_t VA = 0x10000, PA = 0x1000000;
     for (bool protected_page : { false, true }) {
-        auto e = std::make_unique<Executor>();
+        auto e = make_test_executor();
         e->memory_mode = mode;
-        e->xbox = true;
+        e->set_machine_options(true);
         e->unpaged_aliases = true;
         if (!e->set_identity_remap(VA, 0x20000, PA) || !e->init()) { check(false, "init"); return; }
         e->ctx.gp[GP_ESP] = 0x8000;

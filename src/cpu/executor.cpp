@@ -223,13 +223,13 @@ bool Executor::set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offs
     return true;
 }
 
-// Fastmem window layout: guest RAM at PA 0, plus for an Xbox the RAM mirror
+// Fastmem window layout: guest RAM at PA 0, plus with the RAM aliases the RAM mirror
 // at 0x0C000000 (two 64 MB aliases of the first 64 MB) with zero-filled
 // memory between the end of RAM and the mirror.  With unpaged aliases, the
 // contiguous and write-combined views follow, the one holding the overlay
 // (if any) split around it.  An identity remap splits the RAM view at PA 0
 // the same way.  Returns the range count.
-static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
+static int fastmem_layout(uint32_t ram_size, bool ram_aliases, bool unpaged_aliases,
                           uint32_t ov_va, uint32_t ov_size, uint32_t ov_ram,
                           uint32_t rm_va, uint32_t rm_size, uint32_t rm_ram,
                           platform::WindowRange (&out)[platform::MAX_WINDOW_RANGES]) {
@@ -244,7 +244,7 @@ static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
     } else {
         out[n++] = { 0, ram_size, 0, true };
     }
-    if (xbox && ram_size >= MIRROR_SIZE && ram_size <= MIRROR_BASE) {
+    if (ram_aliases && ram_size >= MIRROR_SIZE && ram_size <= MIRROR_BASE) {
         if (ram_size < MIRROR_BASE)
             out[n++] = { ram_size, MIRROR_BASE - ram_size, 0, false };
         out[n++] = { MIRROR_BASE,               MIRROR_SIZE, 0, true };
@@ -288,7 +288,7 @@ bool Executor::init(MmioMap* mmio) {
     live_ = true;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
-        int count = fastmem_layout(ram_size, xbox, unpaged_aliases, unpaged_overlay_va,
+        int count = fastmem_layout(ram_size, ram_aliases, unpaged_aliases, unpaged_overlay_va,
                                    unpaged_overlay_size, unpaged_overlay_ram, identity_remap_va,
                                    identity_remap_size, identity_remap_ram, ranges);
         fastmem_window = platform::alloc_window(ram_size, ranges, count);
@@ -364,7 +364,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.mmio         = mmio;
     ctx.ram_size     = ram_size;
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
-    ctx.xbox_aliases = xbox;
+    ctx.ram_aliases  = ram_aliases;
     ctx.unpaged_aliases = unpaged_aliases;
     ctx.overlay_va   = unpaged_overlay_va;
     ctx.overlay_size = unpaged_aliases ? unpaged_overlay_size : 0;
@@ -381,7 +381,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.stats = stats.get();
     // Loops are linked through budget-checked slots: a loop still returns to
     // the run loop every LINK_BUDGET iterations (or sooner, for the next
-    // device tick), with EIP at its start, so the Xbox spin heuristics still
+    // device tick), with EIP at its start, so the spin heuristics still
     // see it repeat, in chunks instead of single iterations.
     ctx.link_back_edges = true;
     // XERMU_INLINE_IF=0: CLI/STI always as privileged stops (A/B checks).
@@ -1176,7 +1176,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         uint64_t  prev_seq = 0, prev_dsteps = 0;
         uint32_t  prev_dticks = 0;
     } poll;
-    const bool poll_ff = xbox && poll_fast_forward && !pure_io_.empty();
+    const bool poll_ff = spin_fast_forward && poll_fast_forward && !pure_io_.empty();
     auto poll_mix = [&](uint64_t v) { poll.seq = (poll.seq ^ v) * 0x100000001B3ull; ++poll.seq_n; };
     // At a privileged stop that did not halt.  A loop iteration (poll to
     // poll at the same IN) is skipped when the last one came back to the
@@ -1319,9 +1319,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         record_history(eip);
 
-        // Xbox HLE: EIP outside guest RAM and below the flash/device range
+        // HLE: EIP outside guest RAM and below the flash/device range
         // (0xF0000000+) is a bad jump.
-        if (xbox && hle_handler && unpaged_alias(ctx, eip) >= ram_size && eip < 0xF0000000u) {
+        if (halt_sentinels && hle_handler && unpaged_alias(ctx, eip) >= ram_size && eip < 0xF0000000u) {
             log_guest_state(xlog::Level::error, "bad jump outside guest RAM");
             ctx.halted = true;
             break;
@@ -1516,11 +1516,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 page_next_deps_[next_pa >> 12].push_back(t);
         }
 
-        // Xbox: a delay loop counting a stack slot down to zero (see the
+        // A delay loop counting a stack slot down to zero (see the
         // skip below).  Recognised when built, before anything links to it:
         // it is entered through the run loop only, so that every entry is
         // skipped (a linked entry would run all its iterations).
-        if (xbox && !step_one && t->countdown == 0 && t->links_to_self()) {
+        if (spin_fast_forward && !step_one && t->countdown == 0 && t->links_to_self()) {
             int8_t disp = 0;
             t->countdown = in_ram(code_pa, t->guest_len) &&
                            stack_countdown(phys + code_pa, t->guest_len, disp) ? 2 : 1;
@@ -1552,7 +1552,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
 
-        // Xbox: a delay loop counting a stack slot down to zero (Halo's
+        // A delay loop counting a stack slot down to zero (Halo's
         // wait spins through one of 400 iterations, over and over) does
         // nothing but let time pass.  Skip all but its last iteration and
         // count the skipped ones as executed (steps and device ticks), so
@@ -1564,7 +1564,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // taken before the next one, as when the loop runs.  Then the loop
         // is entered, and skipped, again.  (HLE takes interrupts at its own
         // run_step boundaries and keeps the unbounded skip.)
-        if (xbox) {
+        if (spin_fast_forward) {
             if (t->countdown == 2) {
                 const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
                 uint32_t count = 0;
@@ -1600,7 +1600,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
             if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));
             budget = uint32_t(b);
-            // Xbox: a loop of one trace (jumping back to its own start) runs
+            // A loop of one trace (jumping back to its own start) runs
             // one iteration per dispatch until the spin heuristics below
             // have seen it compute, several times in a row: a wait loop must
             // be recognised, and yielded or fast-forwarded, after a few
@@ -1608,7 +1608,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // (registers before and after) is always one iteration: a polling
             // loop changes nothing in one iteration, but what it polls may
             // change over a thousand.  Loops of several traces run linked.
-            if (xbox && t->links_to_self() &&
+            if (spin_fast_forward && t->links_to_self() &&
                 (!t->loop_computes() || (spin_eip == eip && spin_count == SPIN_THRESHOLD - 1)))
                 budget = 0;
         }
@@ -1707,9 +1707,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Spin-loop detection: if the trace loops back to itself many times,
         // it's a busy-wait or memclear loop. Break out by scanning the trace
         // for the CMP immediate and setting the register to that value.
-        // These heuristics rewrite guest state and are tuned for Xbox code;
-        // a generic CPU (xbox == false) runs every loop as written.
-        if (!xbox) {
+        // These heuristics rewrite guest state and are tuned for the code
+        // the machine runs; without spin_fast_forward every loop runs as
+        // written.
+        if (!spin_fast_forward) {
             // no spin heuristics
         } else if (ctx.eip == eip) {
             if (spin_eip == eip) {
@@ -2061,7 +2062,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Invalid opcode (#UD, vector 6): trace builder couldn't translate.
         if (ctx.stop_reason == StopReason::invalid_opcode) {
             prev_trace = nullptr;
-            // Xbox HLE without an IDT: the HLE kernel's dispatcher (if any)
+            // HLE without an IDT: the HLE kernel's dispatcher (if any)
             // takes it, else nothing can handle it; halt.
             if (hle_handler && ctx.idtr_limit == 0 && !hle_exception) {
                 log_guest_state(xlog::Level::error, "#UD with no IDT (HLE)");
@@ -2082,9 +2083,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             continue;
         }
 
-        // Xbox HLE threads and the test harness return to 0xFFFFFFFF when
-        // they are done.  (On other machines that is an ordinary address.)
-        if (xbox && ctx.eip == 0xFFFF'FFFFu) {
+        // HLE threads and the test harness return to 0xFFFFFFFF when they
+        // are done.  (On other machines that is an ordinary address.)
+        if (halt_sentinels && ctx.eip == 0xFFFF'FFFFu) {
             log_guest_state(xlog::Level::debug, "returned to 0xFFFFFFFF");
             ctx.halted = true;
             break;

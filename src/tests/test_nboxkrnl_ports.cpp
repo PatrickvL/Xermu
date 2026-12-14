@@ -5,6 +5,7 @@
 
 #include "cpu/executor.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_host.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -43,7 +44,7 @@ static bool test_machine_type() {
     printf("=== Test: MACHINE_TYPE read ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -81,7 +82,7 @@ static bool test_boot_time() {
     printf("=== Test: BOOT_TIME_MS read ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -121,7 +122,7 @@ static bool test_dbg_str() {
     printf("=== Test: DBG_STR write ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -163,7 +164,7 @@ static bool test_xbe_path_length() {
     printf("=== Test: XBE_PATH_LENGTH read ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -207,7 +208,7 @@ static bool test_abort() {
     printf("=== Test: ABORT write ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -243,7 +244,7 @@ static bool test_acpi_time() {
     printf("=== Test: ACPI_TIME_LOW read ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;
@@ -283,7 +284,7 @@ static bool test_xbe_path_addr() {
     printf("=== Test: XBE_PATH_ADDR write ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::HostState state;

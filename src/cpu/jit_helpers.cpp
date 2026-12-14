@@ -169,12 +169,12 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
 
 uint64_t mem_resolve_mmio(GuestContext* ctx, uint32_t pa, uint32_t access) {
     // What the fastmem window backs (executor.cpp, fastmem_layout): RAM and
-    // its unpaged views, and for an Xbox up to the end of the RAM mirror
+    // its unpaged views, and with the RAM aliases up to the end of the RAM mirror
     // (0x0C000000 + 2 x 64 MB, zero-filled memory before it).  That stays
     // the direct access, as without the resolve.
     const uint32_t size = access & MEM_ACCESS_SIZE_MASK;
     uint32_t end = ctx->ram_size;
-    if (ctx->xbox_aliases && ctx->ram_size >= 0x04000000u && ctx->ram_size <= 0x0C000000u) end = 0x10000000u;
+    if (ctx->ram_aliases && ctx->ram_size >= 0x04000000u && ctx->ram_size <= 0x0C000000u) end = 0x10000000u;
     const uint32_t a = unpaged_alias(*ctx, pa);
     if (a < end && size <= end - a && !in_user_paged(*ctx, pa)) return pa;
     return mem_resolve(ctx, pa, access);
@@ -656,7 +656,7 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
         dpa = translate_va_jit(ctx, dst, 1);
         if (ctx->stop_reason != StopReason::none) { ctx->stop_reason = StopReason::none; return 0; }
     }
-    // The RAM aliases (Xbox: the contiguous view at 0x80000000) are RAM,
+    // The RAM aliases (MCPX: the contiguous view at 0x80000000) are RAM,
     // as phys_copy_in/out treat them.
     dpa = unpaged_alias(*ctx, dpa);
     if (has_src) spa = unpaged_alias(*ctx, spa);

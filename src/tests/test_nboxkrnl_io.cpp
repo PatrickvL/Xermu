@@ -7,6 +7,7 @@
 #include "cpu/executor.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_host.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_io.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -84,7 +85,7 @@ static bool test_open_file() {
     printf("=== Test: open file via I/O packet ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     // Set up I/O system.
@@ -151,7 +152,7 @@ static bool test_read_file() {
     printf("=== Test: read file data via I/O packets ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::IoSystem io;
@@ -236,7 +237,7 @@ static bool test_create_write_read() {
     printf("=== Test: create + write + read round-trip ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::IoSystem io;
@@ -385,7 +386,7 @@ static bool test_open_nonexistent() {
     printf("=== Test: open non-existent file ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     nboxkrnl::IoSystem io;

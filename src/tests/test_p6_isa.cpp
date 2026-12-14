@@ -12,6 +12,7 @@
 
 #include "executor.hpp"
 #include "insn_dispatch.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -29,7 +30,7 @@ void check(bool ok, const char* what) {
 constexpr uint32_t CODE = 0x1000, DATA = 0x3000;
 
 std::unique_ptr<Executor> make(MemoryMode mode) {
-    auto e = std::make_unique<Executor>();
+    auto e = make_test_executor();
     e->memory_mode = mode;
     if (!e->init()) return nullptr;
     e->ctx.gp[GP_ESP] = 0x8000;

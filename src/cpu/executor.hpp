@@ -27,21 +27,21 @@ static constexpr uint32_t GUEST_RAM_SIZE = 128u * 1024u * 1024u;
 static constexpr uint32_t MAX_GUEST_RAM_SIZE = 256u * 1024u * 1024u;
 static constexpr uint32_t RAM_SIZE_GRANULE   = 0x10000u;
 
-// Xbox contiguous memory alias: PA 0x80000000 maps to the same physical
+// Contiguous memory alias (MCPX): PA 0x80000000 maps to the same physical
 // RAM as PA 0x00000000.  nboxkrnl's page tables reference this range.
 static constexpr uint32_t CONTIGUOUS_MEMORY_BASE = 0x80000000u;
 // The Xbox kernel's system memory region (system allocations, kernel
 // stacks, MmMapIoSpace mappings of RAM): Executor::map_system_page.
 static constexpr uint32_t SYSTEM_VA_BASE = 0xD0000000u;
 static constexpr uint32_t SYSTEM_VA_SIZE = 0x20000000u;
-// Xbox HLE paged user memory: NtAllocateVirtualMemory regions whose pages
+// HLE paged user memory: NtAllocateVirtualMemory regions whose pages
 // are not at the physical addresses equal to their virtual ones
 // (Executor::map_user_page).  Inside the user range (up to 0x7FFEFFFF),
 // above RAM, its 0x0C000000 mirror and 256 MB of devkit RAM.
 static constexpr uint32_t USER_PAGED_BASE = 0x40000000u;
 static constexpr uint32_t USER_PAGED_SIZE = 0x3FFE0000u;
 
-// Xbox write-combined (WC) memory alias: PA 0xF0000000 maps to the same
+// Write-combined (WC) memory alias (MCPX): PA 0xF0000000 maps to the same
 // physical RAM as PA 0x00000000, but with write-combine caching semantics.
 // The window is 128 MB (to 0xF7FFFFFF): with 256 MB of RAM it shows the
 // first 128 MB only, below the device registers at 0xFD000000 and up.
@@ -51,13 +51,13 @@ inline constexpr uint32_t write_combined_size(uint32_t ram_size) {
     return ram_size < WRITE_COMBINED_SIZE ? ram_size : WRITE_COMBINED_SIZE;
 }
 
-// Translate a physical address through the Xbox memory aliases when the
-// executor emulates an Xbox (ctx.xbox_aliases):
+// Translate a physical address through the memory controller's RAM
+// aliases (the MCPX's) when the machine has them (ctx.ram_aliases):
 // PA 0x80000000-0x87FFFFFF → 0x00000000-0x07FFFFFF (contiguous/physical map)
 // PA 0xF0000000-0xF7FFFFFF → 0x00000000-0x07FFFFFF (write-combined)
 // All other PAs unchanged.
 inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
-    if (!ctx.xbox_aliases) return pa;
+    if (!ctx.ram_aliases) return pa;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
     if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < write_combined_size(ctx.ram_size))
@@ -65,7 +65,7 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
     return pa;
 }
 
-// Xbox HLE runs with paging off, yet uses the contiguous (0x80000000) and
+// HLE runs with paging off, yet uses the contiguous (0x80000000) and
 // write-combined (0xF0000000) views of RAM directly: with
 // ctx.unpaged_aliases those physical addresses alias RAM too.
 // Part of those views may be overlaid onto other RAM
@@ -190,10 +190,24 @@ struct Executor {
     // Guest RAM in bytes: a multiple of RAM_SIZE_GRANULE, at most
     // MAX_GUEST_RAM_SIZE.
     uint32_t       ram_size = GUEST_RAM_SIZE;
-    // Xbox-specific behaviour: the physical RAM aliases at 0x80000000 and
-    // 0xF0000000 in page walks, and the run loop's spin-loop heuristics
-    // (fast-forwarding delay loops, yielding stale spins, burst ticks).
-    bool           xbox = true;
+    // Machine properties and emulator options, off for a generic CPU and
+    // set by the machine (the Xbox: XboxSystem,
+    // src/systems/microsoft/xbox/hle/bootstrap.hpp).
+    // ram_aliases: the memory controller's RAM aliases (the MCPX's): RAM
+    // also at PA 0x80000000 and 0xF0000000 in page walks, and the 64 MB
+    // RAM mirror at 0x0C000000 in the fastmem window.
+    bool           ram_aliases = false;
+    // spin_fast_forward: the run loop's spin-loop heuristics (fast-forwarding
+    // delay and polling loops, yielding stale spins, burst ticks): a speed
+    // option, tuned for the code the machine runs.
+    bool           spin_fast_forward = false;
+    // halt_sentinels: halt on a jump outside RAM below 0xF0000000 under an
+    // HLE handler, and on a return to 0xFFFFFFFF (where HLE threads and the
+    // test harness end).  On other machines that is an ordinary address.
+    bool           halt_sentinels = false;
+    // All three on (a machine with these properties, e.g. the Xbox) or off
+    // (a generic CPU).
+    void set_machine_options(bool on) { ram_aliases = spin_fast_forward = halt_sentinels = on; }
     // Cycle time (GuestContext::cycle_time) unless the environment says
     // otherwise: XERMU_CYCLE_TIME=1 turns it on, =0 off.
     bool           cycle_time_default = false;
@@ -341,7 +355,7 @@ struct Executor {
     uint64_t countdown_skipped = 0;  // delay-loop iterations skipped (counted as run)
     uint64_t counter_loop_skipped = 0;  // counting-loop iterations fast-forwarded (counter_loop.hpp)
 
-    // Polling loops on a timer port (Xbox mode): an iteration that reads a
+    // Polling loops on a timer port (with spin_fast_forward): an iteration that reads a
     // pure port (add_pure_io_read: no side effects, a value that changes only
     // with the device clock) and comes back to the same state is repeated,
     // unchanged, until the next device tick; the run loop skips such
@@ -377,11 +391,11 @@ struct Executor {
     std::vector<std::pair<const uint8_t*, const uint8_t*>> mmio_thunks_;
 
     // Physical 0x80000000 and 0xF0000000 (+ RAM size) alias RAM even with
-    // paging off (Xbox HLE, which runs unpaged).  Not for LLE: the flash is
+    // paging off (HLE, which runs unpaged).  Not for LLE: the flash is
     // at 0xF0000000 there.  Set before init().
     bool unpaged_aliases = false;
     // Overlay [va, va + size) of one of those views onto RAM at ram_offset
-    // instead (Xbox HLE: its kernel image at 0x80010000).  All three must be
+    // instead (HLE: its kernel image at 0x80010000).  All three must be
     // 64 KB aligned (fastmem views), the range inside a view and RAM.  Set
     // before init(); returns false (and sets nothing) if the range is invalid.
     bool set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offset);
@@ -397,7 +411,7 @@ struct Executor {
     // needs unpaged_aliases.  False if invalid.
     bool set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset);
 
-    // Xbox HLE system memory: map the page at `va` in [SYSTEM_VA_BASE,
+    // HLE system memory: map the page at `va` in [SYSTEM_VA_BASE,
     // + SYSTEM_VA_SIZE) onto the RAM page `pa`, or unmap it.  What the
     // kernel's page tables do there; the HLE runs unpaged, so these pages
     // are reached through unpaged_alias: C paths, the JIT's resolve thunks
@@ -442,7 +456,7 @@ struct Executor {
             memcpy(e.phys + pa, &val, size);
         }
     }
-    // Xbox HLE paged user memory: map the page at `va` in [USER_PAGED_BASE,
+    // HLE paged user memory: map the page at `va` in [USER_PAGED_BASE,
     // + USER_PAGED_SIZE) onto the RAM page `pa`, or unmap it.  Reached like
     // the system region's pages (unpaged_alias, resolve thunks, the MMIO
     // region below); the table exists only once a page was mapped, so
@@ -800,7 +814,7 @@ struct Executor {
     // Returns true when all translations were dropped.
     bool process_pending_code_writes();
 
-    // Write watches on RAM pages (Xbox HLE: patches of its kernel image).
+    // Write watches on RAM pages (HLE: patches of its kernel image).
     // A store to a watched page, through any view and from any thread,
     // calls on_watched_write with its physical address and then completes;
     // the watch is armed again at the next trace boundary, so later stores

@@ -1,5 +1,5 @@
 #pragma once
-// Exact fast-forward of a register counting loop (Executor's Xbox spin
+// Exact fast-forward of a register counting loop (Executor's spin
 // heuristics).
 //
 // A loop qualifies only when one trace is the whole loop and the loop

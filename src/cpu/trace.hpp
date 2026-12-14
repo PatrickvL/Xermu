@@ -26,7 +26,7 @@ struct Trace {
     bool      self_check  = false;
     uint32_t  check_off   = 0;
     uint32_t  spill_pa    = ~0u;
-    // Xbox spin heuristics: evaluations in a row that found this loop
+    // Spin heuristics (Executor::spin_fast_forward): evaluations in a row that found this loop
     // computing (neither waiting nor a delay loop).  At COMPUTE_STREAK it
     // runs linked between evaluations (Executor::run).
     static constexpr uint8_t COMPUTE_STREAK = 4;

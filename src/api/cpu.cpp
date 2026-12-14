@@ -50,7 +50,9 @@ struct Cpu::Impl {
             throw std::invalid_argument("xermu: RAM size must be a multiple of 64 KB, at most 256 MB");
         exec.memory_mode = config.memory == xermu::MemoryMode::handlers
                          ? ::MemoryMode::handlers : ::MemoryMode::fastmem;
-        exec.xbox = config.xbox;
+        exec.ram_aliases       = config.ram_aliases || config.xbox;
+        exec.spin_fast_forward = config.spin_fast_forward || config.xbox;
+        exec.halt_sentinels    = config.halt_sentinels || config.xbox;
         exec.ram_size = config.ram_size;
         if (!exec.init(&mmio))
             throw std::runtime_error("xermu: could not set up guest memory or the code cache");

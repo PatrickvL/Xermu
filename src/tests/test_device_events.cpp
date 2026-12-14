@@ -4,6 +4,7 @@
 // due, and device workers run jobs in order, threaded or inline.
 
 #include "systems/microsoft/xbox/device_events.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -179,7 +180,7 @@ DeviceEventQueue* g_q = nullptr;
 DeviceTime g_now = 0;
 
 void test_run_loop() {
-    auto e = std::make_unique<Executor>();
+    auto e = make_test_executor();
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     e->ctx.gp[GP_ESP] = 0x8000;
     // l: mov eax, [0x3000] ; test eax, eax ; jz l ; hlt

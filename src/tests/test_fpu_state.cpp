@@ -3,6 +3,7 @@
 // scheduler does), without disturbing the host's floating-point state.
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -36,7 +37,7 @@ int main() {
         std::printf("  %-56s %s\n", what, ok ? "ok" : "FAIL");
         if (!ok) ++failures;
     };
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init()) { std::printf("init failed\n"); return 1; }
     Switch sw{exec.get(), {}, {}};
     exec->register_io(0x80, nullptr, port_write, &sw);

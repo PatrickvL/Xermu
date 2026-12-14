@@ -22,6 +22,7 @@
 #include "systems/microsoft/xbox/emu_thread.hpp"
 #ifdef XERMU_TEST_RENDERER_RESET
 #include "gpu/nv2a_vk_renderer.hpp"
+#include "test_executor.hpp"
 #endif
 
 #include <chrono>
@@ -54,7 +55,7 @@ struct CountingSink final : systems::xbox::AudioSink {
 };
 
 struct Machine {
-    std::unique_ptr<Executor> exec = std::make_unique<Executor>();
+    std::unique_ptr<Executor> exec = make_test_executor();
     std::unique_ptr<systems::xbox::XboxHardware> hw;
     Machine() { hw.reset(systems::xbox::xbox_setup(*exec, systems::xbox::XboxOptions{})); }
     ~Machine() {

@@ -297,7 +297,9 @@ struct XboxSystem {
     bool                      last_ran_keeps = false;   // it may run on (GPU wait)
     bool                      last_ran_raised = false;  // it is at DISPATCH_LEVEL or above: it runs on
 
-    XboxSystem() : exec(std::make_unique<Executor>()) {}
+    // The MCPX's RAM aliases, the spin fast-forward and the HLE halt
+    // sentinels (Executor::set_machine_options).
+    XboxSystem() : exec(std::make_unique<Executor>()) { exec->set_machine_options(true); }
 
     ~XboxSystem() { shutdown(); }
 

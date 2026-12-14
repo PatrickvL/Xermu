@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <iterator>
 #include "tools/temp_hdd.hpp"
+#include "test_executor.hpp"
 
 // ---------------------------------------------------------------------------
 // Stub MMIO
@@ -639,9 +640,9 @@ int main(int argc, char** argv) {
     }
 
     // ---- Flat binary test mode (non-XBE) ----
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (mem_handlers) exec->memory_mode = MemoryMode::handlers;
-    if (generic) exec->xbox = false;
+    if (generic) exec->set_machine_options(false);
     systems::xbox::XboxHardware* hw = nullptr;
     MmioMap stub_mmio;
 

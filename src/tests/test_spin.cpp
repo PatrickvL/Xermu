@@ -5,6 +5,7 @@
 // fast-forwarded past the work).
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -23,8 +24,8 @@ void check(bool ok, const char* what) {
 }
 
 std::unique_ptr<Executor> make() {
-    auto e = std::make_unique<Executor>();
-    e->xbox = true;
+    auto e = make_test_executor();
+    e->set_machine_options(true);
     e->hle_handler = hle_noop;
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     e->ctx.gp[GP_ESP] = 0x8000;

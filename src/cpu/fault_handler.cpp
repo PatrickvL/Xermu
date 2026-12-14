@@ -473,7 +473,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     }
 
     // Step 1b: SMC detection — write to a protected code page in RAM,
-    // through the RAM mapping or an alias of it (Xbox mirror).
+    // through the RAM mapping or an alias of it (the MCPX's RAM mirror).
     uint32_t guest_pa = vwin_pa != ~0u ? vwin_pa : phys_pa != ~0u ? phys_pa : (uint32_t)(fault_addr - base);
     if (info.is_write && vwin_pa == ~0u) {
         uint32_t ram_pa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);

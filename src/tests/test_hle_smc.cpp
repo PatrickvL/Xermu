@@ -13,6 +13,7 @@
 // XBE image), where phys is a host mapping of its own.
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/hle_kernel.hpp"
+#include "test_executor.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -52,7 +53,7 @@ static std::vector<uint8_t> loop_code(uint32_t imm) {
 enum class Writer { nt_read_file, device_thread };
 
 struct Rig {
-    std::unique_ptr<Executor> exec = std::make_unique<Executor>();
+    std::unique_ptr<Executor> exec = make_test_executor();
     std::unique_ptr<XbeHeap> heap = std::make_unique<XbeHeap>();
     Writer writer = Writer::nt_read_file;
     uint32_t file = 0;    // NtCreateFile handle of the overlay
@@ -101,7 +102,7 @@ static void run_case(MemoryMode mode, bool remap, Writer writer, const fsys::pat
     Rig r;
     Executor& e = *r.exec;
     e.memory_mode = mode;
-    e.xbox = true;
+    e.set_machine_options(true);
     e.unpaged_aliases = true;
     if (remap && !e.set_identity_remap(CODE, 0x20000, REMAP_RAM)) { check(false, "set_identity_remap"); return; }
     if (!e.init()) { check(false, "init"); return; }

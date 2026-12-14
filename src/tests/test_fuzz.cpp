@@ -27,6 +27,7 @@
 #include "log.hpp"
 #include "x64.hpp"
 #include "insn_dispatch.hpp"
+#include "test_executor.hpp"
 
 #include <Zydis/Zydis.h>
 #include <cinttypes>
@@ -862,14 +863,14 @@ uint32_t guest_pa(Mode m, uint32_t addr) {
 }
 
 struct Guest {
-    std::unique_ptr<Executor> owner = std::make_unique<Executor>();  // too big for the stack
+    std::unique_ptr<Executor> owner = make_test_executor();  // too big for the stack
     Executor& exec = *owner;
     Mode mode = Mode::fastmem;
     uint32_t hlt_eip = 0;  // address of the final HLT
 
     bool init(Mode m) {
         mode = m;
-        exec.xbox = false;
+        exec.set_machine_options(false);
         if (m == Mode::handlers) exec.memory_mode = MemoryMode::handlers;
         if (!exec.init()) return false;
         if (m == Mode::paging) {

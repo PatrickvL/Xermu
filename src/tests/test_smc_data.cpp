@@ -3,6 +3,7 @@
 // retranslate its traces, while a store into the code still does.
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -22,7 +23,7 @@ int main() {
         0xF4,                                       // 1024  hlt
     };
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto e = std::make_unique<Executor>();
+        auto e = make_test_executor();
         e->memory_mode = mode;
         if (!e->init()) { std::printf("init failed\n"); return 1; }
         e->load_guest(0x1000, code, sizeof code);

@@ -5,6 +5,7 @@
 // large pages.
 
 #include "cpu/executor.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -66,7 +67,7 @@ static bool test_no_paging() {
     printf("=== Test: block R/W without paging ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { fprintf(stderr, "init failed\n"); return false; }
 
     // Paging off (CR0.PG = 0).
@@ -99,7 +100,7 @@ static bool test_kernel_mirror() {
     printf("=== Test: block R/W with kernel-mirror paging ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { fprintf(stderr, "init failed\n"); return false; }
 
     setup_nboxkrnl_page_tables(exec->ram);
@@ -144,7 +145,7 @@ static bool test_page_boundary() {
     printf("=== Test: block R/W page-boundary crossing ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { fprintf(stderr, "init failed\n"); return false; }
 
     setup_nboxkrnl_page_tables(exec->ram);
@@ -185,7 +186,7 @@ static bool test_large_block() {
     printf("=== Test: large multi-page block R/W ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { fprintf(stderr, "init failed\n"); return false; }
 
     setup_nboxkrnl_page_tables(exec->ram);
@@ -226,7 +227,7 @@ static bool test_unmapped_fault() {
     printf("=== Test: block R/W returns false on unmapped VA ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { fprintf(stderr, "init failed\n"); return false; }
 
     setup_nboxkrnl_page_tables(exec->ram);

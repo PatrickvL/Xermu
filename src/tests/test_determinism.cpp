@@ -22,6 +22,7 @@
 
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "log.hpp"
+#include "test_executor.hpp"
 
 #include <chrono>
 #include <condition_variable>
@@ -47,7 +48,7 @@ struct Result {
 // `tlb_entries`: soft TLB entries in use (0 = all).
 Result run_once(const std::vector<uint8_t>& bin, MemoryMode mode, uint32_t tlb_entries = 0) {
     Result r;
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     exec->memory_mode = mode;
     if (tlb_entries) exec->tlb.set_entries(tlb_entries);
     systems::xbox::XboxOptions opts;
@@ -118,7 +119,7 @@ struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryM
 
 Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     Result r;
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     exec->memory_mode = v.mode;
     exec->code_cache_bytes = v.cache;
     exec->flush_every_builds = v.flush_every;

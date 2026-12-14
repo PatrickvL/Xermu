@@ -11,6 +11,7 @@
 #include "systems/microsoft/xbox/smbus.hpp"
 #include "systems/microsoft/xbox/eeprom.hpp"
 #include "cpu/executor.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -117,7 +118,7 @@ static bool test_keys_on_stack() {
     mmio.add(GUEST_RAM_SIZE, ~0u - GUEST_RAM_SIZE,
              stub_mmio_read, stub_mmio_write);
 
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
     // Set up page tables so VA→PA mapping works.

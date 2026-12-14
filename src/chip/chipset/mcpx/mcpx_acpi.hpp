@@ -1,5 +1,5 @@
 #pragma once
-// Xbox ACPI block of the MCPX (I/O base 0x8000): PM1a event and control
+// ACPI block of the MCPX (I/O base 0x8000): PM1a event and control
 // registers, the PM timer, GPE0 and the GPIO registers.
 //
 //   0x8000-0x8001  PM1a_STS (W1C; bit 0 TMR_STS)

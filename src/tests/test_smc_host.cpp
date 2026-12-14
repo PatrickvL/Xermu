@@ -7,6 +7,7 @@
 //   - a disc swap: tray open, AtaDevice::open_disc(new image), tray closed
 //     -> TRAY_STATE 0x60 and UNIT ATTENTION 28/00 once at the drive.
 #include "systems/microsoft/xbox/xbox_system.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -20,7 +21,7 @@ int g_failures = 0;
 using namespace systems::xbox;
 
 struct Machine {
-    std::unique_ptr<Executor> exec = std::make_unique<Executor>();
+    std::unique_ptr<Executor> exec = make_test_executor();
     std::unique_ptr<XboxHardware> hw;
     explicit Machine(uint8_t av_pack = chip::pic16lc_smc::AVPACK_HDTV) {
         XboxOptions opts;

@@ -12,6 +12,7 @@
 //     vblank and holds between them.
 // The ticks are driven by hand (hw_tick_callback), as the run loop does.
 #include "systems/microsoft/xbox/xbox_system.hpp"
+#include "test_executor.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -30,7 +31,7 @@ void check(bool ok, const char* what) {
 }
 
 struct Machine {
-    std::unique_ptr<Executor> exec = std::make_unique<Executor>();
+    std::unique_ptr<Executor> exec = make_test_executor();
     std::unique_ptr<systems::xbox::XboxHardware> hw;
     explicit Machine(systems::xbox::VideoStandard vs = systems::xbox::VideoStandard::Auto, bool pal60 = false) {
         systems::xbox::XboxOptions opts;

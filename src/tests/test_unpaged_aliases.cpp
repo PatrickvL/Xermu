@@ -7,6 +7,7 @@
 // pages mapped there (Executor::map_system_page).
 
 #include "executor.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -15,8 +16,8 @@
 int main() {
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
-        exec->xbox = true;
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         if (!exec->init()) { std::printf("init failed\n"); return 1; }
@@ -37,8 +38,8 @@ int main() {
         exec->destroy();
     }
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
-        exec->xbox = true;
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         exec->ram_size = 256u << 20;
@@ -67,9 +68,9 @@ int main() {
     // contiguous mapping too; an unmapped page floats; unmapping takes
     // effect.  Code without system pages has no table at all.
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
+        auto exec = make_test_executor();
         MmioMap mmio;
-        exec->xbox = true;
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         if (!exec->init(&mmio)) { std::printf("init (system region) failed\n"); return 1; }
@@ -105,9 +106,9 @@ int main() {
     // MmCreateKernelStack: Dead or Alive 3) takes the return address from
     // there and leaves EAX alone.
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        auto exec = std::make_unique<Executor>();
+        auto exec = make_test_executor();
         MmioMap mmio;
-        exec->xbox = true;
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         if (!exec->init(&mmio)) { std::printf("init (system stack) failed\n"); return 1; }
@@ -137,9 +138,9 @@ int main() {
     // from is taken off the window again (unhost_code_page).
     for (int variant = 0; variant < 3; ++variant) {
         const MemoryMode mode = variant == 1 ? MemoryMode::handlers : MemoryMode::fastmem;
-        auto exec = std::make_unique<Executor>();
+        auto exec = make_test_executor();
         MmioMap mmio;
-        exec->xbox = true;
+        exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         if (!exec->init(&mmio)) { std::printf("init (user range) failed\n"); return 1; }

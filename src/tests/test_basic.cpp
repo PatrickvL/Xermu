@@ -1,4 +1,5 @@
 #include "cpu/executor.hpp"
+#include "test_executor.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -74,7 +75,7 @@ static bool test_sum_loop() {
     printf("=== Test 1: Sum loop + fastmem round-trip ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x1000, test1_code, sizeof(test1_code)))
         return false;
 
@@ -142,7 +143,7 @@ static bool test_eflags_preservation() {
     printf("=== Test 2: EFLAGS preservation across memory dispatch ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x2000, test2_code, sizeof(test2_code)))
         return false;
 
@@ -206,7 +207,7 @@ static bool test_lea_push_pop() {
     printf("=== Test 3: LEA, PUSH imm, PUSH/POP regs, MOV [mem] imm ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x3000, test3_code, sizeof(test3_code)))
         return false;
 
@@ -277,7 +278,7 @@ static bool test_fpu_register_ops() {
     printf("=== Test 4: x87 register-only operations ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x4100, test4_code, sizeof(test4_code)))
         return false;
 
@@ -325,7 +326,7 @@ static bool test_fpu_memory_store() {
     printf("=== Test 5: x87 memory store (FISTP to RAM) ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x5000, test5_code, sizeof(test5_code)))
         return false;
 
@@ -380,7 +381,7 @@ static bool test_fxsave_host_xmm() {
     printf("=== Test 6: FXSAVE stores no host XMM8-15 ===\n");
 
     MmioMap mmio = make_mmio();
-    auto exec = std::make_unique<Executor>();
+    auto exec = make_test_executor();
     if (!setup_exec(*exec, mmio, 0x6000, test6_code, sizeof(test6_code)))
         return false;
     exec->load_guest(0x6020, test6_tail, sizeof(test6_tail));

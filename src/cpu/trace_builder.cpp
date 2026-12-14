@@ -327,7 +327,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.mem_handlers = ctx->mem_handlers;
     e.count_tlb_hits = ctx->stats != nullptr;
     e.link_back_edges = ctx->link_back_edges;
-    // Without loop linking (Xbox spin heuristics) the budget is 0: no use.
+    // Without loop linking (spin heuristics) the budget is 0: no use.
     e.indirect_exit   = ctx->link_back_edges ? ctx->indirect_exit : nullptr;
     e.trace_eip    = guest_eip;
     e.ram_size     = ctx->ram_size;

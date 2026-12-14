@@ -340,7 +340,7 @@ lc86_status cpu_new(uint64_t ramsize, cpu_t *&out, std::pair<fp_int, void *> int
     auto* cpu = new (std::nothrow) cpu_t;
     if (!cpu) return fail(lc86_status::no_memory, "Failed to allocate the cpu instance");
     cpu->exec.ram_size = uint32_t(ramsize);
-    cpu->exec.xbox     = false;  // no spin heuristics; aliases via mem_init_region_alias
+    cpu->exec.set_machine_options(false);  // no spin heuristics; aliases via mem_init_region_alias
     if (!cpu->exec.init(&cpu->mmio)) {
         delete cpu;
         return fail(lc86_status::no_memory, "Failed to set up guest memory or the code cache");
@@ -492,7 +492,7 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     const bool mem_handlers     = c.mem_handlers;
     const bool paged_fastmem    = c.paged_fastmem;
     const bool link_back_edges  = c.link_back_edges;
-    const bool xbox_aliases     = c.xbox_aliases;
+    const bool ram_aliases      = c.ram_aliases;
     GuestContext::IbtcEntry* const ibtc = c.ibtc;
     uint8_t* const indirect_exit = c.indirect_exit;
 
@@ -505,7 +505,7 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     c.mem_handlers    = mem_handlers;
     c.paged_fastmem   = paged_fastmem;
     c.link_back_edges = link_back_edges;
-    c.xbox_aliases    = xbox_aliases;
+    c.ram_aliases     = ram_aliases;
     c.ibtc            = ibtc;
     c.indirect_exit   = indirect_exit;
     c.bounce_pending  = false;
@@ -579,10 +579,10 @@ lc86_status mem_init_region_alias(cpu_t *cpu, addr_t alias_start, addr_t ori_sta
                                   uint64_t ori_size, bool) {
     if (ori_size == 0 || ori_size > 0x100000000ULL - alias_start)
         return fail(lc86_status::invalid_parameter, "Alias exceeds the address space");
-    // The Xbox RAM aliases also apply to page-walk results (RAM speed).
+    // The MCPX's RAM aliases also apply to page-walk results (RAM speed).
     if ((alias_start == CONTIGUOUS_MEMORY_BASE || alias_start == WRITE_COMBINED_BASE) &&
         ori_start == 0 && ori_size <= cpu->exec.ram_size)
-        cpu->exec.ctx.xbox_aliases = true;
+        cpu->exec.ctx.ram_aliases = true;
     if (cpu->exec.in_ram(alias_start, 1))
         return fail(lc86_status::not_supported, "Aliases cannot be placed inside RAM");
     auto region = std::make_unique<Region>(Region{alias_start, ori_size, false, {}, nullptr});

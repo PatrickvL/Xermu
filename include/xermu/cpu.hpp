@@ -76,9 +76,19 @@ struct Config {
     // Guest RAM at physical address 0: a multiple of 64 KB, at most 256 MB
     // (e.g. 64 or 128 MB for an Xbox).  Everything above it is MMIO.
     uint32_t   ram_size = 128u * 1024u * 1024u;
-    // Original Xbox behaviour: physical RAM aliases at 0x80000000 and
-    // 0xF0000000 in page walks, and spin-loop heuristics that fast-forward
-    // delay loops.  Leave off for any other machine.
+    // Machine properties and emulator options; leave them off for a
+    // generic CPU.
+    // The memory controller's RAM aliases (the MCPX's): RAM also at physical
+    // 0x80000000 and 0xF0000000 in page walks, and the 64 MB RAM mirror at
+    // 0x0C000000.
+    bool ram_aliases = false;
+    // Spin-loop heuristics that fast-forward delay and polling loops (speed).
+    bool spin_fast_forward = false;
+    // Halt on a return to 0xFFFFFFFF (and, under an HLE handler, on a jump
+    // outside RAM below 0xF0000000).
+    bool halt_sentinels = false;
+    // Deprecated: true turns on all three above (the original Xbox's
+    // settings).  Kept for source compatibility.
     bool xbox = false;
 };
 

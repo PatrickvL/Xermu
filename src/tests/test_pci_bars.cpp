@@ -15,6 +15,7 @@
 // Also the machine-level IDE timing option (XboxOptions::ide_timing):
 // accurate by default, instant when asked, accurate while online.
 #include "systems/microsoft/xbox/xbox_system.hpp"
+#include "test_executor.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -25,7 +26,7 @@ int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { std::printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
 struct Machine {
-    std::unique_ptr<Executor> exec = std::make_unique<Executor>();
+    std::unique_ptr<Executor> exec = make_test_executor();
     std::unique_ptr<systems::xbox::XboxHardware> hw;
     explicit Machine(systems::xbox::IdeTiming ide = systems::xbox::IdeTiming::Accurate) {
         systems::xbox::XboxOptions opts;

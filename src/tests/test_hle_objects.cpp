@@ -41,6 +41,7 @@ struct Kernel {
     uint32_t pops = 0;   // dwords the last call popped
 
     Kernel() {
+        exec.set_machine_options(true);
         exec.ram = exec.phys = ram.data();
         exec.ram_size = RAM_SIZE;
         exec.ctx.fs_base = FS_BASE;
