@@ -171,6 +171,17 @@ int main() {
         exec->run(0x7000, 1000);
         check(exec->ctx.gp[GP_EDX] == 0x22222222u && rd32(*exec, 0x5000) == 3 && exec->ctx.cr2 == 0x41002010u,
               "REP MOVS #PF", mode);
+
+        // A kernel call's buffer on a missing page: the #PF is raised at the
+        // call's stub (EIP - 7, as after its INT 20h), and the call runs
+        // again after the handler (a HLT here) with the page mapped.
+        const uint8_t hlt = 0xF4;
+        exec->load_guest(0x8000, &hlt, 1);
+        exec->ctx.eip = 0x8007;
+        const bool raised = xbe::hle_fault_in(*exec, 0x41003010, 0x20, true);
+        exec->run(exec->ctx.eip, 1000);
+        check(raised && exec->ctx.cr2 == 0x41003010u && exec->user_page_mapped(0x41003000u) &&
+              exec->ctx.eip == 0x8001 && !xbe::hle_fault_in(*exec, 0x41003010, 0x20, true), "kernel call fault-in", mode);
         exec->destroy();
     }
 

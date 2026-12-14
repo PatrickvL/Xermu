@@ -138,6 +138,26 @@ inline bool gok(Executor& exec, uint32_t va, uint32_t len) {
     if (!len) return unpaged_alias(exec.ctx, va) <= exec.ram_size;
     return for_each_span(exec, va, len, [](uint8_t*, uint32_t) { return true; });
 }
+// A buffer a kernel call is about to use, in the paged user range where the
+// title's own page-fault handler brings pages in (Fable's demand paging,
+// hle_paging.hpp): the first missing page takes its #PF at the call's stub,
+// as the kernel's access would, and the call runs again after the handler's
+// IRETD.  True if one was raised: the call returns at once, changing
+// nothing.  Adapted from xbased's nc_kernel_resident (native/kernel/kernel.c,
+// GPL-3.0-or-later).
+inline bool hle_fault_in(Executor& exec, uint32_t va, uint32_t len, bool write) {
+    if (!exec.hle_paging || !len) return false;
+    const uint32_t last = (va + len - 1) & ~0xFFFu;
+    for (uint32_t p = va & ~0xFFFu;; p += 0x1000) {
+        if (p - USER_PAGED_BASE < USER_PAGED_SIZE && !exec.user_page_mapped(p) &&
+            exec.hle_paging(exec.hle_paging_user, Executor::PAGE, p)) {
+            exec.ctx.cr2 = p < va ? va : p;
+            exec.deliver_interrupt(14, exec.ctx.eip - 7, true, write ? 2u : 0u);   // the stub: MOV EAX, ord; INT 20h
+            return true;
+        }
+        if (p == last) return false;
+    }
+}
 inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
     if (!gok(exec, va, len)) return false;
     auto* d = static_cast<uint8_t*>(dst);
@@ -2179,6 +2199,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset)
         bool is_read = ordinal == ORD_NtReadFile;
         uint32_t handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
+        if (hle_fault_in(exec, buf, len, is_read)) return true;
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
         const uint32_t fsb = exec.ctx.fs_base;
