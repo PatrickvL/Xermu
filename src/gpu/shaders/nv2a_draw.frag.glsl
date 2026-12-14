@@ -736,12 +736,9 @@ float bump_channel(uint input_stage, uint chan_bit, float c) {
 
 bool stage_enabled(uint t) { return (ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) != 0u; }
 
-void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
-    uint modes = dext(g_draw, EXT_SHADER_STAGES);
-    uint dotmaps = dext(g_draw, EXT_DOT_MAPPING);
-    uint inputs = dext(g_draw, EXT_STAGE_INPUT);
-    float dots[4] = float[4](0.0, 0.0, 0.0, 0.0);
-    [[dont_unroll]] for (uint t = 0u; t < 4u; t++) {
+void texture_stage(uint t, uint modes, uint dotmaps, uint inputs, vec4 tc[4], inout vec4 tex[4],
+                   inout float dots[4]) {
+    {
         uint mode = (modes >> (t * 5u)) & 0x1Fu;
         uint in_stage = t == 0u ? 0u : t == 1u ? 0u : t == 2u ? (inputs >> 16) & 3u : (inputs >> 20) & 3u;
         in_stage = min(in_stage, t == 0u ? 0u : t - 1u);
@@ -872,6 +869,26 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             (ds(g_draw, DS_TEX_CONTROL0 + t) & 4u) != 0u && r.a == 0.0)
             g_clip_kill = true;
         tex[t] = r;
+    }
+}
+
+void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
+    uint modes = dext(g_draw, EXT_SHADER_STAGES);
+    uint dotmaps = dext(g_draw, EXT_DOT_MAPPING);
+    uint inputs = dext(g_draw, EXT_STAGE_INPUT);
+    float dots[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    // A specialised shader (no generic stage word) unrolls the stages, each
+    // with its own class (tk_stage()); a generic stage keeps the one loop
+    // body: four copies of the generic sample path would take the driver's
+    // compiler too long.
+    if (TK_WORD[0] != 0u && TK_WORD[1] != 0u && TK_WORD[2] != 0u && TK_WORD[3] != 0u) {
+        tk_stage(0u); texture_stage(0u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(1u); texture_stage(1u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(2u); texture_stage(2u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(3u); texture_stage(3u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_setup();
+    } else {
+        [[dont_unroll]] for (uint t = 0u; t < 4u; t++) texture_stage(t, modes, dotmaps, inputs, tc, tex, dots);
     }
 }
 

@@ -98,8 +98,10 @@ bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
 bool TK_HAS_HOST = false, TK_HAS_NONHOST = true;
 uint TK_WORD[4] = uint[4](0u, 0u, 0u, 0u);
 #ifndef NV2A_TEXCACHE_DECODE
-void tk_setup() {
-    uint w[4] = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
+// The flags for the stage words w (tk_setup(): the draw's four; tk_stage():
+// one stage's, the others off).
+void tk_set(uint w[4]) {
+    TK_WORD = w;
     uint modes = 0u, fmts = 0u, filts = 0u, flags = 0u;
     bool host = false, nonhost = false;
     [[unroll]] for (uint t = 0u; t < 4u; t++) {
@@ -140,7 +142,16 @@ void tk_setup() {
         TK_HAS_DEPTH        = false;
         TK_HAS_WIDE16       = false;
     }
-    TK_WORD = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
+}
+void tk_setup() { tk_set(uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3)); }
+// Stage t's own class: the stages of a specialised shader unrolled, each
+// compiles only the parts its word needs (fewer live registers than one
+// loop body that takes every stage's parts).
+CONST uint TK_WORD_OFF = TK_MODE_OFF | (TK_FMT_NONE << TK_FMT_SHIFT) | (TK_FILT_POINT << TK_FILT_SHIFT);
+void tk_stage(uint t) {
+    uint w[4] = uint[4](TK_WORD_OFF, TK_WORD_OFF, TK_WORD_OFF, TK_WORD_OFF);
+    w[t] = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3)[t];
+    tk_set(w);
 }
 #endif
 
