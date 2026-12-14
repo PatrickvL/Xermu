@@ -2387,28 +2387,28 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
         const uint32_t buf_id = (control >> 5) & 0xF;
         const uint32_t format = (control >> 10) & 7;
 
-        uint32_t item_size = 4, item_mask = 0xFFFFFFFFu;
+        // 24-bit words in 32 bits: format 2 in the high three bytes, format 6
+        // in the low three (snd_rings: C04080h goes out as bytes 00 40 80 C0
+        // and 40 80 C0 00).
+        uint32_t item_size = 4, item_mask = 0xFFFFFFFFu, item_shift = 0;
         switch (format) {
         case 1: item_size = 2; item_mask = 0xFFFF; break;        // 16-bit
-        case 2: case 6: item_mask = dsp56k::kMask24; break;      // 24-bit in 32
+        case 2: item_mask = dsp56k::kMask24; item_shift = 8; break;
+        case 6: item_mask = dsp56k::kMask24; break;
         default:
             if (dsp56k::warn_ok(c))
                 xlog::print(xlog::Level::warning, "[%s] DMA format %u not handled\n", c.name, format);
             break;
         }
-        // A circular scratch ring in whole items only (best guess, untested
-        // on hardware): base, offset and ring size lose their sub-item bits,
-        // so an item never splits across the wrap.  Byte-exact, a ring of
-        // 2 mod 4 bytes would shift every later item by 16 bits at each
-        // wrap; another emulator's author reports DirectSound reverb rings
-        // like that (size 0x31AC2, base 0x7A02B) and static noise until
-        // masking so.  The titles we traced use aligned rings only.
+        // A circular scratch ring in whole dwords, whatever the format: base
+        // and start offset lose their low two bits, the size (d6, size - 1)
+        // rounds up to a dword, (d6 | 3) + 1 (Emusyne hardware research,
+        // raddad772: snd_rings, unaligned bases and offsets and sizes 1-13h
+        // in formats 1, 2 and 6).
         if (buf_id == 0xE) {
-            const uint32_t align = ~(item_size - 1);
-            scratch_base &= align;
-            scratch_off &= align;
-            scratch_size &= align;
-            if (scratch_size == 0) scratch_size = item_size;
+            scratch_base &= ~3u;
+            scratch_off &= ~3u;
+            scratch_size = (w[6] | 3u) + 1;
         }
         uint32_t mspace, maddr;
         if (!map(dsp_addr, mspace, maddr)) {
@@ -2431,14 +2431,17 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
             if (buf_id <= 3) {
                 if (d.fifo_rw) d.fifo_rw(d.host, buf, buf_id, len, dir);
             } else if (buf_id == 0xE) {                           // circular scratch
+                // The offset wraps to 0 when it reaches the size; one that
+                // starts past it runs on and never wraps (snd_rings: d4
+                // 101h in a ring of 100h ends at 120h).
                 uint32_t done = 0;
-                if (scratch_off >= scratch_size) scratch_off = 0;
                 while (done < len) {
-                    const uint32_t chunk = std::min(len - done, scratch_size - scratch_off);
+                    const uint32_t left = len - done;
+                    const uint32_t chunk = scratch_off < scratch_size ? std::min(left, scratch_size - scratch_off) : left;
                     if (d.scratch_rw) d.scratch_rw(d.host, buf + done, scratch_base + scratch_off, chunk, dir);
                     done += chunk;
                     scratch_off += chunk;
-                    if (scratch_off >= scratch_size) scratch_off = 0;
+                    if (scratch_off == scratch_size) scratch_off = 0;
                 }
             } else if (buf_id == 0xF) {
                 if (d.scratch_rw) d.scratch_rw(d.host, buf, scratch_base + scratch_off, len, dir);
@@ -2472,13 +2475,20 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
             }
             if (d.dma_trace)
                 d.dma_trace(d.host, buf_id, dsp_addr, scratch_base, scratch_off, scratch_size, item_size, buf, len);
+            if (item_shift)   // (the trace takes the words as the DSP has them)
+                for (uint32_t i = 0; i < words; ++i) {
+                    uint32_t v;
+                    memcpy(&v, buf + i * 4, 4);
+                    v <<= item_shift;
+                    memcpy(buf + i * 4, &v, 4);
+                }
             transfer(true);
         } else {
             transfer(false);
             for (uint32_t i = 0; i < words; ++i) {
                 uint32_t v;
                 if (item_size == 2) { uint16_t h; memcpy(&h, buf + i * 2, 2); v = (uint32_t)h << 8; }
-                else { memcpy(&v, buf + i * 4, 4); v &= item_mask; }
+                else { memcpy(&v, buf + i * 4, 4); v = (v >> item_shift) & item_mask; }
                 if (direct) direct[i] = v & dsp56k::kMask24;
                 else dsp56k::mem_write(c, mspace, maddr + i, v);
             }

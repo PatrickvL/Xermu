@@ -1902,11 +1902,14 @@ inline void apu_frame_run(ApuState& apu) {
 // Write a frame's logged DMA writes to guest RAM (CPU thread, at the
 // commit).  Output FIFO data goes where the FIFO's current pointer is now,
 // through the FIFO scatter-gather table now, and advances the pointer.
+inline void apu_dma_log_phys(ApuState& apu, const ApuDmaLog& log, const ApuDmaLog::Entry& e) {
+    if (apu.ram && e.pa <= apu.ram_size && apu.ram_size - e.pa >= e.len) memcpy(apu.ram + e.pa, log.data.data() + e.off, e.len);
+}
 inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
     for (const ApuDmaLog::Entry& e : log.entries) {
         const uint8_t* p = log.data.data() + e.off;
         if (e.kind == ApuDmaLog::kPhys) {   // (in RAM: checked when logged)
-            if (apu.ram && e.pa <= apu.ram_size && apu.ram_size - e.pa >= e.len) memcpy(apu.ram + e.pa, p, e.len);
+            apu_dma_log_phys(apu, log, e);
             continue;
         }
         const bool gp = e.kind == ApuDmaLog::kGpFifo;
@@ -1930,6 +1933,24 @@ inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
         }
         curreg = (curreg & ~papu::FIFO_VALUE) | cur;
     }
+}
+
+// A CPU access to the GP's or EP's window (CPU thread): the frame job is
+// done first, and what its DMA wrote to scratch memory is in guest memory
+// now, not at the frame's commit: a CPU that sees a DSP program done (its
+// memories through the window) finds its scratch written, as on hardware
+// (Emusyne hardware research, raddad772: snd_rings, rings in circular
+// scratch read right after the program).  FIFO writes still wait for the
+// commit (see ApuDmaLog).  The same in threaded and inline runs: both
+// wait for the job here.
+inline void apu_dsp_window_sync(ApuState& apu) {
+    apu_wait_frame_job(apu);
+    if (!apu.frame_in_flight) return;
+    for (ApuDmaLog::Entry& e : apu.job.dma_log.entries)
+        if (e.kind == ApuDmaLog::kPhys && e.len) {
+            apu_dma_log_phys(apu, apu.job.dma_log, e);
+            e.len = 0;   // written
+        }
 }
 
 // The frame's results (CPU thread).  A FIFO pointer the CPU wrote while the
@@ -2132,11 +2153,11 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     }
 
     if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE) {
-        apu_wait_frame_job(*apu);   // the GP's memories: as the frame left them
+        apu_dsp_window_sync(*apu);   // the GP's memories: as the frame left them
         return apu_gp_read(*apu, off - papu::GP_BASE);
     }
     if (off >= papu::EP_BASE && off < papu::EP_BASE + papu::GP_SIZE) {
-        apu_wait_frame_job(*apu);   // the EP's memories: as the frame left them
+        apu_dsp_window_sync(*apu);   // the EP's memories: as the frame left them
         return apu_ep_read(*apu, off - papu::EP_BASE);
     }
 
@@ -2171,14 +2192,14 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     }
 
     if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE) {
-        apu_wait_frame_job(*apu);
+        apu_dsp_window_sync(*apu);
         const uint32_t goff = off - papu::GP_BASE;
         if (goff >= papu::DSP_CTL) apu_gp_ctl_write(*apu, goff, val);
         else apu_gp_write(*apu, goff, val);
         return;
     }
     if (off >= papu::EP_BASE && off < papu::EP_BASE + papu::GP_SIZE) {
-        apu_wait_frame_job(*apu);
+        apu_dsp_window_sync(*apu);
         apu_ep_write(*apu, off - papu::EP_BASE, val);
         return;
     }

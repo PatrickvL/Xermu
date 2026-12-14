@@ -833,6 +833,7 @@ static void test_glue() {
     memset(g_scratch, 0, sizeof(g_scratch));
 
     // Scratch -> X:$200, four 24-bit words, then X:$200 -> scratch $40.
+    // Format 2 keeps a word in the high three bytes of 32 bits (snd_rings).
     for (uint32_t i = 0; i < 4; ++i) {
         const uint32_t v = 0xAA000000u | (0x111111u * (i + 1));
         memcpy(g_scratch + 0x10 + i * 4, &v, 4);
@@ -841,7 +842,7 @@ static void test_glue() {
     for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = desc[i];
     mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
     mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
-    CHECK(d->core.xmem[0x200] == 0x111111 && d->core.xmem[0x203] == 0x444444,
+    CHECK(d->core.xmem[0x200] == 0xAA1111 && d->core.xmem[0x203] == 0xAA4444,
           "dma read X:200=%06X X:203=%06X", d->core.xmem[0x200], d->core.xmem[0x203]);
     CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegIrq) & mcpx_dsp::kIrqDmaEol, "dma eol flag");
     CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaControl) & mcpx_dsp::kDmaRunning, "dma running");
@@ -852,7 +853,7 @@ static void test_glue() {
     mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
     uint32_t w;
     memcpy(&w, g_scratch + 0x4C, 4);
-    CHECK(w == 0x444444, "dma write scratch[4C]=%08X", w);
+    CHECK(w == 0xAA444400, "dma write scratch[4C]=%08X", w);
 
     // Interleaved, 16-bit, DSP -> scratch: 2 channels of 3 words each at
     // X:$300 (channel-major) go out frame by frame (L R L R L R), the top
@@ -880,10 +881,9 @@ static void test_glue() {
         CHECK(ok, "interleaved 16-bit DMA from %s", src < mcpx_dsp::kDmaYBase ? "X" : "P");
     }
 
-    // Circular scratch in whole items (best guess): a ring given as base
-    // $1002, 30 bytes (2 mod 4) holds 7 words at $1000; ten words written
-    // from offset 0 wrap without splitting one, the offset written back is
-    // 3 words.
+    // Circular scratch in whole dwords (snd_rings): a ring given as base
+    // $1002, 30 bytes holds 8 words at $1000 (size (29 | 3) + 1); ten words
+    // written from offset 0 wrap, the offset written back is 2 words.
     {
         memset(g_scratch + 0x1000, 0, 0x40);
         for (uint32_t i = 0; i < 10; ++i) d->core.xmem[0x400 + i] = 0x010101u * (i + 1);
@@ -892,14 +892,14 @@ static void test_glue() {
         for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = cdesc[i];
         mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
         mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
-        const uint32_t want[8] = {0x080808, 0x090909, 0x0A0A0A, 0x040404, 0x050505, 0x060606, 0x070707, 0};
+        const uint32_t want[9] = {0x090909, 0x0A0A0A, 0x030303, 0x040404, 0x050505, 0x060606, 0x070707, 0x080808, 0};
         bool ok = true;
-        for (uint32_t i = 0; i < 8; ++i) {
+        for (uint32_t i = 0; i < 9; ++i) {
             uint32_t v;
             memcpy(&v, g_scratch + 0x1000 + i * 4, 4);
-            ok &= v == want[i];
+            ok &= v == want[i] << 8;
         }
-        CHECK(ok && d->core.xmem[0x104] == 12, "circular ring in whole words, offset %X", d->core.xmem[0x104]);
+        CHECK(ok && d->core.xmem[0x104] == 8, "circular ring in whole dwords, offset %X", d->core.xmem[0x104]);
     }
 
     // Bootstrap: a program in scratch at offset 0 runs from P:0.  It waits
@@ -1220,12 +1220,12 @@ static void test_fifo_moved_in_flight() {
         while (rig.now < 600) rig.tick();
         rig.reg_w(papu::GPOFCUR0, 0x80);
         while (rig.now < 955) rig.tick();
-        CHECK(rig.r32(kGpfPages + 0x80) == 1 && rig.r32(kGpfPages + 0x00) == 0 &&
+        CHECK(rig.r32(kGpfPages + 0x80) == 0x100 && rig.r32(kGpfPages + 0x00) == 0 &&
                   rig.apu->reg(papu::GPOFCUR0) == 0x90,
               "%s: frame output at the moved FIFO position: [80]=%X [00]=%X cur=%X",
               threaded ? "threaded" : "inline", rig.r32(kGpfPages + 0x80), rig.r32(kGpfPages + 0x00),
               rig.apu->reg(papu::GPOFCUR0));
-        CHECK(rig.r32(kGpsPages + 0x810) == 1, "%s: scratch write at the commit: %X",
+        CHECK(rig.r32(kGpsPages + 0x810) == 0x100, "%s: scratch write at the commit: %X",
               threaded ? "threaded" : "inline", rig.r32(kGpsPages + 0x810));
     }
 }
@@ -1377,7 +1377,7 @@ static void test_reverb_send() {
         }
         uint32_t bad = 0, first_bad = 0;
         for (uint32_t i = 0; i < n; ++i) {
-            const int32_t got = s24(rig.r32(kGpfPages + i * 4));
+            const int32_t got = s24(rig.r32(kGpfPages + i * 4) >> 8);   // format 2: high three bytes
             out[threaded].push_back(got);
             if (got != want[i] && !bad++) first_bad = i;
         }
