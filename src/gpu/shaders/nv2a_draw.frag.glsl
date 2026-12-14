@@ -59,7 +59,7 @@ layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
 layout(location = 11) noperspective in float v_zn;
-layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope (vertex shader)
+layout(location = 12) flat in float v_wslope;   // polygon offset slope of the triangle (vertex shader), -1: none
 layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
@@ -1183,10 +1183,10 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
 
 // Polygon offset: SET_POLYGON_OFFSET_BIAS + _SCALE_FACTOR × the depth slope
 // (the larger of |dz/dx| and |dz/dy|, zeta units per surface pixel), for
-// polygons whose fill mode has its SET_POLY_OFFSET_*_ENABLE set.  With
-// w-buffering the slope is constant per triangle (v_wslope, see
-// w_offset_slope() in the vertex shader; fill modes: that of 1/w scaled
-// by w², as xemu).  Points and lines take no offset.  Called in uniform
+// polygons whose fill mode has its SET_POLY_OFFSET_*_ENABLE set.  Filled
+// triangles take the slope of their plane (v_wslope, vertex shader: zslope,
+// and w_offset_slope() with w-buffering); fill modes the derivatives (with
+// w-buffering that of 1/w scaled by w², as xemu).  Points and lines take no offset.  Called in uniform
 // control flow (derivatives).
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
@@ -1198,7 +1198,7 @@ float polygon_offset(uint prim, uint control0) {
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
     if (wbuf) slope /= frag_rw() * frag_rw();
     if (prim <= 4u || en == 0u) return 0.0;
-    if (wbuf && pmode == 0x1B02u) slope = v_wslope;
+    if (pmode == 0x1B02u && (wbuf || v_wslope >= 0.0)) slope = max(v_wslope, 0.0);   // (the triangle's, vertex shader)
     return uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_BIAS)) + uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR)) * slope;
 }
 

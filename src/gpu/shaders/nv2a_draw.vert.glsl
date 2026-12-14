@@ -38,7 +38,7 @@ layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
-layout(location = 12) flat out float v_wslope;   // w-buffer polygon offset slope (see w_offset_slope)
+layout(location = 12) flat out float v_wslope;   // polygon offset slope of the triangle (w_offset_slope, zslope), -1: none
 // Exact depth (see main): the triangle's reference z, floored, in zeta
 // units (flat, the same at all three vertices) and the vertex's z minus it
 // (small, so interpolating it keeps the fraction).  v_zok: 1 when used.
@@ -364,6 +364,13 @@ void main() {
     bool wslope = prim >= 5u && !fill_line && !fill_point &&
                   (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
                   vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
+    // Z-buffer polygon offset: the slope from the triangle's plane, exact
+    // where derivatives of the interpolated depth are not (a ramp of 100
+    // units a pixel under factor -1 stores 150 - 100 = 50, not 49: Emusyne
+    // hardware research, raddad772, probe off_ends).
+    bool zslope = prim >= 5u && !fill_line && !fill_point &&
+                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) == 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
+                  vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;
     // Exact depth with a fixed-point z-buffer: fp32 interpolation of a
     // zeta-unit z near 2^24 cannot keep the fraction that the floor needs
     // (W buffering ZBuf24* pages one LSB low).  The triangle's first list
@@ -385,7 +392,7 @@ void main() {
                    (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
-    if ((near_far || wslope || psmooth) && prim >= 5u && !fill_line && !fill_point) {
+    if ((near_far || wslope || zslope || psmooth) && prim >= 5u && !fill_line && !fill_point) {
         tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
         tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
         extra = 2u;
@@ -624,7 +631,7 @@ void main() {
                 : persp ? vec4(ndc * w, w) : vec4(ndc, 1.0);
     v_rw = 1.0 / w;
     v_zn = zn;
-    v_wslope = 0.0;
+    v_wslope = -1.0;   // (no triangle slope: derivatives)
     float zref = k == 0u || zpoint ? zown : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
     v_zok = (zexact || zpoint) && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
     v_zhi = floor(zref);
@@ -640,6 +647,13 @@ void main() {
     if (wslope) {
         vec2 tp[3] = vec2[3](screen.xy * aa, tri_s0.xy * aa, tri_s1.xy * aa);
         v_wslope = w_offset_slope(tp, vec3(w, clamp_away_zero_inf(tri_s0.w), clamp_away_zero_inf(tri_s1.w)));
+    }
+    if (zslope && extra == 2u) {
+        vec2 e1 = (tri_s0.xy - screen.xy) * aa, e2 = (tri_s1.xy - screen.xy) * aa;
+        float dz1 = tri_s0.z - screen.z, dz2 = tri_s1.z - screen.z;
+        float det = e1.x * e2.y - e2.x * e1.y;
+        vec2 g = det != 0.0 ? vec2(dz1 * e2.y - dz2 * e1.y, dz2 * e1.x - dz1 * e2.x) / det : vec2(0.0);
+        v_wslope = all(lessThan(abs(g), vec2(1e30))) ? max(abs(g.x), abs(g.y)) : 0.0;
     }
 
     SPECULAR_OUTPUTS(program);
