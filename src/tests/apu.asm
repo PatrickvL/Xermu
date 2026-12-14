@@ -79,7 +79,7 @@ NV_PAPU_EPOFEND0  equ APU + 0x4028
 ; === 3. FECTL write/read ===
     mov dword [NV_PAPU_FECTL], 0x00000001
     mov eax, [NV_PAPU_FECTL]
-    ASSERT_EQ eax, 0x00000001
+    ASSERT_EQ eax, 0x00070001       ; bits 18:16 read as ones (hardware probe)
 
 ; === 4. FESTATE = 0 (idle) on init ===
     mov eax, [NV_PAPU_FESTATE]
