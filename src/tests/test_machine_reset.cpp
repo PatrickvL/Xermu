@@ -22,8 +22,8 @@
 #include "systems/microsoft/xbox/emu_thread.hpp"
 #ifdef XERMU_TEST_RENDERER_RESET
 #include "gpu/nv2a_vk_renderer.hpp"
-#include "test_executor.hpp"
 #endif
+#include "test_executor.hpp"
 
 #include <chrono>
 #include <cstdio>
