@@ -16,6 +16,12 @@
 #endif
 
 namespace systems::inline microsoft::xbox {
+// GLSL's `precise` (no contraction): C++ does not contract across the
+// statements it marks (the shared sources keep one operation each).
+#ifndef precise
+#define precise
+#endif
+
 namespace glsl {
 
 using uint = uint32_t;

@@ -49,6 +49,21 @@ int main() {
         if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", static_cast<float>(k), -1.0f);
         if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", static_cast<float>(k), -1.0f);
     }
+    // nv_rcp_rz: 1 / q rounded toward zero, against the double quotient.
+    {
+        uint32_t seed = 12345u, wrong = 0;
+        for (int k = 0; k < 200000; ++k) {
+            seed = seed * 1664525u + 1013904223u;
+            const float q = (k < 1000) ? static_cast<float>(k + 1) : std::ldexp(1.0f + static_cast<float>(seed >> 9) / 8388608.0f, static_cast<int>(seed % 40u) - 20) * ((seed & 1u) ? -1.0f : 1.0f);
+            const double exact = 1.0 / static_cast<double>(q);
+            float want = static_cast<float>(exact);                       // nearest
+            if (std::fabs(static_cast<double>(want)) > std::fabs(exact)) want = std::nextafter(want, 0.0f);
+            if (c.nv_rcp_rz(q) != want) ++wrong;
+        }
+        check("rcp_rz mismatches", static_cast<float>(wrong), 0.0f);
+        // tx_shadow: r = 3000, q = 3 -> 999.99994 (floored 999)
+        check("3000 * rcp_rz(3) < 1000", 3000.0f * c.nv_rcp_rz(3.0f) < 1000.0f ? 1.0f : 0.0f, 1.0f);
+    }
     // Logic ops (probe px_r16): source 33CCCCCC over 0FAAAAAA on A8R8G8B8,
     // CE79 over A514 on R5G6B5, ops 1500-150F.
     {

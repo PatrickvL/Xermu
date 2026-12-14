@@ -134,6 +134,23 @@ vec4 wide16_values(vec4 c) {
 // has the value nv_u8(b), whose colour key byte uint(v * 255 + 0.5) and
 // filter byte round(v * 255) are both b (test_nv2a_texdecode, every byte),
 // so the bytes skip the conversion to float and back.
+// A depth texel d against the reference (SET_SHADOW_DEPTH_FUNC: d FUNC r).
+vec4 shadow_compare(float d) {
+    float r = g_tex.shadow_r;
+    bool pass;
+    switch (g_tex.shadow_func & 7u) {
+    case 0u: pass = false; break;
+    case 1u: pass = d < r; break;
+    case 2u: pass = d == r; break;
+    case 3u: pass = d <= r; break;
+    case 4u: pass = d > r; break;
+    case 5u: pass = d != r; break;
+    case 6u: pass = d >= r; break;
+    default: pass = true; break;
+    }
+    return vec4(pass ? 1.0 : 0.0);
+}
+
 vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s, bool want_bytes, out uvec4 ob) {
     uvec4 cb;
     vec4 c;
@@ -167,21 +184,7 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s, bool want_bytes, out uvec
             else g_tex.ckey_hit = true;
         }
     }
-    if (TK_HAS_DEPTH && g_tex.shadow) {
-        float d = c.r, r = g_tex.shadow_r;
-        bool pass;
-        switch (g_tex.shadow_func & 7u) {
-        case 0u: pass = false; break;
-        case 1u: pass = d < r; break;
-        case 2u: pass = d == r; break;
-        case 3u: pass = d <= r; break;
-        case 4u: pass = d > r; break;
-        case 5u: pass = d != r; break;
-        case 6u: pass = d >= r; break;
-        default: pass = true; break;
-        }
-        return vec4(pass ? 1.0 : 0.0);
-    }
+    if (TK_HAS_DEPTH && g_tex.shadow) return shadow_compare(c.r);
     uint sm = g_tex.signed_mask;
     if (TK_HAS_WIDE16 && g_tex.wide16) return wide16_values(c);
     // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
@@ -501,7 +504,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
-    g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dmax) : 0.0;
+    // r / q is r times 1 / q rounded toward zero (nv_rcp_rz).
+    float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * nv_rcp_rz(tc.w) : tc.z;
+    g_tex.shadow_r = mode == 2u ? clamp(rq, 0.0, dmax) : 0.0;
     // The reference is compared at the depth format's precision: truncated
     // to an integer, or for the float formats to the stored encoding (as
     // the zeta write, zeta_float_encode()).  (Golden: Texture shadow

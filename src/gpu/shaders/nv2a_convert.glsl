@@ -55,3 +55,29 @@ uint nv_logic_op(uint n, uint s, uint d, uint bits) {
     r &= (1u << bits) - 1u;
     return (r << sh) | (r >> (bits - sh));
 }
+
+// The sign of a b - 1, exactly (Dekker's product: a b = p + err with both
+// floats; the halves are 12 bits, their products exact).  For a b near 1.
+float nv_prod_minus_1(float a, float b) {
+    precise float ca = 4097.0f * a, ah = ca - (ca - a), al = a - ah;
+    precise float cb = 4097.0f * b, bh = cb - (cb - b), bl = b - bh;
+    precise float p = a * b;
+    precise float err = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    precise float d = (p - 1.0f) + err;
+    return d;
+}
+
+// 1 / q rounded toward zero (fp32): the largest |x| with |x q| <= 1.  The
+// shadow reference is r times it, so r = 3000, q = 3 gives 999.99994,
+// floored 999, not 1000 (Emusyne hardware research, raddad772: probe
+// tx_shadow "1000 by 1/16 q 3": EQUAL passes from 1000 + 1/16 to 1001).
+// (The division is only within a few ulps on Vulkan: corrected both ways.)
+float nv_rcp_rz(float q) {
+    float aq = abs(q);
+    if (aq == 0.0f || aq > 1.0e30f || aq < 1.0e-30f) return 1.0f / q;
+    float r = 1.0f / aq;
+    for (int i = 0; i < 4 && nv_prod_minus_1(r, aq) > 0.0f; ++i) r = uintBitsToFloat(floatBitsToUint(r) - 1u);
+    for (int i = 0; i < 4 && nv_prod_minus_1(uintBitsToFloat(floatBitsToUint(r) + 1u), aq) <= 0.0f; ++i)
+        r = uintBitsToFloat(floatBitsToUint(r) + 1u);
+    return q < 0.0f ? -r : r;
+}
