@@ -161,7 +161,7 @@ it.
 | Window clip | 2497e2d7c4, 910dadc5ab, ebcc77c6c8, 989dbcc76d | Up to 8 window-clip rectangles (inclusive min [11:0], max [27:16]), inclusive or exclusive (`SET_WINDOW_CLIP_TYPE`); writing rectangle i sets i..7 | a | Window clip (8 → 92/92 match) |
 | Surface clip as scissor | 860bccb722 | The clip origin applies | a: stores only inside the clip rectangle | surface_clip (likely) |
 | Line / polygon smoothing | a34cab69dd | AA lines and polygons | **b** (low) | antialiasing (likely) |
-| SET_SMOOTHING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage / multisample control | **b**: golden suite Smoothing_control (22 pages) matches on 19; the 3 MultisampleEdges pages mismatch | smoothing_tests.cpp |
+| SET_SMOOTHING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage / multisample control | **b**: golden suite Smoothing_control (22 pages): sample points of anti-aliased triangles fitted exactly (MultisampleEdges); Xermu matches the MS rows of SQUARE_OFFSET_4 / CENTER_1, the CENTER_CORNER_2 corner sample and the multisample-off rows are held (cost), the NoMS PS row (polygon smoothing) differs | smoothing_tests.cpp |
 | Empty BEGIN/END | 546fe068de, 3eff3370f6 | No-op | a | degenerate_begin_end_tests.cpp |
 
 ### Depth, stencil, zeta
@@ -279,8 +279,10 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     Test: `three_d_primitive_tests.cpp` (ProjAdjacentGeometry_*) and w_param.
 14. **Missing raster features.** Flat shading, the LINE / POINT fill modes
     and window clip are done (Shade model, Window clip). Left: line and
-    polygon smoothing. SET_SMOOTHING_CONTROL (0x1D7C) is implemented; 3 of its
-    22 golden pages (MultisampleEdges) still mismatch hardware.
+    polygon smoothing. SET_SMOOTHING_CONTROL (0x1D7C) is implemented; its
+    MultisampleEdges pages match on CENTER_1 and SQUARE_OFFSET_4 with
+    multisample on. CENTER_CORNER_2's corner sample and the multisample-off
+    rows are held for cost, and the polygon smoothing row (NoMS PS) differs.
 15. **Smaller format and surface gaps.** *(Done.)* YUV textures 0x24 / 0x25,
     B8 and G8B8 render targets, the scanout gamma ramp, invalid depth
     functions; also A8 and YB16YA16 texels (Texture format).
@@ -496,18 +498,64 @@ compares section by section (differing lines main -> this change).
   point-sprite coordinate blue channel (px_r15); interpolated vertex colour
   precision (px_c1_input, px_c5 vertex-alpha rows).
 
+### Anti-aliased sample points (Smoothing_control MultisampleEdges)
+
+Fitted against the hardware images, sample by sample, with the vertices on the
+1/16 pixel grid (floor, as `nv2a_xform.glsl` already snaps them). Every sample of
+the MS, NoMS and MS PS rows of all three modes matches:
+
+- CENTER_1: the pixel's centre. CENTER_CORNER_2: the corner (0, 0) for the left
+  sample in memory, the centre (½, ½) for the right one. SQUARE_OFFSET_4: (0, 0),
+  (½, 0), (0, ½), (½, ½) for the top left, top right, bottom left and bottom right
+  samples.
+- With SET_SMOOTHING_CONTROL's multisample enable off, every sample of a pixel
+  takes the centre's coverage. MS PS equals MS (polygon smoothing needs
+  multisample off).
+- The NoMS PS row (polygon smoothing) is the same on all three surfaces, per
+  pixel. Xermu's 8-point pattern for it is fitted, not exact (open, P3).
+- Points exactly on an edge occur nowhere in these images, so the tie rule
+  (top / left) is still an assumption.
+
+Xermu shifts triangles on anti-aliased surfaces by half a sample, which puts
+Vulkan's sample centres on these points. That alone is exact for SQUARE_OFFSET_4
+with multisample on, and for CENTER_CORNER_2's x positions and its centre
+sample. Lines and points are not shifted: the Line_width AntiAliasedSurface and
+Smoothed_line_coverage AA pages move away from hardware with the shift. Their
+sample points are P4.
+
+**Held: CENTER_CORNER_2's corner sample and the multisample-off case.** Both need
+a test in the fragment shader on a triangle grown so that every sample with a
+tested point inside gets a fragment. That version made every MS / NoMS / MS PS
+sample of the three pages exact. It was measured on Galleon in game (60 guest s,
+3 alternating pairs, AC, clock pinned at 1000 MHz) against main:
+
+| Build | Wall s | GPU s |
+|---|---|---|
+| main | 95.6 (95.5–95.7) | 48.33 (48.23–48.41) |
+| shift only | 96.4 (1 run) | 48.26 (1 run) |
+| fragment test, 1 pixel growth | 114.0 (113.9–114.1) | 65.89 (65.82–65.92) |
+| fragment test, per-edge growth, discard before the interlock, 32-bit edges (1 run) | 110.3 | 61.43 |
+| fragment test, no growth (wrong output; cost isolation only, 1 run) | 106.5 | 55.24 |
+
+Fuzion Frenzy measured the same on main and with the test (within noise). The
+held commit and the cheaper variant are kept outside the repository. A design
+that rasterizes these surfaces with Vulkan multisampling at custom sample
+positions (`VK_EXT_sample_locations`, with a runtime check and a fallback) is
+the planned way back. That version also needed the test only for triangles
+with all three w positive: Vulkan clips a triangle with a vertex behind the
+eye, whose x / w cannot be tested (Galleon in game showed a wrong image in the
+top left of the screen without this guard).
+
+Line_width AntiAliasedSurfaceLS_0002.0 (BAD since the smooth line rework, core
+24): dropping the diagonal widening for smoothed lines makes it ok. However, it
+turns AntiAliasedSurfaceLS_0001.4 BAD and worsens all 24 smoothed-line pages of
+3D_primitive, so it is not adopted. The page's differences are on both sides of
+the diagonals in all three panels, Center1 included, so this is not a sample
+point question.
+
 ## Needs hardware
 
 Cases the existing golden images can't settle. Each entry gives the question,
 why no `nxdk_pgraph_tests` page answers it, and what a new test would have to
 render. The list is meant to become new tests for abaire's repository.
 
-- **SET_SMOOTHING_CONTROL (0x1D7C), multisample edges.** *Question:* why do the three
-  MultisampleEdges pages (Center1, CenterCorner2, SquareOffset4) differ from hardware
-  in the Smoothing_control golden suite, while the other 19 pages of that suite match?
-  *Why open:* the field semantics are covered upstream by `smoothing_tests.cpp` (sample write
-  masks, alpha-to-coverage, alpha-opaque, multisample enable) and hardware goldens exist
-  (22 pages). Xermu applies the sample write masks in the fragment shader
-  (`nv2a_draw.frag.glsl`, SET_SMOOTHING_CONTROL block) and uses the register to pick smooth
-  lines (`nv2a_draw.vert.glsl`). The three mismatching pages fail in both the baseline and the
-  perf branch (`s6-nv2a`, `s6-perf14`), so this is an implementation gap. No new test is needed.
