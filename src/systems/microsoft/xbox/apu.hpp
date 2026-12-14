@@ -14,7 +14,7 @@
 // at the frame's device time with a copy of the registers it uses, and the
 // frame's guest-visible results (XGSCNT, the voice-list and FIFO pointers,
 // the idle voices and so the FE traps and the interrupt) are committed on
-// the CPU thread APU_COMMIT_LAG_TICKS later, at most one frame: the CPU
+// the CPU thread commit_lag_ticks later, at most one frame: the CPU
 // waits there if the frame is not done.  The GP's memories belong to the
 // frame job while it runs: CPU accesses to the GP window wait for it.  The
 // GP's and EP's DMA read guest RAM from the APU thread; what they write
@@ -25,9 +25,8 @@
 #include "chip/chip_link.hpp"
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include "apu_vp.hpp"
-#include "surround_tap.hpp"
+#include "surround_frame.hpp"
 #include "core/device_events.hpp"
-#include "device_clock.hpp"
 #include "cpu/log.hpp"
 #include "gpu/s0_counter.hpp"
 #include <chrono>
@@ -255,15 +254,9 @@ static constexpr uint32_t PAUSE_ACTION         = 1u << 18;
 
 // =========================== APU State =====================================
 
-// Device tick (hw_tick_callback): frames at exactly 48000 / 32 = 1500 per
-// second of device time (DEVICE_TICKS_PER_SECOND).
+// Device tick (the machine's tick callback): frames at exactly 48000 / 32 =
+// 1500 per second of device time (ApuState::tick_hz ticks).
 static constexpr uint32_t APU_FRAMES_PER_SECOND = 48000 / 32;
-// Device ticks per frame, rounded down (frames are 477 or 478 ticks apart).
-static constexpr uint32_t APU_FRAME_TICKS = DEVICE_TICKS_PER_SECOND / APU_FRAMES_PER_SECOND;
-// A frame's results become guest-visible this many device ticks after the
-// frame starts: the most the APU thread may lag the CPU.  At most one frame
-// (APU_FRAME_TICKS), so that one frame at a time is in flight.
-static constexpr uint32_t APU_COMMIT_LAG_TICKS = APU_FRAME_TICKS;
 static constexpr uint32_t APU_MAX_VOICES = 256;
 // Frames a stopped front end may hold back and have run when it resumes
 // (see ApuState::frames_owed): 8 frames, one EP block (5.3 ms), the stall
@@ -395,7 +388,7 @@ struct ApuFrameJob {
     uint32_t   cvl[APU_VOICE_LISTS] = {}, nvl[APU_VOICE_LISTS] = {};
     uint32_t   idle_count = 0;
     uint16_t   idle[APU_VOICE_LISTS * APU_MAX_VOICES] = {};
-    SurroundFrame surround;     // the GP's six output rings this frame (surround_tap.hpp)
+    SurroundFrame surround;     // the GP's six output rings this frame (surround_frame.hpp)
 };
 
 struct ApuState {
@@ -419,9 +412,17 @@ struct ApuState {
 
     // Guest RAM, for the voice memory (at VPVADDR) and notifiers (FENADDR).
     chip::GuestMemory mem;
+    // The machine's device ticks per second (set before frames run).
+    uint32_t  tick_hz = 0;
     uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
-    // Device ticks from a frame's start to its results (at most one frame).
-    uint32_t  commit_lag_ticks = APU_COMMIT_LAG_TICKS;
+    // Device ticks per frame, rounded down (at 716 kHz, frames are 477 or
+    // 478 ticks apart).
+    uint32_t  frame_ticks() const { return tick_hz / APU_FRAMES_PER_SECOND; }
+    // A frame's results become guest-visible this many device ticks after
+    // the frame starts: the most the APU thread may lag the CPU.  At most
+    // one frame (frame_ticks()), so that one frame at a time is in flight;
+    // the default is one frame.
+    uint32_t  commit_lag_ticks = ~0u;
     uint32_t  gp_starts = 0;     // GP (re)starts, for limiting the log
     // Frames due while the front end was trapped or halted (at most
     // APU_MAX_OWED_FRAMES), run late when the CPU resumes it.  A modelling
@@ -454,9 +455,15 @@ struct ApuState {
         GpDump& operator=(const GpDump&) = delete;
         ~GpDump() { if (file) std::fclose(file); }
     } gp_dump;
-    // The GP's six rings for the host (surround_tap.hpp), when the machine
-    // has a tap: the frame job collects the GP's six ring blocks, the commit hands them on.
-    SurroundTap* surround = nullptr;
+    // The GP's six rings for the host (surround_frame.hpp), when the machine
+    // has a tap: the frame job collects the GP's six ring blocks, the commit
+    // hands them on (`frame`, CPU thread, once per GP frame); `ep_rom` says
+    // whether the EP has its data ROM.  Cold: per frame, not per access.
+    struct MixOut {
+        void* user = nullptr;
+        void (*frame)(void* user, const SurroundFrame& f) = nullptr;
+        void (*ep_rom)(void* user, bool loaded) = nullptr;
+    } mix_out;
 
     // Voice play positions (see ApuVoicePos) and the SSL page that
     // SET_SSL_SEGMENT_OFFSET/LENGTH write to.
@@ -1061,7 +1068,7 @@ inline void apu_ep_dma_load(const ApuState& apu, ApuEpDma& d) {
 inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uint32_t base, uint32_t off,
                              uint32_t size, uint32_t item_size, const uint8_t* buf, uint32_t len) {
     ApuState& apu = *static_cast<ApuGpDma*>(host)->apu;
-    if (apu.surround) apu.job.surround.dma(buf_id, dsp_addr, item_size, buf, len);
+    if (apu.mix_out.frame) apu.job.surround.dma(buf_id, dsp_addr, item_size, buf, len);
     ApuState::GpDump& g = apu.gp_dump;
     if (!g.file || (g.ring && (buf_id != 0xE || size != g.ring))) return;
     const uint32_t n = len / item_size;
@@ -1076,11 +1083,11 @@ inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uin
 }
 
 // The tap the GP's ring blocks go to (setup, before frames run).
-inline void apu_set_surround(ApuState& apu, SurroundTap* tap) {
-    apu.surround = tap;
-    if (tap) {
+inline void apu_set_mix_out(ApuState& apu, const ApuState::MixOut& out) {
+    apu.mix_out = out;
+    if (out.frame) {
         apu.gp.dma_trace = apu_gp_dma_trace;
-        tap->ep_rom = apu.ep.core.yrom != nullptr;
+        if (out.ep_rom) out.ep_rom(out.user, apu.ep.core.yrom != nullptr);
     }
 }
 
@@ -1158,7 +1165,7 @@ inline bool apu_ep_yrom_load(ApuState& apu, const char* path) {
     for (uint32_t& v : w) v &= chip::dsp563xx::kMask24;
     apu.ep_yrom = std::move(w);
     apu.ep.core.yrom = apu.ep_yrom.data();
-    if (apu.surround) apu.surround->ep_rom = true;
+    if (apu.mix_out.ep_rom) apu.mix_out.ep_rom(apu.mix_out.user, true);
     xlog::print(xlog::Level::info, "[APU] EP data ROM (Y:$800-$FFF) loaded from %s\n", path);
     return true;
 }
@@ -2003,7 +2010,7 @@ inline void apu_frame_commit(ApuState& apu) {
     }
     for (uint32_t i = 0; i < j.idle_count; ++i) apu.idle_queue.push_back(j.idle[i]);
     apu_fe_next_idle(apu);
-    if (j.gp && apu.surround) apu.surround->frame(j.surround);
+    if (j.gp && apu.mix_out.frame) apu.mix_out.frame(apu.mix_out.user, j.surround);
 }
 
 // The queued commit of frame `seq` (a frame committed early is not again).
@@ -2060,7 +2067,7 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
         apu_ep_dma_load(apu, j.ep_dma);
         for (uint32_t k = 0; k < APU_EP_FIFOS; ++k) j.ep_fifo_cur_in[k] = j.ep_dma.fifo[k][2];
     }
-    const uint32_t lag = apu.commit_lag_ticks < APU_FRAME_TICKS ? apu.commit_lag_ticks : APU_FRAME_TICKS;
+    const uint32_t lag = apu.commit_lag_ticks < apu.frame_ticks() ? apu.commit_lag_ticks : apu.frame_ticks();
     j.due = now + lag;
     apu.frame_in_flight = true;
     ++apu.frame_seq;
@@ -2102,8 +2109,8 @@ inline void apu_frames_catch_up(ApuState& apu) {
 inline void apu_device_tick(ApuState& apu, DeviceTime now) {
     if (apu.frames_owed && !apu_fe_stopped(apu)) apu_frames_catch_up(apu);
     apu.frame_accum += APU_FRAMES_PER_SECOND;
-    if (apu.frame_accum >= DEVICE_TICKS_PER_SECOND) {
-        apu.frame_accum -= DEVICE_TICKS_PER_SECOND;
+    if (apu.frame_accum >= apu.tick_hz) {
+        apu.frame_accum -= apu.tick_hz;
         apu_frame_start(apu, now, /*synchronous=*/false);
     }
 }
@@ -2129,12 +2136,12 @@ inline void apu_stop_thread(ApuState& apu) {
 // reads it every 5 us): XGSCNT holds the frames done, and a frame in
 // flight adds the samples played so far, from the frame pacing
 // (frame_accum counts from 0 at the frame's start to
-// DEVICE_TICKS_PER_SECOND at its end).  A stopped counter (SECTL mode 0)
+// tick_hz at its end).  A stopped counter (SECTL mode 0)
 // stays where it is.
 inline uint32_t apu_xgscnt(const ApuState& apu) {
     uint32_t n = apu.reg(papu::XGSCNT);
     if (apu.frame_in_flight && (apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE))
-        n += uint32_t(uint64_t(apu.frame_accum) * papu::FRAME_SAMPLES / DEVICE_TICKS_PER_SECOND);
+        n += uint32_t(uint64_t(apu.frame_accum) * papu::FRAME_SAMPLES / apu.tick_hz);
     return n;
 }
 

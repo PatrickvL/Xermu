@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 
 #include "systems/microsoft/xbox/apu.hpp"
+#include "systems/microsoft/xbox/device_clock.hpp"
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +25,13 @@
 using namespace systems::xbox;
 using namespace chip::dsp563xx;
 using namespace chip;
+
+// An APU on the machine's device clock.
+static std::unique_ptr<ApuState> make_apu() {
+    auto a = std::make_unique<ApuState>();
+    a->tick_hz = DEVICE_TICKS_PER_SECOND;
+    return a;
+}
 
 static int g_pass = 0;
 static int g_fail = 0;
@@ -821,7 +829,7 @@ static void test_read_back() {
               mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaStart) == 0x4000,
           "after the boot: X:FFFFD4 %06X D5 %06X", mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaNext),
           mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaStart));
-    auto apu = std::make_unique<ApuState>();
+    auto apu = make_apu();
     apu_write(papu::FECTL, 0x100F, 4, apu.get());
     CHECK(apu_read(papu::FECTL, 4, apu.get()) == 0x7100F, "FECTL reads %X",
           apu_read(papu::FECTL, 4, apu.get()));
@@ -948,7 +956,7 @@ constexpr uint32_t kNotifiers = 0x48000;
 
 struct ApuRig {
     std::vector<uint8_t>       ram = std::vector<uint8_t>(kRamSize);
-    std::unique_ptr<ApuState>  apu = std::make_unique<ApuState>();
+    std::unique_ptr<ApuState>  apu = make_apu();
     DeviceEventQueue           events;
     bool                       irq = false;
     uint32_t                   traps = 0;
@@ -1079,7 +1087,7 @@ static void test_threads() {
         if (first_diff < 0 && det.visible() != thr.visible()) first_diff = t;
     }
     CHECK(first_diff < 0, "threaded state differs from deterministic from tick %d", first_diff);
-    // The first frame starts at tick 478 and is visible APU_COMMIT_LAG_TICKS
+    // The first frame starts at tick 478 and is visible commit_lag_ticks (one frame)
     // later.
     CHECK(xgscnt_at_954 == 0 && xgscnt_at_955 == papu::FRAME_SAMPLES,
           "first frame committed at tick 955: XGSCNT %u then %u", xgscnt_at_954, xgscnt_at_955);
@@ -1400,7 +1408,7 @@ static void test_reverb_send() {
 // Voices advance through their buffers and stream segment lists per frame
 // at their pitch, without producing samples.
 static void test_voice_positions() {
-    auto apu = std::make_unique<ApuState>();
+    auto apu = make_apu();
     std::vector<uint8_t> ram(0x100000);
     apu->mem = {ram.data(), (uint32_t)ram.size()};
     constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000;
@@ -1482,7 +1490,7 @@ static void test_voice_positions() {
 // its frame work.
 static void test_run_from_reset() {
     std::vector<uint8_t> ram(kRamSize);
-    auto apu = std::make_unique<ApuState>();
+    auto apu = make_apu();
     apu->mem = {ram.data(), kRamSize};
     auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
     auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); };
@@ -1522,7 +1530,7 @@ static void test_run_from_reset() {
 // bootstraps: rejected by that run.)
 static void test_ep_bootstrap() {
     std::vector<uint8_t> ram(kRamSize);
-    auto apu = std::make_unique<ApuState>();
+    auto apu = make_apu();
     apu->mem = {ram.data(), kRamSize};
     auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
     auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); };
@@ -1549,7 +1557,7 @@ static void test_ep_bootstrap() {
 // no dump given; writes are dropped; nothing is reported as an access
 // outside memory.  Interpreter and compiled code alike.
 static void test_ep_yrom() {
-    auto apu = std::make_unique<ApuState>();
+    auto apu = make_apu();
     Core& c = apu->ep.core;
     c.warn_budget = 1;                  // an access outside memory would use it up
     Prog p;
@@ -1606,7 +1614,7 @@ static void test_ep_yrom() {
 static void test_ep_parking() {
     for (int variant = 0; variant < 3; ++variant) {   // 0: ROM reads, no dump; 1: with a dump; 2: no ROM reads
         std::vector<uint8_t> ram(kRamSize);
-        auto apu = std::make_unique<ApuState>();
+        auto apu = make_apu();
         apu->mem = {ram.data(), kRamSize};
         apu->ep.core.warn_budget = 0;
         std::vector<uint32_t> rom(papu::EP_YROM_WORDS, 1);

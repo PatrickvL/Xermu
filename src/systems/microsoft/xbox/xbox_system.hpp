@@ -611,6 +611,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
     hw->apu.mem          = {exec.phys, exec.ram_size};
     hw->apu.irq          = hw->pic.irq_line(5);
+    hw->apu.tick_hz      = DEVICE_TICKS_PER_SECOND;
     // Frames on the APU thread (or the CPU thread), results through the
     // device event queue.
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
@@ -621,7 +622,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // cannot be heard (surround_tap.hpp); the console mode from the EEPROM.
     hw->surround.eeprom   = hw->smbus.eeprom.data;
     audio_notice::take();                     // the last machine's notices
-    apu_set_surround(hw->apu, &hw->surround);
+    apu_set_mix_out(hw->apu, {&hw->surround,
+        [](void* u, const SurroundFrame& f) { static_cast<SurroundTap*>(u)->frame(f); },
+        [](void* u, bool loaded) { static_cast<SurroundTap*>(u)->ep_rom = loaded; }});
     hw->ac97.surround     = &hw->surround;
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
