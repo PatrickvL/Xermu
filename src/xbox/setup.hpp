@@ -709,7 +709,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x61, sysctl_read, sysctl_write, &hw->misc);
     exec.register_io(0x80, post_code_read, post_code_write, &hw->misc);
     exec.register_io(0xE9, debug_console_read, debug_console_write, nullptr, IO_COST_HOST);
-    exec.register_io_range(UartState::COM1, 8, uart_io_read, uart_io_write, &hw->uart);
+    exec.register_io_range(0x3F8, 8, uart_io_read, uart_io_write, &hw->uart);   // COM1
     exec.register_io_range(0xCF8, 4, pci_io_read_cf8, pci_io_write_cf8, &hw->pci, IO_COST_PCI);
     exec.register_io_range(0xCFC, 4, pci_io_read_cfc, pci_io_write_cfc, &hw->pci, IO_COST_PCI);
     exec.register_io_range(0x00, 16, dma1_read, dma1_write, &hw->dma);

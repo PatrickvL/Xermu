@@ -1,5 +1,5 @@
 #pragma once
-// 16550 UART at COM1 (I/O 0x3F8-0x3FF): the serial port of the LPC SuperIO
+// 16550 UART (the Xbox machine maps it at COM1, I/O 0x3F8-0x3FF): the serial port of the LPC SuperIO
 // on debug kits and on LPC debug/mod boards of retail consoles.  A guest
 // kernel or BIOS uses it for debug output; a retail console without one
 // reads 0xFF from these ports.
@@ -11,12 +11,13 @@
 // what was written, which is how software detects the chip.
 #include <cstdint>
 #include <string>
+#include "chip_link.hpp"
 #include "cpu/log.hpp"
 
 namespace xbox {
 
 struct UartState {
-    static constexpr uint16_t COM1 = 0x3F8;
+    static constexpr ChipInfo INFO = {"16550A", "National Semiconductor", "16550A UART"};
     // Registers (offset from the base).
     static constexpr uint8_t THR = 0, IER = 1, IIR_FCR = 2, LCR = 3, MCR = 4, LSR = 5, MSR = 6, SCR = 7;
     static constexpr uint8_t LCR_DLAB = 0x80;
