@@ -1225,15 +1225,24 @@ vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
 }
 
 // The source colour the blender sees on a 16-bit surface: the 8-bit
-// colour with the bits below the surface's channel depth cleared (not
-// replicated).  The blend is then rounded to 8 bits and truncated by
-// surface_quantize().  Fits every pixel of the blended Surface format
-// X1R5G5B5 quads (source x alpha over 0); 32-bit surfaces blend the full
-// 8-bit colour.
-vec4 blend_source(vec4 c, uint fmt) {
+// colour cut to the surface's channel depth (the bits below cleared, not
+// replicated), dithered there under SET_DITHER_ENABLE.  The blend is then
+// rounded to 8 bits and truncated by surface_quantize(), undithered.  Fits
+// every pixel of the blended Surface format X1R5G5B5 quads (source x alpha
+// over 0); hardware (Emusyne hardware research, raddad772, probe px_r2):
+// a dithered R5G6B5 ramp added to black stores the unblended dither, and
+// twice it at half source alpha over black halves the dither's steps, so
+// the dither comes before the blend.  32-bit surfaces blend the full 8-bit
+// colour.
+vec4 blend_source(vec4 c, uint fmt, uvec2 sp, bool dither) {
     if (fmt > 3u) return c;
     uvec3 c8 = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
-    c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
+    uint gbits = fmt == 3u ? 6u : 5u;
+    if (dither)
+        c8 = uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y) << 3, nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y) << (8u - gbits),
+                   nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y) << 3);
+    else
+        c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
     return vec4(vec3(c8) / 255.0, c.a);
 }
 
@@ -1348,14 +1357,16 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             bool no_alpha = surface_drawn_flag(sfmt);
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
             vec4 src = color;
+            bool dither = vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
-            if (rk(RK_BLEND) && ds(g_draw, 12u) != 0u && !logic) {  // SET_BLEND_ENABLE (the logic op replaces it)
-                color = blend_source(color, sfmt);
+            bool blending = rk(RK_BLEND) && ds(g_draw, 12u) != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
+            if (blending) {
+                color = blend_source(color, sfmt, sp, dither);
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
                             dst, blend_factor(ds(g_draw, 14u), color, dst, k));
             }
-            src = surface_quantize(src, sfmt, sp, vs_read(NV097_SET_DITHER_ENABLE) != 0u);
+            src = surface_quantize(src, sfmt, sp, dither && !blending);
             if (logic) src = logic_op(src, dst, sfmt);
             vec4 o = mix(dst, src, vec4(wm));
             if (no_alpha) o.a = 1.0;                // drawn
