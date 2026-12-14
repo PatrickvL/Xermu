@@ -95,6 +95,8 @@ bool TK_HAS_FMT_GENERIC = true, TK_HAS_BYTES = true, TK_HAS_WIDE16 = true, TK_HA
 bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
 // Some sampling stage can point-sample (not all have bit 12).
 bool TK_HAS_POINT = true;
+// Some stage filters anisotropically (bit 13).
+bool TK_HAS_ANISO = true;
 // Host images (bit 9): some stage samples its host image / some sampling
 // stage does not (the generic sample path).  TK_WORD: the stages' words.
 bool TK_HAS_HOST = false, TK_HAS_NONHOST = true;
@@ -135,6 +137,7 @@ void tk_set(uint w[4]) {
     TK_HAS_DEPTH        = (fmts & 0x41u) != 0u;
     TK_HAS_CKEY         = TK_HAS_FMT_GENERIC || (flags & TK_CKEY) != 0u;
     TK_HAS_SIGNED       = TK_HAS_FMT_GENERIC || (flags & TK_SIGNED) != 0u;
+    TK_HAS_ANISO        = TK_HAS_FMT_GENERIC || (flags & TK_ANISO) != 0u;
     TK_HAS_FILT_GENERIC = (filts & 1u) != 0u;
     TK_HAS_LINEAR       = (filts & 13u) != 0u;
     TK_HAS_LEVELS2      = (filts & 9u) != 0u;
@@ -146,6 +149,7 @@ void tk_set(uint w[4]) {
         TK_HAS_FILT_GENERIC = false;
         TK_HAS_DEPTH        = false;
         TK_HAS_WIDE16       = false;
+        TK_HAS_ANISO        = false;
     }
 }
 void tk_setup() { tk_set(uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3)); }

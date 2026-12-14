@@ -604,6 +604,27 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
     if (host || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
+    // Anisotropy (CONTROL0 [5:4] = N): the level of max(major / 2^N, minor)
+    // and 2^N bilinear taps of equal weight spaced evenly along the major
+    // axis, at ((i + 1/2) / 2^N - 1/2) times its footprint (Emusyne hardware
+    // research, raddad772: probe tx_aniso, axes u, v and 45 degrees).
+    // (Only when the major axis minifies: a magnified footprint, untested,
+    // takes one tap.)
+    // The taps are fewer where the footprint is less anisotropic:
+    // floor(major / minor) of them, at most 2^N (ratio 3 under aniso 2 or
+    // 3: three taps of 1/3, one texel apart; ratio 4 under aniso 3: four).
+    // (A host image stage is never anisotropic: nv_tex_host_ok().)
+    uint ntap = 1u;
+    vec3 major = vec3(0.0);
+    if (TK_HAS_ANISO && !host) {
+        uint aniso = (c0 >> 4) & 3u;
+        major = length(dx) >= length(dy) ? dx : dy;
+        float minor = min(length(dx), length(dy));
+        if (aniso != 0u && rho > 1.0) {
+            rho = max(rho / float(1u << aniso), minor);
+            ntap = uint(clamp(floor(length(major) / max(minor, 1e-6)), 1.0, float(1u << aniso)));
+        }
+    }
     float bias = float(int(filt << 19) >> 19) / 256.0;
     // A zero cube direction has an infinite LOD (its smallest level, or the
     // MAX_LOD_CLAMP level: CubemapZeroVectorMipmap_*).
@@ -661,8 +682,17 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         vec4 s = vec4(0.0);
+        if (TK_HAS_ANISO) {
+            // (Only a stage keyed for anisotropy, class bit 13, compiles the taps.)
+            [[dont_unroll]] for (uint j = 0u; j < ntap; j++) {
+                vec3 p = p0 + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
+                if (TK_HAS_NONHOST) s += sample_level(face, l, p / float(1u << l), linear && conv == 0u, modes, conv);
+            }
+        } else
         if (TK_HAS_NONHOST) s = sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
-        r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) * s;
+        float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
+        if (TK_HAS_ANISO) wl /= float(ntap);
+        r += wl * s;
     }
     if (TK_HAS_WIDE16 && g_tex.wide16) return wide16_bytes(r);
     if (dfmt == 0u) {

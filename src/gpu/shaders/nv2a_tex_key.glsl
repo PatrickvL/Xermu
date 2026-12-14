@@ -28,7 +28,9 @@
 //   [11]   signed channels (SET_TEXTURE_FILTER [31:28] != 0).
 //   [12]   filter classes 2 and 3: MAG and MIN both filter linearly (the
 //          stage point-samples at no LOD).
-// A stage of format class 0 counts as having bits 10 and 11.
+//   [13]   anisotropic filtering (CONTROL0 [5:4] != 0): several taps per
+//          level.  Never with bit 9.
+// A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
 CONST uint TK_MODE_GENERIC = 0u;
@@ -55,6 +57,7 @@ CONST uint TK_HOST_IMAGE   = 0x200u;
 CONST uint TK_CKEY         = 0x400u;
 CONST uint TK_SIGNED       = 0x800u;
 CONST uint TK_LINEAR       = 0x1000u;
+CONST uint TK_ANISO        = 0x2000u;
 
 // The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
 // its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
@@ -100,6 +103,7 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     uint w = m | (f << TK_FMT_SHIFT) | (k << TK_FILT_SHIFT);
     if ((c0 & 3u) != 0u) w |= TK_CKEY;
     if ((filt >> 28) != 0u) w |= TK_SIGNED;
+    if (((c0 >> 4) & 3u) != 0u) w |= TK_ANISO;
     // MAG linear and MIN linear at every level: no LOD point-samples.
     if ((k == TK_FILT_LEVEL || k == TK_FILT_LEVELS2) && magf == 2u && (minf == 2u || minf == 4u || minf == 6u))
         w |= TK_LINEAR;
@@ -111,19 +115,20 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
 // stage of class word `w` as the generic one does: the stage needs none of
 // the parts the lean shader leaves out, which are the generic mode class
 // (the dependent and dot product modes, a 2D texture in a cube mode), the
-// generic filter class (convolution, 3D filtering), the depth formats and
-// the 16-bit pairs.  A draw may use the lean pipeline when all four stages'
+// generic filter class (convolution, 3D filtering), the depth formats, the
+// 16-bit pairs and anisotropic filtering.  A draw may use the lean pipeline when all four stages'
 // words pass.  (A word of format class 0, an unkeyed stage, does not.)
 bool nv_tex_lean_ok(uint w) {
     uint m = w & 7u, f = (w >> TK_FMT_SHIFT) & 15u, k = (w >> TK_FILT_SHIFT) & 3u;
     return m != TK_MODE_GENERIC && f != TK_FMT_GENERIC && f != TK_FMT_WIDE16 && f != TK_FMT_DEPTH &&
-           k != TK_FILT_GENERIC;
+           k != TK_FILT_GENERIC && (w & TK_ANISO) == 0u;
 }
 
 // Whether a stage of class word `w` (without bit 9) and SET_TEXTURE_ADDRESS
 // `am` may sample its texture's host image (bit 9), given the texture has
 // one (the texture cache's: 2D, colour, no in-image border, power-of-two
-// sizes): 2D / 3D projective, a colour format, unsigned, no colour key,
+// sizes): 2D / 3D projective, a colour format, unsigned, no colour key, no
+// anisotropy,
 // point or up to 4 texels per level (no convolution), and U and V wrap,
 // mirror or clamp to edge (the device's samplers; border and the OpenGL
 // clamp stay generic).
@@ -132,6 +137,6 @@ bool nv_tex_host_ok(uint w, uint am) {
     uint u = am & 15u, v = (am >> 8) & 15u;
     return (w & 7u) == TK_MODE_PROJ &&
            (f == TK_FMT_BYTES || f == TK_FMT_DXT || f == TK_FMT_P8 || f == TK_FMT_YUV) &&
-           k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED)) == 0u &&
+           k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED | TK_ANISO)) == 0u &&
            u >= 1u && u <= 3u && v >= 1u && v <= 3u;
 }
