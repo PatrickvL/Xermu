@@ -1079,6 +1079,31 @@ static void test_threads() {
     CHECK(det.apu->gp.core.xmem[0x20] == thr.apu->gp.core.xmem[0x20], "GP command word from the CPU");
 }
 
+// The sample counter (XGSCNT) counts each sample at 48 kHz, not 32 at a
+// time per frame (Emusyne hardware research, raddad772: snd_voice_off waits
+// for a sample within a frame, and a counter that jumps by frames hung it).
+static void test_xgscnt_per_sample() {
+    ApuRig rig(false);
+    rig.reg_w(papu::TVL2D, pavs::NULL_HANDLE);   // no voices: the front end never traps
+    uint32_t prev = rig.reg_r(papu::XGSCNT), steps = 0, jumps = 0;
+    for (int t = 0; t < 4 * 478; ++t) {
+        rig.tick();
+        const uint32_t now = rig.reg_r(papu::XGSCNT);
+        if (now != prev) ++steps;
+        if (now < prev || now - prev > 1) ++jumps;
+        prev = now;
+    }
+    CHECK(jumps == 0 && steps == prev && prev >= 3 * papu::FRAME_SAMPLES,
+          "XGSCNT counts one sample at a time: %u samples in %u steps, %u jumps", prev, steps, jumps);
+    // Stopped mid-frame (SECTL mode 0, snd_A13_modes): it stays where it is.
+    for (int t = 0; t < 200; ++t) rig.tick();
+    const uint32_t at_stop = rig.reg_r(papu::XGSCNT);
+    rig.reg_w(papu::SECTL, 0);
+    for (int t = 0; t < 2 * 478; ++t) rig.tick();
+    CHECK(at_stop % papu::FRAME_SAMPLES != 0 && rig.reg_r(papu::XGSCNT) == at_stop,
+          "a stopped counter keeps its count: %u, then %u", at_stop, rig.reg_r(papu::XGSCNT));
+}
+
 // The CPU halts the front end (as DirectSound does when it sets the APU up
 // again): the idle voices queued for traps are dropped, so the resume does
 // not trap at once on a stale report (DirectSound reads FECTL back right
@@ -1626,6 +1651,7 @@ int main() {
     test_ep_yrom();
     test_ep_parking();
     test_threads();
+    test_xgscnt_per_sample();
     test_fe_halt_drops_idle_queue();
     test_idle_report_after_unlink();
     test_gp_dump();

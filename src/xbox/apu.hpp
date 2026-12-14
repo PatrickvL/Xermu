@@ -1931,7 +1931,7 @@ inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
 inline void apu_frame_commit(ApuState& apu) {
     ApuFrameJob& j = apu.job;
     apu.frame_in_flight = false;
-    apu.reg(papu::XGSCNT) += papu::FRAME_SAMPLES;
+    if (apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) apu.reg(papu::XGSCNT) += papu::FRAME_SAMPLES;
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l)
         if (j.list_seen[l]) {
             apu.reg(apu_detail::voice_list_regs[l][1]) = j.cvl[l];
@@ -2097,6 +2097,20 @@ inline void apu_stop_thread(ApuState& apu) {
 
 // ========================== MMIO Handlers ==================================
 
+// The sample counter counts samples at 48 kHz (Emusyne hardware research,
+// raddad772: snd_voice_off waits for a sample within a frame, snd_A13
+// reads it every 5 us): XGSCNT holds the frames done, and a frame in
+// flight adds the samples played so far, from the frame pacing
+// (frame_accum counts from 0 at the frame's start to
+// DEVICE_TICKS_PER_SECOND at its end).  A stopped counter (SECTL mode 0)
+// stays where it is.
+inline uint32_t apu_xgscnt(const ApuState& apu) {
+    uint32_t n = apu.reg(papu::XGSCNT);
+    if (apu.frame_in_flight && (apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE))
+        n += uint32_t(uint64_t(apu.frame_accum) * papu::FRAME_SAMPLES / DEVICE_TICKS_PER_SECOND);
+    return n;
+}
+
 inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     auto* apu = static_cast<ApuState*>(user);
     uint32_t off = pa - APU_BASE;
@@ -2123,6 +2137,8 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     if (off / 4 >= ApuState::REG_COUNT) return 0;
 
     uint32_t val = apu->reg(off);
+
+    if (off == papu::XGSCNT) val = apu_xgscnt(*apu);
 
     // FETFORCE1: always report SE2FE_IDLE_VOICE (bit 7) — no actual voice
     // processing, so the voice processor is always idle.
@@ -2180,6 +2196,12 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     case papu::IEN:
         apu->reg(off) = val;
         apu->update_irq();
+        return;
+    case papu::SECTL:
+        // Stopping the sample counter keeps the samples of the frame in
+        // flight it counted so far (its commit then adds none).
+        if (!(val & papu::SECTL_XCNTMODE)) apu->reg(papu::XGSCNT) = apu_xgscnt(*apu);
+        apu->reg(off) = val;
         return;
     case papu::FECTL:
         // Resuming the front end lets it take the next queued idle voice;
