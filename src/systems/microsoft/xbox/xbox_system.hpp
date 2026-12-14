@@ -395,13 +395,6 @@ inline void hw_tick_burst_callback(void* user) {
     hw->commit_device_events();
 }
 
-// NV2A IRQ callback: assert/deassert PIC IRQ 3 (PCI INTA# routing on Xbox).
-inline void apu_irq_callback(void* user, bool level) {
-    auto* pic = static_cast<PicPair*>(user);
-    if (level) pic->raise_irq(5);
-    else       pic->lower_irq(5);
-}
-
 // The IDE drives' bytes, for the frontend's activity overlay.
 inline void ide_activity(void*, AtaBus::Io what, uint32_t bytes) {
     switch (what) {
@@ -616,10 +609,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
 
     hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
-    hw->apu.ram          = exec.phys;
-    hw->apu.ram_size     = exec.ram_size;
-    hw->apu.irq_callback = apu_irq_callback;
-    hw->apu.irq_user     = &hw->pic;
+    hw->apu.mem          = {exec.phys, exec.ram_size};
+    hw->apu.irq          = hw->pic.irq_line(5);
     // Frames on the APU thread (or the CPU thread), results through the
     // device event queue.
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);

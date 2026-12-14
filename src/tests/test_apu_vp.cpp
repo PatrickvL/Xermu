@@ -338,8 +338,7 @@ struct VpRig {
     static constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000, kSge = 0x40000;
     static constexpr uint32_t kPages = 0x100000;   // buffer pages (the SGE table maps them in order)
     VpRig() {
-        apu->ram = ram.data();
-        apu->ram_size = (uint32_t)ram.size();
+        apu->mem = {ram.data(), (uint32_t)ram.size()};
         apu->reg(papu::VPVADDR) = kVoices;
         apu->reg(papu::VPSSLADDR) = kSsl;
         apu->reg(papu::VPSGEADDR) = kSge;
@@ -820,14 +819,14 @@ static void test_float_to_s24() {
 // ignored.
 static void test_fe_memory_fence() {
     VpRig r;
-    apu_write(APU_BASE + papu::FEMEMADDR, 0x5000, 4, r.apu.get());
-    apu_write(APU_BASE + papu::FEMEMDATA, 0x12345678, 4, r.apu.get());
+    apu_write(papu::FEMEMADDR, 0x5000, 4, r.apu.get());
+    apu_write(papu::FEMEMDATA, 0x12345678, 4, r.apu.get());
     uint32_t got;
     memcpy(&got, r.ram.data() + 0x5000, 4);
-    CHECK(got == 0x12345678 && apu_read(APU_BASE + papu::FEMEMDATA, 4, r.apu.get()) == 0x12345678,
+    CHECK(got == 0x12345678 && apu_read(papu::FEMEMDATA, 4, r.apu.get()) == 0x12345678,
           "FEMEMDATA written to FEMEMADDR: %08X", got);
-    apu_write(APU_BASE + papu::FEMEMADDR, (uint32_t)r.ram.size() - 2, 4, r.apu.get());
-    apu_write(APU_BASE + papu::FEMEMDATA, 0xFFFFFFFF, 4, r.apu.get());
+    apu_write(papu::FEMEMADDR, (uint32_t)r.ram.size() - 2, 4, r.apu.get());
+    apu_write(papu::FEMEMDATA, 0xFFFFFFFF, 4, r.apu.get());
     CHECK(r.ram[r.ram.size() - 2] == 0 && r.ram[r.ram.size() - 1] == 0, "FEMEMADDR past the end of RAM: ignored");
 }
 
@@ -841,9 +840,9 @@ static void test_fe_synchronize() {
     memset(n, 0xEE, 16 * 6);
     n[15] = 0x80;
     r.apu->reg(papu::ISTS) = 0;
-    apu_write(APU_BASE + pavs::VP_BASE + nv1ba0::SET_UNKNOWN_10C, 0, 4, r.apu.get());
+    apu_write(pavs::VP_BASE + nv1ba0::SET_UNKNOWN_10C, 0, 4, r.apu.get());
     CHECK(n[15] == 0x80, "0x10C leaves notifier 0 alone: %02X", n[15]);
-    apu_write(APU_BASE + pavs::VP_BASE + nv1ba0::FE_SYNCHRONIZE, 2, 4, r.apu.get());
+    apu_write(pavs::VP_BASE + nv1ba0::FE_SYNCHRONIZE, 2, 4, r.apu.get());
     CHECK(n[15] == 1, "0x104 completes global notifier 0: status %02X", n[15]);
     CHECK(r.apu->reg(papu::ISTS) & papu::ISTS_FENINTSTS, "0x104 sets ISTS FENINTSTS");
     bool rest = n[14] == 0xEE && n[16 + 15] == 0xEE;
@@ -859,7 +858,7 @@ static void test_fe_synchronize() {
 // with device time; a stopped sample counter owes nothing.
 static void test_owed_frames() {
     VpRig r;
-    auto w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, r.apu.get()); };
+    auto w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, r.apu.get()); };
     auto trapped = [&] { return (r.apu->reg(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED; };
     w(papu::FETFORCE1, papu::FETFORCE1_SE2FE_IDLE_VOICE);
     // An inactive voice in the 2D list: the SE reports it every frame.
@@ -1060,8 +1059,7 @@ static void test_voice_fill() {
     uint64_t rng = 0x243F6A8885A308D3ull;
     auto rnd = [&] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
     for (auto& b : ram) b = (uint8_t)rnd();
-    apu->ram = ram.data();
-    apu->ram_size = (uint32_t)ram.size();
+    apu->mem = {ram.data(), (uint32_t)ram.size()};
     constexpr uint32_t kSge = 0x1000, kSsl = 0x2000, kPages = 0x10000;
     for (uint32_t i = 0; i < 64; ++i) {          // pages out of order; entry 13 outside RAM
         const uint32_t pa = i == 13 ? 0xFFFFF000u : kPages + ((i * 37) % 64) * 0x1000;

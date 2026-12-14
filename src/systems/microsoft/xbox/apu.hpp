@@ -22,7 +22,7 @@
 // thread, so the AC'97 controller, which reads the output FIFOs' buffers
 // on the CPU thread, never races the frame, and threaded and inline runs
 // see the same memory at every device tick (see ApuDmaLog).
-#include "xbox_constants.hpp"
+#include "chip/chip_link.hpp"
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include "apu_vp.hpp"
 #include "surround_tap.hpp"
@@ -41,9 +41,11 @@
 namespace systems::inline microsoft::xbox {
 
 // ========================== NV_PAPU Register Offsets =======================
-// Offsets are relative to APU_BASE (0xFE800000).
+// Offsets are relative to the APU's MMIO BAR (BAR 0).
 
 namespace papu {
+
+static constexpr uint32_t MMIO_SIZE   = 0x400000;  // BAR 0 (4 MB): handlers decode pa & (MMIO_SIZE - 1)
 
 // Front-end (FE) — command processor
 static constexpr uint32_t ISTS        = 0x1000;  // interrupt status (W1C)
@@ -122,7 +124,7 @@ static constexpr uint32_t EPIFBASE0   = 0x4064;  // EP input FIFO base
 static constexpr uint32_t EPIFEND0    = 0x4068;
 static constexpr uint32_t EPIFCUR0    = 0x406C;
 
-// GP window (APU_BASE + 0x30000): DSP memories as 32-bit words holding
+// GP window (BAR offset 0x30000): DSP memories as 32-bit words holding
 // 24-bit data, and reset control.  Offsets relative to GP_BASE.
 static constexpr uint32_t GP_BASE     = 0x30000;
 static constexpr uint32_t GP_SIZE     = 0x10000;
@@ -145,7 +147,7 @@ static constexpr uint32_t GP_YMEM_WORDS   = 0x800;
 static constexpr uint32_t GP_PMEM_WORDS   = 0x1000;
 static constexpr uint32_t GP_X_SPACE      = GP_XMEM_WORDS;   // X RAM (the mix buffer alias is above it)
 
-// EP window (APU_BASE + 0x50000): the Encode Processor DSP's memories, as
+// EP window (BAR offset 0x50000): the Encode Processor DSP's memories, as
 // in the GP window, and reset control (xemu: apu/dsp/gp_ep.c).  The EP runs
 // once every EP_FRAME_DIV frames (256 samples).
 static constexpr uint32_t EP_BASE     = 0x50000;
@@ -189,7 +191,7 @@ static constexpr uint32_t FEAV_LST       = 0x30000;
 
 } // namespace papu
 
-// NV1BA0 voice processor methods (written at APU_BASE + 0x20000 + method).
+// NV1BA0 voice processor methods (written at BAR offset 0x20000 + method).
 namespace nv1ba0 {
 // 0x104 and 0x10C: not named in any source we have.  Best guess from how
 // DSOUND uses them (Ultra Bust-A-Move 0x15A7D0): with the FE and SE running
@@ -415,8 +417,7 @@ struct ApuState {
     uint32_t  reg(uint32_t off) const { return regs[off / 4]; }
 
     // Guest RAM, for the voice memory (at VPVADDR) and notifiers (FENADDR).
-    uint8_t*  ram = nullptr;
-    uint32_t  ram_size = 0;
+    chip::GuestMemory mem;
     uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
     // Device ticks from a frame's start to its results (at most one frame).
     uint32_t  commit_lag_ticks = APU_COMMIT_LAG_TICKS;
@@ -556,10 +557,8 @@ struct ApuState {
     ApuState(const ApuState&) = delete;
     ApuState& operator=(const ApuState&) = delete;
 
-    // Interrupt line (PCI INTA#), like Nv2aState::irq_callback.
-    using IrqCallback = void(*)(void* user, bool level);
-    IrqCallback irq_callback = nullptr;
-    void*       irq_user = nullptr;
+    // Interrupt line (PCI INTA#).
+    chip::IrqLine irq;
 
     // GINTSTS follows the enabled interrupts (as in xemu); the line follows
     // GINTSTS.
@@ -569,13 +568,13 @@ struct ApuState {
         const bool level = (ien & papu::ISTS_GINTSTS) && (ists & ~papu::ISTS_GINTSTS & ien);
         if (level) ists |= papu::ISTS_GINTSTS;
         else       ists &= ~papu::ISTS_GINTSTS;
-        if (irq_callback) irq_callback(irq_user, level);
+        irq.set(level);
     }
     bool irq_pending() const { return (reg(papu::ISTS) & papu::ISTS_GINTSTS) != 0; }
 };
 
 // ========================== NV_PAVS Voice Offsets ==========================
-// Voice memory base is at APU_BASE + 0x20000.
+// Voice memory base is at BAR offset 0x20000.
 // Each voice is 128 bytes (32 dwords), 256 voices total.
 // Offsets within each voice slot (per NV docs):
 
@@ -646,8 +645,8 @@ inline constexpr uint32_t voice_list_regs[3][3] = {
 // null outside guest RAM.
 inline uint8_t* apu_voice_field_at(const ApuState& apu, uint32_t vpvaddr, uint32_t v, uint32_t off) {
     const uint32_t pa = vpvaddr + v * pavs::VOICE_SIZE + off;
-    if (!apu.ram || pa >= apu.ram_size || apu.ram_size - pa < 4) return nullptr;
-    return apu.ram + pa;
+    if (!apu.mem.base || pa >= apu.mem.size || apu.mem.size - pa < 4) return nullptr;
+    return apu.mem.base + pa;
 }
 inline uint8_t* apu_voice_field(ApuState& apu, uint32_t v, uint32_t off) {
     return apu_voice_field_at(apu, apu.reg(papu::VPVADDR), v, off);
@@ -673,9 +672,9 @@ inline void apu_voice_set(ApuState& apu, uint32_t v, uint32_t off, uint32_t mask
 inline void apu_voice_notify(ApuState& apu, uint32_t v, uint32_t notifier = pavs::NOTIFIER_SSLA_DONE) {
     // 16-byte notifiers: 2 global, then 4 per voice; status is the last byte.
     const uint32_t pa = apu.reg(papu::FENADDR) + 16u * (2u + v * 4u + notifier) + 15u;
-    if (apu.ram && pa < apu.ram_size) {
-        apu.ram[pa] = 1;        // NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS
-        apu.ram[pa - 1] = 1;    // envelope state
+    if (apu.mem.base && pa < apu.mem.size) {
+        apu.mem.base[pa] = 1;        // NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS
+        apu.mem.base[pa - 1] = 1;    // envelope state
     }
     apu.reg(papu::ISTS) |= papu::ISTS_FEVINTSTS | papu::ISTS_FENINTSTS;
 }
@@ -711,7 +710,7 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         // +15 (best guess, see FE_SYNCHRONIZE).  The argument (2 in DSOUND) is
         // kept but not interpreted.
         const uint32_t pa = apu.reg(papu::FENADDR) + 15u;
-        if (apu.ram && pa < apu.ram_size) apu.ram[pa] = 1;
+        if (apu.mem.base && pa < apu.mem.size) apu.mem.base[pa] = 1;
         apu.reg(papu::ISTS) |= papu::ISTS_FENINTSTS;
         break;
     }
@@ -785,7 +784,7 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         // Voice buffers' pages: entries of the table at VPSGEADDR (xemu).
         const uint64_t pa = (uint64_t)apu.reg(papu::VPSGEADDR) + (uint64_t)apu.inbuf_sge * papu::SGE_ENTRY;
         const uint32_t page = arg & 0xFFFFF000u;
-        if (apu.ram && pa + 4 <= apu.ram_size) memcpy(apu.ram + pa, &page, 4);
+        if (apu.mem.base && pa + 4 <= apu.mem.size) memcpy(apu.mem.base + pa, &page, 4);
         break;
     }
     case SET_HRTF_HEADROOM:
@@ -900,10 +899,10 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         }
         // SSL segments: (offset, length) pairs in memory at VPSSLADDR, from
         // the page SET_CURRENT_SSL chose.
-        else if (method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END && apu.ram) {
+        else if (method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END && apu.mem.base) {
             const uint32_t pa = apu.reg(papu::VPSSLADDR) + apu.ssl_base_page * 8 +
                                 (method - SET_SSL_SEGMENT_OFFSET);
-            if (pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(apu.ram + pa, &arg, 4);
+            if (pa < apu.mem.size && apu.mem.size - pa >= 4) memcpy(apu.mem.base + pa, &arg, 4);
         }
         else if (method < 0x2000 && !apu.method_seen[method / 4]) {
             // Not emulated: said once per method (which ones titles use),
@@ -937,7 +936,7 @@ inline bool apu_sge_rw(ApuState& apu, chip::dsp563xx::Core& core, uint32_t table
         const uint32_t chunk = len < papu::SGE_PAGE - off ? len : papu::SGE_PAGE - off;
         const uint32_t pte = table + entry * papu::SGE_ENTRY;
         uint32_t page = 0;
-        if (entry > max_sge || !apu.ram || apu.ram_size < 4 || pte > apu.ram_size - 4) {
+        if (entry > max_sge || !apu.mem.base || apu.mem.size < 4 || pte > apu.mem.size - 4) {
             if (chip::dsp563xx::warn_ok(core))
                 xlog::print(xlog::Level::warning,
                             "[APU] %s scatter-gather entry %u outside table %08X (max %u)\n",
@@ -945,7 +944,7 @@ inline bool apu_sge_rw(ApuState& apu, chip::dsp563xx::Core& core, uint32_t table
             if (!to_guest) memset(buf, 0, len);
             return false;
         }
-        memcpy(&page, apu.ram + pte, 4);
+        memcpy(&page, apu.mem.base + pte, 4);
         const uint32_t pa = page + off;
         // A page at 0 or inside the XBE image is most likely a table the
         // title built from a failed allocation; the DMA goes there anyway,
@@ -958,7 +957,7 @@ inline bool apu_sge_rw(ApuState& apu, chip::dsp563xx::Core& core, uint32_t table
                         "the DMA uses it as given (said once)\n",
                         core.name, entry, table, page, page == 0 ? "zero" : "inside the XBE image");
         }
-        if (pa > apu.ram_size || apu.ram_size - pa < chunk) {
+        if (pa > apu.mem.size || apu.mem.size - pa < chunk) {
             if (chip::dsp563xx::warn_ok(core))
                 xlog::print(xlog::Level::warning, "[APU] %s scatter-gather page %08X outside RAM\n",
                             core.name, page);
@@ -967,9 +966,9 @@ inline bool apu_sge_rw(ApuState& apu, chip::dsp563xx::Core& core, uint32_t table
         }
         if (to_guest) {
             if (apu.dma_log) apu.dma_log->add(ApuDmaLog::kPhys, 0, pa, buf, chunk);
-            else memcpy(apu.ram + pa, buf, chunk);
+            else memcpy(apu.mem.base + pa, buf, chunk);
         } else {
-            memcpy(buf, apu.ram + pa, chunk);
+            memcpy(buf, apu.mem.base + pa, chunk);
             if (apu.dma_log) apu.dma_log->overlay(pa, buf, chunk);
         }
         buf += chunk;
@@ -1411,8 +1410,8 @@ struct ApuVoiceSource {
         if (pg != page) {
             page = pg;
             const uint64_t pte = (uint64_t)vpsgeaddr + (uint64_t)pg * papu::SGE_ENTRY;
-            page_ok = apu.ram && pte + 4 <= apu.ram_size;
-            if (page_ok) memcpy(&page_pa, apu.ram + pte, 4);
+            page_ok = apu.mem.base && pte + 4 <= apu.mem.size;
+            if (page_ok) memcpy(&page_pa, apu.mem.base + pte, 4);
         }
         return page_ok ? page_pa + linear % papu::SGE_PAGE : ~0u;
     }
@@ -1428,7 +1427,7 @@ struct ApuVoiceSource {
                 const uint32_t left = papu::SGE_PAGE - linear % papu::SGE_PAGE;
                 if (chunk > left) chunk = left;
             }
-            if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= chunk) memcpy(out, apu.ram + pa, chunk);
+            if (apu.mem.base && pa < apu.mem.size && apu.mem.size - pa >= chunk) memcpy(out, apu.mem.base + pa, chunk);
             else memset(out, 0, chunk);
             out += chunk;
             linear += chunk;
@@ -1483,7 +1482,7 @@ struct ApuVoiceSource {
             }
             const uint32_t pa = vpssladdr + (pos.ssl_base[ssl_index] + ssl_seg) * 8;
             uint32_t e[2] = {0, 0};
-            if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= 8) memcpy(e, apu.ram + pa, 8);
+            if (apu.mem.base && pa < apu.mem.size && apu.mem.size - pa >= 8) memcpy(e, apu.mem.base + pa, 8);
             seg_len = e[1] & 0xFFFF;                // samples in the segment
             seg_pa = e[0];
             if (seg_len == 0) return false;         // not set up: wait
@@ -1589,12 +1588,12 @@ private:
                 pa = p;
                 avail = papu::SGE_PAGE - linear % papu::SGE_PAGE;
             }
-            if (!apu.ram || pa >= apu.ram_size) return 0;
-            if (avail > apu.ram_size - pa) avail = apu.ram_size - pa;
+            if (!apu.mem.base || pa >= apu.mem.size) return 0;
+            if (avail > apu.mem.size - pa) avail = apu.mem.size - pa;
             if (avail < need) return 0;
             const uint64_t fit = (avail - need) / frame_bytes + 1;
             if (k > fit) k = (uint32_t)fit;
-            const uint8_t* s = apu.ram + pa;
+            const uint8_t* s = apu.mem.base + pa;
             if (sample_size == fmt::SS_S16 && container == 2) {
                 const uint32_t second = channels == 2 ? 2 : 0;
                 for (uint32_t i = 0; i < k; ++i, s += frame_bytes) {
@@ -1903,7 +1902,7 @@ inline void apu_frame_run(ApuState& apu) {
 // commit).  Output FIFO data goes where the FIFO's current pointer is now,
 // through the FIFO scatter-gather table now, and advances the pointer.
 inline void apu_dma_log_phys(ApuState& apu, const ApuDmaLog& log, const ApuDmaLog::Entry& e) {
-    if (apu.ram && e.pa <= apu.ram_size && apu.ram_size - e.pa >= e.len) memcpy(apu.ram + e.pa, log.data.data() + e.off, e.len);
+    if (apu.mem.base && e.pa <= apu.mem.size && apu.mem.size - e.pa >= e.len) memcpy(apu.mem.base + e.pa, log.data.data() + e.off, e.len);
 }
 inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
     for (const ApuDmaLog::Entry& e : log.entries) {
@@ -2039,7 +2038,7 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     for (uint32_t v = 0; v < APU_MAX_VOICES; ++v) {            // the voices (see ApuFrameJob::voice)
         if (apu.voice_locked[v]) continue;
         const uint64_t pa = (uint64_t)j.vpvaddr + (uint64_t)v * pavs::VOICE_SIZE;
-        if (apu.ram && pa + pavs::VOICE_SIZE <= apu.ram_size) memcpy(j.voice[v], apu.ram + pa, pavs::VOICE_SIZE);
+        if (apu.mem.base && pa + pavs::VOICE_SIZE <= apu.mem.size) memcpy(j.voice[v], apu.mem.base + pa, pavs::VOICE_SIZE);
         else memset(j.voice[v], 0, sizeof(j.voice[v]));
     }
     j.vpssladdr = apu.reg(papu::VPSSLADDR);
@@ -2140,7 +2139,7 @@ inline uint32_t apu_xgscnt(const ApuState& apu) {
 
 inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     auto* apu = static_cast<ApuState*>(user);
-    uint32_t off = pa - APU_BASE;
+    uint32_t off = pa & (papu::MMIO_SIZE - 1);
 
     // VP voice memory region
     if (off >= pavs::VP_BASE && off < pavs::VP_BASE + pavs::VP_SIZE) {
@@ -2180,7 +2179,7 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
 
 inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
     auto* apu = static_cast<ApuState*>(user);
-    uint32_t off = pa - APU_BASE;
+    uint32_t off = pa & (papu::MMIO_SIZE - 1);
 
     // VP voice memory region
     if (off >= pavs::VP_BASE && off < pavs::VP_BASE + pavs::VP_SIZE) {
@@ -2221,7 +2220,7 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         // are done now.
         apu->reg(off) = val;
         const uint32_t pa = apu->reg(papu::FEMEMADDR);
-        if (apu->ram && apu->ram_size >= 4 && pa <= apu->ram_size - 4) memcpy(apu->ram + pa, &val, 4);
+        if (apu->mem.base && apu->mem.size >= 4 && pa <= apu->mem.size - 4) memcpy(apu->mem.base + pa, &val, 4);
         return;
     }
     case papu::IEN:

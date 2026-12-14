@@ -822,9 +822,9 @@ static void test_read_back() {
           "after the boot: X:FFFFD4 %06X D5 %06X", mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaNext),
           mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaStart));
     auto apu = std::make_unique<ApuState>();
-    apu_write(APU_BASE + papu::FECTL, 0x100F, 4, apu.get());
-    CHECK(apu_read(APU_BASE + papu::FECTL, 4, apu.get()) == 0x7100F, "FECTL reads %X",
-          apu_read(APU_BASE + papu::FECTL, 4, apu.get()));
+    apu_write(papu::FECTL, 0x100F, 4, apu.get());
+    CHECK(apu_read(papu::FECTL, 4, apu.get()) == 0x7100F, "FECTL reads %X",
+          apu_read(papu::FECTL, 4, apu.get()));
 }
 
 static void test_glue() {
@@ -956,14 +956,12 @@ struct ApuRig {
 
     void w32(uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); }
     uint32_t r32(uint32_t pa) const { uint32_t v; memcpy(&v, ram.data() + pa, 4); return v; }
-    void reg_w(uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); }
-    uint32_t reg_r(uint32_t off) { return apu_read(APU_BASE + off, 4, apu.get()); }
+    void reg_w(uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); }
+    uint32_t reg_r(uint32_t off) { return apu_read(off, 4, apu.get()); }
 
     explicit ApuRig(bool threaded) {
-        apu->ram = ram.data();
-        apu->ram_size = kRamSize;
-        apu->irq_callback = [](void* u, bool level) { static_cast<ApuRig*>(u)->irq = level; };
-        apu->irq_user = this;
+        apu->mem = {ram.data(), kRamSize};
+        apu->irq = {[](void* u, unsigned, bool level) { static_cast<ApuRig*>(u)->irq = level; }, this, 5};
         apu_start_thread(*apu, &events, threaded);
 
         // Scatter-gather tables.
@@ -1404,8 +1402,7 @@ static void test_reverb_send() {
 static void test_voice_positions() {
     auto apu = std::make_unique<ApuState>();
     std::vector<uint8_t> ram(0x100000);
-    apu->ram = ram.data();
-    apu->ram_size = (uint32_t)ram.size();
+    apu->mem = {ram.data(), (uint32_t)ram.size()};
     constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000;
     apu->reg(papu::VPVADDR) = kVoices;
     apu->reg(papu::VPSSLADDR) = kSsl;
@@ -1486,10 +1483,9 @@ static void test_voice_positions() {
 static void test_run_from_reset() {
     std::vector<uint8_t> ram(kRamSize);
     auto apu = std::make_unique<ApuState>();
-    apu->ram = ram.data();
-    apu->ram_size = kRamSize;
+    apu->mem = {ram.data(), kRamSize};
     auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
-    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); };
     for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
     reg_w(papu::GPSADDR, kGpsTable);
     reg_w(papu::GPSMAXSGE, 3);
@@ -1527,10 +1523,9 @@ static void test_run_from_reset() {
 static void test_ep_bootstrap() {
     std::vector<uint8_t> ram(kRamSize);
     auto apu = std::make_unique<ApuState>();
-    apu->ram = ram.data();
-    apu->ram_size = kRamSize;
+    apu->mem = {ram.data(), kRamSize};
     auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
-    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); };
     for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
     reg_w(papu::EPSADDR, kGpsTable);
     reg_w(papu::EPSMAXSGE, 3);
@@ -1612,13 +1607,12 @@ static void test_ep_parking() {
     for (int variant = 0; variant < 3; ++variant) {   // 0: ROM reads, no dump; 1: with a dump; 2: no ROM reads
         std::vector<uint8_t> ram(kRamSize);
         auto apu = std::make_unique<ApuState>();
-        apu->ram = ram.data();
-        apu->ram_size = kRamSize;
+        apu->mem = {ram.data(), kRamSize};
         apu->ep.core.warn_budget = 0;
         std::vector<uint32_t> rom(papu::EP_YROM_WORDS, 1);
         if (variant == 1) { apu->ep_yrom = rom; apu->ep.core.yrom = apu->ep_yrom.data(); }
         auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
-        auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+        auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(off, v, 4, apu.get()); };
         for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
         reg_w(papu::EPSADDR, kGpsTable);
         reg_w(papu::EPSMAXSGE, 3);
