@@ -592,8 +592,22 @@ void main() {
     // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit.
     vec2 sc = aa * float(max(scale, 1u));
     // (Scale first: 2 · 2^127 overflows.)
-    vec3 ndc = vec3(screen.x * (2.0 * sc.x / float(rt_width)) - 1.0,
-                    screen.y * (2.0 * sc.y / float(rt_height)) - 1.0,
+    // Their sample points sit on the pixel's corner and centre (fitted
+    // exactly to Smoothing_control MultisampleEdges, vertices on the 1/16
+    // pixel grid): SQUARE_OFFSET_4 (0, 0), (½, 0), (0, ½), (½, ½) (top
+    // left, top right, bottom left, bottom right samples), CENTER_CORNER_2
+    // (0, 0) left and (½, ½) right: half a sample before the sample's
+    // centre where Vulkan rasterizes, so triangles shift by half a sample.
+    // (CENTER_CORNER_2's left sample keeps the right one's y, and with
+    // SET_SMOOTHING_CONTROL's multisample enable off the samples are not
+    // tested at the pixel's centre: both measured too slow in the fragment
+    // shader.)  Lines and points keep their own fitted rules (Line_width
+    // AntiAliasedSurface and Smoothed_line_coverage AA2x1 / AA2x2 move away
+    // from hardware with the shift).
+    bool tri = prim >= 5u && !fill_line && !fill_point;
+    vec2 ss = tri ? (aa - 1.0) * 0.5 * float(max(scale, 1u)) : vec2(0.0);
+    vec3 ndc = vec3((screen.x * sc.x + ss.x) * (2.0 / float(rt_width)) - 1.0,
+                    (screen.y * sc.y + ss.y) * (2.0 / float(rt_height)) - 1.0,
                     zn);
     // CONTROL0 TEXTURE_PERSPECTIVE_ENABLE [20] off: every attribute, the
     // colours too, is interpolated linearly in screen space (W_param
