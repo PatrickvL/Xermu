@@ -78,6 +78,31 @@ layout(push_constant) uniform PushConstants {
 
 uint g_draw;
 
+// Specialization constant 0 (Nv2aFsKey::RASTER, nv2a_fs_key.hpp
+// nv2a_raster_key()): which seldom used parts of the fragment's path the
+// draw's state can reach.  0 = generic (every part, the uber shader); else
+// bit 0 is set and a part is compiled in when its bit is: the state behind
+// each part is still read where the part is in, so a bit only has to be set
+// whenever the part could act.  (Read through g_rk, a run-time copy: no
+// constant expressions over specialization constants, nv2a_texel.glsl.)
+layout(constant_id = 0) const uint SC_RASTER = 0u;
+const uint RK_TWO_SIDE = 0x2u;      // back colours (SET_TWO_SIDE_LIGHT_EN)
+const uint RK_LINE_SMOOTH = 0x4u;   // SET_LINE_SMOOTH_ENABLE
+const uint RK_POLY_SMOOTH = 0x8u;   // SET_POLY_SMOOTH_ENABLE
+const uint RK_SMOOTHING = 0x10u;    // SET_SMOOTHING_CONTROL != 0
+const uint RK_WINDOW_CLIP = 0x20u;  // the window clip can fail
+const uint RK_STIPPLE = 0x40u;      // SET_STIPPLE_CONTROL
+const uint RK_LOGIC_OP = 0x80u;     // SET_LOGIC_OP_ENABLE
+const uint RK_CSC = 0x100u;         // CONTROL0 COLOR_SPACE_CONVERT
+const uint RK_STENCIL = 0x200u;     // the stencil test
+const uint RK_POLY_OFFSET = 0x400u; // a SET_POLY_OFFSET_*_ENABLE
+const uint RK_ZPASS_COUNT = 0x800u; // SET_ZPASS_PIXEL_COUNT_ENABLE
+const uint RK_ALPHA_TEST = 0x1000u; // SET_ALPHA_TEST_ENABLE
+const uint RK_DEPTH_TEST = 0x2000u; // the depth test
+const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
+uint g_rk = 0u;
+bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
+
 // A8R8G8B8 → (r, g, b, a).
 vec4 unpack_color(uint c) {
     return vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24) / 255.0;
@@ -1167,7 +1192,9 @@ vec4 blend_source(vec4 c, uint fmt) {
 // stored as 0 (Depth_buffer DepthFmt_z16_*_FZy_M00000f: the quads at
 // 2^-7 .. 2^-6 pass LESS against a cleared 0xF).
 uint zeta_float_encode(float z, uint kind) {
-    uint b = floatBitsToUint(max(z, 0.0));
+    // (Without the sign: a -0 depth, which only a shader without the polygon
+    // offset's addition can pass on, encodes as +0.)
+    uint b = floatBitsToUint(max(z, 0.0)) & 0x7FFFFFFFu;
     if (kind == 1u) return z < 0.015625 ? 0u : min((b - 0x3C000000u) >> 11, 0xFFFFu);
     return b < 0x00800000u ? 0u : min(b >> 7, 0xFFFFFFu);
 }
@@ -1252,7 +1279,7 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
     // Occlusion query: a sample that passed the depth / stencil tests (the
     // render target's pixel of it at the top left of its scale × scale
     // block, so that it counts once whatever the render scale).
-    if (live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
+    if (rk(RK_ZPASS_COUNT) && live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
         p.x % int(max(scale, 1u)) == 0 && p.y % int(max(scale, 1u)) == 0)
         atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
     if (live) {
@@ -1265,8 +1292,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
             bool no_alpha = surface_drawn_flag(sfmt);
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
             vec4 src = color;
-            bool logic = vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
-            if (ds(g_draw, 12u) != 0u && !logic) {  // SET_BLEND_ENABLE (the logic op replaces it)
+            bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
+            if (rk(RK_BLEND) && ds(g_draw, 12u) != 0u && !logic) {  // SET_BLEND_ENABLE (the logic op replaces it)
                 color = blend_source(color, sfmt);
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
@@ -1483,6 +1510,7 @@ bool point_sprite() {
 void main() {
     tk_setup();
     g_draw = v_draw_idx;
+    g_rk = SC_RASTER;
     select_vstate(g_draw);
     uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);
     uint stages = clamp(control & 0xFFu, 1u, 8u);
@@ -1515,7 +1543,7 @@ void main() {
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (ds(g_draw, DS_PRIMITIVE) <= 4u) front_facing = true;   // points and lines
-    bool back_colors = (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
+    bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
     uint prim = ds(g_draw, DS_PRIMITIVE);
@@ -1572,7 +1600,8 @@ void main() {
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
     precise vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
-    vec4 color = csc(q8(vec4(rgb, alpha)));
+    vec4 color = q8(vec4(rgb, alpha));
+    if (rk(RK_CSC)) color = csc(color);
     // Smoothed lines (see the vertex shader): alpha times the coverage at
     // the surface pixel's centre (the sample's distance moved there along
     // its gradient), in eighths: n / 8 stores 32 n - 1 (hardware,
@@ -1580,10 +1609,13 @@ void main() {
     // pixel of no coverage is not written (Emusyne hardware research,
     // raddad772: probe px_r18, the colour of the rows beside a smoothed
     // line stays).
-    vec2 lgrad = vec2(dFdx(v_lsmooth.x), dFdy(v_lsmooth.x));
-    vec2 agrad = vec2(dFdx(v_lalong), dFdy(v_lalong));
+    vec2 lgrad = vec2(0.0), agrad = vec2(0.0);
+    if (rk(RK_LINE_SMOOTH)) {   // (a constant condition: uniform control flow for the derivatives)
+        lgrad = vec2(dFdx(v_lsmooth.x), dFdy(v_lsmooth.x));
+        agrad = vec2(dFdx(v_lalong), dFdy(v_lalong));
+    }
     bool uncovered = false;
-    if (v_lsmooth.y > 0.0) {
+    if (rk(RK_LINE_SMOOTH) && v_lsmooth.y > 0.0) {
         float rs = float(max(scale, 1u));
         vec2 aaf = vec2(aa_factor(ds(g_draw, DS_SURFACE_FORMAT)));
         vec2 s = gl_FragCoord.xy / rs;                     // (in samples)
@@ -1612,7 +1644,7 @@ void main() {
         uint cf = gpu.data[x + EXT_CULL_FACE];
         if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
     }
-    if (gpu.data[x + EXT_ALPHA_TEST] != 0u &&
+    if (rk(RK_ALPHA_TEST) && gpu.data[x + EXT_ALPHA_TEST] != 0u &&
         !compare(gpu.data[x + EXT_ALPHA_FUNC], uint(round(color.a * 255.0)),
                  gpu.data[x + EXT_ALPHA_REF] & 0xFFu))
         live = false;
@@ -1622,10 +1654,10 @@ void main() {
     // at all at scale 1).
     uvec2 sp = uvec2(p);
     if (scale > 1u) sp /= scale;
-    if (!window_clip_pass(sp)) live = false;
-    if (prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
-    smoothing_control(sp, color, live);
-    if (v_psc.z > 0.0) {
+    if (rk(RK_WINDOW_CLIP) && !window_clip_pass(sp)) live = false;
+    if (rk(RK_STIPPLE) && prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
+    if (rk(RK_SMOOTHING)) smoothing_control(sp, color, live);
+    if (rk(RK_POLY_SMOOTH) && v_psc.z > 0.0) {
         uint cnt = poly_smooth_count(ivec2(sp));
         // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
         // research, raddad772: probe px_r18 polygons 6-8: 1F 3F 5F .. FF).
@@ -1633,10 +1665,10 @@ void main() {
         if (cnt == 0u) live = false;
     }
     uint zkind = gpu.data[x + EXT_ZETA_KIND];
-    bool depth_test = ds(g_draw, 16u) != 0u && zkind != 0u;
-    bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
+    bool depth_test = rk(RK_DEPTH_TEST) && ds(g_draw, 16u) != 0u && zkind != 0u;
+    bool stencil_test = rk(RK_STENCIL) && gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
     uint control0 = gpu.data[x + EXT_CONTROL0];
-    g_zoffset = polygon_offset(prim, control0);
+    if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
     if (!depth_range_test(control0)) live = false;
 
     // Its surface row is drawn (the store pass writes back only those).

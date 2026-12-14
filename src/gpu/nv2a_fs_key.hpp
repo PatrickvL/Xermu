@@ -9,7 +9,9 @@
 // variants).
 //
 // Index ranges:
-//   0 - 15   reserved (render-perf)
+//   0        RASTER: the seldom used parts of the fragment's path the draw
+//            can reach (nv2a_raster_key(); nv2a_draw.frag.glsl SC_RASTER)
+//   1 - 15   reserved (render-perf)
 //   16       TC_ON: the texture cache's paths compiled in (texcache)
 //   17 - 20  per texture stage: the sample-path class word (texcache,
 //            nv2a_tex_stage_key)
@@ -41,6 +43,7 @@ inline bool nv2a_tex_lean_ok(uint32_t) { return false; }
 
 struct Nv2aFsKey {
     static constexpr uint32_t COUNT = 69;
+    static constexpr uint32_t RASTER = 0;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
     static constexpr uint32_t OPT_ISUM_BYTES = 21;
@@ -71,15 +74,53 @@ struct Nv2aFsKeyHash { size_t operator()(const Nv2aFsKey& k) const { return k.ha
 
 // Which axes the key builder fills (XERMU_FS_VARIANTS: 0 = none, i.e. the uber
 // pipeline only; default all).
-struct Nv2aFsAxes { bool combiner = true, texture = true; };
+struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
+
+// The raster word of a draw (key index RASTER; nv2a_draw.frag.glsl RK_*):
+// bit 0 set, and a part's bit whenever the draw's state lets that part act
+// (a set bit only keeps code in).  ds / ext: the draw's snapshot and
+// extension record; regs: its vertex state version's registers, a dword per
+// method from 0x0280 (nv2a_common.glsl vstate_base()), or null (generic).
+inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs) {
+    if (!regs) return 0;
+    const auto reg = [regs](uint32_t method) { return regs[(method - 0x0280u) / 4u]; };
+    uint32_t k = 1;
+    if (ext[38] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
+    if (reg(0x0320)) k |= 0x4u;                                     // SET_LINE_SMOOTH_ENABLE
+    if (reg(0x0324)) k |= 0x8u;                                     // SET_POLY_SMOOTH_ENABLE
+    if (reg(0x1D7C)) k |= 0x10u;                                    // SET_SMOOTHING_CONTROL
+    // The window clip passes every pixel when its type is inclusive and a
+    // rectangle spans all 12 bits of both axes.
+    bool clip = (reg(0x02B4) & 1u) != 0;                            // SET_WINDOW_CLIP_TYPE
+    if (!clip) {
+        clip = true;
+        for (uint32_t i = 0; i < 8 && clip; ++i) {
+            const uint32_t h = reg(0x02C0 + 4 * i), v = reg(0x02E0 + 4 * i);
+            const uint32_t h0 = h & 0xFFFu, h1 = (h >> 16) & 0xFFFu, v0 = v & 0xFFFu, v1 = (v >> 16) & 0xFFFu;
+            if ((h0 ^ h1) == 0xFFFu && (h0 == 0 || h1 == 0) && (v0 ^ v1) == 0xFFFu && (v0 == 0 || v1 == 0)) clip = false;
+        }
+    }
+    if (clip) k |= 0x20u;
+    if (reg(0x147C)) k |= 0x40u;                                    // SET_STIPPLE_CONTROL
+    if (reg(0x17BC)) k |= 0x80u;                                    // SET_LOGIC_OP_ENABLE
+    if (ext[30] >> 28) k |= 0x100u;                                 // CONTROL0 COLOR_SPACE_CONVERT
+    if (ext[18] && ext[31] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
+    if (reg(0x0330) | reg(0x0334) | reg(0x0338)) k |= 0x400u;       // SET_POLY_OFFSET_POINT / LINE / FILL_ENABLE
+    if (ext[38] & 2u) k |= 0x800u;                                  // SET_ZPASS_PIXEL_COUNT_ENABLE
+    if (ext[15]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
+    if (ds[16] && ext[31]) k |= 0x2000u;                            // depth test, a zeta
+    if (ds[12]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
+    return k;
+}
 
 // The key of a draw: ds / ext as above; tc_on = the texture cache's paths;
 // host_mask: bit t, stage t's texture has a host image this batch (the
 // texture cache's, Nv2aTexCache::host_mask(); 0: none).
 inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool tc_on, const Nv2aFsAxes& axes,
-                                 uint32_t host_mask = 0) {
+                                 uint32_t host_mask = 0, const uint32_t* regs = nullptr) {
     Nv2aFsKey k;
     k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
+    if (axes.raster) k.sc[Nv2aFsKey::RASTER] = nv2a_raster_key(ds, ext, regs);
     if (axes.texture)
         for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);
     if (axes.combiner) {

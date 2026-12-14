@@ -1197,10 +1197,11 @@ void Nv2aVkRenderer::fs_start() {
     const char* e = getenv("XERMU_FS_VARIANTS");
     fs_on = !(e && e[0] == '0');
     fs_sync = e && e[0] == '2';
-    // XERMU_FS_AXES=t / c: only the texture / combiner axis keyed (diagnosis).
+    // XERMU_FS_AXES=t / c / r: only the texture / combiner / raster axis keyed (diagnosis).
     if (const char* a = getenv("XERMU_FS_AXES")) {
         fs_axes.texture = a[0] == 't';
         fs_axes.combiner = a[0] == 'c';
+        fs_axes.raster = a[0] == 'r';
     }
     if (!fs_on || fs_sync) return;
     fs_quit = false;
@@ -1357,7 +1358,12 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     const uint32_t host_mask = texcache.host_images ? texcache.host_mask(draw) : 0u;
-    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask);
+    // (The draw's vertex state version's registers, as the shaders' vs_read().)
+    const uint32_t version = ext[0] & 0xFFFFu;
+    const uint32_t* regs = version < 256u ? reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::VSTATE_OFFSET) +
+                                                size_t(version) * GpuBufferLayout::VSTATE_REG_DWORDS
+                                          : nullptr;
+    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs);
     if (key.generic()) { ++fs_stats.generic_draws; return uber_pipeline_for(draw, vxf); }
     for (unsigned t = 0; t < 4; ++t)
         if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
