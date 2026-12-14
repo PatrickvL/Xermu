@@ -346,14 +346,20 @@ void main() {
     }
     uint iters = fill_point ? 3u : fill_line ? 3u : line || flat_shade ? 2u : 1u;
     // ZMIN_MAX_CONTROL CULL_NEAR_FAR_EN [0]: a primitive whose vertices all
-    // lie before CLIP_MIN or all beyond CLIP_MAX (screen z, also with
-    // w-buffering) is culled whole.  Only needed where the per-pixel test
-    // (fragment shader) does not already cull it: ZCLAMP_EN CLAMP, or
-    // w-buffering (which culls w).  Triangles transform their other two
-    // vertices first.  (Golden: ZMinMaxControl *_NEARFAR_*.)
+    // lie before CLIP_MIN or all beyond CLIP_MAX (screen z before the
+    // polygon offset, also with w-buffering) is culled whole.  Only needed
+    // where the per-pixel test (fragment shader) does not already cull it:
+    // ZCLAMP_EN CLAMP, w-buffering (which culls w), or a polygon offset
+    // that may carry it back into the range.  Triangles transform their
+    // other two vertices first.  (Golden: ZMinMaxControl *_NEARFAR_*;
+    // hardware: Emusyne hardware research, raddad772, probe off_ends: a
+    // quad one unit under CLIP_MIN with an offset of +5 is culled under
+    // both ZCLAMP_EN settings.)
     uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
     bool near_far = (zmm & 1u) != 0u && depth_unclipped != 0u &&
-                    (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u);
+                    (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u ||
+                     (prim >= 5u && (vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) | vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
+                                     vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE)) != 0u));
     // W-buffer polygon offset: the triangle's slope needs all three vertices.
     bool wslope = prim >= 5u && !fill_line && !fill_point &&
                   (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
