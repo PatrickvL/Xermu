@@ -26,10 +26,14 @@ float nv_float_to_u8(float x) {
 // the sum, B = 1/2).  As B it keeps the full sum (nxdk_pgraph_tests
 // Combiner SpecularR0SumFlags: 0.5 x (1 + 1) reads 254), and as D the
 // output saturates (px_c1_final f.sum.00).
-// (nv_u8(), nv2a_texdecode.glsl: the low byte, exactly n / 255.)
+// (nv_u8(), nv2a_texdecode.glsl: the low byte, exactly n / 255.  Not in
+// the vertex shader, which includes this file for nv_colour8() and has no
+// texel decode.)
+#ifndef NV2A_CONVERT_NO_TEXEL
 float nv_final_sum_as_a(float s) {
     return nv_u8(uint(floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f)));
 }
+#endif
 
 // MUX_SELECT_LSB: bit 0 of R0's alpha byte, a negative alpha as its two's
 // complement byte: -k / 255 selects as k does (probe px_c5 "mux lsb rgb
@@ -37,6 +41,15 @@ float nv_final_sum_as_a(float s) {
 bool nv_mux_lsb(float a) {
     int n = int(floor(abs(a) * 255.0f + 0.5f));
     return (n & 1) != 0;
+}
+
+// A vertex colour channel in [0, 1] becomes 8 bits truncated to 16
+// fraction bits, then rounded half up: (100.5 / 255 in fp32) reads 100,
+// (100 + 9/16) / 255 reads 101, an exact half (k / 4096 with 255 k / 4096
+// on a half) rounds up (probe px_r2, px_r2_32).
+float nv_colour8(float x) {
+    uint t = uint(clamp(x, 0.0f, 1.0f) * 65536.0f);   // (truncates)
+    return float((t * 255u + 32768u) >> 16);
 }
 
 // SET_LOGIC_OP (n = op - 0x1500, GL order: CLEAR, AND, AND_REVERSE, COPY,

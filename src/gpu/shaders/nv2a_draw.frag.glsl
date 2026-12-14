@@ -1078,6 +1078,13 @@ vec4  q9(vec4 v)  { precise vec4 x = v * 255.0; precise vec4 r = clamp(round(x),
 vec3  q9(vec3 v)  { precise vec3 x = v * 255.0; precise vec3 r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
 float q9(float v) { precise float x = v * 255.0; precise float r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
 vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = round(x) / 255.0; return r; }
+// The vertex colours to 8 bits: the colour truncated to 16 fraction bits,
+// then rounded half up (hardware: Emusyne hardware research, raddad772,
+// probes px_r2 / px_r2_32: flat colours (100 + k/8) / 255 and (100 + k/16)
+// / 255 store 100 up to 100.5 and 101 from 100.5625 on, 101 at 101.5, while
+// an exact half (k / 4096 ramps) rounds up).  See nv_colour8()
+// (nv2a_convert.glsl, also used by the vertex shader).
+vec4  q8c(vec4 v) { return vec4(nv_colour8(v.r), nv_colour8(v.g), nv_colour8(v.b), nv_colour8(v.a)) / 255.0; }
 
 
 // Input mappings as f(v) * scale + bias, no switch: with run-time control
@@ -1610,8 +1617,8 @@ void main() {
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (ds(g_draw, DS_PRIMITIVE) <= 4u) front_facing = true;   // points and lines
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
-    regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
-    regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
+    regs[4] = q8c(back_colors ? v_bcolor0 : v_color0);
+    regs[5] = q8c(back_colors ? v_bcolor1 : v_color1);
     uint prim = ds(g_draw, DS_PRIMITIVE);
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).

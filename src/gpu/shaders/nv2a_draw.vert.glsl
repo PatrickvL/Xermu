@@ -18,6 +18,8 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "nv2a_common.glsl"
+#define NV2A_CONVERT_NO_TEXEL   // (nv_colour8() only)
+#include "nv2a_convert.glsl"
 
 layout(push_constant) uniform PushConstants {
     uint rt_width;
@@ -270,7 +272,7 @@ vec2 quad_corner(uint k) {
 vec4 vertex_colour(vec4 c, bool program) {
     c = clamp(nan_to_one(c), 0.0, 1.0);
     if (!program && xf_lighting()) c = max(c - 0.002 / 255.0, 0.0);
-    return program ? round(c * 255.0) / 255.0 : c;
+    return program ? vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a)) / 255.0 : c;   // (see q8c, fragment shader)
 }
 
 // The attributes polygon smoothing extrapolates: the colours as the

@@ -3,6 +3,7 @@
 // prelude), against hardware values from the Emusyne hardware probe
 // (Emusyne hardware research, raddad772, CC-BY-4.0) and nxdk_pgraph_tests.
 #include <cstdint>
+#include <cmath>
 #include <cstdio>
 
 #include "gpu/nv2a_texdecode_cpp.hpp"
@@ -49,6 +50,18 @@ int main() {
         if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", static_cast<float>(k), -1.0f);
         if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", static_cast<float>(k), -1.0f);
     }
+    // Vertex colours (px_r2, px_r2_32): fp32 (100 + k/16) / 255 reads 100
+    // up to k = 8 (100.5), 101 from k = 9 and at k = 24 (101.5); k / 4096
+    // rounds an exact half up; k / 255 reads k.
+    for (int k = 0; k < 32; ++k) {
+        float x = (100.0f + static_cast<float>(k) / 16.0f) / 255.0f;
+        check("colour8 (100 + k/16)", c.nv_colour8(x), k <= 8 ? 100 : k <= 24 ? 101 : 102);
+    }
+    for (int k = 0; k <= 4096; ++k) {
+        float want = std::floor(255.0f * static_cast<float>(k) / 4096.0f + 0.5f);   // (exact: k / 4096 in float)
+        check("colour8 k/4096", c.nv_colour8(static_cast<float>(k) / 4096.0f), want);
+    }
+    for (int k = 0; k < 256; ++k) check("colour8 k/255", c.nv_colour8(static_cast<float>(k) / 255.0f), k);
     // nv_rcp_rz: 1 / q rounded toward zero, against the double quotient.
     {
         uint32_t seed = 12345u, wrong = 0;
