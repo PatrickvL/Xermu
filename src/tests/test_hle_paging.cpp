@@ -3,7 +3,8 @@
 // through the 0xF0000000 view of RAM and flushes; the paged user range
 // follows, in both memory modes; a missing page goes to the page-fault
 // handler the title put in the IDT it sees, and the access runs again; a
-// store to a mapped code page is not a page fault.  And a reservation the HLE cannot place at
+// store to a mapped code page is not a page fault; a string instruction's
+// accesses take the #PF too.  And a reservation the HLE cannot place at
 // its requested address keeps that address's offset in its 4 MiB span.
 
 #include "systems/microsoft/xbox/xbox.hpp"
@@ -88,6 +89,13 @@ const uint8_t smc_store[] = {
     0xC7, 0x05, 0x14, 0x10, 0x00, 0x41, 0x11, 0x00, 0x00, 0x00, 0x8B, 0x15, 0x14, 0x10, 0x06, 0x00, 0xF4,
 };
 
+// mov esi, 0x5100; mov edi, 0x41002010; mov ecx, 2; rep movsd
+// mov edx, [0x62014]; hlt                 #PF from the string helper: the copy runs on
+const uint8_t rep_copy[] = {
+    0xBE, 0x00, 0x51, 0x00, 0x00, 0xBF, 0x10, 0x20, 0x00, 0x41, 0xB9, 0x02, 0x00, 0x00, 0x00, 0xF3,
+    0xA5, 0x8B, 0x15, 0x14, 0x20, 0x06, 0x00, 0xF4,
+};
+
 uint32_t rd32(const Executor& e, uint32_t pa) { uint32_t v; memcpy(&v, e.phys + pa, 4); return v; }
 
 }  // namespace
@@ -154,6 +162,15 @@ int main() {
         exec->run(0x6000, 1000);
         check(exec->ctx.gp[GP_EDX] == 0x11u && rd32(*exec, 0x5000) == 2,
               "store to a code page", mode);
+
+        // REP MOVS (a C helper's accesses) into a missing page takes the
+        // title's #PF too, and the copy goes on after it.
+        const uint32_t src[2] = { 0x11111111u, 0x22222222u };
+        memcpy(exec->phys + 0x5100, src, sizeof src);
+        exec->load_guest(0x7000, rep_copy, sizeof rep_copy);
+        exec->run(0x7000, 1000);
+        check(exec->ctx.gp[GP_EDX] == 0x22222222u && rd32(*exec, 0x5000) == 3 && exec->ctx.cr2 == 0x41002010u,
+              "REP MOVS #PF", mode);
         exec->destroy();
     }
 

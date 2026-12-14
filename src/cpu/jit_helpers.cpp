@@ -313,6 +313,19 @@ fault_np:
 // delivering #PF.
 // ---------------------------------------------------------------------------
 
+// Paging off: a missing page of the HLE's paged user range that the title's
+// own page-fault handler takes (Executor::hle_paging) faults here as the
+// JIT's direct accesses do (mem_resolve), instead of floating.
+static bool hle_user_fault(GuestContext* ctx, uint32_t va, bool write) {
+    if (va - USER_PAGED_BASE >= USER_PAGED_SIZE || !ctx->owner || !ctx->owner->hle_paging ||
+        unpaged_alias(*ctx, va) != va || !ctx->owner->hle_paging(ctx->owner->hle_paging_user, Executor::PAGE, va))
+        return false;
+    ctx->cr2 = va;
+    ctx->pf_error_code = write ? 2u : 0u;   // not present, W/R, supervisor
+    ctx->stop_reason = StopReason::page_fault;
+    return true;
+}
+
 static bool guest_rw(GuestContext* ctx, uint32_t va, void* buf, uint32_t size, bool write) {
     const bool paging = (ctx->cr0 & 0x80000000u) != 0;
     const uint32_t first = std::min<uint32_t>(size, GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1)));
@@ -324,6 +337,8 @@ static bool guest_rw(GuestContext* ctx, uint32_t va, void* buf, uint32_t size, b
             pa2 = translate_va_jit(ctx, va + first, write);
             if (ctx->stop_reason != StopReason::none) return false;
         }
+    } else if (hle_user_fault(ctx, va, write) || (first < size && hle_user_fault(ctx, va + first, write))) {
+        return false;
     }
     auto* p = static_cast<uint8_t*>(buf);
     if (write) {
