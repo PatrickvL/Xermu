@@ -657,11 +657,16 @@ struct Executor {
     // clear, a CR3 read (CR3_READ), a CR3 load (CR3_LOAD), INVLPG and an
     // access to an unmapped page of the paged user range (PAGE, with its
     // address) go to this callback, which keeps the user range in step with
-    // page tables the title edits itself.
-    enum HlePagingOp { CR3_READ, CR3_LOAD, PAGE };
-    using HlePagingFn = void(*)(void* user, HlePagingOp op, uint32_t va);
+    // page tables the title edits itself.  For PAGE it returns true when the
+    // page is still missing and the title has its own page-fault handler:
+    // the access takes a #PF (mem_resolve, the host fault handler) instead
+    // of floating.  SIDT with no IDT of the CPU's (SIDT) asks for the IDT
+    // the title sees, hle_idt_base (0: none); its gate 14 takes those #PFs.
+    enum HlePagingOp { CR3_READ, CR3_LOAD, PAGE, SIDT };
+    using HlePagingFn = bool(*)(void* user, HlePagingOp op, uint32_t va);
     HlePagingFn hle_paging = nullptr;
     void*       hle_paging_user = nullptr;
+    uint32_t    hle_idt_base = 0;
 
     // -----------------------------------------------------------------------
     // Allocate guest memory and the code cache, and start routing host faults

@@ -421,6 +421,28 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         }
     }
 
+    // A missing page of the HLE's paged user range that the title's own
+    // page-fault handler takes (Executor::hle_paging): a #PF at the access,
+    // which runs again after the handler's IRET.  A page the title's page
+    // tables map now runs again at once when the window has it.
+    if (vwin_pa == ~0u && exec->hle_paging && fault_addr - base - USER_PAGED_BASE < USER_PAGED_SIZE) {
+        auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
+        const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
+        const uint32_t va = uint32_t(fault_addr - base);
+        if (t && exec->hle_paging(exec->hle_paging_user, Executor::PAGE, va)) {
+            count(CpuStats::FAULT_OTHER);
+            const uint32_t geip = t->guest_eip_at(jit_rip);
+            exec->ctx.cr2 = va;
+            exec->ctx.pf_error_code = info.is_write ? 2u : 0u;   // not present, W/R, supervisor
+            exec->ctx.stop_reason = StopReason::page_fault;
+            exec->ctx.next_eip = geip != ~0u ? geip : t->guest_eip;
+            regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
+            return Result::resume;
+        }
+        if (exec->user_page_mapped(va) && exec->user_host_view(system_alias(exec->ctx, va) & ~0xFFFu) == (va & ~0xFFFu))
+            return Result::resume;
+    }
+
     // Step 1: Is the fault within the fastmem window (or the physical view)?
     const uint32_t phys_pa = vwin_pa != ~0u ? ~0u : phys_view_pa(*exec, fault_addr);
     if (vwin_pa == ~0u && phys_pa == ~0u && (fault_addr < base || fault_addr >= base + 0x100000000ULL)) {

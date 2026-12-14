@@ -834,19 +834,23 @@ void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
 void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
                                   bool has_error, uint32_t error_code) {
     ++ff_epoch_;
-    // HLE without an IDT: CPU exceptions go to the HLE kernel's dispatcher.
-    if (hle_exception && ctx.idtr_limit == 0 && vector < 32 &&
-        hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
+    // HLE without an IDT: CPU exceptions go to the HLE kernel's dispatcher,
+    // except the #PF a title with its own handler takes (hle_paging): gate
+    // 14 of the IDT the HLE shows it.
+    uint32_t idt_base = ctx.idtr_base, idt_limit = ctx.idtr_limit;
+    if (idt_limit == 0 && vector == 14 && hle_idt_base) { idt_base = hle_idt_base; idt_limit = 0x7FF; }
+    else if (hle_exception && ctx.idtr_limit == 0 && vector < 32 &&
+             hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
         return;
     uint32_t idt_offset = (uint32_t)vector * 8;
-    if (idt_offset + 7 > ctx.idtr_limit) {
+    if (idt_offset + 7 > idt_limit) {
         xlog::print(xlog::Level::error, "[exec] IDT vector %u exceeds limit (%u) at EIP=0x%08X\n",
-                vector, ctx.idtr_limit, return_eip);
+                vector, idt_limit, return_eip);
         ctx.halted = true;
         return;
     }
 
-    uint32_t desc_addr = ctx.idtr_base + idt_offset;
+    uint32_t desc_addr = idt_base + idt_offset;
     uint32_t desc_pa = desc_addr;
     if (paging_enabled()) {
         desc_pa = translate_va(desc_addr, false);

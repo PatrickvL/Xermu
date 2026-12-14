@@ -1,7 +1,8 @@
 // HLE page tables a title keeps itself (xbox/hle/hle_paging.hpp): with
 // paging off, the guest reads CR3, edits its page directory and tables
 // through the 0xF0000000 view of RAM and flushes; the paged user range
-// follows, in both memory modes.  And a reservation the HLE cannot place at
+// follows, in both memory modes; a missing page goes to the page-fault
+// handler the title put in the IDT it sees, and the access runs again.  And a reservation the HLE cannot place at
 // its requested address keeps that address's offset in its 4 MiB span.
 
 #include "xbox/xbox.hpp"
@@ -56,6 +57,31 @@ const uint8_t large_page[] = {
     0x40, 0xF4,
 };
 
+// sub esp, 8; sidt [esp]; mov ebx, [esp+2]; add esp, 8
+// gate 14 -> 0x4100 (the offset words only, as Fable does)
+// mov eax, cr3; or eax, 0xF0000000
+// mov dword [eax+0x410], 0x33003         PDE 0x104 (0x41000000): table at 0x33000, empty
+// mov ebx, cr3; mov cr3, ebx
+// mov ecx, [0x41000010]                  #PF: the handler maps it, the load runs again
+// mov dword [0x41001010], 0x13572468     #PF: the store runs again
+// mov edx, [0x61010]; hlt
+const uint8_t fault_in[] = {
+    0x83, 0xEC, 0x08, 0x0F, 0x01, 0x0C, 0x24, 0x8B, 0x5C, 0x24, 0x02, 0x83, 0xC4, 0x08, 0xB8, 0x00,
+    0x41, 0x00, 0x00, 0x66, 0x89, 0x43, 0x70, 0xC1, 0xE8, 0x10, 0x66, 0x89, 0x43, 0x76, 0x0F, 0x20,
+    0xD8, 0x0D, 0x00, 0x00, 0x00, 0xF0, 0xC7, 0x80, 0x10, 0x04, 0x00, 0x00, 0x03, 0x30, 0x03, 0x00,
+    0x0F, 0x20, 0xDB, 0x0F, 0x22, 0xDB, 0x8B, 0x0D, 0x10, 0x00, 0x00, 0x41, 0xC7, 0x05, 0x10, 0x10,
+    0x00, 0x41, 0x68, 0x24, 0x57, 0x13, 0x8B, 0x15, 0x10, 0x10, 0x06, 0x00, 0xF4,
+};
+// The handler at 0x4100: PTE for CR2 (0x41000000 + n pages -> RAM 0x60000
+// + n pages) through 0xF0033000, INVLPG, count in [0x5000], drop the error
+// code, IRETD.
+const uint8_t fault_handler[] = {
+    0x50, 0x0F, 0x20, 0xD0, 0xC1, 0xE8, 0x0C, 0x25, 0xFF, 0x03, 0x00, 0x00, 0x8D, 0x04, 0x85, 0x00,
+    0x30, 0x03, 0xF0, 0x53, 0x0F, 0x20, 0xD3, 0x81, 0xE3, 0x00, 0xF0, 0xFF, 0xFF, 0x81, 0xEB, 0x00,
+    0x00, 0x00, 0x41, 0x81, 0xC3, 0x03, 0x00, 0x06, 0x00, 0x89, 0x18, 0x5B, 0x0F, 0x20, 0xD0, 0x0F,
+    0x01, 0x38, 0xFF, 0x05, 0x00, 0x50, 0x00, 0x00, 0x58, 0x83, 0xC4, 0x04, 0xCF,
+};
+
 uint32_t rd32(const Executor& e, uint32_t pa) { uint32_t v; memcpy(&v, e.phys + pa, 4); return v; }
 
 }  // namespace
@@ -75,7 +101,9 @@ int main() {
         if (!exec->init(&mmio)) { std::printf("init failed\n"); return 1; }
         mmio.add(USER_PAGED_BASE, USER_PAGED_SIZE, Executor::user_region_read, Executor::user_region_write, exec.get());
         xbe::HlePaging paging;
-        paging.alloc_page = [](void*) { return PD; };
+        uint32_t next_page = PD;   // the directory, then the IDT
+        paging.alloc_page = [](void* u) { uint32_t& n = *static_cast<uint32_t*>(u); n += 0x4000; return n - 0x4000; };
+        paging.alloc_user = &next_page;
         paging.attach(*exec);
         memset(exec->phys + PD, 0xCC, 0x1000);   // made zeroed
         exec->ctx.gp[GP_ESP] = 0x80000;
@@ -101,6 +129,17 @@ int main() {
         exec->run(0x3000, 1000);
         check(exec->ctx.gp[GP_ECX] == marker && exec->ctx.gp[GP_EDX] == 0xFFFFFFFFu &&
               !exec->user_page_mapped(0x40FFF000u), "4 MiB PDE", mode);
+
+        // A title's own page-fault handler in gate 14 of the IDT SIDT shows:
+        // a missing page's load and store fault there and run again.
+        const uint32_t marker2 = 0x2468ACE0u;
+        memcpy(exec->phys + 0x60010, &marker2, 4);
+        exec->load_guest(0x4000, fault_in, sizeof fault_in);
+        exec->load_guest(0x4100, fault_handler, sizeof fault_handler);
+        exec->run(0x4000, 1000);
+        check(exec->hle_idt_base == PD + 0x4000 && exec->ctx.gp[GP_ECX] == marker2 &&
+              exec->ctx.gp[GP_EDX] == 0x13572468u && rd32(*exec, 0x5000) == 2 && exec->ctx.cr2 == 0x41001010u,
+              "title #PF handler", mode);
         exec->destroy();
     }
 

@@ -135,7 +135,16 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     // range's MMIO callbacks (byte by byte) at its virtual address.
     const bool split = in_user_paged(*ctx, pa) && (pa & (GUEST_PAGE_SIZE - 1)) + size > GUEST_PAGE_SIZE;
     if (!split) {
+        const uint32_t va = pa;
         pa = unpaged_alias(*ctx, pa);
+        // A missing page of the HLE's paged user range: the title's page
+        // tables may map it now, or its page-fault handler takes it:
+        // [R12 + va] then faults (unmapped in the window) and the host
+        // fault handler raises the #PF there (Executor::hle_paging).
+        if (pa == va && va - USER_PAGED_BASE < USER_PAGED_SIZE && ctx->owner && ctx->owner->hle_paging) {
+            if (ctx->owner->hle_paging(ctx->owner->hle_paging_user, Executor::PAGE, va)) return va;
+            pa = unpaged_alias(*ctx, va);
+        }
         if (pa < ctx->ram_size && size <= ctx->ram_size - pa) {
             // RAM: [R12 + pa], but the window holds the remapped XBE image
             // where its RAM is (Executor::set_identity_remap): RAM there

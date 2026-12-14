@@ -494,12 +494,18 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
+            uint16_t limit = ctx.idtr_limit;
+            uint32_t base = ctx.idtr_base;
+            if (limit == 0 && hle_paging && !paging_enabled()) {   // the HLE's IDT for the title
+                hle_paging(hle_paging_user, SIDT, 0);
+                if (hle_idt_base) { limit = 0x7FF; base = hle_idt_base; }
+            }
             if (in_ram(pa, 6)) {
-                memcpy(ram + pa, &ctx.idtr_limit, 2);
-                memcpy(ram + pa + 2, &ctx.idtr_base, 4);
+                memcpy(ram + pa, &limit, 2);
+                memcpy(ram + pa + 2, &base, 4);
             } else if (ctx.mmio) {
-                ctx.mmio->write(pa, ctx.idtr_limit, 2);
-                ctx.mmio->write(pa + 2, ctx.idtr_base, 4);
+                ctx.mmio->write(pa, limit, 2);
+                ctx.mmio->write(pa + 2, base, 4);
             }
         }
         ctx.eip += insn.length;

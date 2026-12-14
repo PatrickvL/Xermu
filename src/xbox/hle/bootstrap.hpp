@@ -933,6 +933,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_paging = xbe::HlePaging{};
     sys.hle_paging.alloc_page = [](void* u) { return static_cast<xbe::XbeHeap*>(u)->alloc(0x1000, 0x1000, true); };
     sys.hle_paging.alloc_user = &sys.hle_heap;
+    sys.hle_paging.kernel_gate = xbe::hle_stub_addr(xbe::ORD_KeBugCheck);   // a fault the title passes on
     sys.hle_paging.attach(*sys.exec);
 
     sys.exec->hle_handler = xbe::default_hle_handler;

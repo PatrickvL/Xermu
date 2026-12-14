@@ -14,11 +14,14 @@
 // a scan of the title's tables and the changed entries.  Between flushes the
 // CPU walks the tables on a TLB miss, and Fable counts on it (it reads PTEs
 // through its window before a flush): an access to an unmapped page of the
-// range first looks at the tables (Executor::user_pa).  Other ranges
+// range first looks at the tables (Executor::user_pa); a page still missing
+// goes to the title's page-fault handler if it put one in the IDT the HLE
+// shows it (idt, title_fault), else it floats.  Other ranges
 // (Hitman 2's copies of the RAM view at 0x08000000 and 0x88000000) are not
 // applied.
 //
-// Adapted from xbased's native/kernel/paging.c (GPL-3.0-or-later).
+// Adapted from xbased's native/kernel/paging.c and nc_kernel_page_fault
+// (native/kernel/kernel.c), GPL-3.0-or-later.
 #include "cpu/executor.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
@@ -47,9 +50,39 @@ struct HlePaging {
             HlePaging& p = *static_cast<HlePaging*>(u);
             if (op == Executor::CR3_READ) p.cr3();
             else if (op == Executor::CR3_LOAD) p.flush();
-            else p.sync_va(va);
+            else if (op == Executor::SIDT) p.idt();
+            else { p.sync_va(va); return p.title_fault(va); }
+            return false;
         };
         e.hle_paging_user = this;
+    }
+
+    // The IDT the title sees (SIDT), made on the first SIDT: every gate a
+    // ring-0 interrupt gate to `kernel_gate` (the HLE kernel's).  A title
+    // that puts its own handler in gate 14 (Fable's demand paging) takes a
+    // #PF for a missing page of the paged user range there, as on the Xbox
+    // (Executor::hle_paging); one that passes the fault on reaches
+    // `kernel_gate`.
+    uint32_t kernel_gate = 0;
+    uint32_t idt_pa = 0;                                // 0: none yet
+    void idt() {
+        if (idt_pa || !alloc_page) return;
+        const uint32_t pa = alloc_page(alloc_user);
+        if (!pa) return;
+        idt_pa = pa;
+        for (uint32_t v = 0; v < 256; ++v) {
+            const uint32_t lo = (0x08u << 16) | (kernel_gate & 0xFFFFu), hi = (kernel_gate & 0xFFFF0000u) | 0x8E00u;
+            memcpy(exec->phys + pa + 8 * v, &lo, 4);
+            memcpy(exec->phys + pa + 8 * v + 4, &hi, 4);
+        }
+        exec->hle_idt_base = pa;
+        xlog::print(xlog::Level::info, "[hle] paging: the title reads the IDT; at %08X\n", pa);
+    }
+    // A missing page at `va` goes to the title's own page-fault handler.
+    bool title_fault(uint32_t va) const {
+        if (!idt_pa || va - USER_PAGED_BASE >= USER_PAGED_SIZE || exec->user_page_mapped(va)) return false;
+        const uint32_t lo = rd(idt_pa + 8 * 14), hi = rd(idt_pa + 8 * 14 + 4);
+        return (hi & 0x8000u) && ((hi & 0xFFFF0000u) | (lo & 0xFFFFu)) != kernel_gate;
     }
 
     uint32_t rd(uint32_t pa) const {
