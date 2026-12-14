@@ -249,8 +249,9 @@ void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     for (uint i = 0u; i < 16u; i++) v_regs[i] = vec4(0.0f);
     for (uint c = 0u; c < 4u; c++)
         v_regs[0][c] = uintBitsToFloat(pg_read(NV097_SET_TRANSFORM_DATA + c * 4u));
-    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0f);
+    for (uint i = 0u; i < 12u; i++) r_regs[i] = vec4(0.0f);
     for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+    r_regs[12] = o_regs[0];   // r12 is oPos (nv2a_xform.glsl transform_vertex())
     a0 = 0;
     run_program(min(start, 135u));
 }

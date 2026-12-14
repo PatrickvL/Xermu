@@ -357,9 +357,12 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
 vec4 transform_vertex(uint draw, uint s) {
     fetch_vertex(draw, s);
 
-    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
+    // A program starts with r0-r11 zero and the outputs (0, 0, 0, 1), r12
+    // (oPos) and oD0 too (Emusyne hardware research, raddad772: tx_vsinit,
+    // unwritten r12 reads w 3F800000, unwritten oD0 components FF000000).
+    for (uint i = 0u; i < 12u; i++) r_regs[i] = vec4(0.0);
     for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);
-    o_regs[3] = vec4(1.0);   // oD0 default
+    r_regs[12] = o_regs[0];
     a0 = 0;
 
     bool program = xf_program(draw);
