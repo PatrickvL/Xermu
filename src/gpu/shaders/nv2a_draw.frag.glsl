@@ -546,7 +546,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     float bias = float(int(filt << 19) >> 19) / 256.0;
     // A zero cube direction has an infinite LOD (its smallest level, or the
     // MAX_LOD_CLAMP level: CubemapZeroVectorMipmap_*).
-    float lod = zero_dir ? 1e30 : (rho > 0.0 ? log2(rho) : -32.0) + bias;
+    // The level of detail has 8 fraction bits, rounded: the level blend's
+    // weight is a 256th and MIPMAP_NEAREST rounds 2.4998 up (Emusyne
+    // hardware research, raddad772: probe tx_lod_b, "min 3 scale 1+k/32").
+    float lod = zero_dir ? 1e30 : floor(((rho > 0.0 ? log2(rho) : -32.0) + bias) * 256.0 + 0.5) / 256.0;
     // CONTROL0's LOD clamps apply before the min / mag choice: MIN_LOD_CLAMP
     // 1.0 minifies to level 1 even a magnified texture, MAX_LOD_CLAMP 0
     // magnifies (CubemapZeroVectorMipmap_* C / T / 0 rows).
