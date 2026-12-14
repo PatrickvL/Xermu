@@ -1476,11 +1476,14 @@ void main() {
     vec4 color = csc(q8(vec4(rgb, alpha)));
     // Smoothed lines (see the vertex shader): alpha times the coverage at
     // the surface pixel's centre (the sample's distance moved there along
-    // its gradient), in eighths: n / 8 stores 32 n - 1, 0 nothing
-    // (hardware, Smoothed_line_coverage, raw samples of 1x1, 2x1 and 2x2
-    // surfaces).
+    // its gradient), in eighths: n / 8 stores 32 n - 1 (hardware,
+    // Smoothed_line_coverage, raw samples of 1x1, 2x1 and 2x2 surfaces); a
+    // pixel of no coverage is not written (Emusyne hardware research,
+    // raddad772: probe px_r18, the colour of the rows beside a smoothed
+    // line stays).
     vec2 lgrad = vec2(dFdx(v_lsmooth.x), dFdy(v_lsmooth.x));
     vec2 agrad = vec2(dFdx(v_lalong), dFdy(v_lalong));
+    bool uncovered = false;
     if (v_lsmooth.y > 0.0) {
         float rs = float(max(scale, 1u));
         vec2 aaf = vec2(aa_factor(ds(g_draw, DS_SURFACE_FORMAT)));
@@ -1493,12 +1496,13 @@ void main() {
         // CENTER_CORNER_2 pixel alike at a line's start).
         float a = v_lalong + dot(agrad, (pc - s) * rs);
         if (a < 0.0 || a >= 1.0) n = 0.0;
-        color.a *= n == 0.0 ? 0.0 : (32.0 * n - 1.0) / 255.0;
+        uncovered = n == 0.0;
+        color.a *= uncovered ? 0.0 : (32.0 * n - 1.0) / 255.0;
     }
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
-    bool live = !g_clip_kill;
+    bool live = !g_clip_kill && !uncovered;
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
