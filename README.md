@@ -95,7 +95,7 @@ was used for: [architecture.md](doc/design/architecture.md#references).
   [nxbx](https://github.com/ergo720/nxbx) (GPL-3.0-only),
   [xbased](https://github.com/crazyriddler/xbased) (GPL-3.0-or-later),
   [Xenia](https://github.com/xenia-project/xenia) (BSD-3-Clause) and, for
-  reference only, [Emusyne](https://codeberg.org/raddad772/emusyne)
+  reference only, [Emusyne](https://github.com/raddad772/emusyne)
   (PolyForm Noncommercial).
 - Kernels: [nboxkrnl](https://github.com/ergo720/nboxkrnl) (GPL-2.0-or-later).
 - NV2A documentation: [envytools](https://github.com/envytools/envytools),
