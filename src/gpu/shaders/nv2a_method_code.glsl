@@ -30,12 +30,12 @@
 
 // The named current-attribute methods (SET_VERTEX3F .. SET_WEIGHT1F), by
 // code: {method, attribute, kind (0 = float, 1 = two s16 per dword, 2 = 4
-// unorm bytes), components}.  The components a method leaves out take (0, 0,
+// unorm bytes, 3 = two s16 per dword normalized as S1), components}.  The components a method leaves out take (0, 0,
 // 0, 1); completing attribute 0 emits an immediate-mode vertex
 // (pushbuf_parse.glsl set_attribute_dword()).
 CONST_ARRAY(uvec4, NAMED_ATTRIBUTE, 29)
     uvec4(0x1500u, 0u, 0u, 3u), uvec4(0x1518u, 0u, 0u, 4u), uvec4(0x1528u, 0u, 1u, 4u),   // VERTEX
-    uvec4(0x1530u, 2u, 0u, 3u), uvec4(0x1540u, 2u, 1u, 3u),                             // NORMAL
+    uvec4(0x1530u, 2u, 0u, 3u), uvec4(0x1540u, 2u, 3u, 3u),                             // NORMAL
     uvec4(0x1550u, 3u, 0u, 4u), uvec4(0x1560u, 3u, 0u, 3u), uvec4(0x156Cu, 3u, 2u, 4u),   // DIFFUSE
     uvec4(0x1570u, 4u, 0u, 4u), uvec4(0x1580u, 4u, 0u, 3u), uvec4(0x158Cu, 4u, 2u, 4u),   // SPECULAR
     uvec4(0x1590u, 9u, 0u, 2u), uvec4(0x1598u, 9u, 1u, 2u), uvec4(0x15A0u, 9u, 0u, 4u), uvec4(0x15B0u, 9u, 1u, 4u),

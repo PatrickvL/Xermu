@@ -1322,9 +1322,12 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     if (kind == 0u) {
         s_set(b + k, d);
         last = comps - 1u;
-    } else if (kind == 1u) {
-        s_set(b + 2u * k, floatBitsToUint(float(int(d << 16) >> 16)));
-        if (2u * k + 1u < comps) s_set(b + 2u * k + 1u, floatBitsToUint(float(int(d) >> 16)));
+    } else if (kind == 1u || kind == 3u) {
+        // NORMAL3S (kind 3) decodes as S1, the other shorts as they are
+        // (Emusyne hardware research, raddad772: tx_current).
+        int lo = int(d << 16) >> 16, hi = int(d) >> 16;
+        s_set(b + 2u * k, floatBitsToUint(kind == 3u ? nv_s1_to_float(lo) : float(lo)));
+        if (2u * k + 1u < comps) s_set(b + 2u * k + 1u, floatBitsToUint(kind == 3u ? nv_s1_to_float(hi) : float(hi)));
         last = (comps + 1u) / 2u - 1u;
     } else {
         for (uint c = 0u; c < 4u; c++)

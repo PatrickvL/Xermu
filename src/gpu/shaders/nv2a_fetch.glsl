@@ -16,7 +16,7 @@ uint attr_bytes(uint fmt) {
     uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
     if (type == 0u || type == 4u || type == 6u) return 4u;
     if (type == 1u || type == 5u) return comps * 2u;
-    return comps * 4u;
+    return (comps == 7u ? 3u : comps) * 4u;
 }
 
 // Vertex data source: guest RAM (byte address) or, for inline vertices,
@@ -47,15 +47,29 @@ uint src_read16(uint addr) {
     return src_read32(addr) & 0xFFFFu;
 }
 
+// CMP's 11:11:10 signed component widened to 16 bits before the S1 decode:
+// its magnitude bits repeat below it (11 bits -1 -> FFFFh, 10 bits -512 ->
+// 8000h; Emusyne hardware research, raddad772: fetch CMP x1, all 256 words).
+int cmp_widen(uint u, uint bits) {
+    uint r = (u << (16u - bits)) | ((u & ((1u << (bits - 1u)) - 1u)) >> (2u * bits - 17u));
+    return int(r << 16) >> 16;
+}
+
+// The console's decodes (Emusyne hardware research, raddad772: fetch, every
+// format): UB n / 255 and S1 (2s + 1) / 65535, both toward zero
+// (nv_unorm_to_float, nv_s1_to_float); S32K and F as they are; F with size
+// 7 reads three floats into x, y and w (z = 0).
 vec4 decode_attribute(uint fmt, uint addr) {
     uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
     vec4 r = vec4(0.0f, 0.0f, 0.0f, 1.0f);
     if (type == 2u) {
         for (uint c = 0u; c < min(comps, 4u); c++)
             r[c] = uintBitsToFloat(src_read32(addr + c * 4u));
+        if (comps == 7u) { r.w = r.z; r.z = 0.0f; }
     } else if (type == 0u || type == 4u) {
         uint d = src_read32(addr);
-        vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0f;
+        vec4 b = vec4(nv_unorm_to_float(d, 8u), nv_unorm_to_float(d >> 8, 8u),
+                      nv_unorm_to_float(d >> 16, 8u), nv_unorm_to_float(d >> 24, 8u));
         r = type == 0u ? ZYXW(b) : b;   // D3DCOLOR is BGRA in memory
         // Fewer than 4 components: the rest are (0, 0, 1) as for the
         // other types, not the bytes that follow (the next attribute).
@@ -63,14 +77,13 @@ vec4 decode_attribute(uint fmt, uint addr) {
     } else if (type == 1u || type == 5u) {
         for (uint c = 0u; c < min(comps, 4u); c++) {
             int v = int(src_read16(addr + c * 2u) << 16) >> 16;
-            r[c] = type == 1u ? max(float(v) / 32767.0f, -1.0f) : float(v);
+            r[c] = type == 1u ? nv_s1_to_float(v) : float(v);
         }
     } else if (type == 6u) {
-        // CMP: 11:11:10 signed normalized.
         uint d = src_read32(addr);
-        r.x = float(int(d << 21) >> 21) / 1023.0f;
-        r.y = float(int(d << 10) >> 21) / 1023.0f;
-        r.z = float(int(d) >> 22) / 511.0f;
+        r.x = nv_s1_to_float(cmp_widen(d & 0x7FFu, 11u));
+        r.y = nv_s1_to_float(cmp_widen((d >> 11) & 0x7FFu, 11u));
+        r.z = nv_s1_to_float(cmp_widen(d >> 22, 10u));
     }
     return r;
 }

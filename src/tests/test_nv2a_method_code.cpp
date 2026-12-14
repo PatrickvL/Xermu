@@ -82,7 +82,7 @@ struct Codes {
     static uint named_attribute(uint m) {
         for (uint i = 0u; i < MC_ATTRS; ++i) {
             const uvec4 e = NAMED_ATTRIBUTE[i];
-            const uint dwords = e.z == 0u ? e.w : e.z == 1u ? (e.w + 1u) / 2u : 1u;
+            const uint dwords = e.z == 0u ? e.w : e.z == 1u || e.z == 3u ? (e.w + 1u) / 2u : 1u;
             if (m >= e.x && m < e.x + dwords * 4u) return i;
         }
         return MC_ATTRS;

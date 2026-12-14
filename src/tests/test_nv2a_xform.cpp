@@ -399,6 +399,32 @@ int main() {
                     vertices, differ);
         g_state[lit_dw] = 0u;
     }
+    // 7. The vertex fetch decodes, words read on the console (Emusyne hardware
+    //    research, raddad772: fetch; the F size 7 floats are this test's).
+    {
+        Xform x = make();
+        struct Case { const char* what; uint fmt, in[4], want[4]; };
+        const Case cases[] = {
+            {"UB_OGL x4", 4u | 4u << 4, {0x80808080u}, {0x3F008080u, 0x3F008080u, 0x3F008080u, 0x3F008080u}},
+            {"UB_D3D x4", 0u | 4u << 4, {0x12345678u}, {0x3E50D0D0u, 0x3EACACACu, 0x3EF0F0F0u, 0x3D909090u}},
+            {"S1 x4", 1u | 4u << 4, {0x80008000u, 0x7FFF7FFFu}, {0xBF800000u, 0xBF800000u, 0x3F800000u, 0x3F800000u}},
+            {"S1 x4 -32767", 1u | 4u << 4, {0x80018001u, 0x00010001u}, {0xBF7FFDFFu, 0xBF7FFDFFu, 0x384000C0u, 0x384000C0u}},
+            {"CMP -1", 6u | 1u << 4, {0xFFFFFFFFu}, {0xB7800080u, 0xB7800080u, 0xB7800080u, 0x3F800000u}},
+            {"CMP 0, 16, -512", 6u | 1u << 4, {0x80008000u}, {0x37800080u, 0x3C802080u, 0xBF800000u, 0x3F800000u}},
+            {"CMP 3FF, -2, 3FF", 6u | 1u << 4, {0x7FF003FFu}, {0x3F800000u, 0xBEFFBEFFu, 0x3F800000u, 0x3F800000u}},
+            {"F size 7", 2u | 7u << 4, {0x3F800000u, 0xBF800000u, 0x40000000u, 0x40400000u}, {0x3F800000u, 0xBF800000u, 0u, 0x40000000u}},
+        };
+        for (const Case& c : cases) {
+            for (uint k = 0; k < 4u; k++) g_ram[0x2000u / 4u + k] = c.in[k];
+            x.g_from_scratch = false;
+            vec4 got = x.decode_attribute(c.fmt, 0x2000u);
+            for (uint k = 0; k < 4u; k++)
+                if (floatBitsToUint(got[k]) != c.want[k]) {
+                    std::printf("FAIL fetch %s component %u: %08X, want %08X\n", c.what, k, floatBitsToUint(got[k]), c.want[k]);
+                    g_fail++;
+                }
+        }
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }
