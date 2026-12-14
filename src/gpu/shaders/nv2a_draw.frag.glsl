@@ -1376,15 +1376,18 @@ void main() {
     regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
     // Point sprites (SET_POINT_SMOOTH_ENABLE, points): only texture
-    // coordinate 3 becomes the position within the point, (s, t, 1, 1), as
-    // xemu's psh.c; so are polygons in POINT fill mode.
+    // coordinate 3 becomes the position within the point; so are polygons
+    // in POINT fill mode.  Its r is the vertex's own s (hardware, Emusyne
+    // probe px_r15 by raddad772: coordinates (.25, .75) passed through read
+    // r = .25 with sprites on, 0 with them off; NV30's POINT_SPRITE R_MODE_S
+    // in nouveau's nv30-40_3d.xml.h), not xemu's 1.
     uint prim = ds(g_draw, DS_PRIMITIVE);
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
     bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
     bool sprite = (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
-    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, 1.0, 1.0) : v_tex3);
+    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, v_tex3.x, 1.0) : v_tex3);
     vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     texture_stages(tc, tex);
     for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
