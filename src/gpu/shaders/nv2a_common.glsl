@@ -282,6 +282,8 @@ CONST uint CTL_CLEAR_SLOTS    = CTL_DW + 63; // see PfifoControlBlock::clear_slo
 // MIN > MAX.
 CONST uint CTL_PENDING_MIN_INDEX = CTL_DW + 2812;
 CONST uint CTL_PENDING_MAX_INDEX = CTL_DW + 2813;
+CONST uint CTL_JMP_SHADOW    = CTL_DW + 2814; // see PfifoControlBlock::jmp_shadow
+CONST uint CTL_DATA_SHADOW   = CTL_DW + 2815;
 CONST uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 CONST uint MAX_DIRTY          = 1024;
 CONST uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear

@@ -283,8 +283,13 @@ struct PfifoControlBlock {
     // (attribute_carryover_tests).  mask: attributes whose current value is
     // still to be read from that vertex (draw | stream vertex << 10).
     uint32_t attr_carry_mask;           // 2811
-    uint32_t carry_reserved[4];         // 2812..2815 (2812/2813: the pending indexed
-                                        // draw's index min/max, see parser)
+    uint32_t carry_reserved[2];         // 2812..2813: the pending indexed draw's index
+                                        // min/max, see parser
+    // The DMA pusher's shadows (envytools dma-pusher.rst): GET after the
+    // last JUMP, the last data word fetched (PFIFO CACHE1_DMA_GET_JMP_SHADOW,
+    // CACHE1_DMA_DATA_SHADOW).
+    uint32_t jmp_shadow;                // 2814
+    uint32_t data_shadow;               // 2815
     float    carry_values[2][6][16][4]; // 2816..3583
     uint32_t attr_carry[16];            // 3584..3599
     // The 2D objects' state (surfaces 2D, image blit, clip rectangle, beta,

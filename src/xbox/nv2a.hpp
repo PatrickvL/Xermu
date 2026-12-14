@@ -86,6 +86,7 @@ static constexpr uint32_t CACHE1_GET           = 0x1270;
 static constexpr uint32_t CACHE1_ENGINE        = 0x1280;
 static constexpr uint32_t CACHE1_DMA_DCOUNT    = 0x12A0;
 static constexpr uint32_t CACHE1_DMA_GET_JMP_SHADOW = 0x12A4;
+static constexpr uint32_t CACHE1_DMA_DATA_SHADOW = 0x12AC;
 // Base PFIFO registers
 static constexpr uint32_t RAMHT         = 0x0210;
 static constexpr uint32_t RAMFC         = 0x0214;
@@ -554,6 +555,7 @@ struct Nv2aState {
     // METHOD_COUNT_0): the pusher's method state takes the written method,
     // subchannel and count before its next run (apply_dma_state_write).
     bool dma_state_written = false;
+    uint32_t cache1_methods = 0;   // the pusher's method count CACHE1_GET has taken (apply_pusher_effects)
     bool pusher_error() const { return (pfifo_regs[pfifo::CACHE1_DMA_STATE / 4] & pfifo::DMA_STATE_ERROR) != 0; }
     void raise_pusher_error(uint32_t code) {
         uint32_t& state = pfifo_regs[pfifo::CACHE1_DMA_STATE / 4];
@@ -1483,15 +1485,15 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PFIFO (0x002000) ---
     if (off < 0x004000) {
         uint32_t r = off - 0x002000;
-        // DMA_STATE is computed: busy if push enabled and GET != PUT (and no
-        // pusher error stopped it), with the error code [31:29].
+        // DMA_STATE: the pusher's method state (apply_pusher_effects), or the
+        // stalled fetcher's behind a stopped puller, with the error code
+        // [31:29].  No busy bit: idle, bit 0 is METHOD_TYPE (Emusyne hardware
+        // research, raddad772: mk_pfifo_shadow, 1D91h after a non-increasing
+        // header).
         if (r == pfifo::CACHE1_DMA_STATE) {
             const uint32_t error = nv->pfifo_regs[r / 4] & pfifo::DMA_STATE_ERROR;
             if (nv->pull0_stopped && !error) { nv->stalled_get(); return nv->stall_dma_state; }
-            bool busy = !error && (nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
-                        (nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] !=
-                         nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]);
-            return error | (busy ? 1u : 0u);
+            return nv->pfifo_regs[r / 4];
         }
         // Emulator extension (not on hardware; PFIFO 0x1F00-0x1F0C is unused):
         // DMA pusher statistics for tests.

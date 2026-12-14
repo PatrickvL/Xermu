@@ -124,6 +124,7 @@ layout(push_constant) uniform PushConstants {
 uint g_cls[8];
 uint g_kelvin = 0u;   // bit per subchannel: its class is Kelvin (or not known)
 uint g_dma_limit, g_stat_methods = 0u;
+uint g_data_shadow;   // the last data word fetched (CTL_DATA_SHADOW)
 uint g_vstate_count = 0u;   // CTL_VSTATE_COUNT
 
 uint vs_program_write_pos;
@@ -2096,6 +2097,7 @@ void parse_begin() {
     subr = gpu.data[CTL_SUBROUTINE];
     pm   = gpu.data[CTL_PARTIAL_METHOD];
     pc   = gpu.data[CTL_PARTIAL_COUNT];
+    g_data_shadow = gpu.data[CTL_DATA_SHADOW];
     vs_program_write_pos = gpu.data[CTL_VS_PROGRAM_POS];
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
@@ -2186,9 +2188,9 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 get += 4u;
                 PROF_COUNT(dw[PD_HEADER]++);
                 budget--;
-                if (hdr == 0u) continue;                                    // NOP
-                if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; } // OLD_JUMP
-                if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
+                if (hdr == 0u) { pm = 0u; continue; }                       // NOP (a header of no methods)
+                if ((hdr & 0xE0000003u) == 0x20000000u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0x1FFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; } // OLD_JUMP
+                if ((hdr & 3u) == 1u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
                 if ((hdr & 3u) == 2u) {                                       // CALL
                     gpu.data[CTL_S0_CALLS] += 1u;
                     // (Titles end a subroutine with a JUMP, RETURN not working on
@@ -2252,6 +2254,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                         }
                         gpu.data[CTL_PENDING_MIN_INDEX] = mn;
                         gpu.data[CTL_PENDING_MAX_INDEX] = mx;
+                        g_data_shadow = PB_FETCH32(base, get + (n - 1u) * 4u);
                         get += 4u * n;
                         pc -= n;
                         budget -= n;
@@ -2264,6 +2267,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             }
             d      = pb_read(get);
             addr   = (base + get) & ram_mask();
+            g_data_shadow = d;
         }
         bool kelvin = ((g_kelvin >> subch) & 1u) != 0u;
         // The fast path (nv2a_method_code.glsl, from MC_FAST on): most Kelvin
@@ -2426,6 +2430,7 @@ void parse_end() {
     gpu.data[CTL_SUBROUTINE]     = subr;
     gpu.data[CTL_PARTIAL_METHOD] = pm;
     gpu.data[CTL_PARTIAL_COUNT]  = pc;
+    gpu.data[CTL_DATA_SHADOW]    = g_data_shadow;
     gpu.data[CTL_VS_PROGRAM_POS] = vs_program_write_pos;
     gpu.data[CTL_VS_CONST_POS]   = vs_const_write_pos;
     gpu.data[CTL_STATUS]         = stall != 0u ? stall : (pc == 0u && get == put && qcount == 0u) ? 0u : 1u;

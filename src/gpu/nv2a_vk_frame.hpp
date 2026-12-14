@@ -39,6 +39,10 @@ struct Nv2aPusherEffects {
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
     uint32_t dma_error = 0;         // CACHE1_DMA_STATE [31:29] the pusher stopped at
+    // The pusher's method state and shadows: CACHE1_DMA_STATE [28:0], DCOUNT,
+    // GET_JMP_SHADOW, DATA_SHADOW; the methods it has executed (cumulative)
+    // and the ones held in CACHE1.
+    uint32_t dma_state = 0, dcount = 0, jmp_shadow = 0, data_shadow = 0, methods = 0, cache1_count = 0;
 };
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
@@ -57,8 +61,20 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.ref = p.ref;
     e.pgraph_ref_valid = p.pgraph_ref_valid;
     e.pgraph_ref = p.pgraph_ref;
-    e.cache1_held = r.ctl()->cache1_count != 0;
+    const PfifoControlBlock* c = r.ctl();
+    e.cache1_held = c->cache1_count != 0;
     e.dma_error = p.dma_error;
+    // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT
+    // [28:18] from the header form; DCOUNT: the header's data words taken, 4
+    // a word (Emusyne hardware research, raddad772: mk_pfifo_shadow, 800h
+    // after 512 words).
+    const uint32_t pm = c->partial_method, pc = c->partial_count;
+    e.dma_state = (pc << 18) | (pm & 0xFFFCu) | ((pm >> 30) & 1u);
+    e.dcount = ((((pm >> 18) & 0x7FFu) - pc) & 0x7FFu) << 2;
+    e.jmp_shadow = c->jmp_shadow;
+    e.data_shadow = c->data_shadow;
+    e.methods = c->stat_methods;
+    e.cache1_count = c->cache1_count;
     return e;
 }
 inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
@@ -84,6 +100,20 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     }
     if (e.ref_valid) regs[pfifo::CACHE1_REF / 4] = e.ref;
     if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
+    // The pusher's registers as the console's read them idle (Emusyne
+    // hardware research, raddad772: mk_pfifo_shadow): DMA_STATE, DCOUNT, the
+    // GET and data shadows (envytools dma-pusher.rst); RSVD_SHADOW reads 0.
+    // CACHE1's GET takes a word per method executed, PUT the held ones too
+    // ([9:2]).
+    uint32_t& state = regs[pfifo::CACHE1_DMA_STATE / 4];
+    state = (state & pfifo::DMA_STATE_ERROR) | e.dma_state;
+    regs[pfifo::CACHE1_DMA_DCOUNT / 4] = e.dcount;
+    regs[pfifo::CACHE1_DMA_GET_JMP_SHADOW / 4] = e.jmp_shadow;
+    regs[pfifo::CACHE1_DMA_DATA_SHADOW / 4] = e.data_shadow;
+    uint32_t& c1_get = regs[pfifo::CACHE1_GET / 4];
+    c1_get = (c1_get + (e.methods - nv.cache1_methods) * 4u) & 0x3FCu;
+    nv.cache1_methods = e.methods;
+    regs[pfifo::CACHE1_PUT / 4] = (c1_get + e.cache1_count * 4u) & 0x3FCu;
     nv.set_dma_get(e.dma_get);
     if (e.dma_error) nv.raise_pusher_error(e.dma_error);
     // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
