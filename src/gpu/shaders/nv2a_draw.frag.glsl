@@ -535,14 +535,18 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     float max_clamp = float((c0 >> 6) & 0xFFFu) / 256.0;
     lod = clamp(lod, min(float((c0 >> 18) & 0xFFFu) / 256.0, max_clamp), max_clamp);
     uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    // A linear (rectangle) texture always filters with its MAG filter
+    // (Emusyne hardware research, raddad772: probes tx_lod_b, tx_shadow
+    // "filter 01022000 scale 2": MAG nearest, minified, reads whole texels).
+    bool magnify = lod <= 0.0 || g_tex.d.lin;
     // CONVOLUTION_2D_LOD0 (MIN 7 / MAG 4): level 0 through the kernel.
-    uint conv = TK_HAS_FILT_GENERIC && (lod <= 0.0 ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
+    uint conv = TK_HAS_FILT_GENERIC && (magnify ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
     // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
     uint l0 = 0u, l1 = 0u, nlev = 1u;
     float lf = 0.0;
     bool linear;
-    if (lod <= 0.0 || minf <= 2u || minf == 7u) {
-        linear = lod <= 0.0 ? magf != 1u : minf != 1u;
+    if (magnify || minf <= 2u || minf == 7u) {
+        linear = magnify ? magf != 1u : minf != 1u;
     } else {
         lod = min(lod, float(g_tex.d.levels - 1u));
         linear = minf == 4u || minf == 6u;
