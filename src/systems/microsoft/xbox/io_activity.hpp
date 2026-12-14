@@ -5,7 +5,7 @@
 // rates are read from them.
 #pragma once
 
-#include "gpu/s0_counter.hpp"
+#include "core/s0_counter.hpp"
 
 namespace systems::inline microsoft::xbox::io_activity {
 

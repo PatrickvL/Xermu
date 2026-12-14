@@ -16,7 +16,7 @@ time. Every ctest runs in both modes.
 
 ## What runs on a device thread
 
-- **The APU** (`src/systems/microsoft/xbox/apu.hpp`, a `DeviceWorker` named "APU"): each audio
+- **The APU** (`src/chip/sound/mcpx_apu/mcpx_apu.hpp`, a `DeviceWorker` named "APU"): each audio
   frame's voice-list scan and sample generation, and the GP DSP; the EP's DMA
   reads guest RAM from that thread too.
 

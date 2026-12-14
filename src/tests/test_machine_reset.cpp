@@ -78,9 +78,9 @@ struct Probe {
     uint64_t device_time = 0;
 };
 
-constexpr uint32_t APU_REGS[] = {systems::xbox::papu::IEN, systems::xbox::papu::FENADDR, systems::xbox::papu::VPVADDR,
-                                 systems::xbox::papu::VPSGEADDR, systems::xbox::papu::VPSSLADDR, systems::xbox::papu::GPSADDR,
-                                 systems::xbox::papu::GPFADDR, systems::xbox::papu::EPSADDR, systems::xbox::papu::EPFADDR};
+constexpr uint32_t APU_REGS[] = {chip::papu::IEN, chip::papu::FENADDR, chip::papu::VPVADDR,
+                                 chip::papu::VPSGEADDR, chip::papu::VPSSLADDR, chip::papu::GPSADDR,
+                                 chip::papu::GPFADDR, chip::papu::EPSADDR, chip::papu::EPFADDR};
 constexpr uint32_t NV2A_REGS[] = {0x002000 + systems::xbox::pfifo::RAMFC, 0x002000 + systems::xbox::pfifo::CACHE1_PUSH1,
                                   0x600000 + systems::xbox::pcrtc::START, 0x600000 + systems::xbox::pcrtc::INTR_EN};
 constexpr uint32_t GP_WORDS = 64, EP_WORDS = 64;
@@ -90,9 +90,9 @@ Probe probe(Machine& m) {
     Probe p;
     for (uint32_t r : APU_REGS) p.apu_regs.push_back(m.rd(APU_BASE + r));
     for (uint32_t i = 0; i < GP_WORDS; ++i)
-        p.gp_xmem.push_back(m.rd(APU_BASE + papu::GP_BASE + papu::GPXMEM + i * 4));
+        p.gp_xmem.push_back(m.rd(APU_BASE + chip::papu::GP_BASE + chip::papu::GPXMEM + i * 4));
     for (uint32_t i = 0; i < EP_WORDS; ++i)
-        p.ep_xmem.push_back(m.rd(APU_BASE + papu::EP_BASE + papu::EPXMEM + i * 4));
+        p.ep_xmem.push_back(m.rd(APU_BASE + chip::papu::EP_BASE + chip::papu::EPXMEM + i * 4));
     for (uint32_t r : NV2A_REGS) p.nv2a.push_back(m.rd(NV2A_BASE + r));
     p.pic_imr[0] = uint8_t(m.exec->io_read(0x21, 1));
     p.pic_imr[1] = uint8_t(m.exec->io_read(0xA1, 1));
@@ -107,9 +107,9 @@ void dirty(Machine& m) {
     uint32_t v = 0x1000;
     for (uint32_t r : APU_REGS) m.wr(APU_BASE + r, (v += 0x1000) & 0x03FFF000u);
     for (uint32_t i = 0; i < GP_WORDS; ++i)
-        m.wr(APU_BASE + papu::GP_BASE + papu::GPXMEM + i * 4, 0x00A5A500u + i);
+        m.wr(APU_BASE + chip::papu::GP_BASE + chip::papu::GPXMEM + i * 4, 0x00A5A500u + i);
     for (uint32_t i = 0; i < EP_WORDS; ++i)
-        m.wr(APU_BASE + papu::EP_BASE + papu::EPXMEM + i * 4, 0x005A5A00u + i);
+        m.wr(APU_BASE + chip::papu::EP_BASE + chip::papu::EPXMEM + i * 4, 0x005A5A00u + i);
     m.wr(NV2A_BASE + 0x600000 + pcrtc::INTR_EN, 1);
     m.exec->io_write(0x21, 0x5A, 1);
     m.exec->io_write(0xA1, 0xA5, 1);

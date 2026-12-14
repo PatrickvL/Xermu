@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
-namespace systems::inline microsoft::xbox {
+namespace chip::inline sound {
 
 namespace surround {
 static constexpr uint32_t CHANNELS = 6;
@@ -36,4 +36,4 @@ struct SurroundFrame {
     }
 };
 
-} // namespace systems::xbox
+} // namespace chip::sound

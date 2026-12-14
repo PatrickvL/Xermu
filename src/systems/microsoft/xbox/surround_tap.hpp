@@ -23,7 +23,7 @@
 // Without the pattern (another GP program, the GP stopped for more than a
 // few frames) the guest's stream goes out as before.
 // ---------------------------------------------------------------------------
-#include "surround_frame.hpp"
+#include "chip/sound/mcpx_apu/surround_frame.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
@@ -31,7 +31,13 @@
 
 namespace systems::inline microsoft::xbox {
 
+using chip::SurroundFrame;
+
 namespace surround {
+using chip::surround::CHANNELS;
+using chip::surround::FRAME;
+using chip::surround::MIXBUF_X;
+using chip::surround::ALL_BINS;
 // ITU-R BS.775 stereo downmix of one 5.1 frame (FL FR FC LFE BL BR):
 // L = FL + 0.7071 FC + 0.7071 BL, R = FR + 0.7071 FC + 0.7071 BR, LFE left
 // out; saturated, not normalised (stereo-only content keeps its level).

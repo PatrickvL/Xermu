@@ -10,7 +10,7 @@
 //  * McpxDsp — the MCPX side: the peripheral registers in X:$FFFF80.., the
 //    DMA engine between DSP memory and scratch memory / FIFOs, bootstrap from
 //    scratch memory, and the per-frame start/idle handshake.  Guest memory is
-//    reached through host callbacks (see the machine's apu.hpp).
+//    reached through host callbacks (see mcpx_apu.hpp).
 //
 // The MCPX-specific behaviour (memory sizes and map, peripheral addresses,
 // DMA descriptor layout, bootstrap and frame handshake) follows xemu's

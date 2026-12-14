@@ -12,7 +12,7 @@
 // draws read does).  Never on in timing runs.
 #pragma once
 
-#include "gpu/s0_counter.hpp"
+#include "core/s0_counter.hpp"
 #include "gpu/nv2a_wait_stats.hpp"
 #include <cstdint>
 #include <cstdio>

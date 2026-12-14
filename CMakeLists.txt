@@ -389,6 +389,9 @@ foreach(h ${CHIP_HEADERS})
 endforeach()
 add_library(chip_headers OBJECT ${CHIP_HEADER_TUS})
 target_include_directories(chip_headers PRIVATE src)
+# The MCPX APU runs on the device runtime (src/core/device_events.hpp),
+# which reaches the executor and so Zydis' headers.
+target_link_libraries(chip_headers PRIVATE Zydis)
 
 # ---------------------------------------------------------------------------
 # xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).

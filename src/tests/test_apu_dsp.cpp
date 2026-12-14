@@ -10,7 +10,7 @@
 // against frames run inline.
 // ---------------------------------------------------------------------------
 
-#include "systems/microsoft/xbox/apu.hpp"
+#include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "systems/microsoft/xbox/device_clock.hpp"
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include <cstdio>
@@ -27,8 +27,8 @@ using namespace chip::dsp563xx;
 using namespace chip;
 
 // An APU on the machine's device clock.
-static std::unique_ptr<ApuState> make_apu() {
-    auto a = std::make_unique<ApuState>();
+static std::unique_ptr<McpxApu> make_apu() {
+    auto a = std::make_unique<McpxApu>();
     a->tick_hz = DEVICE_TICKS_PER_SECOND;
     return a;
 }
@@ -956,7 +956,7 @@ constexpr uint32_t kNotifiers = 0x48000;
 
 struct ApuRig {
     std::vector<uint8_t>       ram = std::vector<uint8_t>(kRamSize);
-    std::unique_ptr<ApuState>  apu = make_apu();
+    std::unique_ptr<McpxApu>  apu = make_apu();
     DeviceEventQueue           events;
     bool                       irq = false;
     uint32_t                   traps = 0;
@@ -1259,7 +1259,7 @@ constexpr uint32_t kRvFrames = 30;
 struct ReverbRig : ApuRig {
     std::vector<uint32_t> bin_in, bin0;              // per frame: bin 6 and bin 0 as the GP got them
 
-    static void hook(void* u, ApuState& apu) {
+    static void hook(void* u, McpxApu& apu) {
         auto* r = static_cast<ReverbRig*>(u);
         for (uint32_t i = 0; i < 32; ++i) {
             r->bin_in.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_RAM + kRvBin * 32 + i]);

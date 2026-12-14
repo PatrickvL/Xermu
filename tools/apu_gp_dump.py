@@ -6,8 +6,8 @@
 
 A record is 8 little-endian uint32 (GP frame, buffer, DSP address, scratch base, scratch offset,
 ring size, item size, word count) followed by the words as int32 (24-bit full scale = 2**23).
-Buffer: 0-3 output FIFO, 0xE circular scratch, 0xF scratch.  See ApuState::gp_dump in
-src/systems/microsoft/xbox/apu.hpp and doc/design/apu.md.
+Buffer: 0-3 output FIFO, 0xE circular scratch, 0xF scratch.  See McpxApu::gp_dump in
+src/chip/sound/mcpx_apu/mcpx_apu.hpp and doc/design/apu.md.
 """
 import struct
 import sys

@@ -70,7 +70,7 @@
 #include "nv2a_fs_key.hpp"
 #include "nv2a_xf_class.hpp"
 #include "host_perf.hpp"
-#include "s0_counter.hpp"
+#include "core/s0_counter.hpp"
 #include "nv2a_wait_stats.hpp"
 #include <atomic>
 #include <condition_variable>

@@ -5,7 +5,7 @@ we have: xemu (`hw/xbox/mcpx/apu`), Cxbx-Reloaded (HLE stubs) and nxbx.
 For these, the **register layout** comes from evidence: DirectSound's own
 code, which titles link in statically. The **maths** (rates, units, curves)
 is a guess. It is kept in named constants (`apu_vp::guess` in
-`src/systems/microsoft/xbox/apu_vp.hpp`) so it can be replaced when documentation turns up.
+`src/chip/sound/mcpx_apu/mcpx_apu_vp.hpp`) so it can be replaced when documentation turns up.
 
 ## Evidence
 

@@ -11,7 +11,7 @@
 #include "systems/microsoft/xbox/nv2a.hpp"
 #include "systems/microsoft/xbox/nv2a_thread.hpp"
 #include "systems/microsoft/xbox/pgraph.hpp"
-#include "systems/microsoft/xbox/apu.hpp"
+#include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "devices/usb/xid_gamepad.hpp"
 #include "systems/microsoft/xbox/ram_mirror.hpp"
 #include "systems/microsoft/xbox/pci.hpp"

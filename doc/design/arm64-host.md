@@ -77,7 +77,7 @@ interpreter in `dsp56300.hpp` runs everything.  `test_apu_dsp_jit` compares
 JIT and interpreter on random programs and needs no x86 host.
 
 **Everything else** (devices, HLE kernel, NV2A/Vulkan, frontend) is portable
-C++ with a handful of guarded intrinsics (`apu_vp.hpp` SSE2 with a scalar
+C++ with a handful of guarded intrinsics (`mcpx_apu_vp.hpp` SSE2 with a scalar
 fallback, MSVC `<intrin.h>` includes).
 
 **Available today without any of this:** the x86-64 builds under Rosetta 2
@@ -92,7 +92,7 @@ beat.
 `save/load_fpu_state` (FXSAVE/FXRSTOR/LDMXCSR), `Executor::read_tsc`
 (RDTSC), the x86-64 signal/VEH front ends of `fault_handler.cpp` (already
 guarded: `install()` returns false elsewhere and the executor falls back to
-`handlers` memory mode), `apu_vp.hpp` (SSE2 with a scalar fallback), and the
+`handlers` memory mode), `mcpx_apu_vp.hpp` (SSE2 with a scalar fallback), and the
 DSP JIT (already guarded).  The first three are now guarded too: on other
 hosts `dispatch_trace` aborts with a message, there is no host FPU switch
 (`guest_fpu` holds the whole state), and `read_tsc` falls back to a

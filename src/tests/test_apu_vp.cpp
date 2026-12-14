@@ -8,9 +8,9 @@
 
 #include "systems/microsoft/xbox/chips.hpp"
 #include "systems/microsoft/xbox/pci.hpp"
-#include "systems/microsoft/xbox/apu.hpp"
+#include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "systems/microsoft/xbox/device_clock.hpp"
-#include "systems/microsoft/xbox/apu_vp.hpp"
+#include "chip/sound/mcpx_apu/mcpx_apu_vp.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -19,10 +19,11 @@
 #include <vector>
 
 using namespace systems::xbox;
+using namespace chip;
 
 // An APU on the machine's device clock.
-static std::unique_ptr<ApuState> make_apu() {
-    auto a = std::make_unique<ApuState>();
+static std::unique_ptr<McpxApu> make_apu() {
+    auto a = std::make_unique<McpxApu>();
     a->tick_hz = DEVICE_TICKS_PER_SECOND;
     return a;
 }
@@ -341,7 +342,7 @@ static void test_envelope() {
 
 namespace {
 struct VpRig {
-    std::unique_ptr<ApuState> apu = make_apu();
+    std::unique_ptr<McpxApu> apu = make_apu();
     std::vector<uint8_t> ram = std::vector<uint8_t>(0x200000);
     static constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000, kSge = 0x40000;
     static constexpr uint32_t kPages = 0x100000;   // buffer pages (the SGE table maps them in order)
@@ -1062,7 +1063,7 @@ static void test_hrtf() {
 // streams with segments to load, empty segments and ended SSLs.
 static void test_voice_fill() {
     using namespace apu_vp;
-    std::unique_ptr<ApuState> apu = make_apu();
+    std::unique_ptr<McpxApu> apu = make_apu();
     std::vector<uint8_t> ram(0x100000);
     uint64_t rng = 0x243F6A8885A308D3ull;
     auto rnd = [&] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };

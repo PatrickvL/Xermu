@@ -5,7 +5,7 @@
 #include "nv2a.hpp"
 #include "nv2a_thread.hpp"
 #include "pgraph.hpp"
-#include "apu.hpp"
+#include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "io_activity.hpp"
 #include "devices/usb/xid_gamepad.hpp"
 #include "nvnet.hpp"
@@ -214,7 +214,7 @@ struct XboxHardware {
     Nv2aState    nv2a;
     Nv2aThread   nv2a_thread;
     PgraphState  pgraph;
-    ApuState    apu;
+    chip::McpxApu apu;
     AtaController    ide;
     OhciState   usb0;
     OhciState   usb1;
@@ -607,7 +607,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->nv2a.pramin_ram_size = 16 * 4096;  // 64 KB
     hw->nv2a.ram_bytes       = exec.ram_size;
 
-    hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
+    hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, chip::apu_read, chip::apu_write, &hw->apu, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
     hw->apu.mem          = {exec.phys, exec.ram_size};
     hw->apu.irq          = hw->pic.irq_line(5);

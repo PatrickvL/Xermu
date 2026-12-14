@@ -3098,7 +3098,7 @@ int main(int argc, char** argv) {
     auto activity_totals = [&app] {
         ActivityTotals t;
         t.paced_ns = app.emu_thread.paced_ns();
-        for (const systems::xbox::S0Counter& c : app.nv2a_renderer.s0_submit_gpu_ns) t.gpu_ns += c.get();
+        for (const S0Counter& c : app.nv2a_renderer.s0_submit_gpu_ns) t.gpu_ns += c.get();
         t.apu_ns = app.sys.hw ? app.sys.hw->apu.busy_ns.get() : 0;
         t.dvd = systems::xbox::io_activity::dvd_read.get();
         t.hdd_read = systems::xbox::io_activity::hdd_read.get();

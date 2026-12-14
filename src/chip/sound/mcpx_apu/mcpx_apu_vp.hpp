@@ -35,7 +35,7 @@
 #include <emmintrin.h>
 #endif
 
-namespace systems::inline microsoft::xbox {
+namespace chip::inline sound {
 namespace apu_vp {
 
 static constexpr uint32_t MIXBINS            = 32;
@@ -686,4 +686,4 @@ struct VoiceHist {
 };
 
 } // namespace apu_vp
-} // namespace systems::xbox
+} // namespace chip::sound

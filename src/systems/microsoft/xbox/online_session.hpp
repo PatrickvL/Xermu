@@ -27,7 +27,7 @@
 // match the digests in its headers) gets a warning before it goes online,
 // not a block: xbe_integrity.hpp.
 // ---------------------------------------------------------------------------
-#include "gpu/s0_counter.hpp"
+#include "core/s0_counter.hpp"
 
 #include <algorithm>
 #include <atomic>
