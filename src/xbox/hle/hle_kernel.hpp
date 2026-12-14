@@ -4311,8 +4311,8 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
     constexpr uint32_t STATUS_IO_DEVICE_ERROR = 0xC0000185u;
     if (!s) return STATUS_IO_DEVICE_ERROR;
     namespace sm = xbox::smbus;
-    xbox::PicPair* pic = s->pic;
-    s->pic = nullptr;
+    const xbox::IrqLine irq = s->irq;
+    s->irq = {};
     xbox::smbus_io_write(sm::STATUS, 0xFF, 1, s);
     xbox::smbus_io_write(sm::ADDRESS, (uint8_t)((address & 0xFE) | (write ? 0 : 1)), 1, s);
     xbox::smbus_io_write(sm::COMMAND, command, 1, s);
@@ -4323,7 +4323,7 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
     if (!(st & sm::STAT_DONE) || (st & sm::STAT_PRERR)) status = STATUS_IO_DEVICE_ERROR;
     else if (!write) *value = xbox::smbus_io_read(sm::DATA, word ? 2 : 1, s);
     xbox::smbus_io_write(sm::STATUS, st, 1, s);
-    s->pic = pic;
+    s->irq = irq;
     return status;
 }
 

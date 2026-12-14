@@ -72,12 +72,12 @@ void test_smbus() {
 
     // IRQ 11 (slave PIC input 3) only with GE_HCYC_EN.
     PicPair pic;
-    s.pic = &pic;
+    s.irq = pic.irq_line(11);
     smb_read(s, smbus::DEV_SMC, smc::SMC_VERSION, &v);
     CHECK(!(pic.slave.irr & 0x08));
     smb_read(s, smbus::DEV_SMC, smc::SMC_VERSION, &v, smbus::GE_HCYC_EN);
     CHECK(pic.slave.irr & 0x08);
-    s.pic = nullptr;
+    s.irq = {};
 
     // A cycle runs only on a CONTROL write with the start bit (i2c-amd756:
     // cycle type first, then type | start); the PIC version string ("P01")

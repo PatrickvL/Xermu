@@ -45,6 +45,7 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 | MC146818A RTC/CMOS | `cmos.hpp` | `IrqLine` instead of `pic.hpp` (raised by `tick()` and register writes, lowered by reading C); clock given as tick count and rate; ports by offset | done |
 | 16550A UART | `uart.hpp` | COM1 base moved to the machine; `ChipInfo`; output to a sink or the log (cold) | done |
 | Flash (SST49LF040-compatible) | `flash.hpp` | no `address_map.hpp`: decodes the low address bits; the MCPX boot ROM overlay (an MCPX part, not the flash's) moved to the machine (`McpxRom`, `bios_read`) | done |
+| MCPX SMBus host, 24C02 EEPROM | `smbus.hpp`, `eeprom.hpp` | `IrqLine` instead of `pic.hpp` (IRQ 11 chosen by the machine); the EEPROM write cycle in ms with the machine's clock rate, not 716 kHz ticks; `ChipInfo` for both. `eeprom.hpp` is the Xbox's EEPROM content format (sections, checksums, keys), not a chip: unchanged | done |
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 

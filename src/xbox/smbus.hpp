@@ -19,10 +19,11 @@
 // (I/O BAR2 of the SMBus function, 0xC200; the X-codes enable it) has no
 // devices: every transaction there ends in a protocol error.
 //
-// IRQ 11 is raised at the end of a transaction only with the interrupt
-// enable bit (GE_HCYC_EN) set in the control register: nboxkrnl's HAL sets
-// it and waits for the interrupt, oxkrnl polls the status without it.
-#include "pic.hpp"
+// The interrupt (`irq`, IRQ 11 on the Xbox) is raised at the end of a
+// transaction only with the interrupt enable bit (GE_HCYC_EN) set in the
+// control register: nboxkrnl's HAL sets it and waits for the interrupt,
+// oxkrnl polls the status without it.
+#include "chip_link.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -52,9 +53,6 @@ static constexpr uint8_t  GE_RW_BLOCK = 5;   // block protocol
 static constexpr uint8_t  GE_HOST_STC = 0x08; // start cycle
 static constexpr uint8_t  GE_HCYC_EN  = 0x10; // interrupt enable
 static constexpr uint8_t  PROTO_MASK  = 0x07; // low 3 bits = protocol
-
-// SMBus IRQ on the Xbox PIC
-static constexpr int      IRQ = 11;
 
 // Well-known SMBus device addresses (7-bit)
 static constexpr uint8_t  DEV_SMC       = 0x10;  // PIC16LC system management controller
@@ -170,6 +168,8 @@ inline uint8_t video_encoder_address(VideoEncoder e) {
 }
 
 struct SmbusState {
+    static constexpr ChipInfo INFO = {"MCPX SMBus", "NVIDIA", "MCPX SMBus host controller"};
+    static constexpr ChipInfo EEPROM_INFO = {"24C02", "", "24C02-class serial EEPROM (256 bytes)"};
     static constexpr uint32_t REG_COUNT = 16;
     uint8_t regs[REG_COUNT] = {};
     uint8_t eeprom[256] = {};
@@ -178,10 +178,11 @@ struct SmbusState {
     // typical): after a write the chip does not acknowledge its address
     // until the cycle ends (acknowledge polling).  Which part a console has
     // and its actual time are not known; the model takes the 5 ms maximum.
-    // Device time (`clock`, device ticks); without a clock writes complete
-    // at once.
-    static constexpr uint64_t EEPROM_WRITE_TICKS = 716'000 * 5 / 1000;   // 5 ms
+    // The machine's clock (`clock`, `clock_hz` ticks a second); without a
+    // clock writes complete at once.
+    static constexpr uint64_t EEPROM_WRITE_MS = 5;
     const uint64_t* clock = nullptr;
+    uint64_t clock_hz = 0;
     uint64_t eeprom_busy_until = 0;
     bool eeprom_busy() const { return clock && *clock < eeprom_busy_until; }
 
@@ -190,8 +191,8 @@ struct SmbusState {
     int     fifo_pos = 0;
     int     fifo_len = 0;
 
-    // PIC for raising IRQ 11 after SMBus transactions.
-    PicPair* pic = nullptr;
+    // The interrupt at the end of a transaction.
+    IrqLine irq;
     // A host controller with no devices behind it (the second one, 0xC200).
     bool empty_bus = false;
     // ADM1032 registers, indexed by the read address.
@@ -370,8 +371,8 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
     case smbus::STATUS:
         s->regs[r] &= ~(uint8_t)val;   // W1C
         // Lower IRQ when status is cleared.
-        if (!(s->regs[r] & smbus::STAT_DONE) && s->pic)
-            s->pic->lower_irq(smbus::IRQ);
+        if (!(s->regs[r] & smbus::STAT_DONE))
+            s->irq.lower();
         return;
     case smbus::CONTROL: {
         // Only a write with the start bit runs a cycle (Linux's i2c-amd756
@@ -458,7 +459,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 } else {
                     s->eeprom[cmd] = s->regs[smbus::DATA];
                     if (word) s->eeprom[(cmd & ~7) | ((cmd + 1) & 7)] = s->regs[smbus::DATA + 1];
-                    if (s->clock) s->eeprom_busy_until = *s->clock + SmbusState::EEPROM_WRITE_TICKS;
+                    if (s->clock) s->eeprom_busy_until = *s->clock + s->clock_hz * SmbusState::EEPROM_WRITE_MS / 1000;
                 }
             }
         } else if (dev_addr == smbus::DEV_SMC) {
@@ -509,7 +510,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
             }
         }
         // The end-of-transaction interrupt, when enabled.
-        if (s->pic && (val & smbus::GE_HCYC_EN)) s->pic->raise_irq(smbus::IRQ);
+        if (val & smbus::GE_HCYC_EN) s->irq.raise();
         return;
     }
     default:
