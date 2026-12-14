@@ -424,11 +424,14 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // A missing page of the HLE's paged user range that the title's own
     // page-fault handler takes (Executor::hle_paging): a #PF at the access,
     // which runs again after the handler's IRET.  A page the title's page
-    // tables map now runs again at once when the window has it.
+    // tables map only now runs again at once when the window has it; a fault
+    // on a page that was mapped already (a write-watched or code page) goes
+    // on to the steps below.
     if (vwin_pa == ~0u && exec->hle_paging && fault_addr - base - USER_PAGED_BASE < USER_PAGED_SIZE) {
         auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
         const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
         const uint32_t va = uint32_t(fault_addr - base);
+        const bool was_mapped = exec->user_page_mapped(va);
         if (t && exec->hle_paging(exec->hle_paging_user, Executor::PAGE, va)) {
             count(CpuStats::FAULT_OTHER);
             const uint32_t geip = t->guest_eip_at(jit_rip);
@@ -439,7 +442,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
             return Result::resume;
         }
-        if (exec->user_page_mapped(va) && exec->user_host_view(system_alias(exec->ctx, va) & ~0xFFFu) == (va & ~0xFFFu))
+        if (!was_mapped && exec->user_page_mapped(va) && exec->user_host_view(system_alias(exec->ctx, va) & ~0xFFFu) == (va & ~0xFFFu))
             return Result::resume;
     }
 

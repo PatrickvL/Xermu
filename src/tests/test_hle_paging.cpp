@@ -2,7 +2,8 @@
 // paging off, the guest reads CR3, edits its page directory and tables
 // through the 0xF0000000 view of RAM and flushes; the paged user range
 // follows, in both memory modes; a missing page goes to the page-fault
-// handler the title put in the IDT it sees, and the access runs again.  And a reservation the HLE cannot place at
+// handler the title put in the IDT it sees, and the access runs again; a
+// store to a mapped code page is not a page fault.  And a reservation the HLE cannot place at
 // its requested address keeps that address's offset in its 4 MiB span.
 
 #include "xbox/xbox.hpp"
@@ -82,6 +83,11 @@ const uint8_t fault_handler[] = {
     0x01, 0x38, 0xFF, 0x05, 0x00, 0x50, 0x00, 0x00, 0x58, 0x83, 0xC4, 0x04, 0xCF,
 };
 
+// mov dword [0x41001014], 0x11; mov edx, [0x61014]; hlt
+const uint8_t smc_store[] = {
+    0xC7, 0x05, 0x14, 0x10, 0x00, 0x41, 0x11, 0x00, 0x00, 0x00, 0x8B, 0x15, 0x14, 0x10, 0x06, 0x00, 0xF4,
+};
+
 uint32_t rd32(const Executor& e, uint32_t pa) { uint32_t v; memcpy(&v, e.phys + pa, 4); return v; }
 
 }  // namespace
@@ -140,6 +146,14 @@ int main() {
         check(exec->hle_idt_base == PD + 0x4000 && exec->ctx.gp[GP_ECX] == marker2 &&
               exec->ctx.gp[GP_EDX] == 0x13572468u && rd32(*exec, 0x5000) == 2 && exec->ctx.cr2 == 0x41001010u,
               "title #PF handler", mode);
+
+        // A store to a mapped page whose RAM holds code (write-protected for
+        // self-modifying code) goes to the code-page path, not to the title.
+        exec->protect_code_page(0x61000);
+        exec->load_guest(0x6000, smc_store, sizeof smc_store);
+        exec->run(0x6000, 1000);
+        check(exec->ctx.gp[GP_EDX] == 0x11u && rd32(*exec, 0x5000) == 2,
+              "store to a code page", mode);
         exec->destroy();
     }
 
