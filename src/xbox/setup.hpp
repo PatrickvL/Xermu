@@ -6,21 +6,16 @@
 #include "nv2a_thread.hpp"
 #include "pgraph.hpp"
 #include "apu.hpp"
-#include "ide.hpp"
 #include "io_activity.hpp"
-#include "xid_gamepad.hpp"
+#include "devices/usb/xid_gamepad.hpp"
 #include "nvnet.hpp"
 #include "ram_mirror.hpp"
-#include "flash.hpp"
 #include "pci.hpp"
 #include "pci_bars.hpp"
 #include "smbus.hpp"
 #include "eeprom.hpp"
-#include "pic.hpp"
 #include "chips.hpp"
-#include "cmos.hpp"
 #include "misc_io.hpp"
-#include "uart.hpp"
 #include "io_timing.hpp"
 #include "device_events.hpp"
 #include "online_session.hpp"
@@ -34,7 +29,7 @@ namespace xbox {
 // IDE bus timing.  Accurate (default): a DMA transfer completes after its
 // bus time at the drive's transfer mode, PIO accesses take the bus cycles
 // of the controller's timing registers (io_timing.hpp), and hard disk
-// reads take the drive's seek, rotation and media time (ide.hpp, an
+// reads take the drive's seek, rotation and media time (ata_controller.hpp, an
 // approximation).  Instant: DMA completes at once, PIO accesses cost only
 // their PCI transaction and the disk has no mechanics;
 // not hardware timing (titles load faster), for quick test runs and as a
@@ -153,9 +148,9 @@ struct XboxOptions {
     // The video encoder on the SMBus (smbus.hpp): Conexant at 0x45, as most
     // boards, Focus at 0x6A or Xcalibur at 0x70.
     VideoEncoder video_encoder = VideoEncoder::Conexant;
-    // The AV pack in the AV connector (SMC AV_PACK, smc::AVPACK_*): HDTV
+    // The AV pack in the AV connector (SMC AV_PACK, chip::pic16lc_smc::AVPACK_*): HDTV
     // component, as xemu's default.
-    uint8_t av_pack = smc::AVPACK_HDTV;
+    uint8_t av_pack = chip::pic16lc_smc::AVPACK_HDTV;
     // IDE bus timing (IdeTiming); XERMU_IDE_TIMING in the environment sets
     // the default.
     IdeTiming ide_timing = ide_timing_from_env();
@@ -220,7 +215,7 @@ struct XboxHardware {
     Nv2aThread   nv2a_thread;
     PgraphState  pgraph;
     ApuState    apu;
-    IdeState    ide;
+    AtaController    ide;
     OhciState   usb0;
     OhciState   usb1;
     NvNetState  nvnet;      // MCPX Ethernet (no backend attached: no cable)
@@ -261,7 +256,7 @@ struct XboxHardware {
     MiscIoState misc;
     DmaState    dma;        // the legacy 8237 DMA controllers (never transfer)
     uint8_t     port92 = 0; // System Control Port A
-    UartState   uart;     // COM1: the LPC SuperIO serial port (debug output)
+    Ns16550   uart;     // COM1: the LPC SuperIO serial port (debug output)
     AcpiState   acpi;
     uint8_t*    ram = nullptr;
     uint32_t    ram_size = 0;
@@ -408,11 +403,11 @@ inline void apu_irq_callback(void* user, bool level) {
 }
 
 // The IDE drives' bytes, for the frontend's activity overlay.
-inline void ide_activity(void*, IdeBus::Io what, uint32_t bytes) {
+inline void ide_activity(void*, AtaBus::Io what, uint32_t bytes) {
     switch (what) {
-    case IdeBus::Io::HddRead:  io_activity::hdd_read.add(bytes); break;
-    case IdeBus::Io::HddWrite: io_activity::hdd_write.add(bytes); break;
-    case IdeBus::Io::DvdRead:  io_activity::dvd_read.add(bytes); break;
+    case AtaBus::Io::HddRead:  io_activity::hdd_read.add(bytes); break;
+    case AtaBus::Io::HddWrite: io_activity::hdd_write.add(bytes); break;
+    case AtaBus::Io::DvdRead:  io_activity::dvd_read.add(bytes); break;
     }
 }
 
@@ -458,7 +453,7 @@ inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     const bool primary = (port >= 0x1F0 && port <= 0x1F7) || port == 0x3F6;
     if (hw->ide_timing == IdeTiming::Instant) return IDE_PCI_STEPS;
-    const IdeChannel& ch = primary ? hw->ide.primary : hw->ide.secondary;
+    const AtaChannel& ch = primary ? hw->ide.primary : hw->ide.secondary;
     const bool data = port == 0x1F0 || port == 0x170;
     return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
 }
@@ -748,12 +743,12 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // SMC power-off: the console stops; the CPU's run ends (the host reads
     // smc_power_request).  Reset and power cycle are left to the host.
     hw->smbus.smc.power_fn = [](void* e, uint8_t v) {
-        if (v & smc::POWER_SHUTDOWN) static_cast<Executor*>(e)->request_exit();
+        if (v & chip::pic16lc_smc::POWER_SHUTDOWN) static_cast<Executor*>(e)->request_exit();
     };
     hw->smbus.smc.power_user = &exec;
     // The SMC's DVD tray is the drive's (primary slave).
-    hw->smbus.smc.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
-    hw->smbus.smc.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
+    hw->smbus.smc.disc_present = [](void* u) { return static_cast<AtaController*>(u)->dvd.disc_inserted(); };
+    hw->smbus.smc.tray_moved   = [](void* u, bool open) { static_cast<AtaController*>(u)->dvd.set_tray(open); };
     hw->smbus.smc.tray_user    = &hw->ide;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)

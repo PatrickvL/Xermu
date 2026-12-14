@@ -1,12 +1,12 @@
-// test_pic8259.cpp — the dual 8259A PIC (src/xbox/pic.hpp): edge against
+// test_pic8259.cpp — the dual 8259A PIC (src/chip/io/i8259.hpp): edge against
 // level triggering (ELCR), a level line held across INTA and EOI, ICW1
 // re-initialisation with a line held, fully nested priorities, the cascade
 // and the ELCR registers at 0x4D0/0x4D1.
-#include "xbox/pic.hpp"
+#include "chip/io/i8259.hpp"
 
 #include <cstdio>
 
-using namespace xbox;
+using namespace chip;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

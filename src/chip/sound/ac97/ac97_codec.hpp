@@ -1,13 +1,15 @@
 #pragma once
 // ac97_codec.hpp — an AC'97 2.x codec's mixer registers (the NAM: 64 16-bit
-// registers), as the controller (ac97.hpp) reaches them over the AC-link.
+// registers), as the controller (ac97_controller.hpp) reaches them over the AC-link.
 // Register defaults, the reset register, read-only vendor IDs and the
 // powerdown status.  Audio itself is the controller's (no mixing here).
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace sound {
+
 
 namespace ac97 {
 static constexpr uint32_t NAM_SIZE     = 0x080;  // the codec's registers
@@ -67,4 +69,5 @@ struct Ac97Codec {
     }
 };
 
-} // namespace xbox
+} // namespace sound
+} // namespace chip

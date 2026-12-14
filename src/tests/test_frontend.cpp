@@ -70,7 +70,7 @@ static void test_mapper() {
     InputTuning tune;
     HostKbm kbm;
     PadMapper m;
-    xbox::XboxPadInput out;
+    device::usb::XboxPadInput out;
     const float dt = 1.0f / 60;
 
     m.update(b, tune, &kbm, nullptr, dt, out);
@@ -83,7 +83,7 @@ static void test_mapper() {
     m.update(b, tune, &kbm, nullptr, dt, out);
     CHECK(out.thumb[1] == 32767);
     CHECK(out.analog[0] == 255);
-    CHECK(out.buttons == xbox::XPAD_START);
+    CHECK(out.buttons == device::usb::XPAD_START);
     // Opposite directions cancel.
     kbm.key("A", true);
     kbm.key("D", true);
@@ -116,7 +116,7 @@ static void test_mapper() {
     // Wheel: a pulse on the d-pad.
     kbm.wheel = 1;
     m.update(b, tune, &kbm, nullptr, dt, out);
-    CHECK(out.buttons == xbox::XPAD_DPAD_UP);
+    CHECK(out.buttons == device::usb::XPAD_DPAD_UP);
     kbm.end_frame();
     m.update(b, tune, &kbm, nullptr, dt, out);
     CHECK(out.buttons == 0);
@@ -149,7 +149,7 @@ static void test_mapper() {
     pad.axes[AXIS_LTRIGGER] = 0.25f;
     m.update(b, tune, nullptr, &pad, dt, out);
     CHECK(out.analog[0] == 255 && out.analog[4] == 255);
-    CHECK(out.buttons == xbox::XPAD_DPAD_UP);
+    CHECK(out.buttons == device::usb::XPAD_DPAD_UP);
     CHECK(out.analog[7] == 255 && out.analog[6] == 64);
     CHECK(out.thumb[0] == 16384 && out.thumb[1] == 32767);
     tune.pad_deadzone = 0.6f;
@@ -1404,12 +1404,12 @@ static void test_patch_db(const std::filesystem::path& base) {
 // Input scripts (input_script.hpp): what the recorder writes the parser
 // reads back to the same pad at the same guest times; the older press lines.
 static void test_input_script(const std::filesystem::path& dir) {
-    xbox::XboxPadInput s1{}, s2{}, s3{};
-    s1.buttons = xbox::XPAD_START | xbox::XPAD_DPAD_LEFT;
+    device::usb::XboxPadInput s1{}, s2{}, s3{};
+    s1.buttons = device::usb::XPAD_START | device::usb::XPAD_DPAD_LEFT;
     s1.analog[0] = 200;
     s1.thumb[0] = -12345;
     s2 = s1;
-    s2.buttons = xbox::XPAD_DPAD_LEFT;
+    s2.buttons = device::usb::XPAD_DPAD_LEFT;
     s2.analog[7] = 17;
     s2.thumb[3] = 32767;
     const std::string stem = (dir / "Some_Game").string();
@@ -1436,10 +1436,10 @@ static void test_input_script(const std::filesystem::path& dir) {
     InputScript sc;
     std::string err;
     CHECK(sc.load(path.c_str(), err));
-    auto same = [](const xbox::XboxPadInput& a, const xbox::XboxPadInput& b) {
+    auto same = [](const device::usb::XboxPadInput& a, const device::usb::XboxPadInput& b) {
         return a.buttons == b.buttons && !memcmp(a.analog, b.analog, sizeof a.analog) && !memcmp(a.thumb, b.thumb, sizeof a.thumb);
     };
-    xbox::XboxPadInput pad{};
+    device::usb::XboxPadInput pad{};
     sc.apply(2'500'122, 0, pad); CHECK(same(pad, s3));
     sc.apply(2'500'123, 0, pad); CHECK(same(pad, s1));
     sc.apply(3'999'999, 0, pad); CHECK(same(pad, s1));
@@ -1459,7 +1459,7 @@ static void test_input_script(const std::filesystem::path& dir) {
     CHECK(!p.add("x:a"));
     pad = {};
     p.apply(1'100'000, 5, pad);
-    CHECK(pad.buttons == xbox::XPAD_START && pad.thumb[0] == -32768 && pad.analog[7] == 10 && pad.analog[0] == 255);
+    CHECK(pad.buttons == device::usb::XPAD_START && pad.thumb[0] == -32768 && pad.analog[7] == 10 && pad.analog[0] == 255);
     p.apply(1'250'000, 13, pad);
     CHECK(pad.buttons == 0 && pad.thumb[0] == 0 && pad.analog[7] == 10 && pad.analog[0] == 0);
 

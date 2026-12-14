@@ -1,4 +1,4 @@
-// test_rtc_cmos.cpp — the MC146818-compatible RTC (src/xbox/cmos.hpp, Mc146818) in
+// test_rtc_cmos.cpp — the MC146818-compatible RTC (src/chip/io/mc146818.hpp, Mc146818) in
 // device time.  The sequences follow QEMU's tests/qtest/rtc-test.c (used for
 // facts only: register values written and expected), adapted where QEMU
 // differs from the MC146818A data sheet (format bits do not convert the
@@ -6,7 +6,7 @@
 // (century in register 0x7F).  Plus: the guest kernel's stall calibration,
 // periodic accuracy, long gaps, and lazy against per-tick evaluation.
 #include "xbox/chips.hpp"
-#include "xbox/pic.hpp"
+#include "chip/io/i8259.hpp"
 
 #include <cstdio>
 #include <cstdlib>

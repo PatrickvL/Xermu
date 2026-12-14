@@ -25,16 +25,16 @@ int main() {
     // SMC (0x20/0x21): the PIC version string ("P01") a character per read
     // after its index is reset, scratch register written then read.
     v = 0;
-    CHECK(hle_smbus_transact(&s, 0x20, xbox::smc::SMC_VERSION, false, true, &v) == OK);
+    CHECK(hle_smbus_transact(&s, 0x20, chip::pic16lc_smc::SMC_VERSION, false, true, &v) == OK);
     for (int i = 0; i < 4; ++i) {
-        CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SMC_VERSION, false, false, &v) == OK);
+        CHECK(hle_smbus_transact(&s, 0x21, chip::pic16lc_smc::SMC_VERSION, false, false, &v) == OK);
         CHECK(v == uint32_t("P01P"[i]));
     }
     v = 0x5A;
-    CHECK(hle_smbus_transact(&s, 0x20, xbox::smc::SCRATCH, false, true, &v) == OK);
+    CHECK(hle_smbus_transact(&s, 0x20, chip::pic16lc_smc::SCRATCH, false, true, &v) == OK);
     CHECK(s.smc.scratch == 0x5A);
     v = 0;
-    CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SCRATCH, false, false, &v) == OK && v == 0x5A);
+    CHECK(hle_smbus_transact(&s, 0x21, chip::pic16lc_smc::SCRATCH, false, false, &v) == OK && v == 0x5A);
 
     // EEPROM (0xA8/0xA9): a byte; a word read is a sequential read of the
     // two bytes from 0x58 (0x59: the built-in NTSC-M value's 0x01).
@@ -56,7 +56,7 @@ int main() {
     // Without a device model every transaction fails.
     CHECK(hle_smbus_transact(nullptr, 0x21, 0x01, false, false, &v) == NO_DEVICE);
     // The controller is idle afterwards (status cleared).
-    CHECK(s.regs[xbox::smbus::STATUS] == 0);
+    CHECK(s.regs[chip::mcpx_smbus::STATUS] == 0);
 
     // AvSendTVEncoderOption's flicker / luma filters on the Conexant
     // (hle_av_encoder_option), as nboxkrnl's AvpSetFlickerFilter /
@@ -111,18 +111,18 @@ int main() {
         t.smc.irq_enabled = true;
         XbeHeap heap;
         heap.smbus_ptr = &t;
-        hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
+        hle_smc_event(heap, chip::pic16lc_smc::REASON_TRAY_EJECT);
         CHECK(t.smc.tray_open);
         CHECK(heap.tray_changes == 1 && heap.tray_state == 0x20);              // unloading
-        CHECK(t.smc.irq_reason == xbox::smc::REASON_TRAY_OPENED);              // the answer's event
+        CHECK(t.smc.irq_reason == chip::pic16lc_smc::REASON_TRAY_OPENED);              // the answer's event
         uint32_t reason = 0;
-        CHECK(hle_smbus_transact(&t, 0x21, xbox::smc::INTERRUPT_REASON, false, false, &reason) == OK);
+        CHECK(hle_smbus_transact(&t, 0x21, chip::pic16lc_smc::INTERRUPT_REASON, false, false, &reason) == OK);
         hle_smc_event(heap, reason);
         CHECK(heap.tray_changes == 2 && heap.tray_state == XbeHeap::TRAY_UNKNOWN);
-        hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
-        CHECK(!t.smc.tray_open && t.smc.irq_reason == xbox::smc::REASON_TRAY_DETECTED);
+        hle_smc_event(heap, chip::pic16lc_smc::REASON_TRAY_EJECT);
+        CHECK(!t.smc.tray_open && t.smc.irq_reason == chip::pic16lc_smc::REASON_TRAY_DETECTED);
         CHECK(!heap.shutdown_requested);
-        hle_smc_event(heap, xbox::smc::REASON_SHUTDOWN);
+        hle_smc_event(heap, chip::pic16lc_smc::REASON_SHUTDOWN);
         CHECK(heap.shutdown_requested);
 
         // AV_QUERY_AV_CAPABILITIES: the pack of the SMC's video mode (1 HDTV

@@ -362,6 +362,35 @@ if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
 endif()
 
 # ---------------------------------------------------------------------------
+# Generic chip models (src/chip) and USB devices (src/devices): header-only,
+# one INTERFACE target per folder (chip_io, chip_bus_smbus, devices_usb, ...;
+# doc/design/chip-catalog.md).  chip_headers compiles every header on its
+# own; none may include a machine's code (src/xbox).
+# ---------------------------------------------------------------------------
+file(GLOB_RECURSE CHIP_HEADERS CONFIGURE_DEPENDS
+     ${CMAKE_CURRENT_SOURCE_DIR}/src/chip/*.hpp ${CMAKE_CURRENT_SOURCE_DIR}/src/devices/*.hpp)
+set(CHIP_HEADER_TUS)
+foreach(h ${CHIP_HEADERS})
+    file(RELATIVE_PATH rel ${CMAKE_CURRENT_SOURCE_DIR}/src ${h})
+    file(STRINGS ${h} xbox_inc REGEX "#include \"xbox/")
+    if(xbox_inc)
+        message(FATAL_ERROR "src/${rel} includes machine code: ${xbox_inc}")
+    endif()
+    get_filename_component(dir ${rel} DIRECTORY)
+    string(REPLACE "/" "_" target ${dir})
+    if(NOT TARGET ${target})
+        add_library(${target} INTERFACE)
+        target_include_directories(${target} INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    endif()
+    string(MAKE_C_IDENTIFIER ${rel} id)
+    set(tu ${CMAKE_CURRENT_BINARY_DIR}/chip_headers/${id}.cpp)
+    file(CONFIGURE OUTPUT ${tu} CONTENT "#include \"${rel}\"\n")
+    list(APPEND CHIP_HEADER_TUS ${tu})
+endforeach()
+add_library(chip_headers OBJECT ${CHIP_HEADER_TUS})
+target_include_directories(chip_headers PRIVATE src)
+
+# ---------------------------------------------------------------------------
 # xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).
 # ---------------------------------------------------------------------------
 add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)

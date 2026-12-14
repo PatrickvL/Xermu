@@ -1,17 +1,17 @@
 // test_ide_atapi.cpp — the DVD drive, the primary IDE slave
-// (src/xbox/ide.hpp): the ATAPI PACKET protocol, the command set a kernel
+// (src/chip/storage/ata/ata_controller.hpp): the ATAPI PACKET protocol, the command set a kernel
 // uses to read a disc (TEST UNIT READY, REQUEST SENSE, INQUIRY, READ
 // CAPACITY, READ(10)/(12), MODE SENSE/SELECT), PIO data phases limited by the
 // byte count, bus-master DMA, and a tiny synthetic XDVDFS image read back
 // from memory and from a file.
-#include "xbox/ide.hpp"
+#include "chip/storage/ata/ata_controller.hpp"
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
-using namespace xbox;
+using namespace chip;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
@@ -49,7 +49,7 @@ std::vector<uint8_t> make_xdvdfs() {
 }
 
 struct Rig {
-    IdeState ide;
+    AtaController ide;
     std::vector<uint8_t> disc = make_xdvdfs();
     std::vector<uint8_t> ram = std::vector<uint8_t>(1 << 20);
     bool irq = false;
@@ -78,13 +78,13 @@ struct Rig {
     // Issue PACKET and send the 12-byte packet.
     void packet(const uint8_t (&cdb)[12], uint16_t limit = 0xFFFE, bool use_dma = false) {
         out8(DEV, 0xB0);
-        out8(FEAT, use_dma ? atapi::FEAT_DMA : 0);
+        out8(FEAT, use_dma ? chip::ata::atapi::FEAT_DMA : 0);
         out8(BC_LO, (uint8_t)limit);
         out8(BC_HI, (uint8_t)(limit >> 8));
-        out8(CMD, ata_cmd::PACKET);
+        out8(CMD, chip::ata::cmd::PACKET);
         CHECK(!irq);                                       // DRQ type 00: no INTRQ for the packet
-        CHECK(in8(CTL) == ata_status::DRDY_DSC_DRQ);
-        CHECK(in8(IREASON) == atapi::IR_COD);
+        CHECK(in8(CTL) == chip::ata::status::DRDY_DSC_DRQ);
+        CHECK(in8(IREASON) == chip::ata::atapi::IR_COD);
         for (int i = 0; i < 12; i += 2) out16(DATA, (uint16_t)(cdb[i] | cdb[i + 1] << 8));
     }
 
@@ -96,8 +96,8 @@ struct Rig {
         for (;;) {
             CHECK(irq);
             uint8_t st = in8(STATUS);
-            if (!(st & ata_status::DRQ)) break;
-            CHECK(in8(IREASON) == atapi::IR_IO);
+            if (!(st & chip::ata::status::DRQ)) break;
+            CHECK(in8(IREASON) == chip::ata::atapi::IR_IO);
             const uint16_t bc = byte_count();
             CHECK(bc > 0 && bc <= limit);
             for (uint32_t i = 0; i < bc; i += 2) {
@@ -107,7 +107,7 @@ struct Rig {
             }
             ++n;
         }
-        CHECK(in8(IREASON) == (atapi::IR_IO | atapi::IR_COD));
+        CHECK(in8(IREASON) == (chip::ata::atapi::IR_IO | chip::ata::atapi::IR_COD));
         if (blocks) *blocks = n;
         return out;
     }
@@ -115,9 +115,9 @@ struct Rig {
     // The command ended with CHECK CONDITION: returns the sense key/ASC.
     std::pair<uint8_t, uint8_t> sense() {
         CHECK(irq);
-        CHECK(in8(STATUS) == ata_status::DRDY_DSC_ERR);
+        CHECK(in8(STATUS) == chip::ata::status::DRDY_DSC_ERR);
         const uint8_t key = (uint8_t)(in8(ERR) >> 4);
-        const uint8_t cdb[12] = {scsi::REQUEST_SENSE, 0, 0, 0, 18};
+        const uint8_t cdb[12] = {chip::ata::scsi::REQUEST_SENSE, 0, 0, 0, 18};
         packet(cdb);
         std::vector<uint8_t> s = data_in(0xFFFE);
         CHECK(s.size() == 18);
@@ -127,14 +127,14 @@ struct Rig {
 
     void ok() {
         CHECK(irq);
-        CHECK(in8(STATUS) == ata_status::DRDY_DSC);
-        CHECK(in8(IREASON) == (atapi::IR_IO | atapi::IR_COD));
+        CHECK(in8(STATUS) == chip::ata::status::DRDY_DSC);
+        CHECK(in8(IREASON) == (chip::ata::atapi::IR_IO | chip::ata::atapi::IR_COD));
     }
 };
 
 void cdb_read10(uint8_t (&c)[12], uint32_t lba, uint16_t count) {
     memset(c, 0, 12);
-    c[0] = scsi::READ_10;
+    c[0] = chip::ata::scsi::READ_10;
     c[2] = (uint8_t)(lba >> 24); c[3] = (uint8_t)(lba >> 16); c[4] = (uint8_t)(lba >> 8); c[5] = (uint8_t)lba;
     c[7] = (uint8_t)(count >> 8); c[8] = (uint8_t)count;
 }
@@ -142,26 +142,26 @@ void cdb_read10(uint8_t (&c)[12], uint32_t lba, uint16_t count) {
 void test_identify_and_signature() {
     printf("IDENTIFY PACKET DEVICE, signature, DEVICE RESET\n");
     Rig r;
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
-    r.out8(CMD, ata_cmd::IDENTIFY_PACKET);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
+    r.out8(CMD, chip::ata::cmd::IDENTIFY_PACKET);
     CHECK(r.irq);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC_DRQ);
     uint16_t w[256];
     for (int i = 0; i < 256; ++i) w[i] = r.in16(DATA);
     CHECK((w[0] & 0xC000) == 0x8000);                      // ATAPI
     CHECK(((w[0] >> 8) & 0x1F) == 0x05);                   // CD/DVD
     CHECK((w[0] & 0x0003) == 0);                           // 12-byte packets
     CHECK(w[49] & 0x0100);                                 // DMA
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
     // ATA read commands: aborted, with the signature.
     r.out8(BC_LO, 0); r.out8(BC_HI, 0);
-    r.out8(CMD, ata_cmd::READ_SECTORS);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_ERR);
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+    r.out8(CMD, chip::ata::cmd::READ_SECTORS);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC_ERR);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
     r.out8(BC_LO, 0); r.out8(BC_HI, 0);
-    r.out8(CMD, ata_cmd::DEVICE_RESET);
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
-    CHECK(!(r.in8(STATUS) & (ata_status::BSY | ata_status::DRQ | ata_status::ERR)));
+    r.out8(CMD, chip::ata::cmd::DEVICE_RESET);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
+    CHECK(!(r.in8(STATUS) & (chip::ata::status::BSY | chip::ata::status::DRQ | chip::ata::status::ERR)));
 }
 
 // The hard disk (device 0) and the DVD drive (device 1) share the primary
@@ -173,29 +173,29 @@ void test_shared_channel() {
     r.out8(DEV, 0xA0);                                     // hard disk
     CHECK(r.in8(BC_LO) == 0x00 && r.in8(BC_HI) == 0x00);   // ATA signature
     r.out8(DEV, 0xB0);                                     // DVD drive
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
     // The secondary channel has no devices: everything reads 0.
     for (uint16_t p = 0x171; p <= 0x177; ++p) CHECK(r.in8(p) == 0x00);
     CHECK(r.in8(0x376) == 0x00);
 
     // IDENTIFY DEVICE on the hard disk, IDENTIFY PACKET DEVICE on the drive.
     r.out8(DEV, 0xA0);
-    r.out8(CMD, ata_cmd::IDENTIFY_DEVICE);
+    r.out8(CMD, chip::ata::cmd::IDENTIFY_DEVICE);
     CHECK(r.irq);
     r.out8(DEV, 0xB0);                                     // INTRQ follows the selection
     CHECK(!r.irq);
-    CHECK(r.in8(CTL) == ata_status::DRDY_DSC);             // the drive's status
+    CHECK(r.in8(CTL) == chip::ata::status::DRDY_DSC);             // the drive's status
     r.out8(DEV, 0xA0);
     CHECK(r.irq);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC_DRQ);
     CHECK(!r.irq);
     CHECK(r.in16(DATA) == 0x0040);                         // hard disk word 0
     for (int i = 1; i < 256; ++i) r.in16(DATA);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
     r.out8(DEV, 0xB0);
-    r.out8(CMD, ata_cmd::IDENTIFY_PACKET);
+    r.out8(CMD, chip::ata::cmd::IDENTIFY_PACKET);
     CHECK(r.irq);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC_DRQ);
     CHECK((r.in16(DATA) & 0xC000) == 0x8000);              // ATAPI word 0
     for (int i = 1; i < 256; ++i) r.in16(DATA);
 
@@ -207,31 +207,31 @@ void test_shared_channel() {
     // EXECUTE DEVICE DIAGNOSTIC: both signatures, device 0 selected and
     // reporting "device 0 passed, device 1 passed".
     r.out8(DEV, 0xB0);
-    r.out8(CMD, ata_cmd::EXEC_DIAGNOSTIC);
+    r.out8(CMD, chip::ata::cmd::EXEC_DIAGNOSTIC);
     CHECK(r.irq);
     CHECK((r.in8(DEV) & 0x10) == 0);
     CHECK(r.in8(ERR) == 0x01);
     CHECK(r.in8(BC_LO) == 0x00 && r.in8(BC_HI) == 0x00);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
     CHECK(!r.irq);
     r.out8(DEV, 0xB0);
     CHECK(!r.irq);                                         // the drive raised none
     CHECK(r.in8(ERR) == 0x01);
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
 
     // Software reset: both busy, then both signatures with device 0 selected.
-    r.out8(CTL, ata_ctl::SRST);
-    CHECK(r.in8(CTL) & ata_status::BSY);
+    r.out8(CTL, chip::ata::ctl::SRST);
+    CHECK(r.in8(CTL) & chip::ata::status::BSY);
     r.out8(CTL, 0);
     CHECK((r.in8(DEV) & 0x10) == 0);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
     r.out8(DEV, 0xB0);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
-    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
+    CHECK(r.in8(BC_LO) == chip::ata::atapi::SIGNATURE_MID && r.in8(BC_HI) == chip::ata::atapi::SIGNATURE_HIGH);
 
     // A drive command with the hard disk selected afterwards: the drive's
     // pending INTRQ shows again once it is selected.
-    const uint8_t inq[12] = {scsi::INQUIRY, 0, 0, 0, 36};
+    const uint8_t inq[12] = {chip::ata::scsi::INQUIRY, 0, 0, 0, 36};
     r.packet(inq);
     CHECK(r.irq);
     r.out8(DEV, 0xA0);
@@ -239,18 +239,18 @@ void test_shared_channel() {
     r.out8(DEV, 0xB0);
     CHECK(r.irq);
     auto d = r.data_in(0xFFFE);
-    CHECK(d.size() == 36 && d[0] == scsi::INQ_TYPE_CDROM);
+    CHECK(d.size() == 36 && d[0] == chip::ata::scsi::INQ_TYPE_CDROM);
 }
 
 void test_no_media() {
     printf("no disc: NOT READY, MEDIUM NOT PRESENT\n");
     Rig r(false);
-    const uint8_t tur[12] = {scsi::TEST_UNIT_READY};
+    const uint8_t tur[12] = {chip::ata::scsi::TEST_UNIT_READY};
     r.packet(tur);
     auto s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_NOT_READY && s.second == scsi::ASC_MEDIUM_NOT_PRESENT);
+    CHECK(s.first == chip::ata::scsi::X_SENSE_NOT_READY && s.second == chip::ata::scsi::ASC_MEDIUM_NOT_PRESENT);
     // REQUEST SENSE cleared it; INQUIRY works without a disc.
-    const uint8_t rs[12] = {scsi::REQUEST_SENSE, 0, 0, 0, 18};
+    const uint8_t rs[12] = {chip::ata::scsi::REQUEST_SENSE, 0, 0, 0, 18};
     r.packet(rs);
     std::vector<uint8_t> d = r.data_in(0xFFFE);
     CHECK(d.size() == 18 && d[2] == 0);
@@ -258,26 +258,26 @@ void test_no_media() {
     cdb_read10(c, 0, 1);
     r.packet(c);
     s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_NOT_READY && s.second == scsi::ASC_MEDIUM_NOT_PRESENT);
+    CHECK(s.first == chip::ata::scsi::X_SENSE_NOT_READY && s.second == chip::ata::scsi::ASC_MEDIUM_NOT_PRESENT);
 }
 
 void test_inquiry_capacity() {
     printf("TEST UNIT READY, INQUIRY, READ CAPACITY\n");
     Rig r;
-    const uint8_t tur[12] = {scsi::TEST_UNIT_READY};
+    const uint8_t tur[12] = {chip::ata::scsi::TEST_UNIT_READY};
     r.packet(tur);
     r.ok();
-    const uint8_t inq[12] = {scsi::INQUIRY, 0, 0, 0, 36};
+    const uint8_t inq[12] = {chip::ata::scsi::INQUIRY, 0, 0, 0, 36};
     r.packet(inq);
     std::vector<uint8_t> d = r.data_in(0xFFFE);
     CHECK(d.size() == 36);
-    CHECK(d[0] == scsi::INQ_TYPE_CDROM && d[1] == scsi::INQ_REMOVABLE);
+    CHECK(d[0] == chip::ata::scsi::INQ_TYPE_CDROM && d[1] == chip::ata::scsi::INQ_REMOVABLE);
     // The allocation length cuts the reply (odd length: last word half used).
-    const uint8_t inq5[12] = {scsi::INQUIRY, 0, 0, 0, 5};
+    const uint8_t inq5[12] = {chip::ata::scsi::INQUIRY, 0, 0, 0, 5};
     r.packet(inq5);
     d = r.data_in(0xFFFE);
     CHECK(d.size() == 5 && d[4] == 31);
-    const uint8_t cap[12] = {scsi::READ_CAPACITY};
+    const uint8_t cap[12] = {chip::ata::scsi::READ_CAPACITY};
     r.packet(cap);
     d = r.data_in(0xFFFE);
     CHECK(d.size() == 8);
@@ -302,7 +302,7 @@ void test_read_xdvdfs() {
 
     // The root directory and the file with READ(12), in DRQ blocks of at
     // most 3000 bytes (not a sector multiple: blocks straddle sectors).
-    const uint8_t r12[12] = {scsi::READ_12, 0, 0, 0, 0, 33, 0, 0, 0, 3, 0, 0};
+    const uint8_t r12[12] = {chip::ata::scsi::READ_12, 0, 0, 0, 0, 33, 0, 0, 0, 3, 0, 0};
     r.irq_edges = 0;
     r.packet(r12, 3000);
     std::vector<uint8_t> d = r.data_in(3000, &blocks);
@@ -328,43 +328,43 @@ void test_read_xdvdfs() {
     cdb_read10(c, 35, 2);
     r.packet(c);
     auto s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_ILLEGAL_REQUEST && s.second == scsi::ASC_LBA_OUT_OF_RANGE);
+    CHECK(s.first == chip::ata::scsi::X_SENSE_ILLEGAL_REQUEST && s.second == chip::ata::scsi::ASC_LBA_OUT_OF_RANGE);
 }
 
 void test_read_dma() {
     printf("READ(10) through the bus master\n");
     Rig r;
     // Two sectors into 1 KB + 3 KB regions.
-    uint32_t prd[4] = {0x10000, 1024, 0x20000, 3072 | ide_bm::PRD_EOT};
+    uint32_t prd[4] = {0x10000, 1024, 0x20000, 3072 | chip::ata::bm::PRD_EOT};
     memcpy(&r.ram[0x1000], prd, sizeof prd);
     r.bm_out32(BM_PRDT, 0x1000);
     uint8_t c[12];
     cdb_read10(c, 33, 2);
     r.packet(c, 0xFFFE, true);
     CHECK(!r.irq);                                         // waiting for the bus master
-    r.bm_out8(BM_CMD, ide_bm::CMD_WRITE | ide_bm::CMD_START);
+    r.bm_out8(BM_CMD, chip::ata::bm::CMD_WRITE | chip::ata::bm::CMD_START);
     r.ok();
     CHECK(memcmp(&r.ram[0x10000], &r.disc[33 * DVD_SECTOR], 1024) == 0);
     CHECK(memcmp(&r.ram[0x20000], &r.disc[33 * DVD_SECTOR + 1024], 3072) == 0);
     const uint8_t bm = r.bm_in8(BM_STATUS);
-    CHECK((bm & ide_bm::STAT_IRQ) && !(bm & (ide_bm::STAT_ACTIVE | ide_bm::STAT_ERROR)));
+    CHECK((bm & chip::ata::bm::STAT_IRQ) && !(bm & (chip::ata::bm::STAT_ACTIVE | chip::ata::bm::STAT_ERROR)));
     r.bm_out8(BM_CMD, 0);
 
     // A reply (INQUIRY) by DMA too.
     r.bm_out8(BM_STATUS, 0x66);
-    uint32_t prd2[2] = {0x30000, 36 | ide_bm::PRD_EOT};
+    uint32_t prd2[2] = {0x30000, 36 | chip::ata::bm::PRD_EOT};
     memcpy(&r.ram[0x1000], prd2, sizeof prd2);
-    r.bm_out8(BM_CMD, ide_bm::CMD_WRITE | ide_bm::CMD_START);
-    const uint8_t inq[12] = {scsi::INQUIRY, 0, 0, 0, 36};
+    r.bm_out8(BM_CMD, chip::ata::bm::CMD_WRITE | chip::ata::bm::CMD_START);
+    const uint8_t inq[12] = {chip::ata::scsi::INQUIRY, 0, 0, 0, 36};
     r.packet(inq, 0xFFFE, true);
     r.ok();
-    CHECK(r.ram[0x30000] == scsi::INQ_TYPE_CDROM);
+    CHECK(r.ram[0x30000] == chip::ata::scsi::INQ_TYPE_CDROM);
 }
 
 void test_mode_pages() {
     printf("MODE SENSE(10): capabilities, Xbox security page; MODE SELECT(10)\n");
     Rig r;
-    const uint8_t caps[12] = {scsi::MODE_SENSE_10, 0, 0x2A, 0, 0, 0, 0, 0, 0xFF};
+    const uint8_t caps[12] = {chip::ata::scsi::MODE_SENSE_10, 0, 0x2A, 0, 0, 0, 0, 0, 0xFF};
     r.packet(caps);
     std::vector<uint8_t> d = r.data_in(0xFFFE);
     CHECK(d.size() >= 10);
@@ -372,7 +372,7 @@ void test_mode_pages() {
     CHECK(d.size() >= 10 && d[8] == 0x2A);
 
     // The authentication page of an Xbox disc reads as authenticated.
-    const uint8_t sec[12] = {scsi::MODE_SENSE_10, 0, 0x3E, 0, 0, 0, 0, 0, 28};
+    const uint8_t sec[12] = {chip::ata::scsi::MODE_SENSE_10, 0, 0x3E, 0, 0, 0, 0, 0, 28};
     r.packet(sec);
     d = r.data_in(0xFFFE);
     CHECK(d.size() == 28);
@@ -387,21 +387,21 @@ void test_mode_pages() {
     CHECK(d.size() == 28 && d[11] == 0 && d[12] == 0);
 
     // Saved values: not supported.  Unknown page: invalid field.
-    const uint8_t saved[12] = {scsi::MODE_SENSE_10, 0, 0xFE, 0, 0, 0, 0, 0, 28};
+    const uint8_t saved[12] = {chip::ata::scsi::MODE_SENSE_10, 0, 0xFE, 0, 0, 0, 0, 0, 28};
     r.packet(saved);
     auto s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_ILLEGAL_REQUEST && s.second == scsi::ASC_SAVING_NOT_SUPPORTED);
-    const uint8_t bad[12] = {scsi::MODE_SENSE_10, 0, 0x05, 0, 0, 0, 0, 0, 28};
+    CHECK(s.first == chip::ata::scsi::X_SENSE_ILLEGAL_REQUEST && s.second == chip::ata::scsi::ASC_SAVING_NOT_SUPPORTED);
+    const uint8_t bad[12] = {chip::ata::scsi::MODE_SENSE_10, 0, 0x05, 0, 0, 0, 0, 0, 28};
     r.packet(bad);
     s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_ILLEGAL_REQUEST && s.second == scsi::ASC_INVALID_FIELD);
+    CHECK(s.first == chip::ata::scsi::X_SENSE_ILLEGAL_REQUEST && s.second == chip::ata::scsi::ASC_INVALID_FIELD);
 
     // MODE SELECT(10): the parameter list is taken (data out) and the
     // command completes.
-    const uint8_t sel[12] = {scsi::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, 0, 28};
+    const uint8_t sel[12] = {chip::ata::scsi::MODE_SELECT_10, 0x10, 0, 0, 0, 0, 0, 0, 28};
     r.packet(sel);
     CHECK(r.irq);
-    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC_DRQ);
     CHECK(r.in8(IREASON) == 0);                            // data to the device
     CHECK(r.byte_count() == 28);
     for (int i = 0; i < 14; ++i) r.out16(DATA, 0);
@@ -411,7 +411,7 @@ void test_mode_pages() {
     const uint8_t unk[12] = {0xEE};
     r.packet(unk);
     s = r.sense();
-    CHECK(s.first == scsi::X_SENSE_ILLEGAL_REQUEST && s.second == scsi::ASC_INVALID_OPCODE);
+    CHECK(s.first == chip::ata::scsi::X_SENSE_ILLEGAL_REQUEST && s.second == chip::ata::scsi::ASC_INVALID_OPCODE);
 }
 
 void test_file_disc() {

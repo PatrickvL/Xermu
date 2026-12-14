@@ -1,6 +1,6 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// ac97.hpp — MCPX AC'97 audio controller interface (ACI).
+// ac97_controller.hpp — MCPX AC'97 audio controller interface (ACI).
 //
 // The ACI's MMIO window is PA 0xFEC00000 (4 KB):
 //   0x000-0x07F  native audio mixer (NAM): the codec's 16-bit registers
@@ -39,14 +39,16 @@
 // Xbox's GP rings, surround_tap.hpp) with its reports (tap_events), and
 // spdif_ac3() (a notice for the frontend).  Registers are offsets in the
 // MMIO window; the machine places it and the I/O views.
-#include "ac97_codec.hpp"
-#include "chip_link.hpp"
+#include "chip/sound/ac97/ac97_codec.hpp"
+#include "chip/chip_link.hpp"
 #include "cpu/log.hpp"
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace sound {
+
 
 namespace ac97 {
 static constexpr uint32_t MMIO_SIZE    = 0x1000; // the controller's MMIO window
@@ -518,4 +520,5 @@ struct Ac97Controller {
     }
 };
 
-} // namespace xbox
+} // namespace sound
+} // namespace chip

@@ -1,6 +1,6 @@
 // test_boot_clock.cpp — the emulated console clock: the system-time base used
 // by KeQuerySystemTime (hle_kernel.hpp) and the CMOS/RTC registers
-// (cmos.hpp).  XCAT's launcher (XNet's DHCP stack) refuses a lease when the
+// (mc146818.hpp).  XCAT's launcher (XNet's DHCP stack) refuses a lease when the
 // system time is before 2002-01-01, so an HLE boot must not start at the
 // launch date; a real console's RTC is set to the current date.
 #include "xbox/xbox.hpp"

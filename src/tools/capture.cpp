@@ -116,7 +116,7 @@ struct Options {
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
-    uint8_t av_pack = xbox::smc::AVPACK_HDTV;   // --av-pack
+    uint8_t av_pack = chip::pic16lc_smc::AVPACK_HDTV;   // --av-pack
     xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing
     xbox::VideoStandard video_standard = xbox::video_standard_from_env();   // --video-standard
     bool pal60 = xbox::pal60_from_env();                                    // --pal60
@@ -171,7 +171,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
         else if (a == "--av-pack" && (v = next())) {
-            if (!xbox::smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
+            if (!chip::pic16lc_smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
         }
         else if (a == "--video-standard" && (v = next())) {
             if (!xbox::video_standard_from_name(v, o.video_standard)) { fprintf(stderr, "bad --video-standard %s\n", v); return false; }
@@ -736,7 +736,7 @@ int capture_main(int argc, char** argv) {
         ++step;
         if (tracing) { end = "trace-done"; break; }
         // The kernel's SMC POWER write: shut down, the console is off.
-        if (sys.hw->smbus.smc.power_request.load(std::memory_order_acquire) & xbox::smc::POWER_SHUTDOWN) {
+        if (sys.hw->smbus.smc.power_request.load(std::memory_order_acquire) & chip::pic16lc_smc::POWER_SHUTDOWN) {
             capture("");
             captured_last = true;
             end = "powered-off";

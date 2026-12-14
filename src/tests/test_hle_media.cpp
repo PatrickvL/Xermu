@@ -76,11 +76,11 @@ void test_front_panel() {
             xbe::XbeHeap& heap = sys.hle_heap;
             uint32_t mode = 0;
             memcpy(&mode, xbe::pptr(*sys.exec, xbe::KDATA_HalBootSMCVideoMode()), 4);
-            check(mode == xbox::smc::AVPACK_HDTV, "HalBootSMCVideoMode is the SMC's AV pack (HDTV)");
+            check(mode == chip::pic16lc_smc::AVPACK_HDTV, "HalBootSMCVideoMode is the SMC's AV pack (HDTV)");
             check(xbe::hle_av_capabilities(heap, mode) == (4u | 0x00400100u | 0x00080000u),
                   "AV capabilities: HDTV pack, NTSC-M 60 Hz, the saved 480p flag");
             check(smbus.smc.irq_enabled, "the kernel enabled the SMC's events");
-            check(smbus.smc.tray_state() == xbox::smc::TRAY_MEDIA, "closed tray, the title's disc in it");
+            check(smbus.smc.tray_state() == chip::pic16lc_smc::TRAY_MEDIA, "closed tray, the title's disc in it");
 
             for (int i = 0; i < 4; ++i) xbox::run_step(sys);
             smbus.smc.press_eject();

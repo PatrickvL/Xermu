@@ -240,7 +240,7 @@ float source_value(const InputSource& s, const InputTuning& tune, const HostKbm*
 }
 
 void PadMapper::update(const Bindings& b, const InputTuning& tune, const HostKbm* kbm, const HostPad* pad,
-                       float dt, xbox::XboxPadInput& out) {
+                       float dt, device::usb::XboxPadInput& out) {
     // Per target: strongest keyboard/mouse source and strongest pad source.
     float kv[kTargetCount], pv[kTargetCount];
     for (int t = 0; t < kTargetCount; ++t) {
@@ -256,10 +256,10 @@ void PadMapper::update(const Bindings& b, const InputTuning& tune, const HostKbm
     // Digital buttons.
     struct Digital { PadTarget t; uint16_t bit; };
     static constexpr Digital kDigital[] = {
-        {PadTarget::DpadUp, xbox::XPAD_DPAD_UP}, {PadTarget::DpadDown, xbox::XPAD_DPAD_DOWN},
-        {PadTarget::DpadLeft, xbox::XPAD_DPAD_LEFT}, {PadTarget::DpadRight, xbox::XPAD_DPAD_RIGHT},
-        {PadTarget::Start, xbox::XPAD_START}, {PadTarget::Back, xbox::XPAD_BACK},
-        {PadTarget::LeftThumb, xbox::XPAD_LEFT_THUMB}, {PadTarget::RightThumb, xbox::XPAD_RIGHT_THUMB},
+        {PadTarget::DpadUp, device::usb::XPAD_DPAD_UP}, {PadTarget::DpadDown, device::usb::XPAD_DPAD_DOWN},
+        {PadTarget::DpadLeft, device::usb::XPAD_DPAD_LEFT}, {PadTarget::DpadRight, device::usb::XPAD_DPAD_RIGHT},
+        {PadTarget::Start, device::usb::XPAD_START}, {PadTarget::Back, device::usb::XPAD_BACK},
+        {PadTarget::LeftThumb, device::usb::XPAD_LEFT_THUMB}, {PadTarget::RightThumb, device::usb::XPAD_RIGHT_THUMB},
     };
     uint16_t buttons = 0;
     for (const Digital& d : kDigital)
@@ -294,7 +294,7 @@ void PadMapper::update(const Bindings& b, const InputTuning& tune, const HostKbm
 
 PortRoute route_port(std::string_view setting, int port, int pads_present) {
     PortRoute r;
-    if (port < 0 || port >= xbox::XBOX_PAD_PORTS) return r;
+    if (port < 0 || port >= device::usb::XBOX_PAD_PORTS) return r;
     if (iequals(setting, "none")) return r;
     if (iequals(setting, "keyboard")) {
         r.connected = r.kbm = true;

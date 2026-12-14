@@ -1,8 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// ata_device.hpp — an ATA device on an IDE bus (IdeBus: what the two devices
+// ata_device.hpp — an ATA device on an IDE bus (AtaBus: what the two devices
 // of a channel share, the bus master included): the hard disk (ATA) or the
-// DVD drive (ATAPI).  The controller: ide.hpp.
+// DVD drive (ATAPI).  The controller: ata_controller.hpp.
 //
 // ATA commands (hard disk, LBA28 addressing):
 //   READ/WRITE SECTORS (0x20/0x21, 0x30/0x31): PIO, one sector per DRQ block
@@ -17,7 +17,7 @@
 // down and the LBA registers hold the sector in the buffer, so at the end
 // the count is 0 and the LBA is the last sector transferred.
 //
-// Disk backing: set IdeDevice::image_data / image_size to a raw sector
+// Disk backing: set AtaDevice::image_data / image_size to a raw sector
 // image (512 bytes per sector).  No image, or a sector past its end, reads
 // as zeros; writes past it are discarded.  IDENTIFY reports `capacity`
 // sectors, the limit for IDNF.
@@ -44,16 +44,18 @@
 
 #include "vfs/disc.hpp"
 
-#include "chip_link.hpp"
-#include "drive_mechanics.hpp"
+#include "chip/chip_link.hpp"
+#include "chip/storage/ata/drive_mechanics.hpp"
 
-namespace xbox {
+namespace chip {
+inline namespace storage {
+
 
 // ===================== ATA Task-File Register Offsets ======================
 // Port-relative offsets (0-8).  Port 1 reads ERROR and writes FEATURES
-// (IdeDevice::features); port 7 reads STATUS and writes COMMAND.
+// (AtaDevice::features); port 7 reads STATUS and writes COMMAND.
 
-namespace ide_tf {
+namespace ata::tf {
 static constexpr uint32_t DATA       = 0;   // 16-bit PIO data port
 static constexpr uint32_t ERR_FEAT   = 1;   // read: error; write: features
 static constexpr uint32_t SECT_COUNT = 2;
@@ -63,10 +65,10 @@ static constexpr uint32_t LBA_HIGH   = 5;
 static constexpr uint32_t DEVICE     = 6;
 static constexpr uint32_t STAT_CMD   = 7;   // read: status; write: command dispatch
 static constexpr uint32_t ALT_CTL    = 8;   // alternate status / device control
-} // namespace ide_tf
+} // namespace ata::tf
 
 // ===================== ATA Status Register Bits ============================
-namespace ata_status {
+namespace ata::status {
 static constexpr uint8_t ERR   = 0x01;  // error occurred
 static constexpr uint8_t DRQ   = 0x08;  // data request
 static constexpr uint8_t DSC   = 0x10;  // device seek complete
@@ -77,18 +79,18 @@ static constexpr uint8_t BSY   = 0x80;  // busy
 static constexpr uint8_t DRDY_DSC      = DRDY | DSC;         // 0x50
 static constexpr uint8_t DRDY_DSC_DRQ  = DRDY | DSC | DRQ;   // 0x58
 static constexpr uint8_t DRDY_DSC_ERR  = DRDY | DSC | ERR;   // 0x51
-} // namespace ata_status
+} // namespace ata::status
 
 // ===================== ATA Error Register Bits =============================
-namespace ata_err {
+namespace ata::err {
 static constexpr uint8_t AMNF  = 0x01;  // address mark not found
 static constexpr uint8_t ABRT  = 0x04;  // aborted command
 static constexpr uint8_t IDNF  = 0x10;  // ID not found (address out of range)
 static constexpr uint8_t UNC   = 0x40;  // uncorrectable data error
-} // namespace ata_err
+} // namespace ata::err
 
 // ===================== ATA Command Codes ===================================
-namespace ata_cmd {
+namespace ata::cmd {
 static constexpr uint8_t DEVICE_RESET      = 0x08;  // PACKET devices only
 static constexpr uint8_t RECALIBRATE       = 0x10;
 static constexpr uint8_t READ_SECTORS      = 0x20;
@@ -118,26 +120,26 @@ static constexpr uint8_t SLEEP_CMD         = 0xE6;
 static constexpr uint8_t FLUSH_CACHE       = 0xE7;
 static constexpr uint8_t IDENTIFY_DEVICE   = 0xEC;
 static constexpr uint8_t SET_FEATURES      = 0xEF;
-} // namespace ata_cmd
+} // namespace ata::cmd
 
 // SET FEATURES subcommands (features register).
-namespace ata_feat {
+namespace ata::feat {
 static constexpr uint8_t SET_TRANSFER_MODE = 0x03;  // mode in the sector count
-} // namespace ata_feat
+} // namespace ata::feat
 
 // ===================== ATA Device Control / Device Bits ====================
-namespace ata_ctl {
+namespace ata::ctl {
 static constexpr uint8_t NIEN = 0x02;  // disable interrupts
 static constexpr uint8_t SRST = 0x04;  // software reset
-} // namespace ata_ctl
+} // namespace ata::ctl
 
-namespace ata_dev {
+namespace ata::dev {
 static constexpr uint8_t DEV = 0x10;   // device 1 selected
 static constexpr uint8_t LBA = 0x40;   // LBA addressing
-} // namespace ata_dev
+} // namespace ata::dev
 
 // ===================== ATAPI ===============================================
-namespace atapi {
+namespace ata::atapi {
 static constexpr uint8_t SIGNATURE_MID  = 0x14;  // LBA_MID after reset
 static constexpr uint8_t SIGNATURE_HIGH = 0xEB;  // LBA_HIGH after reset
 // Interrupt reason (the sector count register during a PACKET command).
@@ -146,10 +148,10 @@ static constexpr uint8_t IR_IO  = 0x02;          // 1: to the host
 // Features register bits of the PACKET command.
 static constexpr uint8_t FEAT_DMA = 0x01;
 static constexpr uint32_t PACKET_SIZE = 12;
-} // namespace atapi
+} // namespace ata::atapi
 
 // ===================== SCSI Command Codes ==================================
-namespace scsi {
+namespace ata::scsi {
 static constexpr uint8_t TEST_UNIT_READY = 0x00;
 static constexpr uint8_t REQUEST_SENSE   = 0x03;
 static constexpr uint8_t INQUIRY         = 0x12;
@@ -181,13 +183,13 @@ static constexpr uint8_t PAGE_ERROR_RECOVERY = 0x01;
 static constexpr uint8_t PAGE_CAPABILITIES   = 0x2A;
 static constexpr uint8_t PAGE_XBOX_SECURITY  = 0x3E;   // DVDX2 authentication page
 static constexpr uint8_t PAGE_ALL            = 0x3F;
-} // namespace scsi
+} // namespace ata::scsi
 
 // ===================== Bus Master DMA Offsets ==============================
 // PCI BAR4 offsets for primary (0x00-0x07) and secondary (0x08-0x0F) channels.
 // Each channel has 3 regs at offsets +0, +2, +4 (command, status, PRDT addr).
 
-namespace ide_bm {
+namespace ata::bm {
 static constexpr uint32_t CMD        = 0x00; // Bus Master command (bit 0 = start/stop, bit 3 = write)
 static constexpr uint32_t STATUS     = 0x02; // Bus Master status (W1C bits 1,2; bit 0=active)
 static constexpr uint32_t PRDT_ADDR  = 0x04; // Physical Region Descriptor Table base (32-bit)
@@ -206,16 +208,16 @@ static constexpr uint8_t  STAT_DMA1_CAP = 0x40; // drive 1 DMA capable
 // Physical region descriptor: dword 0 = buffer address, dword 1 = byte
 // count (bits 15:0, 0 = 64 KB) and end of table (bit 31).
 static constexpr uint32_t PRD_EOT    = 0x80000000u;
-} // namespace ide_bm
+} // namespace ata::bm
 
 // =========================== IDE Bus =======================================
 // What the two devices of a channel share: the selected device (the DEV bit
 // every device latches from the device register), INTRQ, and the bus master.
 
-struct IdeDevice;
+struct AtaDevice;
 
-struct IdeBus {
-    IdeDevice* dev[2] = {nullptr, nullptr};
+struct AtaBus {
+    AtaDevice* dev[2] = {nullptr, nullptr};
     uint8_t  sel = 0;              // selected device (device register DEV bit)
 
     // Guest RAM, for bus-master DMA.
@@ -248,12 +250,12 @@ struct IdeBus {
 
     // Bus Master DMA state
     uint8_t  bm_cmd     = 0;     // command register
-    uint8_t  bm_status  = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
+    uint8_t  bm_status  = ata::bm::STAT_DMA0_CAP | ata::bm::STAT_DMA1_CAP;
     uint32_t bm_prdt    = 0;     // PRDT base address
 
-    IdeBus() = default;
-    IdeBus(const IdeBus&) = delete;
-    IdeBus& operator=(const IdeBus&) = delete;
+    AtaBus() = default;
+    AtaBus(const AtaBus&) = delete;
+    AtaBus& operator=(const AtaBus&) = delete;
 
     inline bool any_present() const;
     inline void update_irq();      // INTRQ from the selected device
@@ -261,7 +263,7 @@ struct IdeBus {
 
 // =========================== IDE Device ====================================
 
-struct IdeDevice {
+struct AtaDevice {
     // Task-file register array (indexed by port offset 0-8).
     static constexpr uint32_t REG_COUNT = 9;
     static constexpr uint32_t SECTOR_SIZE = 512;
@@ -278,11 +280,11 @@ struct IdeDevice {
         0x00,   // LBA_MID
         0x00,   // LBA_HIGH
         0x00,   // DEVICE
-        ata_status::DRDY_DSC,  // STATUS
+        ata::status::DRDY_DSC,  // STATUS
         0x00,   // CONTROL
     };
     uint8_t  features   = 0;      // features register (write side of port 1)
-    IdeBus*  bus        = nullptr;
+    AtaBus*  bus        = nullptr;
     uint8_t  index      = 0;      // 0: master, 1: slave
     bool     present    = false;
     bool     is_atapi   = false;
@@ -328,7 +330,7 @@ struct IdeDevice {
     uint8_t  xfer_mode     = 0;   // SET FEATURES transfer mode (0 = default PIO)
 
     // ATAPI packet command state.
-    uint8_t  packet[atapi::PACKET_SIZE] = {};
+    uint8_t  packet[ata::atapi::PACKET_SIZE] = {};
     uint16_t byte_limit = 0;      // byte count limit given with PACKET
     bool     packet_dma = false;  // PACKET issued with the DMA feature bit
     uint32_t disc_lba     = 0;    // READ: the next disc sector to load
@@ -339,37 +341,37 @@ struct IdeDevice {
     bool selected() const { return bus->sel == index; }
 
     uint32_t lba28() const {
-        return (uint32_t)regs[ide_tf::LBA_LOW] |
-               ((uint32_t)regs[ide_tf::LBA_MID]  << 8) |
-               ((uint32_t)regs[ide_tf::LBA_HIGH] << 16) |
-               ((uint32_t)(regs[ide_tf::DEVICE] & 0x0Fu) << 24);
+        return (uint32_t)regs[ata::tf::LBA_LOW] |
+               ((uint32_t)regs[ata::tf::LBA_MID]  << 8) |
+               ((uint32_t)regs[ata::tf::LBA_HIGH] << 16) |
+               ((uint32_t)(regs[ata::tf::DEVICE] & 0x0Fu) << 24);
     }
 
     void set_lba28(uint32_t lba) {
-        regs[ide_tf::LBA_LOW]  = (uint8_t)(lba & 0xFF);
-        regs[ide_tf::LBA_MID]  = (uint8_t)((lba >> 8) & 0xFF);
-        regs[ide_tf::LBA_HIGH] = (uint8_t)((lba >> 16) & 0xFF);
-        regs[ide_tf::DEVICE]   = (regs[ide_tf::DEVICE] & 0xF0) |
+        regs[ata::tf::LBA_LOW]  = (uint8_t)(lba & 0xFF);
+        regs[ata::tf::LBA_MID]  = (uint8_t)((lba >> 8) & 0xFF);
+        regs[ata::tf::LBA_HIGH] = (uint8_t)((lba >> 16) & 0xFF);
+        regs[ata::tf::DEVICE]   = (regs[ata::tf::DEVICE] & 0xF0) |
                                  (uint8_t)((lba >> 24) & 0x0F);
     }
 
-    void set_status(uint8_t s) { regs[ide_tf::STAT_CMD] = s; }
+    void set_status(uint8_t s) { regs[ata::tf::STAT_CMD] = s; }
 
     // The power-on / reset signature.
     void set_signature() {
-        regs[ide_tf::SECT_COUNT] = 0x01;
-        regs[ide_tf::LBA_LOW]    = 0x01;
-        regs[ide_tf::LBA_MID]    = is_atapi ? atapi::SIGNATURE_MID : 0x00;
-        regs[ide_tf::LBA_HIGH]   = is_atapi ? atapi::SIGNATURE_HIGH : 0x00;
-        regs[ide_tf::DEVICE]    &= ata_dev::DEV;    // the selection stays
+        regs[ata::tf::SECT_COUNT] = 0x01;
+        regs[ata::tf::LBA_LOW]    = 0x01;
+        regs[ata::tf::LBA_MID]    = is_atapi ? ata::atapi::SIGNATURE_MID : 0x00;
+        regs[ata::tf::LBA_HIGH]   = is_atapi ? ata::atapi::SIGNATURE_HIGH : 0x00;
+        regs[ata::tf::DEVICE]    &= ata::dev::DEV;    // the selection stays
     }
 
     // ---- Interrupts ----
-    bool drives_irq() const { return present && irq_pending && !(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN); }
+    bool drives_irq() const { return present && irq_pending && !(regs[ata::tf::ALT_CTL] & ata::ctl::NIEN); }
     void raise_irq() {
         irq_pending = true;
-        if (selected() && !(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN))
-            bus->bm_status |= ide_bm::STAT_IRQ;
+        if (selected() && !(regs[ata::tf::ALT_CTL] & ata::ctl::NIEN))
+            bus->bm_status |= ata::bm::STAT_IRQ;
         bus->update_irq();
     }
     void clear_irq() {
@@ -386,16 +388,16 @@ struct IdeDevice {
         drq_left = 0;
         sectors_left = 0;
     }
-    void abort_cmd(uint8_t err = ata_err::ABRT) {
+    void abort_cmd(uint8_t err = ata::err::ABRT) {
         end_transfer();
-        regs[ide_tf::ERR_FEAT] = err;
-        set_status(ata_status::DRDY_DSC_ERR);
+        regs[ata::tf::ERR_FEAT] = err;
+        set_status(ata::status::DRDY_DSC_ERR);
         raise_irq();
     }
     void complete_nodata() {
         end_transfer();
-        regs[ide_tf::ERR_FEAT] = 0;
-        set_status(ata_status::DRDY_DSC);
+        regs[ata::tf::ERR_FEAT] = 0;
+        set_status(ata::status::DRDY_DSC);
         raise_irq();
     }
 
@@ -491,7 +493,7 @@ struct IdeDevice {
         if (lba >= capacity) return false;
         if (!media_read((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE))
             memset(buf, 0, SECTOR_SIZE);
-        bus->count(IdeBus::Io::HddRead, SECTOR_SIZE);
+        bus->count(AtaBus::Io::HddRead, SECTOR_SIZE);
         buf_pos = 0;
         buf_len = SECTOR_SIZE;
         return true;
@@ -499,20 +501,20 @@ struct IdeDevice {
     bool ata_store(uint32_t lba) {
         if (lba >= capacity) return false;
         media_write((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE);
-        bus->count(IdeBus::Io::HddWrite, SECTOR_SIZE);
+        bus->count(AtaBus::Io::HddWrite, SECTOR_SIZE);
         return true;
     }
 
     // ---- ATA data commands ----
     uint32_t sector_count() const {
-        return regs[ide_tf::SECT_COUNT] ? regs[ide_tf::SECT_COUNT] : 256u;
+        return regs[ata::tf::SECT_COUNT] ? regs[ata::tf::SECT_COUNT] : 256u;
     }
 
     // The next PIO DRQ block of an ATA transfer.
     void ata_begin_block() {
         const uint32_t n = sectors_left < block_sectors ? sectors_left : block_sectors;
         drq_left = n * SECTOR_SIZE;
-        set_status(ata_status::DRDY_DSC_DRQ);
+        set_status(ata::status::DRDY_DSC_DRQ);
     }
 
     // ---- Mechanics (accurate IDE timing; drive_mechanics.hpp) ----
@@ -529,17 +531,17 @@ struct IdeDevice {
     void ata_start_read(uint32_t block, bool use_dma) {
         const uint32_t count = sector_count();
         cur_lba = lba28();
-        if (!ata_load(cur_lba)) { abort_cmd(ata_err::IDNF); return; }
+        if (!ata_load(cur_lba)) { abort_cmd(ata::err::IDNF); return; }
         xfer = Xfer::AtaRead;
         dma = use_dma;
         sectors_left = count;
         block_sectors = block;
         total_left = (uint64_t)count * SECTOR_SIZE;
-        regs[ide_tf::ERR_FEAT] = 0;
+        regs[ata::tf::ERR_FEAT] = 0;
         const bool mech = mech_model && bus->clock;
         if (dma) {
             mech_ready_at = mech ? *bus->clock + hdd_mech.read_ticks(cur_lba, count, capacity) : 0;
-            set_status(ata_status::DRDY_DSC_DRQ);
+            set_status(ata::status::DRDY_DSC_DRQ);
             try_dma();
         } else if (mech) {
             // The first block's DRQ when its sectors are in; the rest of the
@@ -548,7 +550,7 @@ struct IdeDevice {
             const uint64_t media_rest = hdd_mech.media_ticks(count > block ? count - block : 0);
             pio_due = *bus->clock + (all > media_rest ? all - media_rest : 1);
             pio_pending = true;
-            set_status(ata_status::BSY);
+            set_status(ata::status::BSY);
         } else {
             ata_begin_block();
             raise_irq();                   // data-in: INTRQ with each block's DRQ
@@ -558,7 +560,7 @@ struct IdeDevice {
     void ata_start_write(uint32_t block, bool use_dma) {
         const uint32_t count = sector_count();
         cur_lba = lba28();
-        if (cur_lba >= capacity) { abort_cmd(ata_err::IDNF); return; }
+        if (cur_lba >= capacity) { abort_cmd(ata::err::IDNF); return; }
         xfer = Xfer::AtaWrite;
         dma = use_dma;
         if (mech_model) hdd_mech.wrote(cur_lba, count);   // into the write cache
@@ -567,9 +569,9 @@ struct IdeDevice {
         total_left = (uint64_t)count * SECTOR_SIZE;
         buf_pos = 0;
         buf_len = SECTOR_SIZE;
-        regs[ide_tf::ERR_FEAT] = 0;
+        regs[ata::tf::ERR_FEAT] = 0;
         if (dma) {
-            set_status(ata_status::DRDY_DSC_DRQ);
+            set_status(ata::status::DRDY_DSC_DRQ);
             try_dma();
         } else {
             ata_begin_block();             // data-out: no INTRQ for the first block
@@ -583,8 +585,8 @@ struct IdeDevice {
         buf_len = SECTOR_SIZE;
         total_left = SECTOR_SIZE;
         drq_left = SECTOR_SIZE;
-        regs[ide_tf::ERR_FEAT] = 0;
-        set_status(ata_status::DRDY_DSC_DRQ);
+        regs[ata::tf::ERR_FEAT] = 0;
+        set_status(ata::status::DRDY_DSC_DRQ);
         raise_irq();
     }
 
@@ -611,10 +613,10 @@ struct IdeDevice {
         switch (xfer) {
         case Xfer::AtaRead:
             --sectors_left;
-            --regs[ide_tf::SECT_COUNT];
+            --regs[ata::tf::SECT_COUNT];
             if (sectors_left) {
                 set_lba28(++cur_lba);
-                if (!ata_load(cur_lba)) { abort_cmd(ata_err::IDNF); return false; }
+                if (!ata_load(cur_lba)) { abort_cmd(ata::err::IDNF); return false; }
             }
             return true;
         case Xfer::AtapiIn:
@@ -629,11 +631,11 @@ struct IdeDevice {
     bool chunk_done_out() {
         switch (xfer) {
         case Xfer::AtaWrite:
-            if (!ata_store(cur_lba)) { abort_cmd(ata_err::IDNF); return false; }
+            if (!ata_store(cur_lba)) { abort_cmd(ata::err::IDNF); return false; }
             --sectors_left;
-            --regs[ide_tf::SECT_COUNT];
+            --regs[ata::tf::SECT_COUNT];
             if (sectors_left) {
-                if (cur_lba + 1 >= capacity) { abort_cmd(ata_err::IDNF); return false; }
+                if (cur_lba + 1 >= capacity) { abort_cmd(ata::err::IDNF); return false; }
                 set_lba28(++cur_lba);
                 buf_pos = 0;
             }
@@ -651,7 +653,7 @@ struct IdeDevice {
         switch (xfer) {
         case Xfer::AtaRead:
             if (sectors_left) { ata_begin_block(); raise_irq(); }
-            else { end_transfer(); set_status(ata_status::DRDY_DSC); }   // no INTRQ after the last block
+            else { end_transfer(); set_status(ata::status::DRDY_DSC); }   // no INTRQ after the last block
             break;
         case Xfer::AtapiIn:
             if (total_left) atapi_begin_block(true);
@@ -659,7 +661,7 @@ struct IdeDevice {
             break;
         default:
             end_transfer();
-            set_status(ata_status::DRDY_DSC);
+            set_status(ata::status::DRDY_DSC);
             break;
         }
     }
@@ -667,7 +669,7 @@ struct IdeDevice {
         switch (xfer) {
         case Xfer::AtaWrite:
             if (sectors_left) { ata_begin_block(); raise_irq(); }
-            else { end_transfer(); set_status(ata_status::DRDY_DSC); raise_irq(); }
+            else { end_transfer(); set_status(ata::status::DRDY_DSC); raise_irq(); }
             break;
         case Xfer::Packet:
             atapi_execute();
@@ -678,7 +680,7 @@ struct IdeDevice {
             break;
         default:
             end_transfer();
-            set_status(ata_status::DRDY_DSC);
+            set_status(ata::status::DRDY_DSC);
             break;
         }
     }
@@ -714,13 +716,13 @@ struct IdeDevice {
     }
 
     // ---- Bus-master DMA ----
-    // A transfer moved its data and waits for its bus time (IdeBus::dma_ticks).
+    // A transfer moved its data and waits for its bus time (AtaBus::dma_ticks).
     bool     dma_busy = false;
     uint64_t dma_due = 0;
     bool     dma_clear_active = false;
 
     void try_dma() {
-        if (dma && !dma_busy && xfer != Xfer::None && (bus->bm_cmd & ide_bm::CMD_START)) run_dma();
+        if (dma && !dma_busy && xfer != Xfer::None && (bus->bm_cmd & ata::bm::CMD_START)) run_dma();
     }
 
     // The device clock reached `now`: a transfer whose bus time is up ends.
@@ -741,13 +743,13 @@ struct IdeDevice {
     }
 
     void finish_dma(bool clear_active) {
-        if (clear_active) bus->bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
+        if (clear_active) bus->bm_status &= (uint8_t)~ata::bm::STAT_ACTIVE;
         if (xfer == Xfer::AtapiIn || xfer == Xfer::AtapiOut) {
             atapi_complete();
         } else {
             end_transfer();
-            regs[ide_tf::ERR_FEAT] = 0;
-            set_status(ata_status::DRDY_DSC);
+            regs[ata::tf::ERR_FEAT] = 0;
+            set_status(ata::status::DRDY_DSC);
             raise_irq();
         }
     }
@@ -757,7 +759,7 @@ struct IdeDevice {
         uint8_t* const ram = bus->mem.base;
         const uint32_t ram_size = bus->mem.size;
         uint8_t& bm_status = bus->bm_status;
-        bm_status |= ide_bm::STAT_ACTIVE;
+        bm_status |= ata::bm::STAT_ACTIVE;
         uint32_t prd = bus->bm_prdt;
         bool eot = false, fault = false;
         uint32_t cnt = 0;                  // bytes left in the current region
@@ -770,7 +772,7 @@ struct IdeDevice {
             prd += 8;
             addr &= ~1u;
             cnt = (ctl & 0xFFFF) ? (ctl & 0xFFFE) : 0x10000;
-            eot = (ctl & ide_bm::PRD_EOT) != 0;
+            eot = (ctl & ata::bm::PRD_EOT) != 0;
             while (cnt && total_left && xfer != Xfer::None) {
                 uint32_t n = buf_len - buf_pos;
                 if (n > cnt) n = cnt;
@@ -787,16 +789,16 @@ struct IdeDevice {
             if (fault) break;
         }
         if (fault) {
-            bm_status = (uint8_t)((bm_status | ide_bm::STAT_ERROR) & ~ide_bm::STAT_ACTIVE);
-            abort_cmd(ata_err::ABRT);
+            bm_status = (uint8_t)((bm_status | ata::bm::STAT_ERROR) & ~ata::bm::STAT_ACTIVE);
+            abort_cmd(ata::err::ABRT);
             return;
         }
         if (xfer == Xfer::None) {          // the device ended it with an error
-            bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
+            bm_status &= (uint8_t)~ata::bm::STAT_ACTIVE;
             return;
         }
         if (total_left) {                  // the table ran out first: stalled
-            bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
+            bm_status &= (uint8_t)~ata::bm::STAT_ACTIVE;
             return;
         }
         // Done.  ACTIVE stays set when the table describes more than was
@@ -810,7 +812,7 @@ struct IdeDevice {
             if (mech_ready_at > dma_due) dma_due = mech_ready_at;   // a read: the media's pace
             mech_ready_at = 0;
             dma_clear_active = clear_active;
-            set_status(ata_status::BSY);
+            set_status(ata::status::BSY);
             return;
         }
         finish_dma(clear_active);
@@ -823,20 +825,20 @@ struct IdeDevice {
         if (limit == 0 || limit == 0xFFFF) limit = 0xFFFE;
         limit &= ~1u;
         const uint32_t n = total_left < limit ? (uint32_t)total_left : limit;
-        regs[ide_tf::LBA_MID]  = (uint8_t)(n & 0xFF);
-        regs[ide_tf::LBA_HIGH] = (uint8_t)(n >> 8);
-        regs[ide_tf::SECT_COUNT] = in ? atapi::IR_IO : 0;
+        regs[ata::tf::LBA_MID]  = (uint8_t)(n & 0xFF);
+        regs[ata::tf::LBA_HIGH] = (uint8_t)(n >> 8);
+        regs[ata::tf::SECT_COUNT] = in ? ata::atapi::IR_IO : 0;
         drq_left = (n + 1) & ~1u;
-        set_status(ata_status::DRDY_DSC_DRQ);
+        set_status(ata::status::DRDY_DSC_DRQ);
         raise_irq();
     }
 
     void atapi_complete() {
         end_transfer();
         sense_key = sense_asc = sense_ascq = 0;
-        regs[ide_tf::ERR_FEAT] = 0;
-        regs[ide_tf::SECT_COUNT] = atapi::IR_IO | atapi::IR_COD;
-        set_status(ata_status::DRDY_DSC);
+        regs[ata::tf::ERR_FEAT] = 0;
+        regs[ata::tf::SECT_COUNT] = ata::atapi::IR_IO | ata::atapi::IR_COD;
+        set_status(ata::status::DRDY_DSC);
         raise_irq();
     }
 
@@ -847,9 +849,9 @@ struct IdeDevice {
         sense_key = key;
         sense_asc = asc;
         sense_ascq = ascq;
-        regs[ide_tf::ERR_FEAT] = (uint8_t)(key << 4);
-        regs[ide_tf::SECT_COUNT] = atapi::IR_IO | atapi::IR_COD;
-        set_status(ata_status::DRDY_DSC_ERR);
+        regs[ata::tf::ERR_FEAT] = (uint8_t)(key << 4);
+        regs[ata::tf::SECT_COUNT] = ata::atapi::IR_IO | ata::atapi::IR_COD;
+        set_status(ata::status::DRDY_DSC_ERR);
         raise_irq();
     }
 
@@ -858,8 +860,8 @@ struct IdeDevice {
     void atapi_start_data(bool in) {
         dma = packet_dma;
         if (dma) {
-            regs[ide_tf::SECT_COUNT] = in ? atapi::IR_IO : 0;
-            set_status(ata_status::DRDY_DSC_DRQ);
+            regs[ata::tf::SECT_COUNT] = in ? ata::atapi::IR_IO : 0;
+            set_status(ata::status::DRDY_DSC_DRQ);
             try_dma();
         } else {
             atapi_begin_block(in);
@@ -881,7 +883,7 @@ struct IdeDevice {
     void atapi_load_sector() {
         if (!media_read(image_offset + (uint64_t)disc_lba * DVD_SECTOR_SIZE, buf, DVD_SECTOR_SIZE))
             memset(buf, 0, DVD_SECTOR_SIZE);
-        bus->count(IdeBus::Io::DvdRead, DVD_SECTOR_SIZE);
+        bus->count(AtaBus::Io::DvdRead, DVD_SECTOR_SIZE);
         ++disc_lba;
         --disc_sectors_left;
         buf_pos = 0;
@@ -891,12 +893,12 @@ struct IdeDevice {
     bool atapi_need_media() {
         if (!media_present()) {
             // Tray open: ASCQ 2 (MMC "medium not present - tray open").
-            atapi_check_condition(scsi::X_SENSE_NOT_READY, scsi::ASC_MEDIUM_NOT_PRESENT, tray_open ? 0x02 : 0x01);
+            atapi_check_condition(ata::scsi::X_SENSE_NOT_READY, ata::scsi::ASC_MEDIUM_NOT_PRESENT, tray_open ? 0x02 : 0x01);
             return false;
         }
         if (medium_changed) {
             medium_changed = false;
-            atapi_check_condition(scsi::X_SENSE_UNIT_ATTENTION, scsi::ASC_MEDIUM_CHANGED);
+            atapi_check_condition(ata::scsi::X_SENSE_UNIT_ATTENTION, ata::scsi::ASC_MEDIUM_CHANGED);
             return false;
         }
         return true;
@@ -905,7 +907,7 @@ struct IdeDevice {
     void atapi_read(uint32_t lba, uint32_t count) {
         if (!atapi_need_media()) return;
         if (lba > disc_sectors() || count > disc_sectors() - lba) {
-            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_LBA_OUT_OF_RANGE);
+            atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_LBA_OUT_OF_RANGE);
             return;
         }
         if (count == 0) { atapi_complete(); return; }
@@ -925,8 +927,8 @@ struct IdeDevice {
                 pio_due = mech_ready_at;
                 mech_ready_at = 0;
                 pio_pending = true;
-                regs[ide_tf::SECT_COUNT] = atapi::IR_IO;
-                set_status(ata_status::BSY);
+                regs[ata::tf::SECT_COUNT] = ata::atapi::IR_IO;
+                set_status(ata::status::BSY);
                 return;
             }
         }
@@ -938,12 +940,12 @@ struct IdeDevice {
     uint32_t mode_page(uint8_t code, uint8_t* dst, bool changeable) const {
         uint32_t len = 0;
         switch (code) {
-        case scsi::PAGE_ERROR_RECOVERY:
+        case ata::scsi::PAGE_ERROR_RECOVERY:
             len = 12;
             memset(dst, 0, len);
             if (!changeable) dst[3] = 5;                 // read retry count
             break;
-        case scsi::PAGE_CAPABILITIES:
+        case ata::scsi::PAGE_CAPABILITIES:
             len = 22;
             memset(dst, 0, len);
             if (!changeable) {
@@ -955,7 +957,7 @@ struct IdeDevice {
                 dst[14] = 0x02; dst[15] = 0xC0;          // current speed
             }
             break;
-        case scsi::PAGE_XBOX_SECURITY:
+        case ata::scsi::PAGE_XBOX_SECURITY:
             // DVDX2 authentication page: partition area, CDF valid and
             // authenticated, as the drive reports after authenticating an
             // Xbox game disc.  Not an Xbox disc: no CDF.
@@ -976,18 +978,18 @@ struct IdeDevice {
         const uint8_t code = packet[2] & 0x3F;
         const uint32_t alloc = (uint32_t)(packet[7] << 8 | packet[8]);
         if (pc == 3) {
-            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_SAVING_NOT_SUPPORTED);
+            atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_SAVING_NOT_SUPPORTED);
             return;
         }
         memset(buf, 0, 8);                       // mode parameter header (10)
         uint32_t len = 8;
-        if (code == scsi::PAGE_ALL) {
-            for (uint8_t c : {scsi::PAGE_ERROR_RECOVERY, scsi::PAGE_CAPABILITIES, scsi::PAGE_XBOX_SECURITY})
+        if (code == ata::scsi::PAGE_ALL) {
+            for (uint8_t c : {ata::scsi::PAGE_ERROR_RECOVERY, ata::scsi::PAGE_CAPABILITIES, ata::scsi::PAGE_XBOX_SECURITY})
                 len += mode_page(c, buf + len, pc == 1);
         } else {
             const uint32_t n = mode_page(code, buf + len, pc == 1);
             if (!n) {
-                atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_INVALID_FIELD);
+                atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_INVALID_FIELD);
                 return;
             }
             len += n;
@@ -998,17 +1000,17 @@ struct IdeDevice {
     }
 
     void start_packet() {
-        byte_limit = (uint16_t)(regs[ide_tf::LBA_MID] | (regs[ide_tf::LBA_HIGH] << 8));
-        packet_dma = (features & atapi::FEAT_DMA) != 0;
+        byte_limit = (uint16_t)(regs[ata::tf::LBA_MID] | (regs[ata::tf::LBA_HIGH] << 8));
+        packet_dma = (features & ata::atapi::FEAT_DMA) != 0;
         memset(packet, 0, sizeof packet);
         xfer = Xfer::Packet;
         buf_pos = 0;
-        buf_len = atapi::PACKET_SIZE;
-        total_left = atapi::PACKET_SIZE;
-        drq_left = atapi::PACKET_SIZE;
-        regs[ide_tf::ERR_FEAT] = 0;
-        regs[ide_tf::SECT_COUNT] = atapi::IR_COD;
-        set_status(ata_status::DRDY_DSC_DRQ);   // no INTRQ: IDENTIFY word 0 DRQ type 00
+        buf_len = ata::atapi::PACKET_SIZE;
+        total_left = ata::atapi::PACKET_SIZE;
+        drq_left = ata::atapi::PACKET_SIZE;
+        regs[ata::tf::ERR_FEAT] = 0;
+        regs[ata::tf::SECT_COUNT] = ata::atapi::IR_COD;
+        set_status(ata::status::DRDY_DSC_DRQ);   // no INTRQ: IDENTIFY word 0 DRQ type 00
     }
 
     static uint32_t be32(const uint8_t* p) {
@@ -1019,10 +1021,10 @@ struct IdeDevice {
         memcpy(packet, buf, sizeof packet);
         end_transfer();
         switch (packet[0]) {
-        case scsi::TEST_UNIT_READY:
+        case ata::scsi::TEST_UNIT_READY:
             if (atapi_need_media()) atapi_complete();
             break;
-        case scsi::REQUEST_SENSE:
+        case ata::scsi::REQUEST_SENSE:
             memset(buf, 0, 18);
             buf[0]  = 0x70;                      // current error, fixed format
             buf[2]  = sense_key;
@@ -1032,10 +1034,10 @@ struct IdeDevice {
             sense_key = sense_asc = sense_ascq = 0;
             atapi_reply(18, packet[4]);
             break;
-        case scsi::INQUIRY: {
+        case ata::scsi::INQUIRY: {
             memset(buf, 0, 36);
-            buf[0] = scsi::INQ_TYPE_CDROM;
-            buf[1] = scsi::INQ_REMOVABLE;
+            buf[0] = ata::scsi::INQ_TYPE_CDROM;
+            buf[1] = ata::scsi::INQ_REMOVABLE;
             buf[2] = 0x00;  // version
             buf[3] = 0x21;  // ATAPI version 2, response format 1
             buf[4] = 31;    // additional length
@@ -1045,11 +1047,11 @@ struct IdeDevice {
             atapi_reply(36, packet[4]);
             break;
         }
-        case scsi::START_STOP_UNIT:
-        case scsi::PREVENT_ALLOW:
+        case ata::scsi::START_STOP_UNIT:
+        case ata::scsi::PREVENT_ALLOW:
             atapi_complete();
             break;
-        case scsi::READ_CAPACITY: {
+        case ata::scsi::READ_CAPACITY: {
             if (!atapi_need_media()) break;
             const uint32_t n = disc_sectors();
             const uint32_t last = n ? n - 1 : 0;
@@ -1059,24 +1061,24 @@ struct IdeDevice {
             atapi_reply(8, 8);
             break;
         }
-        case scsi::READ_10:
+        case ata::scsi::READ_10:
             atapi_read(be32(packet + 2), (uint32_t)(packet[7] << 8 | packet[8]));
             break;
-        case scsi::READ_12:
+        case ata::scsi::READ_12:
             atapi_read(be32(packet + 2), be32(packet + 6));
             break;
-        case scsi::SEEK_10:
+        case ata::scsi::SEEK_10:
             if (!atapi_need_media()) break;
             if (be32(packet + 2) >= disc_sectors()) {
-                atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_LBA_OUT_OF_RANGE);
+                atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_LBA_OUT_OF_RANGE);
                 break;
             }
             atapi_complete();
             break;
-        case scsi::MODE_SENSE_10:
+        case ata::scsi::MODE_SENSE_10:
             atapi_mode_sense();
             break;
-        case scsi::MODE_SELECT_10: {
+        case ata::scsi::MODE_SELECT_10: {
             const uint32_t n = (uint32_t)(packet[7] << 8 | packet[8]);
             if (n == 0) { atapi_complete(); break; }
             xfer = Xfer::AtapiOut;
@@ -1087,18 +1089,18 @@ struct IdeDevice {
             break;
         }
         default:
-            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_INVALID_OPCODE);
+            atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_INVALID_OPCODE);
             break;
         }
     }
 
     // ---- Command register ----
     // A command for this (selected) device; EXECUTE DEVICE DIAGNOSTIC is
-    // IdeBus-wide (ide_diagnostic).
+    // AtaBus-wide (ide_diagnostic).
     void command(uint8_t cmd) {
         clear_irq();
         if (is_atapi) { atapi_command(cmd); return; }
-        using namespace ata_cmd;
+        using namespace ata::cmd;
         switch (cmd) {
         case READ_SECTORS: case READ_SECTORS_NR:
             ata_start_read(1, false);
@@ -1121,7 +1123,7 @@ struct IdeDevice {
             ata_start_write(1, true);
             break;
         case SET_MULTIPLE: {
-            const uint8_t n = regs[ide_tf::SECT_COUNT];
+            const uint8_t n = regs[ata::tf::SECT_COUNT];
             if (n > MAX_MULTIPLE || (n & (n - 1))) { abort_cmd(); break; }
             multi_count = n;
             refresh_identify();
@@ -1133,30 +1135,30 @@ struct IdeDevice {
             const uint32_t lba = lba28();
             if (lba >= capacity || count > capacity - lba) {
                 set_lba28(lba < capacity ? capacity - 1 : lba);
-                abort_cmd(ata_err::IDNF);
+                abort_cmd(ata::err::IDNF);
                 break;
             }
             set_lba28(lba + count - 1);
-            regs[ide_tf::SECT_COUNT] = 0;
+            regs[ata::tf::SECT_COUNT] = 0;
             complete_nodata();
             break;
         }
         case SEEK_CMD:
-            if (lba28() >= capacity) { abort_cmd(ata_err::IDNF); break; }
+            if (lba28() >= capacity) { abort_cmd(ata::err::IDNF); break; }
             complete_nodata();
             break;
         case IDENTIFY_DEVICE:
             start_identify();
             break;
         case SET_FEATURES:
-            if (features == ata_feat::SET_TRANSFER_MODE) {
-                xfer_mode = regs[ide_tf::SECT_COUNT];
+            if (features == ata::feat::SET_TRANSFER_MODE) {
+                xfer_mode = regs[ata::tf::SECT_COUNT];
                 refresh_identify();
             }
             complete_nodata();
             break;
         case CHECK_POWER_MODE:
-            regs[ide_tf::SECT_COUNT] = 0xFF;   // active or idle
+            regs[ata::tf::SECT_COUNT] = 0xFF;   // active or idle
             complete_nodata();
             break;
         case RECALIBRATE: case INIT_DEV_PARAMS: case FLUSH_CACHE:
@@ -1170,7 +1172,7 @@ struct IdeDevice {
     }
 
     void atapi_command(uint8_t cmd) {
-        using namespace ata_cmd;
+        using namespace ata::cmd;
         switch (cmd) {
         case PACKET:
             start_packet();
@@ -1181,14 +1183,14 @@ struct IdeDevice {
         case DEVICE_RESET:
             end_transfer();
             set_signature();
-            regs[ide_tf::ERR_FEAT] = 0x01;
-            set_status(ata_status::DRDY_DSC);  // no INTRQ
+            regs[ata::tf::ERR_FEAT] = 0x01;
+            set_status(ata::status::DRDY_DSC);  // no INTRQ
             break;
         case SET_FEATURES: case CHECK_POWER_MODE: case IDLE_IMMEDIATE: case STANDBY_IMMEDIATE: case SLEEP_CMD:
-            if (cmd == CHECK_POWER_MODE) regs[ide_tf::SECT_COUNT] = 0xFF;
+            if (cmd == CHECK_POWER_MODE) regs[ata::tf::SECT_COUNT] = 0xFF;
             // The transfer mode (as the hard disk; IDENTIFY PACKET shows it).
-            if (cmd == SET_FEATURES && features == ata_feat::SET_TRANSFER_MODE) {
-                xfer_mode = regs[ide_tf::SECT_COUNT];
+            if (cmd == SET_FEATURES && features == ata::feat::SET_TRANSFER_MODE) {
+                xfer_mode = regs[ata::tf::SECT_COUNT];
                 refresh_identify();
             }
             complete_nodata();
@@ -1208,38 +1210,39 @@ struct IdeDevice {
     void diagnostic_done() {
         end_transfer();
         set_signature();
-        regs[ide_tf::DEVICE] &= uint8_t(~ata_dev::DEV);
-        regs[ide_tf::ERR_FEAT] = 0x01;
-        set_status(ata_status::DRDY_DSC);
+        regs[ata::tf::DEVICE] &= uint8_t(~ata::dev::DEV);
+        regs[ata::tf::ERR_FEAT] = 0x01;
+        set_status(ata::status::DRDY_DSC);
     }
 
     // ---- Device control (both devices latch it) ----
     void control(uint8_t v) {
-        const uint8_t old = regs[ide_tf::ALT_CTL];
-        regs[ide_tf::ALT_CTL] = v;
-        if ((v & ata_ctl::SRST) && !(old & ata_ctl::SRST)) {
+        const uint8_t old = regs[ata::tf::ALT_CTL];
+        regs[ata::tf::ALT_CTL] = v;
+        if ((v & ata::ctl::SRST) && !(old & ata::ctl::SRST)) {
             // Reset asserted: busy until SRST is cleared.
             dma_busy = false;
             pio_pending = false;
             end_transfer();
-            set_status(ata_status::BSY);
+            set_status(ata::status::BSY);
             irq_pending = false;
-        } else if (!(v & ata_ctl::SRST) && (old & ata_ctl::SRST)) {
+        } else if (!(v & ata::ctl::SRST) && (old & ata::ctl::SRST)) {
             diagnostic_done();
         }
     }
 };
 
-inline bool IdeBus::any_present() const {
+inline bool AtaBus::any_present() const {
     return (dev[0] && dev[0]->present) || (dev[1] && dev[1]->present);
 }
 
-inline void IdeBus::update_irq() {
-    const IdeDevice* d = dev[sel];
+inline void AtaBus::update_irq() {
+    const AtaDevice* d = dev[sel];
     const bool level = d && d->drives_irq();
     if (level == irq_level) return;
     irq_level = level;
     irq.set(level);
 }
 
-} // namespace xbox
+} // namespace storage
+} // namespace chip

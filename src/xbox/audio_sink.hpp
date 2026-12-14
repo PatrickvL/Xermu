@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // audio_sink.hpp — where the emulated audio output goes on the host.
 //
-// The AC'97 controller (ac97.hpp) produces PCM in device time and pushes it
+// The AC'97 controller (ac97_controller.hpp) produces PCM in device time and pushes it
 // to an AudioSink on the CPU thread.  A sink must never block emulation and
 // must never feed host timing back: it buffers (bounded) and drops or
 // underruns instead.  Rate, channel count and output device are parameters

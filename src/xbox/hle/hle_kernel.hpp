@@ -15,7 +15,7 @@
 #include "xbox/smbus.hpp"
 #include "xbox/chips.hpp"
 #include "xbox/device_clock.hpp"
-#include "xbox/drive_mechanics.hpp"
+#include "chip/storage/ata/drive_mechanics.hpp"
 #include "xbox/sha1.hpp"
 #include "xbox/eeprom.hpp"
 #include <cstdint>
@@ -4310,7 +4310,7 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
                                    uint32_t* value) {
     constexpr uint32_t STATUS_IO_DEVICE_ERROR = 0xC0000185u;
     if (!s) return STATUS_IO_DEVICE_ERROR;
-    namespace sm = xbox::smbus;
+    namespace sm = chip::mcpx_smbus;
     const xbox::IrqLine irq = s->irq;
     s->irq = {};
     xbox::SmbusState::io_write(sm::STATUS, 0xFF, 1, s);
@@ -4484,7 +4484,7 @@ inline void hle_av_set_display_mode(const XbeHeap& heap, uint32_t smc_mode, uint
 // nboxkrnl's HalReadSMCTrayState.
 inline uint32_t hle_smc_tray_state(xbox::SmbusState* s, uint32_t* state) {
     uint32_t v = 0;
-    const uint32_t status = hle_smbus_transact(s, 0x21, xbox::smc::TRAY_STATE, false, false, &v);
+    const uint32_t status = hle_smbus_transact(s, 0x21, chip::pic16lc_smc::TRAY_STATE, false, false, &v);
     if (status != 0) return status;
     v &= 0x70;
     *state = (v == 0x40 || v == 0x60) ? v : 0x10;
@@ -4502,7 +4502,7 @@ inline uint32_t hle_smc_tray_state(xbox::SmbusState* s, uint32_t* state) {
 // dashboard a retail kernel does when the tray opens under a title is not
 // modelled (nboxkrnl leaves it as a TODO too).
 inline void hle_smc_event(XbeHeap& heap, uint32_t reason) {
-    namespace smc = xbox::smc;
+    namespace smc = chip::pic16lc_smc;
     if (reason & smc::REASON_TRAY_EJECT) {
         ++heap.tray_changes;
         heap.tray_state = 0x20;                             // unloading
@@ -4702,7 +4702,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_SHUTDOWN_RETURN: {             // the shutdown notification routines returned
         // SMC POWER_OFF (command 0x02) 0x80: power off.  The machine stops.
         uint32_t v = 0x80;
-        hle_smbus_transact(heap->smbus_ptr, 0x20, xbox::smc::POWER_OFF, false, true, &v);
+        hle_smbus_transact(heap->smbus_ptr, 0x20, chip::pic16lc_smc::POWER_OFF, false, true, &v);
         heap->powered_off = true;
         xlog::print(xlog::Level::info, "[hle] the console powered off\n");
         exec.ctx.eip = 0xFFFFFFFF;
@@ -5421,7 +5421,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_KeQueryPerformanceCounter: {
         // ULONGLONG KeQueryPerformanceCounter(): the ACPI PM timer at
         // 3.375 MHz (Cxbx-Reloaded, nboxkrnl), to the device clock step as
-        // the CPU reads it at port 0x8008 (acpi.hpp pm_timer, whose low 32
+        // the CPU reads it at port 0x8008 (mcpx_acpi.hpp pm_timer, whose low 32
         // bits it is), as a 64-bit count.  Two calls in the same step would
         // read the same value, so each call also moves it at least one
         // count past the last one: titles that divide by the difference do

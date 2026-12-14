@@ -72,7 +72,7 @@ struct AciRig {
     }
     // Device ticks for `frames` sample frames at 48 kHz.
     void run_frames(uint32_t frames) {
-        const uint64_t ticks = (uint64_t)frames * DEVICE_TICKS_PER_SECOND / ac97::RATE + 1;
+        const uint64_t ticks = (uint64_t)frames * DEVICE_TICKS_PER_SECOND / chip::ac97::RATE + 1;
         for (uint64_t t = 0; t < ticks; ++t) ac.device_tick();
     }
 };
@@ -86,12 +86,12 @@ static void test_aci_six_channels() {
     AciRig r;
     for (int i = 0; i < 12; ++i) { int16_t v = (int16_t)(100 + i); memcpy(r.ram.data() + BUF0 + i * 2, &v, 2); }
     r.bd(BDL, 0, BUF0, 12, 0);
-    r.w16(ac97::CODEC_MASTER_VOL, 0);
-    r.w16(ac97::CODEC_PCM_VOL, 0x0808);
-    r.w32(ac97::GLOB_CNT, r.r32(ac97::GLOB_CNT) | (2u << ac97::CNT_PCM_SHIFT));
-    r.w32(PO + ac97::CH_BDBAR, BDL);
-    r.w8(PO + ac97::CH_LVI, 0);
-    r.w8(PO + ac97::CH_CR, ac97::CR_RPBM);
+    r.w16(chip::ac97::CODEC_MASTER_VOL, 0);
+    r.w16(chip::ac97::CODEC_PCM_VOL, 0x0808);
+    r.w32(chip::ac97::GLOB_CNT, r.r32(chip::ac97::GLOB_CNT) | (2u << chip::ac97::CNT_PCM_SHIFT));
+    r.w32(PO + chip::ac97::CH_BDBAR, BDL);
+    r.w8(PO + chip::ac97::CH_LVI, 0);
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_RPBM);
     r.run_frames(2);
     r.ac.flush();
     static const int16_t want[12] = {100, 101, 104, 105, 102, 103, 106, 107, 110, 111, 108, 109};
@@ -109,36 +109,36 @@ static void test_aci_dma() {
     // Buffer 0: 8 stereo frames (16 samples), ramp; buffer 1: 4 frames.
     for (int i = 0; i < 16; ++i) { int16_t v = (int16_t)(i * 100); memcpy(r.ram.data() + BUF0 + i * 2, &v, 2); }
     for (int i = 0; i < 8; ++i) { int16_t v = (int16_t)(-i * 100); memcpy(r.ram.data() + BUF1 + i * 2, &v, 2); }
-    r.bd(BDL, 0, BUF0, 16, ac97::BD_IOC);
-    r.bd(BDL, 1, BUF1, 8, ac97::BD_IOC | ac97::BD_BUP);
-    r.w16(ac97::CODEC_MASTER_VOL, 0);       // unmuted, 0 dB
-    r.w16(ac97::CODEC_PCM_VOL, 0x0808);
-    r.w32(PO + ac97::CH_BDBAR, BDL);
-    r.w8(PO + ac97::CH_LVI, 1);
-    CHECK(r.r16(PO + ac97::CH_SR) == ac97::SR_DCH, "halted before RPBM: SR=%X", r.r16(PO + ac97::CH_SR));
-    r.w8(PO + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE | ac97::CR_LVBIE);
-    CHECK(r.r8(PO + ac97::CH_CIV) == 0 && r.r16(PO + ac97::CH_PICB) == 16 && r.r8(PO + ac97::CH_PIV) == 1,
-          "started on descriptor 0: CIV %u PICB %u PIV %u", r.r8(PO + ac97::CH_CIV), r.r16(PO + ac97::CH_PICB),
-          r.r8(PO + ac97::CH_PIV));
+    r.bd(BDL, 0, BUF0, 16, chip::ac97::BD_IOC);
+    r.bd(BDL, 1, BUF1, 8, chip::ac97::BD_IOC | chip::ac97::BD_BUP);
+    r.w16(chip::ac97::CODEC_MASTER_VOL, 0);       // unmuted, 0 dB
+    r.w16(chip::ac97::CODEC_PCM_VOL, 0x0808);
+    r.w32(PO + chip::ac97::CH_BDBAR, BDL);
+    r.w8(PO + chip::ac97::CH_LVI, 1);
+    CHECK(r.r16(PO + chip::ac97::CH_SR) == chip::ac97::SR_DCH, "halted before RPBM: SR=%X", r.r16(PO + chip::ac97::CH_SR));
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_RPBM | chip::ac97::CR_IOCE | chip::ac97::CR_LVBIE);
+    CHECK(r.r8(PO + chip::ac97::CH_CIV) == 0 && r.r16(PO + chip::ac97::CH_PICB) == 16 && r.r8(PO + chip::ac97::CH_PIV) == 1,
+          "started on descriptor 0: CIV %u PICB %u PIV %u", r.r8(PO + chip::ac97::CH_CIV), r.r16(PO + chip::ac97::CH_PICB),
+          r.r8(PO + chip::ac97::CH_PIV));
 
     r.run_frames(4);
-    CHECK(r.r16(PO + ac97::CH_PICB) == 8 && !r.irq, "half of buffer 0: PICB %u", r.r16(PO + ac97::CH_PICB));
+    CHECK(r.r16(PO + chip::ac97::CH_PICB) == 8 && !r.irq, "half of buffer 0: PICB %u", r.r16(PO + chip::ac97::CH_PICB));
     r.run_frames(4);
-    CHECK(r.r8(PO + ac97::CH_CIV) == 1 && (r.r16(PO + ac97::CH_SR) & ac97::SR_BCIS) && r.irq,
-          "buffer 0 done: CIV %u SR %X irq %d", r.r8(PO + ac97::CH_CIV), r.r16(PO + ac97::CH_SR), r.irq);
-    CHECK(r.r32(ac97::GLOB_STA) & ac97::STA_CH_INT[ac97::CH_PO], "Global Status PCM-out interrupt: %X",
-          r.r32(ac97::GLOB_STA));
-    r.w16(PO + ac97::CH_SR, ac97::SR_BCIS);   // ack
-    CHECK(!r.irq && !(r.r16(PO + ac97::CH_SR) & ac97::SR_BCIS), "BCIS cleared, interrupt off");
+    CHECK(r.r8(PO + chip::ac97::CH_CIV) == 1 && (r.r16(PO + chip::ac97::CH_SR) & chip::ac97::SR_BCIS) && r.irq,
+          "buffer 0 done: CIV %u SR %X irq %d", r.r8(PO + chip::ac97::CH_CIV), r.r16(PO + chip::ac97::CH_SR), r.irq);
+    CHECK(r.r32(chip::ac97::GLOB_STA) & chip::ac97::STA_CH_INT[chip::ac97::CH_PO], "Global Status PCM-out interrupt: %X",
+          r.r32(chip::ac97::GLOB_STA));
+    r.w16(PO + chip::ac97::CH_SR, chip::ac97::SR_BCIS);   // ack
+    CHECK(!r.irq && !(r.r16(PO + chip::ac97::CH_SR) & chip::ac97::SR_BCIS), "BCIS cleared, interrupt off");
 
     // Buffer 1 is the last valid one: LVBCI + BCIS, and the MCPX goes on
     // from descriptor 0 (no halt).
     r.run_frames(4);
-    const uint32_t sr = r.r16(PO + ac97::CH_SR);
-    CHECK((sr & (ac97::SR_LVBCI | ac97::SR_BCIS | ac97::SR_CELV)) == (ac97::SR_LVBCI | ac97::SR_BCIS | ac97::SR_CELV) &&
-          !(sr & ac97::SR_DCH) && r.r8(PO + ac97::CH_CIV) == 0 && r.irq,
-          "last valid buffer done, wraps to 0: SR %X CIV %u", sr, r.r8(PO + ac97::CH_CIV));
-    r.w16(PO + ac97::CH_SR, ac97::SR_LVBCI | ac97::SR_BCIS);
+    const uint32_t sr = r.r16(PO + chip::ac97::CH_SR);
+    CHECK((sr & (chip::ac97::SR_LVBCI | chip::ac97::SR_BCIS | chip::ac97::SR_CELV)) == (chip::ac97::SR_LVBCI | chip::ac97::SR_BCIS | chip::ac97::SR_CELV) &&
+          !(sr & chip::ac97::SR_DCH) && r.r8(PO + chip::ac97::CH_CIV) == 0 && r.irq,
+          "last valid buffer done, wraps to 0: SR %X CIV %u", sr, r.r8(PO + chip::ac97::CH_CIV));
+    r.w16(PO + chip::ac97::CH_SR, chip::ac97::SR_LVBCI | chip::ac97::SR_BCIS);
     r.ac.flush();
     CHECK(r.sink.samples.size() == 24 && r.sink.rate == 48000 && r.sink.channels == 2,
           "12 frames to the sink at 48 kHz stereo: %zu samples, %u Hz, %u ch", r.sink.samples.size(),
@@ -150,41 +150,41 @@ static void test_aci_dma() {
 
     // Pause: DCH, no progress; resume where it was.
     r.run_frames(2);
-    r.w8(PO + ac97::CH_CR, ac97::CR_IOCE | ac97::CR_LVBIE);
-    const uint32_t picb = r.r16(PO + ac97::CH_PICB);
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_IOCE | chip::ac97::CR_LVBIE);
+    const uint32_t picb = r.r16(PO + chip::ac97::CH_PICB);
     r.run_frames(4);
-    CHECK((r.r16(PO + ac97::CH_SR) & ac97::SR_DCH) && r.r16(PO + ac97::CH_PICB) == picb && picb == 12,
-          "paused: DCH, PICB stays %u", r.r16(PO + ac97::CH_PICB));
-    r.w8(PO + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE | ac97::CR_LVBIE);
+    CHECK((r.r16(PO + chip::ac97::CH_SR) & chip::ac97::SR_DCH) && r.r16(PO + chip::ac97::CH_PICB) == picb && picb == 12,
+          "paused: DCH, PICB stays %u", r.r16(PO + chip::ac97::CH_PICB));
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_RPBM | chip::ac97::CR_IOCE | chip::ac97::CR_LVBIE);
     r.run_frames(1);
-    CHECK(r.r16(PO + ac97::CH_PICB) == 10, "resumed mid-buffer: PICB %u", r.r16(PO + ac97::CH_PICB));
+    CHECK(r.r16(PO + chip::ac97::CH_PICB) == 10, "resumed mid-buffer: PICB %u", r.r16(PO + chip::ac97::CH_PICB));
 
     // DirectSound's way: reset, CIV and PICB written (start mid-buffer).
-    r.w8(PO + ac97::CH_CR, ac97::CR_RR);
-    CHECK(r.r16(PO + ac97::CH_SR) == ac97::SR_DCH && r.r8(PO + ac97::CH_CR) == 0 && r.r32(PO) == 0,
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_RR);
+    CHECK(r.r16(PO + chip::ac97::CH_SR) == chip::ac97::SR_DCH && r.r8(PO + chip::ac97::CH_CR) == 0 && r.r32(PO) == 0,
           "reset: halted, cleared");
-    r.w32(PO + ac97::CH_BDBAR, BDL);
-    r.w8(PO + ac97::CH_CIV, 1);
-    r.w8(PO + ac97::CH_LVI, 1);
-    r.w16(PO + ac97::CH_PICB, 4);             // last 2 frames of buffer 1
+    r.w32(PO + chip::ac97::CH_BDBAR, BDL);
+    r.w8(PO + chip::ac97::CH_CIV, 1);
+    r.w8(PO + chip::ac97::CH_LVI, 1);
+    r.w16(PO + chip::ac97::CH_PICB, 4);             // last 2 frames of buffer 1
     r.sink.samples.clear();
-    r.w8(PO + ac97::CH_CR, ac97::CR_RPBM);
+    r.w8(PO + chip::ac97::CH_CR, chip::ac97::CR_RPBM);
     r.run_frames(2);
     r.ac.flush();
     CHECK(r.sink.samples.size() == 4 && r.sink.samples[0] == -400 && r.sink.samples[3] == -700,
           "started at CIV 1, 4 samples left: %zu, first %d", r.sink.samples.size(),
           r.sink.samples.empty() ? 0 : r.sink.samples[0]);
-    CHECK(r.r8(PO + ac97::CH_CIV) == 0 && !r.irq, "wrapped; no interrupt without enables (SR %X)",
-          r.r16(PO + ac97::CH_SR));
+    CHECK(r.r8(PO + chip::ac97::CH_CIV) == 0 && !r.irq, "wrapped; no interrupt without enables (SR %X)",
+          r.r16(PO + chip::ac97::CH_SR));
 
     // Codec volume: master -6 dB (4 steps of 1.5 dB) halves (about).
-    r.w16(ac97::CODEC_MASTER_VOL, 0x0404);
+    r.w16(chip::ac97::CODEC_MASTER_VOL, 0x0404);
     r.sink.samples.clear();
     r.run_frames(8);
     r.ac.flush();
     CHECK(r.sink.samples.size() >= 4 && r.sink.samples[2] == (int16_t)((200 * 32846) >> 16),
           "codec attenuation: %d", r.sink.samples.size() >= 4 ? r.sink.samples[2] : 0);
-    r.w16(ac97::CODEC_MASTER_VOL, 0x8000);    // mute
+    r.w16(chip::ac97::CODEC_MASTER_VOL, 0x8000);    // mute
     r.sink.samples.clear();
     r.run_frames(8);
     r.ac.flush();
@@ -197,12 +197,12 @@ static void test_aci_dma() {
     AciRig s;
     const int16_t pcm[4] = {1000, -1000, 2000, -2000};
     memcpy(s.ram.data() + BUF0, pcm, sizeof(pcm));
-    s.bd(BDL, 0, BUF0, 4, ac97::BD_IOC);
-    s.w32(0x170 + ac97::CH_BDBAR, BDL);
-    s.w8(0x170 + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE);
+    s.bd(BDL, 0, BUF0, 4, chip::ac97::BD_IOC);
+    s.w32(0x170 + chip::ac97::CH_BDBAR, BDL);
+    s.w8(0x170 + chip::ac97::CH_CR, chip::ac97::CR_RPBM | chip::ac97::CR_IOCE);
     s.run_frames(2);
     s.ac.flush();
-    CHECK(s.irq && (s.r32(ac97::GLOB_STA) & 0x10), "S/PDIF buffer done: GLOB_STA %X", s.r32(ac97::GLOB_STA));
+    CHECK(s.irq && (s.r32(chip::ac97::GLOB_STA) & 0x10), "S/PDIF buffer done: GLOB_STA %X", s.r32(chip::ac97::GLOB_STA));
     CHECK(s.sink.samples.size() >= 4 && s.sink.samples[0] == 1000 && s.sink.samples[3] == -2000 &&
               s.sink.channels == 2 && s.sink.rate == 48000,
           "S/PDIF PCM to the host while PCM out is idle (%zu samples)", s.sink.samples.size());
@@ -216,8 +216,8 @@ static void test_aci_dma() {
         memcpy(a3.ram.data() + BUF0 + i * 2, w, 4);
     }
     a3.bd(BDL, 0, BUF0, kBurst, 0);
-    a3.w32(0x170 + ac97::CH_BDBAR, BDL);
-    a3.w8(0x170 + ac97::CH_CR, ac97::CR_RPBM);
+    a3.w32(0x170 + chip::ac97::CH_BDBAR, BDL);
+    a3.w8(0x170 + chip::ac97::CH_CR, chip::ac97::CR_RPBM);
     a3.run_frames(1536 * 2);
     a3.ac.flush();
     CHECK(a3.ac.spdif_bursts == 2 && a3.sink.samples.size() <= 2,
@@ -536,28 +536,28 @@ static void test_aci_inputs() {
     const uint32_t kList = 0x1000, kBuf0 = 0x4000, kBuf1 = 0x5000, kMicList = 0x2000, kMic = 0x6000;
     memset(r.ram.data() + kBuf0, 0x55, 0x2000);
     memset(r.ram.data() + kMic, 0x55, 0x100);
-    r.bd(kList, 0, kBuf0, 64, ac97::BD_IOC);             // 64 samples = 32 stereo frames
-    r.bd(kList, 1, kBuf1, 64, ac97::BD_IOC);
-    r.w32(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_BDBAR, kList);
-    r.w8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_LVI, 1);
-    r.w8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE);
-    r.bd(kMicList, 0, kMic, 16, ac97::BD_IOC);           // 16 mono samples
-    r.w32(ac97::CHANNEL_BASES[ac97::CH_MC] + ac97::CH_BDBAR, kMicList);
-    r.w8(ac97::CHANNEL_BASES[ac97::CH_MC] + ac97::CH_CR, ac97::CR_RPBM);
+    r.bd(kList, 0, kBuf0, 64, chip::ac97::BD_IOC);             // 64 samples = 32 stereo frames
+    r.bd(kList, 1, kBuf1, 64, chip::ac97::BD_IOC);
+    r.w32(chip::ac97::CHANNEL_BASES[chip::ac97::CH_PI] + chip::ac97::CH_BDBAR, kList);
+    r.w8(chip::ac97::CHANNEL_BASES[chip::ac97::CH_PI] + chip::ac97::CH_LVI, 1);
+    r.w8(chip::ac97::CHANNEL_BASES[chip::ac97::CH_PI] + chip::ac97::CH_CR, chip::ac97::CR_RPBM | chip::ac97::CR_IOCE);
+    r.bd(kMicList, 0, kMic, 16, chip::ac97::BD_IOC);           // 16 mono samples
+    r.w32(chip::ac97::CHANNEL_BASES[chip::ac97::CH_MC] + chip::ac97::CH_BDBAR, kMicList);
+    r.w8(chip::ac97::CHANNEL_BASES[chip::ac97::CH_MC] + chip::ac97::CH_CR, chip::ac97::CR_RPBM);
     r.run_frames(40);
     const uint8_t* b = r.ram.data();
     bool silent = true;
     for (uint32_t i = 0; i < 128; ++i) silent &= b[kBuf0 + i] == 0;
     for (uint32_t i = 0; i < 32; ++i) silent &= b[kBuf1 + i] == 0;   // 8 frames into buffer 1
     CHECK(silent && b[kBuf1 + 32] == 0x55, "PCM in: silence written, %u bytes into buffer 1", 32u);
-    CHECK(r.r8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_CIV) == 1 &&
-          (r.r16(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_SR) & ac97::SR_BCIS) && r.irq &&
-          (r.r32(ac97::GLOB_STA) & ac97::STA_CH_INT[ac97::CH_PI]),
+    CHECK(r.r8(chip::ac97::CHANNEL_BASES[chip::ac97::CH_PI] + chip::ac97::CH_CIV) == 1 &&
+          (r.r16(chip::ac97::CHANNEL_BASES[chip::ac97::CH_PI] + chip::ac97::CH_SR) & chip::ac97::SR_BCIS) && r.irq &&
+          (r.r32(chip::ac97::GLOB_STA) & chip::ac97::STA_CH_INT[chip::ac97::CH_PI]),
           "PCM in: buffer 0 done (BCIS, interrupt, Global Status bit 5), CIV 1");
     bool mic_silent = true;
     for (uint32_t i = 0; i < 32; ++i) mic_silent &= b[kMic + i] == 0;
-    CHECK(mic_silent && b[kMic + 32] == 0x55 && r.ac.ch[ac97::CH_MC].buffers >= 2,
-          "mic: mono silence, 16 samples a buffer (%u buffers)", r.ac.ch[ac97::CH_MC].buffers);
+    CHECK(mic_silent && b[kMic + 32] == 0x55 && r.ac.ch[chip::ac97::CH_MC].buffers >= 2,
+          "mic: mono silence, 16 samples a buffer (%u buffers)", r.ac.ch[chip::ac97::CH_MC].buffers);
     CHECK(r.sink.samples.empty(), "inputs reach no host sink");
 
     // The ACI in PCI configuration space (xemu's: 0:6.0, 10DE:01B1).

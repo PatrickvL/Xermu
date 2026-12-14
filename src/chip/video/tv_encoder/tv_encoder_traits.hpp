@@ -1,10 +1,13 @@
 #pragma once
 // tv_encoder_traits.hpp — the video encoder parts an Xbox board carries,
 // one trait each: its SMBus address and identity.
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace video {
+inline namespace tv_encoder {
+
 
 struct Cx25871 {   // Conexant (most boards)
     static constexpr ChipInfo INFO = {"CX25871", "Conexant", "CX25871 video encoder"};
@@ -27,4 +30,6 @@ inline uint8_t video_encoder_address(VideoEncoder e) {
                                                                                    : Cx25871::ADDRESS;
 }
 
-} // namespace xbox
+} // namespace tv_encoder
+} // namespace video
+} // namespace chip

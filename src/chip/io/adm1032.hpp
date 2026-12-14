@@ -2,11 +2,13 @@
 // adm1032.hpp — the Analog Devices ADM1032 temperature sensor (SMBus 0x4C):
 // a local (board) and a remote (CPU diode) temperature, limits and
 // configuration.  Fixed readings: the temperatures are not simulated.
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace io {
+
 
 // ADM1032 temperature sensor (Analog Devices data sheet register map).
 // Reads at the command byte; the limit/configuration registers are written
@@ -74,4 +76,5 @@ struct Adm1032 {
     }
 };
 
-} // namespace xbox
+} // namespace io
+} // namespace chip

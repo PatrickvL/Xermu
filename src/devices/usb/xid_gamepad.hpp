@@ -1,13 +1,13 @@
 #pragma once
-// The Xbox controller: an internal 3-port hub (usb_device.hpp) with the XID
+// The Xbox controller: an internal 3-port hub (usb_hub.hpp) with the XID
 // gamepad on its port 1, and the frontend's input for each controller port.
 // Reference: xemu's XID gamepad (hw/xbox/xid*.c) for the XID requests and
 // reports.
-#include "usb_hub.hpp"
+#include "devices/usb/usb_hub.hpp"
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace device::usb {
 
 // ========================= Gamepad input hook ==============================
 // One per controller port, set by the frontend (no mapping here); the
@@ -133,9 +133,9 @@ protected:
 // The Xbox controller as plugged into a port: its hub with the gamepad on
 // hub port 1.
 struct XboxController {
-    UsbHub     hub;
+    Hub     hub;
     XidGamepad pad;
     explicit XboxController(XboxPadInput* in) { pad.pad = in; hub.attach(0, &pad); }
 };
 
-} // namespace xbox
+} // namespace device::usb

@@ -1,16 +1,16 @@
-// test_drive_mechanics.cpp — the drives' read timing (src/xbox/drive_mechanics.hpp):
+// test_drive_mechanics.cpp — the drives' read timing (src/chip/storage/ata/drive_mechanics.hpp):
 // the hard disk's model gives the times it gave inside ide.hpp, and the DVD
 // drive's model has the properties its sources give (2x-5x CAV, the average
 // access time it is built on, sequential reads and buffer hits without
 // positioning).
-#include "xbox/drive_mechanics.hpp"
+#include "chip/storage/ata/drive_mechanics.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
 #include <initializer_list>
 
-using namespace xbox;
+using namespace chip;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)

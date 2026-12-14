@@ -14,7 +14,7 @@
 // the current tick).
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
 
 // An interrupt line: the machine's interrupt controller input `line`.  An
 // unconnected line (no function) does nothing.
@@ -46,4 +46,4 @@ struct ChipInfo {
     const char* display_name;   // "Intel 8259A PIC"
 };
 
-} // namespace xbox
+} // namespace chip

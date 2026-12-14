@@ -52,7 +52,7 @@ oxkrnl/
   tools/gen_exports_table.py  regenerates exports.inc from Cxbx-Reloaded/nboxkrnl
 ```
 
-Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
+Xermu side (small, separate commits): `src/chip/io/ns16550.hpp` (COM1),
 `src/xbox/xkernel_boot.hpp` (loader), `pe::load_pe(..., va_to_pa)`,
 `src/tests/test_xkernel_boot.cpp`, and an `ExternalProject` in the top
 `CMakeLists.txt` (`XERMU_BUILD_KERNEL=AUTO|ON|OFF`).

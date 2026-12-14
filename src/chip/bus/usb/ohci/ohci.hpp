@@ -3,13 +3,16 @@
 // the schedule the driver builds in guest RAM (HCCA, endpoint and transfer
 // descriptors) once a 1 ms frame and passes the tokens to the devices on
 // its root ports (usb_device.hpp).  Reference: the OHCI 1.0a specification.
-#include "chip_link.hpp"
-#include "usb_device.hpp"
+#include "chip/chip_link.hpp"
+#include "devices/usb/usb_device.hpp"
 #include <cstdint>
 #include <cstring>
 #include <numeric>
 
-namespace xbox {
+namespace chip {
+inline namespace bus {
+inline namespace usb {
+
 
 // ======================== OHCI host controller =============================
 
@@ -114,7 +117,7 @@ struct Ohci {
     // Guest RAM (the schedule and the transfer buffers are physical).
     GuestMemory mem;
     // Root ports: the device on each, and its status.
-    UsbDevice* port_dev[kMaxPorts] = {};
+    device::usb::UsbDevice* port_dev[kMaxPorts] = {};
     uint32_t   port_status[kMaxPorts] = {};
     // Interrupt line (PCI INTA#).
     IrqLine irq;
@@ -142,7 +145,7 @@ struct Ohci {
     }
 
     // Plug `dev` into root port `port` (0-based), or unplug (null).
-    void attach(uint32_t port, UsbDevice* dev) {
+    void attach(uint32_t port, device::usb::UsbDevice* dev) {
         if (port >= num_ports) return;
         port_dev[port] = dev;
         port_status[port] &= ~(ohci::PS_PES | ohci::PS_PSS | ohci::PS_LSDA);
@@ -238,10 +241,10 @@ struct Ohci {
     }
 
     // The device answering `addr` behind an enabled root port.
-    UsbDevice* find_device(uint8_t addr) {
+    device::usb::UsbDevice* find_device(uint8_t addr) {
         for (uint32_t i = 0; i < num_ports; ++i)
             if (port_dev[i] && (port_status[i] & ohci::PS_PES))
-                if (UsbDevice* d = port_dev[i]->find(addr)) return d;
+                if (device::usb::UsbDevice* d = port_dev[i]->find(addr)) return d;
         return nullptr;
     }
 
@@ -394,7 +397,7 @@ struct Ohci {
         uint32_t toggle = (tdw0 & (2u << 24)) ? (tdw0 >> 24) & 1 : (headp >> 1) & 1;
         const uint8_t data_pid = toggle ? PID_DATA1 : PID_DATA0;
         uint32_t bits = host_packet(token_bits(dir == 0 ? PID_SETUP : dir == 1 ? PID_OUT : PID_IN, fa, en), ls);
-        UsbDevice* dev = find_device(fa);
+        device::usb::UsbDevice* dev = find_device(fa);
         uint8_t buf[1024];
         uint32_t cc = ohci::CC_NOERROR;
         bool retire = false, nak = false, moved = false;
@@ -406,11 +409,11 @@ struct Ohci {
                 bits += USB_TIMEOUT * (ls ? USB_LS : 1);
                 cc = ohci::CC_DEVICENOTRESPONDING;
             } else {
-                const UsbStatus r = dir == 0 ? dev->setup(buf) : dev->out(en, buf, int(n));
+                const device::usb::UsbStatus r = dir == 0 ? dev->setup(buf) : dev->out(en, buf, int(n));
                 bits += USB_GAP * (ls ? USB_LS : 1) +
-                        dev_packet(handshake_bits(r == UsbStatus::ack ? PID_ACK : r == UsbStatus::nak ? PID_NAK : PID_STALL), ls);
-                if (r == UsbStatus::nak) nak = true;
-                else if (r == UsbStatus::stall) { cc = ohci::CC_STALL; retire = true; }
+                        dev_packet(handshake_bits(r == device::usb::UsbStatus::ack ? PID_ACK : r == device::usb::UsbStatus::nak ? PID_NAK : PID_STALL), ls);
+                if (r == device::usb::UsbStatus::nak) nak = true;
+                else if (r == device::usb::UsbStatus::stall) { cc = ohci::CC_STALL; retire = true; }
                 else { moved = true; got = n; retire = dir == 0 || n == left; }
             }
         } else {                                                // IN: the device's data or handshake, the host's ACK
@@ -419,10 +422,10 @@ struct Ohci {
                 cc = ohci::CC_DEVICENOTRESPONDING;
             } else {
                 int len = 0;
-                const UsbStatus r = dev->in(en, buf, int(mps ? mps : 8), len);
-                if (r == UsbStatus::nak || r == UsbStatus::stall) {
-                    bits += USB_GAP * (ls ? USB_LS : 1) + dev_packet(handshake_bits(r == UsbStatus::nak ? PID_NAK : PID_STALL), ls);
-                    if (r == UsbStatus::nak) nak = true;
+                const device::usb::UsbStatus r = dev->in(en, buf, int(mps ? mps : 8), len);
+                if (r == device::usb::UsbStatus::nak || r == device::usb::UsbStatus::stall) {
+                    bits += USB_GAP * (ls ? USB_LS : 1) + dev_packet(handshake_bits(r == device::usb::UsbStatus::nak ? PID_NAK : PID_STALL), ls);
+                    if (r == device::usb::UsbStatus::nak) nak = true;
                     else { cc = ohci::CC_STALL; retire = true; }
                 } else {
                     got = uint32_t(len < 0 ? 0 : len);
@@ -651,7 +654,7 @@ struct Ohci {
         case ohci::COMMAND_STATUS:
             if (val & ohci::CMD_HCR) {                      // software reset: back to suspend, registers reset
                 const uint32_t ports = s->num_ports;
-                UsbDevice* devs[kMaxPorts];
+                device::usb::UsbDevice* devs[kMaxPorts];
                 memcpy(devs, s->port_dev, sizeof(devs));
                 const uint32_t ra = s->regs[ohci::RH_DESCRIPTOR_A >> 2], rb = s->regs[ohci::RH_DESCRIPTOR_B >> 2];
                 uint32_t ps[kMaxPorts];
@@ -709,4 +712,6 @@ struct Ohci {
     }
 };
 
-} // namespace xbox
+} // namespace usb
+} // namespace bus
+} // namespace chip

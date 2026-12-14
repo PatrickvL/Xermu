@@ -45,9 +45,9 @@ static bool parse_scripted_press(const char* v) {
     static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
         {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
         {"lt", 6, 0}, {"rt", 7, 0},
-        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
-        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
-        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
+        {"up", -1, device::usb::XPAD_DPAD_UP}, {"down", -1, device::usb::XPAD_DPAD_DOWN},
+        {"left", -1, device::usb::XPAD_DPAD_LEFT}, {"right", -1, device::usb::XPAD_DPAD_RIGHT},
+        {"start", -1, device::usb::XPAD_START}, {"back", -1, device::usb::XPAD_BACK},
     };
     const std::string s = v;
     const size_t c1 = s.find(':');
@@ -59,7 +59,7 @@ static bool parse_scripted_press(const char* v) {
         if (name == b.name) { p.analog = b.analog; p.buttons = b.buttons; g_presses.push_back(p); return true; }
     return false;
 }
-static void apply_scripted_presses(xbox::XboxPadInput& pad, int step) {
+static void apply_scripted_presses(device::usb::XboxPadInput& pad, int step) {
     if (g_presses.empty()) return;
     pad.buttons = 0;
     std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));

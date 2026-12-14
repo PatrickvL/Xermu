@@ -1,15 +1,10 @@
 #pragma once
-// chips.hpp — the generic chip models as the Xbox instantiates them: each
+// chips.hpp — the generic chip models (src/chip) as the Xbox instantiates them: each
 // bound to the device clock (device_clock.hpp).
-#include "device_clock.hpp"
-#include "ac97.hpp"
-#include "acpi.hpp"
 #include "audio_sink.hpp"
-#include "cmos.hpp"
-#include "flash.hpp"
-#include "ohci.hpp"
-#include "pit.hpp"
+#include "device_clock.hpp"
 #include "surround_tap.hpp"
+#include "xbox_parts.hpp"
 
 namespace xbox {
 
@@ -32,8 +27,8 @@ struct XboxAudioHost {
             xlog::print(xlog::Level::info, "[ACI] console audio mode %s (AudioFlags %08X): the console's output "
                         "has been silent for 1 s while the GP's six output rings carry sound (PCM out %s, "
                         "S/PDIF %s)\n", mode, flags,
-                        ac.ch[ac97::CH_PO].samples ? "running" : "never started",
-                        ac.spdif_bursts ? "AC-3 bursts" : ac.ch[ac97::CH_SP].samples ? "PCM" : "not started");
+                        ac.ch[chip::ac97::CH_PO].samples ? "running" : "never started",
+                        ac.spdif_bursts ? "AC-3 bursts" : ac.ch[chip::ac97::CH_SP].samples ? "PCM" : "not started");
         if (ev & SurroundTap::kEvUseMode) {
             xlog::print(xlog::Level::info, "[ACI] console audio mode %s: its EP program needs EP ROM data Xermu "
                         "does not have (XERMU_EP_YROM: a dump of it); the host plays the GP's six rings "
@@ -51,7 +46,7 @@ struct XboxAudioHost {
 using Ac97State = Ac97Controller<DeviceClockRef, XboxAudioHost>;
 using CmosState  = Mc146818<McpxCmosBank>;
 using FlashState = LpcFlash<Sst49lf040>;
-using PitState  = Pit8254<DeviceClockRef>;
+using PitState  = I8254<DeviceClockRef>;
 using AcpiState = McpxAcpi<DeviceClockRef>;
 using OhciState = Ohci<DeviceClockRef>;
 static_assert(OhciState::BIT_UNITS == 179 * 1024 && OhciState::STEP_UNITS == 3000 && OhciState::FRAME_TICKS == 716);

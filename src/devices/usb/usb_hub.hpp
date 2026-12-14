@@ -1,18 +1,18 @@
 #pragma once
 // usb_hub.hpp — a USB 1.1 hub (the hub class, USB 1.1 chapter 11) on
 // UsbDevice.
-#include "usb_device.hpp"
+#include "devices/usb/usb_device.hpp"
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace device::usb {
 
 // ================================ Hub ======================================
 // The controller's internal hub: a full-speed, bus-powered 3-port hub with
 // ganged power switching; the status-change endpoint (1 IN) reports a
 // bitmap (bit 0 hub, bit n port n) and NAKs while nothing changed.
 
-struct UsbHub : UsbDevice {
+struct Hub : UsbDevice {
     static constexpr int kPorts = 3;
     struct Port {
         UsbDevice* dev = nullptr;
@@ -156,4 +156,4 @@ protected:
     }
 };
 
-} // namespace xbox
+} // namespace device::usb

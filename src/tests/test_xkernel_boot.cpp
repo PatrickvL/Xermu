@@ -50,10 +50,10 @@ bool parse_press(const std::string& v, Press& p) {
     static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
         {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
         {"lt", 6, 0}, {"rt", 7, 0},
-        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
-        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
-        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
-        {"lthumb", -1, xbox::XPAD_LEFT_THUMB}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB},
+        {"up", -1, device::usb::XPAD_DPAD_UP}, {"down", -1, device::usb::XPAD_DPAD_DOWN},
+        {"left", -1, device::usb::XPAD_DPAD_LEFT}, {"right", -1, device::usb::XPAD_DPAD_RIGHT},
+        {"start", -1, device::usb::XPAD_START}, {"back", -1, device::usb::XPAD_BACK},
+        {"lthumb", -1, device::usb::XPAD_LEFT_THUMB}, {"rthumb", -1, device::usb::XPAD_RIGHT_THUMB},
     };
     const size_t c1 = v.find(':');
     if (c1 == std::string::npos) return false;
@@ -387,7 +387,7 @@ int main(int argc, char** argv) {
             uint8_t pack = 0;
             if (c == std::string::npos ||
                 !(v.substr(c + 1) == "eject" || v.substr(c + 1) == "power" ||
-                  (v.compare(c + 1, 3, "av=") == 0 && xbox::smc::av_pack_from_name(v.c_str() + c + 4, pack)))) {
+                  (v.compare(c + 1, 3, "av=") == 0 && chip::pic16lc_smc::av_pack_from_name(v.c_str() + c + 4, pack)))) {
                 fprintf(stderr, "bad --panel %s\n", v.c_str());
                 return 2;
             }
@@ -529,7 +529,7 @@ int main(int argc, char** argv) {
             if (swap_step == 0 && contains("[selftest] disc swap: press eject")) {
                 smb.smc.press_eject();
                 swap_step = 1;
-            } else if (swap_step == 1 && smb.smc.tray_state() == xbox::smc::TRAY_OPEN) {
+            } else if (swap_step == 1 && smb.smc.tray_state() == chip::pic16lc_smc::TRAY_OPEN) {
                 sys.hw->ide.dvd.attach_disc(second_disc.data(), second_disc.size());
                 smb.smc.press_eject();
                 swap_step = 2;
@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
                 if (e == std::string::npos) break;
                 const std::string name = g_out.substr(p + strlen(tag), e - p - strlen(tag));
                 uint8_t pack = 0;
-                if (xbox::smc::av_pack_from_name(name.c_str(), pack)) sys.hw->smbus.smc.set_av_pack(pack);
+                if (chip::pic16lc_smc::av_pack_from_name(name.c_str(), pack)) sys.hw->smbus.smc.set_av_pack(pack);
                 av_seen = e;
             }
         }
@@ -554,12 +554,12 @@ int main(int argc, char** argv) {
             auto& smb = sys.hw->smbus;
             if (p.action == "eject") smb.smc.press_eject();
             else if (p.action == "power") { smb.smc.press_power(); power_pressed = done; }
-            else { uint8_t pack = 0; xbox::smc::av_pack_from_name(p.action.c_str() + 3, pack); smb.smc.set_av_pack(pack); }
+            else { uint8_t pack = 0; chip::pic16lc_smc::av_pack_from_name(p.action.c_str() + 3, pack); smb.smc.set_av_pack(pack); }
             printf("\n[test] panel at %llu M: %s; tray state %02X\n", (unsigned long long)(done / 1'000'000),
                    p.action.c_str(), smb.smc.tray_state());
         }
         if (!presses.empty()) {   // controller 1 as the script says
-            xbox::XboxPadInput& pad = sys.hw->pads[0];
+            device::usb::XboxPadInput& pad = sys.hw->pads[0];
             pad.buttons = 0;
             std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
             for (const auto& p : presses) {
@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
-        if (sys.hw->smbus.smc.power_request.load() & xbox::smc::POWER_SHUTDOWN) {   // the SMC powered off
+        if (sys.hw->smbus.smc.power_request.load() & chip::pic16lc_smc::POWER_SHUTDOWN) {   // the SMC powered off
             powered_off = true;
             break;
         }
@@ -720,7 +720,7 @@ int main(int argc, char** argv) {
             printf("[test] the power button did not run the shutdown notification before the power-off\n");
             ++failed;
         }
-        if (!powered_off || sys_power_request != xbox::smc::POWER_SHUTDOWN) {
+        if (!powered_off || sys_power_request != chip::pic16lc_smc::POWER_SHUTDOWN) {
             printf("[test] the SMC was not told to power off (POWER_OFF %02X)\n", sys_power_request);
             ++failed;
         } else {

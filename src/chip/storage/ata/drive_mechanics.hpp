@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // drive_mechanics.hpp — positioning and media time of the Xbox drives' reads
 // (accurate IDE timing), one model per drive, used by the IDE device model
-// (ide.hpp) and by the HLE kernel's file I/O, so that both kernels see the
+// (ata_device.hpp) and by the HLE kernel's file I/O, so that both kernels see the
 // same drive.  Times are the machine's ticks, tick_hz a second (set by
 // the machine).
 //
@@ -13,7 +13,9 @@
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace storage {
+
 
 // The extents a drive read or wrote last, up to `max_sectors` in at most
 // N extents; the oldest goes first.
@@ -115,7 +117,7 @@ struct HddMechanics {
 //   - The Xbox game disc: dual layer, layer 0's data ends at PSN 0x2033AF
 //     (xboxdevwiki, "Xbox Game Disc"); layer 1 runs back inwards (opposite
 //     track path); the game partition starts 0x18300000 bytes (sector
-//     198144) into the disc (DUMP_GAME_OFFSET in ide.hpp).
+//     198144) into the disc (DUMP_GAME_OFFSET in ata_device.hpp).
 // Estimates (no datasheet of an Xbox drive is published: Thomson TGM-600,
 // Philips VAD6011/6035, Samsung SDG-605, Hitachi-LG GDR-8050L):
 //   - ACCESS_MS, the average random access, and BUFFER_SECTORS, the
@@ -253,4 +255,5 @@ struct DvdMechanics {
     }
 };
 
-}  // namespace xbox
+} // namespace storage
+} // namespace chip

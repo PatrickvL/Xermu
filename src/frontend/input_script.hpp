@@ -17,7 +17,7 @@
 // only: the stick fully deflected).
 // ---------------------------------------------------------------------------
 
-#include "xbox/xid_gamepad.hpp"
+#include "devices/usb/xid_gamepad.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -40,30 +40,30 @@ struct ScriptControl {
 inline constexpr ScriptControl kScriptControls[] = {
     {"a", 0, 0, -1, 0}, {"b", 1, 0, -1, 0}, {"x", 2, 0, -1, 0}, {"y", 3, 0, -1, 0},
     {"black", 4, 0, -1, 0}, {"white", 5, 0, -1, 0}, {"lt", 6, 0, -1, 0}, {"rt", 7, 0, -1, 0},
-    {"up", -1, xbox::XPAD_DPAD_UP, -1, 0}, {"down", -1, xbox::XPAD_DPAD_DOWN, -1, 0},
-    {"left", -1, xbox::XPAD_DPAD_LEFT, -1, 0}, {"right", -1, xbox::XPAD_DPAD_RIGHT, -1, 0},
-    {"start", -1, xbox::XPAD_START, -1, 0}, {"back", -1, xbox::XPAD_BACK, -1, 0},
-    {"lthumb", -1, xbox::XPAD_LEFT_THUMB, -1, 0}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB, -1, 0},
+    {"up", -1, device::usb::XPAD_DPAD_UP, -1, 0}, {"down", -1, device::usb::XPAD_DPAD_DOWN, -1, 0},
+    {"left", -1, device::usb::XPAD_DPAD_LEFT, -1, 0}, {"right", -1, device::usb::XPAD_DPAD_RIGHT, -1, 0},
+    {"start", -1, device::usb::XPAD_START, -1, 0}, {"back", -1, device::usb::XPAD_BACK, -1, 0},
+    {"lthumb", -1, device::usb::XPAD_LEFT_THUMB, -1, 0}, {"rthumb", -1, device::usb::XPAD_RIGHT_THUMB, -1, 0},
     {"lx", -1, 0, 0, 0}, {"ly", -1, 0, 1, 0}, {"rx", -1, 0, 2, 0}, {"ry", -1, 0, 3, 0},
     {"lx+", -1, 0, 0, 1}, {"lx-", -1, 0, 0, -1}, {"ly+", -1, 0, 1, 1}, {"ly-", -1, 0, 1, -1},
     {"rx+", -1, 0, 2, 1}, {"rx-", -1, 0, 2, -1}, {"ry+", -1, 0, 3, 1}, {"ry-", -1, 0, 3, -1},
 };
 inline constexpr int kScriptControlCount = int(sizeof kScriptControls / sizeof kScriptControls[0]);
 
-inline int32_t script_control_value(const ScriptControl& c, const xbox::XboxPadInput& p) {
+inline int32_t script_control_value(const ScriptControl& c, const device::usb::XboxPadInput& p) {
     if (c.analog >= 0) return p.analog[c.analog];
     if (c.button) return (p.buttons & c.button) ? 1 : 0;
     return p.thumb[c.thumb];
 }
 
-inline void script_control_set(const ScriptControl& c, int32_t v, xbox::XboxPadInput& p) {
+inline void script_control_set(const ScriptControl& c, int32_t v, device::usb::XboxPadInput& p) {
     if (c.analog >= 0) p.analog[c.analog] = uint8_t(std::clamp(v, 0, 255));
     else if (c.button) p.buttons = uint16_t(v ? p.buttons | c.button : p.buttons & ~c.button);
     else p.thumb[c.thumb] = int16_t(std::clamp(v, -32768, 32767));
 }
 
 // Fully pressed: 255, 1, or the stick at its end.
-inline void script_control_press(const ScriptControl& c, xbox::XboxPadInput& p) {
+inline void script_control_press(const ScriptControl& c, device::usb::XboxPadInput& p) {
     script_control_set(c, c.analog >= 0 ? 255 : c.button ? 1 : c.dir < 0 ? -32768 : 32767, p);
 }
 
@@ -94,7 +94,7 @@ struct InputScript {
     std::vector<Press> presses;
     std::vector<Set>   sets;      // in time order
     size_t             next = 0;  // the first set not applied yet
-    xbox::XboxPadInput held;      // the sets applied so far
+    device::usb::XboxPadInput held;      // the sets applied so far
 
     bool empty() const { return presses.empty() && sets.empty(); }
 
@@ -148,7 +148,7 @@ struct InputScript {
 
     // The pad at guest time `now_us` (step `step`): the sets up to now, the
     // presses held now on top.
-    void apply(uint64_t now_us, uint64_t step, xbox::XboxPadInput& pad) {
+    void apply(uint64_t now_us, uint64_t step, device::usb::XboxPadInput& pad) {
         for (; next < sets.size() && sets[next].at <= now_us; ++next)
             script_control_set(kScriptControls[sets[next].control], sets[next].value, held);
         pad.buttons = held.buttons;
@@ -176,7 +176,7 @@ public:
         f_ = fopen(path.c_str(), "wx");   // never over an existing file
         if (!f_) return false;
         path_ = path;
-        last_ = xbox::XboxPadInput{};
+        last_ = device::usb::XboxPadInput{};
         put(header);
         return true;
     }
@@ -197,7 +197,7 @@ public:
     }
 
     // The pad at guest time `us`: a line per control that changed.
-    void record(uint64_t us, const xbox::XboxPadInput& pad) {
+    void record(uint64_t us, const device::usb::XboxPadInput& pad) {
         if (!f_) return;
         std::string line;
         for (const ScriptControl& c : kScriptControls) {
@@ -213,7 +213,7 @@ public:
 private:
     FILE*              f_ = nullptr;
     std::string        path_;
-    xbox::XboxPadInput last_;
+    device::usb::XboxPadInput last_;
 };
 
 // A recording's name for a title started from `path` (an archive, a disc

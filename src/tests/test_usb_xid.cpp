@@ -1,5 +1,5 @@
 // test_usb_xid.cpp — the OHCI controller with an Xbox controller plugged in
-// (src/xbox/ohci.hpp, usb_device.hpp, xid_gamepad.hpp), driven the way XAPI's USB stack drives it: endpoint
+// (src/chip/bus/usb/ohci/ohci.hpp, usb_device.hpp, xid_gamepad.hpp), driven the way XAPI's USB stack drives it: endpoint
 // and transfer descriptors in guest RAM, one frame per 716 device ticks,
 // the done queue written back to the HCCA.  Enumerates the controller's hub
 // and the XID gamepad behind it, then reads input reports and sends a
@@ -8,7 +8,7 @@
 // FrameInterval and FRT taken at the next SOF, FmRemaining to the CPU step,
 // periodic lists from PeriodicStart, the Done Queue Interrupt Counter.
 #include "xbox/chips.hpp"
-#include "xbox/xid_gamepad.hpp"
+#include "devices/usb/xid_gamepad.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -39,7 +39,7 @@ static void run_frames(int n) { for (int i = 0; i < n * (int)OhciState::FRAME_TI
 static uint32_t take_done() {
     const uint32_t head = rd32(HCCA + 0x84) & ~0xFu;
     wr32(HCCA + 0x84, 0);
-    set_reg(ohci::INTERRUPT_STATUS, ohci::INTR_WDH);
+    set_reg(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_WDH);
     return head;
 }
 
@@ -71,8 +71,8 @@ static uint32_t control(uint8_t addr, const uint8_t setup[8], uint32_t* got = nu
     wr32(ED + 4, t_tail);
     wr32(ED + 8, t_setup);
     wr32(ED + 12, 0);
-    set_reg(ohci::CONTROL_HEAD_ED, ED);
-    set_reg(ohci::COMMAND_STATUS, ohci::CMD_CLF);
+    set_reg(chip::ohci::CONTROL_HEAD_ED, ED);
+    set_reg(chip::ohci::COMMAND_STATUS, chip::ohci::CMD_CLF);
     run_frames(2);   // run at a frame boundary, written back at the next
     const uint32_t done = take_done();
     CHECK(done != 0);
@@ -89,7 +89,7 @@ static uint32_t control(uint8_t addr, const uint8_t setup[8], uint32_t* got = nu
 }
 
 static uint32_t get_descriptor(uint8_t addr, uint8_t type, uint16_t len, uint32_t* got) {
-    const uint8_t s[8] = {0x80, usb::GET_DESCRIPTOR, 0, type, 0, 0, (uint8_t)len, (uint8_t)(len >> 8)};
+    const uint8_t s[8] = {0x80, device::usb::GET_DESCRIPTOR, 0, type, 0, 0, (uint8_t)len, (uint8_t)(len >> 8)};
     return control(addr, s, got);
 }
 
@@ -106,52 +106,52 @@ static void frame_timing() {
     auto w = [&](uint32_t off, uint32_t v) { OhciState::mmio_write(USB0_PA + off, v, 4, &h); };
     auto ticks = [&](uint32_t n) { for (uint32_t i = 0; i < n; ++i) h.tick(); };
     const uint32_t hcca = 0x30000;
-    w(ohci::HCCA, hcca);
+    w(chip::ohci::HCCA, hcca);
     wr32(hcca + 0x80, 0xFFFFFFFFu);
 
     // Entering USBOPERATIONAL: FrameNumber + 1, FrameRemaining = FI, no SOF.
-    CHECK(r(ohci::FM_NUMBER) == 0 && r(ohci::FM_REMAINING) == 0);
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
-    CHECK(r(ohci::FM_NUMBER) == 1);
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF);
-    CHECK(!(r(ohci::INTERRUPT_STATUS) & ohci::INTR_SF));
+    CHECK(r(chip::ohci::FM_NUMBER) == 0 && r(chip::ohci::FM_REMAINING) == 0);
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER);
+    CHECK(r(chip::ohci::FM_NUMBER) == 1);
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF);
+    CHECK(!(r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_SF));
     CHECK(rd32(hcca + 0x80) == 0xFFFFFFFFu);                  // not written yet
 
     // FmRemaining: one count a bit time (3000/179 a device tick), to the
     // CPU step (1024 a tick).
     ticks(179);                                               // 3000 bit times
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF - 3000);
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF - 3000);
     sub = 512;                                                // + 8.38 bit times
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF - 3008);
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF - 3008);
     sub = 0;
 
     // The frame boundary after 12000 bit times (716 ticks): FrameNumber 2,
     // HccaFrameNumber and HccaPad1 (0), StartOfFrame.
     ticks(716 - 179 - 1);
-    CHECK(r(ohci::FM_NUMBER) == 1 && !(r(ohci::INTERRUPT_STATUS) & ohci::INTR_SF));
+    CHECK(r(chip::ohci::FM_NUMBER) == 1 && !(r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_SF));
     ticks(1);
-    CHECK(r(ohci::FM_NUMBER) == 2 && (r(ohci::INTERRUPT_STATUS) & ohci::INTR_SF));
+    CHECK(r(chip::ohci::FM_NUMBER) == 2 && (r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_SF));
     CHECK(rd32(hcca + 0x80) == 2);
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF);
-    w(ohci::INTERRUPT_STATUS, ohci::INTR_SF);
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF);
+    w(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_SF);
 
     // A new FrameInterval (and its toggle) takes effect at the next SOF:
     // this frame keeps 12000 bit times, the next has 11001.
-    w(ohci::FM_INTERVAL, 0x80000000u | (0x2778u << 16) | (0x2EDF - 999));
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF);                   // FRT still 0
+    w(chip::ohci::FM_INTERVAL, 0x80000000u | (0x2778u << 16) | (0x2EDF - 999));
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF);                   // FRT still 0
     ticks(716);
-    CHECK(r(ohci::FM_NUMBER) == 3);
-    CHECK(r(ohci::FM_REMAINING) == (0x80000000u | (0x2EDF - 999)));
-    w(ohci::FM_INTERVAL, (0x2778u << 16) | 0x2EDF);           // for the frame after this one
+    CHECK(r(chip::ohci::FM_NUMBER) == 3);
+    CHECK(r(chip::ohci::FM_REMAINING) == (0x80000000u | (0x2EDF - 999)));
+    w(chip::ohci::FM_INTERVAL, (0x2778u << 16) | 0x2EDF);           // for the frame after this one
     // 11001 bit times = 656.39 ticks: the boundary at the 657th.
     ticks(656);
-    CHECK(r(ohci::FM_NUMBER) == 3);
+    CHECK(r(chip::ohci::FM_NUMBER) == 3);
     ticks(1);
-    CHECK(r(ohci::FM_NUMBER) == 4);
-    CHECK(r(ohci::FM_REMAINING) == 0x2EDF - 10);              // 657 ticks = 11011.2 bit times
+    CHECK(r(chip::ohci::FM_NUMBER) == 4);
+    CHECK(r(chip::ohci::FM_REMAINING) == 0x2EDF - 10);              // 657 ticks = 11011.2 bit times
     auto next_frame = [&]() {                                 // tick to the next frame boundary
-        const uint32_t fn = r(ohci::FM_NUMBER);
-        for (int i = 0; i < 2000 && r(ohci::FM_NUMBER) == fn; ++i) h.tick();
+        const uint32_t fn = r(chip::ohci::FM_NUMBER);
+        for (int i = 0; i < 2000 && r(chip::ohci::FM_NUMBER) == fn; ++i) h.tick();
     };
 
     // Periodic list from FrameRemaining = PeriodicStart (90%: 0x2A3F),
@@ -167,40 +167,40 @@ static void frame_timing() {
     wr32(ed + 4, td + 0x10);
     wr32(ed + 8, td);
     wr32(ed + 12, 0);
-    w(ohci::PERIODIC_START, 0x2A3F);
+    w(chip::ohci::PERIODIC_START, 0x2A3F);
     next_frame();
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_PLE);  // from this frame on
-    uint32_t prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_PLE);  // from this frame on
+    uint32_t prev_fr = r(chip::ohci::FM_REMAINING) & 0x3FFF;
     CHECK((rd32(ed + 8) & ~0xFu) == td && prev_fr > 0x2A3F);
     // No device answers: a timeout, retried in the next frames (error
     // count 1, 2), retired at the third attempt (4.3.1.3.3).
     for (uint32_t attempt = 1; attempt <= 3; ++attempt) {
-        const uint32_t fnow = r(ohci::FM_NUMBER);
+        const uint32_t fnow = r(chip::ohci::FM_NUMBER);
         const uint32_t ec0 = (rd32(td) >> 26) & 3;
         for (int i = 0; i < 716 && ((rd32(td) >> 26) & 3) == ec0 && (rd32(ed + 8) & ~0xFu) == td; ++i) {
-            prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
+            prev_fr = r(chip::ohci::FM_REMAINING) & 0x3FFF;
             h.tick();
         }
-        const uint32_t fr = r(ohci::FM_REMAINING) & 0x3FFF;
-        CHECK(prev_fr > 0x2A3F && fr <= 0x2A3F && r(ohci::FM_NUMBER) == fnow);   // at PeriodicStart
-        CHECK((rd32(td) >> 28) == ohci::CC_DEVICENOTRESPONDING);
+        const uint32_t fr = r(chip::ohci::FM_REMAINING) & 0x3FFF;
+        CHECK(prev_fr > 0x2A3F && fr <= 0x2A3F && r(chip::ohci::FM_NUMBER) == fnow);   // at PeriodicStart
+        CHECK((rd32(td) >> 28) == chip::ohci::CC_DEVICENOTRESPONDING);
         if (attempt < 3) {
             CHECK((rd32(ed + 8) & ~0xFu) == td && ((rd32(td) >> 26) & 3) == attempt);
             next_frame();
-            prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
+            prev_fr = r(chip::ohci::FM_REMAINING) & 0x3FFF;
         }
     }
     CHECK((rd32(ed + 8) & ~0xFu) == td + 0x10 && (rd32(ed + 8) & 1));   // retired, the ED halted
-    const uint32_t fn1 = r(ohci::FM_NUMBER);
+    const uint32_t fn1 = r(chip::ohci::FM_NUMBER);
     bool early = false;
-    for (int i = 0; i < 716 && r(ohci::FM_NUMBER) == fn1; ++i) { early |= rd32(hcca + 0x84) != 0; h.tick(); }
+    for (int i = 0; i < 716 && r(chip::ohci::FM_NUMBER) == fn1; ++i) { early |= rd32(hcca + 0x84) != 0; h.tick(); }
     CHECK(!early);                                            // not before the frame ends
     CHECK((rd32(hcca + 0x84) & ~0xFu) == td);                 // the error cleared the counter
-    CHECK(r(ohci::INTERRUPT_STATUS) & ohci::INTR_WDH);
+    CHECK(r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_WDH);
     wr32(ed + 8, 0); wr32(ed + 4, 0);
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER);
     wr32(hcca + 0x84, 0);
-    w(ohci::INTERRUPT_STATUS, ohci::INTR_WDH);
+    w(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_WDH);
 
     // DelayInterrupt: a TD retired without error with DI 2 is written back
     // at the third frame boundary after it (the counter 2, 1, 0 at the end
@@ -210,8 +210,8 @@ static void frame_timing() {
     XboxPadInput none;
     XboxController ctl(&none);
     h.attach(0, &ctl.hub);
-    w(ohci::RH_PORT_STATUS0, 0x10);                           // reset: enabled
-    const uint8_t getstatus[8] = {0x80, usb::GET_STATUS, 0, 0, 0, 0, 2, 0};
+    w(chip::ohci::RH_PORT_STATUS0, 0x10);                           // reset: enabled
+    const uint8_t getstatus[8] = {0x80, device::usb::GET_STATUS, 0, 0, 0, 0, 2, 0};
     const uint32_t ced = 0x34000, ctd = 0x35000, cbuf = 0x36000;
     auto queue_setup = [&](uint32_t di) {
         memcpy(ram.data() + cbuf, getstatus, 8);
@@ -221,9 +221,9 @@ static void frame_timing() {
         wr32(ced + 4, ctd + 0x10);
         wr32(ced + 8, ctd);
         wr32(ced + 12, 0);
-        w(ohci::CONTROL_HEAD_ED, ced);
-        w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_CLE);
-        w(ohci::COMMAND_STATUS, ohci::CMD_CLF);
+        w(chip::ohci::CONTROL_HEAD_ED, ced);
+        w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_CLE);
+        w(chip::ohci::COMMAND_STATUS, chip::ohci::CMD_CLF);
     };
     queue_setup(2);
     for (int i = 0; i < 716 && (rd32(ced + 8) & ~0xFu) == ctd; ++i) h.tick();   // the next control service
@@ -232,13 +232,13 @@ static void frame_timing() {
     next_frame();  CHECK(rd32(hcca + 0x84) == 0);             // 1 -> 0
     next_frame();  CHECK((rd32(hcca + 0x84) & ~0xFu) == ctd); // 0: written back
     wr32(hcca + 0x84, 0);
-    w(ohci::INTERRUPT_STATUS, ohci::INTR_WDH);
+    w(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_WDH);
     queue_setup(7);
     for (int i = 0; i < 716 && (rd32(ced + 8) & ~0xFu) == ctd; ++i) h.tick();
     for (int i = 0; i < 4; ++i) next_frame();
     CHECK((rd32(ced + 8) & ~0xFu) == ctd + 0x10);             // retired
-    CHECK(rd32(hcca + 0x84) == 0 && !(r(ohci::INTERRUPT_STATUS) & ohci::INTR_WDH));
-    CHECK(r(ohci::DONE_HEAD) == ctd);                         // still on the controller's queue
+    CHECK(rd32(hcca + 0x84) == 0 && !(r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_WDH));
+    CHECK(r(chip::ohci::DONE_HEAD) == ctd);                         // still on the controller's queue
 }
 
 // A full-speed device with a bulk sink (OUT, endpoint 2) and source (IN,
@@ -274,16 +274,16 @@ static void bus_time() {
     auto r = [&](uint32_t off) { return OhciState::mmio_read(USB0_PA + off, 4, &h); };
     SinkDevice sink;
     h.attach(0, &sink);
-    w(ohci::RH_PORT_STATUS0, 0x10);
+    w(chip::ohci::RH_PORT_STATUS0, 0x10);
     const uint32_t hcca = 0x40000;
     memset(ram.data() + hcca, 0, 256);
-    w(ohci::HCCA, hcca);
-    w(ohci::FM_INTERVAL, (0x2778u << 16) | 0x2EDF);           // FSMPS 10104 bits
-    w(ohci::PERIODIC_START, 0x2A2F);
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_BLE);
+    w(chip::ohci::HCCA, hcca);
+    w(chip::ohci::FM_INTERVAL, (0x2778u << 16) | 0x2EDF);           // FSMPS 10104 bits
+    w(chip::ohci::PERIODIC_START, 0x2A2F);
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_BLE);
     auto next_frame = [&]() {
-        const uint32_t fn = r(ohci::FM_NUMBER);
-        for (int i = 0; i < 2000 && r(ohci::FM_NUMBER) == fn; ++i) h.tick();
+        const uint32_t fn = r(chip::ohci::FM_NUMBER);
+        for (int i = 0; i < 2000 && r(chip::ohci::FM_NUMBER) == fn; ++i) h.tick();
     };
     next_frame();
 
@@ -299,8 +299,8 @@ static void bus_time() {
     wr32(ed + 4, td + 0x10);
     wr32(ed + 8, td);
     wr32(ed + 12, 0);
-    w(ohci::BULK_HEAD_ED, ed);
-    w(ohci::COMMAND_STATUS, ohci::CMD_BLF);
+    w(chip::ohci::BULK_HEAD_ED, ed);
+    w(chip::ohci::COMMAND_STATUS, chip::ohci::CMD_BLF);
     next_frame();
     const uint32_t per_frame = sink.out_bytes / 64;
     printf("  bulk OUT: %u packets in a frame\n", per_frame);
@@ -311,14 +311,14 @@ static void bus_time() {
     CHECK(sink.out_bytes == 0x2000 && frames >= 6 && frames <= 8);     // 128 packets at ~18.5 a frame
     next_frame();
     CHECK((rd32(hcca + 0x84) & ~0xFu) == td && (rd32(td) >> 28) == 0 && rd32(td + 4) == 0);
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER);
 
     // Periodic list from PeriodicStart at 300 bit times before the end of
     // the frame: of 8 interrupt IN EDs of 64 bytes only the ones that fit
     // run; the frame's list is a scheduling overrun, reported (SO, count)
     // at the next frame start.
     wr32(hcca + 0x84, 0);
-    w(ohci::INTERRUPT_STATUS, 0xFFFFFFFFu);
+    w(chip::ohci::INTERRUPT_STATUS, 0xFFFFFFFFu);
     const uint32_t ied = 0x43000, itd = 0x44000, ibuf = 0x60000;
     for (int i = 0; i < 8; ++i) {
         const uint32_t e = ied + 0x10 * i, t = itd + 0x20 * i;
@@ -328,16 +328,16 @@ static void bus_time() {
         wr32(e + 4, t + 0x10); wr32(e + 8, t); wr32(e + 12, i < 7 ? e + 0x10 : 0);
     }
     for (int i = 0; i < 32; ++i) wr32(hcca + 4 * i, ied);
-    w(ohci::PERIODIC_START, 1100);                            // the periodic section from 10899 bit times
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_PLE);
+    w(chip::ohci::PERIODIC_START, 1100);                            // the periodic section from 10899 bit times
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_PLE);
     const uint32_t before = sink.in_packets;
     next_frame();
     next_frame();
     const uint32_t ran = sink.in_packets - before;
     printf("  periodic: %u of 8 EDs in 2 frames\n", ran);
     CHECK(ran < 8);
-    CHECK((r(ohci::INTERRUPT_STATUS) & ohci::INTR_SO) && ((r(ohci::COMMAND_STATUS) >> 16) & 3) != 0);
-    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
+    CHECK((r(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_SO) && ((r(chip::ohci::COMMAND_STATUS) >> 16) & 3) != 0);
+    w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER);
 }
 
 int main() {
@@ -350,56 +350,56 @@ int main() {
     XboxController ctrl(&pad);
 
     // ---- Root hub: 4 ports, always powered; a connect raises RHSC ----
-    CHECK((reg(ohci::RH_DESCRIPTOR_A) & 0xFF) == 4);
+    CHECK((reg(chip::ohci::RH_DESCRIPTOR_A) & 0xFF) == 4);
     hc.attach(2, &ctrl.hub);                                  // controller port 1 = root port 3
-    CHECK((reg(ohci::RH_PORT_STATUS0 + 8) & (ohci::PS_CCS | ohci::PS_CSC | ohci::PS_PPS)) ==
-          (ohci::PS_CCS | ohci::PS_CSC | ohci::PS_PPS));
-    CHECK(reg(ohci::INTERRUPT_STATUS) & ohci::INTR_RHSC);
+    CHECK((reg(chip::ohci::RH_PORT_STATUS0 + 8) & (chip::ohci::PS_CCS | chip::ohci::PS_CSC | chip::ohci::PS_PPS)) ==
+          (chip::ohci::PS_CCS | chip::ohci::PS_CSC | chip::ohci::PS_PPS));
+    CHECK(reg(chip::ohci::INTERRUPT_STATUS) & chip::ohci::INTR_RHSC);
     CHECK(irq_level == 0);                                    // not enabled yet
-    set_reg(ohci::INTERRUPT_ENABLE, ohci::INTR_MIE | ohci::INTR_RHSC | ohci::INTR_WDH);
+    set_reg(chip::ohci::INTERRUPT_ENABLE, chip::ohci::INTR_MIE | chip::ohci::INTR_RHSC | chip::ohci::INTR_WDH);
     CHECK(irq_level == 1);
-    set_reg(ohci::RH_PORT_STATUS0 + 8, ohci::PS_CSC);         // acknowledge
-    set_reg(ohci::INTERRUPT_STATUS, ohci::INTR_RHSC);
+    set_reg(chip::ohci::RH_PORT_STATUS0 + 8, chip::ohci::PS_CSC);         // acknowledge
+    set_reg(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_RHSC);
     CHECK(irq_level == 0);
-    set_reg(ohci::RH_PORT_STATUS0 + 8, 0x10);                 // SetPortReset
-    CHECK((reg(ohci::RH_PORT_STATUS0 + 8) & (ohci::PS_PES | ohci::PS_PRS | ohci::PS_PRSC)) ==
-          (ohci::PS_PES | ohci::PS_PRSC));
-    set_reg(ohci::RH_PORT_STATUS0 + 8, ohci::PS_PRSC);
-    set_reg(ohci::INTERRUPT_STATUS, ohci::INTR_RHSC);
+    set_reg(chip::ohci::RH_PORT_STATUS0 + 8, 0x10);                 // SetPortReset
+    CHECK((reg(chip::ohci::RH_PORT_STATUS0 + 8) & (chip::ohci::PS_PES | chip::ohci::PS_PRS | chip::ohci::PS_PRSC)) ==
+          (chip::ohci::PS_PES | chip::ohci::PS_PRSC));
+    set_reg(chip::ohci::RH_PORT_STATUS0 + 8, chip::ohci::PS_PRSC);
+    set_reg(chip::ohci::INTERRUPT_STATUS, chip::ohci::INTR_RHSC);
 
     // ---- Frames: 1 ms each, only while operational; FrameNumber in the HCCA ----
-    set_reg(ohci::HCCA, HCCA);
+    set_reg(chip::ohci::HCCA, HCCA);
     run_frames(3);
-    CHECK(reg(ohci::FM_NUMBER) == 0);
-    set_reg(ohci::PERIODIC_START, 0x2A2F);                    // 90% of the frame, as drivers set it
-    set_reg(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_CLE | ohci::CTRL_PLE);
+    CHECK(reg(chip::ohci::FM_NUMBER) == 0);
+    set_reg(chip::ohci::PERIODIC_START, 0x2A2F);                    // 90% of the frame, as drivers set it
+    set_reg(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_CLE | chip::ohci::CTRL_PLE);
     run_frames(3);
-    CHECK(reg(ohci::FM_NUMBER) == 4);                         // +1 on entering USBOPERATIONAL
+    CHECK(reg(chip::ohci::FM_NUMBER) == 4);                         // +1 on entering USBOPERATIONAL
     CHECK((rd32(HCCA + 0x80) & 0xFFFF) == 4);
     for (uint32_t i = 0; i < OhciState::FRAME_TICKS / 2; ++i) hc.tick();
-    const uint32_t rem = reg(ohci::FM_REMAINING) & 0x3FFF;
+    const uint32_t rem = reg(chip::ohci::FM_REMAINING) & 0x3FFF;
     CHECK(rem > 0x2EDF / 2 - 50 && rem < 0x2EDF / 2 + 50);
 
     // ---- The hub, at address 0 ----
     uint32_t got = 0;
-    CHECK(get_descriptor(0, usb::DT_DEVICE, 8, &got) == 0);
-    CHECK(got == 8 && ram[BUF + 8] == 18 && ram[BUF + 9] == usb::DT_DEVICE && ram[BUF + 12] == 0x09);   // hub class
+    CHECK(get_descriptor(0, device::usb::DT_DEVICE, 8, &got) == 0);
+    CHECK(got == 8 && ram[BUF + 8] == 18 && ram[BUF + 9] == device::usb::DT_DEVICE && ram[BUF + 12] == 0x09);   // hub class
     {
-        const uint8_t s[8] = {0x00, usb::SET_ADDRESS, 1, 0, 0, 0, 0, 0};
+        const uint8_t s[8] = {0x00, device::usb::SET_ADDRESS, 1, 0, 0, 0, 0, 0};
         CHECK(control(0, s) == 0);
     }
-    CHECK(get_descriptor(0, usb::DT_DEVICE, 8, &got) == ohci::CC_DEVICENOTRESPONDING);   // moved to address 1
+    CHECK(get_descriptor(0, device::usb::DT_DEVICE, 8, &got) == chip::ohci::CC_DEVICENOTRESPONDING);   // moved to address 1
     CHECK((rd32(ED + 8) & 1) == 1);                            // halted on the error
-    CHECK(get_descriptor(1, usb::DT_CONFIG, 0x30, &got) == 0);
+    CHECK(get_descriptor(1, device::usb::DT_CONFIG, 0x30, &got) == 0);
     CHECK(got == 25 && ram[BUF + 8 + 9 + 5] == 0x09);          // short packet: 25 bytes, hub interface
     {
-        const uint8_t s[8] = {0x00, usb::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0};
+        const uint8_t s[8] = {0x00, device::usb::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0};
         CHECK(control(1, s) == 0);
     }
     {
-        const uint8_t s[8] = {0xA0, usb::GET_DESCRIPTOR, 0, usb::DT_HUB, 0, 0, 8, 0};
+        const uint8_t s[8] = {0xA0, device::usb::GET_DESCRIPTOR, 0, device::usb::DT_HUB, 0, 0, 8, 0};
         CHECK(control(1, s, &got) == 0);
-        CHECK(ram[BUF + 8 + 1] == usb::DT_HUB && ram[BUF + 8 + 2] == 3);   // 3 ports
+        CHECK(ram[BUF + 8 + 1] == device::usb::DT_HUB && ram[BUF + 8 + 2] == 3);   // 3 ports
     }
 
     // Hub status-change endpoint on the periodic list: NAK while nothing
@@ -414,7 +414,7 @@ int main() {
     CHECK((rd32(INT_ED + 8) & ~0xFu) == INT_TD);              // NAKed: still queued
     CHECK((rd32(HCCA + 0x84) & ~0xFu) == 0);
     for (uint16_t port = 1; port <= 3; ++port) {               // ports powered: port 1 connects
-        const uint8_t s[8] = {0x23, usb::SET_FEATURE, UsbHub::F_PORT_POWER, 0, (uint8_t)port, 0, 0, 0};
+        const uint8_t s[8] = {0x23, device::usb::SET_FEATURE, device::usb::Hub::F_PORT_POWER, 0, (uint8_t)port, 0, 0, 0};
         CHECK(control(1, s) == 0);
     }
     // (retired in the frame after port 1 powered; that control transfer took the done queue)
@@ -422,38 +422,38 @@ int main() {
     CHECK((rd32(INT_TD) >> 28) == 0 && ram[INT_BUF] == 0x02);  // bit 1 = port 1
     wr32(INT_ED + 8, 0); wr32(INT_ED + 4, 0);                  // (off the schedule)
     {
-        const uint8_t s[8] = {0xA3, usb::GET_STATUS, 0, 0, 1, 0, 4, 0};
+        const uint8_t s[8] = {0xA3, device::usb::GET_STATUS, 0, 0, 1, 0, 4, 0};
         CHECK(control(1, s, &got) == 0);
         const uint16_t st = ram[BUF + 8] | (ram[BUF + 9] << 8), ch = ram[BUF + 10] | (ram[BUF + 11] << 8);
-        CHECK(st == (UsbHub::PS_CONNECTION | UsbHub::PS_POWER) && ch == UsbHub::PC_CONNECTION);
+        CHECK(st == (device::usb::Hub::PS_CONNECTION | device::usb::Hub::PS_POWER) && ch == device::usb::Hub::PC_CONNECTION);
     }
     {
-        const uint8_t s1[8] = {0x23, usb::CLEAR_FEATURE, UsbHub::F_C_PORT_CONNECTION, 0, 1, 0, 0, 0};
+        const uint8_t s1[8] = {0x23, device::usb::CLEAR_FEATURE, device::usb::Hub::F_C_PORT_CONNECTION, 0, 1, 0, 0, 0};
         CHECK(control(1, s1) == 0);
-        const uint8_t s2[8] = {0x23, usb::SET_FEATURE, UsbHub::F_PORT_RESET, 0, 1, 0, 0, 0};
+        const uint8_t s2[8] = {0x23, device::usb::SET_FEATURE, device::usb::Hub::F_PORT_RESET, 0, 1, 0, 0, 0};
         CHECK(control(1, s2) == 0);
-        const uint8_t s3[8] = {0xA3, usb::GET_STATUS, 0, 0, 1, 0, 4, 0};
+        const uint8_t s3[8] = {0xA3, device::usb::GET_STATUS, 0, 0, 1, 0, 4, 0};
         CHECK(control(1, s3, &got) == 0);
         const uint16_t st = ram[BUF + 8] | (ram[BUF + 9] << 8), ch = ram[BUF + 10] | (ram[BUF + 11] << 8);
-        CHECK((st & UsbHub::PS_ENABLE) && ch == UsbHub::PC_RESET);
+        CHECK((st & device::usb::Hub::PS_ENABLE) && ch == device::usb::Hub::PC_RESET);
     }
 
     // ---- The XID gamepad behind the hub, at address 0 ----
-    CHECK(get_descriptor(0, usb::DT_DEVICE, 18, &got) == 0);
+    CHECK(get_descriptor(0, device::usb::DT_DEVICE, 18, &got) == 0);
     CHECK(got == 18 && ram[BUF + 8 + 8] == 0x5E && ram[BUF + 8 + 9] == 0x04 &&
           ram[BUF + 8 + 10] == 0x02 && ram[BUF + 8 + 11] == 0x02 && ram[BUF + 8 + 7] == 0x40);
     {
-        const uint8_t s[8] = {0x00, usb::SET_ADDRESS, 2, 0, 0, 0, 0, 0};
+        const uint8_t s[8] = {0x00, device::usb::SET_ADDRESS, 2, 0, 0, 0, 0, 0};
         CHECK(control(0, s) == 0);
     }
-    CHECK(get_descriptor(2, usb::DT_CONFIG, 0x50, &got) == 0);
+    CHECK(get_descriptor(2, device::usb::DT_CONFIG, 0x50, &got) == 0);
     CHECK(got == 32 && ram[BUF + 8 + 9 + 5] == 0x58 && ram[BUF + 8 + 9 + 6] == 0x42);   // XID interface
     {
-        const uint8_t s[8] = {0x00, usb::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0};
+        const uint8_t s[8] = {0x00, device::usb::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0};
         CHECK(control(2, s) == 0);
     }
     {
-        const uint8_t s[8] = {0xC1, usb::GET_DESCRIPTOR, 0x00, 0x42, 0, 0, 0x10, 0};   // XID descriptor
+        const uint8_t s[8] = {0xC1, device::usb::GET_DESCRIPTOR, 0x00, 0x42, 0, 0, 0x10, 0};   // XID descriptor
         CHECK(control(2, s, &got) == 0);
         const uint8_t want[8] = {0x10, 0x42, 0x00, 0x01, 0x01, 0x01, 20, 6};
         CHECK(got == 16 && memcmp(ram.data() + BUF + 8, want, 8) == 0);
@@ -465,7 +465,7 @@ int main() {
     }
     {
         const uint8_t s[8] = {0xC1, 0x07, 0x00, 0x00, 0, 0, 1, 0};   // unknown vendor request
-        CHECK(control(2, s) == ohci::CC_STALL);
+        CHECK(control(2, s) == chip::ohci::CC_STALL);
         CHECK((rd32(ED + 8) & 1) == 1);
     }
 
@@ -508,13 +508,13 @@ int main() {
     wr32(INT_ED + 8, 0); wr32(INT_ED + 4, 0);
 
     // A controller reset leaves the root hub (and the attached hub) alone.
-    set_reg(ohci::COMMAND_STATUS, ohci::CMD_HCR);
-    CHECK((reg(ohci::CONTROL) & ohci::CTRL_HCFS_MASK) == ohci::CTRL_HCFS_SUSPEND);
-    CHECK(reg(ohci::RH_PORT_STATUS0 + 8) & ohci::PS_PES);
+    set_reg(chip::ohci::COMMAND_STATUS, chip::ohci::CMD_HCR);
+    CHECK((reg(chip::ohci::CONTROL) & chip::ohci::CTRL_HCFS_MASK) == chip::ohci::CTRL_HCFS_SUSPEND);
+    CHECK(reg(chip::ohci::RH_PORT_STATUS0 + 8) & chip::ohci::PS_PES);
 
     // Unplugged: a connect status change and no device.
     hc.attach(2, nullptr);
-    CHECK((reg(ohci::RH_PORT_STATUS0 + 8) & (ohci::PS_CCS | ohci::PS_PES | ohci::PS_CSC)) == ohci::PS_CSC);
+    CHECK((reg(chip::ohci::RH_PORT_STATUS0 + 8) & (chip::ohci::PS_CCS | chip::ohci::PS_PES | chip::ohci::PS_CSC)) == chip::ohci::PS_CSC);
 
     frame_timing();
     bus_time();

@@ -2,18 +2,20 @@
 // pic16lc_smc.hpp — the Xbox system management controller: a PIC16LC
 // microcontroller at SMBus 0x10 (fan, LEDs, DVD tray, A/V pack, power,
 // events).  Its behaviour is the Xbox firmware's (xemu's SMC, xboxdevwiki).
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace mcu {
+
 
 
 // ======================== SMC Command Bytes ================================
 // The SMC (PIC16LC microcontroller) at address 0x10 handles system management.
 
-namespace smc {
+namespace pic16lc_smc {
 static constexpr uint8_t SMC_VERSION      = 0x01;  // read: firmware version
 static constexpr uint8_t TRAY_STATE       = 0x03;  // read: DVD tray state
 static constexpr uint8_t AV_PACK          = 0x04;  // read: A/V pack type
@@ -81,7 +83,7 @@ inline bool av_pack_from_name(const char* name, uint8_t& pack) {
         if (std::strcmp(name, p.n) == 0) { pack = p.v; return true; }
     return false;
 }
-} // namespace smc
+} // namespace pic16lc_smc
 
 struct Pic16lcSmc {
     static constexpr ChipInfo INFO = {"PIC16LC", "Microchip", "Xbox system management controller (PIC16LC)"};
@@ -101,7 +103,7 @@ struct Pic16lcSmc {
     void  (*extsmi)(void*)  = nullptr;   // the EXTSMI# line (ACPI GPE0)
     void*   extsmi_user     = nullptr;
 
-    // An event (smc::REASON_* bits), e.g. the eject or power button.
+    // An event (pic16lc_smc::REASON_* bits), e.g. the eject or power button.
     void event(uint8_t reason) {
         if (!irq_enabled) return;
         irq_reason |= reason;
@@ -116,8 +118,8 @@ struct Pic16lcSmc {
     bool (*disc_present)(void*) = nullptr;   // the drive has a disc
     void  (*tray_moved)(void*, bool open) = nullptr;
     void*   tray_user = nullptr;
-    uint8_t av_pack = smc::AVPACK_HDTV;      // the machine's option
-    // The last POWER write (smc::POWER_SHUTDOWN / RESET / CYCLE; 0: none),
+    uint8_t av_pack = pic16lc_smc::AVPACK_HDTV;      // the machine's option
+    // The last POWER write (pic16lc_smc::POWER_SHUTDOWN / RESET / CYCLE; 0: none),
     // for the host to act on (the frontend polls it; any thread).  power_fn
     // is told at once (setup: a shutdown ends the CPU's run).
     std::atomic<uint8_t> power_request{0};
@@ -125,43 +127,43 @@ struct Pic16lcSmc {
     void*   power_user = nullptr;
 
     uint8_t tray_state() const {
-        if (tray_open) return smc::TRAY_OPEN;
-        return disc_present && disc_present(tray_user) ? smc::TRAY_MEDIA : smc::TRAY_NO_MEDIA;
+        if (tray_open) return pic16lc_smc::TRAY_OPEN;
+        return disc_present && disc_present(tray_user) ? pic16lc_smc::TRAY_MEDIA : pic16lc_smc::TRAY_NO_MEDIA;
     }
     void move_tray(bool open) {
         if (open == tray_open) return;
         tray_open = open;
         if (tray_moved) tray_moved(tray_user, open);
-        event(open ? smc::REASON_TRAY_OPENED : smc::REASON_TRAY_DETECTED);
+        event(open ? pic16lc_smc::REASON_TRAY_OPENED : pic16lc_smc::REASON_TRAY_DETECTED);
     }
     // Front panel and connectors (host side).
-    void press_eject() { event(smc::REASON_TRAY_EJECT); }
-    void press_power() { event(smc::REASON_SHUTDOWN); }
+    void press_eject() { event(pic16lc_smc::REASON_TRAY_EJECT); }
+    void press_power() { event(pic16lc_smc::REASON_SHUTDOWN); }
     void set_av_pack(uint8_t pack) {
         if (pack == av_pack) return;
-        const bool was_none = av_pack == smc::AVPACK_NONE;
+        const bool was_none = av_pack == pic16lc_smc::AVPACK_NONE;
         av_pack = pack;
-        if (pack == smc::AVPACK_NONE) event(smc::REASON_NO_AV_PACK);
-        else if (was_none) event(smc::REASON_NEW_AV_PACK);
-        else event(smc::REASON_NO_AV_PACK | smc::REASON_NEW_AV_PACK);   // swapped
+        if (pack == pic16lc_smc::AVPACK_NONE) event(pic16lc_smc::REASON_NO_AV_PACK);
+        else if (was_none) event(pic16lc_smc::REASON_NEW_AV_PACK);
+        else event(pic16lc_smc::REASON_NO_AV_PACK | pic16lc_smc::REASON_NEW_AV_PACK);   // swapped
     }
 
     // A register read (any protocol: the data byte).
     uint8_t read(uint8_t cmd) {
         switch (cmd) {
-        case smc::SMC_VERSION: {
-            const uint8_t c = uint8_t(smc::PIC_VERSION[ver_index % 3]);
+        case pic16lc_smc::SMC_VERSION: {
+            const uint8_t c = uint8_t(pic16lc_smc::PIC_VERSION[ver_index % 3]);
             ver_index = uint8_t((ver_index + 1) % 3);
             return c;
         }
-        case smc::TRAY_STATE:       return tray_state();
-        case smc::AV_PACK:          return av_pack;
-        case smc::FAN_SPEED:        return fan_speed;
-        case smc::CPU_TEMP:         return 40;   // 40°C
-        case smc::MB_TEMP:          return 35;   // 35°C
-        case smc::SCRATCH:          return scratch;
-        case smc::AV_TYPE:          return smc::AVTYPE_COMPOSITE;
-        case smc::INTERRUPT_REASON: {
+        case pic16lc_smc::TRAY_STATE:       return tray_state();
+        case pic16lc_smc::AV_PACK:          return av_pack;
+        case pic16lc_smc::FAN_SPEED:        return fan_speed;
+        case pic16lc_smc::CPU_TEMP:         return 40;   // 40°C
+        case pic16lc_smc::MB_TEMP:          return 35;   // 35°C
+        case pic16lc_smc::SCRATCH:          return scratch;
+        case pic16lc_smc::AV_TYPE:          return pic16lc_smc::AVTYPE_COMPOSITE;
+        case pic16lc_smc::INTERRUPT_REASON: {
             const uint8_t r = irq_reason;
             irq_reason = 0;
             return r;
@@ -172,19 +174,19 @@ struct Pic16lcSmc {
     // A register write.
     void write(uint8_t cmd, uint8_t v) {
         switch (cmd) {
-        case smc::FAN_MODE:         fan_mode    = v; break;
-        case smc::FAN_SPEED:        fan_speed   = v; break;
-        case smc::LED_OVERRIDE:     led_mode    = v; break;
-        case smc::LED_STATES:       led_states  = v; break;
-        case smc::SCRATCH:          scratch     = v; break;
-        case smc::SMC_VERSION:      ver_index   = uint8_t(v % 3); break;
-        case smc::RESET_ON_EJECT:   reset_eject = v; break;
-        case smc::INTERRUPT_ENABLE: irq_enabled = v != 0; break;
-        case smc::TRAY_EJECT:
-            if (v == smc::EJECT_OPEN) move_tray(true);
-            else if (v == smc::EJECT_LOAD) move_tray(false);
+        case pic16lc_smc::FAN_MODE:         fan_mode    = v; break;
+        case pic16lc_smc::FAN_SPEED:        fan_speed   = v; break;
+        case pic16lc_smc::LED_OVERRIDE:     led_mode    = v; break;
+        case pic16lc_smc::LED_STATES:       led_states  = v; break;
+        case pic16lc_smc::SCRATCH:          scratch     = v; break;
+        case pic16lc_smc::SMC_VERSION:      ver_index   = uint8_t(v % 3); break;
+        case pic16lc_smc::RESET_ON_EJECT:   reset_eject = v; break;
+        case pic16lc_smc::INTERRUPT_ENABLE: irq_enabled = v != 0; break;
+        case pic16lc_smc::TRAY_EJECT:
+            if (v == pic16lc_smc::EJECT_OPEN) move_tray(true);
+            else if (v == pic16lc_smc::EJECT_LOAD) move_tray(false);
             break;
-        case smc::POWER_OFF:
+        case pic16lc_smc::POWER_OFF:
             power_request.store(v, std::memory_order_release);
             if (power_fn) power_fn(power_user, v);
             break;
@@ -193,4 +195,5 @@ struct Pic16lcSmc {
     }
 };
 
-} // namespace xbox
+} // namespace mcu
+} // namespace chip

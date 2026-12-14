@@ -1,18 +1,18 @@
-// test_ide_seq.cpp — IDE/ATA/ATAPI and bus-master DMA (src/xbox/ide.hpp) on the
+// test_ide_seq.cpp — IDE/ATA/ATAPI and bus-master DMA (src/chip/storage/ata/ata_controller.hpp) on the
 // register sequences of QEMU's tests/qtest/ide-test.c (used for facts only:
 // the registers written, the status and bus-master results expected, which
 // follow the ATA specification and the Bus Master IDE programming interface
 // rev. 1.0).  QEMU-drive specifics (TRIM, the write-cache IDENTIFY bit,
 // READ NATIVE MAX, blkdebug flush timing) are left out: the Xbox drives'
 // IDENTIFY data does not advertise them.
-#include "xbox/ide.hpp"
+#include "chip/storage/ata/ata_controller.hpp"
 
 #include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <vector>
 
-using namespace xbox;
+using namespace chip;
 
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
@@ -34,7 +34,7 @@ constexpr Port DVD = {0x1F0, 0x3F6, 0xFF60, DEVBIT};   // DVD drive: primary sla
 constexpr Port SEC = {0x170, 0x376, 0xFF68, 0};        // secondary channel: no devices
 
 struct Rig {
-    IdeState ide;
+    AtaController ide;
     std::vector<uint8_t> disk = std::vector<uint8_t>(1024 * 512);
     std::vector<uint8_t> disc = std::vector<uint8_t>(64 * 2048);
     std::vector<uint8_t> ram = std::vector<uint8_t>(1 << 20);

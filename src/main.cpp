@@ -961,7 +961,7 @@ struct App {
     bool                   record_env = false;
     std::string            record_env_value;
     frontend::InputRecorder recorder;        // written on the emulation thread
-    xbox::XboxPadInput     rec_posted;       // controller 1 as last posted to it
+    device::usb::XboxPadInput     rec_posted;       // controller 1 as last posted to it
     uint64_t               rec_base_ticks = 0;   // device time of the machines before a relaunch
     bool                   rec_set_boot_time = false;   // XERMU_BOOT_TIME is ours (a recording's)
     bool record_wanted() const { return record_env ? record_env_value != "0" : settings.record_input; }
@@ -1001,12 +1001,12 @@ struct App {
     std::vector<std::string> held_keys;      // --hold-keys
     bool                   mouse_captured = false;
     std::vector<SDL_Gamepad*> gamepads;      // connection order
-    frontend::PadMapper    mappers[xbox::XBOX_PAD_PORTS];
-    xbox::XboxPadInput     pad_out[xbox::XBOX_PAD_PORTS];
-    bool                   port_connected[xbox::XBOX_PAD_PORTS] = {};
-    int                    port_pad[xbox::XBOX_PAD_PORTS] = {-1, -1, -1, -1};
-    uint16_t               rumble_sent[xbox::XBOX_PAD_PORTS][2] = {};
-    uint64_t               rumble_ms[xbox::XBOX_PAD_PORTS] = {};
+    frontend::PadMapper    mappers[device::usb::XBOX_PAD_PORTS];
+    device::usb::XboxPadInput     pad_out[device::usb::XBOX_PAD_PORTS];
+    bool                   port_connected[device::usb::XBOX_PAD_PORTS] = {};
+    int                    port_pad[device::usb::XBOX_PAD_PORTS] = {-1, -1, -1, -1};
+    uint16_t               rumble_sent[device::usb::XBOX_PAD_PORTS][2] = {};
+    uint64_t               rumble_ms[device::usb::XBOX_PAD_PORTS] = {};
     // Gamepads in the UI: after a press the UI acted on (launch, menu
     // closed, binding captured), the guest and ImGui's nav wait until every
     // button is up, so the press does not carry over.
@@ -1368,7 +1368,7 @@ struct App {
         run_started = std::chrono::steady_clock::now();
         // Controller ports as routed now (before the guest enumerates USB).
         const int npads = int(gamepads.size());
-        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+        for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
             const frontend::PortRoute r = frontend::route_port(settings.ports[size_t(p)], p, npads);
             xbox::xbox_pad_set_connected(sys.hw, p, r.connected);
             port_connected[p] = r.connected;
@@ -1424,7 +1424,7 @@ struct App {
         const uint64_t rec_ticks = relaunch && sys.hw ? rec_base_ticks + sys.hw->device_time : 0;
         stop_title(relaunch);
         rec_base_ticks = rec_ticks;
-        rec_posted = xbox::XboxPadInput{};
+        rec_posted = device::usb::XboxPadInput{};
         if (!relaunch) {
             // A recording's boot time is fixed (XERMU_BOOT_TIME) and in its header.
             if (rec_set_boot_time || (record_wanted() && !getenv("XERMU_BOOT_TIME"))) {
@@ -1945,7 +1945,7 @@ struct App {
                 const char* name = SDL_GetGamepadName(gamepads[i]);
                 std::string what = std::string("Controller disconnected: ") + (name ? name : "gamepad");
                 bool in_use = false;
-                for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) in_use = in_use || port_pad[p] == int(i);
+                for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) in_use = in_use || port_pad[p] == int(i);
                 if (in_use && state == AppState::Running && !emu_thread.halted()) {
                     if (networked_play()) {
                         what += " (network play: the title keeps running)";
@@ -1968,12 +1968,12 @@ struct App {
     // Controller `p`'s state to the guest.  While recording, controller 1's
     // goes in on the emulation thread between time slices, stamped there
     // with the device time: the time a replay applies it at.
-    static void copy_pad(const xbox::XboxPadInput& in, xbox::XboxPadInput& d) {
+    static void copy_pad(const device::usb::XboxPadInput& in, device::usb::XboxPadInput& d) {
         d.buttons = in.buttons;
         memcpy(d.analog, in.analog, sizeof d.analog);
         memcpy(d.thumb, in.thumb, sizeof d.thumb);
     }
-    void set_guest_pad(int p, const xbox::XboxPadInput& in) {
+    void set_guest_pad(int p, const device::usb::XboxPadInput& in) {
         if (p != 0 || !recorder.on()) { copy_pad(in, sys.hw->pads[p]); return; }
         if (in.buttons == rec_posted.buttons && !memcmp(in.analog, rec_posted.analog, sizeof in.analog) &&
             !memcmp(in.thumb, rec_posted.thumb, sizeof in.thumb))
@@ -2026,7 +2026,7 @@ struct App {
                                 ui.show_shortcuts || library_over_title;
         const bool live = state == AppState::Running && sys.hw;
         const uint64_t now = SDL_GetTicks();
-        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+        for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
             const frontend::PortRoute r = frontend::route_port(settings.ports[size_t(p)], p, npads);
             port_pad[p] = r.pad;
             const frontend::HostKbm* k = r.kbm && kbm_allowed ? &kbm : nullptr;
@@ -2037,7 +2037,7 @@ struct App {
             if (ui_has_pad) {
                 // The title runs on behind the UI during networked play: its
                 // pads rest (nothing held down from before the UI came up).
-                if (!paused) set_guest_pad(p, xbox::XboxPadInput{});
+                if (!paused) set_guest_pad(p, device::usb::XboxPadInput{});
                 continue;
             }
             if (r.connected != port_connected[p]) {
@@ -2046,7 +2046,7 @@ struct App {
                 post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
             }
             set_guest_pad(p, pad_out[p]);
-            const xbox::XboxPadInput& dst = sys.hw->pads[p];
+            const device::usb::XboxPadInput& dst = sys.hw->pads[p];
             // Rumble back to the host gamepad (re-sent while on: SDL's is timed).
             if (r.pad >= 0) {
                 const uint16_t l = dst.rumble_left, rr = dst.rumble_right;
@@ -2059,7 +2059,7 @@ struct App {
                 }
             }
         }
-        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) ui.port_connected[p] = port_connected[p];
+        for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) ui.port_connected[p] = port_connected[p];
         kbm.end_frame();
     }
 
@@ -2239,16 +2239,16 @@ struct App {
         // guest kernel's reboot) -> the title starts again, as the console
         // boots again.
         const uint8_t request = sys.hw->smbus.smc.power_request.load(std::memory_order_acquire);
-        if (!(request & xbox::smc::POWER_SHUTDOWN) &&
-            (request & (xbox::smc::POWER_RESET | xbox::smc::POWER_CYCLE)) && last.kind != Launch::Kind::None) {
+        if (!(request & chip::pic16lc_smc::POWER_SHUTDOWN) &&
+            (request & (chip::pic16lc_smc::POWER_RESET | chip::pic16lc_smc::POWER_CYCLE)) && last.kind != Launch::Kind::None) {
             log("[ui] The console reset (SMC)");
             boot(last);
             return;
         }
-        const bool off = (request & xbox::smc::POWER_SHUTDOWN) || emu_thread.halted() ||
+        const bool off = (request & chip::pic16lc_smc::POWER_SHUTDOWN) || emu_thread.halted() ||
                          (boot_mode == xbox::BootMode::Hle &&
                           std::atomic_ref<bool>(sys.hle_heap.powered_off).load(std::memory_order_relaxed));
-        if ((request & xbox::smc::POWER_SHUTDOWN) && !power.pending()) {
+        if ((request & chip::pic16lc_smc::POWER_SHUTDOWN) && !power.pending()) {
             // The guest shut down by itself (a dashboard's power off).
             stop_title();
             log("[ui] Powered off");
@@ -3432,7 +3432,7 @@ int main(int argc, char** argv) {
                                          : app.settings.network_nat) ||
                         xbox::online_session_active();
         ui.no_av_pack = app.state != AppState::Menu && app.sys.hw &&
-                        app.sys.hw->smbus.smc.av_pack == xbox::smc::AVPACK_NONE;
+                        app.sys.hw->smbus.smc.av_pack == chip::pic16lc_smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;

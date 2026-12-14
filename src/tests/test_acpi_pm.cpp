@@ -1,11 +1,11 @@
-// test_acpi_pm.cpp — the MCPX ACPI block (src/xbox/acpi.hpp): register
+// test_acpi_pm.cpp — the MCPX ACPI block (src/chip/chipset/mcpx/mcpx_acpi.hpp): register
 // layout (PM1a status/enable/control, GPE0, GPIO), the 3.375 MHz PM timer
 // read from the device clock (whole and byte-wise), TMR_STS on the timer's
 // bit 31 changing, and a PM-timer-against-PIT rate check in the way Linux's
 // verify_pmtmr_rate does it (PIT channel 2, mode 0, gated and read through
 // port 0x61; a 50 ms count).
 #include "xbox/chips.hpp"
-#include "xbox/pic.hpp"
+#include "chip/io/i8259.hpp"
 #include "xbox/misc_io.hpp"
 
 #include <cstdio>

@@ -5,10 +5,12 @@
 // word write is a two-byte page write (the address wraps within the 8-byte
 // page, as the smallest 24C02 page buffer); either write starts the
 // internal write cycle.
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace memory {
+
 
 struct At24c02 {
     static constexpr ChipInfo INFO = {"24C02", "", "24C02-class serial EEPROM (256 bytes)"};
@@ -41,4 +43,5 @@ struct At24c02 {
     }
 };
 
-} // namespace xbox
+} // namespace memory
+} // namespace chip

@@ -11,12 +11,14 @@
 // what was written, which is how software detects the chip.
 #include <cstdint>
 #include <string>
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include "cpu/log.hpp"
 
-namespace xbox {
+namespace chip {
+inline namespace io {
 
-struct UartState {
+
+struct Ns16550 {
     static constexpr ChipInfo INFO = {"16550A", "National Semiconductor", "16550A UART"};
     // Registers (offset from the base).
     static constexpr uint8_t THR = 0, IER = 1, IIR_FCR = 2, LCR = 3, MCR = 4, LSR = 5, MSR = 6, SCR = 7;
@@ -62,11 +64,12 @@ struct UartState {
 };
 
 inline uint32_t uart_io_read(uint16_t port, unsigned, void* user) {
-    return static_cast<UartState*>(user)->read((uint8_t)(port & 7));
+    return static_cast<Ns16550*>(user)->read((uint8_t)(port & 7));
 }
 
 inline void uart_io_write(uint16_t port, uint32_t val, unsigned, void* user) {
-    static_cast<UartState*>(user)->write((uint8_t)(port & 7), (uint8_t)val);
+    static_cast<Ns16550*>(user)->write((uint8_t)(port & 7), (uint8_t)val);
 }
 
-} // namespace xbox
+} // namespace io
+} // namespace chip

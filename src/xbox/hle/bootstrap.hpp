@@ -955,10 +955,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         // and the SMC reports its events (INTERRUPT_ENABLE 1; run_step
         // services them, hle_service_smc).
         uint32_t pack = 0;
-        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, smc::AV_PACK, false, false, &pack) == 0)
+        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, chip::pic16lc_smc::AV_PACK, false, false, &pack) == 0)
             memcpy(xbe::pptr(*sys.exec, xbe::KDATA_HalBootSMCVideoMode()), &pack, 4);
         uint32_t one = 1;
-        xbe::hle_smbus_transact(&sys.hw->smbus, 0x20, smc::INTERRUPT_ENABLE, false, true, &one);
+        xbe::hle_smbus_transact(&sys.hw->smbus, 0x20, chip::pic16lc_smc::INTERRUPT_ENABLE, false, true, &one);
     }
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
     load_eeprom(sys, cfg, say);   // with the saved user settings and the video modes
@@ -1224,7 +1224,7 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 template <typename Say>
 inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     if (cfg.dvd_path.empty()) return true;
-    IdeDevice& dvd = sys.hw->ide.dvd;
+    AtaDevice& dvd = sys.hw->ide.dvd;
     char msg[1024];
     vfs::Disc disc;
     std::string err;
@@ -1718,7 +1718,7 @@ inline void hle_service_smc(XboxSystem& sys) {
         acpi.gpe0_sts &= uint16_t(~AcpiState::GPE0_EXTSMI);
         acpi.update_sci();
         uint32_t reason = 0;
-        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, smc::INTERRUPT_REASON, false, false, &reason) != 0) break;
+        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, chip::pic16lc_smc::INTERRUPT_REASON, false, false, &reason) != 0) break;
         xbe::hle_smc_event(sys.hle_heap, reason);
     }
 }

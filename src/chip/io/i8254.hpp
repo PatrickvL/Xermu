@@ -21,12 +21,14 @@
 // Links (chip_link.hpp): OUT 0 drives `irq0`; `Clock` gives the machine's
 // time in cycles of PIT_HZ for CPU accesses (the machine also drives
 // advance_to on its own ticks).  Registers are offsets 0-3 from the base.
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace io {
 
-struct PitChannel {
+
+struct I8254Channel {
     enum class St : uint8_t {
         Idle,         // no count since the control word: the CE holds
         Load,         // the CE loads the count register on the next clock
@@ -339,7 +341,7 @@ struct PitChannel {
 };
 
 template<class Clock>
-struct Pit8254 {
+struct I8254 {
     static constexpr ChipInfo INFO = {"8254", "Intel", "8254 PIT"};
     // The 8254's input clock: 1.125 MHz on the Xbox (a PC's is 1.193182
     // MHz).  The kernel programs 1125 counts per millisecond (nboxkrnl's
@@ -347,7 +349,7 @@ struct Pit8254 {
     // count exactly 1125000; device_time_cycles() converts device time to
     // input cycles exactly, so this is the true rate.
     static constexpr uint64_t PIT_HZ = 1'125'000;
-    PitChannel ch[3];
+    I8254Channel ch[3];
     IrqLine    irq0;             // OUT 0
     uint64_t   counted = 0;      // input clock cycles counted so far (advance_to)
     uint64_t   synced[3] = {};   // the cycle each channel has run to
@@ -356,7 +358,7 @@ struct Pit8254 {
     // the point the access happens at, not only to the last device tick.
     Clock clock;
 
-    Pit8254() { ch[2].gate = false; }   // gate 2 is port 0x61 bit 0 (0 at reset)
+    I8254() { ch[2].gate = false; }   // gate 2 is port 0x61 bit 0 (0 at reset)
 
     void sync(int c) {
         if (synced[c] < counted) {
@@ -422,14 +424,14 @@ struct Pit8254 {
 
     // Port handlers (Executor::register_io), registers at port & 3.
     static uint32_t io_read(uint16_t port, unsigned /*size*/, void* user) {
-        auto* pit = static_cast<Pit8254*>(user);
+        auto* pit = static_cast<I8254*>(user);
         const int c = port & 3;
         if (c == 3) return 0xFF;   // the control port is write-only
         pit->catch_up();
         return pit->read(c);
     }
     static void io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
-        auto* pit = static_cast<Pit8254*>(user);
+        auto* pit = static_cast<I8254*>(user);
         pit->catch_up();
         const int c = port & 3;
         if (c == 3) pit->control(uint8_t(val));
@@ -437,4 +439,5 @@ struct Pit8254 {
     }
 };
 
-} // namespace xbox
+} // namespace io
+} // namespace chip

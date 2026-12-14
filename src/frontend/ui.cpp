@@ -793,8 +793,8 @@ void tab_input(UiState& ui) {
     static const char* kPortLabels[] = {"Auto", "Keyboard & mouse", "Gamepad 1", "Gamepad 2", "Gamepad 3",
                                         "Gamepad 4", "Unplugged"};
     constexpr int kPortOptions = int(sizeof kPortLabels / sizeof kPortLabels[0]);
-    if (ImGui::BeginTable("ports", xbox::XBOX_PAD_PORTS, ImGuiTableFlags_SizingStretchSame)) {
-        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+    if (ImGui::BeginTable("ports", device::usb::XBOX_PAD_PORTS, ImGuiTableFlags_SizingStretchSame)) {
+        for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
             ImGui::TableNextColumn();
             ImGui::PushID(p);
             int cur = 0;
@@ -832,7 +832,7 @@ void tab_input(UiState& ui) {
     ImGui::SetNextItemWidth(px(120));
     if (ImGui::SliderFloat("Pad deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
 
-    const xbox::XboxPadInput& p = ui.pad_preview[0];
+    const device::usb::XboxPadInput& p = ui.pad_preview[0];
     ImGui::TextColored(kDim, "Port 1 now: buttons %04X  A %d B %d X %d Y %d  LT %d RT %d  L %d,%d  R %d,%d",
                        p.buttons, p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[6], p.analog[7],
                        p.thumb[0], p.thumb[1], p.thumb[2], p.thumb[3]);

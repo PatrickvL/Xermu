@@ -31,12 +31,14 @@
 // clock as a tick count and rate (device_clock, device_hz).
 // ---------------------------------------------------------------------------
 
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 #include <cstring>
 #include <ctime>
 
-namespace xbox {
+namespace chip {
+inline namespace io {
+
 
 // The MCPX's extended bank: offset 2 selects any of the 256 bytes, the data
 // goes through offset 1.
@@ -417,4 +419,5 @@ struct Mc146818 {
     }
 };
 
-} // namespace xbox
+} // namespace io
+} // namespace chip

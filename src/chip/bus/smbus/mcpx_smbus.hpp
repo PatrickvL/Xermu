@@ -18,15 +18,18 @@
 //   int transact(SmbusCycle& c)     runs the cycle on it; a block read
 //                                   fills c.block and returns its length,
 //                                   anything else returns -1
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace bus {
+inline namespace smbus {
+
 
 // ======================== SMBus Register Offsets ===========================
 // Port-relative offsets (port & 0xF).
 
-namespace smbus {
+namespace mcpx_smbus {
 static constexpr uint32_t STATUS  = 0x00;   // interrupt / completion status (W1C)
 static constexpr uint32_t CONTROL = 0x02;   // transaction trigger
 static constexpr uint32_t ADDRESS = 0x04;   // target device address + R/W bit
@@ -46,9 +49,9 @@ static constexpr uint8_t  GE_RW_BLOCK = 5;   // block protocol
 static constexpr uint8_t  GE_HOST_STC = 0x08; // start cycle
 static constexpr uint8_t  GE_HCYC_EN  = 0x10; // interrupt enable
 static constexpr uint8_t  PROTO_MASK  = 0x07; // low 3 bits = protocol
-} // namespace smbus
+} // namespace mcpx_smbus
 
-// A cycle as the devices see it: address, protocol (smbus::GE_*),
+// A cycle as the devices see it: address, protocol (mcpx_smbus::GE_*),
 // direction, command byte and the data registers.
 struct SmbusCycle {
     uint8_t addr, proto, cmd;
@@ -77,12 +80,12 @@ struct McpxSmbus : Bus {
     static uint32_t io_read(uint16_t port, unsigned size, void* user) {
         auto* s = static_cast<McpxSmbus*>(user);
         uint32_t r = port & 0xF;
-        if (r == smbus::FIFO) {
+        if (r == mcpx_smbus::FIFO) {
             if (s->fifo_pos < s->fifo_len)
                 return s->fifo[s->fifo_pos++];
             return 0;
         }
-        if (r == smbus::DATA && size == 2) return s->regs[r] | uint32_t(s->regs[r + 1]) << 8;   // word data
+        if (r == mcpx_smbus::DATA && size == 2) return s->regs[r] | uint32_t(s->regs[r + 1]) << 8;   // word data
         return s->regs[r];
     }
 
@@ -90,38 +93,40 @@ struct McpxSmbus : Bus {
         auto* s = static_cast<McpxSmbus*>(user);
         uint32_t r = port & 0xF;
         switch (r) {
-        case smbus::STATUS:
+        case mcpx_smbus::STATUS:
             s->regs[r] &= ~(uint8_t)val;   // W1C
             // Lower IRQ when status is cleared.
-            if (!(s->regs[r] & smbus::STAT_DONE))
+            if (!(s->regs[r] & mcpx_smbus::STAT_DONE))
                 s->irq.lower();
             return;
-        case smbus::CONTROL:
+        case mcpx_smbus::CONTROL:
             // Only a write with the start bit runs a cycle (Linux's i2c-amd756
             // writes the cycle type first, then reads it back and adds the
             // start bit); the start bit itself does not stick.
-            s->regs[r] = (uint8_t)(val & ~smbus::GE_HOST_STC);
-            if (val & smbus::GE_HOST_STC) s->run_cycle(val);
+            s->regs[r] = (uint8_t)(val & ~mcpx_smbus::GE_HOST_STC);
+            if (val & mcpx_smbus::GE_HOST_STC) s->run_cycle(val);
             return;
         default:
             s->regs[r] = (uint8_t)val;
-            if (r == smbus::DATA && size == 2) s->regs[r + 1] = (uint8_t)(val >> 8);   // word data
+            if (r == mcpx_smbus::DATA && size == 2) s->regs[r + 1] = (uint8_t)(val >> 8);   // word data
             return;
         }
     }
 
     void run_cycle(uint32_t control) {
-        SmbusCycle c{uint8_t(regs[smbus::ADDRESS] >> 1), uint8_t(control & smbus::PROTO_MASK), regs[smbus::COMMAND],
-                     (regs[smbus::ADDRESS] & 1) != 0, regs[smbus::DATA], regs[smbus::DATA + 1], fifo};
+        SmbusCycle c{uint8_t(regs[mcpx_smbus::ADDRESS] >> 1), uint8_t(control & mcpx_smbus::PROTO_MASK), regs[mcpx_smbus::COMMAND],
+                     (regs[mcpx_smbus::ADDRESS] & 1) != 0, regs[mcpx_smbus::DATA], regs[mcpx_smbus::DATA + 1], fifo};
         const bool present = !empty_bus && this->ack(c.addr);
-        regs[smbus::STATUS] |= present ? smbus::STAT_DONE : smbus::STAT_PRERR;
+        regs[mcpx_smbus::STATUS] |= present ? mcpx_smbus::STAT_DONE : mcpx_smbus::STAT_PRERR;
         if (present) {
             const int n = this->transact(c);
             if (n >= 0) { fifo_pos = 0; fifo_len = n; }
         }
         // The end-of-cycle interrupt, when enabled.
-        if (control & smbus::GE_HCYC_EN) irq.raise();
+        if (control & mcpx_smbus::GE_HCYC_EN) irq.raise();
     }
 };
 
-} // namespace xbox
+} // namespace smbus
+} // namespace bus
+} // namespace chip

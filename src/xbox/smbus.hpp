@@ -6,28 +6,22 @@
 // absent encoders included) does not acknowledge.  The second host
 // controller (I/O BAR2 of the SMBus function, 0xC200; the X-codes enable
 // it) has no devices (empty_bus).
-#include "adm1032.hpp"
-#include "at24c02.hpp"
 #include "eeprom.hpp"
-#include "mcpx_smbus.hpp"
-#include "pic16lc_smc.hpp"
-#include "tv_encoder.hpp"
+#include "xbox_parts.hpp"
 #include <cstdint>
 
 namespace xbox {
 
-// The board's SMBus addresses (7-bit).
-namespace smbus {
-static constexpr uint8_t DEV_SMC       = Pic16lcSmc::ADDRESS;
-static constexpr uint8_t DEV_EEPROM    = 0x54;   // 256-byte configuration EEPROM
-static constexpr uint8_t DEV_CONEXANT  = Cx25871::ADDRESS;
-static constexpr uint8_t DEV_TEMP_SENS = Adm1032::ADDRESS;
-static constexpr uint8_t DEV_FOCUS     = Fs454::ADDRESS;
-static constexpr uint8_t DEV_XCALIBUR  = Xcalibur::ADDRESS;
-} // namespace smbus
-
 // The devices on the Xbox's SMBus (the controller's Bus policy).
 struct XboxSmbusDevices {
+    // The board's SMBus addresses (7-bit).
+    static constexpr uint8_t DEV_SMC       = Pic16lcSmc::ADDRESS;
+    static constexpr uint8_t DEV_EEPROM    = 0x54;   // 256-byte configuration EEPROM
+    static constexpr uint8_t DEV_CONEXANT  = Cx25871::ADDRESS;
+    static constexpr uint8_t DEV_TEMP_SENS = Adm1032::ADDRESS;
+    static constexpr uint8_t DEV_FOCUS     = Fs454::ADDRESS;
+    static constexpr uint8_t DEV_XCALIBUR  = Xcalibur::ADDRESS;
+
     Pic16lcSmc smc;
     At24c02    eeprom;   // the Xbox layout: eeprom.hpp
     Adm1032    temp;
@@ -36,12 +30,12 @@ struct XboxSmbusDevices {
     XboxSmbusDevices() { XboxEeprom::init_default(eeprom.data); }
 
     bool ack(uint8_t addr) const {
-        return addr == encoder.address() || addr == smbus::DEV_SMC ||
-               (addr == smbus::DEV_EEPROM && !eeprom.busy()) || addr == smbus::DEV_TEMP_SENS;
+        return addr == encoder.address() || addr == DEV_SMC ||
+               (addr == DEV_EEPROM && !eeprom.busy()) || addr == DEV_TEMP_SENS;
     }
 
     int transact(SmbusCycle& c) {
-        using namespace smbus;
+        using namespace chip::mcpx_smbus;
         const bool word = c.proto == GE_RW_WORD;
         if (c.addr == DEV_TEMP_SENS) {
             if (c.proto == GE_SEND_RECV) {               // receive: the register last addressed

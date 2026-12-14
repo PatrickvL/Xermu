@@ -83,7 +83,7 @@ int count_in_ram(const uint8_t* ram, uint32_t size, const uint8_t* pat, size_t n
     return count;
 }
 
-void gamepad_image(const xbox::XboxPadInput& p, uint8_t out[18]) {
+void gamepad_image(const device::usb::XboxPadInput& p, uint8_t out[18]) {
     out[0] = uint8_t(p.buttons);
     out[1] = uint8_t(p.buttons >> 8);
     memcpy(out + 2, p.analog, 8);
@@ -93,7 +93,7 @@ void gamepad_image(const xbox::XboxPadInput& p, uint8_t out[18]) {
     }
 }
 
-bool field_value(const xbox::XboxPadInput& p, const std::string& f, long& v) {
+bool field_value(const device::usb::XboxPadInput& p, const std::string& f, long& v) {
     static const char* analog[] = {"a", "b", "x", "y", "black", "white", "lt", "rt"};
     for (int i = 0; i < 8; ++i)
         if (f == analog[i]) { v = p.analog[i]; return true; }
@@ -142,7 +142,7 @@ int input_test_main(int argc, char** argv) {
 
     frontend::HostKbm kbm;
     frontend::PadMapper mapper;
-    xbox::XboxPadInput& pad = sys.hw->pads[0];
+    device::usb::XboxPadInput& pad = sys.hw->pads[0];
     const frontend::PortRoute route = frontend::route_port(settings.ports[0], 0, 0);
     if (!route.connected || !route.kbm) {
         xlog::console("[input-test] RESULT fail (port 1 is not routed to the keyboard: %s)\n", settings.ports[0].c_str());
@@ -207,7 +207,7 @@ int input_test_main(int argc, char** argv) {
             std::string field, value;
             ls >> field >> value;
             // Checks what the next step hands the guest (motion included).
-            xbox::XboxPadInput probe = pad;
+            device::usb::XboxPadInput probe = pad;
             frontend::PadMapper m2 = mapper;
             m2.update(settings.bindings, settings.tuning, &kbm, nullptr, kDt, probe);
             long got = 0, want = strtol(value.c_str(), nullptr, 0);

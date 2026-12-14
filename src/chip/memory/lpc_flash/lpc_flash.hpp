@@ -5,20 +5,22 @@
 // the chip decodes the low bits of the address in a 1 MB window.  256 KB
 // images are mirrored 4x within it.
 
-#include "chip_link.hpp"
-#include "lpc_flash_traits.hpp"
+#include "chip/chip_link.hpp"
+#include "chip/memory/lpc_flash/lpc_flash_traits.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace memory {
+
 
 // ====================== Flash Command Interface ============================
 // SST49LF040-compatible CFI (Common Flash Interface) command sequences.
 // The Xbox BIOS flash uses command writes to special addresses for
 // chip identification, sector erase, and byte program operations.
 
-namespace flash_cmd {
+namespace lpc_flash::cmd {
 static constexpr uint8_t READ_ARRAY  = 0xFF; // return to normal read mode
 static constexpr uint8_t READ_ID     = 0x90; // enter ID read mode
 static constexpr uint8_t READ_STATUS = 0x70; // read status register
@@ -31,7 +33,7 @@ static constexpr uint8_t ERASE_CONFIRM=0xD0; // block erase confirm
 static constexpr uint8_t SR_READY    = 0x80; // device ready (1=ready)
 static constexpr uint8_t SR_ERASE_ERR= 0x20; // erase error
 static constexpr uint8_t SR_PROG_ERR = 0x10; // program error
-} // namespace flash_cmd
+} // namespace lpc_flash::cmd
 
 template<class Part>
 struct LpcFlash {
@@ -41,7 +43,7 @@ struct LpcFlash {
 
     // Flash command state machine
     uint8_t  mode       = 0;    // 0=read array, 1=ID, 2=status, 3=program, 4=erase
-    uint8_t  status_reg = flash_cmd::SR_READY;  // power-on: ready
+    uint8_t  status_reg = lpc_flash::cmd::SR_READY;  // power-on: ready
 
     LpcFlash() {
         memset(data, 0xFF, SIZE);
@@ -107,20 +109,20 @@ struct LpcFlash {
             uint32_t off = pa & (SIZE - 1);
             if (off < SIZE)
                 f->data[off] &= cmd;  // flash can only clear bits
-            f->status_reg = flash_cmd::SR_READY;
+            f->status_reg = lpc_flash::cmd::SR_READY;
             f->mode = 0;
             return;
         }
 
         // If in erase-setup mode, expect confirm
         if (f->mode == 4) {
-            if (cmd == flash_cmd::ERASE_CONFIRM) {
+            if (cmd == lpc_flash::cmd::ERASE_CONFIRM) {
                 uint32_t off = pa & (SIZE - 1);
                 uint32_t sector_base = off & ~0xFFFu;
                 uint32_t sector_end = sector_base + 0x1000;
                 if (sector_end <= SIZE)
                     memset(f->data + sector_base, 0xFF, 0x1000);
-                f->status_reg = flash_cmd::SR_READY;
+                f->status_reg = lpc_flash::cmd::SR_READY;
             }
             f->mode = 0;
             return;
@@ -128,18 +130,19 @@ struct LpcFlash {
 
         // Command dispatch (mode 0, 1, or 2)
         switch (cmd) {
-        case flash_cmd::READ_ARRAY:   f->mode = 0; return;
-        case flash_cmd::READ_ID:      f->mode = 1; return;
-        case flash_cmd::READ_STATUS:  f->mode = 2; return;
-        case flash_cmd::CLEAR_STATUS:
-            f->status_reg = flash_cmd::SR_READY;
+        case lpc_flash::cmd::READ_ARRAY:   f->mode = 0; return;
+        case lpc_flash::cmd::READ_ID:      f->mode = 1; return;
+        case lpc_flash::cmd::READ_STATUS:  f->mode = 2; return;
+        case lpc_flash::cmd::CLEAR_STATUS:
+            f->status_reg = lpc_flash::cmd::SR_READY;
             f->mode = 0;
             return;
-        case flash_cmd::BYTE_PROGRAM: f->mode = 3; return;
-        case flash_cmd::ERASE_SETUP:  f->mode = 4; return;
+        case lpc_flash::cmd::BYTE_PROGRAM: f->mode = 3; return;
+        case lpc_flash::cmd::ERASE_SETUP:  f->mode = 4; return;
         default: return;
         }
     }
 };
 
-} // namespace xbox
+} // namespace memory
+} // namespace chip

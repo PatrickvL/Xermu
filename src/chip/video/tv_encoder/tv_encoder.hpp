@@ -4,10 +4,13 @@
 // xemu (smbus_cx25871.c, smbus_fs454.c, smbus_xcalibur.c): writes store at
 // the command byte and up, reads return from it.  Zero at power-on, as
 // xemu's.
-#include "tv_encoder_traits.hpp"
+#include "chip/video/tv_encoder/tv_encoder_traits.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace video {
+inline namespace tv_encoder {
+
 
 struct TvEncoder {
     VideoEncoder part = VideoEncoder::Conexant;
@@ -42,4 +45,6 @@ struct TvEncoder {
     }
 };
 
-} // namespace xbox
+} // namespace tv_encoder
+} // namespace video
+} // namespace chip

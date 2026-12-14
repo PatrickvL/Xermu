@@ -5,8 +5,8 @@
 // (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, the ACPI
 // block's unmodelled registers and the SMC's EXTSMI path to the SCI.
 #include "xbox/chips.hpp"
-#include "xbox/pic.hpp"
-#include "xbox/ide.hpp"
+#include "chip/io/i8259.hpp"
+#include "chip/storage/ata/ata_controller.hpp"
 #include "xbox/misc_io.hpp"
 #include "xbox/pci.hpp"
 #include "xbox/smbus.hpp"
@@ -23,20 +23,20 @@ namespace {
 
 // One byte-read transaction: the status, the data in *out.
 uint8_t smb_read(SmbusState& s, uint8_t addr7, uint8_t cmd, uint8_t* out, uint8_t control_extra = 0,
-                 uint8_t proto = smbus::GE_RW_BYTE) {
-    SmbusState::io_write(smbus::STATUS, 0xFF, 1, &s);
-    SmbusState::io_write(smbus::ADDRESS, uint8_t(addr7 << 1 | 1), 1, &s);
-    SmbusState::io_write(smbus::COMMAND, cmd, 1, &s);
-    SmbusState::io_write(smbus::CONTROL, uint8_t(proto | smbus::GE_HOST_STC | control_extra), 1, &s);
-    if (out) *out = uint8_t(SmbusState::io_read(smbus::DATA, 1, &s));
-    return uint8_t(SmbusState::io_read(smbus::STATUS, 1, &s));
+                 uint8_t proto = chip::mcpx_smbus::GE_RW_BYTE) {
+    SmbusState::io_write(chip::mcpx_smbus::STATUS, 0xFF, 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::ADDRESS, uint8_t(addr7 << 1 | 1), 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::COMMAND, cmd, 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::CONTROL, uint8_t(proto | chip::mcpx_smbus::GE_HOST_STC | control_extra), 1, &s);
+    if (out) *out = uint8_t(SmbusState::io_read(chip::mcpx_smbus::DATA, 1, &s));
+    return uint8_t(SmbusState::io_read(chip::mcpx_smbus::STATUS, 1, &s));
 }
 void smb_write(SmbusState& s, uint8_t addr7, uint8_t cmd, uint8_t v) {
-    SmbusState::io_write(smbus::STATUS, 0xFF, 1, &s);
-    SmbusState::io_write(smbus::ADDRESS, uint8_t(addr7 << 1), 1, &s);
-    SmbusState::io_write(smbus::COMMAND, cmd, 1, &s);
-    SmbusState::io_write(smbus::DATA, v, 1, &s);
-    SmbusState::io_write(smbus::CONTROL, uint8_t(smbus::GE_RW_BYTE | smbus::GE_HOST_STC), 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::STATUS, 0xFF, 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::ADDRESS, uint8_t(addr7 << 1), 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::COMMAND, cmd, 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::DATA, v, 1, &s);
+    SmbusState::io_write(chip::mcpx_smbus::CONTROL, uint8_t(chip::mcpx_smbus::GE_RW_BYTE | chip::mcpx_smbus::GE_HOST_STC), 1, &s);
 }
 
 void test_smbus() {
@@ -44,39 +44,39 @@ void test_smbus() {
     SmbusState s;
     uint8_t v = 0;
     // Present: SMC, EEPROM, temperature sensor, the board's encoder.
-    for (uint8_t a : {smbus::DEV_SMC, smbus::DEV_EEPROM, smbus::DEV_TEMP_SENS, smbus::DEV_CONEXANT})
-        CHECK(smb_read(s, a, 0, &v) == smbus::STAT_DONE);
+    for (uint8_t a : {SmbusState::DEV_SMC, SmbusState::DEV_EEPROM, SmbusState::DEV_TEMP_SENS, SmbusState::DEV_CONEXANT})
+        CHECK(smb_read(s, a, 0, &v) == chip::mcpx_smbus::STAT_DONE);
     // Absent: the other encoders and any other address (the kernel test
     // suite's 0xFE and 0x02, as 8-bit addresses).
-    for (uint8_t a : {smbus::DEV_FOCUS, smbus::DEV_XCALIBUR, uint8_t(0xFE >> 1), uint8_t(0x02 >> 1), uint8_t(0x20)})
-        CHECK(smb_read(s, a, 0, &v) == smbus::STAT_PRERR);
+    for (uint8_t a : {SmbusState::DEV_FOCUS, SmbusState::DEV_XCALIBUR, uint8_t(0xFE >> 1), uint8_t(0x02 >> 1), uint8_t(0x20)})
+        CHECK(smb_read(s, a, 0, &v) == chip::mcpx_smbus::STAT_PRERR);
 
     // ADM1032: board and CPU temperatures as the SMC reports them, the
     // manufacturer ID, limits through their write addresses.
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_TEMP, &v);
-    CHECK(v == adm1032::BOARD_C);
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::REMOTE_TEMP, &v);
-    CHECK(v == adm1032::CPU_C);
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_TEMP, &v);
+    CHECK(v == chip::adm1032::BOARD_C);
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::REMOTE_TEMP, &v);
+    CHECK(v == chip::adm1032::CPU_C);
     uint8_t smc_cpu = 0;
-    smb_read(s, smbus::DEV_SMC, smc::CPU_TEMP, &smc_cpu);
+    smb_read(s, SmbusState::DEV_SMC, chip::pic16lc_smc::CPU_TEMP, &smc_cpu);
     CHECK(smc_cpu == v);
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::MFR_ID, &v);
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::MFR_ID, &v);
     CHECK(v == 0x41);
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_HIGH_R, &v);
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_HIGH_R, &v);
     CHECK(v == 85);
-    smb_write(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_HIGH_W, 70);
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_HIGH_R, &v);
+    smb_write(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_HIGH_W, 70);
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_HIGH_R, &v);
     CHECK(v == 70);
-    smb_write(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_TEMP, 99);    // read-only
-    smb_read(s, smbus::DEV_TEMP_SENS, adm1032::LOCAL_TEMP, &v);
-    CHECK(v == adm1032::BOARD_C);
+    smb_write(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_TEMP, 99);    // read-only
+    smb_read(s, SmbusState::DEV_TEMP_SENS, chip::adm1032::LOCAL_TEMP, &v);
+    CHECK(v == chip::adm1032::BOARD_C);
 
     // IRQ 11 (slave PIC input 3) only with GE_HCYC_EN.
     PicPair pic;
     s.irq = pic.irq_line(11);
-    smb_read(s, smbus::DEV_SMC, smc::SMC_VERSION, &v);
+    smb_read(s, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &v);
     CHECK(!(pic.slave.irr & 0x08));
-    smb_read(s, smbus::DEV_SMC, smc::SMC_VERSION, &v, smbus::GE_HCYC_EN);
+    smb_read(s, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &v, chip::mcpx_smbus::GE_HCYC_EN);
     CHECK(pic.slave.irr & 0x08);
     s.irq = {};
 
@@ -85,31 +85,31 @@ void test_smbus() {
     // advances once per cycle, its index reset by a write.
     {
         SmbusState s3;
-        smb_write(s3, smbus::DEV_SMC, smc::SMC_VERSION, 0);
-        SmbusState::io_write(smbus::STATUS, 0xFF, 1, &s3);
-        SmbusState::io_write(smbus::ADDRESS, uint8_t(smbus::DEV_SMC << 1 | 1), 1, &s3);
-        SmbusState::io_write(smbus::COMMAND, smc::SMC_VERSION, 1, &s3);
-        SmbusState::io_write(smbus::CONTROL, smbus::GE_RW_BYTE, 2, &s3);             // type only
-        CHECK(SmbusState::io_read(smbus::STATUS, 1, &s3) == 0);                     // no cycle
-        CHECK(SmbusState::io_read(smbus::CONTROL, 1, &s3) == smbus::GE_RW_BYTE);
-        SmbusState::io_write(smbus::CONTROL, SmbusState::io_read(smbus::CONTROL, 2, &s3) | smbus::GE_HOST_STC, 2, &s3);
-        CHECK(SmbusState::io_read(smbus::STATUS, 1, &s3) == smbus::STAT_DONE);
-        CHECK(SmbusState::io_read(smbus::DATA, 1, &s3) == 'P');
-        CHECK(SmbusState::io_read(smbus::CONTROL, 1, &s3) == smbus::GE_RW_BYTE);   // start bit not kept
+        smb_write(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, 0);
+        SmbusState::io_write(chip::mcpx_smbus::STATUS, 0xFF, 1, &s3);
+        SmbusState::io_write(chip::mcpx_smbus::ADDRESS, uint8_t(SmbusState::DEV_SMC << 1 | 1), 1, &s3);
+        SmbusState::io_write(chip::mcpx_smbus::COMMAND, chip::pic16lc_smc::SMC_VERSION, 1, &s3);
+        SmbusState::io_write(chip::mcpx_smbus::CONTROL, chip::mcpx_smbus::GE_RW_BYTE, 2, &s3);             // type only
+        CHECK(SmbusState::io_read(chip::mcpx_smbus::STATUS, 1, &s3) == 0);                     // no cycle
+        CHECK(SmbusState::io_read(chip::mcpx_smbus::CONTROL, 1, &s3) == chip::mcpx_smbus::GE_RW_BYTE);
+        SmbusState::io_write(chip::mcpx_smbus::CONTROL, SmbusState::io_read(chip::mcpx_smbus::CONTROL, 2, &s3) | chip::mcpx_smbus::GE_HOST_STC, 2, &s3);
+        CHECK(SmbusState::io_read(chip::mcpx_smbus::STATUS, 1, &s3) == chip::mcpx_smbus::STAT_DONE);
+        CHECK(SmbusState::io_read(chip::mcpx_smbus::DATA, 1, &s3) == 'P');
+        CHECK(SmbusState::io_read(chip::mcpx_smbus::CONTROL, 1, &s3) == chip::mcpx_smbus::GE_RW_BYTE);   // start bit not kept
         uint8_t c = 0;
-        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
         CHECK(c == '0');
-        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
         CHECK(c == '1');
-        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
         CHECK(c == 'P');
     }
 
     // The second controller: nothing answers, the EEPROM included.
     SmbusState s2;
     s2.empty_bus = true;
-    CHECK(smb_read(s2, smbus::DEV_EEPROM, 0, &v) == smbus::STAT_PRERR);
-    CHECK(smb_read(s2, smbus::DEV_SMC, 1, &v) == smbus::STAT_PRERR);
+    CHECK(smb_read(s2, SmbusState::DEV_EEPROM, 0, &v) == chip::mcpx_smbus::STAT_PRERR);
+    CHECK(smb_read(s2, SmbusState::DEV_SMC, 1, &v) == chip::mcpx_smbus::STAT_PRERR);
 }
 
 void test_extsmi_sci() {
@@ -125,20 +125,20 @@ void test_extsmi_sci() {
 
     // Before the guest enables SMC interrupts: no report.
     CHECK(AcpiState::gpe0_read(0x8022, 2, a.get()) == AcpiState::GPE0_EXTSMI);   // enabled at power-on
-    s->smc.event(smc::REASON_TRAY_EJECT);
+    s->smc.event(chip::pic16lc_smc::REASON_TRAY_EJECT);
     CHECK(AcpiState::gpe0_read(0x8020, 2, a.get()) == 0 && !line12());
-    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_REASON, &v);
     CHECK(v == 0);
 
     // Enabled (nboxkrnl: SMC command 0x1A, 1): the eject button.
-    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 1);
-    s->smc.event(smc::REASON_TRAY_EJECT);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_ENABLE, 1);
+    s->smc.event(chip::pic16lc_smc::REASON_TRAY_EJECT);
     CHECK(AcpiState::gpe0_read(0x8020, 2, a.get()) == AcpiState::GPE0_EXTSMI);
     CHECK(line12() && (pic.slave.irr & 0x10));
     // The reason reads once.
-    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
-    CHECK(v == smc::REASON_TRAY_EJECT);
-    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_REASON, &v);
+    CHECK(v == chip::pic16lc_smc::REASON_TRAY_EJECT);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_REASON, &v);
     CHECK(v == 0);
     // The line stays up until GPE0_STS bit 1 is written back (byte write,
     // as nboxkrnl's HalpSciIsr and Xbox Linux's handler do).
@@ -151,77 +151,77 @@ void test_extsmi_sci() {
     // GPE0_EN gates the line, the status still latches; enabling it later
     // raises the SCI for the pending status (Xbox Linux writes 0x8022 = 2).
     AcpiState::gpe0_write(0x8022, 0, 2, a.get());
-    s->smc.event(smc::REASON_SHUTDOWN | smc::REASON_TRAY_OPENED);
+    s->smc.event(chip::pic16lc_smc::REASON_SHUTDOWN | chip::pic16lc_smc::REASON_TRAY_OPENED);
     CHECK(AcpiState::gpe0_read(0x8020, 2, a.get()) == AcpiState::GPE0_EXTSMI && !line12());
     AcpiState::gpe0_write(0x8022, AcpiState::GPE0_EXTSMI, 2, a.get());
     CHECK(line12());
-    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
-    CHECK(v == (smc::REASON_SHUTDOWN | smc::REASON_TRAY_OPENED));
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_REASON, &v);
+    CHECK(v == (chip::pic16lc_smc::REASON_SHUTDOWN | chip::pic16lc_smc::REASON_TRAY_OPENED));
     AcpiState::gpe0_write(0x8020, 0xFFFF, 2, a.get());
     CHECK(!line12());
 
     // SMC command 0x1A, 0: events are no longer reported.
-    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 0);
-    s->smc.event(smc::REASON_TRAY_EJECT);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_ENABLE, 0);
+    s->smc.event(chip::pic16lc_smc::REASON_TRAY_EJECT);
     CHECK(AcpiState::gpe0_read(0x8020, 2, a.get()) == 0 && !line12());
 }
 
 void test_smc_tray() {
     printf("SMC DVD tray: state, eject button, TRAY_EJECT open / load, the drive's view; power, AV pack\n");
     auto s = std::make_unique<SmbusState>();
-    auto ide = std::make_unique<IdeState>();
-    s->smc.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
-    s->smc.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
+    auto ide = std::make_unique<AtaController>();
+    s->smc.disc_present = [](void* u) { return static_cast<AtaController*>(u)->dvd.disc_inserted(); };
+    s->smc.tray_moved   = [](void* u, bool open) { static_cast<AtaController*>(u)->dvd.set_tray(open); };
     s->smc.tray_user    = ide.get();
-    IdeDevice& dvd = ide->dvd;
+    AtaDevice& dvd = ide->dvd;
     uint8_t v = 0xFF;
-    auto reason = [&] { uint8_t r = 0xFF; smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &r); return r; };
+    auto reason = [&] { uint8_t r = 0xFF; smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_REASON, &r); return r; };
 
-    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
-    CHECK(v == smc::TRAY_NO_MEDIA);
-    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_NOT_READY &&
-          dvd.sense_asc == scsi::ASC_MEDIUM_NOT_PRESENT && dvd.sense_ascq == 0x01);   // tray closed
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_STATE, &v);
+    CHECK(v == chip::pic16lc_smc::TRAY_NO_MEDIA);
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == chip::ata::scsi::X_SENSE_NOT_READY &&
+          dvd.sense_asc == chip::ata::scsi::ASC_MEDIUM_NOT_PRESENT && dvd.sense_ascq == 0x01);   // tray closed
     static uint8_t disc[2048 * 64] = {};
     dvd.attach_disc(disc, sizeof disc);
-    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
-    CHECK(v == smc::TRAY_MEDIA);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_STATE, &v);
+    CHECK(v == chip::pic16lc_smc::TRAY_MEDIA);
     CHECK(dvd.atapi_need_media());
 
-    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 1);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::INTERRUPT_ENABLE, 1);
     // The eject button only reports; the tray stays closed.
     s->smc.press_eject();
-    CHECK(reason() == smc::REASON_TRAY_EJECT);
-    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
-    CHECK(v == smc::TRAY_MEDIA);
+    CHECK(reason() == chip::pic16lc_smc::REASON_TRAY_EJECT);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_STATE, &v);
+    CHECK(v == chip::pic16lc_smc::TRAY_MEDIA);
     // The kernel's answer: TRAY_EJECT 0 opens it.
-    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_OPEN);
-    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
-    CHECK(v == smc::TRAY_OPEN);
-    CHECK(reason() == smc::REASON_TRAY_OPENED);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_EJECT, chip::pic16lc_smc::EJECT_OPEN);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_STATE, &v);
+    CHECK(v == chip::pic16lc_smc::TRAY_OPEN);
+    CHECK(reason() == chip::pic16lc_smc::REASON_TRAY_OPENED);
     CHECK(!dvd.media_present());
-    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_NOT_READY && dvd.sense_ascq == 0x02);
-    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_OPEN);   // already open: no event
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == chip::ata::scsi::X_SENSE_NOT_READY && dvd.sense_ascq == 0x02);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_EJECT, chip::pic16lc_smc::EJECT_OPEN);   // already open: no event
     CHECK(reason() == 0);
     // TRAY_EJECT 1 closes it: the disc is detected, the drive reports the
     // change once.
-    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_LOAD);
-    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
-    CHECK(v == smc::TRAY_MEDIA);
-    CHECK(reason() == smc::REASON_TRAY_DETECTED);
-    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_UNIT_ATTENTION &&
-          dvd.sense_asc == scsi::ASC_MEDIUM_CHANGED);
+    smb_write(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_EJECT, chip::pic16lc_smc::EJECT_LOAD);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::TRAY_STATE, &v);
+    CHECK(v == chip::pic16lc_smc::TRAY_MEDIA);
+    CHECK(reason() == chip::pic16lc_smc::REASON_TRAY_DETECTED);
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == chip::ata::scsi::X_SENSE_UNIT_ATTENTION &&
+          dvd.sense_asc == chip::ata::scsi::ASC_MEDIUM_CHANGED);
     CHECK(dvd.atapi_need_media());
 
     s->smc.press_power();
-    CHECK(reason() == smc::REASON_SHUTDOWN);
-    smb_read(*s, smbus::DEV_SMC, smc::AV_PACK, &v);
-    CHECK(v == smc::AVPACK_HDTV);
-    s->smc.set_av_pack(smc::AVPACK_NONE);
-    CHECK(reason() == smc::REASON_NO_AV_PACK);
-    smb_read(*s, smbus::DEV_SMC, smc::AV_PACK, &v);
-    CHECK(v == smc::AVPACK_NONE);
-    s->smc.set_av_pack(smc::AVPACK_COMPOSITE);
-    CHECK(reason() == smc::REASON_NEW_AV_PACK);
+    CHECK(reason() == chip::pic16lc_smc::REASON_SHUTDOWN);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::AV_PACK, &v);
+    CHECK(v == chip::pic16lc_smc::AVPACK_HDTV);
+    s->smc.set_av_pack(chip::pic16lc_smc::AVPACK_NONE);
+    CHECK(reason() == chip::pic16lc_smc::REASON_NO_AV_PACK);
+    smb_read(*s, SmbusState::DEV_SMC, chip::pic16lc_smc::AV_PACK, &v);
+    CHECK(v == chip::pic16lc_smc::AVPACK_NONE);
+    s->smc.set_av_pack(chip::pic16lc_smc::AVPACK_COMPOSITE);
+    CHECK(reason() == chip::pic16lc_smc::REASON_NEW_AV_PACK);
 }
 
 void test_dma8237() {

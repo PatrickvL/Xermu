@@ -1,12 +1,12 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// ide.hpp — the MCPX IDE controller: two ATA channels, the hard disk as the
+// ata_controller.hpp — the MCPX IDE controller: two ATA channels, the hard disk as the
 // primary master (device 0) and the DVD drive (ATAPI) as the primary slave
 // (device 1), as on the console's single IDE cable (xemu attaches them the
 // same way); the secondary channel has no devices.  PIO and bus-master DMA
 // data transfer.
 //
-// Per channel (IdeBus): the task-file registers (0x1F0-0x1F7 / 0x170-0x177),
+// Per channel (AtaBus): the task-file registers (0x1F0-0x1F7 / 0x170-0x177),
 // the device control / alternate status port (0x3F6 / 0x376) and the
 // bus-master registers (BAR4, 0xFF60: primary +0, secondary +8).  As on the
 // ATA cable, writes to the task-file registers and the device control
@@ -23,39 +23,41 @@
 //
 // The devices: ata_device.hpp.
 // ---------------------------------------------------------------------------
-#include "ata_device.hpp"
-#include "chip_link.hpp"
+#include "chip/storage/ata/ata_device.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace chip {
+inline namespace storage {
+
 
 // A channel: the bus and its master and slave positions.
-struct IdeChannel {
-    IdeBus    bus;
-    IdeDevice dev[2];
+struct AtaChannel {
+    AtaBus    bus;
+    AtaDevice dev[2];
 
-    IdeChannel() {
+    AtaChannel() {
         for (uint8_t i = 0; i < 2; i++) {
             dev[i].bus = &bus;
             dev[i].index = i;
             bus.dev[i] = &dev[i];
         }
     }
-    IdeChannel(const IdeChannel&) = delete;
-    IdeChannel& operator=(const IdeChannel&) = delete;
+    AtaChannel(const AtaChannel&) = delete;
+    AtaChannel& operator=(const AtaChannel&) = delete;
 
     // The device that answers register reads: the selected one, or device 0
     // for an absent device 1.  Null: no device on the channel.
-    IdeDevice* responder() {
+    AtaDevice* responder() {
         if (dev[bus.sel].present) return &dev[bus.sel];
         return dev[0].present ? &dev[0] : nullptr;
     }
 
     // Device register write: every device latches it; DEV selects.
     void select(uint8_t v) {
-        for (auto& d : dev) d.regs[ide_tf::DEVICE] = v;
-        bus.sel = (v & ata_dev::DEV) ? 1 : 0;
+        for (auto& d : dev) d.regs[ata::tf::DEVICE] = v;
+        bus.sel = (v & ata::dev::DEV) ? 1 : 0;
         bus.update_irq();                  // INTRQ follows the selected device
     }
 
@@ -72,13 +74,13 @@ struct IdeChannel {
     }
 
     void command(uint8_t cmd) {
-        if (cmd == ata_cmd::EXEC_DIAGNOSTIC) { diagnostic(); return; }
-        IdeDevice& d = dev[bus.sel];
+        if (cmd == ata::cmd::EXEC_DIAGNOSTIC) { diagnostic(); return; }
+        AtaDevice& d = dev[bus.sel];
         if (d.present) d.command(cmd);     // absent device: ignored
     }
 
     void control(uint8_t v) {
-        const bool release = !(v & ata_ctl::SRST) && (dev[0].regs[ide_tf::ALT_CTL] & ata_ctl::SRST);
+        const bool release = !(v & ata::ctl::SRST) && (dev[0].regs[ata::tf::ALT_CTL] & ata::ctl::SRST);
         for (auto& d : dev) d.control(v);
         if (release) bus.sel = 0;
         bus.update_irq();
@@ -97,19 +99,19 @@ struct IdeChannel {
 
 // =========================== IDE State =====================================
 
-struct IdeState {
-    IdeChannel primary;
-    IdeChannel secondary;
-    IdeDevice& hdd = primary.dev[0];   // primary master
-    IdeDevice& dvd = primary.dev[1];   // primary slave
+struct AtaController {
+    AtaChannel primary;
+    AtaChannel secondary;
+    AtaDevice& hdd = primary.dev[0];   // primary master
+    AtaDevice& dvd = primary.dev[1];   // primary slave
 
-    IdeState(const IdeState&) = delete;
-    IdeState& operator=(const IdeState&) = delete;
-    ~IdeState() {
+    AtaController(const AtaController&) = delete;
+    AtaController& operator=(const AtaController&) = delete;
+    ~AtaController() {
         dvd.close_disc();
     }
 
-    IdeState() {
+    AtaController() {
         hdd.present = true;
         init_hdd_identify(hdd);
         dvd.present  = true;
@@ -125,23 +127,23 @@ struct IdeState {
     }
     // Guest RAM for bus-master DMA.
     void set_ram(GuestMemory mem) { primary.bus.mem = secondary.bus.mem = mem; }
-    // The drives' byte counts (IdeBus::activity).
-    void set_activity(void (*fn)(void*, IdeBus::Io, uint32_t), void* user) {
+    // The drives' byte counts (AtaBus::activity).
+    void set_activity(void (*fn)(void*, AtaBus::Io, uint32_t), void* user) {
         primary.bus.activity = secondary.bus.activity = fn;
         primary.bus.activity_user = secondary.bus.activity_user = user;
     }
     // The machine's tick rate, the unit of the drives' times.
     void set_tick_rate(uint64_t hz) {
-        for (IdeChannel* c : {&primary, &secondary})
-            for (IdeDevice& d : c->dev) d.hdd_mech.tick_hz = d.dvd_mech.tick_hz = hz;
+        for (AtaChannel* c : {&primary, &secondary})
+            for (AtaDevice& d : c->dev) d.hdd_mech.tick_hz = d.dvd_mech.tick_hz = hz;
     }
     // Pending GPU reads of a DMA destination run before it is overwritten
-    // (IdeBus::gpu_flush; Executor::gpu_flush_before_store).
+    // (AtaBus::gpu_flush; Executor::gpu_flush_before_store).
     void set_gpu_flush(void (*fn)(void*, uint32_t, uint32_t), void* user) {
         primary.bus.gpu_flush = secondary.bus.gpu_flush = fn;
         primary.bus.gpu_flush_user = secondary.bus.gpu_flush_user = user;
     }
-    // DMA bus time (IdeBus::dma_ticks): `user` is given per channel.
+    // DMA bus time (AtaBus::dma_ticks): `user` is given per channel.
     void set_dma_timing(const uint64_t* clock, uint64_t (*fn)(void*, int, uint8_t, uint32_t), void* primary_user,
                         void* secondary_user) {
         primary.bus.clock = secondary.bus.clock = clock;
@@ -155,7 +157,7 @@ struct IdeState {
         secondary.dma_tick(now);
     }
 
-    static void init_hdd_identify(IdeDevice& ch) {
+    static void init_hdd_identify(AtaDevice& ch) {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
         w[0]  = 0x0040;
@@ -165,7 +167,7 @@ struct IdeState {
         set_ata_string(w + 27, "XBOX HDD", 40);
         set_ata_string(w + 10, "0123456789", 20);
         set_ata_string(w + 23, "1.00", 8);
-        w[47] = 0x8000 | IdeDevice::MAX_MULTIPLE;
+        w[47] = 0x8000 | AtaDevice::MAX_MULTIPLE;
         w[49] = 0x0300;   // LBA, DMA
         w[53] = 0x0007;   // words 54-58, 64-70 and 88 valid
         w[54] = 16383;
@@ -180,7 +182,7 @@ struct IdeState {
         ch.refresh_identify();
     }
 
-    static void init_dvd_identify(IdeDevice& ch) {
+    static void init_dvd_identify(AtaDevice& ch) {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
         w[0]  = 0x8580;   // ATAPI, CD/DVD, removable, 12-byte packets
@@ -207,7 +209,7 @@ struct IdeState {
 
 // ========================== I/O Handlers ===================================
 
-inline IdeChannel* ide_decode_port(IdeState* ide, uint16_t port, int& reg) {
+inline AtaChannel* ide_decode_port(AtaController* ide, uint16_t port, int& reg) {
     if (port >= 0x1F0 && port <= 0x1F7)    { reg = port - 0x1F0; return &ide->primary; }
     if (port == 0x3F6)                     { reg = 8;            return &ide->primary; }
     if (port >= 0x170 && port <= 0x177)    { reg = port - 0x170; return &ide->secondary; }
@@ -217,9 +219,9 @@ inline IdeChannel* ide_decode_port(IdeState* ide, uint16_t port, int& reg) {
 
 inline uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
     int reg = 0;
-    IdeChannel* ch = ide_decode_port(static_cast<IdeState*>(user), port, reg);
+    AtaChannel* ch = ide_decode_port(static_cast<AtaController*>(user), port, reg);
     if (!ch) return 0xFF;
-    IdeDevice* d = ch->responder();
+    AtaDevice* d = ch->responder();
     if (!d) return 0x00;                   // no device on the channel
     const bool absent = !ch->dev[ch->bus.sel].present;   // device 0 answers for it
     switch (reg) {
@@ -233,10 +235,10 @@ inline uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
     case 7:
         if (absent) return 0x00;
         d->clear_irq();                    // reading STATUS acknowledges INTRQ
-        return d->regs[ide_tf::STAT_CMD];
+        return d->regs[ata::tf::STAT_CMD];
     case 8:
         if (absent) return 0x00;
-        return d->regs[ide_tf::STAT_CMD];
+        return d->regs[ata::tf::STAT_CMD];
     default:
         return d->regs[reg];
     }
@@ -244,10 +246,10 @@ inline uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
 
 inline void ide_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     int reg = 0;
-    IdeChannel* ch = ide_decode_port(static_cast<IdeState*>(user), port, reg);
+    AtaChannel* ch = ide_decode_port(static_cast<AtaController*>(user), port, reg);
     if (!ch || !ch->bus.any_present()) return;
     const uint8_t v = (uint8_t)val;
-    IdeDevice& d = ch->dev[ch->bus.sel];
+    AtaDevice& d = ch->dev[ch->bus.sel];
     switch (reg) {
     case 0:
         if (!d.present) break;
@@ -277,15 +279,15 @@ inline void ide_io_write(uint16_t port, uint32_t val, unsigned size, void* user)
 // Primary channel: offsets 0x00-0x07, Secondary: 0x08-0x0F.
 
 inline uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
-    auto* ide = static_cast<IdeState*>(user);
+    auto* ide = static_cast<AtaController*>(user);
     uint32_t off = port & 0x0F;
-    IdeBus& bm = ((off < 8) ? ide->primary : ide->secondary).bus;
+    AtaBus& bm = ((off < 8) ? ide->primary : ide->secondary).bus;
     uint32_t reg = off & 0x07;
 
     switch (reg) {
-    case ide_bm::CMD:    return bm.bm_cmd;
-    case ide_bm::STATUS: return bm.bm_status;
-    case ide_bm::PRDT_ADDR:
+    case ata::bm::CMD:    return bm.bm_cmd;
+    case ata::bm::STATUS: return bm.bm_status;
+    case ata::bm::PRDT_ADDR:
         if (size >= 4) return bm.bm_prdt;
         return (uint8_t)(bm.bm_prdt >> ((off & 3) * 8));
     default: return 0;
@@ -293,31 +295,31 @@ inline uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
 }
 
 inline void ide_bm_write(uint16_t port, uint32_t val, unsigned size, void* user) {
-    auto* ide = static_cast<IdeState*>(user);
+    auto* ide = static_cast<AtaController*>(user);
     uint32_t off = port & 0x0F;
-    IdeChannel& ch = (off < 8) ? ide->primary : ide->secondary;
-    IdeBus& bm = ch.bus;
+    AtaChannel& ch = (off < 8) ? ide->primary : ide->secondary;
+    AtaBus& bm = ch.bus;
     uint32_t reg = off & 0x07;
 
     switch (reg) {
-    case ide_bm::CMD: {
+    case ata::bm::CMD: {
         const uint8_t old = bm.bm_cmd;
         bm.bm_cmd = (uint8_t)(val & 0x09);  // only bits 0,3 writable
-        if (!(val & ide_bm::CMD_START))
-            bm.bm_status &= ~ide_bm::STAT_ACTIVE;  // stop clears active
-        else if (!(old & ide_bm::CMD_START))
+        if (!(val & ata::bm::CMD_START))
+            bm.bm_status &= ~ata::bm::STAT_ACTIVE;  // stop clears active
+        else if (!(old & ata::bm::CMD_START))
             ch.try_dma();                    // a DMA command may be waiting
         break;
     }
-    case ide_bm::STATUS: {
+    case ata::bm::STATUS: {
         // Bits 1,2 are W1C; bits 5,6 are writable (DMA capable); bit 0 read-only.
-        uint8_t w1c = (uint8_t)(val & (ide_bm::STAT_ERROR | ide_bm::STAT_IRQ));
+        uint8_t w1c = (uint8_t)(val & (ata::bm::STAT_ERROR | ata::bm::STAT_IRQ));
         bm.bm_status &= ~w1c;
-        constexpr uint8_t dma_cap = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
+        constexpr uint8_t dma_cap = ata::bm::STAT_DMA0_CAP | ata::bm::STAT_DMA1_CAP;
         bm.bm_status = (bm.bm_status & ~dma_cap) | (uint8_t)(val & dma_cap);
         break;
     }
-    case ide_bm::PRDT_ADDR:
+    case ata::bm::PRDT_ADDR:
         if (size >= 4) {
             bm.bm_prdt = val & 0xFFFFFFFC;  // must be dword-aligned
         }
@@ -325,4 +327,5 @@ inline void ide_bm_write(uint16_t port, uint32_t val, unsigned size, void* user)
     }
 }
 
-} // namespace xbox
+} // namespace storage
+} // namespace chip

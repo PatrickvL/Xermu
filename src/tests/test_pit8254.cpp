@@ -1,11 +1,11 @@
-// test_pit8254.cpp — the 8254 PIT (src/xbox/pit.hpp) clock by clock: the
+// test_pit8254.cpp — the 8254 PIT (src/chip/io/i8254.hpp) clock by clock: the
 // count loaded on the next clock, modes 0-5 and the 6/7 aliases, gate
 // effects, the count latch, the read-back command, BCD counting, port 0x61
 // (channel 2 gate and OUT), IRQ 0 on OUT 0's rising edges, and the fast
 // path (advancing many clocks at once) against clocking one at a time.
 #include "xbox/misc_io.hpp"
 #include "xbox/chips.hpp"
-#include "xbox/pic.hpp"
+#include "chip/io/i8259.hpp"
 
 #include <cstdio>
 
@@ -241,14 +241,14 @@ static uint32_t rnd(uint32_t n) {
     g_rng = g_rng * 6364136223846793005ull + 1442695040888963407ull;
     return uint32_t((g_rng >> 33) % n);
 }
-static bool same(const PitChannel& a, const PitChannel& b) {
+static bool same(const I8254Channel& a, const I8254Channel& b) {
     return a.ce == b.ce && a.out == b.out && a.st == b.st && a.null_count == b.null_count &&
            a.strobe == b.strobe && a.load_out == b.load_out && a.rises == b.rises && a.cr == b.cr;
 }
 static void fast_path_matches_single_clocks() {
     int mismatches = 0;
     for (int seed = 0; seed < 400 && mismatches < 5; ++seed) {
-        PitChannel a, b;
+        I8254Channel a, b;
         for (int op = 0; op < 60; ++op) {
             switch (rnd(4)) {
             case 0: {

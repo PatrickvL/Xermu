@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // input_map.hpp — host input (keyboard, mouse, gamepads) to the emulated
-// Xbox controller (xbox::XboxPadInput).
+// Xbox controller (device::usb::XboxPadInput).
 //
 // No SDL here: the frontend fills HostKbm / HostPad from its events (keys
 // by SDL scancode name, mouse buttons by SDL button number, gamepad buttons
@@ -15,7 +15,7 @@
 // gamepad axes pass through; mouse motion deflects by its speed.
 // ---------------------------------------------------------------------------
 
-#include "xbox/xid_gamepad.hpp"
+#include "devices/usb/xid_gamepad.hpp"
 
 #include <array>
 #include <cstdint>
@@ -124,7 +124,7 @@ class PadMapper {
 public:
     void reset() { smoothed_ = {}; }
     void update(const Bindings& b, const InputTuning& tune, const HostKbm* kbm, const HostPad* pad,
-                float dt, xbox::XboxPadInput& out);
+                float dt, device::usb::XboxPadInput& out);
 private:
     std::array<float, 4> smoothed_ = {};   // keyboard/mouse part of LX, LY, RX, RY
 };

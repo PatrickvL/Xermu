@@ -16,12 +16,14 @@
 // IRQ 0-2, 8 and 13 are always edge triggered.
 //
 // Other chips reach it only through IrqLine (chip_link.hpp): irq_line(n).
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace io {
 
-struct Pic8259 {
+
+struct I8259 {
     uint8_t irr         = 0;
     uint8_t imr         = 0xFF;
     uint8_t isr         = 0;
@@ -133,7 +135,7 @@ struct Pic8259 {
 struct PicPair {
     // On the Xbox a function of the MCPX, 8259A compatible.
     static constexpr ChipInfo INFO = {"8259A", "Intel", "8259A PIC pair"};
-    Pic8259 master, slave;
+    I8259 master, slave;
 
     PicPair() {
         master.elcr_mask = 0xF8;
@@ -222,4 +224,5 @@ inline uint8_t pic_irq_ack(void* user) {
     return static_cast<PicPair*>(user)->ack();
 }
 
-} // namespace xbox
+} // namespace io
+} // namespace chip

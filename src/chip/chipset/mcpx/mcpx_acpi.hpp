@@ -40,11 +40,14 @@
 // with EXTSMI enabled, so a kernel that does not write them still takes
 // the interrupt.  The power-on values have not been measured on a console.  PM1 events (TMR_STS with TMR_EN) do not raise the SCI: the
 // timer's overflow is only latched lazily.
-#include "chip_link.hpp"
+#include "chip/chip_link.hpp"
 
 #include <cstdint>
 
-namespace xbox {
+namespace chip {
+inline namespace chipset {
+inline namespace mcpx {
+
 
 // Byte-wise access into a little-endian 16-bit register.
 inline uint32_t acpi_reg16_read(uint16_t reg, uint16_t port, unsigned size) {
@@ -168,4 +171,6 @@ struct McpxAcpi {
     }
 };
 
-} // namespace xbox
+} // namespace mcpx
+} // namespace chipset
+} // namespace chip

@@ -9,11 +9,11 @@ Nothing here is implemented yet unless the phase table says so.
 
 ## Where the chips stand
 
-Each device is a header-only state struct in `src/xbox/`: `PicPair`,
-`PitState`, `CmosState`, `SmbusState`, `IdeState`, `UsbOhci`, `Ac97State`,
+Before phase 1 each device was a header-only state struct in `src/xbox/`: `PicPair`,
+`PitState`, `CmosState`, `SmbusState`, `AtaController`, `UsbOhci`, `Ac97State`,
 `ApuState`, `Nv2aState`, `NvNetState`, `FlashState`, `AcpiState` and the rest.
-None of them refers to the machine object (`XboxSystem`); `XboxHardware` in
-`src/xbox/setup.hpp` composes them by hand. Their links to the outside are
+None of them referred to the machine object (`XboxSystem`); `XboxHardware` in
+`src/xbox/setup.hpp` composes them by hand. Their links to the outside were
 already small:
 
 - interrupts: `using IrqCallback = void(*)(void* user, bool level)` plus a
@@ -21,27 +21,29 @@ already small:
 - guest memory: a raw `uint8_t*` and a size, for DMA;
 - registers: each chip's own read/write functions, routed by the machine.
 
-What still ties them to the Xbox:
+What tied them to the Xbox, and what phase 1 changed:
 
-| Coupling | Where | Effect |
-|---|---|---|
-| Xbox address constants | `address_map.hpp`, inside ac97, apu, nv2a, flash, pci | bases fixed at compile time |
-| One device clock and event queue | `device_clock.hpp`, `device_events.hpp` (pit, acpi, ac97, nv2a, …) | a chip assumes Xermu's tick rate |
-| Chip-to-chip includes | pit, cmos, smbus, acpi include `pic.hpp`; misc_io includes `pit.hpp` | the PIC type instead of an interrupt line |
-| Host services | ide: vfs/disc, drive_mechanics, io_activity; apu: audio_sink, surround_tap; `cpu/log.hpp` | Xermu's disc, audio and log layers pulled in |
-| No common interface | each chip's own read/write/reset signatures | no uniform reset, save state, debug view or registry |
-| NV2A and the renderer | `Nv2aState`, PGRAPH, render thread, state slots, texture cache; the executor's halt sync | the largest, most Xbox-specific knot |
+| Coupling | Where | Effect | After phase 1 |
+|---|---|---|---|
+| Xbox address constants | `address_map.hpp`, inside ac97, apu, nv2a, flash, pci | bases fixed at compile time | gone from the generic chips (they decode offsets); apu, nv2a, pci open |
+| One device clock and event queue | `device_clock.hpp`, `device_events.hpp` (pit, acpi, ac97, nv2a, …) | a chip assumes Xermu's tick rate | the generic chips take a `Clock` template parameter or a rate; apu, nv2a open |
+| Chip-to-chip includes | pit, cmos, smbus, acpi include `pic.hpp`; misc_io includes `pit.hpp` | the PIC type instead of an interrupt line | `IrqLine`; no chip includes another chip's type |
+| Host services | ide: vfs/disc, drive_mechanics, io_activity; apu: audio_sink, surround_tap; `cpu/log.hpp` | Xermu's disc, audio and log layers pulled in | AC'97 audio through a Host policy, IDE activity through a callback; ide keeps `vfs/disc` and all keep `cpu/log.hpp` (the logging hook); apu open |
+| No common interface | each chip's own read/write/reset signatures | no uniform reset, save state, debug view or registry | `ChipInfo` per chip and static handlers; reset, save state and registry are phase 2 |
+| NV2A and the renderer | `Nv2aState`, PGRAPH, render thread, state slots, texture cache; the executor's halt sync | the largest, most Xbox-specific knot | open |
 
 ## Phase 1 per chip
 
-The shared links are in `src/xbox/chip_link.hpp` (`IrqLine`, `ChipInfo`);
-`src/xbox/chips.hpp` instantiates the chip templates with the Xbox's device
-clock (`DeviceClockRef`, `device_clock.hpp`).
+The shared links are in `src/chip/chip_link.hpp` (`IrqLine`, `GuestMemory`,
+`ChipInfo`); `src/xbox/chips.hpp` instantiates the chip templates with the
+Xbox's device clock (`DeviceClockRef`, `device_clock.hpp`) and audio host.
+The files are named in the table as they were when each chip was done; the
+layout below gives their places now.
 
 | Chip | File | Decoupled | State |
 |---|---|---|---|
 | 8259A PIC pair | `pic.hpp` | no Xbox includes; other chips reach it through `irq_line(n)`; `ChipInfo` | done |
-| 8254 PIT | `pit.hpp` | `Pit8254<Clock>`: `IrqLine` for OUT 0 instead of `pic.hpp`; its 1.125 MHz input through the machine's `Clock`, no `device_clock.hpp`; registers by offset (`port & 3`) | done |
+| 8254 PIT | `pit.hpp` | `I8254<Clock>`: `IrqLine` for OUT 0 instead of `pic.hpp`; its 1.125 MHz input through the machine's `Clock`, no `device_clock.hpp`; registers by offset (`port & 3`) | done |
 | MC146818A RTC/CMOS | `cmos.hpp` | `IrqLine` instead of `pic.hpp` (raised by `tick()` and register writes, lowered by reading C); clock given as tick count and rate; ports by offset | done |
 | 16550A UART | `uart.hpp` | COM1 base moved to the machine; `ChipInfo`; output to a sink or the log (cold) | done |
 | Flash (SST49LF040-compatible) | `flash.hpp` | no `address_map.hpp`: decodes the low address bits; the MCPX boot ROM overlay (an MCPX part, not the flash's) moved to the machine (`McpxRom`, `bios_read`) | done |
@@ -51,7 +53,70 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 | IDE (ATA/ATAPI), drive mechanics | `ide.hpp`, `drive_mechanics.hpp` | `IrqLine` per channel (IRQ 14/15 chosen by the machine) and `GuestMemory`; activity counters through a callback (the machine feeds `io_activity`), no `io_activity.hpp`; the drives' tick rate set by the machine, not 716 kHz constants; disc images stay on `vfs` (not Xbox code) | done |
 | AC'97 (ACI) and codec | `ac97.hpp`, `ac97_codec.hpp` | `Ac97Controller<Clock, Host>`: `IrqLine` (IRQ 6 chosen by the machine), `GuestMemory`; the host side (audio sink type, default sink, output tap and its notices) is a Host policy (`XboxAudioHost` in `chips.hpp`), so no `audio_sink.hpp`/`surround_tap.hpp` include; the codec's mixer registers are their own `Ac97Codec`; handlers decode offsets, no `ACI_*` constants | done |
 | SMBus devices split | `mcpx_smbus.hpp`, `pic16lc_smc.hpp`, `at24c02.hpp`, `adm1032.hpp`, `tv_encoder.hpp` + `tv_encoder_traits.hpp` | the controller is `McpxSmbus<Bus>`; each device is its own struct with register-level methods; the Xbox board (`smbus.hpp`: `XboxSmbusDevices`) composes them and maps the protocols; the built-in EEPROM image moved to `XboxEeprom::init_default` (one checksum function instead of two) | done |
-| Splits for the layout | `flash.hpp` + `lpc_flash_traits.hpp`, `cmos.hpp`, `usb_hub.hpp`, `ata_device.hpp` | `LpcFlash<Part>` with one trait per flash part (`Sst49lf040`); `Mc146818<Bank>` with the MCPX's extended bank as a trait (`McpxCmosBank`); `UsbHub` in its own header; the ATA device (with `IdeBus`, which its bus-master DMA runs on) apart from the controller (`IdeChannel`, `IdeState`) | done |
+| Splits for the layout | `flash.hpp` + `lpc_flash_traits.hpp`, `cmos.hpp`, `usb_hub.hpp`, `ata_device.hpp` | `LpcFlash<Part>` with one trait per flash part (`Sst49lf040`); `Mc146818<Bank>` with the MCPX's extended bank as a trait (`McpxCmosBank`); `UsbHub` in its own header; the ATA device (with `AtaBus`, which its bus-master DMA runs on) apart from the controller (`AtaChannel`, `AtaController`) | done |
+
+## Layout
+
+`src/chip/` holds the generic chips (namespaces: see Naming), one CMake INTERFACE
+target per folder (`chip_io`, `chip_bus_smbus`, …). The `chip_headers`
+target compiles each header on its own, and CMake stops if one includes
+`src/xbox`. A part is named only where code comments or data sheets confirm
+it.
+
+```
+src/chip/
+  chip_link.hpp                IrqLine, GuestMemory, ChipInfo
+  mcu/pic16lc_smc.hpp          Pic16lcSmc: the Xbox SMC (PIC16LC, SMBus 0x10)
+  io/i8259.hpp                 I8259; PicPair: two cascaded
+  io/i8254.hpp                 I8254<Clock>
+  io/mc146818.hpp              Mc146818<Bank>, the extended bank as a trait
+  io/ns16550.hpp               Ns16550 (16550A UART)
+  io/adm1032.hpp               Adm1032 temperature sensor (SMBus 0x4C)
+  bus/smbus/mcpx_smbus.hpp     McpxSmbus<Bus>
+  bus/usb/ohci/ohci.hpp        Ohci<Clock>
+  memory/at24c02.hpp           At24c02: 24C02-class serial EEPROM
+  memory/lpc_flash/            LpcFlash<Part>, one trait per flash part
+  sound/ac97/                  Ac97Controller<Clock, Host>, Ac97Codec
+  storage/ata/                 ata_controller.hpp (AtaChannel, AtaController),
+                               ata_device.hpp (AtaBus, AtaDevice), drive_mechanics.hpp
+  video/tv_encoder/            TvEncoder; CX25871, FS454, Xcalibur traits
+  chipset/mcpx/mcpx_acpi.hpp   McpxAcpi<Clock>
+src/devices/usb/
+  usb_device.hpp, usb_hub.hpp (Hub), xid_gamepad.hpp (XidGamepad, XboxController)
+```
+
+`AtaBus` sits with the device, not the controller, because the device runs
+the bus-master DMA on it. Not created yet (no empty folders):
+
+- later: `cpu/famx86`, `dsp/dsp563xx`, `bus/pci`, `sound/mcpx_apu`,
+  `network/nvnet`, `gpu/famnv`, `chipset/mcpx` composing the MCPX's
+  functions; `devices/usb/xbox_memory_unit.hpp`;
+- future: `io/i8042`, `io/i8237`, `io/ioapic`, `io/hpet`, `bus/lpc`, `bus/isa`,
+  `storage/wd_fdc`, `network/ne2000`, `network/rtl8139`, `gpu/voodoo`,
+  `gpu/s3`, `video/vga`, `chipset/nforce`, `chipset/piix`.
+
+`src/xbox/` keeps the machine: `setup.hpp`, `address_map.hpp`, `chips.hpp`,
+`smbus.hpp` (the board's SMBus devices), `eeprom.hpp` (the Xbox's EEPROM
+layout and crypto on top of the 24C02), boot, `hle/`, `kernel/` and the
+threads.
+
+## Naming
+
+Namespaces follow the folder paths:
+
+| Level | Namespace | Kind | Why |
+|---|---|---|---|
+| Catalog root | `chip`, `device` | regular | the catalog's own names, apart from any machine's |
+| Category (`io`, `mcu`, `bus`, `memory`, `sound`, `storage`, `video`, `chipset`; later `cpu`, `dsp`, `network`, `gpu`) | `chip::io`, … | inline | `chip::io::I8254` and the short `chip::I8254` both work; a clash of two short names is a compile error, which keeps them unique |
+| Grouping sub-folder (`bus/smbus`, `bus/usb`, `video/tv_encoder`, `chipset/mcpx`) | `chip::bus::usb`, … | inline | grouping only: `chip::bus::usb::Ohci` is `chip::Ohci` |
+| Family folder or chip with constant groups (`ata`, `lpc_flash`, `ohci`, `ac97`, `mcpx_smbus`, `pic16lc_smc`, `adm1032`; later `famnv`) | `chip::ata::cmd`, `chip::lpc_flash::cmd`, … | regular | the family stays in the constant's name; the chip class sits in the category, so `chip::AtaController` and `chip::ata::cmd` both hold |
+| Device bus | `device::usb` | regular | the bus stays in the name: `device::usb::Hub`, `device::usb::XidGamepad`, `device::usb::XboxController`, `device::usb::UsbDevice` |
+| Machine | `xbox` | regular | `xbox/xbox_parts.hpp` holds using-declarations for the chips and devices the machine uses; `xbox/chips.hpp` keeps aliases only for the templates bound to the Xbox (`PitState`, `CmosState`, `FlashState`, `AcpiState`, `OhciState`, `Ac97State`, `SmbusState`) |
+
+- A chip's class is named as its file: `I8254` (i8254.hpp), `I8259` and `PicPair`, `Mc146818`, `Ns16550`, `At24c02`, `LpcFlash`, `Ohci`, `AtaController`, `AtaDevice`, `Ac97Controller`, `Ac97Codec`, `McpxSmbus`, `McpxAcpi`, `Adm1032`, `TvEncoder`, `Pic16lcSmc`. Variant traits are named after the part: `Sst49lf040`, `Cx25871`, `Fs454`, `Xcalibur`, `McpxCmosBank`.
+- Shared links sit at the root: `chip::IrqLine`, `chip::GuestMemory`, `chip::ChipInfo`.
+- No namespace aliases or using-directives at header top level; in .cpp files and function scope, `namespace ata = chip::ata;` is fine.
+- Phase 2 decides whether cermu adopts `chip` or Xermu aliases it away, and moves the machine to `systems { inline namespace microsoft { namespace xbox` (so `systems::xbox` works) with the `src/systems/microsoft/xbox/` move.
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 
@@ -59,7 +124,7 @@ No change may make Xermu slower. Register accesses, the push-buffer parser,
 DMA and the interrupt lines therefore never go through a virtual call.
 
 1. **Chips are templates on traits and a host policy.**
-   `template<const PitTraits& T, class Host> struct Pit8254`. The traits are a
+   `template<const PitTraits& T, class Host> struct I8254`. The traits are a
    `constexpr` struct per variant, as cermu's chip families use them (for
    example `CRTCTraits`); `if constexpr` selects the variant's code. `Host`
    supplies RAM, interrupt lines, events and logging as inline functions. The
@@ -108,8 +173,8 @@ local VRAM, and the wider use Windows drivers make of the chip. NV04/NV10
 
 | Phase | Work | State |
 |---|---|---|
-| 1 | Decouple inside Xermu (rules 1-8): the generic PC parts first (8259 PIC, 8254 PIT, MC146818 CMOS, 16550 UART, EEPROM, flash, SMBus, AC'97, OHCI USB, IDE), then the DSP56300, the APU and the NV2A | in progress |
-| 2 | Adopt cermu's frame: `ChipBase`, registries, system registry, session, config; chips move into cermu's catalog layout, Xermu builds against it | planned |
+| 1 | Decouple inside Xermu (rules 1-8): the generic PC parts first (8259 PIC, 8254 PIT, MC146818 CMOS, 16550 UART, EEPROM, flash, SMBus, AC'97, OHCI USB, IDE), then the DSP56300, the APU and the NV2A | generic parts done, in `src/chip`; DSP56300, APU, NV2A open |
+| 2 | Adopt cermu's frame: `ChipBase`, registries, system registry, session, config; chips move into cermu's catalog layout, Xermu builds against it. The machine moves too: `src/xbox` to `src/systems/microsoft/xbox/` (`setup.hpp` to `xbox_system.hpp`, `address_map.hpp` to `xbox_constants.hpp`); Chihiro in `systems/arcade/sega/chihiro`, PCs in `systems/pc/` | planned |
 | 3 | Two tiers of chips: cycle/pin-level (cermu today) and transaction-level (sized reads/writes, DMA bursts; Xermu today); cermu's bus-cycle interface gains the second form | planned |
 | 4 | An x86 CPU family (`famx86`) from Xermu's JIT core, already a library ([cpu-library.md](cpu-library.md)), with traits for i386, i486, Pentium and P6; a PC needs complete real mode, V86 and the paging and FPU variants (untested today) | planned |
 | 5 | New systems from the catalog: Chihiro, then a PC of the era (adds 8237 DMA, 8042, VGA, ISA/PCI, floppy, `famnv` variants), x86 arcade boards | planned |

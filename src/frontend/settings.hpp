@@ -24,7 +24,7 @@ namespace frontend {
 
 // AV packs (the cable in the console's AV port) by their settings names, in
 // the order the settings offer them; the SMC's AV_PACK values (smbus.hpp's
-// smc::AVPACK_*).
+// chip::pic16lc_smc::AVPACK_*).
 struct AvPackChoice { const char* id; const char* label; uint8_t smc; };
 inline constexpr AvPackChoice kAvPacks[] = {
     {"hdtv", "HDTV (component)", 0x01},
@@ -164,7 +164,7 @@ struct Settings {
     int  audio_mode = 0;
 
     // Input
-    std::array<std::string, xbox::XBOX_PAD_PORTS> ports = {"auto", "auto", "auto", "auto"};
+    std::array<std::string, device::usb::XBOX_PAD_PORTS> ports = {"auto", "auto", "auto", "auto"};
     Bindings    bindings = Bindings::defaults();
     InputTuning tuning;
     Hotkeys     hotkeys;

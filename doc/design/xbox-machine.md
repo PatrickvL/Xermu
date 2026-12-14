@@ -237,7 +237,7 @@ initialization and operation:
   nboxkrnl set the bits of LevelSensitive interrupts (D3D's NV2A IRQ 3);
   nboxkrnl's CMOS IRQ 8 stays edge (masked).  The HLE does not use the
   PIC: it calls ISRs from device state (`line_pending`, bootstrap.hpp).
-- **Integration**: `PicPair` struct in `src/xbox/pic.hpp`, wired to executor via
+- **Integration**: `PicPair` struct in `src/chip/io/i8259.hpp`, wired to executor via
   `irq_check`/`irq_ack` function pointers.  Devices call `pic.raise_irq(N)`
   and `pic.lower_irq(N)` to drive lines.  Test-only I/O port 0xEB triggers
   IRQs for testing; `test_pic8259` covers edge against level, a line held
@@ -272,7 +272,7 @@ Remaining devices:
 **IDE Controller (ATA)** ✅ DONE
 
 Dual-channel ATA controller (PCI Bus 0, Dev 9) with standard I/O ports
-(`src/xbox/ide.hpp`):
+(`src/chip/storage/ata/ata_controller.hpp`):
 
 - **Primary channel** (HDD): 0x1F0–0x1F7 (task file), 0x3F6 (control/alt status), IRQ 14
 - **Secondary channel** (DVD): 0x170–0x177 (task file), 0x376 (control/alt status), IRQ 15
@@ -586,7 +586,7 @@ Headless tools use the environment variables.
 
 **Flash ROM / MCPX Boot ROM** ✅ DONE
 
-Implemented in `src/xbox/flash.hpp`:
+Implemented in `src/chip/memory/lpc_flash/lpc_flash.hpp`:
 
 - **Flash ROM** (1 MB at PA `0xF0000000`, aliased at `0xFF000000`):
   read-only MMIO region containing the BIOS image.  Initialized to `0xFF`
@@ -611,7 +611,7 @@ the flash base and BIOS shadow regions verify the default `0xFF` fill.
 **ACPI GPIO: the TV encoder's field** ✅
 
 Port 0x80C0 bit 5 is the encoder's field pin: it changes at every NV2A
-vblank and holds between them (`acpi.hpp`, the NV2A's `vblank_count`).
+vblank and holds between them (`mcpx_acpi.hpp`, the NV2A's `vblank_count`).
 D3D's vblank handler reads it for `D3DDevice_GetDisplayFieldStatus` (the
 field is the bit inverted), and XMV playback starts its clock only on an
 even field, so a constant level stalls every movie (AMF Bowling 2004 plays

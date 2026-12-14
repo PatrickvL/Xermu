@@ -5,11 +5,10 @@
 #include <cstdint>
 #include <cstring>
 
-namespace xbox {
+namespace device::usb {
 
 // ========================= USB device model ================================
 
-namespace usb {
 // bmRequestType parts
 static constexpr uint8_t DIR_IN = 0x80;
 static constexpr uint8_t TYPE_MASK = 0x60, TYPE_STANDARD = 0x00, TYPE_CLASS = 0x20, TYPE_VENDOR = 0x40;
@@ -19,7 +18,6 @@ static constexpr uint8_t GET_STATUS = 0, CLEAR_FEATURE = 1, SET_FEATURE = 3, SET
                          GET_DESCRIPTOR = 6, SET_DESCRIPTOR = 7, GET_CONFIGURATION = 8,
                          SET_CONFIGURATION = 9, GET_INTERFACE = 10, SET_INTERFACE = 11;
 static constexpr uint8_t DT_DEVICE = 1, DT_CONFIG = 2, DT_STRING = 3, DT_HUB = 0x29, DT_XID = 0x42;
-} // namespace usb
 
 // Result of a token sent to a device.
 enum class UsbStatus { ack, nak, stall };
@@ -183,4 +181,4 @@ inline int UsbDevice::control(const uint8_t s[8], uint8_t* data, int len) {
     }
 }
 
-} // namespace xbox
+} // namespace device::usb
