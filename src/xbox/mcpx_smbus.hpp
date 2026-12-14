@@ -1,0 +1,127 @@
+#pragma once
+// mcpx_smbus.hpp — the MCPX SMBus host controller (AMD-756 style
+// registers at port & 0xF).
+//
+// A cycle runs on a write of CONTROL with the start bit: the device at the
+// address register answers (the Bus policy: ack) or the cycle ends with a
+// protocol error (status bit 2) instead of the done bit, as xemu's
+// controller reports a NACK.  `empty_bus`: a controller with no devices
+// behind it (every cycle a protocol error).
+//
+// The interrupt (`irq`) is raised at the end of a cycle only with the
+// interrupt enable bit (GE_HCYC_EN) set in the control register: nboxkrnl's
+// HAL sets it and waits for the interrupt, oxkrnl polls the status without
+// it.
+//
+// Bus (the devices behind the controller; McpxSmbus derives from it):
+//   bool ack(uint8_t addr) const    a device answers at the 7-bit address
+//   int transact(SmbusCycle& c)     runs the cycle on it; a block read
+//                                   fills c.block and returns its length,
+//                                   anything else returns -1
+#include "chip_link.hpp"
+#include <cstdint>
+
+namespace xbox {
+
+// ======================== SMBus Register Offsets ===========================
+// Port-relative offsets (port & 0xF).
+
+namespace smbus {
+static constexpr uint32_t STATUS  = 0x00;   // interrupt / completion status (W1C)
+static constexpr uint32_t CONTROL = 0x02;   // transaction trigger
+static constexpr uint32_t ADDRESS = 0x04;   // target device address + R/W bit
+static constexpr uint32_t DATA    = 0x06;   // data byte
+static constexpr uint32_t COMMAND = 0x08;   // SMBus command byte
+static constexpr uint32_t FIFO    = 0x09;   // block transfer FIFO
+
+// STATUS register bits
+static constexpr uint8_t  STAT_PRERR = 0x04; // protocol error: no acknowledge (W1C)
+static constexpr uint8_t  STAT_DONE = 0x10; // transaction complete (W1C)
+
+// CONTROL register bits
+static constexpr uint8_t  GE_SEND_RECV = 1;  // send / receive byte (no command)
+static constexpr uint8_t  GE_RW_BYTE  = 2;   // byte protocol
+static constexpr uint8_t  GE_RW_WORD  = 3;   // word protocol
+static constexpr uint8_t  GE_RW_BLOCK = 5;   // block protocol
+static constexpr uint8_t  GE_HOST_STC = 0x08; // start cycle
+static constexpr uint8_t  GE_HCYC_EN  = 0x10; // interrupt enable
+static constexpr uint8_t  PROTO_MASK  = 0x07; // low 3 bits = protocol
+} // namespace smbus
+
+// A cycle as the devices see it: address, protocol (smbus::GE_*),
+// direction, command byte and the data registers.
+struct SmbusCycle {
+    uint8_t addr, proto, cmd;
+    bool read;
+    uint8_t& lo;
+    uint8_t& hi;
+    uint8_t* block;   // a block read's bytes (up to 32)
+};
+
+template<class Bus>
+struct McpxSmbus : Bus {
+    static constexpr ChipInfo INFO = {"MCPX SMBus", "NVIDIA", "MCPX SMBus host controller"};
+    static constexpr uint32_t REG_COUNT = 16;
+    uint8_t regs[REG_COUNT] = {};
+
+    // FIFO buffer for block reads.
+    uint8_t fifo[32] = {};
+    int     fifo_pos = 0;
+    int     fifo_len = 0;
+
+    // The interrupt at the end of a cycle.
+    IrqLine irq;
+    // A host controller with no devices behind it.
+    bool empty_bus = false;
+
+    static uint32_t io_read(uint16_t port, unsigned size, void* user) {
+        auto* s = static_cast<McpxSmbus*>(user);
+        uint32_t r = port & 0xF;
+        if (r == smbus::FIFO) {
+            if (s->fifo_pos < s->fifo_len)
+                return s->fifo[s->fifo_pos++];
+            return 0;
+        }
+        if (r == smbus::DATA && size == 2) return s->regs[r] | uint32_t(s->regs[r + 1]) << 8;   // word data
+        return s->regs[r];
+    }
+
+    static void io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+        auto* s = static_cast<McpxSmbus*>(user);
+        uint32_t r = port & 0xF;
+        switch (r) {
+        case smbus::STATUS:
+            s->regs[r] &= ~(uint8_t)val;   // W1C
+            // Lower IRQ when status is cleared.
+            if (!(s->regs[r] & smbus::STAT_DONE))
+                s->irq.lower();
+            return;
+        case smbus::CONTROL:
+            // Only a write with the start bit runs a cycle (Linux's i2c-amd756
+            // writes the cycle type first, then reads it back and adds the
+            // start bit); the start bit itself does not stick.
+            s->regs[r] = (uint8_t)(val & ~smbus::GE_HOST_STC);
+            if (val & smbus::GE_HOST_STC) s->run_cycle(val);
+            return;
+        default:
+            s->regs[r] = (uint8_t)val;
+            if (r == smbus::DATA && size == 2) s->regs[r + 1] = (uint8_t)(val >> 8);   // word data
+            return;
+        }
+    }
+
+    void run_cycle(uint32_t control) {
+        SmbusCycle c{uint8_t(regs[smbus::ADDRESS] >> 1), uint8_t(control & smbus::PROTO_MASK), regs[smbus::COMMAND],
+                     (regs[smbus::ADDRESS] & 1) != 0, regs[smbus::DATA], regs[smbus::DATA + 1], fifo};
+        const bool present = !empty_bus && this->ack(c.addr);
+        regs[smbus::STATUS] |= present ? smbus::STAT_DONE : smbus::STAT_PRERR;
+        if (present) {
+            const int n = this->transact(c);
+            if (n >= 0) { fifo_pos = 0; fifo_len = n; }
+        }
+        // The end-of-cycle interrupt, when enabled.
+        if (control & smbus::GE_HCYC_EN) irq.raise();
+    }
+};
+
+} // namespace xbox

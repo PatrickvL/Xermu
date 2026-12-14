@@ -158,12 +158,12 @@ uint32_t vblanks_per_second(Machine& m) {
     return n;
 }
 
-uint32_t ee32(Machine& m, size_t off) { uint32_t v; std::memcpy(&v, m.hw->smbus.eeprom + off, 4); return v; }
+uint32_t ee32(Machine& m, size_t off) { uint32_t v; std::memcpy(&v, m.hw->smbus.eeprom.data + off, 4); return v; }
 
 // Conexant registers as oxkrnl programs them for a raster of htotal x
 // vtotal clocks at the TV line time line_ps over lines2 TV lines.
 void program_conexant(Machine& m, uint32_t htotal, uint32_t vtotal, uint64_t line_ps, uint32_t lines2) {
-    uint8_t* e = m.hw->smbus.encoder_regs;
+    uint8_t* e = m.hw->smbus.encoder.regs;
     const uint32_t h_clko = (2 * vtotal * htotal + lines2 / 2) / lines2;
     const uint64_t num = 12ull * h_clko * 65536ull * 1000000ull, den = line_ps * 27;
     const uint32_t ratio = uint32_t((num + den / 2) / den);
@@ -188,7 +188,7 @@ void test_video_standard() {
     {
         Machine m(xbox::VideoStandard::PalI);
         xbox::XboxEeprom ee;
-        std::memcpy(ee.raw, m.hw->smbus.eeprom, 256);
+        std::memcpy(ee.raw, m.hw->smbus.eeprom.data, 256);
         check(m.hw->video_standard == xbox::VideoStandard::PalI, "PAL-I: in effect");
         check(ee32(m, 0x58) == 0x00800300 && ee.factory_checksum_ok(), "PAL-I: EEPROM 0x58 = 0x00800300, factory checksum ok");
         check(!(ee32(m, 0x94) & 0x00400000), "PAL-I without PAL-60: VideoFlags bit clear");
@@ -222,7 +222,7 @@ void test_video_standard() {
     {
         Machine m(xbox::VideoStandard::PalI, true);
         xbox::XboxEeprom ee;
-        std::memcpy(ee.raw, m.hw->smbus.eeprom, 256);
+        std::memcpy(ee.raw, m.hw->smbus.eeprom.data, 256);
         check(m.hw->pal60 && (ee32(m, 0x94) & 0x00400000) && ee.user_checksum_ok(),
               "PAL-I + PAL-60: VideoFlags bit 0x00400000, user checksum ok");
     }

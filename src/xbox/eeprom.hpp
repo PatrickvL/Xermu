@@ -97,6 +97,36 @@ struct XboxEeprom {
         return true;
     }
 
+    // The built-in EEPROM (no user EEPROM imported): the layout of a real
+    // console's (xboxdevwiki "EEPROM"), with valid factory and user section
+    // checksums, and the defaults HLE's synthesised image has (XC_MAX_ALL):
+    // NTSC-M, game region North America, English, DVD region 1.
+    //   0x00-0x2B  security section: zero (no encryption; the game region
+    //              at 0x2C stays plain: 1 = North America)
+    //   0x30       factory checksum over 0x34-0x5F
+    //   0x34       serial [12], 0x40 MAC [6], 0x48 online key [16] (zero),
+    //   0x58       video standard (0x00400100 NTSC-M)
+    //   0x60       user checksum over 0x64-0xBF
+    //   0x90       language (1 English), 0x94 video flags, 0x98 audio flags
+    //              (0: stereo), 0x9C-0xA4 parental control (0: none),
+    //   0xBC       DVD region (1)
+    static void init_default(uint8_t image[SIZE]) {
+        memset(image, 0, SIZE);
+        image[GAME_REGION] = 0x01;                            // North America
+        memcpy(image + SERIAL, "000000000000", 12);
+        static const uint8_t mac[6] = { 0x00, 0x50, 0xF2, 0x00, 0x00, 0x01 };
+        memcpy(image + MAC, mac, 6);
+        put32(image + VIDEO_STANDARD, 0x00400100);            // NTSC-M
+        put32(image + 0x90, 1);                               // language: English
+        put32(image + 0xBC, 1);                               // DVD region 1
+        refresh_checksums(image);
+    }
+    // The factory and user section checksums.
+    static void refresh_checksums(uint8_t image[SIZE]) {
+        put32(image + FACTORY_CHECKSUM, checksum(image + SERIAL, 0x2C));
+        put32(image + USER, checksum(image + USER + 4, 0x5C));
+    }
+
     // Encrypt a plain security section in place (the inverse of
     // decrypt_security): the built-in EEPROM when a key is given, and test
     // images.
@@ -118,6 +148,7 @@ struct XboxEeprom {
     }
 
     static uint32_t get32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
+    static void put32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
 
     // Game regions (the EEPROM's and an XBE certificate's allowed set).
     static constexpr uint32_t REGION_NA = 1, REGION_JAPAN = 2, REGION_REST_OF_WORLD = 4;

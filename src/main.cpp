@@ -1530,7 +1530,7 @@ struct App {
             uint32_t vf = 0;
             if (boot_mode == xbox::BootMode::Hle && !sys.eeprom.imported) vf = sys.hle_heap.video_flags;
             else if (boot_mode == xbox::BootMode::Hle) memcpy(&vf, sys.eeprom.raw + xbox::XboxEeprom::USER + 0x34, 4);
-            else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom + xbox::XboxEeprom::USER + 0x34, 4);
+            else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom.data + xbox::XboxEeprom::USER + 0x34, 4);
             console_widescreen = ((vf >> 16) & uint32_t(frontend::kVideoFlagWidescreen)) != 0;
         }
         start_emu();
@@ -2197,7 +2197,7 @@ struct App {
     }
     void press_power() {
         if (!panel_live() || power.pending()) return;
-        post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_power(); });
+        post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.press_power(); });
         power.press(SDL_GetTicks());
         log("[ui] Power button");
     }
@@ -2238,7 +2238,7 @@ struct App {
         // powered_off): shut down -> the library; reset or power cycle (a
         // guest kernel's reboot) -> the title starts again, as the console
         // boots again.
-        const uint8_t request = sys.hw->smbus.smc_power_request.load(std::memory_order_acquire);
+        const uint8_t request = sys.hw->smbus.smc.power_request.load(std::memory_order_acquire);
         if (!(request & xbox::smc::POWER_SHUTDOWN) &&
             (request & (xbox::smc::POWER_RESET | xbox::smc::POWER_CYCLE)) && last.kind != Launch::Kind::None) {
             log("[ui] The console reset (SMC)");
@@ -2430,13 +2430,13 @@ struct App {
 // between time slices (EmuThread::post).
 bool App::FrontPanel::tray_open() const {
     if (!app->sys.hw) return false;
-    return std::atomic_ref<bool>(app->sys.hw->smbus.smc_tray_open).load(std::memory_order_relaxed);
+    return std::atomic_ref<bool>(app->sys.hw->smbus.smc.tray_open).load(std::memory_order_relaxed);
 }
 void App::FrontPanel::press_eject() {
     taken_ms.store(0, std::memory_order_release);
     app->post([this](xbox::XboxSystem& s) {
         if (!s.hw) return;
-        s.hw->smbus.press_eject();
+        s.hw->smbus.smc.press_eject();
         taken_ms.store(s.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND + 1, std::memory_order_release);
     });
 }
@@ -2685,7 +2685,7 @@ struct ScriptHost : frontend::UiScriptHost {
         }
         if (what == "avpack") {
             const unsigned want = unsigned(strtoul(arg.c_str(), nullptr, 16));
-            const unsigned now = app.sys.hw ? app.sys.hw->smbus.smc_av_pack : 0xFFu;
+            const unsigned now = app.sys.hw ? app.sys.hw->smbus.smc.av_pack : 0xFFu;
             detail = "AV pack " + std::to_string(now);
             return app.sys.hw && now == want;
         }
@@ -3432,7 +3432,7 @@ int main(int argc, char** argv) {
                                          : app.settings.network_nat) ||
                         xbox::online_session_active();
         ui.no_av_pack = app.state != AppState::Menu && app.sys.hw &&
-                        app.sys.hw->smbus.smc_av_pack == xbox::smc::AVPACK_NONE;
+                        app.sys.hw->smbus.smc.av_pack == xbox::smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;
@@ -3561,7 +3561,7 @@ int main(int argc, char** argv) {
             // A cable swap: the SMC reports it; the title keeps its mode.
             const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);
             const uint8_t smc = frontend::kAvPacks[pack].smc;
-            app.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.set_av_pack(smc); });
+            app.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
             ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
         }
         if (act.cancel_unpack) app.cancel_unpack();

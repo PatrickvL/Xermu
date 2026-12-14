@@ -161,37 +161,37 @@ static bool test_eeprom_defaults() {
     bool ok = true;
 
     // Game region (0x2C) = NTSC-NA
-    if (smbus.eeprom[0x2C] != 0x01) {
+    if (smbus.eeprom.data[0x2C] != 0x01) {
         printf("  eeprom[0x2C] (game region) = 0x%02X (expected 0x01)\n",
-               smbus.eeprom[0x2C]);
+               smbus.eeprom.data[0x2C]);
         ok = false;
     }
 
     // Video standard (0x58-0x5B) = NTSC-M (0x00400100)
-    if (smbus.eeprom[0x58] != 0x00 || smbus.eeprom[0x59] != 0x01 ||
-        smbus.eeprom[0x5A] != 0x40 || smbus.eeprom[0x5B] != 0x00) {
+    if (smbus.eeprom.data[0x58] != 0x00 || smbus.eeprom.data[0x59] != 0x01 ||
+        smbus.eeprom.data[0x5A] != 0x40 || smbus.eeprom.data[0x5B] != 0x00) {
         printf("  eeprom[0x58..0x5B] (video) = %02X %02X %02X %02X (expected 00 01 40 00)\n",
-               smbus.eeprom[0x58], smbus.eeprom[0x59],
-               smbus.eeprom[0x5A], smbus.eeprom[0x5B]);
+               smbus.eeprom.data[0x58], smbus.eeprom.data[0x59],
+               smbus.eeprom.data[0x5A], smbus.eeprom.data[0x5B]);
         ok = false;
     }
 
     // Language (0x90, user section) = English
-    if (smbus.eeprom[0x90] != 0x01) {
-        printf("  eeprom[0x90] (language) = 0x%02X (expected 0x01)\n", smbus.eeprom[0x90]);
+    if (smbus.eeprom.data[0x90] != 0x01) {
+        printf("  eeprom[0x90] (language) = 0x%02X (expected 0x01)\n", smbus.eeprom.data[0x90]);
         ok = false;
     }
 
     // DVD region (0xBC, user section) = region 1
-    if (smbus.eeprom[0xBC] != 0x01) {
-        printf("  eeprom[0xBC] (DVD region) = 0x%02X (expected 0x01)\n", smbus.eeprom[0xBC]);
+    if (smbus.eeprom.data[0xBC] != 0x01) {
+        printf("  eeprom[0xBC] (DVD region) = 0x%02X (expected 0x01)\n", smbus.eeprom.data[0xBC]);
         ok = false;
     }
 
     // Both section checksums valid, as on a real console.
     {
         xbox::XboxEeprom ee;
-        memcpy(ee.raw, smbus.eeprom, 256);
+        memcpy(ee.raw, smbus.eeprom.data, 256);
         if (!ee.factory_checksum_ok() || !ee.user_checksum_ok()) {
             printf("  checksums: factory %s, user %s (expected both ok)\n",
                    ee.factory_checksum_ok() ? "ok" : "BAD", ee.user_checksum_ok() ? "ok" : "BAD");
@@ -201,9 +201,9 @@ static bool test_eeprom_defaults() {
 
     // Encrypted section (0x00-0x2B) should be all-zero (matching zero keys).
     for (int i = 0; i < 0x2C; ++i) {
-        if (smbus.eeprom[i] != 0) {
+        if (smbus.eeprom.data[i] != 0) {
             printf("  eeprom[0x%02X] = 0x%02X (expected 0 for zero-key mode)\n",
-                   i, smbus.eeprom[i]);
+                   i, smbus.eeprom.data[i]);
             ok = false;
             break;
         }

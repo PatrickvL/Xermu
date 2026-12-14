@@ -79,13 +79,13 @@ void test_front_panel() {
             check(mode == xbox::smc::AVPACK_HDTV, "HalBootSMCVideoMode is the SMC's AV pack (HDTV)");
             check(xbe::hle_av_capabilities(heap, mode) == (4u | 0x00400100u | 0x00080000u),
                   "AV capabilities: HDTV pack, NTSC-M 60 Hz, the saved 480p flag");
-            check(smbus.smc_irq_enabled, "the kernel enabled the SMC's events");
-            check(smbus.tray_state() == xbox::smc::TRAY_MEDIA, "closed tray, the title's disc in it");
+            check(smbus.smc.irq_enabled, "the kernel enabled the SMC's events");
+            check(smbus.smc.tray_state() == xbox::smc::TRAY_MEDIA, "closed tray, the title's disc in it");
 
             for (int i = 0; i < 4; ++i) xbox::run_step(sys);
-            smbus.press_eject();
+            smbus.smc.press_eject();
             xbox::run_step(sys);
-            check(smbus.smc_tray_open && heap.fs.dvd_tray_open(), "the eject button opened the tray");
+            check(smbus.smc.tray_open && heap.fs.dvd_tray_open(), "the eject button opened the tray");
             check(!(sys.hw->acpi.gpe0_sts & xbox::AcpiState::GPE0_EXTSMI) && !sys.hw->acpi.sci_level,
                   "the SCI was acknowledged");
             check(heap.tray_changes == 2, "two tray changes counted (eject, opening)");
@@ -96,14 +96,14 @@ void test_front_panel() {
                       xbe::fs_status::NO_MEDIA_IN_DEVICE,
                   "the title media has no disc while the tray is open");
 
-            smbus.press_eject();
+            smbus.smc.press_eject();
             xbox::run_step(sys);
-            check(!smbus.smc_tray_open && heap.fs.dvd_ready(), "pressed again: the tray closed on the disc");
+            check(!smbus.smc.tray_open && heap.fs.dvd_ready(), "pressed again: the tray closed on the disc");
             check(heap.fs.create("\\Device\\CdRom0\\default.xbe", 0, 0x80000000u, 1, 0, h).status == 0,
                   "the title media reads again");
             heap.fs.close(h);
 
-            smbus.press_power();
+            smbus.smc.press_power();
             bool alive = true;
             for (int i = 0; i < 4 && alive; ++i) alive = xbox::run_step(sys);
             check(heap.shutdown_started && heap.powered_off, "the power button ran the shutdown");
@@ -170,7 +170,7 @@ void test_video_flags() {
         xbe::hle_user_settings(sys.hle_heap, user);
         uint32_t hle = 0, smb = 0, sum = 0;
         memcpy(&hle, user + 0x34, 4);
-        const uint8_t* raw = sys.hw->smbus.eeprom;
+        const uint8_t* raw = sys.hw->smbus.eeprom.data;
         memcpy(&smb, raw + xbox::XboxEeprom::USER + 0x34, 4);
         memcpy(&sum, raw + xbox::XboxEeprom::USER, 4);
         const bool sum_ok = sum == xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C) &&

@@ -18,8 +18,8 @@ static int g_failures = 0;
 int main() {
     constexpr uint32_t OK = 0, NO_DEVICE = 0xC0000185u;
     xbox::SmbusState s;
-    s.video_encoder = xbox::VideoEncoder::Conexant;
-    s.eeprom[0x58] = 0x42;
+    s.encoder.part = xbox::VideoEncoder::Conexant;
+    s.eeprom.data[0x58] = 0x42;
     uint32_t v = 0;
 
     // SMC (0x20/0x21): the PIC version string ("P01") a character per read
@@ -32,7 +32,7 @@ int main() {
     }
     v = 0x5A;
     CHECK(hle_smbus_transact(&s, 0x20, xbox::smc::SCRATCH, false, true, &v) == OK);
-    CHECK(s.smc_scratch == 0x5A);
+    CHECK(s.smc.scratch == 0x5A);
     v = 0;
     CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SCRATCH, false, false, &v) == OK && v == 0x5A);
 
@@ -46,7 +46,7 @@ int main() {
     // Conexant (0x8A): a word written to registers 0x10/0x11 reads back.
     v = 0xBEEF;
     CHECK(hle_smbus_transact(&s, 0x8A, 0x10, true, true, &v) == OK);
-    CHECK(s.encoder_regs[0x10] == 0xEF && s.encoder_regs[0x11] == 0xBE);
+    CHECK(s.encoder.regs[0x10] == 0xEF && s.encoder.regs[0x11] == 0xBE);
     v = 0;
     CHECK(hle_smbus_transact(&s, 0x8B, 0x11, false, false, &v) == OK && v == 0xBE);
 
@@ -63,29 +63,29 @@ int main() {
     // AvpSetLumaFilter.
     {
         xbox::SmbusState e;
-        e.video_encoder = xbox::VideoEncoder::Conexant;
-        e.encoder_regs[0xC8] = 0x80 | 0x3F;                                    // DIS_YLPF + old levels
+        e.encoder.part = xbox::VideoEncoder::Conexant;
+        e.encoder.regs[0xC8] = 0x80 | 0x3F;                                    // DIS_YLPF + old levels
         hle_av_encoder_option(&e, 11, 0);
-        CHECK(e.encoder_regs[0xC8] == 0xFF);                                  // DIS_FFILT set, rest kept
-        e.encoder_regs[0x34] = 0x11;
+        CHECK(e.encoder.regs[0xC8] == 0xFF);                                  // DIS_FFILT set, rest kept
+        e.encoder.regs[0x34] = 0x11;
         hle_av_encoder_option(&e, 11, 2);
-        CHECK(e.encoder_regs[0xC8] == (0x80 | 2 | (2 << 3)) && e.encoder_regs[0x34] == 0x00);
+        CHECK(e.encoder.regs[0xC8] == (0x80 | 2 | (2 << 3)) && e.encoder.regs[0x34] == 0x00);
         hle_av_encoder_option(&e, 11, 4);
-        CHECK(e.encoder_regs[0xC8] == 0x80 && e.encoder_regs[0x34] == 0x00);   // level 0 (lv 5)
+        CHECK(e.encoder.regs[0xC8] == 0x80 && e.encoder.regs[0x34] == 0x00);   // level 0 (lv 5)
         hle_av_encoder_option(&e, 11, 5);
-        CHECK(e.encoder_regs[0xC8] == 0x80 && e.encoder_regs[0x34] == 0x80);   // adaptive on
+        CHECK(e.encoder.regs[0xC8] == 0x80 && e.encoder.regs[0x34] == 0x80);   // adaptive on
         hle_av_encoder_option(&e, 11, 1);
-        CHECK(e.encoder_regs[0xC8] == (0x80 | 1 | (1 << 3)) && e.encoder_regs[0x34] == 0x00);
-        e.encoder_regs[0x96] = 0xEA;
+        CHECK(e.encoder.regs[0xC8] == (0x80 | 1 | (1 << 3)) && e.encoder.regs[0x34] == 0x00);
+        e.encoder.regs[0x96] = 0xEA;
         hle_av_encoder_option(&e, 14, 1);
-        CHECK(e.encoder_regs[0x96] == 0x1A);                                  // chroma bypass, LPF1
+        CHECK(e.encoder.regs[0x96] == 0x1A);                                  // chroma bypass, LPF1
         hle_av_encoder_option(&e, 14, 0);
-        CHECK(e.encoder_regs[0x96] == 0x0A);
+        CHECK(e.encoder.regs[0x96] == 0x0A);
         xbox::SmbusState f;                                                   // Focus: nothing written
-        f.video_encoder = xbox::VideoEncoder::Focus;
-        f.encoder_regs[0xC8] = 0x12;
+        f.encoder.part = xbox::VideoEncoder::Focus;
+        f.encoder.regs[0xC8] = 0x12;
         hle_av_encoder_option(&f, 11, 0);
-        CHECK(f.encoder_regs[0xC8] == 0x12);
+        CHECK(f.encoder.regs[0xC8] == 0x12);
     }
 
     // The DVD tray (HalReadSMCTrayState's hle_smc_tray_state): open 0x10,
@@ -93,34 +93,34 @@ int main() {
     {
         xbox::SmbusState t;
         bool disc = true;
-        t.disc_present = [](void* u) { return *static_cast<bool*>(u); };
-        t.tray_user = &disc;
+        t.smc.disc_present = [](void* u) { return *static_cast<bool*>(u); };
+        t.smc.tray_user = &disc;
         uint32_t st = 0;
         CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x60);
         disc = false;
         CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x40);
-        t.smc_tray_open = true;
+        t.smc.tray_open = true;
         CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x10);
         CHECK(hle_smc_tray_state(nullptr, &st) == NO_DEVICE);
 
         // The kernel answers the eject button (hle_smc_event): a closed tray
         // opens, an open one closes; each event counts as a tray change and
         // drops the kept state.
-        t.smc_tray_open = false;
+        t.smc.tray_open = false;
         disc = true;
-        t.smc_irq_enabled = true;
+        t.smc.irq_enabled = true;
         XbeHeap heap;
         heap.smbus_ptr = &t;
         hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
-        CHECK(t.smc_tray_open);
+        CHECK(t.smc.tray_open);
         CHECK(heap.tray_changes == 1 && heap.tray_state == 0x20);              // unloading
-        CHECK(t.smc_irq_reason == xbox::smc::REASON_TRAY_OPENED);              // the answer's event
+        CHECK(t.smc.irq_reason == xbox::smc::REASON_TRAY_OPENED);              // the answer's event
         uint32_t reason = 0;
         CHECK(hle_smbus_transact(&t, 0x21, xbox::smc::INTERRUPT_REASON, false, false, &reason) == OK);
         hle_smc_event(heap, reason);
         CHECK(heap.tray_changes == 2 && heap.tray_state == XbeHeap::TRAY_UNKNOWN);
         hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
-        CHECK(!t.smc_tray_open && t.smc_irq_reason == xbox::smc::REASON_TRAY_DETECTED);
+        CHECK(!t.smc.tray_open && t.smc.irq_reason == xbox::smc::REASON_TRAY_DETECTED);
         CHECK(!heap.shutdown_requested);
         hle_smc_event(heap, xbox::smc::REASON_SHUTDOWN);
         CHECK(heap.shutdown_requested);
@@ -137,9 +137,9 @@ int main() {
         hle_save_user_setting(heap, 0x34, 0x00020000u | 0x0000FFFFu);          // 720p, junk in the pack/standard bits
         CHECK(hle_av_capabilities(heap, 1) == (4u | 0x00400100u | 0x00020000u | 0xF000u));
         uint32_t vf = 0, sum = 0;
-        memcpy(&vf, t.eeprom + xbox::XboxEeprom::USER + 0x34, 4);
-        memcpy(&sum, t.eeprom + xbox::XboxEeprom::USER, 4);
-        CHECK(vf == 0x0002FFFFu && sum == xbox::XboxEeprom::checksum(t.eeprom + xbox::XboxEeprom::USER + 4, 0x5C));
+        memcpy(&vf, t.eeprom.data + xbox::XboxEeprom::USER + 0x34, 4);
+        memcpy(&sum, t.eeprom.data + xbox::XboxEeprom::USER, 4);
+        CHECK(vf == 0x0002FFFFu && sum == xbox::XboxEeprom::checksum(t.eeprom.data + xbox::XboxEeprom::USER + 4, 0x5C));
         // AvSetDisplayMode: 720p / 1080i only on the HDTV or VGA pack
         // (pitch / bytes per pixel >= 1280), as oxkrnl.
         CHECK(!hle_av_mode_refused(heap, 1, 0x12, 1280 * 4));                 // HDTV pack, 720p 32-bit

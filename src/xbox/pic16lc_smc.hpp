@@ -1,0 +1,196 @@
+#pragma once
+// pic16lc_smc.hpp — the Xbox system management controller: a PIC16LC
+// microcontroller at SMBus 0x10 (fan, LEDs, DVD tray, A/V pack, power,
+// events).  Its behaviour is the Xbox firmware's (xemu's SMC, xboxdevwiki).
+#include "chip_link.hpp"
+#include <atomic>
+#include <cstdint>
+#include <cstring>
+
+namespace xbox {
+
+
+// ======================== SMC Command Bytes ================================
+// The SMC (PIC16LC microcontroller) at address 0x10 handles system management.
+
+namespace smc {
+static constexpr uint8_t SMC_VERSION      = 0x01;  // read: firmware version
+static constexpr uint8_t TRAY_STATE       = 0x03;  // read: DVD tray state
+static constexpr uint8_t AV_PACK          = 0x04;  // read: A/V pack type
+static constexpr uint8_t FAN_MODE         = 0x05;  // write: fan control mode
+static constexpr uint8_t FAN_SPEED        = 0x06;  // read/write: fan speed (0-50)
+static constexpr uint8_t LED_OVERRIDE     = 0x07;  // write: LED state
+static constexpr uint8_t LED_STATES       = 0x08;  // write: LED blink pattern
+static constexpr uint8_t CPU_TEMP         = 0x09;  // read: CPU temperature (°C)
+static constexpr uint8_t MB_TEMP          = 0x0A;  // read: motherboard temp (°C)
+static constexpr uint8_t TRAY_EJECT       = 0x0C;  // write: eject/close tray
+static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch register
+
+// SMC response values
+// SMC_VERSION reads the PIC version string a character at a time; writing
+// the register sets the index (xemu's SMC, xboxdevwiki "PIC version
+// string").  "P01": the v1.0 retail PIC.
+static constexpr char    PIC_VERSION[4]   = "P01";
+// TRAY_STATE values (xemu's SMC_REG_TRAYSTATE_*)
+static constexpr uint8_t TRAY_OPEN        = 0x10;
+static constexpr uint8_t TRAY_NO_MEDIA    = 0x40;  // closed, no disc
+static constexpr uint8_t TRAY_MEDIA       = 0x60;  // closed, a disc detected
+// TRAY_EJECT writes
+static constexpr uint8_t EJECT_OPEN       = 0x00;
+static constexpr uint8_t EJECT_LOAD       = 0x01;
+// AV pack (AV_PACK reads; xemu's SMC_REG_AVPACK_*)
+static constexpr uint8_t AVPACK_SCART     = 0x00;
+static constexpr uint8_t AVPACK_HDTV      = 0x01;  // HDTV A/V pack (component)
+static constexpr uint8_t AVPACK_VGA       = 0x02;
+static constexpr uint8_t AVPACK_RFU       = 0x03;
+static constexpr uint8_t AVPACK_SVIDEO    = 0x04;
+static constexpr uint8_t AVPACK_COMPOSITE = 0x06;  // standard A/V cable
+static constexpr uint8_t AVPACK_NONE      = 0x07;
+static constexpr uint8_t AVTYPE_COMPOSITE = 0x05;  // composite video output
+
+static constexpr uint8_t CHALLENGE_0      = 0x1C;  // read: boot challenge byte 0
+static constexpr uint8_t CHALLENGE_1      = 0x1D;  // read: boot challenge byte 1
+static constexpr uint8_t CHALLENGE_2      = 0x1E;  // read: boot challenge byte 2
+static constexpr uint8_t CHALLENGE_3      = 0x1F;  // read: boot challenge byte 3
+static constexpr uint8_t RESET_ON_EJECT   = 0x19;  // write: reset-on-eject flag
+static constexpr uint8_t INTERRUPT_REASON = 0x11;  // read: interrupt reason (clears it)
+static constexpr uint8_t INTERRUPT_ENABLE = 0x1A;  // write: report events (nboxkrnl writes 1)
+// INTERRUPT_REASON bits (nboxkrnl hw_io.hpp names; xemu's meanings)
+static constexpr uint8_t REASON_SHUTDOWN     = 0x01;  // power button
+static constexpr uint8_t REASON_TRAY_DETECTED = 0x02; // tray closed
+static constexpr uint8_t REASON_TRAY_OPENED  = 0x04;  // tray opening
+static constexpr uint8_t REASON_NEW_AV_PACK  = 0x08;  // AV pack plugged in
+static constexpr uint8_t REASON_NO_AV_PACK   = 0x10;  // AV pack unplugged
+static constexpr uint8_t REASON_TRAY_EJECT   = 0x20;  // eject button
+static constexpr uint8_t REASON_TRAY_CLOSED  = 0x40;  // tray closing
+static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset (POWER_*)
+// POWER writes (Xbox Linux's SMC_SUBCMD_POWER_*, xemu's SMC_REG_POWER_*)
+static constexpr uint8_t POWER_RESET      = 0x01;
+static constexpr uint8_t POWER_CYCLE      = 0x40;
+static constexpr uint8_t POWER_SHUTDOWN   = 0x80;
+static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
+// An AV pack by name (hdtv, composite, svideo, rfu, scart, vga, none; the
+// --av-pack option, settings).
+inline bool av_pack_from_name(const char* name, uint8_t& pack) {
+    static const struct { const char* n; uint8_t v; } packs[] = {
+        { "hdtv", AVPACK_HDTV }, { "composite", AVPACK_COMPOSITE }, { "svideo", AVPACK_SVIDEO },
+        { "rfu", AVPACK_RFU },   { "scart", AVPACK_SCART },         { "vga", AVPACK_VGA },
+        { "none", AVPACK_NONE },
+    };
+    for (const auto& p : packs)
+        if (std::strcmp(name, p.n) == 0) { pack = p.v; return true; }
+    return false;
+}
+} // namespace smc
+
+struct Pic16lcSmc {
+    static constexpr ChipInfo INFO = {"PIC16LC", "Microchip", "Xbox system management controller (PIC16LC)"};
+    static constexpr uint8_t ADDRESS = 0x10;
+
+    uint8_t fan_mode    = 0;
+    uint8_t fan_speed   = 20;   // default ~40% speed
+    uint8_t led_mode    = 0;
+    uint8_t led_states  = 0x01; // default: green
+    uint8_t scratch     = 0;
+    uint8_t ver_index   = 0;    // next PIC version string character
+    uint8_t reset_eject = 0;
+    // Events: reported (reason latched, EXTSMI# pulsed) once the guest has
+    // enabled them; INTERRUPT_REASON reads and clears the latch.
+    bool    irq_enabled = false;
+    uint8_t irq_reason  = 0;
+    void  (*extsmi)(void*)  = nullptr;   // the EXTSMI# line (ACPI GPE0)
+    void*   extsmi_user     = nullptr;
+
+    // An event (smc::REASON_* bits), e.g. the eject or power button.
+    void event(uint8_t reason) {
+        if (!irq_enabled) return;
+        irq_reason |= reason;
+        if (extsmi) extsmi(extsmi_user);
+    }
+
+    // The DVD tray (TRAY_STATE): moved by the guest's TRAY_EJECT writes (the
+    // eject button only reports; the kernel answers it with an eject), and
+    // what the drive sees of it (tray_moved: open, closed).  Instant: the
+    // mechanism's travel time is not modelled.
+    bool  tray_open = false;
+    bool (*disc_present)(void*) = nullptr;   // the drive has a disc
+    void  (*tray_moved)(void*, bool open) = nullptr;
+    void*   tray_user = nullptr;
+    uint8_t av_pack = smc::AVPACK_HDTV;      // the machine's option
+    // The last POWER write (smc::POWER_SHUTDOWN / RESET / CYCLE; 0: none),
+    // for the host to act on (the frontend polls it; any thread).  power_fn
+    // is told at once (setup: a shutdown ends the CPU's run).
+    std::atomic<uint8_t> power_request{0};
+    void  (*power_fn)(void*, uint8_t) = nullptr;
+    void*   power_user = nullptr;
+
+    uint8_t tray_state() const {
+        if (tray_open) return smc::TRAY_OPEN;
+        return disc_present && disc_present(tray_user) ? smc::TRAY_MEDIA : smc::TRAY_NO_MEDIA;
+    }
+    void move_tray(bool open) {
+        if (open == tray_open) return;
+        tray_open = open;
+        if (tray_moved) tray_moved(tray_user, open);
+        event(open ? smc::REASON_TRAY_OPENED : smc::REASON_TRAY_DETECTED);
+    }
+    // Front panel and connectors (host side).
+    void press_eject() { event(smc::REASON_TRAY_EJECT); }
+    void press_power() { event(smc::REASON_SHUTDOWN); }
+    void set_av_pack(uint8_t pack) {
+        if (pack == av_pack) return;
+        const bool was_none = av_pack == smc::AVPACK_NONE;
+        av_pack = pack;
+        if (pack == smc::AVPACK_NONE) event(smc::REASON_NO_AV_PACK);
+        else if (was_none) event(smc::REASON_NEW_AV_PACK);
+        else event(smc::REASON_NO_AV_PACK | smc::REASON_NEW_AV_PACK);   // swapped
+    }
+
+    // A register read (any protocol: the data byte).
+    uint8_t read(uint8_t cmd) {
+        switch (cmd) {
+        case smc::SMC_VERSION: {
+            const uint8_t c = uint8_t(smc::PIC_VERSION[ver_index % 3]);
+            ver_index = uint8_t((ver_index + 1) % 3);
+            return c;
+        }
+        case smc::TRAY_STATE:       return tray_state();
+        case smc::AV_PACK:          return av_pack;
+        case smc::FAN_SPEED:        return fan_speed;
+        case smc::CPU_TEMP:         return 40;   // 40°C
+        case smc::MB_TEMP:          return 35;   // 35°C
+        case smc::SCRATCH:          return scratch;
+        case smc::AV_TYPE:          return smc::AVTYPE_COMPOSITE;
+        case smc::INTERRUPT_REASON: {
+            const uint8_t r = irq_reason;
+            irq_reason = 0;
+            return r;
+        }
+        default:                    return 0;   // the challenge bytes (0x1C-0x1F) included
+        }
+    }
+    // A register write.
+    void write(uint8_t cmd, uint8_t v) {
+        switch (cmd) {
+        case smc::FAN_MODE:         fan_mode    = v; break;
+        case smc::FAN_SPEED:        fan_speed   = v; break;
+        case smc::LED_OVERRIDE:     led_mode    = v; break;
+        case smc::LED_STATES:       led_states  = v; break;
+        case smc::SCRATCH:          scratch     = v; break;
+        case smc::SMC_VERSION:      ver_index   = uint8_t(v % 3); break;
+        case smc::RESET_ON_EJECT:   reset_eject = v; break;
+        case smc::INTERRUPT_ENABLE: irq_enabled = v != 0; break;
+        case smc::TRAY_EJECT:
+            if (v == smc::EJECT_OPEN) move_tray(true);
+            else if (v == smc::EJECT_LOAD) move_tray(false);
+            break;
+        case smc::POWER_OFF:
+            power_request.store(v, std::memory_order_release);
+            if (power_fn) power_fn(power_user, v);
+            break;
+        default: break;
+        }
+    }
+};
+
+} // namespace xbox

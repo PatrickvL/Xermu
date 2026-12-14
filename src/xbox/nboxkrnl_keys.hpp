@@ -7,8 +7,8 @@
 //   Bytes 16-31: Certificate key
 //
 // When keys are all-zero, nboxkrnl skips EEPROM decryption, so the SMBus
-// EEPROM data should contain unencrypted defaults (which init_eeprom() in
-// smbus.hpp already provides).
+// EEPROM data should contain unencrypted defaults (which XboxEeprom::init_default()
+// in eeprom.hpp provides).
 //
 // For real Xbox keys, pass a 32-byte file via --keys.
 // ---------------------------------------------------------------------------

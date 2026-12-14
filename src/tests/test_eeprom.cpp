@@ -51,7 +51,6 @@ int main() {
     {
         const uint8_t words[12] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0 };
         CHECK(XboxEeprom::checksum(words, 12) == 0xFFFFFFFEu);
-        CHECK(xbox::SmbusState::eeprom_checksum(words, 12) == 0xFFFFFFFEu);
         const uint8_t plain[8] = { 1, 0, 0, 0, 2, 0, 0, 0 };   // no carries: ~3
         CHECK(XboxEeprom::checksum(plain, 8) == ~3u);
     }
@@ -60,8 +59,8 @@ int main() {
     {
         xbox::SmbusState smb;
         XboxEeprom e;
-        XboxEeprom::encrypt_security(smb.eeprom, TEST_KEY);
-        memcpy(e.raw, smb.eeprom, XboxEeprom::SIZE);
+        XboxEeprom::encrypt_security(smb.eeprom.data, TEST_KEY);
+        memcpy(e.raw, smb.eeprom.data, XboxEeprom::SIZE);
         static const uint8_t zero[16] = {};
         CHECK(e.decrypt_security(TEST_KEY) && e.game_region == XboxEeprom::REGION_NA &&
               memcmp(e.hdd_key, zero, 16) == 0);

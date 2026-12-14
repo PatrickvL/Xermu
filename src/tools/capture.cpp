@@ -708,8 +708,8 @@ int capture_main(int argc, char** argv) {
         for (const auto& pa : opt.panel) {      // the front panel as the script says
             if (pa.step != step) continue;
             xbox::SmbusState& smb = sys.hw->smbus;
-            if (pa.action == "eject") smb.press_eject();
-            else if (pa.action == "power") smb.press_power();
+            if (pa.action == "eject") smb.smc.press_eject();
+            else if (pa.action == "power") smb.smc.press_power();
             else if (pa.action.rfind("insert=", 0) == 0) {
                 const std::string file = pa.action.substr(7);
                 if (!xkernel) {   // the HLE kernel's title media
@@ -721,7 +721,7 @@ int capture_main(int argc, char** argv) {
                     sys.hw->ide.dvd.open_disc(file.c_str());
                 }
             }
-            printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.tray_state());
+            printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.smc.tray_state());
         }
         if (!opt.input.empty())                 // controller 1 as the script says
             opt.input.apply(guest_ticks() * 1'000'000 / xbox::DEVICE_TICKS_PER_SECOND, step, sys.hw->pads[0]);
@@ -736,7 +736,7 @@ int capture_main(int argc, char** argv) {
         ++step;
         if (tracing) { end = "trace-done"; break; }
         // The kernel's SMC POWER write: shut down, the console is off.
-        if (sys.hw->smbus.smc_power_request.load(std::memory_order_acquire) & xbox::smc::POWER_SHUTDOWN) {
+        if (sys.hw->smbus.smc.power_request.load(std::memory_order_acquire) & xbox::smc::POWER_SHUTDOWN) {
             capture("");
             captured_last = true;
             end = "powered-off";

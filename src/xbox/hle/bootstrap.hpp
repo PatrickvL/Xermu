@@ -476,11 +476,11 @@ inline void apply_patch_video_modes(XboxSystem& sys, Say&& say) {
     auto saved = sys.hle_heap.saved_settings.find(0x34);
     if (saved != sys.hle_heap.saved_settings.end()) cur = saved->second;
     uint32_t smb;
-    memcpy(&smb, sys.hw->smbus.eeprom + XboxEeprom::USER + 0x34, 4);
+    memcpy(&smb, sys.hw->smbus.eeprom.data + XboxEeprom::USER + 0x34, 4);
     if ((cur & bits) == bits && (smb & bits) == bits) return;
     const uint32_t v = cur | bits;
     if (sys.eeprom.imported) patch_user_setting(sys.eeprom.raw, 0x34, v);
-    patch_user_setting(sys.hw->smbus.eeprom, 0x34, v);
+    patch_user_setting(sys.hw->smbus.eeprom.data, 0x34, v);
     sys.hle_heap.video_flags = v;
     if (saved != sys.hle_heap.saved_settings.end()) saved->second = v;
     const int m = sys.patch_video_modes;
@@ -506,7 +506,7 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     // without an EEPROM.
     auto patch = [&](uint32_t off, uint32_t v) {
         if (sys.eeprom.imported) patch_user_setting(sys.eeprom.raw, off, v);
-        patch_user_setting(sys.hw->smbus.eeprom, off, v);
+        patch_user_setting(sys.hw->smbus.eeprom.data, off, v);
     };
     {
         const char* r = getenv("XERMU_REGION");
@@ -886,10 +886,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // The SMC's tray is the title media's drive: the HLE kernel reads its
     // disc from HleFs, not through the IDE drive (the frontend swaps discs
     // there while the tray is open).
-    sys.hw->smbus.disc_present = [](void* u) { return static_cast<xbe::HleFs*>(u)->dvd_medium(); };
-    sys.hw->smbus.tray_moved   = [](void* u, bool open) { static_cast<xbe::HleFs*>(u)->set_dvd_tray(open); };
-    sys.hw->smbus.tray_user    = &sys.hle_heap.fs;
-    sys.hle_heap.fs.set_dvd_tray(sys.hw->smbus.smc_tray_open);
+    sys.hw->smbus.smc.disc_present = [](void* u) { return static_cast<xbe::HleFs*>(u)->dvd_medium(); };
+    sys.hw->smbus.smc.tray_moved   = [](void* u, bool open) { static_cast<xbe::HleFs*>(u)->set_dvd_tray(open); };
+    sys.hw->smbus.smc.tray_user    = &sys.hle_heap.fs;
+    sys.hle_heap.fs.set_dvd_tray(sys.hw->smbus.smc.tray_open);
     // XeImageFileName, as the kernel sets it (the dashboard keeps its own).
     if (!dashboard) {
         std::string image = cfg.image_nt_path;

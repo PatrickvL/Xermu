@@ -488,7 +488,7 @@ int main(int argc, char** argv) {
         memcpy(bi.eeprom_key, test_key, sizeof test_key);
         bi.flags |= XK_BOOT_HAVE_KEYS;
         memcpy(sys.exec->ram + info, &bi, sizeof bi);
-        uint8_t* ee = sys.hw->smbus.eeprom;
+        uint8_t* ee = sys.hw->smbus.eeprom.data;
         for (int i = 0; i < 8; ++i) ee[xbox::XboxEeprom::CONFOUNDER + i] = (uint8_t)(0x31 * i + 7);
         for (int i = 0; i < 16; ++i) ee[xbox::XboxEeprom::HDD_KEY + i] = (uint8_t)(0xA0 + i);
         const uint32_t japan = 2;
@@ -527,11 +527,11 @@ int main(int argc, char** argv) {
         if (selftest && swap_step < 2) {   // eject, the other disc in the open tray, eject again
             auto& smb = sys.hw->smbus;
             if (swap_step == 0 && contains("[selftest] disc swap: press eject")) {
-                smb.press_eject();
+                smb.smc.press_eject();
                 swap_step = 1;
-            } else if (swap_step == 1 && smb.tray_state() == xbox::smc::TRAY_OPEN) {
+            } else if (swap_step == 1 && smb.smc.tray_state() == xbox::smc::TRAY_OPEN) {
                 sys.hw->ide.dvd.attach_disc(second_disc.data(), second_disc.size());
-                smb.press_eject();
+                smb.smc.press_eject();
                 swap_step = 2;
                 printf("\n[test] disc swapped at %llu M steps\n", (unsigned long long)(done / 1'000'000));
             }
@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
                 if (e == std::string::npos) break;
                 const std::string name = g_out.substr(p + strlen(tag), e - p - strlen(tag));
                 uint8_t pack = 0;
-                if (xbox::smc::av_pack_from_name(name.c_str(), pack)) sys.hw->smbus.set_av_pack(pack);
+                if (xbox::smc::av_pack_from_name(name.c_str(), pack)) sys.hw->smbus.smc.set_av_pack(pack);
                 av_seen = e;
             }
         }
@@ -552,11 +552,11 @@ int main(int argc, char** argv) {
             if (p.done || done < p.at) continue;
             p.done = true;
             auto& smb = sys.hw->smbus;
-            if (p.action == "eject") smb.press_eject();
-            else if (p.action == "power") { smb.press_power(); power_pressed = done; }
-            else { uint8_t pack = 0; xbox::smc::av_pack_from_name(p.action.c_str() + 3, pack); smb.set_av_pack(pack); }
+            if (p.action == "eject") smb.smc.press_eject();
+            else if (p.action == "power") { smb.smc.press_power(); power_pressed = done; }
+            else { uint8_t pack = 0; xbox::smc::av_pack_from_name(p.action.c_str() + 3, pack); smb.smc.set_av_pack(pack); }
             printf("\n[test] panel at %llu M: %s; tray state %02X\n", (unsigned long long)(done / 1'000'000),
-                   p.action.c_str(), smb.tray_state());
+                   p.action.c_str(), smb.smc.tray_state());
         }
         if (!presses.empty()) {   // controller 1 as the script says
             xbox::XboxPadInput& pad = sys.hw->pads[0];
@@ -571,7 +571,7 @@ int main(int argc, char** argv) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
-        if (sys.hw->smbus.smc_power_request.load() & xbox::smc::POWER_SHUTDOWN) {   // the SMC powered off
+        if (sys.hw->smbus.smc.power_request.load() & xbox::smc::POWER_SHUTDOWN) {   // the SMC powered off
             powered_off = true;
             break;
         }
@@ -641,7 +641,7 @@ int main(int argc, char** argv) {
                pic.master.irr, pic.master.isr, pic.master.imr, pic.master.elcr, pic.master.level, pic.slave.irr,
                pic.slave.isr, pic.slave.imr, pic.slave.elcr, pic.slave.level);
     }
-    const unsigned sys_power_request = sys.hw->smbus.smc_power_request.load();
+    const unsigned sys_power_request = sys.hw->smbus.smc.power_request.load();
     sys.shutdown();
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
     if (!tmp_dvd.empty()) remove(tmp_dvd.c_str());

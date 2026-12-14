@@ -56,17 +56,17 @@ void test_av_pack() {
 void test_power() {
     std::printf("SMC POWER writes -> smc_power_request; a shutdown ends the run\n");
     Machine m;
-    CHECK(m.hw->smbus.smc_power_request.load() == 0);
+    CHECK(m.hw->smbus.smc.power_request.load() == 0);
     m.smc(smc::POWER_OFF, false, smc::POWER_RESET);
-    CHECK(m.hw->smbus.smc_power_request.load() == smc::POWER_RESET);
+    CHECK(m.hw->smbus.smc.power_request.load() == smc::POWER_RESET);
     m.smc(smc::POWER_OFF, false, smc::POWER_CYCLE);
-    CHECK(m.hw->smbus.smc_power_request.load() == smc::POWER_CYCLE);
+    CHECK(m.hw->smbus.smc.power_request.load() == smc::POWER_CYCLE);
     // Not a shutdown: the CPU runs on (a tight loop to the step limit).
     const uint8_t loop[] = { 0xEB, 0xFE };   // jmp $
     m.exec->load_guest(0x1000, loop, sizeof loop);
     CHECK(m.exec->run(0x1000, 1000) == RunExit::step_limit);
     m.smc(smc::POWER_OFF, false, smc::POWER_SHUTDOWN);
-    CHECK(m.hw->smbus.smc_power_request.load() == smc::POWER_SHUTDOWN);
+    CHECK(m.hw->smbus.smc.power_request.load() == smc::POWER_SHUTDOWN);
     CHECK(m.exec->run(0x1000, 1000) == RunExit::exit_requested);
 }
 
@@ -93,7 +93,7 @@ void test_disc_swap() {
     CHECK(m.smc(smc::TRAY_STATE, true) == smc::TRAY_OPEN);
     CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_NOT_READY && dvd.sense_ascq == 0x02);
     // Host side close (HLE path: SmbusState::move_tray directly).
-    m.hw->smbus.move_tray(false);
+    m.hw->smbus.smc.move_tray(false);
     CHECK(m.smc(smc::TRAY_STATE, true) == smc::TRAY_MEDIA);
     CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_UNIT_ATTENTION &&
           dvd.sense_asc == scsi::ASC_MEDIUM_CHANGED);

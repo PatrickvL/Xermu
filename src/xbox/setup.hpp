@@ -484,8 +484,8 @@ inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den, uint3
 // The Focus and Xcalibur encoders are not decoded: the rate stays.
 inline void hw_encoder_written(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
-    if (hw->smbus.video_encoder != VideoEncoder::Conexant) return;
-    const uint8_t* e = hw->smbus.encoder_regs;
+    if (hw->smbus.encoder.part != VideoEncoder::Conexant) return;
+    const uint8_t* e = hw->smbus.encoder.regs;
     const uint64_t h_clki = e[0x8A] | uint32_t(e[0x8E] & 0x07) << 8;
     const uint64_t v_linesi = e[0x90] | uint32_t(e[0x96] & 0x03) << 8 | uint32_t(e[0x38] & 0x02) << 9;
     const uint64_t pll = e[0x9C] | uint32_t(e[0x9E]) << 8 | uint32_t(e[0xA0] & 0x3F) << 16;
@@ -502,10 +502,10 @@ inline void hw_encoder_written(void* user) {
 // rate is the standard's field rate: 50 Hz for PAL-I, else 59.94 Hz.
 // Called by xbox_setup and again after an EEPROM import (load_eeprom).
 inline void xbox_apply_video_standard(XboxHardware* hw, uint8_t* imported = nullptr) {
-    if (imported) memcpy(hw->smbus.eeprom, imported, 256);
-    eeprom_apply_video_standard(hw->smbus.eeprom, hw->video_standard_requested, hw->pal60_requested,
+    if (imported) memcpy(hw->smbus.eeprom.data, imported, 256);
+    eeprom_apply_video_standard(hw->smbus.eeprom.data, hw->video_standard_requested, hw->pal60_requested,
                                 hw->video_standard, hw->pal60);
-    if (imported) memcpy(imported, hw->smbus.eeprom, 256);
+    if (imported) memcpy(imported, hw->smbus.eeprom.data, 256);
     if (hw->video_standard == VideoStandard::PalI) xbox_set_refresh(hw, 50, 1);
     else xbox_set_refresh(hw, 60000, 1001);
     if (hw->pal60_requested && hw->video_standard != VideoStandard::PalI) {
@@ -633,7 +633,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->ac97.irq          = hw->pic.irq_line(6);
     // The GP's six output rings for the host when the guest's own output
     // cannot be heard (surround_tap.hpp); the console mode from the EEPROM.
-    hw->surround.eeprom   = hw->smbus.eeprom;
+    hw->surround.eeprom   = hw->smbus.eeprom.data;
     audio_notice::take();                     // the last machine's notices
     apu_set_surround(hw->apu, &hw->surround);
     hw->ac97.surround     = &hw->surround;
@@ -732,29 +732,29 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x92, port92_read, port92_write, &hw->port92);
     exec.register_io_range(0x2E, 2, open_bus_read, open_bus_write);   // SuperIO (debug kits only)
 
-    hw->bars.add_io(0, 1, 1, 1, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus}}, IO_COST_PCI);
+    hw->bars.add_io(0, 1, 1, 1, {{0, 16, SmbusState::io_read, SmbusState::io_write, &hw->smbus}}, IO_COST_PCI);
     hw->smbus2.empty_bus = true;
-    hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
+    hw->bars.add_io(0, 1, 1, 2, {{0, 16, SmbusState::io_read, SmbusState::io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.irq = hw->pic.irq_line(11);
-    hw->smbus.clock = &hw->device_time;   // the EEPROM's write cycle
-    hw->smbus.clock_hz = DEVICE_TICKS_PER_SECOND;
-    hw->smbus.video_encoder = opts.video_encoder;
-    hw->smbus.encoder_written = hw_encoder_written;
-    hw->smbus.encoder_written_user = hw;
+    hw->smbus.eeprom.clock = &hw->device_time;   // the EEPROM's write cycle
+    hw->smbus.eeprom.clock_hz = DEVICE_TICKS_PER_SECOND;
+    hw->smbus.encoder.part = opts.video_encoder;
+    hw->smbus.encoder.written = hw_encoder_written;
+    hw->smbus.encoder.written_user = hw;
     hw->video_standard_requested = opts.video_standard;
     hw->pal60_requested = opts.pal60;
     xbox_apply_video_standard(hw);
-    hw->smbus.smc_av_pack   = opts.av_pack;
+    hw->smbus.smc.av_pack   = opts.av_pack;
     // SMC power-off: the console stops; the CPU's run ends (the host reads
     // smc_power_request).  Reset and power cycle are left to the host.
-    hw->smbus.power_fn = [](void* e, uint8_t v) {
+    hw->smbus.smc.power_fn = [](void* e, uint8_t v) {
         if (v & smc::POWER_SHUTDOWN) static_cast<Executor*>(e)->request_exit();
     };
-    hw->smbus.power_user = &exec;
+    hw->smbus.smc.power_user = &exec;
     // The SMC's DVD tray is the drive's (primary slave).
-    hw->smbus.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
-    hw->smbus.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
-    hw->smbus.tray_user    = &hw->ide;
+    hw->smbus.smc.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
+    hw->smbus.smc.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
+    hw->smbus.smc.tray_user    = &hw->ide;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)
         exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
@@ -794,8 +794,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->acpi.clock = {&hw->device_time, &exec.tick_counter};
     hw->acpi.sci = hw->pic.irq_line(12);
     hw->acpi.vblank_count = &hw->nv2a.vblank_count;
-    hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
-    hw->smbus.extsmi_user = &hw->acpi;
+    hw->smbus.smc.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
+    hw->smbus.smc.extsmi_user = &hw->acpi;
     hw->bars.add_io(0, 1, 0, 0, {
         {0x00, 6, AcpiState::pm1a_read, AcpiState::pm1a_write, &hw->acpi},
         {0x08, 4, AcpiState::pmtmr_read, nullptr, &hw->acpi},

@@ -4313,16 +4313,16 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
     namespace sm = xbox::smbus;
     const xbox::IrqLine irq = s->irq;
     s->irq = {};
-    xbox::smbus_io_write(sm::STATUS, 0xFF, 1, s);
-    xbox::smbus_io_write(sm::ADDRESS, (uint8_t)((address & 0xFE) | (write ? 0 : 1)), 1, s);
-    xbox::smbus_io_write(sm::COMMAND, command, 1, s);
-    xbox::smbus_io_write(sm::DATA, write ? *value & 0xFFFF : 0, 2, s);
-    xbox::smbus_io_write(sm::CONTROL, (word ? sm::GE_RW_WORD : sm::GE_RW_BYTE) | sm::GE_HOST_STC, 1, s);
-    const uint32_t st = xbox::smbus_io_read(sm::STATUS, 1, s);
+    xbox::SmbusState::io_write(sm::STATUS, 0xFF, 1, s);
+    xbox::SmbusState::io_write(sm::ADDRESS, (uint8_t)((address & 0xFE) | (write ? 0 : 1)), 1, s);
+    xbox::SmbusState::io_write(sm::COMMAND, command, 1, s);
+    xbox::SmbusState::io_write(sm::DATA, write ? *value & 0xFFFF : 0, 2, s);
+    xbox::SmbusState::io_write(sm::CONTROL, (word ? sm::GE_RW_WORD : sm::GE_RW_BYTE) | sm::GE_HOST_STC, 1, s);
+    const uint32_t st = xbox::SmbusState::io_read(sm::STATUS, 1, s);
     uint32_t status = 0;
     if (!(st & sm::STAT_DONE) || (st & sm::STAT_PRERR)) status = STATUS_IO_DEVICE_ERROR;
-    else if (!write) *value = xbox::smbus_io_read(sm::DATA, word ? 2 : 1, s);
-    xbox::smbus_io_write(sm::STATUS, st, 1, s);
+    else if (!write) *value = xbox::SmbusState::io_read(sm::DATA, word ? 2 : 1, s);
+    xbox::SmbusState::io_write(sm::STATUS, st, 1, s);
     s->irq = irq;
     return status;
 }
@@ -4353,7 +4353,7 @@ inline void hle_user_settings(const XbeHeap& heap, uint8_t user[0x60]) {
 inline void hle_save_user_setting(XbeHeap& heap, uint32_t off, uint32_t v) {
     heap.saved_settings[off] = v;
     if (!heap.smbus_ptr) return;
-    uint8_t* raw = heap.smbus_ptr->eeprom;
+    uint8_t* raw = heap.smbus_ptr->eeprom.data;
     memcpy(raw + xbox::XboxEeprom::USER + off, &v, 4);
     const uint32_t sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C);
     memcpy(raw + xbox::XboxEeprom::USER, &sum, 4);
@@ -4414,7 +4414,7 @@ inline bool hle_av_mode_refused(const XbeHeap& heap, uint32_t smc_video_mode, ui
 // LUMA_FILTER (14): reg 0x96 LPF1 (0x10) on or off, the chroma filter
 // bypassed.  Other encoders (Focus, Xcalibur): nothing written.
 inline void hle_av_encoder_option(xbox::SmbusState* s, uint32_t option, uint32_t param) {
-    if (!s || s->video_encoder != xbox::VideoEncoder::Conexant) return;
+    if (!s || s->encoder.part != xbox::VideoEncoder::Conexant) return;
     auto rd = [&](uint8_t reg) { uint32_t v = 0; hle_smbus_transact(s, 0x8B, reg, false, false, &v); return v & 0xFF; };
     auto wr = [&](uint8_t reg, uint32_t v) { hle_smbus_transact(s, 0x8A, reg, false, true, &v); };
     if (option == 11) {
