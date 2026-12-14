@@ -17,7 +17,7 @@
 // only: the stick fully deflected).
 // ---------------------------------------------------------------------------
 
-#include "xbox/usb.hpp"
+#include "xbox/xid_gamepad.hpp"
 
 #include <algorithm>
 #include <cstdint>

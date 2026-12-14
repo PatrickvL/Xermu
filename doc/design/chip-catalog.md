@@ -47,6 +47,7 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 | Flash (SST49LF040-compatible) | `flash.hpp` | no `address_map.hpp`: decodes the low address bits; the MCPX boot ROM overlay (an MCPX part, not the flash's) moved to the machine (`McpxRom`, `bios_read`) | done |
 | MCPX SMBus host, 24C02 EEPROM | `smbus.hpp`, `eeprom.hpp` | `IrqLine` instead of `pic.hpp` (IRQ 11 chosen by the machine); the EEPROM write cycle in ms with the machine's clock rate, not 716 kHz ticks; `ChipInfo` for both. `eeprom.hpp` is the Xbox's EEPROM content format (sections, checksums, keys), not a chip: unchanged | done |
 | MCPX ACPI block | `acpi.hpp` | `McpxAcpi<Clock>`: SCI as an `IrqLine` instead of `pic.hpp`; PM timer through the machine's `Clock`, no `device_events.hpp`; registers by offset in the block, not at 0x8000; dead `set_time` dropped | done |
+| OHCI USB host controller | `ohci.hpp`, `usb_device.hpp`, `xid_gamepad.hpp` | split from `usb.hpp`: controller, generic USB device and hub, Xbox controller (XID); `Ohci<Clock>`: frame timer units derived from the machine's tick rate (exact, compile time) instead of 716 kHz constants; `IrqLine` and `GuestMemory` instead of callbacks and raw RAM fields | done |
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 

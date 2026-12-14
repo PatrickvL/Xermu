@@ -13,7 +13,7 @@
 #include "xbox/pgraph.hpp"
 #include "xbox/apu.hpp"
 #include "xbox/ide.hpp"
-#include "xbox/usb.hpp"
+#include "xbox/xid_gamepad.hpp"
 #include "xbox/ac97.hpp"
 #include "xbox/ram_mirror.hpp"
 #include "xbox/flash.hpp"

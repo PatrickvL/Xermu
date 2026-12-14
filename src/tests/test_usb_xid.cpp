@@ -1,5 +1,5 @@
 // test_usb_xid.cpp — the OHCI controller with an Xbox controller plugged in
-// (src/xbox/usb.hpp), driven the way XAPI's USB stack drives it: endpoint
+// (src/xbox/ohci.hpp, usb_device.hpp, xid_gamepad.hpp), driven the way XAPI's USB stack drives it: endpoint
 // and transfer descriptors in guest RAM, one frame per 716 device ticks,
 // the done queue written back to the HCCA.  Enumerates the controller's hub
 // and the XID gamepad behind it, then reads input reports and sends a
@@ -7,7 +7,8 @@
 // (frame_timing): FrameNumber on entering USBOPERATIONAL, HccaPad1,
 // FrameInterval and FRT taken at the next SOF, FmRemaining to the CPU step,
 // periodic lists from PeriodicStart, the Done Queue Interrupt Counter.
-#include "xbox/usb.hpp"
+#include "xbox/chips.hpp"
+#include "xbox/xid_gamepad.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -26,13 +27,13 @@ static constexpr uint32_t USB0_PA = 0xFED00000;
 
 static uint32_t rd32(uint32_t a) { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
 static void wr32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
-static uint32_t reg(uint32_t off) { return ohci_read(USB0_PA + off, 4, &hc); }
-static void set_reg(uint32_t off, uint32_t v) { ohci_write(USB0_PA + off, v, 4, &hc); }
+static uint32_t reg(uint32_t off) { return OhciState::mmio_read(USB0_PA + off, 4, &hc); }
+static void set_reg(uint32_t off, uint32_t v) { OhciState::mmio_write(USB0_PA + off, v, 4, &hc); }
 
 static constexpr uint32_t HCCA = 0x10000, ED = 0x11000, TD0 = 0x12000, BUF = 0x20000;
 static constexpr uint32_t INT_ED = 0x11100, INT_TD = 0x13000, INT_BUF = 0x21000;
 
-static void run_frames(int n) { for (int i = 0; i < n * (int)OHCI_FRAME_TICKS; ++i) hc.tick(); }
+static void run_frames(int n) { for (int i = 0; i < n * (int)OhciState::FRAME_TICKS; ++i) hc.tick(); }
 
 // Take the done queue as the driver's DPC would: returns its head TD.
 static uint32_t take_done() {
@@ -98,12 +99,11 @@ static void frame_timing() {
     printf("frame timing\n");
     OhciState h;
     h.init(4);
-    h.ram = ram.data();
-    h.ram_size = (uint32_t)ram.size();
+    h.mem = {ram.data(), (uint32_t)ram.size()};
     uint32_t sub = 0;
-    h.sub_tick = &sub;
-    auto r = [&](uint32_t off) { return ohci_read(USB0_PA + off, 4, &h); };
-    auto w = [&](uint32_t off, uint32_t v) { ohci_write(USB0_PA + off, v, 4, &h); };
+    h.clock.sub = &sub;
+    auto r = [&](uint32_t off) { return OhciState::mmio_read(USB0_PA + off, 4, &h); };
+    auto w = [&](uint32_t off, uint32_t v) { OhciState::mmio_write(USB0_PA + off, v, 4, &h); };
     auto ticks = [&](uint32_t n) { for (uint32_t i = 0; i < n; ++i) h.tick(); };
     const uint32_t hcca = 0x30000;
     w(ohci::HCCA, hcca);
@@ -269,10 +269,9 @@ static void bus_time() {
 
     OhciState h;
     h.init(4);
-    h.ram = ram.data();
-    h.ram_size = (uint32_t)ram.size();
-    auto w = [&](uint32_t off, uint32_t v) { ohci_write(USB0_PA + off, v, 4, &h); };
-    auto r = [&](uint32_t off) { return ohci_read(USB0_PA + off, 4, &h); };
+    h.mem = {ram.data(), (uint32_t)ram.size()};
+    auto w = [&](uint32_t off, uint32_t v) { OhciState::mmio_write(USB0_PA + off, v, 4, &h); };
+    auto r = [&](uint32_t off) { return OhciState::mmio_read(USB0_PA + off, 4, &h); };
     SinkDevice sink;
     h.attach(0, &sink);
     w(ohci::RH_PORT_STATUS0, 0x10);
@@ -343,9 +342,8 @@ static void bus_time() {
 
 int main() {
     hc.init(4);
-    hc.ram = ram.data();
-    hc.ram_size = (uint32_t)ram.size();
-    hc.irq_callback = [](void*, bool level) { irq_level = level; };
+    hc.mem = {ram.data(), (uint32_t)ram.size()};
+    hc.irq = {[](void*, unsigned, bool level) { irq_level = level; }};
 
     XboxPadInput pad;
     pad.connected = true;
@@ -378,7 +376,7 @@ int main() {
     run_frames(3);
     CHECK(reg(ohci::FM_NUMBER) == 4);                         // +1 on entering USBOPERATIONAL
     CHECK((rd32(HCCA + 0x80) & 0xFFFF) == 4);
-    for (uint32_t i = 0; i < OHCI_FRAME_TICKS / 2; ++i) hc.tick();
+    for (uint32_t i = 0; i < OhciState::FRAME_TICKS / 2; ++i) hc.tick();
     const uint32_t rem = reg(ohci::FM_REMAINING) & 0x3FFF;
     CHECK(rem > 0x2EDF / 2 - 50 && rem < 0x2EDF / 2 + 50);
 

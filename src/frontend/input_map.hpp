@@ -15,7 +15,7 @@
 // gamepad axes pass through; mouse motion deflects by its speed.
 // ---------------------------------------------------------------------------
 
-#include "xbox/usb.hpp"
+#include "xbox/xid_gamepad.hpp"
 
 #include <array>
 #include <cstdint>

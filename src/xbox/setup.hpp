@@ -8,7 +8,7 @@
 #include "apu.hpp"
 #include "ac97.hpp"
 #include "ide.hpp"
-#include "usb.hpp"
+#include "xid_gamepad.hpp"
 #include "nvnet.hpp"
 #include "ram_mirror.hpp"
 #include "flash.hpp"
@@ -422,17 +422,6 @@ inline void ide_irq_callback(void* user, int irq, bool level) {
     else       pic->lower_irq(irq);
 }
 
-// OHCI interrupts: USB0 on PIC IRQ 1, USB1 on IRQ 9.
-inline void usb0_irq_callback(void* user, bool level) {
-    auto* pic = static_cast<PicPair*>(user);
-    if (level) pic->raise_irq(1);
-    else       pic->lower_irq(1);
-}
-inline void usb1_irq_callback(void* user, bool level) {
-    auto* pic = static_cast<PicPair*>(user);
-    if (level) pic->raise_irq(9);
-    else       pic->lower_irq(9);
-}
 
 // NVNet (MCPX Ethernet) interrupts on PIC IRQ 4.
 inline void nvnet_irq_callback(void* user, bool level) {
@@ -673,18 +662,16 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {
-        u->ram = exec.phys;
-        u->ram_size = exec.ram_size;
-        u->irq_user = &hw->pic;
-        u->sub_tick = &exec.tick_counter;   // HcFmRemaining to the CPU step
+        u->mem   = {exec.phys, exec.ram_size};
+        u->clock = {&hw->device_time, &exec.tick_counter};   // HcFmRemaining to the CPU step
     }
-    hw->usb0.irq_callback = usb0_irq_callback;
-    hw->usb1.irq_callback = usb1_irq_callback;
+    hw->usb0.irq = hw->pic.irq_line(1);   // OHCI interrupts: USB0 on IRQ 1, USB1 on IRQ 9
+    hw->usb1.irq = hw->pic.irq_line(9);
     // A controller in port 1, nothing pressed, until the frontend says
     // otherwise.
     xbox_pad_set_connected(hw, 0, true);
-    hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, ohci_read, ohci_write, &hw->usb0, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
-    hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, ohci_read, ohci_write, &hw->usb1, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
+    hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, OhciState::mmio_read, OhciState::mmio_write, &hw->usb0, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
+    hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, OhciState::mmio_read, OhciState::mmio_write, &hw->usb1, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->nvnet.ram = exec.phys;
     hw->nvnet.ram_size = exec.ram_size;
     hw->nvnet.irq_callback = nvnet_irq_callback;
