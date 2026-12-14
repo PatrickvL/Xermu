@@ -42,6 +42,12 @@ int main() {
         double want = (n >= 256 ? n - 256 : n) / 255.0;
         check("sum as A", c.nv_final_sum_as_a(s), static_cast<float>(want));
     }
+    // MUX_SELECT_LSB (px_c5): bit 0 of the alpha byte, -k / 255 as k.
+    for (int k = 0; k < 256; ++k) {
+        float a = static_cast<float>(k) / 255.0f;
+        if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", k, -1);
+        if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", k, -1);
+    }
     if (bad) {
         std::printf("test_nv2a_convert: %d failures\n", bad);
         return 1;

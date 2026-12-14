@@ -30,3 +30,11 @@ float nv_final_sum_as_a(float s) {
     float n = floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f);
     return (n >= 256.0f ? n - 256.0f : n) / 255.0f;
 }
+
+// MUX_SELECT_LSB: bit 0 of R0's alpha byte, a negative alpha as its two's
+// complement byte: -k / 255 selects as k does (probe px_c5 "mux lsb rgb
+// -texel" / "alpha -texel": AB and CD alternate with the texel's bit 0).
+bool nv_mux_lsb(float a) {
+    int n = int(floor(abs(a) * 255.0f + 0.5f));
+    return (n & 1) != 0;
+}

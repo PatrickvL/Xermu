@@ -1297,7 +1297,7 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
                     bool factor0_per_stage, bool factor1_per_stage, bool mux_msb) {
     regs[1] = unpack_color(ds(g_draw, DS_FACTOR0 + (factor0_per_stage ? s : 0u)));
     regs[2] = unpack_color(ds(g_draw, DS_FACTOR1 + (factor1_per_stage ? s : 0u)));
-    bool mux_sel = mux_msb ? regs[12].a >= 0.5 : (uint(regs[12].a * 255.0 + 0.5) & 1u) != 0u;
+    bool mux_sel = mux_msb ? regs[12].a >= 0.5 : nv_mux_lsb(regs[12].a);
 
     // RGB: AB, CD, AB+CD or mux.
     vec3 A = color_input(cicw >> 24).rgb, B = color_input((cicw >> 16) & 0xFFu).rgb;
