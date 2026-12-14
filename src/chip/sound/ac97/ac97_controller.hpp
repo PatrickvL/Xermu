@@ -427,7 +427,12 @@ struct Ac97Controller {
         return v;
     }
     // A read across the codec's last register: its bytes, then the controller's.
-    [[gnu::noinline, gnu::cold]] uint32_t read_straddle(uint32_t off, unsigned size) {
+#if defined(_MSC_VER)
+    __declspec(noinline)
+#else
+    [[gnu::noinline, gnu::cold]]
+#endif
+    uint32_t read_straddle(uint32_t off, unsigned size) {
         const uint32_t n = ac97::NAM_SIZE - off;
         uint32_t v = 0;
         memcpy(&v, codec.regs + off, n);
