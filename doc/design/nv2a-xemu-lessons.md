@@ -469,6 +469,33 @@ disc against the published goldens.
   is not deterministic. No test can settle what a title would see, and no
   title is known to do it.
 
+### Emusyne hardware probe (Emusyne hardware research, raddad772, CC-BY-4.0)
+
+Console reference: github.com/raddad772/emusyne-hw-research, xbox/reference
+and HARDWARE_NOTES.md; Xermu runs the probe's emulator build under HLE and
+compares section by section (differing lines main -> this change).
+
+- **PASS_THROUGH output.** *Hardware* (px_c4, px_r15; notes: "PASS_THROUGH
+  outputs floor(255 x + 63/1024)"): 0.25 stores 3F, 0.75 BF. xemu's psh.c
+  clamps and lets the output round. *Xermu:* px_c4 1 -> 0, px_r15 26 -> 4;
+  Texcoord_carryover, Pixel_shader, Texgen_normal_map and
+  Texgen_with_texture_matrix move closer to their goldens (no status change).
+- **Final combiner V1 + R0 sum as input A.** *Hardware* (px_c1_final
+  f.sum/2.*): unclamped, A reads the 9-bit sum's low 8 bits (256/255 reads
+  0); B keeps the full sum (Combiner SpecularR0SumFlags), D saturates.
+  *Xermu:* px_c1_final 15 -> 0. Only the unsigned identity mapping of A is
+  measured.
+- **MUX_SELECT_LSB with a negative alpha.** *Hardware* (px_c5 -texel rows):
+  bit 0 of the two's complement byte, -k as k. *Xermu:* px_c5 6 -> 4.
+- **Linear fog factor.** The notes give floor(255 f + 63/1024) (tx_fog). Not
+  adopted: the probe's linear rows then match, but Fog_gen and Fog_param move
+  further from their goldens (one step low where main is one step high), so
+  the per-pixel fog distance or the mix is not exact yet. Open.
+- **Open from the probe:** X1A7 X bit on draws that leave the colour unchanged
+  (px_r3, px_r9: the surface store skips pixels equal to RAM's decoded colour);
+  point-sprite coordinate blue channel (px_r15); interpolated vertex colour
+  precision (px_c1_input, px_c5 vertex-alpha rows).
+
 ## Needs hardware
 
 Cases the existing golden images can't settle. Each entry gives the question,
