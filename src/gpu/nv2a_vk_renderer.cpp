@@ -2,6 +2,7 @@
 // nv2a_vk_renderer.cpp — GPU-driven NV2A renderer implementation.
 // ---------------------------------------------------------------------------
 
+#include "nv2a_ram_mirror.hpp"
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
 #include <algorithm>
@@ -537,6 +538,7 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     ram_memory = VK_NULL_HANDLE;
     ram_mirror = nullptr;
     mirror_gen.clear();
+    mirror_ref.clear();
     ram_imported = false;
     guest_ram = nullptr;
     ram_bytes = 0;
@@ -1926,12 +1928,19 @@ void Nv2aVkRenderer::set_overlay(const Overlay& o) {
 void Nv2aVkRenderer::sync_ram_to_gpu() {
     if (!ram_mirror || !guest_ram) return;
     const auto& w = texcache.ram_watch;
-    if (!w.copy_changed) { memcpy(ram_mirror, guest_ram, ram_bytes); return; }
+    if (mirror_ref.size() != ram_bytes) mirror_ref.assign(ram_bytes, 0);
+    if (!w.copy_changed) {
+        memcpy(mirror_ref.data(), guest_ram, ram_bytes);   // (once: both the same bytes)
+        memcpy(ram_mirror, mirror_ref.data(), ram_bytes);
+        return;
+    }
     const bool all = mirror_gen.size() != ram_bytes >> 12;
     if (all) mirror_gen.assign(ram_bytes >> 12, 0);
     w.copy_changed(w.user, mirror_gen.data(), uint32_t(mirror_gen.size()), all, [](void* u, uint32_t first, uint32_t count) {
         auto* r = static_cast<Nv2aVkRenderer*>(u);
-        memcpy(r->ram_mirror + (size_t(first) << 12), r->guest_ram + (size_t(first) << 12), size_t(count) << 12);
+        const size_t at = size_t(first) << 12, n = size_t(count) << 12;
+        memcpy(r->mirror_ref.data() + at, r->guest_ram + at, n);   // (once: both the same bytes)
+        memcpy(r->ram_mirror + at, r->mirror_ref.data() + at, n);
         r->mirror_pages_copied += count;
     }, this);
 }
@@ -2312,15 +2321,17 @@ void Nv2aVkRenderer::write_back_dirty() {
     uint8_t* const ram = import_view ? static_cast<uint8_t*>(import_view) : guest_ram;
     PfifoControlBlock* c = ctl();
     if (c->dirty_count > PfifoControlBlock::MAX_DIRTY) {
-        // Overflow: everything (the guest did not run meanwhile).
-        memcpy(ram, ram_mirror, ram_bytes);
+        // Overflow: the bytes the GPU changed (the render thread runs
+        // beside the guest, whose stores meanwhile stay).
+        nv2a_write_back_changed(ram, mirror_ref.data(), ram_mirror, ram_bytes);
         return;
     }
     for (uint32_t i = 0; i < c->dirty_count; ++i) {
         uint32_t start = c->dirty[i * 2], size = c->dirty[i * 2 + 1];
         if (start >= ram_bytes) continue;
         size = std::min(size, ram_bytes - start);
-        memcpy(ram + start, ram_mirror + start, size);
+        memcpy(mirror_ref.data() + start, ram_mirror + start, size);
+        memcpy(ram + start, mirror_ref.data() + start, size);
     }
 }
 

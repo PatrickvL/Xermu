@@ -484,6 +484,7 @@ struct Nv2aVkRenderer {
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
     uint8_t*         ram_mirror     = nullptr;         // mapped mirror (copy mode)
     std::vector<uint32_t> mirror_gen;                  // (copy mode: the pages' write generations at their last copy)
+    std::vector<uint8_t> mirror_ref;                   // (copy mode: the mirror as last copied from or to RAM)
     uint64_t         mirror_pages_copied = 0;
     uint8_t*         guest_ram      = nullptr;         // attached emulator RAM
     uint32_t         ram_bytes      = 0;               // guest RAM size (power of two)

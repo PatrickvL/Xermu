@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "cpu/executor.hpp"
+#include "gpu/nv2a_ram_mirror.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_texcache.hpp"
 
@@ -262,6 +263,31 @@ void test_ram_copy_changed() {
     check(st.pages == std::vector<uint32_t>({0x300u}), "watched again by the GPU: once more, then tracked");
 }
 
+// Copy mode, the GPU's dirty list overflowed (nv2a_write_back_changed): only
+// the bytes the GPU changed go back; the guest's stores since the mirror's
+// copy stay, also in the pages the GPU wrote.
+void test_write_back_changed() {
+    std::printf("Copy mode: an overflowed dirty list writes back only the GPU's bytes\n");
+    const size_t bytes = 4 * 4096;
+    std::vector<uint8_t> ram(bytes), mirror(bytes), ref(bytes);
+    for (size_t i = 0; i < bytes; ++i) ram[i] = uint8_t(i * 7);
+    mirror = ram;   // (sync_ram_to_gpu)
+    ref = mirror;
+    mirror[0x1010] = 0xAA;                       // the GPU: page 1
+    std::memset(&mirror[0x3000], 0x55, 16);      // and page 3
+    ram[0x1011] = 0x01;                          // the guest meanwhile: page 1, beside the GPU's byte
+    ram[0x2000] = 0x02;                          // and page 2, which the GPU left alone
+    std::vector<uint8_t> want = ram;
+    want[0x1010] = 0xAA;
+    std::memset(&want[0x3000], 0x55, 16);
+    xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
+    check(ram == want, "the GPU's bytes in RAM, the guest's stores kept");
+    check(ref == mirror, "the reference follows the mirror");
+    ram[0x1010] = 0x03;                          // the guest again; the GPU wrote nothing since
+    xbox::nv2a_write_back_changed(ram.data(), ref.data(), mirror.data(), bytes);
+    check(ram[0x1010] == 0x03, "a byte written back once is not written again");
+}
+
 }  // namespace
 
 int main() {
@@ -270,6 +296,7 @@ int main() {
     test_gpu_write_guards();
     test_gpu_read_serials();
     test_ram_copy_changed();
+    test_write_back_changed();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");
     return 0;
