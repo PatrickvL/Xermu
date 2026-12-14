@@ -732,7 +732,9 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         case 5u: {
             // CLIP_PLANE: the fragment dies where a coordinate is < 0, or
             // with SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set,
-            // >= 0.
+            // >= 0.  Its register reads FF000000 (Emusyne hardware
+            // research, raddad772: probe tx_none "clip plane").
+            r = vec4(0.0, 0.0, 0.0, 1.0);
             uint cmp = dext(g_draw, EXT_CLIP_PLANE_MODE) >> (t * 4u);
             for (uint c = 0u; c < 4u; c++)
                 if (((cmp >> c) & 1u) != 0u ? tc[t][c] >= 0.0 : tc[t][c] < 0.0) g_clip_kill = true;
