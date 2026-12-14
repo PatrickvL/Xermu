@@ -173,9 +173,15 @@ vec4 nv_yuv_texel(NvTex t, uint base, uint x, uint y) {
 // the other formats: nv_texel_bytes() of nv_texel_raw()).
 uvec4 nv_texel_packed_bytes(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
     if (t.dxt) {
+        // A volume's blocks go by slabs of up to 4 slices: block (x, y) of
+        // each of the slab's slices in turn, then the next block (Emusyne
+        // hardware research, raddad772: tx_volume, DXT1 / DXT3 8x8x8 and
+        // 8x8x2; xemu s3tc_decompress_3d() the same).
         uint block_bytes = t.cf == 0x0Cu ? 8u : 16u;
         uint bw = s.x / 4u > 1u ? s.x / 4u : 1u, bh = s.y / 4u > 1u ? s.y / 4u : 1u;
-        return nv_dxt_bytes(t.cf, base + ((z * bh + y / 4u) * bw + x / 4u) * block_bytes, x & 3u, y & 3u);
+        uint z0 = z & ~3u, slab = min(max(s.z, 1u) - z0, 4u);
+        uint block = z0 * bh * bw + ((y / 4u) * bw + x / 4u) * slab + (z & 3u);
+        return nv_dxt_bytes(t.cf, base + block * block_bytes, x & 3u, y & 3u);
     }
     return nv_yuv_bytes(t, base, x, y);
 }

@@ -480,6 +480,24 @@ int main(int argc, char** argv) {
                 }
     }
 
+    // DXT volumes: the memory block of each block (x, y) of each slice, as
+    // read on the console (Emusyne hardware research, raddad772: tx_volume,
+    // DXT1 8x8x8 and 8x8x2, by slice, row, column).  Block n's colour holds
+    // green n.
+    {
+        static const uint order8[32] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
+                                        16, 20, 24, 28, 17, 21, 25, 29, 18, 22, 26, 30, 19, 23, 27, 31};
+        static const uint order2[8] = {0, 2, 4, 6, 1, 3, 5, 7};
+        for (uint n = 0; n < 32u; ++n) { g_ram[0x8000 / 4 + n * 2] = (n << 5) | (n << 21); g_ram[0x8000 / 4 + n * 2 + 1] = 0u; }
+        NvTex t = g_d.nv_tex_format(0x0Cu);
+        for (uint depth : {8u, 2u})
+            for (uint k = 0; k < depth * 4u; ++k) {
+                uint z = k / 4u, y = (k / 2u) & 1u, x = k & 1u;
+                uvec4 c = g_d.nv_texel_packed_bytes(t, 0x8000, x * 4u, y * 4u, z, uvec4(8u, 8u, depth, 0u));
+                check_bits("dxt volume block", depth, k, c.y >> 2, depth == 8u ? order8[k] : order2[k]);
+            }
+    }
+
     // ---- YUV ----
     for (int i = 0; i < 1000000; ++i) {
         uint w = i < 4 ? (i == 0 ? 0u : i == 1 ? 0xFFFFFFFFu : i == 2 ? 0x80108010u : 0x10EB10EBu) : uint(rng());
