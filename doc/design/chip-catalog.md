@@ -1,0 +1,97 @@
+# Chips as a reusable catalog
+
+Plan for making Xermu's device models reusable outside the Xbox machine,
+without making anything slower. The long-term aim is that Xermu's chips can
+join the catalog of [cermu](https://github.com/PatrickvL/cermu), a
+multi-system emulator, so that other machines of the 32-bit x86 era (Chihiro,
+PCs of that time, x86 arcade boards) can be built from the same parts.
+Nothing here is implemented yet unless the phase table says so.
+
+## Where the chips stand
+
+Each device is a header-only state struct in `src/xbox/`: `PicPair`,
+`PitState`, `CmosState`, `SmbusState`, `IdeState`, `UsbOhci`, `Ac97State`,
+`ApuState`, `Nv2aState`, `NvNetState`, `FlashState`, `AcpiState` and the rest.
+None of them refers to the machine object (`XboxSystem`); `XboxHardware` in
+`src/xbox/setup.hpp` composes them by hand. Their links to the outside are
+already small:
+
+- interrupts: `using IrqCallback = void(*)(void* user, bool level)` plus a
+  user pointer (NV2A, APU, AC'97, USB, NVNET);
+- guest memory: a raw `uint8_t*` and a size, for DMA;
+- registers: each chip's own read/write functions, routed by the machine.
+
+What still ties them to the Xbox:
+
+| Coupling | Where | Effect |
+|---|---|---|
+| Xbox address constants | `address_map.hpp`, inside ac97, apu, nv2a, flash, pci | bases fixed at compile time |
+| One device clock and event queue | `device_clock.hpp`, `device_events.hpp` (pit, acpi, ac97, nv2a, …) | a chip assumes Xermu's tick rate |
+| Chip-to-chip includes | pit, cmos, smbus, acpi include `pic.hpp`; misc_io includes `pit.hpp` | the PIC type instead of an interrupt line |
+| Host services | ide: vfs/disc, drive_mechanics, io_activity; apu: audio_sink, surround_tap; `cpu/log.hpp` | Xermu's disc, audio and log layers pulled in |
+| No common interface | each chip's own read/write/reset signatures | no uniform reset, save state, debug view or registry |
+| NV2A and the renderer | `Nv2aState`, PGRAPH, render thread, state slots, texture cache; the executor's halt sync | the largest, most Xbox-specific knot |
+
+## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
+
+No change may make Xermu slower. Register accesses, the push-buffer parser,
+DMA and the interrupt lines therefore never go through a virtual call.
+
+1. **Chips are templates on traits and a host policy.**
+   `template<const PitTraits& T, class Host> struct Pit8254`. The traits are a
+   `constexpr` struct per variant, as cermu's chip families use them (for
+   example `CRTCTraits`); `if constexpr` selects the variant's code. `Host`
+   supplies RAM, interrupt lines, events and logging as inline functions. The
+   machine instantiates the concrete types, so the generated code is what
+   direct struct access gives today.
+2. **Interrupts go through `IrqLine`.** A small value type (function pointer
+   plus user pointer) that a chip raises and lowers; it replaces the direct
+   `pic.hpp` includes.
+3. **Memory is a `GuestMemory` view.** Base, size and mask, with an optional
+   slow path for DMA that lands on MMIO. The fast path stays a raw pointer.
+4. **Each chip states its own clock.** Rates are given in the chip's clock
+   and scheduled through the host's event queue. The Xbox device tick becomes
+   a machine trait, not a constant the chips include.
+5. **The machine owns the address map.** Chips expose register offsets only;
+   PCI BARs already relocate.
+6. **Host services are injected interfaces.** Disc and VFS, audio sink,
+   presenter, network: called per sector, buffer or frame, where a virtual
+   call costs nothing measurable.
+7. **The cold side goes through an adapter.** `ChipAdapter<T>` wraps a
+   concrete chip for a registry, debugger, GUI and save states (cermu's
+   `ChipBase` and `ChipInfo`). Only that side uses virtual calls.
+8. **Every step is measured.** DT=0 frame md5s stay the same, a locked A/B
+   timing shows no slowdown, and the hot functions keep their code size.
+
+## The NV2A as an NV-family chip
+
+The NV2A shares its engine layout (PMC, PFIFO, PGRAPH, PTIMER, PRAMIN) and
+its 3D class (Kelvin) with the NV20-class GeForce3 and GeForce4 Ti, as
+envytools and nouveau document per generation. A `famnv` template with
+traits per variant could cover them:
+
+| Trait | NV2A (Xbox) | NV20 (GeForce3) | NV25 (GeForce4 Ti) |
+|---|---|---|---|
+| 3D class | 0x97 (Kelvin) | 0x97 | 0x597 |
+| Memory | unified with system RAM | local VRAM, AGP | local VRAM, AGP |
+| Vertex units, combiner stages | NV2A's | NV20's | NV25's |
+| Instance memory | top of RAM | VRAM | VRAM |
+| VGA, VBIOS | none | needed | needed |
+
+The renderer's register-combiner and vertex-program translation would carry
+over. A PC card needs much more around the 3D core: VGA modes, a VBIOS, AGP,
+local VRAM, and the wider use Windows drivers make of the chip. NV04/NV10
+(Celsius) share the PFIFO/PGRAPH/PTIMER structure with a different 3D class.
+
+## Phases
+
+| Phase | Work | State |
+|---|---|---|
+| 1 | Decouple inside Xermu (rules 1-8): the generic PC parts first (8259 PIC, 8254 PIT, MC146818 CMOS, 16550 UART, EEPROM, flash, SMBus, AC'97, OHCI USB, IDE), then the DSP56300, the APU and the NV2A | in progress |
+| 2 | Adopt cermu's frame: `ChipBase`, registries, system registry, session, config; chips move into cermu's catalog layout, Xermu builds against it | planned |
+| 3 | Two tiers of chips: cycle/pin-level (cermu today) and transaction-level (sized reads/writes, DMA bursts; Xermu today); cermu's bus-cycle interface gains the second form | planned |
+| 4 | An x86 CPU family (`famx86`) from Xermu's JIT core, already a library ([cpu-library.md](cpu-library.md)), with traits for i386, i486, Pentium and P6; a PC needs complete real mode, V86 and the paging and FPU variants (untested today) | planned |
+| 5 | New systems from the catalog: Chihiro, then a PC of the era (adds 8237 DMA, 8042, VGA, ISA/PCI, floppy, `famnv` variants), x86 arcade boards | planned |
+
+Licences must be settled before any merge: Xermu is GPL-3.0-or-later and
+oxkrnl GPL-2.0-or-later.

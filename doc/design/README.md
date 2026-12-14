@@ -14,6 +14,7 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [apu.md](apu.md), [apu-vp-best-guesses.md](apu-vp-best-guesses.md) | sound: APU, DSPs, AC'97, host output; undocumented voice-processor guesses |
 | [kernels.md](kernels.md) | HLE, oxkrnl, nboxkrnl, kernel images, BIOS boots; the kernel test suite |
 | [oxkrnl.md](oxkrnl.md), [kernel-sources.md](kernel-sources.md) | the open guest kernel; a comparison of the kernel sources it ports from |
+| [chip-catalog.md](chip-catalog.md) | plan: chips as a reusable catalog (cermu), decoupled without slowdown; NV2A as an NV-family chip |
 | [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
 | [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
