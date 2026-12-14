@@ -42,6 +42,7 @@ clock (`DeviceClockRef`, `device_clock.hpp`).
 |---|---|---|---|
 | 8259A PIC pair | `pic.hpp` | no Xbox includes; other chips reach it through `irq_line(n)`; `ChipInfo` | done |
 | 8254 PIT | `pit.hpp` | `Pit8254<Clock>`: `IrqLine` for OUT 0 instead of `pic.hpp`; its 1.125 MHz input through the machine's `Clock`, no `device_clock.hpp`; registers by offset (`port & 3`) | done |
+| MC146818A RTC/CMOS | `cmos.hpp` | `IrqLine` instead of `pic.hpp` (raised by `tick()` and register writes, lowered by reading C); clock given as tick count and rate; ports by offset | done |
 
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 

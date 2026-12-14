@@ -6,6 +6,7 @@
 // (century in register 0x7F).  Plus: the guest kernel's stall calibration,
 // periodic accuracy, long gaps, and lazy against per-tick evaluation.
 #include "xbox/cmos.hpp"
+#include "xbox/pic.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +32,7 @@ struct Rtc {
     bool     per_tick = true;    // false: no tick() calls (state only through reads)
     uint64_t stride   = 1;       // device ticks between tick() calls
     Rtc() {
-        c.pic = &pic;
+        c.irq = pic.irq_line(8);
         c.device_clock = &clock;
         c.device_hz = HZ;
         c.init();
@@ -46,7 +47,7 @@ struct Rtc {
             const uint64_t d = n < stride ? n : stride;
             clock += d;
             n -= d;
-            if (c.tick()) { ++irqs; pic.raise_irq(8); }
+            if (c.tick()) ++irqs;
         }
     }
     void seconds(uint64_t s) { ticks(s * HZ); }

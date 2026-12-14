@@ -346,10 +346,7 @@ inline void hw_tick_callback(void* user) {
     hw->ac97.device_tick();
     hw->ide.tick(hw->device_time);
 
-    // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
-    if (hw->cmos.tick()) {
-        hw->pic.raise_irq(8);
-    }
+    hw->cmos.tick();   // the RTC's interrupts (IRQ 8)
 
     // NV2A PFIFO: drain the push buffer (the register range is never
     // committed as memory: every access reaches the device model).
@@ -380,9 +377,7 @@ inline void hw_tick_burst_callback(void* user) {
     apu_device_tick(hw->apu, hw->device_time);
     hw->ac97.device_tick();
     hw->ide.tick(hw->device_time);
-    if (hw->cmos.tick()) {
-        hw->pic.raise_irq(8);
-    }
+    hw->cmos.tick();
     hw_tick_kernel_time(hw);
     hw->commit_device_events();
 }
@@ -696,7 +691,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->nv2a.sub_tick = &exec.tick_counter;
     hw->misc.pit = &hw->pit;   // port 0x61: channel 2 gate and OUT
 
-    hw->cmos.pic = &hw->pic;
+    hw->cmos.irq = hw->pic.irq_line(8);
     hw->cmos.device_clock = &hw->device_time;
     hw->cmos.device_hz = DEVICE_TICKS_PER_SECOND;
     hw->cmos.init();

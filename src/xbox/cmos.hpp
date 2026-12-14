@@ -25,9 +25,12 @@
 //
 // Timing is event based: tick() only does work when a flag that can raise
 // IRQ 8 is due; otherwise register reads bring the state up to date.
+//
+// Links (chip_link.hpp): the IRQ output is `irq`; the machine passes its
+// clock as a tick count and rate (device_clock, device_hz).
 // ---------------------------------------------------------------------------
 
-#include "pic.hpp"
+#include "chip_link.hpp"
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -35,6 +38,7 @@
 namespace xbox {
 
 struct CmosState {
+    static constexpr ChipInfo INFO = {"MC146818A", "Motorola", "MC146818A RTC and CMOS RAM"};
     // Register numbers.
     static constexpr uint8_t R_SEC = 0x00, R_SEC_ALARM = 0x01, R_MIN = 0x02, R_MIN_ALARM = 0x03,
                              R_HOUR = 0x04, R_HOUR_ALARM = 0x05, R_WDAY = 0x06, R_MDAY = 0x07,
@@ -48,7 +52,7 @@ struct CmosState {
     uint8_t  selected_reg = 0;
     uint8_t  index        = 0;      // the byte port 0x71 reaches (0x70: 0-0x7F, 0x72: 0-0xFF)
     uint8_t  regs[256]    = {};
-    PicPair* pic          = nullptr;
+    IrqLine  irq;                   // the IRQ output
 
     // Device clock (the same one the kernel keeps time with).  The RTC
     // starts at the wall time of boot, so a run does not depend on the
@@ -309,12 +313,13 @@ struct CmosState {
         set_boot_time(host_filetime());
     }
 
-    // Every device tick.  Returns true when IRQ 8 rises.
+    // Every device tick.  Returns true when the IRQ output rises.
     bool tick() {
         const uint64_t t = now();
         if (t < next_event) return false;
         sync(t);
         const bool rose = update_irq();
+        if (rose) irq.raise();
         schedule();
         return rose;
     }
@@ -335,7 +340,7 @@ struct CmosState {
             regs[R_C] = 0;
             if (line) {
                 line = false;
-                if (pic) pic->lower_irq(8);
+                irq.lower();
             }
             schedule();
             break;
@@ -373,31 +378,34 @@ struct CmosState {
             regs[reg] = val;
             break;
         }
-        if (update_irq() && pic) pic->raise_irq(8);
+        if (update_irq()) irq.raise();
         schedule();
     }
 };
 
-// Port 0x70 write: select a register (bit 7: NMI mask).
-// Port 0x71 read/write: the selected register.
-// Port 0x72 write: select any of the 256 bytes (data through port 0x71).
+// Port offsets from the base (0x70): 0 write: select a register (bit 7:
+// NMI mask).  1 read/write: the selected register.  2 write: select any of
+// the 256 bytes (data through offset 1).
 
 inline uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
-    if (port == 0x70) return cmos->selected_reg;
-    if (port == 0x71) return cmos->read(cmos->index);
-    return 0xFF;
+    switch (port & 3) {
+    case 0:  return cmos->selected_reg;
+    case 1:  return cmos->read(cmos->index);
+    default: return 0xFF;
+    }
 }
 
 inline void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
-    if (port == 0x70) {
+    switch (port & 3) {
+    case 0:
         cmos->selected_reg = (uint8_t)(val & 0xFF);
         cmos->index = (uint8_t)(val & 0x7F);
-        return;
+        break;
+    case 1: cmos->write(cmos->index, (uint8_t)(val & 0xFF)); break;
+    case 2: cmos->index = (uint8_t)(val & 0xFF); break;
     }
-    if (port == 0x72) cmos->index = (uint8_t)(val & 0xFF);
-    if (port == 0x71) cmos->write(cmos->index, (uint8_t)(val & 0xFF));
 }
 
 } // namespace xbox
