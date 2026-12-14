@@ -30,7 +30,7 @@
 // down and the LBA registers hold the sector in the buffer, so at the end
 // the count is 0 and the LBA is the last sector transferred.
 //
-// INTRQ (IRQ 14 / 15 through irq_fn) follows the selected device: asserted
+// INTRQ (each channel's IrqLine; IRQ 14 / 15 on the Xbox) follows the selected device: asserted
 // while that device has an interrupt pending and its nIEN is clear; reading
 // the status register (not the alternate status) clears it.
 //
@@ -61,8 +61,8 @@
 
 #include "vfs/disc.hpp"
 
-#include "xbox/drive_mechanics.hpp"
-#include "xbox/io_activity.hpp"
+#include "chip_link.hpp"
+#include "drive_mechanics.hpp"
 
 namespace xbox {
 
@@ -236,14 +236,18 @@ struct IdeBus {
     uint8_t  sel = 0;              // selected device (device register DEV bit)
 
     // Guest RAM, for bus-master DMA.
-    uint8_t* ram      = nullptr;
-    uint32_t ram_size = 0;
+    GuestMemory mem;
 
-    // INTRQ: irq_fn(irq_user, irq_num, level) on every change of the line.
-    void   (*irq_fn)(void* user, int irq, bool level) = nullptr;
-    void*    irq_user = nullptr;
-    int      irq_num  = 0;
+    // INTRQ: set on every change of the line.
+    IrqLine  irq;
     bool     irq_level = false;
+
+    // Bytes the drives move, for the host's activity display (null: not
+    // counted).
+    enum class Io : uint8_t { HddRead, HddWrite, DvdRead };
+    void   (*activity)(void* user, Io what, uint32_t bytes) = nullptr;
+    void*    activity_user = nullptr;
+    void count(Io what, uint32_t bytes) const { if (activity) activity(activity_user, what, bytes); }
 
     // DMA bus time: a transfer completes (status, INTRQ, bus master ACTIVE)
     // dma_ticks() device ticks after it starts, on the device clock.  Without
@@ -504,7 +508,7 @@ struct IdeDevice {
         if (lba >= capacity) return false;
         if (!media_read((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE))
             memset(buf, 0, SECTOR_SIZE);
-        io_activity::hdd_read.add(SECTOR_SIZE);
+        bus->count(IdeBus::Io::HddRead, SECTOR_SIZE);
         buf_pos = 0;
         buf_len = SECTOR_SIZE;
         return true;
@@ -512,7 +516,7 @@ struct IdeDevice {
     bool ata_store(uint32_t lba) {
         if (lba >= capacity) return false;
         media_write((uint64_t)lba * SECTOR_SIZE, buf, SECTOR_SIZE);
-        io_activity::hdd_write.add(SECTOR_SIZE);
+        bus->count(IdeBus::Io::HddWrite, SECTOR_SIZE);
         return true;
     }
 
@@ -558,7 +562,7 @@ struct IdeDevice {
             // The first block's DRQ when its sectors are in; the rest of the
             // read streams into the buffer meanwhile.
             const uint64_t all = hdd_mech.read_ticks(cur_lba, count, capacity);
-            const uint64_t media_rest = HddMechanics::media_ticks(count > block ? count - block : 0);
+            const uint64_t media_rest = hdd_mech.media_ticks(count > block ? count - block : 0);
             pio_due = *bus->clock + (all > media_rest ? all - media_rest : 1);
             pio_pending = true;
             set_status(ata_status::BSY);
@@ -767,8 +771,8 @@ struct IdeDevice {
 
     void run_dma() {
         const bool in = xfer_in();
-        uint8_t* const ram = bus->ram;
-        const uint32_t ram_size = bus->ram_size;
+        uint8_t* const ram = bus->mem.base;
+        const uint32_t ram_size = bus->mem.size;
         uint8_t& bm_status = bus->bm_status;
         bm_status |= ide_bm::STAT_ACTIVE;
         uint32_t prd = bus->bm_prdt;
@@ -894,7 +898,7 @@ struct IdeDevice {
     void atapi_load_sector() {
         if (!media_read(image_offset + (uint64_t)disc_lba * DVD_SECTOR_SIZE, buf, DVD_SECTOR_SIZE))
             memset(buf, 0, DVD_SECTOR_SIZE);
-        io_activity::dvd_read.add(DVD_SECTOR_SIZE);
+        bus->count(IdeBus::Io::DvdRead, DVD_SECTOR_SIZE);
         ++disc_lba;
         --disc_sectors_left;
         buf_pos = 0;
@@ -1252,7 +1256,7 @@ inline void IdeBus::update_irq() {
     const bool level = d && d->drives_irq();
     if (level == irq_level) return;
     irq_level = level;
-    if (irq_fn) irq_fn(irq_user, irq_num, level);
+    irq.set(level);
 }
 
 // A channel: the bus and its master and slave positions.
@@ -1328,9 +1332,6 @@ struct IdeState {
     IdeDevice& hdd = primary.dev[0];   // primary master
     IdeDevice& dvd = primary.dev[1];   // primary slave
 
-    static constexpr int PRIMARY_IRQ   = 14;
-    static constexpr int SECONDARY_IRQ = 15;
-
     IdeState(const IdeState&) = delete;
     IdeState& operator=(const IdeState&) = delete;
     ~IdeState() {
@@ -1338,8 +1339,6 @@ struct IdeState {
     }
 
     IdeState() {
-        primary.bus.irq_num   = PRIMARY_IRQ;
-        secondary.bus.irq_num = SECONDARY_IRQ;
         hdd.present = true;
         init_hdd_identify(hdd);
         dvd.present  = true;
@@ -1348,15 +1347,22 @@ struct IdeState {
         dvd.set_signature();
     }
 
-    // INTRQ of both channels (IRQ 14 and 15).
-    void set_irq(void (*fn)(void*, int, bool), void* user) {
-        primary.bus.irq_fn = secondary.bus.irq_fn = fn;
-        primary.bus.irq_user = secondary.bus.irq_user = user;
+    // INTRQ of both channels.
+    void set_irq(IrqLine primary_irq, IrqLine secondary_irq) {
+        primary.bus.irq = primary_irq;
+        secondary.bus.irq = secondary_irq;
     }
     // Guest RAM for bus-master DMA.
-    void set_ram(uint8_t* ram, uint32_t size) {
-        primary.bus.ram = secondary.bus.ram = ram;
-        primary.bus.ram_size = secondary.bus.ram_size = size;
+    void set_ram(GuestMemory mem) { primary.bus.mem = secondary.bus.mem = mem; }
+    // The drives' byte counts (IdeBus::activity).
+    void set_activity(void (*fn)(void*, IdeBus::Io, uint32_t), void* user) {
+        primary.bus.activity = secondary.bus.activity = fn;
+        primary.bus.activity_user = secondary.bus.activity_user = user;
+    }
+    // The machine's tick rate, the unit of the drives' times.
+    void set_tick_rate(uint64_t hz) {
+        for (IdeChannel* c : {&primary, &secondary})
+            for (IdeDevice& d : c->dev) d.hdd_mech.tick_hz = d.dvd_mech.tick_hz = hz;
     }
     // Pending GPU reads of a DMA destination run before it is overwritten
     // (IdeBus::gpu_flush; Executor::gpu_flush_before_store).

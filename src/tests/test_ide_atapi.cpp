@@ -57,13 +57,13 @@ struct Rig {
 
     explicit Rig(bool media = true) {
         if (media) ide.dvd.attach_disc(disc.data(), disc.size());
-        ide.set_ram(ram.data(), (uint32_t)ram.size());
-        ide.set_irq([](void* u, int irq_num, bool level) {
+        ide.set_ram({ram.data(), (uint32_t)ram.size()});
+        ide.set_tick_rate(716'000);
+        ide.set_irq({[](void* u, unsigned, bool level) {
             auto* r = static_cast<Rig*>(u);
-            if (irq_num != IdeState::PRIMARY_IRQ) return;
             if (level && !r->irq) ++r->irq_edges;
             r->irq = level;
-        }, this);
+        }, this, 14}, {});
         out8(DEV, 0xB0);                 // the DVD drive: device 1
     }
     uint8_t  in8(uint16_t p)  { return (uint8_t)ide_io_read(p, 1, &ide); }

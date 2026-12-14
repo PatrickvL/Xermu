@@ -31,13 +31,13 @@ struct Rig {
         for (size_t i = 0; i < disk.size(); ++i) disk[i] = (uint8_t)(i / 512 * 7 + i);
         ide.hdd.image_data = disk.data();
         ide.hdd.image_size = disk.size();
-        ide.set_ram(ram.data(), (uint32_t)ram.size());
-        ide.set_irq([](void* u, int irq_num, bool level) {
+        ide.set_ram({ram.data(), (uint32_t)ram.size()});
+        ide.set_tick_rate(716'000);
+        ide.set_irq({[](void* u, unsigned, bool level) {
             auto* r = static_cast<Rig*>(u);
-            if (irq_num != IdeState::PRIMARY_IRQ) return;
             if (level && !r->irq) ++r->irq_edges;
             r->irq = level;
-        }, this);
+        }, this, 14}, {});
     }
     uint8_t  in8(uint16_t p)  { return (uint8_t)ide_io_read(p, 1, &ide); }
     uint16_t in16(uint16_t p) { return (uint16_t)ide_io_read(p, 2, &ide); }

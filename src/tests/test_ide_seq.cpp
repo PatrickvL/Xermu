@@ -45,12 +45,10 @@ struct Rig {
         ide.hdd.image_data = disk.data();
         ide.hdd.image_size = disk.size();
         ide.dvd.attach_disc(disc.data(), disc.size());
-        ide.set_ram(ram.data(), uint32_t(ram.size()));
-        ide.set_irq([](void* u, int n, bool level) {
-            auto* r = static_cast<Rig*>(u);
-            if (n == IdeState::PRIMARY_IRQ) r->irq[0] = level;
-            if (n == IdeState::SECONDARY_IRQ) r->irq[1] = level;
-        }, this);
+        ide.set_ram({ram.data(), uint32_t(ram.size())});
+        ide.set_tick_rate(716'000);
+        const auto line = [](void* u, unsigned n, bool level) { static_cast<Rig*>(u)->irq[n] = level; };
+        ide.set_irq({line, this, 0}, {line, this, 1});
     }
     uint8_t in8(const Port& p, int reg) { return uint8_t(ide_io_read(uint16_t(p.base + reg), 1, &ide)); }
     uint16_t in16(const Port& p) { return uint16_t(ide_io_read(p.base, 2, &ide)); }

@@ -8,6 +8,7 @@
 #include "apu.hpp"
 #include "ac97.hpp"
 #include "ide.hpp"
+#include "io_activity.hpp"
 #include "xid_gamepad.hpp"
 #include "nvnet.hpp"
 #include "ram_mirror.hpp"
@@ -414,12 +415,13 @@ inline void ac97_irq_callback(void* user, bool level) {
     else       pic->lower_irq(6);
 }
 
-// IDE INTRQ: the primary channel (hard disk, DVD drive) on PIC IRQ 14, the
-// secondary (no devices) on IRQ 15.
-inline void ide_irq_callback(void* user, int irq, bool level) {
-    auto* pic = static_cast<PicPair*>(user);
-    if (level) pic->raise_irq(irq);
-    else       pic->lower_irq(irq);
+// The IDE drives' bytes, for the frontend's activity overlay.
+inline void ide_activity(void*, IdeBus::Io what, uint32_t bytes) {
+    switch (what) {
+    case IdeBus::Io::HddRead:  io_activity::hdd_read.add(bytes); break;
+    case IdeBus::Io::HddWrite: io_activity::hdd_write.add(bytes); break;
+    case IdeBus::Io::DvdRead:  io_activity::dvd_read.add(bytes); break;
+    }
 }
 
 
@@ -652,13 +654,17 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}}, IO_COST_PCI);
     hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
-    hw->ide.set_ram(exec.phys, exec.ram_size);
+    hw->ide.set_ram({exec.phys, exec.ram_size});
+    hw->ide.set_tick_rate(DEVICE_TICKS_PER_SECOND);
+    hw->ide.set_activity(ide_activity, nullptr);
     // A read DMA's data lands in RAM on this (the CPU) thread: a queued GPU
     // draw that reads those pages runs first (Executor::gpu_flush_before_store).
     hw->ide.set_gpu_flush([](void* user, uint32_t pa, uint32_t size) {
         static_cast<Executor*>(user)->gpu_flush_before_store(pa, size);
     }, &exec);
-    hw->ide.set_irq(ide_irq_callback, &hw->pic);
+    // INTRQ: the primary channel (hard disk, DVD drive) on IRQ 14, the
+    // secondary (no devices) on IRQ 15.
+    hw->ide.set_irq(hw->pic.irq_line(14), hw->pic.irq_line(15));
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {

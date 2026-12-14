@@ -3,7 +3,8 @@
 // drive_mechanics.hpp — positioning and media time of the Xbox drives' reads
 // (accurate IDE timing), one model per drive, used by the IDE device model
 // (ide.hpp) and by the HLE kernel's file I/O, so that both kernels see the
-// same drive.  Times are device ticks (DEVICE_TICKS_PER_SECOND).
+// same drive.  Times are the machine's ticks, tick_hz a second (set by
+// the machine).
 //
 // Each figure says where it comes from; "estimate" marks the ones that no
 // Xbox source gives.
@@ -67,8 +68,8 @@ struct ExtentCache {
 // found).
 struct HddMechanics {
     static constexpr uint32_t SECTOR_SIZE = 512;
-    static constexpr uint64_t TICKS_PER_SECOND = 716'000;
     static constexpr double   MEDIA_BITS_PER_SECOND = 366e6;
+    uint64_t tick_hz = 0;               // the machine's ticks a second
 
     uint32_t head_lba = 0;              // where the heads are
     uint32_t next_lba = 0xFFFFFFFFu;    // where a sequential read continues
@@ -90,11 +91,11 @@ struct HddMechanics {
         ms += double(count) * SECTOR_SIZE * 8.0 / MEDIA_BITS_PER_SECOND * 1000.0;
         head_lba = lba + count;
         next_lba = lba + count;
-        return uint64_t(ms * double(TICKS_PER_SECOND) / 1000.0 + 0.5);
+        return uint64_t(ms * double(tick_hz) / 1000.0 + 0.5);
     }
     // Media time of `count` sectors alone (no rounding to the tick).
-    static uint64_t media_ticks(uint32_t count) {
-        return uint64_t(double(count) * SECTOR_SIZE * 8.0 / MEDIA_BITS_PER_SECOND * double(TICKS_PER_SECOND));
+    uint64_t media_ticks(uint32_t count) const {
+        return uint64_t(double(count) * SECTOR_SIZE * 8.0 / MEDIA_BITS_PER_SECOND * double(tick_hz));
     }
     // A write: into the drive's cache.
     void wrote(uint32_t lba, uint32_t count) { cache.insert(lba, count); }
@@ -137,7 +138,6 @@ struct HddMechanics {
 // Not modelled: idle spin-down, read errors and retries, the radius at
 // which a non-Xbox disc's data ends.
 struct DvdMechanics {
-    static constexpr uint64_t TICKS_PER_SECOND = 716'000;
     static constexpr double SECTORS_PER_SECOND_1X = 11.08e6 / 8.0 / 2048.0;   // ECMA-267
     static constexpr double R_MIN_M = 0.024, R_MAX_M = 0.058;                  // ECMA-267
     static constexpr double TRACK_PITCH_M = 0.74e-6;                           // ECMA-267
@@ -188,7 +188,8 @@ struct DvdMechanics {
     uint64_t ahead_at = 0;
     ExtentCache<64> buffer{BUFFER_SECTORS};
 
-    static uint64_t ms_ticks(double ms) { return uint64_t(ms * double(TICKS_PER_SECOND) / 1000.0 + 0.5); }
+    uint64_t tick_hz = 0;               // the machine's ticks a second
+    uint64_t ms_ticks(double ms) const { return uint64_t(ms * double(tick_hz) / 1000.0 + 0.5); }
 
     // Where a device LBA lies: its layer and radius.
     struct Place { int layer; double radius; };

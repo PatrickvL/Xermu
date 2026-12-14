@@ -46,6 +46,7 @@ uint32_t rnd() { g_rng = g_rng * 1103515245u + 12345u; return g_rng >> 8; }
 void test_hdd_unchanged() {
     printf("hdd: the same times as before the move\n");
     HddMechanics m;
+    m.tick_hz = 716'000;
     OldHdd o;
     const uint32_t cap = 16383u * 16u * 63u;
     for (int i = 0; i < 20000; ++i) {
@@ -55,7 +56,7 @@ void test_hdd_unchanged() {
         CHECK(m.read_ticks(lba, count, cap) == o.read(lba, count, cap));
     }
     for (uint32_t n : {0u, 1u, 15u, 255u})
-        CHECK(HddMechanics::media_ticks(n) == uint64_t(double(n) * 512u * 8.0 / 366e6 * double(716'000)));
+        CHECK(m.media_ticks(n) == uint64_t(double(n) * 512u * 8.0 / 366e6 * double(716'000)));
 }
 
 void test_dvd_rates() {
@@ -66,6 +67,7 @@ void test_dvd_rates() {
     CHECK(std::fabs(outer - 5.0) < 1e-9);
     CHECK(inner > 2.0 && inner < 2.1);
     DvdMechanics d;
+    d.tick_hz = 716'000;
     // Layer 0 ends within the data zone; layer 1 starts at the same radius
     // and runs back inwards.
     const uint32_t l0_end = DvdMechanics::PSN_LAYER0_END - DvdMechanics::PSN_DATA_START - DvdMechanics::GAME_PARTITION_SECTOR;
@@ -78,6 +80,7 @@ void test_dvd_rates() {
 void test_dvd_access() {
     printf("dvd: random reads average about the access time it is built on\n");
     DvdMechanics d;
+    d.tick_hz = 716'000;
     d.xbox_disc = false;   // the whole data zone, layer 0
     const uint32_t span = DvdMechanics::PSN_LAYER0_END - DvdMechanics::PSN_DATA_START;
     uint64_t now = 0;
@@ -98,28 +101,31 @@ void test_dvd_access() {
 void test_dvd_sequential() {
     printf("dvd: a sequential read streams, a buffered one is at once\n");
     DvdMechanics d;
+    d.tick_hz = 716'000;
     const uint64_t t0 = 716'000;
     const uint64_t first = d.read(1000, 32, t0);
-    CHECK(first > t0 + DvdMechanics::ms_ticks(DvdMechanics::SEEK_MIN_MS));
+    CHECK(first > t0 + d.ms_ticks(DvdMechanics::SEEK_MIN_MS));
     // Straight after: only the media time of the next sectors.
     const uint64_t second = d.read(1032, 32, first);
     const double media = d.media_ms(1032, 32);
-    CHECK(second - first <= DvdMechanics::ms_ticks(media + DvdMechanics::COMMAND_MS) + 2);
+    CHECK(second - first <= d.ms_ticks(media + DvdMechanics::COMMAND_MS) + 2);
     // Long after: the read-ahead has it, only the command's time.
     const uint64_t later = second + 716'000;
-    CHECK(d.read(1064, 32, later) == later + DvdMechanics::ms_ticks(DvdMechanics::COMMAND_MS));
+    CHECK(d.read(1064, 32, later) == later + d.ms_ticks(DvdMechanics::COMMAND_MS));
     // Sectors read already: in the buffer.
     const uint64_t again = later + 716'000;
-    CHECK(d.read(1000, 16, again) == again + DvdMechanics::ms_ticks(DvdMechanics::COMMAND_MS));
+    CHECK(d.read(1000, 16, again) == again + d.ms_ticks(DvdMechanics::COMMAND_MS));
     // A read the drive is busy for: after the one before.
     DvdMechanics e;
+    e.tick_hz = 716'000;
     const uint64_t r1 = e.read(5000, 8, t0);
     const uint64_t r2 = e.read(900000, 8, t0);
     CHECK(r2 > r1);
     // A new disc spins up first.
     DvdMechanics f;
+    f.tick_hz = 716'000;
     f.disc_changed(true);
-    CHECK(f.read(5000, 8, t0) >= t0 + DvdMechanics::ms_ticks(DvdMechanics::SPIN_UP_MS));
+    CHECK(f.read(5000, 8, t0) >= t0 + f.ms_ticks(DvdMechanics::SPIN_UP_MS));
 }
 
 }  // namespace
