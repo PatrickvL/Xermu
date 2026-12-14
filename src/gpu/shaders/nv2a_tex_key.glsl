@@ -26,6 +26,8 @@
 //          sampler (nv_tex_host_ok(); set only when its texture has one).
 //   [10]   colour key in use (CONTROL0 [1:0] != 0).
 //   [11]   signed channels (SET_TEXTURE_FILTER [31:28] != 0).
+//   [12]   filter classes 2 and 3: MAG and MIN both filter linearly (the
+//          stage point-samples at no LOD).
 // A stage of format class 0 counts as having bits 10 and 11.
 // ---------------------------------------------------------------------------
 
@@ -52,6 +54,7 @@ CONST uint TK_FILT_LEVELS2 = 3u;
 CONST uint TK_HOST_IMAGE   = 0x200u;
 CONST uint TK_CKEY         = 0x400u;
 CONST uint TK_SIGNED       = 0x800u;
+CONST uint TK_LINEAR       = 0x1000u;
 
 // The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
 // its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
@@ -97,6 +100,9 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     uint w = m | (f << TK_FMT_SHIFT) | (k << TK_FILT_SHIFT);
     if ((c0 & 3u) != 0u) w |= TK_CKEY;
     if ((filt >> 28) != 0u) w |= TK_SIGNED;
+    // MAG linear and MIN linear at every level: no LOD point-samples.
+    if ((k == TK_FILT_LEVEL || k == TK_FILT_LEVELS2) && magf == 2u && (minf == 2u || minf == 4u || minf == 6u))
+        w |= TK_LINEAR;
     return w;
 }
 

@@ -59,16 +59,17 @@ void expect(const char* what, uint32_t got, uint32_t want) {
 }
 
 uint32_t word(uint32_t m, uint32_t f, uint32_t k) { return m | (f << 3) | (k << 7); }
+const uint32_t L = 0x1000u;   // bit 12: MAG and MIN both linear
 
 void cases() {
     const uint32_t A4R4G4B4 = 0x04, A8R8G8B8 = 0x06, DXT1 = 0x0C, DXT5 = 0x0F, P8 = 0x0B, YUY2 = 0x24,
                    YB16YA16 = 0x33, Z24 = 0x2A, LU_A8R8G8B8 = 0x12;
     // Halo: A4R4G4B4 swizzled, PROJECT2D, TENT_TENT_LOD (6) / TENT (2), mips.
-    expect("A4R4G4B4 trilinear", key(1, fmt_word(A4R4G4B4, 2, 8, false), EN, filt_word(6, 2)), word(2, 1, 3));
-    expect("DXT1 bilinear one level", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(2, 3, 2));
-    expect("DXT5 mip nearest", key(1, fmt_word(DXT5, 2, 4, false), EN, filt_word(4, 2)), word(2, 3, 2));
+    expect("A4R4G4B4 trilinear", key(1, fmt_word(A4R4G4B4, 2, 8, false), EN, filt_word(6, 2)), word(2, 1, 3) | L);
+    expect("DXT1 bilinear one level", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(2, 3, 2) | L);
+    expect("DXT5 mip nearest", key(1, fmt_word(DXT5, 2, 4, false), EN, filt_word(4, 2)), word(2, 3, 2) | L);
     // Gauntlet: P8 bilinear.
-    expect("P8 bilinear", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2)), word(2, 4, 2));
+    expect("P8 bilinear", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2)), word(2, 4, 2) | L);
     expect("point", key(1, fmt_word(A8R8G8B8, 2, 4, false), EN, filt_word(3, 1)), word(2, 1, 1));
     expect("point, NEAREST_MIPMAP_LINEAR one level", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(5, 1)),
            word(2, 1, 1));
@@ -76,50 +77,50 @@ void cases() {
            word(2, 1, 3));
     // A linear format has one level whatever the format's level count.
     expect("LU_A8R8G8B8 trilinear filter", key(1, fmt_word(LU_A8R8G8B8, 2, 4, false), EN, filt_word(6, 2)),
-           word(2, 1, 2));
+           word(2, 1, 2) | L);
     expect("convolution mag", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 4)), word(2, 1, 0));
     expect("convolution min", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(7, 2)), word(2, 1, 0));
     expect("3D bilinear", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(2, 2)), word(2, 1, 0));
     expect("3D point", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(1, 1)), word(2, 1, 1));
-    expect("cube map", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2));
-    expect("PROJECT2D of a cube map", key(1, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2));
-    expect("cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2));
-    expect("PROJECT3D of a cube map", key(2, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(0, 1, 2));
-    expect("YUY2", key(1, fmt_word(YUY2, 2, 1, false), EN, filt_word(2, 2)), word(2, 5, 2));
-    expect("YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2)), word(2, 2, 2));
-    expect("Z24 shadow", key(2, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2)), word(2, 6, 2));
-    expect("colour key", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN | 2u, filt_word(2, 2)), word(2, 1, 2) | 0x400u);
-    expect("signed", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2, 6)), word(2, 1, 2) | 0x800u);
+    expect("cube map", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2) | L);
+    expect("PROJECT2D of a cube map", key(1, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2) | L);
+    expect("cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L);
+    expect("PROJECT3D of a cube map", key(2, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(0, 1, 2) | L);
+    expect("YUY2", key(1, fmt_word(YUY2, 2, 1, false), EN, filt_word(2, 2)), word(2, 5, 2) | L);
+    expect("YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2)), word(2, 2, 2) | L);
+    expect("Z24 shadow", key(2, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2)), word(2, 6, 2) | L);
+    expect("colour key", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN | 2u, filt_word(2, 2)), word(2, 1, 2) | L | 0x400u);
+    expect("signed", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2, 6)), word(2, 1, 2) | 0x800u | L);
     expect("disabled 2D", key(1, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(5, 7, 1));
     expect("NONE", key(0, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(4, 7, 1));
     expect("PASS_THROUGH", key(4, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
     expect("CLIP_PLANE", key(5, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
-    expect("bump env map", key(6, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2));
+    expect("bump env map", key(6, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L);
     expect("dot ST disabled", key(9, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(0, 7, 1));
     expect("DOT_ZW", key(10, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 7, 1));
-    expect("stage 3", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 3), word(2, 3, 2));
+    expect("stage 3", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 3), word(2, 3, 2) | L);
 
     // Bit 9 (host image): only with a host image and a state the device's
     // sampler covers.
     const uint32_t H = 0x200u;
     const uint32_t a8 = fmt_word(A8R8G8B8, 2, 4, false);
-    expect("host trilinear", key(1, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | H);
-    expect("host, no image", key(1, a8, EN, filt_word(6, 2), 0, false), word(2, 1, 3));
+    expect("host trilinear", key(1, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | L | H);
+    expect("host, no image", key(1, a8, EN, filt_word(6, 2), 0, false), word(2, 1, 3) | L);
     expect("host point", key(1, a8, EN, filt_word(3, 1), 2, true), word(2, 1, 1) | H);
-    expect("host DXT1", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 1, true), word(2, 3, 2) | H);
-    expect("host P8", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 4, 2) | H);
-    expect("host mirror U, clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x302u), word(2, 1, 3) | H);
-    expect("host PROJECT3D", key(2, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | H);
-    expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3));
-    expect("host OGL clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x501u), word(2, 1, 3));
-    expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3));
-    expect("host colour key", key(1, a8, EN | 1u, filt_word(6, 2), 0, true), word(2, 1, 3) | 0x400u);
-    expect("host signed", key(1, a8, EN, filt_word(6, 2, 1), 0, true), word(2, 1, 3) | 0x800u);
+    expect("host DXT1", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 1, true), word(2, 3, 2) | L | H);
+    expect("host P8", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 4, 2) | L | H);
+    expect("host mirror U, clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x302u), word(2, 1, 3) | L | H);
+    expect("host PROJECT3D", key(2, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | L | H);
+    expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3) | L);
+    expect("host OGL clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x501u), word(2, 1, 3) | L);
+    expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3) | L);
+    expect("host colour key", key(1, a8, EN | 1u, filt_word(6, 2), 0, true), word(2, 1, 3) | L | 0x400u);
+    expect("host signed", key(1, a8, EN, filt_word(6, 2, 1), 0, true), word(2, 1, 3) | 0x800u | L);
     expect("host convolution", key(1, a8, EN, filt_word(7, 2), 0, true), word(2, 1, 0));
-    expect("host cube mode", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2));
-    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2));
-    expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2));
-    expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2));
+    expect("host cube mode", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2) | L);
+    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L);
+    expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2) | L);
+    expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2) | L);
     expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(5, 7, 1));
 }
 
@@ -199,6 +200,7 @@ void model() {
             }
             if (conv && kc != 0) fail("convolution not generic");
             if (!conv && linear && kc == 1) fail("linear in the point class");
+            if (!linear && (k & L) != 0) fail("a point sample in the linear-only class");
             if (!conv && linear && dims == 3 && kc != 0) fail("8-texel filter not generic");
             if (two && kc != 0 && kc != 3) fail("two levels not allowed");
         }

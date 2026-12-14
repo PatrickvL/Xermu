@@ -344,6 +344,13 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
 // mode, power-of-two sizes: exact in float), which the device filters to
 // S / (255 * 65536) closely enough for nv_unorm_sum() (the renderer's filter
 // self-test found this device exact, or no stage has bit 9).
+// address() for a host image (a power-of-two size, no border, modes 1 to
+// 3): wrap is a mask, no integer remainder; mirror stays address()'s.
+int address_pow2(int c, int size, uint mode) {
+    if (mode == 1u) return c & (size - 1);
+    if (mode == 2u) return address(c, size, mode);
+    return clamp(c, 0, size - 1);
+}
 // Stage t's host image: one texel of a level / the device's filter at uv.
 vec4 host_texel(uint t, ivec2 a, int level) {
     if (t == 0u) return texelFetch(tc_stage0, a, level);
@@ -364,7 +371,7 @@ vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 2048.0;
     ivec2 i0 = ivec2(floor(q));
     if (!linear) {
-        ivec2 a = ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y));
+        ivec2 a = ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
         vec4 tx = host_texel(t, a, int(level));
         uvec4 b = uvec4(round(tx * 255.0));
         return nv_rgba8(b.x, b.y, b.z, b.w);
@@ -425,6 +432,12 @@ vec4 wide16_bytes(vec4 r) {
 // space derivatives, SET_TEXTURE_FILTER's LOD bias [12:0] (s4.8) and
 // CONTROL0's LOD clamps (MAX [17:6], MIN [29:18], 4.8).
 vec4 sample_stage(uint t, vec4 tc, uint mode) {
+    // A host image stage (nv_tex_host_ok()): a 2D colour texture, unsigned,
+    // no 16-bit pairs; its state reads below are those constants.
+    bool host = false;
+#ifdef NV2A_HOST_IMAGES
+    host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
+#endif
     bool no_alpha, dfloat;
     if (OPT_TEXREC) {
         uint rec = TEXREC_DW + (g_draw * 4u + t) * TEXREC_DWORDS;
@@ -455,8 +468,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
-    g_tex.signed_mask = filt >> 28;
-    uint dfmt = g_tex.dfmt;
+    g_tex.signed_mask = host ? 0u : filt >> 28;
+    uint dfmt = host ? 0u : g_tex.dfmt;
     g_tex.shadow = TK_HAS_DEPTH && dfmt != 0u && (mode == 1u || mode == 2u);
     g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
@@ -581,7 +594,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     vec3 p0 = uvw * vec3(g_tex.size);
     vec3 dx = dFdx(p0), dy = dFdy(p0);
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
-    if (g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
+    if (host || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
     float bias = float(int(filt << 19) >> 19) / 256.0;
     // A zero cube direction has an infinite LOD (its smallest level, or the
@@ -619,17 +632,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     if (!TK_HAS_LINEAR) linear = false;   // point sampling only (filter class 1)
+    if (!TK_HAS_POINT) linear = true;     // MAG and MIN both linear (class bit 12)
     // Filter classes 1 and 2 read one level (two levels of a one-level
     // texture are level 0 twice, the second with weight 0).
     if (!TK_HAS_LEVELS2) { nlev = 1u; l1 = l0; lf = 0.0; }
-    g_tex_isum = linear && conv == 0u && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
-                 g_tex.d.dims != 3u;
-    // A host image stage: its image and sampler (and the same arithmetic as
-    // the integer filter below: g_tex_isum = linear for its states).
-    bool host = false;
-#ifdef NV2A_HOST_IMAGES
-    host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
-#endif
+    g_tex_isum = linear && conv == 0u &&
+                 (host || (dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u && g_tex.d.dims != 3u));
+    // (A host image stage: the same arithmetic as the integer filter below,
+    // g_tex_isum = linear for its states.)
     vec4 r = vec4(0.0);
 #ifdef NV2A_HOST_IMAGES
     // (A host image stage's levels without the loop: fewer values live

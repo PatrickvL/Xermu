@@ -93,6 +93,8 @@ bool TK_HAS_MODE_GENERIC = true, TK_HAS_CUBE = true, TK_HAS_SAMPLE = true;
 bool TK_HAS_FMT_GENERIC = true, TK_HAS_BYTES = true, TK_HAS_WIDE16 = true, TK_HAS_PACKED = true,
      TK_HAS_DEPTH = true, TK_HAS_CKEY = true, TK_HAS_SIGNED = true;
 bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
+// Some sampling stage can point-sample (not all have bit 12).
+bool TK_HAS_POINT = true;
 // Host images (bit 9): some stage samples its host image / some sampling
 // stage does not (the generic sample path).  TK_WORD: the stages' words.
 bool TK_HAS_HOST = false, TK_HAS_NONHOST = true;
@@ -103,7 +105,7 @@ uint TK_WORD[4] = uint[4](0u, 0u, 0u, 0u);
 void tk_set(uint w[4]) {
     TK_WORD = w;
     uint modes = 0u, fmts = 0u, filts = 0u, flags = 0u;
-    bool host = false, nonhost = false;
+    bool host = false, nonhost = false, point = false;
     [[unroll]] for (uint t = 0u; t < 4u; t++) {
 #ifdef NV2A_HOST_IMAGES
         bool h = (w[t] & TK_HOST_IMAGE) != 0u;
@@ -112,7 +114,9 @@ void tk_set(uint w[4]) {
         w[t] &= ~TK_HOST_IMAGE;
 #endif
         host = host || h;
-        nonhost = nonhost || (!h && (w[t] & 7u) != TK_MODE_OFF && (w[t] & 7u) < TK_MODE_NONE);
+        bool samples = (w[t] & 7u) != TK_MODE_OFF && (w[t] & 7u) < TK_MODE_NONE;
+        nonhost = nonhost || (!h && samples);
+        point = point || (samples && (w[t] & TK_LINEAR) == 0u);
         // (A host image stage needs none of the texel decode's format
         // parts: its filter class stays, sample_stage() reads it.)
         if (h) w[t] = (w[t] & ~(15u << TK_FMT_SHIFT)) | (TK_FMT_NONE << TK_FMT_SHIFT);
@@ -136,6 +140,7 @@ void tk_set(uint w[4]) {
     TK_HAS_LEVELS2      = (filts & 9u) != 0u;
     TK_HAS_HOST         = host;
     TK_HAS_NONHOST      = nonhost;
+    TK_HAS_POINT        = point;
     if (OPT_LEAN) {   // (see nv_tex_lean_ok(): what its stages cannot reach)
         TK_HAS_MODE_GENERIC = false;
         TK_HAS_FILT_GENERIC = false;
