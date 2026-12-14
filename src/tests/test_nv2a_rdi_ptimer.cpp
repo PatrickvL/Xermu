@@ -74,6 +74,12 @@ static void test_rdi() {
     constexpr uint32_t inst = 0x400, base = (inst << 4) + 0x231C;
     for (uint32_t i = 0; i < 768; ++i) { const uint32_t v = 0xC0000000u + i; memcpy(nv.pramin + base + i * 4, &v, 4); }
     wr(nv, PGRAPH + 0x784, inst);
+    wr(nv, RDI_INDEX, 0x170000 + 96 * 16);
+    const uint32_t before = rd(nv, RDI_DATA);
+    wr(nv, PGRAPH + 0x788, 1);   // image word 0 bit 0 clear: not a 3D context, no row taken
+    wr(nv, RDI_INDEX, 0x170000 + 96 * 16);
+    check(rd(nv, RDI_DATA) == before, "READ_IN of a context whose word 0 bit 0 is clear takes no row");
+    { const uint32_t w0 = 1; memcpy(nv.pramin + (inst << 4), &w0, 4); }
     wr(nv, PGRAPH + 0x788, 1);
     wr(nv, RDI_INDEX, 0x170000 + 96 * 16);
     bool ok = true;

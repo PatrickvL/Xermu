@@ -721,10 +721,14 @@ struct Nv2aState {
         rdi_bank_write(select, rdi_address(index), v);
         index = rdi_advance(index);
     }
-    // CTX_TRIGGER READ_IN: the vertex constants of the context at CTX_POINTER, into both banks.
+    // CTX_TRIGGER READ_IN: the vertex constants of the context at CTX_POINTER, into both banks,
+    // for a 3D context only (its image's word 0 bit 0 set); a load of any other takes no row
+    // (Emusyne hardware research, raddad772: ctx_load).
     void pgraph_context_read_in() {
+        const uint32_t image = (pgraph_regs[pgraph_ctl::CTX_POINTER / 4] & 0xFFFFu) << 4;
+        if ((pramin_read32(image) & 1u) == 0) return;
         sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
-        const uint32_t base = ((pgraph_regs[pgraph_ctl::CTX_POINTER / 4] & 0xFFFFu) << 4) + pgraph_ctl::CTX_VSH_CONSTANTS;
+        const uint32_t base = image + pgraph_ctl::CTX_VSH_CONSTANTS;
         for (uint32_t i = 0; i < pgraph_ctl::RDI_CONSTANT_DWORDS; ++i) {
             const uint32_t v = pramin_read32(base + i * 4);   // dword i of the context: RDI address i
             rdi_bank_write(pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0, i, v);
