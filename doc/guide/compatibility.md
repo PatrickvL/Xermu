@@ -20,20 +20,36 @@ x86-64 code.
 ## Titles
 
 Titles are tested headless, with scripted controller input, mostly in HLE
-mode (the default). In those runs the titles below reach gameplay with
-graphics and sound:
+mode (the default). In those runs the titles below reach gameplay:
 
 | Title | Shown in HLE mode |
 |---|---|
+| AMF Bowling 2004 | a bowler on the lane |
 | AMF Xtreme Bowling 2006 | practice game, bowling |
+| Bass Trophy Fishing 2007 | a boat on the lake |
+| Black | a city street mission |
 | Blowout | first mission |
+| Burnout Revenge | a Traffic Attack race |
 | Crazy Taxi 3: High Roller | driving |
+| Doom 3 | the Mars City departure lounge |
+| Ford Racing 2 | a driving-skills race |
+| Future Tactics: The Uprising | a battle, in the frontend \* |
+| Fuzion Frenzy | a minigame |
 | Gauntlet: Dark Legacy | the Tower hub |
+| Grand Theft Auto III | in-game at Callahan Bridge, after the intro \*\* |
+| Grooverider: Slot Car Thunder | a race |
 | Gunvalkyrie | a mission |
+| Half-Life 2 | Point Insertion |
 | Halo: Combat Evolved | the training level, after the opening cutscene |
+| IHRA Drag Racing 2004 | a car at the tree |
+| Intellivision Lives! | a game of backgammon, in the frontend \* |
 | Kabuki Warriors | first fight |
 | Midtown Madness 3 | driving |
+| Mojo! | gameplay |
 | Namco Museum 50th Anniversary | Pac-Man |
+| Otogi: Myth of Demons | the first stage |
+| Panzer Dragoon Orta | in-game, after the menu \*\* |
+| Pure Pinball | the Excessive Speed table |
 | Rayman Arena | a race |
 | Smashing Drive | driving |
 | The Elder Scrolls III: Morrowind | in-game on the prison ship |
@@ -42,15 +58,20 @@ graphics and sound:
 | Ultra Bust-A-Move | first round |
 | Zapper: One Wicked Cricket | first level |
 
-Further, but not yet in-game: Jet Set Radio Future plays its in-engine
-opening in the GG's Garage, AMF Bowling 2004 plays its intro movie,
-Pure Pinball reaches its title screen, and Half-Life 2 plays its intro
-movies and loads up to its relaunch into the game.
+\* Seen in the frontend, in play recorded with **Record controller input**
+(2026-12-13); not yet in a headless run, and sound not checked.
+\*\* As tested for the fix that got it there (GTA III: a9dc6da1; Panzer
+Dragoon Orta: 8948f07d).
 
-Under Xermu's own guest kernel (oxkrnl), in captures of 2026-12-01, Halo
-reaches its first level and Blowout its mission select
-([oxkrnl.md](../design/oxkrnl.md#games-under-the-kernel)); Smashing Drive
-reaches its title screen.
+Further, but not yet in-game: Jet Set Radio Future plays its in-engine
+opening in the GG's Garage, Galleon plays its in-engine opening and shows
+its loading screen, and Conker: Live & Reloaded reaches its loading screen.
+
+Under Xermu's own guest kernel (oxkrnl), in captures of 2026-12-14, Halo
+reaches its first level (the training diagnostic on the Pillar of Autumn)
+and Fuzion Frenzy plays a minigame; in captures of 2026-12-01 Blowout
+reaches its mission select ([oxkrnl.md](../design/oxkrnl.md#games-under-the-kernel))
+and Smashing Drive its title screen. Sound was not checked in these runs.
 
 **Known issues**: many titles run below real-time speed (Gauntlet: Dark
 Legacy in-game, for example); speed is a main focus of current work. "Reaches

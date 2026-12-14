@@ -17,24 +17,37 @@ real-time speed.
 | *Crazy Taxi 3: High Roller (HLE kernel)* | *Kabuki Warriors (HLE kernel)* |
 | ![Zapper: One Wicked Cricket, the first level, rendered by Xermu](doc/images/zapper.jpg) | ![Rayman Arena, a race, rendered by Xermu](doc/images/rayman-arena.jpg) |
 | *Zapper: One Wicked Cricket (HLE kernel)* | *Rayman Arena (HLE kernel)* |
+| ![Fuzion Frenzy, a four-player minigame, rendered by Xermu](doc/images/fuzion-frenzy.jpg) | ![Halo: Combat Evolved, a crewman on the Pillar of Autumn, rendered by Xermu](doc/images/halo-oxkrnl.jpg) |
+| *Fuzion Frenzy (guest kernel, oxkrnl)* | *Halo: Combat Evolved (guest kernel, oxkrnl)* |
 
 *Frames from headless test runs with scripted controller input, at the
-console's 640×480.*
+console's 640×480. More on the [website](https://patrickvl.github.io/Xermu/).*
 
 ## Status
 
-Work in progress, with no releases yet. In test runs, titles such as Halo:
-Combat Evolved, Turok: Evolution, Crazy Taxi 3, Rayman Arena, Gauntlet: Dark
-Legacy and The Elder Scrolls III: Morrowind reach gameplay with graphics and
-sound in HLE mode, the default; many run below real-time speed. See
+Work in progress, with no releases yet. In test runs, more than thirty
+titles, among them Halo: Combat Evolved, Turok: Evolution, Crazy Taxi 3, Half-Life 2,
+Grand Theft Auto III and The Elder Scrolls III: Morrowind, reach gameplay in
+HLE mode, the default; many run below real-time speed. Under Xermu's own
+kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
 [Compatibility](doc/guide/compatibility.md) for the list.
 
 - **Kernels:** a built-in HLE kernel (no console files needed), Xermu's own
-  open guest kernel (oxkrnl), nboxkrnl, or a full BIOS boot.
+  open guest kernel ([oxkrnl](doc/design/oxkrnl.md)), nboxkrnl, or a full
+  BIOS boot.
+- **Graphics:** the NV2A's push buffer is parsed on the CPU and drawn in
+  Vulkan on a render thread; the guest sees the results a fixed emulated
+  time later ([lag model](doc/design/nv2a-renderer.md#lag-model-and-render-thread)).
+  Method and pusher errors, vertex decoding, pixel conversions, sample
+  points and polygon offset were corrected against results measured on a
+  console.
 - **Media:** game folders, Xbox disc images and archives, streamed.
 - **Frontend:** a title library, one settings panel, rebindable keyboard,
-  mouse and gamepad input, console controls (eject, discs, power), online
-  play through Insignia with [fair-play rules](doc/guide/settings.md#fair-play-online).
+  mouse and gamepad input, console controls (eject, discs, power), video
+  standards (NTSC-M, NTSC-J, PAL-I, PAL-M, PAL 60 Hz), an activity overlay,
+  controller input recording, community game patches
+  ([Settings > Patches](doc/guide/settings.md#game-patches)), online play
+  through Insignia with [fair-play rules](doc/guide/settings.md#fair-play-online).
 - **Hosts:** x86-64 Linux (where titles are tested), Windows, FreeBSD and
   macOS (built and tested in CI; no title run on a Mac yet). ARM64 is
   planned.
@@ -73,13 +86,31 @@ for lib86cpu users such as [nxbx](https://github.com/ergo720/nxbx): see
 
 ## Credits
 
-Xermu learns from other projects without copying their code: [xemu](https://github.com/xemu-project/xemu),
-[Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded),
-[nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests),
-[nboxkrnl](https://github.com/ergo720/nboxkrnl), [nxbx](https://github.com/ergo720/nxbx)
-and [Xenia](https://github.com/xenia-project/xenia). The
-[Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
-checks its kernels.
+Xermu learns from other projects without copying their code, except for the
+nboxkrnl files ported into oxkrnl ([oxkrnl/NOTICE](oxkrnl/NOTICE)). What each
+was used for: [architecture.md](doc/design/architecture.md#references).
+
+- Emulators: [xemu](https://github.com/xemu-project/xemu) (GPL-2.0),
+  [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) (GPL-2.0-or-later),
+  [nxbx](https://github.com/ergo720/nxbx) (GPL-3.0-only),
+  [xbased](https://github.com/crazyriddler/xbased) (GPL-3.0-or-later),
+  [Xenia](https://github.com/xenia-project/xenia) (BSD-3-Clause) and, for
+  reference only, [Emusyne](https://codeberg.org/raddad772/emusyne)
+  (PolyForm Noncommercial).
+- Kernels: [nboxkrnl](https://github.com/ergo720/nboxkrnl) (GPL-2.0-or-later).
+- NV2A documentation: [envytools](https://github.com/envytools/envytools),
+  [nouveau](https://nouveau.freedesktop.org/) (Linux and Mesa) and nxdk's
+  [pbkit](https://github.com/XboxDev/nxdk), all MIT.
+- Results measured on consoles: [Emusyne hardware research](https://github.com/raddad772/emusyne-hw-research),
+  raddad772 (results and notes CC-BY-4.0, probe code GPL-2.0-or-later);
+  abaire's [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) (MIT)
+  and [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests)
+  (public domain); the [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
+  (GPL-3.0), which checks the kernels.
+
+Game patches are not included: on request, Xermu fetches them from their
+sources into the user's folder and shows each patch's author, source and
+licence.
 
 ## License
 

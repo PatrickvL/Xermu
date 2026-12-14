@@ -24,6 +24,9 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   ([kernels.md](kernels.md#measured-against-the-kernel-test-suite)).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-01: Halo reaches its
   first level, Blowout its mission select (dc8ba82, [oxkrnl.md](oxkrnl.md#games-under-the-kernel)).
+- oxkrnl in `xermu_capture --xkernel` runs of 2026-12-14 (120 guest
+  seconds, START / A presses): Halo plays its first level, Fuzion Frenzy a
+  minigame.
 - oxkrnl: 283 of the 378 exports implemented (073d00e), every one the tested titles
   and XDK samples import ([oxkrnl.md](oxkrnl.md#games-under-the-kernel)).
 
