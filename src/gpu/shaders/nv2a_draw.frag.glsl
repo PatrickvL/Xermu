@@ -1024,18 +1024,15 @@ float q9(float v) { precise float x = v * 255.0; precise float r = clamp(round(x
 vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = round(x) / 255.0; return r; }
 
 
+// Input mappings as f(v) * scale + bias, no switch: with run-time control
+// words (the generic pipeline) all eight share one multiply-add; constant
+// words fold to the single mapping as before.
 vec4 apply_mapping(vec4 v, uint mapping) {
-    precise vec4 r;
-    switch (mapping) {
-    case 0u: r = clamp(v, 0.0, 1.0); break;                 // UNSIGNED_IDENTITY
-    case 1u: r = 1.0 - clamp(v, 0.0, 1.0); break;           // UNSIGNED_INVERT
-    case 2u: r = 2.0 * max(v, 0.0) - 1.0; break;            // EXPAND_NORMAL
-    case 3u: r = -2.0 * max(v, 0.0) + 1.0; break;           // EXPAND_NEGATE
-    case 4u: r = max(v, 0.0) - 0.5; break;                  // HALFBIAS_NORMAL
-    case 5u: r = -max(v, 0.0) + 0.5; break;                 // HALFBIAS_NEGATE
-    case 6u: r = v; break;                                  // SIGNED_IDENTITY
-    default: r = -v; break;                                 // SIGNED_NEGATE
-    }
+    const float SC[8] = float[8](1.0, -1.0, 2.0, -2.0, 1.0, -1.0, 1.0, -1.0);
+    const float BI[8] = float[8](0.0, 1.0, -1.0, 1.0, -0.5, 0.5, 0.0, 0.0);
+    vec4 lo = max(v, 0.0);
+    vec4 f = mapping >= 6u ? v : mapping >= 2u ? lo : min(lo, 1.0);
+    precise vec4 r = f * SC[mapping & 7u] + BI[mapping & 7u];
     return r;
 }
 
@@ -1054,16 +1051,11 @@ float alpha_input(uint b) {
     return apply_mapping(vec4((b & 0x10u) != 0u ? v.a : v.b), (b >> 5) & 7u).x;
 }
 
+// Output mappings as (v + bias) * scale (see apply_mapping).
 vec4 output_mapping(vec4 v, uint m) {
-    precise vec4 r;
-    switch (m) {
-    case 1u: r = v - 0.5; break;             // BIAS_BY_NEGATIVE_ONE_HALF
-    case 2u: r = v * 2.0; break;             // SHIFTLEFT_BY_1
-    case 3u: r = (v - 0.5) * 2.0; break;     // SHIFTLEFT_BY_1_BIAS
-    case 4u: r = v * 4.0; break;             // SHIFTLEFT_BY_2
-    case 6u: r = v * 0.5; break;             // SHIFTRIGHT_BY_1
-    default: r = v; break;
-    }
+    const float SC[8] = float[8](1.0, 1.0, 2.0, 2.0, 4.0, 1.0, 0.5, 1.0);
+    const float BI[8] = float[8](0.0, -0.5, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0);
+    precise vec4 r = (v + BI[m & 7u]) * SC[m & 7u];
     return r;
 }
 
