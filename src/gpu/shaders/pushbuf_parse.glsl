@@ -1804,15 +1804,13 @@ void kelvin_method(uint method, uint d, uint addr) {
     default:
         break;
     }
-    // The viewport scale and offset are also the transform context's
-    // VPSCL / VPOFF slots 0x3A / 0x3B (c[-38] / c[-37]), which the
-    // screen-space epilogue D3D appends to vertex programs reads.
-    if (method >= NV097_SET_VIEWPORT_OFFSET && method < NV097_SET_VIEWPORT_OFFSET + 16u) {
-        s_set(S_CONST + 0x3Bu * 4u + (method - NV097_SET_VIEWPORT_OFFSET) / 4u, d);
-        const_dirty(0x3Bu);
-    } else if (method >= NV097_SET_VIEWPORT_SCALE && method < NV097_SET_VIEWPORT_SCALE + 16u) {
-        s_set(S_CONST + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u, d);
-        const_dirty(0x3Au);
+    // Fixed-function state that is also a transform constant row
+    // (nv2a_method_code.glsl xf_row_dword()).
+    uint xd = xf_row_dword(method);
+    if (xd != 0u) {
+        s_set(S_CONST + xd - 1u, d);
+        if (xf_light_w(method)) s_set(S_CONST + xd, d);
+        const_dirty((xd - 1u) / 4u);
     }
     if (mc == MC_GENERAL_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
