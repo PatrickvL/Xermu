@@ -1315,9 +1315,15 @@ void imm_attr_touch(uint a) {
             gpu.data[IMMEDIATE_DW + v * 64u + a * 4u + c] = s_reg[S_ATTR + a * 4u + c];
 }
 
+// Word k of a current-attribute method.  Its first word sets the components
+// after it to (0, 0, 1), its other words leave the rest (Emusyne hardware
+// research, raddad772: tx_current, 4F_M given two of its words reads (x, y,
+// 0, 1), the other two then complete it; 2F_M given one, (x, 0, 0, 1)).
 void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     imm_attr_touch(a);
     uint b = S_ATTR + a * 4u;
+    if (k == 0u)
+        for (uint c = 1u; c < 4u; c++) s_set(b + c, floatBitsToUint(c == 3u ? 1.0f : 0.0f));
     uint last;
     if (kind == 0u) {
         s_set(b + k, d);
@@ -1335,9 +1341,7 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
         last = 0u;
     }
     vstate_regs_dirty = true;
-    if (k != last) return;
-    for (uint c = comps; c < 4u; c++) s_set(b + c, floatBitsToUint(c == 3u ? 1.0f : 0.0f));
-    if (a == 0u) immediate_vertex();
+    if (k == last && a == 0u) immediate_vertex();
 }
 
 // SET_VERTEX_DATA2S / SET_VERTEX_DATA4S_M (the named attributes:
@@ -1677,23 +1681,13 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
         uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
-        imm_attr_touch(i / 4u);
-        vstate_regs_dirty = true;
-        s_set(S_ATTR + i, d);
+        set_attribute_dword(i / 4u, 0u, 4u, i & 3u, d);
         pg_write(method, d);
-        if (i == 3u) immediate_vertex();
         return;
     }
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
-        uint a = (method - NV097_SET_VERTEX_DATA2F_M) / 8u, c = ((method - NV097_SET_VERTEX_DATA2F_M) / 4u) & 1u;
-        imm_attr_touch(a);
-        vstate_regs_dirty = true;
-        s_set(S_ATTR + a * 4u + c, d);
-        if (c == 1u) {
-            s_set(S_ATTR + a * 4u + 2u, floatBitsToUint(0.0f));
-            s_set(S_ATTR + a * 4u + 3u, floatBitsToUint(1.0f));
-            if (a == 0u) immediate_vertex();
-        }
+        uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;
+        set_attribute_dword(i / 2u, 0u, 2u, i & 1u, d);
         pg_write(method, d);
         return;
     }
