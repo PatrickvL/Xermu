@@ -937,8 +937,9 @@ struct Nv2aState {
             // Pixels are not counted: the ZPASS count is 0.
             if (report_ctx != 0) {
                 const uint32_t a = (dma_handle_base(report_ctx) + (param & 0x00FFFFFFu)) & 0x0FFFFFFCu;
-                write_ram32(a + 0, 0x44556677u);   // timestamp (xemu's placeholder)
-                write_ram32(a + 4, 0x00112233u);
+                const uint64_t ns = ptimer_read_ns();   // PTIMER, as TIME_0 / TIME_1 read it
+                write_ram32(a + 0, uint32_t(ns & 0xFFFFFFE0u));
+                write_ram32(a + 4, uint32_t(ns >> 32) & 0x1FFFFFFFu);
                 write_ram32(a + 8, 0);             // ZPASS pixel count
                 write_ram32(a + 12, 0);            // status: done
             }

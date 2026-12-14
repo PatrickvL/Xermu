@@ -1769,10 +1769,11 @@ void kelvin_method(uint method, uint d, uint addr) {
         break;
     case NV097_GET_REPORT: {
         // A report (D3D visibility tests poll its status, Halo waits for
-        // them): timestamp, the ZPASS pixel count (type [31:24] = 1), status
-        // 0 = done, at offset [23:0] in the report DMA object.  The
-        // timestamp is xemu's placeholder.  (Statistics: reports, those
-        // with ZPASS counting on, draws since the last report.)
+        // them): PTIMER low and high, the ZPASS pixel count (type [31:24] =
+        // 1), status 0 = done, at offset [23:0] in the report DMA object
+        // (Emusyne hardware research, raddad772: mk_report_dma; xemu writes
+        // a placeholder timestamp).  (Statistics: reports, those with ZPASS
+        // counting on, draws since the last report.)
         gpu.data[CTL_S0_REPORTS] += 1u;
         if (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u) gpu.data[CTL_S0_REPORTS_ZPASS] += 1u;
         gpu.data[CTL_S0_REPORT_DRAWS] += gpu.data[CTL_STAT_DRAWS] - gpu.data[CTL_S0_REPORT_LAST];
@@ -1780,8 +1781,8 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
-            fence_write32(a + 0u, 0x44556677u);
-            fence_write32(a + 4u, 0x00112233u);
+            fence_write32(a + 0u, gpu.data[CTL_PTIMER_LO]);
+            fence_write32(a + 4u, gpu.data[CTL_PTIMER_HI]);
             fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
             fence_write32(a + 12u, 0u);
             mark_dirty(a, 16u);
