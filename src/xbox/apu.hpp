@@ -1866,8 +1866,17 @@ inline void apu_frame_run(ApuState& apu) {
             v = next;
         }
     }
-    // The voice processor: the voices in the lists into the mixbins, then
-    // the mixbins into the GP's mix buffer (X:$1400, 32 bins x 32 samples).
+    // The GP's mix buffer (X:$1400, 32 bins x 32 samples) takes the bins the
+    // voice processor mixed in the frame before: a voice turned off, paused
+    // or resumed in frame N still sounds as before in the buffer of frame
+    // N + 1, whatever sample of N it was sent at (Emusyne hardware
+    // research, raddad772: snd_voice_off).
+    {
+        uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_RAM;
+        apu_vp::floats_to_s24(&apu.vp_mix[0][0], mixbuf, apu_vp::MIXBINS * apu_vp::FRAME);
+    }
+    // The voice processor: the voices in the lists into the mixbins, for
+    // the next frame's GP.
     j.played = 0;
     memset(apu.vp_mix, 0, sizeof(apu.vp_mix));
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
@@ -1876,10 +1885,6 @@ inline void apu_frame_run(ApuState& apu) {
             apu_voice_process(apu, j, v);
             v = j.voice[v][pavs::TAR_PITCH_LINK / 4] & 0xFFFF;
         }
-    }
-    {
-        uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_RAM;
-        apu_vp::floats_to_s24(&apu.vp_mix[0][0], mixbuf, apu_vp::MIXBINS * apu_vp::FRAME);
     }
     // The GP mixes the bins (effects, the final mix) and writes its output
     // through its DMA (FIFOs) to guest RAM, where the AC'97 controller's

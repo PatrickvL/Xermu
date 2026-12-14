@@ -357,9 +357,11 @@ struct VpRig {
     uint32_t field(uint32_t v, uint32_t off) {
         uint32_t x; memcpy(&x, ram.data() + kVoices + v * pavs::VOICE_SIZE + off, 4); return x;
     }
-    // Mixbin `bin`, sample `i` of the last frame, as a float.
+    // Mixbin `bin`, sample `i` of the last frame the VP mixed (the GP's mix
+    // buffer gets it at the next frame), as a 24-bit value.
     float mix(uint32_t bin, uint32_t i) {
-        const uint32_t w = apu->gp.core.xmem[papu::GP_MIXBUF_RAM + bin * 32 + i];
+        uint32_t w;
+        apu_vp::floats_to_s24(&apu->vp_mix[bin][i], &w, 1);
         return (float)((int32_t)(w << 8) >> 8) / 8388608.0f;
     }
     // A 2D voice (handle >= 64) with format `fmt`, all 8 outputs to bin 0
@@ -496,6 +498,35 @@ static void test_vp_frames() {
         for (uint32_t i = 0; i < 32; ++i) ok &= std::fabs(r.mix(0, i) * 32768 - i * 100.0f) < 0.1f;
         CHECK(ok, "stream crosses segments seamlessly: %f %f %f", r.mix(0, 19) * 32768, r.mix(0, 20) * 32768,
               r.mix(0, 31) * 32768);
+    }
+}
+
+// The GP's mix buffer holds the bins the VP mixed in the frame before, so a
+// voice turned off (or paused) in frame N still sounds in the buffer of frame
+// N + 1 and is gone from N + 2's (Emusyne hardware research, raddad772:
+// snd_voice_off, a steady voice into bin 9 stopped at sample 8 or 24).
+static void test_mixbuf_frame_behind() {
+    using namespace apu_vp;
+    for (int pause = 0; pause < 2; ++pause) {
+        VpRig r;
+        for (uint32_t k = 0; k < 64; ++k) { const int16_t s = 16384; memcpy(r.ram.data() + VpRig::kPages + k * 2, &s, 2); }
+        const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) |
+                               pavs::FMT_LOOP;
+        r.voice(64, fmt16, 63, 0);
+        auto gp_bin0 = [&] { return r.apu->gp.core.xmem[papu::GP_MIXBUF_RAM + 31]; };
+        r.on(64);
+        apu_frame(*r.apu);
+        const uint32_t first = gp_bin0();
+        apu_frame(*r.apu);
+        const uint32_t on = gp_bin0();
+        CHECK(first == 0 && on == 0x400000, "voice on: the GP's bin 0 a frame later (%06X, then %06X)", first, on);
+        if (pause) r.m(nv1ba0::VOICE_PAUSE, 64 | nv1ba0::PAUSE_ACTION);
+        else r.m(nv1ba0::VOICE_OFF, 64);
+        apu_frame(*r.apu);
+        const uint32_t next = gp_bin0();
+        apu_frame(*r.apu);
+        CHECK(next == 0x400000 && gp_bin0() == 0, "%s: the next frame's buffer as before (%06X), then 0 (%06X)",
+              pause ? "VOICE_PAUSE" : "VOICE_OFF", next, gp_bin0());
     }
 }
 
@@ -1097,6 +1128,7 @@ int main() {
     test_adpcm();
     test_envelope();
     test_vp_frames();
+    test_mixbuf_frame_behind();
     test_hrtf();
     test_resampler();
     test_res_frame();
