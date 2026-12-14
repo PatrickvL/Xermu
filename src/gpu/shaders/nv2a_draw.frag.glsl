@@ -770,6 +770,13 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         case 9u: case 10u: case 11u: case 12u: case 13u: case 14u: case 17u: case 18u: {
             if (t == 0u) break;
             dots[t] = dot(tc[t].xyz, dot_map(dmap, src, in_stage));
+            // DOT_PRODUCT's register holds the dot's float bits as A8R8G8B8
+            // (probe tx_none "2d, dot, dot st on": 3E93C6FA, 0.2886, for
+            // texel A0C040 . (.1 .2 .3)).
+            if (mode == 17u) {
+                uint w = floatBitsToUint(dots[t]);
+                r = vec4(float((w >> 16) & 255u), float((w >> 8) & 255u), float(w & 255u), float(w >> 24)) / 255.0;
+            }
             if (mode == 9u && t >= 2u && en) {                // DOT_ST
                 scoord = vec4(dots[t - 1u], dots[t], 0.0, 1.0); smode = 1u;
             }
