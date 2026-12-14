@@ -1,10 +1,12 @@
 #pragma once
-// Flash ROM: holds the Xbox BIOS image (2BL + kernel init + certificate
-// chain).  The machine maps it (on the Xbox mirrored over 0xFF000000-
-// 0xFFFFFFFF); the chip decodes the low bits of the address.  256 KB images
-// are mirrored 4x within its 1 MB.
+// lpc_flash.hpp — an LPC flash ROM (the part: lpc_flash_traits.hpp): on
+// the Xbox it holds the BIOS image (2BL + kernel init + certificate chain).
+// The machine maps it (on the Xbox mirrored over 0xFF000000-0xFFFFFFFF);
+// the chip decodes the low bits of the address in a 1 MB window.  256 KB
+// images are mirrored 4x within it.
 
 #include "chip_link.hpp"
+#include "lpc_flash_traits.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -29,14 +31,11 @@ static constexpr uint8_t ERASE_CONFIRM=0xD0; // block erase confirm
 static constexpr uint8_t SR_READY    = 0x80; // device ready (1=ready)
 static constexpr uint8_t SR_ERASE_ERR= 0x20; // erase error
 static constexpr uint8_t SR_PROG_ERR = 0x10; // program error
-
-// SST49LF040 chip identification
-static constexpr uint8_t MFG_SST         = 0xBF; // SST manufacturer ID
-static constexpr uint8_t DEV_SST49LF040  = 0x52; // SST49LF040 device ID
 } // namespace flash_cmd
 
-struct FlashState {
-    static constexpr ChipInfo INFO = {"SST49LF040", "SST", "SST49LF040-compatible flash"};
+template<class Part>
+struct LpcFlash {
+    static constexpr ChipInfo INFO = Part::INFO;
     static constexpr uint32_t SIZE = 0x00100000u;   // 1 MB
     uint8_t data[SIZE];
 
@@ -44,7 +43,7 @@ struct FlashState {
     uint8_t  mode       = 0;    // 0=read array, 1=ID, 2=status, 3=program, 4=erase
     uint8_t  status_reg = flash_cmd::SR_READY;  // power-on: ready
 
-    FlashState() {
+    LpcFlash() {
         memset(data, 0xFF, SIZE);
     }
 
@@ -76,71 +75,71 @@ struct FlashState {
         fclose(f);
         return true;
     }
-};
 
-inline uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
-    auto* f = static_cast<FlashState*>(user);
+    static uint32_t read(uint32_t pa, unsigned size, void* user) {
+        auto* f = static_cast<LpcFlash*>(user);
 
-    // Flash command interface modes
-    if (f->mode == 2) {
-        // Status register read
-        return f->status_reg;
-    }
-    if (f->mode == 1) {
-        // ID mode: manufacturer/device at offsets 0,1
-        uint32_t off = pa & (FlashState::SIZE - 1);
-        if ((off & 0xFFFF) == 0) return flash_cmd::MFG_SST;
-        if ((off & 0xFFFF) == 1) return flash_cmd::DEV_SST49LF040;
-        return 0;
-    }
-
-    uint32_t off = pa & (FlashState::SIZE - 1);
-    uint32_t val = 0;
-    memcpy(&val, f->data + off, size);
-    return val;
-}
-
-inline void flash_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
-    auto* f = static_cast<FlashState*>(user);
-    uint8_t cmd = (uint8_t)val;
-
-    // If in program mode, the next write is the data byte
-    if (f->mode == 3) {
-        uint32_t off = pa & (FlashState::SIZE - 1);
-        if (off < FlashState::SIZE)
-            f->data[off] &= cmd;  // flash can only clear bits
-        f->status_reg = flash_cmd::SR_READY;
-        f->mode = 0;
-        return;
-    }
-
-    // If in erase-setup mode, expect confirm
-    if (f->mode == 4) {
-        if (cmd == flash_cmd::ERASE_CONFIRM) {
-            uint32_t off = pa & (FlashState::SIZE - 1);
-            uint32_t sector_base = off & ~0xFFFu;
-            uint32_t sector_end = sector_base + 0x1000;
-            if (sector_end <= FlashState::SIZE)
-                memset(f->data + sector_base, 0xFF, 0x1000);
-            f->status_reg = flash_cmd::SR_READY;
+        // Flash command interface modes
+        if (f->mode == 2) {
+            // Status register read
+            return f->status_reg;
         }
-        f->mode = 0;
-        return;
+        if (f->mode == 1) {
+            // ID mode: manufacturer/device at offsets 0,1
+            uint32_t off = pa & (SIZE - 1);
+            if ((off & 0xFFFF) == 0) return Part::MFG_ID;
+            if ((off & 0xFFFF) == 1) return Part::DEV_ID;
+            return 0;
+        }
+
+        uint32_t off = pa & (SIZE - 1);
+        uint32_t val = 0;
+        memcpy(&val, f->data + off, size);
+        return val;
     }
 
-    // Command dispatch (mode 0, 1, or 2)
-    switch (cmd) {
-    case flash_cmd::READ_ARRAY:   f->mode = 0; return;
-    case flash_cmd::READ_ID:      f->mode = 1; return;
-    case flash_cmd::READ_STATUS:  f->mode = 2; return;
-    case flash_cmd::CLEAR_STATUS:
-        f->status_reg = flash_cmd::SR_READY;
-        f->mode = 0;
-        return;
-    case flash_cmd::BYTE_PROGRAM: f->mode = 3; return;
-    case flash_cmd::ERASE_SETUP:  f->mode = 4; return;
-    default: return;
+    static void write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
+        auto* f = static_cast<LpcFlash*>(user);
+        uint8_t cmd = (uint8_t)val;
+
+        // If in program mode, the next write is the data byte
+        if (f->mode == 3) {
+            uint32_t off = pa & (SIZE - 1);
+            if (off < SIZE)
+                f->data[off] &= cmd;  // flash can only clear bits
+            f->status_reg = flash_cmd::SR_READY;
+            f->mode = 0;
+            return;
+        }
+
+        // If in erase-setup mode, expect confirm
+        if (f->mode == 4) {
+            if (cmd == flash_cmd::ERASE_CONFIRM) {
+                uint32_t off = pa & (SIZE - 1);
+                uint32_t sector_base = off & ~0xFFFu;
+                uint32_t sector_end = sector_base + 0x1000;
+                if (sector_end <= SIZE)
+                    memset(f->data + sector_base, 0xFF, 0x1000);
+                f->status_reg = flash_cmd::SR_READY;
+            }
+            f->mode = 0;
+            return;
+        }
+
+        // Command dispatch (mode 0, 1, or 2)
+        switch (cmd) {
+        case flash_cmd::READ_ARRAY:   f->mode = 0; return;
+        case flash_cmd::READ_ID:      f->mode = 1; return;
+        case flash_cmd::READ_STATUS:  f->mode = 2; return;
+        case flash_cmd::CLEAR_STATUS:
+            f->status_reg = flash_cmd::SR_READY;
+            f->mode = 0;
+            return;
+        case flash_cmd::BYTE_PROGRAM: f->mode = 3; return;
+        case flash_cmd::ERASE_SETUP:  f->mode = 4; return;
+        default: return;
+        }
     }
-}
+};
 
 } // namespace xbox

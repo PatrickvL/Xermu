@@ -5,7 +5,7 @@
 // launch date; a real console's RTC is set to the current date.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
-#include "xbox/cmos.hpp"
+#include "xbox/chips.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -27,13 +27,13 @@ static void set_env(const char* name, const char* value) {
 }
 
 static uint8_t cmos_read(CmosState& cmos, uint8_t reg) {
-    cmos_io_write(0x70, reg, 1, &cmos);
-    return (uint8_t)cmos_io_read(0x71, 1, &cmos);
+    CmosState::io_write(0x70, reg, 1, &cmos);
+    return (uint8_t)CmosState::io_read(0x71, 1, &cmos);
 }
 
 static void cmos_write(CmosState& cmos, uint8_t reg, uint8_t value) {
-    cmos_io_write(0x70, reg, 1, &cmos);
-    cmos_io_write(0x71, value, 1, &cmos);
+    CmosState::io_write(0x70, reg, 1, &cmos);
+    CmosState::io_write(0x71, value, 1, &cmos);
 }
 
 int main() {

@@ -1,11 +1,11 @@
-// test_rtc_cmos.cpp — the MC146818-compatible RTC (src/xbox/cmos.hpp) in
+// test_rtc_cmos.cpp — the MC146818-compatible RTC (src/xbox/cmos.hpp, Mc146818) in
 // device time.  The sequences follow QEMU's tests/qtest/rtc-test.c (used for
 // facts only: register values written and expected), adapted where QEMU
 // differs from the MC146818A data sheet (format bits do not convert the
 // time registers; the periodic rate taps the divider chain) and to the Xbox
 // (century in register 0x7F).  Plus: the guest kernel's stall calibration,
 // periodic accuracy, long gaps, and lazy against per-tick evaluation.
-#include "xbox/cmos.hpp"
+#include "xbox/chips.hpp"
 #include "xbox/pic.hpp"
 
 #include <cstdio>
@@ -38,8 +38,8 @@ struct Rtc {
         c.init();
         c.set_boot_time(CmosState::kUnixEpochFiletime + 1'296'612'000ull * 10'000'000ull);  // 2011-02-02 02:00:00
     }
-    uint8_t rd(uint8_t r) { cmos_io_write(0x70, r, 1, &c); return uint8_t(cmos_io_read(0x71, 1, &c)); }
-    void wr(uint8_t r, uint8_t v) { cmos_io_write(0x70, r, 1, &c); cmos_io_write(0x71, v, 1, &c); }
+    uint8_t rd(uint8_t r) { CmosState::io_write(0x70, r, 1, &c); return uint8_t(CmosState::io_read(0x71, 1, &c)); }
+    void wr(uint8_t r, uint8_t v) { CmosState::io_write(0x70, r, 1, &c); CmosState::io_write(0x71, v, 1, &c); }
     bool irq() const { return c.line; }
     void ticks(uint64_t n) {
         if (!per_tick) { clock += n; return; }
@@ -394,27 +394,27 @@ static void long_gap() {
 // The kernel's "CMOS valid" mark lands at 0x10-0x6F and 0x80-0xFF.
 static void extended_index() {
     Rtc r;
-    for (unsigned i = 0x80; i < 0x100; ++i) { cmos_io_write(0x72, i, 1, &r.c); CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0); }
-    cmos_io_write(0x72, 0x90, 1, &r.c);
-    cmos_io_write(0x71, 0x5A, 1, &r.c);
+    for (unsigned i = 0x80; i < 0x100; ++i) { CmosState::io_write(0x72, i, 1, &r.c); CHECK_EQ(CmosState::io_read(0x71, 1, &r.c), 0); }
+    CmosState::io_write(0x72, 0x90, 1, &r.c);
+    CmosState::io_write(0x71, 0x5A, 1, &r.c);
     CHECK_EQ(r.rd(0x10), 0);                            // not the lower byte (0x70 drops bit 7)
     r.wr(0x90, 0x33);                                   // 0x70 with bit 7 (NMI mask): byte 0x10
     CHECK_EQ(r.rd(0x10), 0x33);
-    cmos_io_write(0x72, 0x90, 1, &r.c);
-    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0x5A);
-    cmos_io_write(0x72, 0x10, 1, &r.c);                 // the lower bytes through 0x72 too
-    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0x33);
-    cmos_io_write(0x72, RD, 1, &r.c);                   // ... registers included
-    CHECK(cmos_io_read(0x71, 1, &r.c) & 0x80);
+    CmosState::io_write(0x72, 0x90, 1, &r.c);
+    CHECK_EQ(CmosState::io_read(0x71, 1, &r.c), 0x5A);
+    CmosState::io_write(0x72, 0x10, 1, &r.c);                 // the lower bytes through 0x72 too
+    CHECK_EQ(CmosState::io_read(0x71, 1, &r.c), 0x33);
+    CmosState::io_write(0x72, RD, 1, &r.c);                   // ... registers included
+    CHECK(CmosState::io_read(0x71, 1, &r.c) & 0x80);
     r.c.set_valid();                                    // NtSetSystemTime's mark
     for (unsigned i : {0x10u, 0x6Fu, 0x80u, 0xFFu}) {
-        cmos_io_write(0x72, i, 1, &r.c);
-        CHECK_EQ(cmos_io_read(0x71, 1, &r.c), (i & 1) ? 0xAA : 0x55);
+        CmosState::io_write(0x72, i, 1, &r.c);
+        CHECK_EQ(CmosState::io_read(0x71, 1, &r.c), (i & 1) ? 0xAA : 0x55);
     }
     CHECK_EQ(r.rd(CENTURY), 0x20);                      // the clock bytes are untouched
     r.c.init();
-    cmos_io_write(0x72, 0x90, 1, &r.c);
-    CHECK_EQ(cmos_io_read(0x71, 1, &r.c), 0);
+    CmosState::io_write(0x72, 0x90, 1, &r.c);
+    CHECK_EQ(CmosState::io_read(0x71, 1, &r.c), 0);
 }
 
 int main() {

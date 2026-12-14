@@ -3,7 +3,7 @@
 // gamepad on its port 1, and the frontend's input for each controller port.
 // Reference: xemu's XID gamepad (hw/xbox/xid*.c) for the XID requests and
 // reports.
-#include "usb_device.hpp"
+#include "usb_hub.hpp"
 #include <cstdint>
 #include <cstring>
 

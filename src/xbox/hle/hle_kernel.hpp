@@ -13,7 +13,7 @@
 #include "hle_des.hpp"
 #include "xbox/nvnet.hpp"
 #include "xbox/smbus.hpp"
-#include "xbox/cmos.hpp"
+#include "xbox/chips.hpp"
 #include "xbox/device_clock.hpp"
 #include "xbox/drive_mechanics.hpp"
 #include "xbox/sha1.hpp"

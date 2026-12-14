@@ -5,6 +5,8 @@
 #include "ac97.hpp"
 #include "acpi.hpp"
 #include "audio_sink.hpp"
+#include "cmos.hpp"
+#include "flash.hpp"
 #include "ohci.hpp"
 #include "pit.hpp"
 #include "surround_tap.hpp"
@@ -47,6 +49,8 @@ struct XboxAudioHost {
 };
 
 using Ac97State = Ac97Controller<DeviceClockRef, XboxAudioHost>;
+using CmosState  = Mc146818<McpxCmosBank>;
+using FlashState = LpcFlash<Sst49lf040>;
 using PitState  = Pit8254<DeviceClockRef>;
 using AcpiState = McpxAcpi<DeviceClockRef>;
 using OhciState = Ohci<DeviceClockRef>;

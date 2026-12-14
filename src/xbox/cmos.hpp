@@ -1,10 +1,11 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// cmos.hpp — MC146818-compatible CMOS/RTC (ports 0x70-0x71) of the MCPX,
-// with 256 bytes of RAM: port 0x72 selects any of them linearly, and the
-// data still goes through port 0x71 (not a PC's 0x73; nxbx f28c410, from
-// the CMOS accesses of a kernel dump).  The kernel marks the CMOS valid at
-// bytes 0x10-0x6F and 0x80-0xFF.
+// mc146818.hpp — an MC146818-compatible CMOS/RTC (ports base+0, base+1),
+// its RAM and extended bank as the chipset decodes them (the Bank trait).
+// The MCPX's (McpxCmosBank): 256 bytes, port 0x72 selects any of them
+// linearly, and the data still goes through port 0x71 (not a PC's 0x73;
+// nxbx f28c410, from the CMOS accesses of a kernel dump).  The Xbox kernel
+// marks the CMOS valid at bytes 0x10-0x6F and 0x80-0xFF.
 //
 // Follows the MC146818A data sheet in device time:
 //   - time, alarm and date registers in BCD or binary (register B DM) and in
@@ -37,7 +38,16 @@
 
 namespace xbox {
 
-struct CmosState {
+// The MCPX's extended bank: offset 2 selects any of the 256 bytes, the data
+// goes through offset 1.
+struct McpxCmosBank {
+    static constexpr uint32_t RAM_SIZE = 256;
+    static constexpr uint16_t EXT_SELECT = 2;
+};
+
+template<class Bank>
+struct Mc146818 {
+    static_assert(Bank::RAM_SIZE == 256, "an 8-bit index reaches the RAM");
     static constexpr ChipInfo INFO = {"MC146818A", "Motorola", "MC146818A RTC and CMOS RAM"};
     // Register numbers.
     static constexpr uint8_t R_SEC = 0x00, R_SEC_ALARM = 0x01, R_MIN = 0x02, R_MIN_ALARM = 0x03,
@@ -51,7 +61,7 @@ struct CmosState {
 
     uint8_t  selected_reg = 0;
     uint8_t  index        = 0;      // the byte port 0x71 reaches (0x70: 0-0x7F, 0x72: 0-0xFF)
-    uint8_t  regs[256]    = {};
+    uint8_t  regs[Bank::RAM_SIZE] = {};
     IrqLine  irq;                   // the IRQ output
 
     // Device clock (the same one the kernel keeps time with).  The RTC
@@ -381,31 +391,30 @@ struct CmosState {
         if (update_irq()) irq.raise();
         schedule();
     }
+
+    // Port offsets from the base (0x70): 0 write: select a register (bit 7:
+    // NMI mask).  1 read/write: the selected register.  Bank::EXT_SELECT
+    // write: select any byte of the RAM (data through offset 1).
+    static uint32_t io_read(uint16_t port, unsigned /*size*/, void* user) {
+        auto* cmos = static_cast<Mc146818*>(user);
+        switch (port & 3) {
+        case 0:  return cmos->selected_reg;
+        case 1:  return cmos->read(cmos->index);
+        default: return 0xFF;
+        }
+    }
+
+    static void io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+        auto* cmos = static_cast<Mc146818*>(user);
+        switch (port & 3) {
+        case 0:
+            cmos->selected_reg = (uint8_t)(val & 0xFF);
+            cmos->index = (uint8_t)(val & 0x7F);
+            break;
+        case 1: cmos->write(cmos->index, (uint8_t)(val & 0xFF)); break;
+        case Bank::EXT_SELECT: cmos->index = (uint8_t)(val & 0xFF); break;
+        }
+    }
 };
-
-// Port offsets from the base (0x70): 0 write: select a register (bit 7:
-// NMI mask).  1 read/write: the selected register.  2 write: select any of
-// the 256 bytes (data through offset 1).
-
-inline uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
-    auto* cmos = static_cast<CmosState*>(user);
-    switch (port & 3) {
-    case 0:  return cmos->selected_reg;
-    case 1:  return cmos->read(cmos->index);
-    default: return 0xFF;
-    }
-}
-
-inline void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
-    auto* cmos = static_cast<CmosState*>(user);
-    switch (port & 3) {
-    case 0:
-        cmos->selected_reg = (uint8_t)(val & 0xFF);
-        cmos->index = (uint8_t)(val & 0x7F);
-        break;
-    case 1: cmos->write(cmos->index, (uint8_t)(val & 0xFF)); break;
-    case 2: cmos->index = (uint8_t)(val & 0xFF); break;
-    }
-}
 
 } // namespace xbox

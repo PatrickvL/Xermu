@@ -554,10 +554,10 @@ inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
         memcpy(&val, hw->mcpx_rom.data + (pa - McpxRom::BASE), size);
         return val;
     }
-    return flash_read(pa, size, &hw->flash);
+    return FlashState::read(pa, size, &hw->flash);
 }
 inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
-    flash_write(pa, val, size, &static_cast<XboxHardware*>(user)->flash);
+    FlashState::write(pa, val, size, &static_cast<XboxHardware*>(user)->flash);
 }
 
 inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {
@@ -709,9 +709,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->cmos.device_clock = &hw->device_time;
     hw->cmos.device_hz = DEVICE_TICKS_PER_SECOND;
     hw->cmos.init();
-    exec.register_io(0x70, cmos_io_read, cmos_io_write, &hw->cmos);
-    exec.register_io(0x71, cmos_io_read, cmos_io_write, &hw->cmos);
-    exec.register_io(0x72, cmos_io_read, cmos_io_write, &hw->cmos);
+    exec.register_io(0x70, CmosState::io_read, CmosState::io_write, &hw->cmos);
+    exec.register_io(0x71, CmosState::io_read, CmosState::io_write, &hw->cmos);
+    exec.register_io(0x72, CmosState::io_read, CmosState::io_write, &hw->cmos);
     exec.register_io(0x4D0, elcr_io_read, elcr_io_write, &hw->pic);
     exec.register_io(0x4D1, elcr_io_read, elcr_io_write, &hw->pic);
 
