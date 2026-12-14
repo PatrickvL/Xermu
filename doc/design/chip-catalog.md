@@ -32,6 +32,16 @@ What still ties them to the Xbox:
 | No common interface | each chip's own read/write/reset signatures | no uniform reset, save state, debug view or registry |
 | NV2A and the renderer | `Nv2aState`, PGRAPH, render thread, state slots, texture cache; the executor's halt sync | the largest, most Xbox-specific knot |
 
+## Phase 1 per chip
+
+The shared links are in `src/xbox/chip_link.hpp` (`IrqLine`, `ChipInfo`);
+`src/xbox/chips.hpp` instantiates the chip templates with the Xbox's device
+clock (`DeviceClockRef`, `device_clock.hpp`).
+
+| Chip | File | Decoupled | State |
+|---|---|---|---|
+| 8259A PIC pair | `pic.hpp` | no Xbox includes; other chips reach it through `irq_line(n)`; `ChipInfo` | done |
+
 ## Rule: bind at compile time on hot paths, use interfaces only at cold boundaries
 
 No change may make Xermu slower. Register accesses, the push-buffer parser,
@@ -93,5 +103,5 @@ local VRAM, and the wider use Windows drivers make of the chip. NV04/NV10
 | 4 | An x86 CPU family (`famx86`) from Xermu's JIT core, already a library ([cpu-library.md](cpu-library.md)), with traits for i386, i486, Pentium and P6; a PC needs complete real mode, V86 and the paging and FPU variants (untested today) | planned |
 | 5 | New systems from the catalog: Chihiro, then a PC of the era (adds 8237 DMA, 8042, VGA, ISA/PCI, floppy, `famnv` variants), x86 arcade boards | planned |
 
-Licences must be settled before any merge: Xermu is GPL-3.0-or-later and
-oxkrnl GPL-2.0-or-later.
+cermu is GPL-3.0-or-later, the same as Xermu (cermu ed8f0cecc, LICENSE and
+NOTICE); oxkrnl's GPL-2.0-or-later is compatible.

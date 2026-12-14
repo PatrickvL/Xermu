@@ -14,8 +14,10 @@
 // a higher priority (lower number) than every line in service.  The master's
 // IR2 is the slave's INT output.  ELCR masks are xemu's (the PIIX ones):
 // IRQ 0-2, 8 and 13 are always edge triggered.
+//
+// Other chips reach it only through IrqLine (chip_link.hpp): irq_line(n).
+#include "chip_link.hpp"
 #include <cstdint>
-#include <cstdio>
 
 namespace xbox {
 
@@ -129,6 +131,8 @@ struct Pic8259 {
 };
 
 struct PicPair {
+    // On the Xbox a function of the MCPX, 8259A compatible.
+    static constexpr ChipInfo INFO = {"8259A", "Intel", "8259A PIC pair"};
     Pic8259 master, slave;
 
     PicPair() {
@@ -150,6 +154,14 @@ struct PicPair {
         if (irq < 8) master.lower(irq);
         else         slave.lower(irq - 8);
     }
+
+    // Input `irq` (0-15) as an interrupt line for another chip.
+    static void set_irq(void* user, unsigned irq, bool level) {
+        auto* pic = static_cast<PicPair*>(user);
+        if (level) pic->raise_irq(int(irq));
+        else       pic->lower_irq(int(irq));
+    }
+    IrqLine irq_line(unsigned irq) { return {set_irq, this, irq}; }
 
     // Per dispatch (Executor::irq_check): no unmasked request on either
     // chip is the common case, and then the slave has nothing pending, so the
