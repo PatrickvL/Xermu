@@ -475,13 +475,15 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (TK_HAS_MODE_GENERIC && mode == 3u && !g_tex.d.cube) {
         // A 2D texture in a cube map mode: the face coordinates in [-1, 1]
         // of the direction's major axis address the texture (xemu's
-        // remapCubeTo2D), with its own wrap modes.
+        // remapCubeTo2D), with its own wrap modes.  Ties go to x, then y; a
+        // zero vector reads (0, 0) (Emusyne hardware research, raddad772:
+        // probe tx_cube2d, the 27 lattice directions).
         vec3 a = abs(tc.xyz);
         vec2 uv;
-        if (a.x > a.y && a.x > a.z) uv = vec2(tc.x > 0.0 ? -tc.z : tc.z, tc.y) / a.x;
-        else if (a.y > a.x && a.y > a.z) uv = vec2(tc.x, tc.y > 0.0 ? -tc.z : tc.z) / a.y;
+        if (a.x >= a.y && a.x >= a.z) uv = vec2(tc.x > 0.0 ? -tc.z : tc.z, tc.y) / a.x;
+        else if (a.y >= a.z) uv = vec2(tc.x, tc.y > 0.0 ? -tc.z : tc.z) / a.y;
         else uv = vec2(tc.z > 0.0 ? tc.x : -tc.x, tc.y) / a.z;
-        uvw = vec3(uv, 0.0);
+        uvw = vec3(a.x == 0.0 && a.y == 0.0 && a.z == 0.0 ? vec2(0.0) : uv, 0.0);
     } else if (TK_HAS_CUBE && mode == 3u) {
         vec2 st;
         face = cube_face(tc.xyz, st);
