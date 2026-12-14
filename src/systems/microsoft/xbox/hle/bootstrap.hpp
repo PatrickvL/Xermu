@@ -619,6 +619,29 @@ inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
 
 inline bool hle_irq_check(void* user);   // run_step's interrupt timing (below)
 
+// The interrupt controllers' masks and the ACPI block as the kernel leaves
+// them when a title starts (measured on a console, kernel 1.0.5838.1:
+// Emusyne hardware research, raddad772, sy_pm and mk_e9).  The HLE calls the
+// ISRs itself (hle_irq_check), so the masks only change what a title reads;
+// GPE0_STS bit 6 is not the SMC's EXTSMI and raises no SCI.
+inline void hle_launch_pic_acpi(XboxHardware& hw) {
+    hw.pic.master.imr = 0xF0;
+    hw.pic.slave.imr  = 0xA6;
+    AcpiState& a = hw.acpi;
+    a.pm1a_sts = 0x0100;
+    a.pm1a_en  = 0x0001;
+    a.pm1a_cnt = 0x0001;
+    a.gpe0_sts = 0x0040;
+    a.gpe0_en  = AcpiState::GPE0_EXTSMI;
+    a.other[0x26] = 0x01;
+    a.other[0x28] = 0x01;
+    a.other[0x40] = 0x04;
+    a.other[0x41] = 0x04;
+    a.other[0x46] = 0x01;
+    a.other[0x49] = 0x08;
+    a.update_sci();
+}
+
 inline bool load_user_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, std::string& how);
 
 // XePublicKeyData: the XBE signing public key from the user's own BIOS when
@@ -945,6 +968,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hw->nv2a.pmc_regs[systems::xbox::pmc::ENABLE / 4] = systems::xbox::pmc::ENABLE_LAUNCH;   // as the kernel leaves it
+    hle_launch_pic_acpi(*sys.hw);
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
     sys.hle_heap.cmos_ptr = &sys.hw->cmos;
     sys.hle_heap.set_refresh = [](void* u, uint64_t num, uint64_t den, uint32_t lines) {

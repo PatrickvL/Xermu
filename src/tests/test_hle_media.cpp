@@ -222,6 +222,14 @@ void test_video_standard() {
         if (&c == cases)   // the NV2A's subsystems as the kernel leaves them
             check(sys.hw->nv2a.pmc_regs[systems::xbox::pmc::ENABLE / 4] == systems::xbox::pmc::ENABLE_LAUNCH,
                   "PMC_ENABLE 01110000 at the title's start");
+        if (&c == cases) {   // the PIC masks and the ACPI block as the kernel leaves them
+            auto& a = sys.hw->acpi;
+            check(sys.hw->pic.master.imr == 0xF0 && sys.hw->pic.slave.imr == 0xA6 && a.pm1a_sts == 0x0100 &&
+                  a.pm1a_en == 0x0001 && a.pm1a_cnt == 0x0001 && a.gpe0_sts == 0x0040 && a.gpe0_en == 0x0002 &&
+                  a.other[0x26] == 1 && a.other[0x28] == 1 && a.other[0x40] == 4 && a.other[0x41] == 4 &&
+                  a.other[0x46] == 1 && a.other[0x49] == 8 && !a.sci_level,
+                  "PIC masks F0 A6, PM1 and GPE0 at the title's start");
+        }
         xbe::XbeHeap& heap = sys.hle_heap;
         uint8_t user[0x60];
         xbe::hle_user_settings(heap, user);
