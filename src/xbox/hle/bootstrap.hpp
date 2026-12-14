@@ -14,6 +14,7 @@
 #include "xbox/xbox.hpp"
 #include "xbox/pe_loader.hpp"
 #include "xbox/hle/hle_kernel.hpp"
+#include "xbox/hle/hle_paging.hpp"
 #include "xbox/eeprom.hpp"
 #include "xbox/mcpx_boot.hpp"
 #include "xbox/hle/kernel_image.hpp"
@@ -262,6 +263,7 @@ struct XboxSystem {
     std::unique_ptr<Executor> exec;
     XboxHardware*             hw       = nullptr;
     xbe::XbeHeap              hle_heap;
+    xbe::HlePaging            hle_paging;   // page tables a title keeps itself
     xbe::XbeInfo              xbe_info {};
     XboxEeprom                eeprom;       // imported, or not (HLE defaults)
     int                       patch_video_modes = 0;   // the video modes applied game patches need (load_eeprom)
@@ -926,6 +928,12 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw->mmio.remove(USER_PAGED_BASE);
     sys.hw->mmio.add(USER_PAGED_BASE, USER_PAGED_SIZE, Executor::user_region_read, Executor::user_region_write,
                      sys.exec.get());
+
+    // Page tables a title edits itself (Fable): applied to the paged user range.
+    sys.hle_paging = xbe::HlePaging{};
+    sys.hle_paging.alloc_page = [](void* u) { return static_cast<xbe::XbeHeap*>(u)->alloc(0x1000, 0x1000, true); };
+    sys.hle_paging.alloc_user = &sys.hle_heap;
+    sys.hle_paging.attach(*sys.exec);
 
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_exception = xbe::hle_exception_handler;

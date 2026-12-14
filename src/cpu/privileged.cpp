@@ -542,6 +542,7 @@ void Executor::handle_privileged() {
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR3) {
                     tlb_flush_all();
                     unlink_all();  // linked targets may now map other code
+                    if (hle_paging && !paging_enabled()) hle_paging(hle_paging_user, CR3_LOAD, 0);
                 }
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR0 &&
                     ((old ^ ctx.cr0) & ~CR0_FPU_BITS) != 0) {
@@ -556,6 +557,7 @@ void Executor::handle_privileged() {
             cr = cr_to_ptr(ops[1].reg.value);
             gp = gp_index(ops[0].reg.value);
             if (cr && gp >= 0) {
+                if (cr == &ctx.cr3 && hle_paging && !paging_enabled()) hle_paging(hle_paging_user, CR3_READ, 0);
                 ctx.gp[gp] = *cr;
                 ctx.eip += insn.length;
                 return;
@@ -691,6 +693,7 @@ void Executor::handle_privileged() {
             uint32_t ea = compute_ea(ops[0], ctx);
             tlb_flush_va(ea);
             unlink_virtual_page(ea);  // the page may now map other code
+            if (hle_paging && !paging_enabled()) hle_paging(hle_paging_user, PAGE, ea);
         }
         ctx.eip += insn.length;
         return;

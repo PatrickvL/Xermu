@@ -577,11 +577,18 @@ struct Executor {
     void tlb_flush_va(uint32_t va) { tlb.flush_va(va); if (vwin_on()) vwin_flush_va(va); }
     // MMIO callbacks for the paged user range, as the system region's; an
     // access running into the next page takes each byte from its own page.
+    // An unmapped page first asks the HLE page tables (user_pa).
+    uint32_t user_pa(uint32_t va) {
+        const uint32_t pa = system_alias(ctx, va);
+        if (pa < ram_size || !hle_paging) return pa;
+        hle_paging(hle_paging_user, PAGE, va);   // only on the floating path
+        return system_alias(ctx, va);
+    }
     static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {
-        const Executor& e = *static_cast<const Executor*>(user);
+        Executor& e = *static_cast<Executor*>(user);
         uint32_t v = 0;
         for (unsigned i = 0; i < size; ++i) {
-            const uint32_t pa = system_alias(e.ctx, va + i);
+            const uint32_t pa = e.user_pa(va + i);
             const uint32_t b = pa < e.ram_size ? e.phys[pa] : 0xFFu;
             v |= b << (8 * i);
         }
@@ -590,7 +597,7 @@ struct Executor {
     static void user_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
         Executor& e = *static_cast<Executor*>(user);
         for (unsigned i = 0; i < size; ++i) {
-            const uint32_t pa = system_alias(e.ctx, va + i);
+            const uint32_t pa = e.user_pa(va + i);
             if (pa >= e.ram_size) continue;
             if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
             e.phys[pa] = uint8_t(val >> (8 * i));
@@ -646,6 +653,15 @@ struct Executor {
     using HleExceptionHandler = bool(*)(Executor& exec, uint8_t vector, uint32_t eip,
                                         uint32_t error_code, void* user);
     HleExceptionHandler hle_exception = nullptr;
+    // HLE page tables (paging off; xbox/hle/hle_paging.hpp): with CR0.PG
+    // clear, a CR3 read (CR3_READ), a CR3 load (CR3_LOAD), INVLPG and an
+    // access to an unmapped page of the paged user range (PAGE, with its
+    // address) go to this callback, which keeps the user range in step with
+    // page tables the title edits itself.
+    enum HlePagingOp { CR3_READ, CR3_LOAD, PAGE };
+    using HlePagingFn = void(*)(void* user, HlePagingOp op, uint32_t va);
+    HlePagingFn hle_paging = nullptr;
+    void*       hle_paging_user = nullptr;
 
     // -----------------------------------------------------------------------
     // Allocate guest memory and the code cache, and start routing host faults
