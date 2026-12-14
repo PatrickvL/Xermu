@@ -13,6 +13,9 @@
 //     surface format does not support: a "format exception" reported at
 //     NV09F_SIZE (PR #421; the combinations: PR #424, image_blit_tests.cpp
 //     kUnsupportedCombinations).
+//   - A register combiner input naming a register that does not exist there
+//     (Emusyne hardware research, raddad772: px_c8; NSOURCE DATA_ERROR read
+//     on a console).
 // NSOURCE bits as nouveau names them (nvkm/engine/gr/regs.h,
 // NV03_PGRAPH_NSOURCE_*; nv20.c's interrupt handler decodes them with
 // nv04_gr_nsource).  DATA_ERROR for the refused value: envytools' hardware
@@ -20,7 +23,7 @@
 // MthdTest::mutate: nv04_pgraph_blowup(&exp, 2), which also clears FIFO
 // access), and xemu marks an invalid value so (pgraph.c,
 // SET_ZMIN_MAX_CONTROL: "Should raise NV_PGRAPH_NSOURCE_DATA_ERROR_PENDING");
-// the bit itself was not read on an NV2A.  FORMAT_EXCEPTION for the blit:
+// px_c8 read the bit on a console.  FORMAT_EXCEPTION for the blit:
 // pbkit's error screen (nxdk lib/pbkit/pbkit.c) names the exception so.
 // ---------------------------------------------------------------------------
 #ifndef NV2A_MERR_FN
@@ -34,6 +37,33 @@ NV2A_MERR_FN uint nv_nsource_format_exception() { return 1u << 9; }
 // The NSOURCE a Kelvin SET_VERTEX_DATA_ARRAY_FORMAT value raises (0: none).
 NV2A_MERR_FN uint nv_vertex_format_error(uint d) {
     return (d & 0xFFu) == 0x10u ? nv_nsource_data_error() : 0u;   // UB_D3D (0), size 1
+}
+
+// The NSOURCE a register combiner input word raises (0: none); the word
+// is refused as a vertex format is (whether the console stores it was not
+// settled: px_c8's pixels fit neither model fully).  Measured
+// (px_c8): registers 6, 7, V1+R0 (0xE) and the EF product (0xF) in a
+// general stage's A input (color and alpha ICW, the alpha bit either way);
+// 6 and 7 in the final combiner's D; in its G 6, 7, 0xE and 0xF with the
+// alpha bit, 6 alone without.  The other fields are taken to refuse as
+// their measured neighbour (not measured): a general stage's B-D as A, the
+// final combiner's A-C, E and F as D.
+NV2A_MERR_FN uint nv_combiner_input_error(uint m, uint d) {
+    bool general = (m & ~0x1Fu) == 0x0260u || (m & ~0x1Fu) == 0x0AC0u;   // ALPHA_ICW, COLOR_ICW
+    if (!general && m != 0x0288u && m != 0x028Cu) return 0u;            // SPECULAR_FOG_CW0, CW1
+    for (uint f = 0u; f < 4u; f++) {   // the byte fields, from D (CW0) / the flags (CW1) up
+        uint b = (d >> (f * 8u)) & 0xFFu;
+        uint bad = general ? 0xC0C0u : m == 0x0288u ? 0x00C0u : f == 0u ? 0u :
+                   f == 1u ? ((b & 0x10u) != 0u ? 0xC0C0u : 0x0040u) : 0x00C0u;
+        if (((bad >> (b & 15u)) & 1u) != 0u) return nv_nsource_data_error();
+    }
+    return 0u;
+}
+
+// The NSOURCE a Kelvin method value raises (0: none): the methods of
+// nv2a_method_code.glsl's MC_CHECKED.
+NV2A_MERR_FN uint nv_method_value_error(uint m, uint d) {
+    return m - 0x1760u < 64u ? nv_vertex_format_error(d) : nv_combiner_input_error(m, d);
 }
 
 // The NSOURCE an NV09F SIZE (the blit's launch) raises with operation `op`

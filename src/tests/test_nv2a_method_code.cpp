@@ -94,7 +94,8 @@ struct Codes {
         if (general(m)) return versioned ? MC_GENERAL_VERSIONED : MC_GENERAL;
         if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
         if (m == NV097_SET_DEPTH_FUNC) return MC_DEPTH_FUNC;
-        if (m >= NV097_SET_VERTEX_DATA_ARRAY_FORMAT && m < NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 64u) return MC_VERTEX_FORMAT;
+        if ((m >= NV097_SET_VERTEX_DATA_ARRAY_FORMAT && m < NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 64u) ||
+            (m & ~0x1Fu) == 0x0260u || (m & ~0x1Fu) == 0x0AC0u || m == 0x0288u || m == 0x028Cu) return versioned ? MC_CHECKED_VERSIONED : MC_CHECKED;
         return versioned ? MC_VERSIONED : MC_PLAIN;
     }
     uint table_code(uint m) { return (NV_METHOD_CODE[m >> 4] >> ((m & 0xCu) << 1)) & 0xFFu; }

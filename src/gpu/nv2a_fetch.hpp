@@ -395,7 +395,7 @@ struct Nv2aStallScanner {
                 if (d != 0u) { stall = TRAP; prefetch = true; }
                 break;
             default:
-                if (method - 0x1760u < 64u && nv2a_merr::nv_vertex_format_error(d)) { stall = TRAP; prefetch = true; }
+                if (nv2a_merr::nv_method_value_error(method, d)) { stall = TRAP; prefetch = true; }
                 break;
             }
         }

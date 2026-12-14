@@ -260,6 +260,8 @@ void method_error_case() {
     m1(0, 0x176C, 0x42);    // diffuse: float x4
     m1(0, 0x176C, 0x10);    // UB_D3D x1: refused (DATA_ERROR)
     m1(0, 0x1D90, 1);
+    m1(0, 0x028C, 0x01020700u);   // final combiner G = register 7, no alpha bit: taken
+    m1(0, 0x0AC4, 0x0E200000u);   // stage 1 color A = V1+R0: refused (DATA_ERROR)
     const uint32_t blit_at = uint32_t(4 * pb.size());
     m1(1, 0x0000, 0x33);    // NV062 on subchannel 1
     m1(1, 0x0300, 0x0A);    //   A8R8G8B8
@@ -285,6 +287,9 @@ void method_error_case() {
     };
     step(2u, 0x176C, 0x10, 8 * 3, "method error: UB_D3D x1 traps (DATA_ERROR)");
     check(rig.state[0x176C / 4] == 0x42, "method error: the refused format is not stored", 0, 0);
+    step(2u, 0x0AC4, 0x0E200000u, 8 * 6, "method error: a general combiner input V1+R0 traps (DATA_ERROR)");
+    check(rig.state[0x0AC4 / 4] == 0u && rig.state[0x028C / 4] == 0x01020700u,
+          "method error: the refused combiner input is not stored, the valid one is", 0, 0);
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
     rig.src.clear();
     const uint32_t st = rig.scan.run(env, &rig.src);

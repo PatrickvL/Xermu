@@ -11,10 +11,11 @@
 //   MC_GENERAL_VERSIONED  the same, with a versioned register (vstate_has());
 //   MC_FAST and above     the fast path: the method only stores its register
 //                         (versioned from MC_VERSIONED on), or extends the
-//                         pending DRAW_ARRAYS range; MC_VERTEX_FORMAT and
-//                         MC_DEPTH_FUNC have their value checked first (a
-//                         method error, nv2a_method_error.glsl; an invalid
-//                         depth function is ignored).
+//                         pending DRAW_ARRAYS range; MC_CHECKED[_VERSIONED]
+//                         (vertex formats, combiner inputs) and MC_DEPTH_FUNC have
+//                         their value checked first (a method error,
+//                         nv2a_method_error.glsl; an invalid depth function
+//                         is ignored).
 // The fast path: most Kelvin methods of a frame only store their register
 // (and mark the vertex state dirty when it changed), or extend the pending
 // DRAW_ARRAYS range.  Going through process_method() and kelvin_method() cost
@@ -46,8 +47,8 @@ CONST_ARRAY(uvec4, NAMED_ATTRIBUTE, 29)
 
 CONST uint MC_ATTRS = 29u;   // codes 0..28: NAMED_ATTRIBUTE entries
 CONST uint MC_GENERAL = 29u, MC_GENERAL_VERSIONED = 30u;
-CONST uint MC_FAST = 31u, MC_PLAIN = 31u, MC_VERTEX_FORMAT = 32u, MC_DRAW_ARRAYS = 33u,
-           MC_VERSIONED = 34u, MC_DEPTH_FUNC = 35u;
+CONST uint MC_FAST = 31u, MC_PLAIN = 31u, MC_CHECKED = 32u, MC_DRAW_ARRAYS = 33u,
+           MC_VERSIONED = 34u, MC_DEPTH_FUNC = 35u, MC_CHECKED_VERSIONED = 36u;
 
 // The transform constant dword (row * 4 + component) a fixed-function state
 // method also writes, plus one; 0 for none.  Measured on a console (Emusyne
@@ -87,8 +88,8 @@ CONST_ARRAY(uint, NV_METHOD_CODE, 512)
     0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, // 0x0080
     0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, // 0x0100
     0x1F1F1F1Du, 0x1F1D1D1Fu, 0x1F1F1D1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, // 0x0180
-    0x1D1D1D1Du, 0x1F1F1D1Du, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, // 0x0200
-    0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, // 0x0280
+    0x1D1D1D1Du, 0x1F1F1D1Du, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x1F1F1F1Fu, 0x20202020u, 0x20202020u, // 0x0200
+    0x24242222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, // 0x0280
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222322u, 0x22222222u, 0x22222222u, // 0x0300
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, // 0x0380
     0x22222222u, 0x22222222u, 0x22222222u, 0x1E222222u, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, // 0x0400
@@ -104,7 +105,7 @@ CONST_ARRAY(uint, NV_METHOD_CODE, 512)
     0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x1E1E1E1Eu, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, // 0x0900
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x1E1E1E1Eu, 0x22222222u, 0x22222222u, // 0x0980
     0x22222222u, 0x22222222u, 0x1E1E1E1Eu, 0x22222222u, 0x22222222u, 0x1E1E1E1Eu, 0x22222222u, 0x22222222u, // 0x0A00
-    0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x1E1E1E1Eu, // 0x0A80
+    0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x24242424u, 0x24242424u, 0x22222222u, 0x1E1E1E1Eu, // 0x0A80
     0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, // 0x0B00
     0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, 0x1D1D1D1Du, // 0x0B80
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, // 0x0C00

@@ -2315,8 +2315,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 } else {
                     gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
                 }
-            } else if (mc == MC_VERTEX_FORMAT && nv_vertex_format_error(d) != 0u) {
-                pgraph_trap(subch, method, d, nv_vertex_format_error(d));   // (refused: not stored)
+            } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
+                pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
             } else if (mc != MC_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
                 // (see kelvin_method(): an invalid depth function is ignored)
                 if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
