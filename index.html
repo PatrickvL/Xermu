@@ -155,6 +155,21 @@
       <img data-src="assets/g-ihra-drag-racing-2004.jpg" width="640" height="480"
            data-caption="IHRA Drag Racing 2004, a car at the tree. HLE kernel."
            alt="IHRA Drag Racing 2004, a yellow hot rod at the starting tree with its gauges, rendered by Xermu.">
+      <img data-src="assets/g-fuzion-frenzy.jpg" width="640" height="480"
+           data-caption="Fuzion Frenzy, a four-player minigame. Guest kernel (oxkrnl)."
+           alt="Fuzion Frenzy, four characters at the front of a rooftop arena with score rings and a timer, rendered by Xermu.">
+      <img data-src="assets/g-halo-pillar-of-autumn.jpg" width="640" height="480"
+           data-caption="Halo: Combat Evolved, the first level on the Pillar of Autumn. Guest kernel (oxkrnl)."
+           alt="Halo: Combat Evolved, a crewman by a console in a grey ship corridor, rendered by Xermu.">
+      <img data-src="assets/g-morrowind.jpg" width="640" height="480"
+           data-caption="The Elder Scrolls III: Morrowind, first-person on the prison ship. HLE kernel."
+           alt="Morrowind, a first-person view of a Dunmer prisoner below deck in the ship's wooden hold, rendered by Xermu.">
+      <img data-src="assets/g-future-tactics.jpg" width="640" height="480"
+           data-caption="Future Tactics: The Uprising, a battle, played in the frontend. HLE kernel."
+           alt="Future Tactics: The Uprising, two heroes on rocks in a canyon with the move controls listed, rendered by Xermu.">
+      <img data-src="assets/g-intellivision-lives.jpg" width="640" height="480"
+           data-caption="Intellivision Lives!, a game of backgammon, played in the frontend. HLE kernel."
+           alt="Intellivision Lives!, a backgammon board in blocky Intellivision graphics, rendered by Xermu.">
       <span class="tag tl">native resolution</span>
       <span class="tag br">Vulkan</span>
     </div>
@@ -172,7 +187,7 @@
 
 <section class="wrap facts" aria-label="At a glance">
   <div class="fact"><b>2</b><span>JITs to x86-64: the Pentium III and the DSP56300s</span></div>
-  <div class="fact"><b>1</b><span>push-buffer parser source, compiled for the GPU and the CPU; each title keeps the faster</span></div>
+  <div class="fact"><b>1</b><span>push-buffer parser source, compiled for the GPU and the CPU</span></div>
   <div class="fact"><b>5</b><span>ways to boot: HLE, three guest kernels, or a BIOS from the reset vector</span></div>
   <div class="fact"><b>4</b><span>toolchains in CI: GCC, Clang with ASan/UBSan, MSVC, MinGW under Wine</span></div>
 </section>
@@ -333,9 +348,10 @@ cpu.run();</pre></div>
 <section class="wrap sec" id="nv2a">
   <p class="eyebrow">NV2A</p>
   <h2>One parser, two processors, the NV2A's arithmetic.</h2>
-  <p class="sub">The push-buffer parser is a single GLSL source that also compiles as C++. Each
-     title measures both and keeps the faster: on the Intel Xe it was tested on, that is the CPU.
-     The per-vertex and per-pixel work stays on the GPU, with the NV2A's rules in the shaders.</p>
+  <p class="sub">The push-buffer parser is a single GLSL source that also compiles as C++. By
+     default it runs on the CPU, on a render thread that works a fixed emulated time behind the
+     guest, as the real GPU does. The per-vertex and per-pixel work stays on the GPU, with the
+     NV2A's rules in the shaders.</p>
 
   <ol class="pipe" aria-label="Rendering pipeline">
     <li class="g"><span class="n">guest RAM</span><b>Push buffer</b><i>NV097 methods, vertices and textures, where the title wrote them</i></li>
@@ -362,6 +378,16 @@ cpu.run();</pre></div>
     <li><h3>A Vulkan 1.2 floor</h3>
         <p>Every optional feature is detected at run time and has a fallback. It runs on
            desktop drivers, on lavapipe and on MoltenVK.</p></li>
+    <li><h3>A GPU that runs behind</h3>
+        <p>Each kick is parsed and rendered on a render thread. Its effects reach the guest at a
+           fixed emulated delay, so the guest sees the same registers with the thread on or
+           off.</p></li>
+    <li><h3>Errors as on hardware</h3>
+        <p>Refused methods raise PGRAPH's DATA_ERROR or FORMAT_EXCEPTION, and the DMA pusher
+           stops with the error codes envytools documents and interrupts the guest.</p></li>
+    <li><h3>Community patches, kept apart</h3>
+        <p>Widescreen and 720p patches (.JMP, IPS, BPS) apply to the XBE in memory, only when
+           enabled and never online. Xermu ships none; on request it fetches them, with their credits.</p></li>
     <li><h3>Enhancements come second</h3>
         <p>Upscaling, planned, is presentation only. Nothing may change what a title computes
            or sees.</p></li>
@@ -444,7 +470,8 @@ cpu.run();</pre></div>
       <p>A freestanding replacement kernel in this repository. Binary compatible with retail
          XBEs, drives real hardware registers only, and is meant to run on a modded console
          too. Passes 332 of the 378 tests of the expanded Xbox kernel test suite; in captures,
-         Halo reaches its first level and Blowout its mission select under it. It answers the console's eject and
+         Halo plays its first level, Fuzion Frenzy a minigame and Blowout reaches its mission
+         select under it. It answers the console's eject and
          power buttons and re-reads a swapped disc.</p>
       <code class="cmd">xermu --xkernel xboxkrnl.exe [game.xbe]</code>
     </article>
@@ -506,6 +533,8 @@ cpu.run();</pre></div>
       <li><h3>Determinism test</h3><p>The same title, twice, must take the same path.</p></li>
       <li><h3>Kernel cross-checks</h3><p>Titles booted under the open kernel are traced and compared with the HLE run of the same title.</p></li>
       <li><h3>Kernel test suite</h3><p>The Xbox kernel test suite holds a console's results. Of its 87 original tests, HLE passes 85 and the open kernel 84.</p></li>
+      <li><h3>Console probes</h3><p>The Emusyne hardware research probe (raddad772, CC-BY-4.0 results) reads NV2A, PFIFO and CPU values on a retail console; Xermu runs the same probe and compares. Vertex decoding, pixel conversions, polygon offset and the pusher's state follow its results.</p></li>
+      <li><h3>Register tests</h3><p>abaire's nxdk_low_level_nv2a_tests check PGRAPH RDI, M2MF, PTIMER and the PFIFO puller against the console.</p></li>
       <li><h3>Device data sheets</h3><p>The 8254 timer and MC146818 clock are modelled from their data sheets, the timer checked against a per-clock 8253/8254 validation suite.</p></li>
     </ul>
   </div>
@@ -621,8 +650,11 @@ open build/Xermu.app</pre></div>
        Half-Life 2, Halo: Combat Evolved, IHRA Drag Racing 2004, Kabuki Warriors, Midtown
        Madness 3, Mojo!, Namco Museum 50th Anniversary, Otogi: Myth of Demons, Pure Pinball,
        Rayman Arena, Smashing Drive, The Elder Scrolls III: Morrowind, The Simpsons: Road Rage,
-       Turok: Evolution, Ultra Bust-A-Move and Zapper. Many still run below real-time speed;
-       speed and timing are the focus now.</p>
+       Turok: Evolution, Ultra Bust-A-Move and Zapper. Since then Grand Theft Auto III and
+       Panzer Dragoon Orta reach gameplay in HLE mode too, and Future Tactics: The Uprising
+       and Intellivision Lives! were played in the frontend (sound not checked there). Under
+       the open kernel, Halo plays its first level and Fuzion Frenzy a minigame (sound not checked). Many still run
+       below real-time speed; speed and timing are the focus now.</p>
     <p>Guest timing under the guest kernels follows a Pentium III cycle table (not yet
        calibrated against hardware); it cut Zapper's host time for 20 guest seconds under the
        open kernel from 252 to 17&nbsp;s. The console's eject, disc swap and power buttons, the
@@ -651,6 +683,10 @@ open build/Xermu.app</pre></div>
     <p><b>Xermu</b> is free software under the GNU General Public License v3.0 or later.</p>
     <p>Not affiliated with or endorsed by Microsoft or Nvidia. Xbox is a trademark of Microsoft.
        Game titles and their imagery are the property of their owners; the screenshots show emulator output.</p>
+    <p>Xermu learns from xemu, Cxbx-Reloaded, nboxkrnl, nxbx, xbased, Xenia, envytools, nouveau,
+       pbkit, nxdk_pgraph_tests, nxdk_low_level_nv2a_tests, the Xbox kernel test suite and the
+       Emusyne hardware research (raddad772); licences and uses are listed in the
+       <a href="https://github.com/PatrickvL/Xermu#credits">README</a>.</p>
     <p><a href="about.html">About the author</a> ·
        <a href="https://github.com/PatrickvL/Xermu">Source</a> ·
        <a href="https://github.com/PatrickvL/Xermu/issues">Issues</a> ·
