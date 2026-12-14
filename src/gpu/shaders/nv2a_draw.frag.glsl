@@ -1524,7 +1524,9 @@ void main() {
     smoothing_control(sp, color, live);
     if (v_psc.z > 0.0) {
         uint cnt = poly_smooth_count(ivec2(sp));
-        color.a *= float(cnt) / 8.0;
+        // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
+        // research, raddad772: probe px_r18 polygons 6-8: 1F 3F 5F .. FF).
+        color.a *= float(32u * cnt - 1u) / 255.0;
         if (cnt == 0u) live = false;
     }
     uint zkind = gpu.data[x + EXT_ZETA_KIND];
