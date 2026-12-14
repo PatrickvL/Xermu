@@ -90,8 +90,8 @@ void cases() {
     expect("Z24 shadow", key(2, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2)), word(2, 6, 2));
     expect("colour key", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN | 2u, filt_word(2, 2)), word(2, 1, 2) | 0x400u);
     expect("signed", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2, 6)), word(2, 1, 2) | 0x800u);
-    expect("disabled 2D", key(1, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(1, 7, 1));
-    expect("NONE", key(0, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
+    expect("disabled 2D", key(1, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(5, 7, 1));
+    expect("NONE", key(0, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(4, 7, 1));
     expect("PASS_THROUGH", key(4, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
     expect("CLIP_PLANE", key(5, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
     expect("bump env map", key(6, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2));
@@ -120,7 +120,7 @@ void cases() {
     expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2));
     expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2));
     expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2));
-    expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(1, 7, 1));
+    expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(5, 7, 1));
 }
 
 // The shader's choices for a stage's state (texture_stages(), sample_stage()):
@@ -172,8 +172,14 @@ void model() {
         }
         // The modes past 5 (and any unknown one) run code only the generic class keeps.
         if (mode > 5 && mc != 0) fail("mode past 5 not generic");
-        if (samples && (mc == 1 || fc == 7)) fail("sampled stage classed as no sample");
-        if (!samples && mc == 1 && fc != 7) fail("unsampled stage with a format class");
+        if (samples && (mc == 1 || mc == 4 || mc == 5 || fc == 7)) fail("sampled stage classed as no sample");
+        if (!samples && (mc == 1 || mc == 4 || mc == 5) && fc != 7) fail("unsampled stage with a format class");
+        // texture_stage(): class 4 is mode NONE, class 5 a disabled texture in mode 1-3 (constant results);
+        // classes 2 and 3 always sample, at the stage's own coordinates (mode 1-3, enabled).
+        if (mc == 4 && mode != 0) fail("class NONE of another mode");
+        if (mc == 5 && (en || mode < 1 || mode > 3)) fail("class disabled of an enabled texture or another mode");
+        if ((mc == 2 || mc == 3) && (!en || mode < 1 || mode > 3)) fail("direct class of an unsampled stage");
+        if (mc > 5) fail("unknown mode class");
         if (!samples) continue;
         // sample_stage(): cube face selection for mode 3 or PROJECT2D of a cube map.
         const bool face = mode == 3 || (mode == 1 && cube) || mode == 11 || mode == 12 || mode == 14 || mode == 18;

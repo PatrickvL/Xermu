@@ -9,10 +9,12 @@
 // nv2a_texdecode.glsl's format sets.
 //
 // The word:
-//   [2:0]  mode class: 0 generic, 1 no sample (mode NONE, PASS_THROUGH,
-//          CLIP_PLANE, or a 2D / 3D / cube mode with the texture disabled),
-//          2 2D / 3D projective of a 2D / 3D texture, 3 cube map (mode
-//          CUBE_MAP, or PROJECT2D of a cube map texture).
+//   [2:0]  mode class: 0 generic, 1 no sample (mode PASS_THROUGH or
+//          CLIP_PLANE), 2 2D / 3D projective of a 2D / 3D texture, 3 cube
+//          map (mode CUBE_MAP, or PROJECT2D of a cube map texture), 4 mode
+//          NONE (the stage's result is (0, 0, 0, 1)), 5 a 2D / 3D / cube
+//          mode with the texture disabled (the result is 0).  Classes 2 and
+//          3 always sample (an enabled texture in mode 1, 2 or 3).
 //   [6:3]  format class: 0 generic, 1 the colour bytes (raw texel words
 //          through nv_texel_bytes()), 2 the 16-bit pairs (Y16, YB16YA16),
 //          3 DXT, 4 P8, 5 YUV 4:2:2, 6 depth, 7 none (the stage samples no
@@ -31,6 +33,8 @@ CONST uint TK_MODE_GENERIC = 0u;
 CONST uint TK_MODE_OFF     = 1u;
 CONST uint TK_MODE_PROJ    = 2u;
 CONST uint TK_MODE_CUBE    = 3u;
+CONST uint TK_MODE_NONE    = 4u;
+CONST uint TK_MODE_DISABLED = 5u;
 CONST uint TK_FMT_SHIFT    = 3u;
 CONST uint TK_FMT_GENERIC  = 0u;
 CONST uint TK_FMT_BYTES    = 1u;
@@ -62,7 +66,9 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     bool samples = en && (mode == 1u || mode == 2u || mode == 3u || mode == 6u || mode == 7u ||
                           mode == 9u || (mode >= 11u && mode <= 16u) || mode == 18u);
     uint m;
-    if (mode == 0u || mode == 4u || mode == 5u || (!en && mode <= 3u)) m = TK_MODE_OFF;
+    if (mode == 0u) m = TK_MODE_NONE;
+    else if (!en && mode <= 3u) m = TK_MODE_DISABLED;
+    else if (mode == 4u || mode == 5u) m = TK_MODE_OFF;
     else if ((mode == 1u || mode == 2u) && !cube) m = TK_MODE_PROJ;
     else if ((mode == 1u || mode == 3u) && cube) m = TK_MODE_CUBE;
     else m = TK_MODE_GENERIC;

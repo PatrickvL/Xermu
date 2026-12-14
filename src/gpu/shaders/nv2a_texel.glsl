@@ -69,8 +69,8 @@ const float ZETA_F16_MAX = 511.9375, ZETA_F24_MAX = 1.0e30;
 // Specialization constants 17-20: each stage's class word (nv2a_tex_key.glsl;
 // 0 = generic, the default).  The TK_HAS_* flags say whether any stage can
 // reach a part of the sample path: one stage loop body, so a part is in when
-// any stage's class needs it.  (Stages of mode class 1 sample nothing: their
-// format and filter fields are 7 and 1, which need no code.)  tk_setup()
+// any stage's class needs it.  (Stages of mode class 1, 4 and 5 sample
+// nothing: their format and filter fields are 7 and 1, which need no code.)  tk_setup()
 // derives them at run time from a copy of the constants: the driver folds
 // them once the constants are specialised.  Rule: no constant expressions
 // over specialization constants (OpSpecConstantOp; nv2a_common.glsl): ANV
@@ -112,7 +112,7 @@ void tk_set(uint w[4]) {
         w[t] &= ~TK_HOST_IMAGE;
 #endif
         host = host || h;
-        nonhost = nonhost || (!h && (w[t] & 7u) != TK_MODE_OFF);
+        nonhost = nonhost || (!h && (w[t] & 7u) != TK_MODE_OFF && (w[t] & 7u) < TK_MODE_NONE);
         // (A host image stage needs none of the texel decode's format
         // parts: its filter class stays, sample_stage() reads it.)
         if (h) w[t] = (w[t] & ~(15u << TK_FMT_SHIFT)) | (TK_FMT_NONE << TK_FMT_SHIFT);

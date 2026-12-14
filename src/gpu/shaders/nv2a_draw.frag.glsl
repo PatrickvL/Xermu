@@ -594,6 +594,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     if (!TK_HAS_LINEAR) linear = false;   // point sampling only (filter class 1)
+    // Filter classes 1 and 2 read one level (two levels of a one-level
+    // texture are level 0 twice, the second with weight 0).
+    if (!TK_HAS_LEVELS2) { nlev = 1u; l1 = l0; lf = 0.0; }
     g_tex_isum = linear && conv == 0u && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
                  g_tex.d.dims != 3u;
     // A host image stage: its image and sampler (and the same arithmetic as
@@ -603,13 +606,18 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
 #endif
     vec4 r = vec4(0.0);
-    [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
+#ifdef NV2A_HOST_IMAGES
+    // (A host image stage's levels without the loop: fewer values live
+    // across it, and its body is small.)
+    if (host) {
+        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, l0, p0 / float(1u << l0), linear, modes);
+        if (nlev == 2u) r += lf * sample_host_level(t, l1, p0 / float(1u << l1), linear, modes);
+    } else
+#endif
+    // (Not [[dont_unroll]]: a single level's loop goes away.)
+    for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         vec4 s = vec4(0.0);
-#ifdef NV2A_HOST_IMAGES
-        if (host) s = sample_host_level(t, l, p0 / float(1u << l), linear, modes);
-        else
-#endif
         if (TK_HAS_NONHOST) s = sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
         r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) * s;
     }
@@ -736,8 +744,16 @@ float bump_channel(uint input_stage, uint chan_bit, float c) {
 
 bool stage_enabled(uint t) { return (ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) != 0u; }
 
-void texture_stage(uint t, uint modes, uint dotmaps, uint inputs, vec4 tc[4], inout vec4 tex[4],
+// mc: the stage's mode class when it is a constant (the unrolled stages of a
+// specialised shader), else 0 (generic: every path from the state).
+void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 tc[4], inout vec4 tex[4],
                    inout float dots[4]) {
+    // Mode NONE and a disabled texture: constants.
+    if (mc == TK_MODE_NONE) { tex[t] = vec4(0.0, 0.0, 0.0, 1.0); return; }
+    if (mc == TK_MODE_DISABLED) { tex[t] = vec4(0.0); return; }
+    // Classes 2 and 3: an enabled texture in mode 1, 2 or 3, sampled at the
+    // stage's own coordinates.
+    bool direct = mc == TK_MODE_PROJ || mc == TK_MODE_CUBE;
     {
         uint mode = (modes >> (t * 5u)) & 0x1Fu;
         uint in_stage = t == 0u ? 0u : t == 1u ? 0u : t == 2u ? (inputs >> 16) & 3u : (inputs >> 20) & 3u;
@@ -745,7 +761,7 @@ void texture_stage(uint t, uint modes, uint dotmaps, uint inputs, vec4 tc[4], in
         vec4 src = tex[in_stage];
         uint dmap = t == 0u ? 0u : (dotmaps >> ((t - 1u) * 4u)) & 0xFu;
         vec4 r = vec4(0.0);
-        bool en = stage_enabled(t);
+        bool en = direct || stage_enabled(t);
         // One sample_stage() call site per stage (the modes only choose its
         // coordinates and mode): inlined per mode, the shader grows past
         // what the driver's compiler handles in reasonable time.
@@ -753,7 +769,7 @@ void texture_stage(uint t, uint modes, uint dotmaps, uint inputs, vec4 tc[4], in
         uint smode = 0u;
         float lum = 1.0;
         // (Without a generic mode class every stage's mode is 0-5.)
-        switch (TK_HAS_MODE_GENERIC || mode <= 5u ? mode : 0u) {
+        switch (direct ? 1u : TK_HAS_MODE_GENERIC || mode <= 5u ? mode : 0u) {
         case 0u: r = vec4(0.0, 0.0, 0.0, 1.0); break;   // NONE (so r0.a starts at 1.0)
         case 1u: case 2u: case 3u:
             if (en) smode = mode;
@@ -855,17 +871,17 @@ void texture_stage(uint t, uint modes, uint dotmaps, uint inputs, vec4 tc[4], in
         default:                                              // BRDF: not modelled
             break;
         }
-        if (TK_HAS_SAMPLE && smode != 0u) {
+        if (TK_HAS_SAMPLE && (direct || smode != 0u)) {
             // (BUMPENVMAP_LUM scales the colour only: Bump_env_lum's
             // checker alpha 0x7F blends 0.5 whatever the luminance.)
-            g_tex_tie = mode <= 3u;
+            g_tex_tie = direct || mode <= 3u;
             r = sample_stage(t, scoord, smode);
             r.rgb *= lum;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
         }
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
         // the fragment.
-        if (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u &&
+        if ((direct || (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u)) &&
             (ds(g_draw, DS_TEX_CONTROL0 + t) & 4u) != 0u && r.a == 0.0)
             g_clip_kill = true;
         tex[t] = r;
@@ -882,13 +898,13 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
     // body: four copies of the generic sample path would take the driver's
     // compiler too long.
     if (TK_WORD[0] != 0u && TK_WORD[1] != 0u && TK_WORD[2] != 0u && TK_WORD[3] != 0u) {
-        tk_stage(0u); texture_stage(0u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(1u); texture_stage(1u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(2u); texture_stage(2u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(3u); texture_stage(3u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(0u); texture_stage(0u, TK_WORD[0] & 7u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(1u); texture_stage(1u, TK_WORD[1] & 7u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(2u); texture_stage(2u, TK_WORD[2] & 7u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(3u); texture_stage(3u, TK_WORD[3] & 7u, modes, dotmaps, inputs, tc, tex, dots);
         tk_setup();
     } else {
-        [[dont_unroll]] for (uint t = 0u; t < 4u; t++) texture_stage(t, modes, dotmaps, inputs, tc, tex, dots);
+        [[dont_unroll]] for (uint t = 0u; t < 4u; t++) texture_stage(t, 0u, modes, dotmaps, inputs, tc, tex, dots);
     }
 }
 
@@ -1456,6 +1472,14 @@ float fog_factor8(float fog) {
     return fog < 1.0 / 255.0 ? 0.0 : round(fog * 255.0);
 }
 
+// Whether the primitive is a point sprite: a point, or a polygon in POINT
+// fill mode, with SET_POINT_SMOOTH_ENABLE.
+bool point_sprite() {
+    uint prim = ds(g_draw, DS_PRIMITIVE);
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
+    return (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
+}
+
 void main() {
     tk_setup();
     g_draw = v_draw_idx;
@@ -1467,6 +1491,20 @@ void main() {
     bool mux_msb = (control & 0x100u) != 0u;
 
     for (uint i = 0u; i < 16u; i++) regs[i] = vec4(0.0);
+    // The texture stages first: little else is live while they run (the
+    // state they share with the rest is read again below, so it is not kept
+    // across them unless stage 3 needs the sprite test).
+    // Point sprites (SET_POINT_SMOOTH_ENABLE, points): only texture
+    // coordinate 3 becomes the position within the point; so are polygons
+    // in POINT fill mode.  Its r is the vertex's own s (hardware, Emusyne
+    // probe px_r15 by raddad772: coordinates (.25, .75) passed through read
+    // r = .25 with sprites on, 0 with them off; NV30's POINT_SPRITE R_MODE_S
+    // in nouveau's nv30-40_3d.xml.h), not xemu's 1.
+    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, point_sprite() ? vec4(v_point, v_tex3.x, 1.0) : v_tex3);
+    vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    texture_stages(tc, tex);
+    // (After the texture stages: nothing of the colours and the fog is live
+    // while they run.)
     // SET_FOG_COLOR is ABGR.
     // Fog: the factor of the interpolated distance (see fog_output() in the
     // vertex shader), clamped to [0, 1] (before the mix: an infinite
@@ -1480,21 +1518,11 @@ void main() {
     bool back_colors = (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
-    // Point sprites (SET_POINT_SMOOTH_ENABLE, points): only texture
-    // coordinate 3 becomes the position within the point; so are polygons
-    // in POINT fill mode.  Its r is the vertex's own s (hardware, Emusyne
-    // probe px_r15 by raddad772: coordinates (.25, .75) passed through read
-    // r = .25 with sprites on, 0 with them off; NV30's POINT_SPRITE R_MODE_S
-    // in nouveau's nv30-40_3d.xml.h), not xemu's 1.
     uint prim = ds(g_draw, DS_PRIMITIVE);
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
     bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
-    bool sprite = (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
-    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, v_tex3.x, 1.0) : v_tex3);
-    vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
-    texture_stages(tc, tex);
     for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
     regs[9]  = tex[1];
