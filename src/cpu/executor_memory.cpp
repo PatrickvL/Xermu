@@ -373,6 +373,19 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
     }
 }
 
+bool Executor::gpu_guard_just_lifted(uint32_t pa, bool write) {
+    const uint32_t n = pa >> 12;
+    if (n >= RAM_PAGES || !gpu_guard_pages_set.load(std::memory_order_relaxed)) return false;
+    // A store the restored protection still stops (code, a write watch): the
+    // steps after this one take it, without this lock.
+    const uint32_t p = n << 12;
+    if (write && ((is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p))) return false;
+    // Only a guard takes all access, so once the lift is done the access
+    // runs (or, guarded again meanwhile, waits in gpu_guard_fault).
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);   // (a lift in progress ends)
+    return true;
+}
+
 void Executor::lift_gpu_guards(uint64_t done) {
     uint32_t run_first = 0, run_count = 0;
     int run_mode = 0;

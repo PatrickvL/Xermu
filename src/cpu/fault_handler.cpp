@@ -467,9 +467,11 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // Step 1a: a page the GPU still writes (Executor::guard_gpu_writes), any
     // access from any thread: wait for that GPU work, lift the guard, and
     // let the access run again.
-    if (vwin_pa == ~0u && exec->gpu_guards_.load(std::memory_order_acquire)) {
+    // (Also when no page is guarded any more: a lift that just ended.)
+    if (vwin_pa == ~0u && exec->gpu_guard_pages_set.load(std::memory_order_relaxed)) {
         const uint32_t gpa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);
-        if (gpa != ~0u && exec->gpu_guard_fault(gpa)) return Result::resume;
+        if (gpa != ~0u && (exec->gpu_guard_fault(gpa) || exec->gpu_guard_just_lifted(gpa, info.is_write)))
+            return Result::resume;
     }
 
     // Step 1b: SMC detection — write to a protected code page in RAM,

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -176,6 +177,26 @@ void test_gpu_write_guards() {
     std::memcpy(&v, exec->phys + 0x308000u, 4);
     check(v == 0x55555555u, "then lands");
     check(exec->gpu_guards_.load() == 0 && exec->gpu_guard_faults.load() == 3, "no guard left; three waits");
+    // An access that meets a lift in progress on another thread (it clears
+    // the guard first, then restores the protection; lift_gpu_guards): it
+    // runs once that lift is done.
+    std::memcpy(exec->phys + 0x30A020u, "\x66\x66\x66\x66", 4);   // (as the GPU wrote it)
+    check(guard({0x30A000u}, 8), "guarded for the lift");
+    std::atomic<bool> cleared{false};
+    std::thread lift([&] {
+        std::lock_guard<std::mutex> lock(exec->ram_watch_mutex_);
+        exec->ram_gpu_guard_[0x30Au].store(0);
+        exec->gpu_guard_bits_[0x30Au / 64] &= ~(uint64_t(1) << (0x30Au % 64));
+        exec->gpu_guards_.fetch_sub(1);
+        cleared = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        exec->protect_views_run_raw(0x30Au, 1, 1);
+    });
+    while (!cleared) std::this_thread::yield();
+    const int waits = gpu.waits;
+    std::memcpy(&v, exec->phys + 0x30A020u, 4);
+    lift.join();
+    check(v == 0x66666666u && gpu.waits == waits, "a read during another thread's lift runs after it");
     // A code page among them: refused, nothing guarded.
     std::fill(bits.begin(), bits.end(), 0);
     exec->protect_code_page(0x400000u);

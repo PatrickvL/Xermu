@@ -1002,6 +1002,12 @@ struct Executor {
     // Waits for the page's serial, then lifts every guard of work done by
     // then (lift_gpu_guards); false: the page is not guarded.
     bool gpu_guard_fault(uint32_t pa);
+    // A fault on a page whose guard another thread was lifting: the lift
+    // clears the page's guard before it restores the protection, so the
+    // access can find the page unguarded but still without access.  True
+    // when, that lift done, the restored protection lets the access run
+    // again (a store into a code or write-watched page gives false).
+    bool gpu_guard_just_lifted(uint32_t pa, bool write);
     void gpu_guard_range(uint32_t pa, uint32_t size) {
         if (!gpu_guards_.load(std::memory_order_acquire) || !size) return;
         for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
