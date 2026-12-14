@@ -180,6 +180,7 @@ static constexpr uint32_t FECTL_FEMETHMODE_HALTED  = 0x80;
 static constexpr uint32_t FECTL_FEMETHMODE_TRAPPED = 0xE0;
 static constexpr uint32_t FECTL_FETRAPREASON       = 0xF00;
 static constexpr uint32_t FECTL_FETRAPREASON_REQUESTED = 0xF00;
+static constexpr uint32_t FECTL_READ_ONES          = 0x70000;
 
 static constexpr uint32_t FETFORCE1_SE2FE_IDLE_VOICE = 1u << 15;
 static constexpr uint32_t SECTL_XCNTMODE = 0x18;   // 0 = sample counter off
@@ -2144,6 +2145,10 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     uint32_t val = apu->reg(off);
 
     if (off == papu::XGSCNT) val = apu_xgscnt(*apu);
+
+    // FECTL bits 18:16 read as ones in every read of the Emusyne hardware
+    // probe (raddad772: snd_frames, snd_A13_modes), whatever was written.
+    if (off == papu::FECTL) val |= papu::FECTL_READ_ONES;
 
     // FETFORCE1: always report SE2FE_IDLE_VOICE (bit 7) — no actual voice
     // processing, so the voice processor is always idle.

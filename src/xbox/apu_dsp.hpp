@@ -2342,6 +2342,11 @@ inline void mcpx_dsp_bootstrap(McpxDsp& d) {
         memcpy(&w, buf + i * 4, 4);
         dsp56k::load_p(d.core, i, w);
     }
+    // After the boot, the program reads the DMA's next-descriptor and start
+    // registers (X:$FFFFD4/D5) as 4000h, end of list, on both cores
+    // (Emusyne hardware research, raddad772: snd_G9).  That the boot ROM's
+    // own transfer leaves them so is a guess.
+    d.dma_next = d.dma_start = kNodeEol;
 }
 
 inline void mcpx_dsp_dma_run(McpxDsp& d) {

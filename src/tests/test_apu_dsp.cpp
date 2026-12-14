@@ -809,6 +809,23 @@ static void scratch_rw(void*, uint8_t* buf, uint32_t addr, uint32_t len, bool to
     else memcpy(buf, g_scratch + addr, len);
 }
 
+// What the hardware probe reads back (Emusyne hardware research, raddad772):
+// a booted core's DMA next and start registers 4000h (snd_G9), FECTL bits
+// 18:16 as ones (snd_frames).
+static void test_read_back() {
+    auto d = std::make_unique<McpxDsp>();
+    mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
+    mcpx_dsp_bootstrap(*d);
+    CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaNext) == 0x4000 &&
+              mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaStart) == 0x4000,
+          "after the boot: X:FFFFD4 %06X D5 %06X", mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaNext),
+          mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaStart));
+    auto apu = std::make_unique<ApuState>();
+    apu_write(APU_BASE + papu::FECTL, 0x100F, 4, apu.get());
+    CHECK(apu_read(APU_BASE + papu::FECTL, 4, apu.get()) == 0x7100F, "FECTL reads %X",
+          apu_read(APU_BASE + papu::FECTL, 4, apu.get()));
+}
+
 static void test_glue() {
     auto d = std::make_unique<McpxDsp>();
     mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
@@ -1646,6 +1663,7 @@ int main() {
     test_addressing();
     test_mixbuf_alias();
     test_glue();
+    test_read_back();
     test_run_from_reset();
     test_ep_bootstrap();
     test_ep_yrom();
