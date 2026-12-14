@@ -163,6 +163,19 @@ uvec4 load_color(uint addr, uint fmt, uint bpp) {
     return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
 }
 
+// The zeta target's value at p as the store writes it; a 16-bit zeta keeps
+// the target as a load would read it back (surface residency).
+uint zeta_store_value(uint bpp, ivec2 p) {
+    uint v = imageLoad(zt, p).r;
+    if (bpp == 2u && v > 0xFFFFu) { v &= 0xFFFFu; imageStore(zt, p, uvec4(v)); }
+    return v;
+}
+
+void zeta_write(uint addr, uint bpp, uint v) {
+    if (bpp == 2u) ram_write16_masked(addr, v, 0xFFFFu);
+    else ram_write32(addr, v);
+}
+
 // Zeta surface pixel (x, y) ↔ the zeta target's s × s block at p.
 void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
     if (gpu.data[CTL_BATCH_ZETA + 3u] == 0u) return;
@@ -177,14 +190,50 @@ void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
                 imageStore(zt, p + ivec2(i, j), uvec4(v));
         return;
     }
-    uint v = imageLoad(zt, p).r;
-    if (bpp == 2u) {
-        ram_write16_masked(addr, v, 0xFFFFu);
-        // The target as a load would read it back (surface residency).
-        if (v > 0xFFFFu) imageStore(zt, p, uvec4(v & 0xFFFFu));
+    zeta_write(addr, bpp, zeta_store_value(bpp, p));
+}
+
+// The colour target's pixel at p as the store writes it to addr; false
+// where the store keeps the RAM.  A pixel no draw wrote keeps its RAM as it
+// was: the store's format conversion forces bits (the X of X1R5G5B5 / X8 /
+// X1A7 formats) that only the pixels the NV2A writes get.  (Golden: Surface
+// format.)  Formats without alpha mark the drawn pixels
+// (surface_drawn_flag()); X1A7 keeps a real alpha, so there a pixel no draw
+// changed is skipped.
+bool color_store_value(uint addr, uint fmt, uint bpp, ivec2 p, out uint v) {
+    uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
+    v = 0u;
+    if (surface_drawn_flag(fmt) ? c.a == 0u : c == load_color(addr, fmt, bpp)) return false;
+    if (bpp == 1u) {                                 // B8: blue
+        v = c.b;
+    } else if (bpp == 2u) {
+        v = fmt == 0xAu ? (c.g << 8) | c.b           // G8B8: green high, blue low
+          : fmt == 3u
+            ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
+            : ((fmt == 2u ? 1u : 0u) << 15) | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
     } else {
-        ram_write32(addr, v);
+        uint a = c.a;
+        if (fmt == 4u) a = 0u;                       // X8 written as zero
+        else if (fmt == 5u) a = 255u;                // X8 written as one
+        else if (fmt == 6u) a = nv_a7_store(c.a);            // X1A7: X = 0
+        else if (fmt == 7u) a = 0x80u | nv_a7_store(c.a);    // X1A7: X = 1
+        v = (a << 24) | (c.r << 16) | (c.g << 8) | c.b;
     }
+    return true;
+}
+
+// Two invocations may share a dword: the narrow writes are atomic.
+void color_write(uint addr, uint bpp, uint v) {
+    if (bpp == 1u) ram_write8_masked(addr, v);
+    else if (bpp == 2u) ram_write16_masked(addr, v, 0xFFFFu);
+    else ram_write32(addr, v);
+}
+
+// The target as a load would read the stored pixel back (surface residency).
+void color_read_back(uint addr, uint fmt, uint bpp, ivec2 p) {
+    vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
+    if (surface_drawn_flag(fmt)) f.a = 0.0;
+    imageStore(rt, p, f);
 }
 
 // Load / store surface pixel (x, y).
@@ -224,37 +273,54 @@ void surface_pixel(uint mode, uint x, uint y) {
 
     if (x < clip_x || y < clip_y) return;
     zeta_pixel(false, format, x, y, p, s);
-    uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
-    // A pixel no draw wrote keeps its RAM as it was: the store's format
-    // conversion forces bits (the X of X1R5G5B5 / X8 / X1A7 formats) that
-    // only the pixels the NV2A writes get.  (Golden: Surface format.)
-    // Formats without alpha mark the drawn pixels (surface_drawn_flag());
-    // X1A7 keeps a real alpha, so there a pixel no draw changed is skipped.
-    if (surface_drawn_flag(fmt) ? c.a == 0u : c == load_color(addr, fmt, bpp)) return;
-    if (bpp == 1u) {                                 // B8: blue
-        ram_write8_masked(addr, c.b);
-    } else if (bpp == 2u) {
-        uint v = fmt == 0xAu ? (c.g << 8) | c.b      // G8B8: green high, blue low
-               : fmt == 3u
-            ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
-            : ((fmt == 2u ? 1u : 0u) << 15) | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
-        uint word = addr & ~3u, shift = (addr & 2u) * 8u;
-        // Two invocations may share a dword: atomics keep both halves.
-        atomicAnd(ram.d[(word & ram_mask()) >> 2], ~(0xFFFFu << shift));
-        atomicOr(ram.d[(word & ram_mask()) >> 2], v << shift);
+    uint v;
+    if (!color_store_value(addr, fmt, bpp, p, v)) return;
+    color_write(addr, bpp, v);
+    if (s == 1u) color_read_back(addr, fmt, bpp, p);
+}
+
+// Store by rows, the 16-bit pixel pair x, x + 1 of a pitch-linear surface at
+// render scale 1 (x = ~0u: x + 1 only).  Where a pair fills one dword of a
+// surface and both its pixels are written, one plain store replaces two
+// atomic read-modify-writes: the pair owns that dword.
+bool store_inside(uint x, uint y) {
+    uint clip_x = gpu.data[CTL_BATCH_SURFACE + 3u], clip_y = gpu.data[CTL_BATCH_SURFACE + 4u];
+    ivec2 rt_size = imageSize(rt);
+    return x >= clip_x && x < clip_x + gpu.data[CTL_BATCH_SURFACE + 5u]
+        && y >= clip_y && y < clip_y + gpu.data[CTL_BATCH_SURFACE + 6u]
+        && int(x + 1u) <= rt_size.x && int(y + 1u) <= rt_size.y;
+}
+
+void store_pair(uint x, uint y) {
+    uint format = gpu.data[CTL_BATCH_SURFACE + 2u];
+    bool in0 = store_inside(x, y), in1 = store_inside(x + 1u, y);
+    ivec2 p0 = ivec2(int(x), int(y)), p1 = p0 + ivec2(1, 0);
+    if (gpu.data[CTL_BATCH_ZETA + 3u] != 0u) {
+        uint bpp = gpu.data[CTL_BATCH_ZETA + 2u] == 1u ? 2u : 4u;
+        uint a0 = pixel_address(gpu.data[CTL_BATCH_ZETA + 0u], gpu.data[CTL_BATCH_ZETA + 1u],
+                                format, x, y, bpp), a1 = a0 + bpp;
+        uint v0 = in0 ? zeta_store_value(bpp, p0) : 0u, v1 = in1 ? zeta_store_value(bpp, p1) : 0u;
+        if (in0 && in1 && bpp == 2u && (a0 & 3u) == 0u) {
+            ram_write32(a0, v0 | (v1 << 16));
+        } else {
+            if (in0) zeta_write(a0, bpp, v0);
+            if (in1) zeta_write(a1, bpp, v1);
+        }
+    }
+    uint fmt = format & 0xFu, bpp = surface_color_bpp(fmt);
+    uint a0 = pixel_address(gpu.data[CTL_BATCH_SURFACE + 0u], gpu.data[CTL_BATCH_SURFACE + 1u],
+                            format, x, y, bpp), a1 = a0 + bpp;
+    uint v0 = 0u, v1 = 0u;
+    bool w0 = in0 && color_store_value(a0, fmt, bpp, p0, v0);
+    bool w1 = in1 && color_store_value(a1, fmt, bpp, p1, v1);
+    if (w0 && w1 && bpp == 2u && (a0 & 3u) == 0u) {
+        ram_write32(a0, v0 | (v1 << 16));
     } else {
-        uint a = c.a;
-        if (fmt == 4u) a = 0u;                       // X8 written as zero
-        else if (fmt == 5u) a = 255u;                // X8 written as one
-        else if (fmt == 6u) a = nv_a7_store(c.a);            // X1A7: X = 0
-        else if (fmt == 7u) a = 0x80u | nv_a7_store(c.a);    // X1A7: X = 1
-        ram_write32(addr, (a << 24) | (c.r << 16) | (c.g << 8) | c.b);
+        if (w0) color_write(a0, bpp, v0);
+        if (w1) color_write(a1, bpp, v1);
     }
-    if (s == 1u) {
-        vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
-        if (surface_drawn_flag(fmt)) f.a = 0.0;
-        imageStore(rt, p, f);
-    }
+    if (w0) color_read_back(a0, fmt, bpp, p0);
+    if (w1) color_read_back(a1, fmt, bpp, p1);
 }
 
 void main() {
@@ -271,6 +337,19 @@ void main() {
         uint y = gl_WorkGroupID.y;
         if (gpu.data[ROWS_DRAWN_DW + y % MAX_ROWS] == 0u) return;
         uint x_end = gpu.data[CTL_BATCH_SURFACE + 3u] + gpu.data[CTL_BATCH_SURFACE + 5u];
+        uint format = gpu.data[CTL_BATCH_SURFACE + 2u];
+        bool color16 = surface_color_bpp(format & 0xFu) == 2u;
+        bool zeta16 = gpu.data[CTL_BATCH_ZETA + 3u] != 0u && gpu.data[CTL_BATCH_ZETA + 2u] == 1u;
+        if (scale <= 1u && ((format >> 8) & 0xFu) != 2u && (color16 || zeta16)) {
+            // Pairs start on a dword of the (colour, else zeta) row.
+            uint row = color16
+                ? gpu.data[CTL_BATCH_SURFACE + 0u] + y * gpu.data[CTL_BATCH_SURFACE + 1u]
+                : gpu.data[CTL_BATCH_ZETA + 0u] + y * gpu.data[CTL_BATCH_ZETA + 1u];
+            uint odd = (row >> 1) & 1u;
+            for (uint k = gl_LocalInvocationIndex; 2u * k < x_end + odd; k += 64u)
+                store_pair(2u * k - odd, y);
+            return;
+        }
         for (uint x = gl_LocalInvocationIndex; x < x_end; x += 64u) surface_pixel(1u, x, y);
         return;
     }
