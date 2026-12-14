@@ -507,6 +507,19 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // r / q is r times 1 / q rounded toward zero (nv_rcp_rz).
     float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * nv_rcp_rz(tc.w) : tc.z;
     g_tex.shadow_r = mode == 2u ? clamp(rq, 0.0, dmax) : 0.0;
+    // Outside a depth map the border colour's low 24 (Z24) or 16 (Z16) bits
+    // are the depth, compared as a texel's: border 0 and 80000000 read 0,
+    // FFFFFFFF and 00FFFFFF the greatest depth (Emusyne hardware research,
+    // raddad772: probe tx_shadow "outside 0-3", the fixed formats; the
+    // float formats are decoded the same way, untested).
+    if (TK_HAS_DEPTH && g_tex.shadow) {
+        uint b = vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t * 16u);
+        uint v = dfmt == 1u ? b & 0xFFFFFFu : b & 0xFFFFu;
+        float d = !dfloat ? float(v)
+                : dfmt == 1u ? (v == 0u ? 0.0 : uintBitsToFloat(v << 7))
+                             : (v == 0u ? 0.0 : uintBitsToFloat((v << 11) + 0x3C000000u));
+        g_tex.border_color = shadow_compare(d);
+    }
     // The reference is compared at the depth format's precision: truncated
     // to an integer, or for the float formats to the stored encoding (as
     // the zeta write, zeta_float_encode()).  (Golden: Texture shadow
