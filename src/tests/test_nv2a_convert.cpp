@@ -49,6 +49,29 @@ int main() {
         if (c.nv_mux_lsb(a) != ((k & 1) != 0)) check("mux lsb", static_cast<float>(k), -1.0f);
         if (c.nv_mux_lsb(-a) != ((k & 1) != 0)) check("mux lsb of -k", static_cast<float>(k), -1.0f);
     }
+    // Logic ops (probe px_r16): source 33CCCCCC over 0FAAAAAA on A8R8G8B8,
+    // CE79 over A514 on R5G6B5, ops 1500-150F.
+    {
+        static const uint32_t w32[16] = {0x00000000, 0x03888888, 0x30444444, 0x33CCCCCC, 0x0C222222, 0x0FAAAAAA,
+                                         0x3C666666, 0x3FEEEEEE, 0xC0111111, 0xC3999999, 0xF0555555, 0xF3DDDDDD,
+                                         0xCC333333, 0xCFBBBBBB, 0xFC777777, 0xFFFFFFFF};
+        static const uint32_t w16[16] = {0x0000, 0x8410, 0x4A69, 0xCE79, 0x2104, 0xA514, 0x6B6D, 0xEF7D,
+                                         0x1082, 0x9492, 0x5AEB, 0xDEFB, 0x3186, 0xB596, 0x7BEF, 0xFFFF};
+        auto ex = [](uint32_t f, uint32_t b) { return (f << (8 - b)) | (f >> (2 * b - 8)); };
+        const uint32_t sh[3] = {11, 5, 0}, bits[3] = {5, 6, 5};
+        for (uint32_t n = 0; n < 16; ++n) {
+            uint32_t r32 = 0, r16 = 0;
+            for (uint32_t k = 0; k < 4; ++k) r32 |= c.nv_logic_op(n, (0x33CCCCCCu >> (8 * k)) & 255u, (0x0FAAAAAAu >> (8 * k)) & 255u, 8u) << (8 * k);
+            for (uint32_t k = 0; k < 3; ++k) {
+                const uint32_t m = (1u << bits[k]) - 1u;
+                uint32_t v = c.nv_logic_op(n, ex((0xCE79u >> sh[k]) & m, bits[k]), ex((0xA514u >> sh[k]) & m, bits[k]), bits[k]);
+                r16 |= (v >> (8 - bits[k])) << sh[k];
+            }
+            // (integers: a 32-bit word does not fit check()'s float)
+            if ((r32 != w32[n] || r16 != w16[n]) && bad++ < 10)
+                std::printf("FAIL logic op %X: %08X / %04X, not %08X / %04X\n", n, r32, r16, w32[n], w16[n]);
+        }
+    }
     if (bad) {
         std::printf("test_nv2a_convert: %d failures\n", bad);
         return 1;

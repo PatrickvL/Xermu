@@ -1120,6 +1120,18 @@ uint fragment_depth(uint kind, uint control0) {
 // The raster operations proper: depth / stencil, the occlusion count,
 // blending and the colour mask, on the zeta and colour targets.  Called
 // inside the pixel interlock (portable build: the pixel's spinlock).
+// The logic op on the colour as stored (surface_quantize()) and the
+// destination, per channel at the surface's depth (nv_logic_op()).
+vec4 logic_op(vec4 s, vec4 d, uint fmt) {
+    uint n = vs_read(NV097_SET_LOGIC_OP) & 15u;
+    uvec4 si = uvec4(round(s * 255.0)), di = uvec4(round(clamp(d, 0.0, 1.0) * 255.0));
+    uint g = fmt > 3u ? 8u : fmt == 3u ? 6u : 5u, rb = fmt > 3u ? 8u : 5u;
+    vec4 r = vec4(nv_logic_op(n, si.r, di.r, rb), nv_logic_op(n, si.g, di.g, g),
+                  nv_logic_op(n, si.b, di.b, rb), nv_logic_op(n, si.a, di.a, 8u)) / 255.0;
+    if (fmt == 6u || fmt == 7u) r.a = nv_a7_quantize(r.a);
+    return r;
+}
+
 void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_test,
                 bool stencil_test, uint control0) {
     if (live && (depth_test || stencil_test)) {
@@ -1166,7 +1178,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
             bool no_alpha = surface_drawn_flag(sfmt);
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
             vec4 src = color;
-            if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
+            bool logic = vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
+            if (ds(g_draw, 12u) != 0u && !logic) {  // SET_BLEND_ENABLE (the logic op replaces it)
                 color = blend_source(color, sfmt);
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
@@ -1174,6 +1187,7 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
             }
             src = surface_quantize(src, sfmt, uvec2(p) / max(scale, 1u),
                                    vs_read(NV097_SET_DITHER_ENABLE) != 0u);
+            if (logic) src = logic_op(src, dst, sfmt);
             vec4 o = mix(dst, src, vec4(wm));
             if (no_alpha) o.a = 1.0;                // drawn
             imageStore(rt, p, o);

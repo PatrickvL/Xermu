@@ -38,3 +38,20 @@ bool nv_mux_lsb(float a) {
     int n = int(floor(abs(a) * 255.0f + 0.5f));
     return (n & 1) != 0;
 }
+
+// SET_LOGIC_OP (n = op - 0x1500, GL order: CLEAR, AND, AND_REVERSE, COPY,
+// ... SET) on one channel of `bits` bits (5, 6 or 8): s and d are its 8-bit
+// values as stored (a 5- or 6-bit field expanded), the op is applied to the
+// fields, bit by bit, and the result expanded again.  Bit k of n is the
+// result for (s, d) = (1, 1), (1, 0), (0, 1), (0, 0).  It replaces the blend
+// (probe px_r16: source 33CCCCCC over 0FAAAAAA gives each op's truth table
+// per nibble, the same with blending on; on R5G6B5 the packed word's bits).
+uint nv_logic_op(uint n, uint s, uint d, uint bits) {
+    uint sh = 8u - bits;
+    s >>= sh;
+    d >>= sh;
+    uint r = ((n & 1u) != 0u ? s & d : 0u) | ((n & 2u) != 0u ? s & ~d : 0u) |
+             ((n & 4u) != 0u ? ~s & d : 0u) | ((n & 8u) != 0u ? ~s & ~d : 0u);
+    r &= (1u << bits) - 1u;
+    return (r << sh) | (r >> (bits - sh));
+}
