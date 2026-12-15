@@ -564,7 +564,13 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         zero_dir = all(equal(tc.xyz, vec3(0.0)));
     } else {
         uvw = tc.xyz;
-        if (tc.w != 0.0 && tc.w != 1.0) uvw /= tc.w;
+        // The divide is a multiply by 1 / q, both rounded toward zero: s = q
+        // reads just below 1, the texture's last row or column under wrap
+        // (Texgen_normal_map ShiftHMinus / ShiftVMinus: t = 0.5 ny / 0.5 ny).
+        if (tc.w != 0.0 && tc.w != 1.0) {
+            float rq = nv_rcp_rz(tc.w);
+            uvw = vec3(nv_mul_rz(tc.x, rq), nv_mul_rz(tc.y, rq), nv_mul_rz(tc.z, rq));
+        }
         // DOT_STR_3D on a cube map: its +X face is read as a 2D texture at
         // ((1 + s) / 2, (1 - t) / 2), whatever r and q (hardware:
         // Dot_STR_3D_cube_q DotSTR3D_CubeQ_PlusX / _MinusX: s = +1 and -1
