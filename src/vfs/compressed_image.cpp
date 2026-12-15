@@ -82,7 +82,7 @@ private:
         const uint64_t at = uint64_t(e & kOffsetMask) << shift_;
         uint8_t tmp[kMaxStored];
         if (kind_ == Kind::cci) {
-            // XboxToolkit's CCISectorDecoder: the length is the distance to
+            // CCISectorDecoder (Team Resurgent): the length is the distance to
             // the next entry; anything but a plain 2048 bytes is compressed.
             const uint64_t end = uint64_t(p->index[j + 1] & kOffsetMask) << shift_;
             if (end < at || end - at > kMaxStored) return false;
@@ -129,6 +129,8 @@ bool parse_cci(FilePtr f, uint64_t first, Part& out, uint32_t& shift, std::strin
     if (!read_index(*out.file, get64(h + 0x10), out.count + 1, out.index)) { err = "damaged CCI index"; return false; }
     return true;
 }
+
+} // namespace
 
 float identify_cci(const uint8_t* head, size_t len, uint64_t, const char*) { return len >= 4 && get32(head) == kCciMagic ? 1.0f : 0.0f; }
 float identify_cso(const uint8_t* head, size_t len, uint64_t, const char*) { return len >= 4 && get32(head) == kCsoMagic ? 1.0f : 0.0f; }
@@ -184,26 +186,6 @@ FilePtr open_cso(FilePtr first, const PartOpener& open_part, std::string& err) {
         parts.push_back(std::move(p2));
     }
     return std::make_shared<CompressedImage>(Kind::cso, shift, std::move(parts), blocks);
-}
-
-const char* const kCciExt[] = {".cci", nullptr};
-const char* const kCsoExt[] = {".cso", nullptr};
-const char* const kIsoExt[] = {".iso", ".xiso", nullptr};
-constexpr uint32_t kWrapper = FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS;
-
-const format_descriptor_t kCci = {"CCI", "Compressed Xbox disc image (CCI)", kCciExt, kWrapper, identify_cci, open_cci};
-const format_descriptor_t kCso = {"CSO", "Compressed Xbox disc image (CSO, LZ4)", kCsoExt, kWrapper, identify_cso, open_cso};
-// A plain disc image: an XISO, a full dump (XDVDFS after the video
-// partition) or any other ISO, read as it is (a system finds its filesystem in it).
-const format_descriptor_t kIso = {"ISO", "Disc image (XISO, full dump or ISO)", kIsoExt, FORMAT_CAP_VOLUME};
-
-} // namespace
-
-const format_descriptor_t& cci_format() { return kCci; }
-const format_descriptor_t& cso_format() { return kCso; }
-
-void register_image_formats(FormatRegistry& r) {
-    for (const format_descriptor_t* f : {&kIso, &kCci, &kCso}) r.register_format(f);
 }
 
 int lz4_decode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap) {

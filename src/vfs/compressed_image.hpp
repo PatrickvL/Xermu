@@ -1,10 +1,10 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// vfs/compressed_image.hpp — block-compressed Xbox disc images (volume
-// wrappers in format_registry.hpp), read as the plain image they hold, one
+// vfs/compressed_image.hpp — block-compressed disc images (the readers of
+// volume wrappers, format_registry.hpp; a system registers the formats), read as the plain image they hold, one
 // 2048-byte block at a time (nothing is decompressed up front):
 //
-//   CCI  (Team Resurgent's format, read as XboxToolkit's CCIContainerReader
+//   CCI  (Team Resurgent's format, read as Team Resurgent's CCIContainerReader
 //        and CCISectorDecoder read it): a 32-byte header
 //          0x00 u32 'CCIM' (0x4D494343)   0x04 u32 header size (32)
 //          0x08 u64 uncompressed size     0x10 u64 index offset
@@ -37,10 +37,12 @@
 
 namespace vfs {
 
-// The two formats' descriptors (registered with the plain image's by
-// register_image_formats).
-const format_descriptor_t& cci_format();
-const format_descriptor_t& cso_format();
+// format_descriptor_t's identify and open for each: 1 for its header; the
+// plain image it holds (format_registry.hpp's open()).
+float identify_cci(const uint8_t* head, size_t n, uint64_t file_size, const char* ext);
+FilePtr open_cci(FilePtr first, const PartOpener& parts, std::string& err);
+float identify_cso(const uint8_t* head, size_t n, uint64_t file_size, const char* ext);
+FilePtr open_cso(FilePtr first, const PartOpener& parts, std::string& err);
 
 // Raw LZ4 block decoder: the bytes written to `dst` (at most `cap`), or -1
 // when `src` is not a valid LZ4 block for that space.

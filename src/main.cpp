@@ -2298,9 +2298,9 @@ struct App {
         struct Spec { const char* title; const char* filter_name; const char* pattern; std::vector<std::string> exts; };
         Spec sp;
         // Discs: images, archives holding one (or a game folder).
-        static const std::string disc_pat = vfs::disc_dialog_pattern(), title_pat = "xbe;" + disc_pat;
-        std::vector<std::string> disc_exts = vfs::disc_dialog_extensions(), title_exts = disc_exts;
-        title_exts.insert(title_exts.begin(), "xbe");
+        static const std::vector<std::string> disc_exts = vfs::dialog_extensions({vfs::FORMAT_CAP_VOLUME, vfs::FORMAT_CAP_CONTAINER}),
+            title_exts = vfs::dialog_extensions({vfs::FORMAT_CAP_LOADABLE, vfs::FORMAT_CAP_VOLUME, vfs::FORMAT_CAP_CONTAINER});
+        static const std::string disc_pat = vfs::dialog_pattern(disc_exts), title_pat = vfs::dialog_pattern(title_exts);
         switch (kind) {
         case DIALOG_XBE:    sp = {"Open a title (.xbe), disc image (.iso) or archive", "Xbox titles", title_pat.c_str(), title_exts}; break;
         case DIALOG_XISO:   sp = {"Open a disc image or archive", "Disc images and archives", disc_pat.c_str(), disc_exts}; break;

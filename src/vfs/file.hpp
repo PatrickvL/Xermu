@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // vfs/file.hpp — a read-only, random-access byte source: a host file, a
 // buffer, a range of another file, a member of an archive (vfs.hpp), or a
-// disc image built from a folder tree (xdvdfs_build.hpp).
+// disc image a system builds from a folder tree.
 //
 // Header-only so that devices (the ATAPI drive) can hold one without
 // linking the archive readers; opening paths inside archives is

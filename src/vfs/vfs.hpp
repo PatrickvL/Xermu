@@ -24,10 +24,12 @@
 // window in memory and nothing is written.
 // ---------------------------------------------------------------------------
 #include "vfs/file.hpp"
+#include "vfs/format_registry.hpp"
 
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -61,15 +63,18 @@ std::string host_directory(std::string_view path);
 // registry's FORMAT_CAP_CONTAINER, format_registry.hpp).
 const std::vector<std::string>& archive_extensions();
 bool is_archive_extension(std::string_view ext);
-// Disc image extensions (never opened as archives): .iso, .xiso, and the
-// image wrappers' (.cci, .cso; FORMAT_CAP_VOLUME in format_registry.hpp).
+// Disc image extensions (FORMAT_CAP_VOLUME, never opened as archives):
+// .iso, and those the systems register.
 bool is_image_extension(std::string_view ext);
 // A path that names a disc by its name: a disc image, an archive, or a
 // path inside an archive (a system's disc code opens it).
 bool is_disc_path(std::string_view path);
-// "iso;xiso;zip;7z;..." (file dialog patterns), and the same as a list.
-std::string disc_dialog_pattern();
-std::vector<std::string> disc_dialog_extensions();
+// File dialogs: the extensions without the dot of the formats with each of
+// `caps` in turn ({FORMAT_CAP_VOLUME, FORMAT_CAP_CONTAINER}: "iso", ...,
+// "zip", ...; compound ones left out, dialogs match the last extension),
+// and those as one pattern ("iso;xiso;zip;...").
+std::vector<std::string> dialog_extensions(std::initializer_list<uint32_t> caps);
+std::string dialog_pattern(const std::vector<std::string>& exts);
 
 // ---- Files ----
 enum class Access {

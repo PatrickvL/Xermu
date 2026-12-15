@@ -133,18 +133,17 @@ bool is_disc_path(std::string_view path) {
     return is_image_extension(e) || is_archive_extension(e);
 }
 
-std::vector<std::string> disc_dialog_extensions() {
+std::vector<std::string> dialog_extensions(std::initializer_list<uint32_t> caps) {
     std::vector<std::string> out;
-    const FormatRegistry& r = FormatRegistry::instance();
-    for (uint32_t caps : {FORMAT_CAP_VOLUME, FORMAT_CAP_CONTAINER})   // images first, then archives
-        for (const std::string& e : r.get_all_extensions(caps))
-            if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));   // dialogs match the last extension
+    for (uint32_t c : caps)
+        for (const std::string& e : FormatRegistry::instance().get_all_extensions(c))
+            if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));
     return out;
 }
 
-std::string disc_dialog_pattern() {
+std::string dialog_pattern(const std::vector<std::string>& exts) {
     std::string out;
-    for (const std::string& e : disc_dialog_extensions()) out += (out.empty() ? "" : ";") + e;
+    for (const std::string& e : exts) out += (out.empty() ? "" : ";") + e;
     return out;
 }
 

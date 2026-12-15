@@ -10,12 +10,14 @@ namespace vfs {
 
 // The VFS's own formats, each registered next to its code.
 void register_archive_formats(FormatRegistry& r);      // archive.cpp
-void register_image_formats(FormatRegistry& r);        // compressed_image.cpp
 
 FormatRegistry& FormatRegistry::instance() {
     static FormatRegistry r = [] {
         FormatRegistry reg;
-        register_image_formats(reg);
+        // A plain disc image, read as it is (a system finds its filesystem in it).
+        static const char* const iso[] = {".iso", nullptr};
+        static const format_descriptor_t plain = {"ISO", "Disc image (ISO), read as it is", iso, FORMAT_CAP_VOLUME};
+        reg.register_format(&plain);
         register_archive_formats(reg);
         return reg;
     }();
