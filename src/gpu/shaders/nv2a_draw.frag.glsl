@@ -311,6 +311,9 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
         q = mix(q, clamp(q, vec3(-0.5), vec3(s) - 0.5), ogl);
         modes = mix(modes, uvec3(4u), ogl);
     }
+    // A coordinate past 2^30 (s / q at q = 0) stays a whole number that
+    // every power-of-two size divides: it converts to int safely.
+    q = clamp(q, vec3(-1073741824.0), vec3(1073741824.0));
     ivec3 i0 = ivec3(floor(q));
     // The filter weights are 8-bit: the fraction truncated to k / 256
     // (Texture_filter Filter_Y16, whose 16-bit texels show it: 0000|0100
@@ -392,6 +395,7 @@ vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     vec2 q = linear ? p.xy - 0.5 : p.xy;
     // (As sample_level(): the point-sampling y tie rule.)
     if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
+    q = clamp(q, vec2(-1073741824.0), vec2(1073741824.0));
     ivec2 i0 = ivec2(floor(q));
     if (!linear) {
         ivec2 a = ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
@@ -575,9 +579,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
             float rq = nv_rcp_rz(tc.w);
             uvw = vec3(nv_mul_rz(tc.x, rq), nv_mul_rz(tc.y, rq), nv_mul_rz(tc.z, rq));
         }
-        // q = 0 everywhere: every coordinate reads texel 0 (Texgen_normal_map
-        // MatrixOff, q 0 on all vertices: one colour, the texture's (0, 0)).
-        if (tc.w == 0.0) uvw = vec3(0.0);
+        // q = 0: s / q is a huge value of s's sign, 0 for s = 0. Clamped it
+        // reads an edge (Texgen_with_texture_matrix ObjectLinear_Arbitrary:
+        // four quadrants by the signs of s and t); wrapped, a huge float is
+        // a whole number and reads texel 0 (Texgen_normal_map MatrixOff).
+        if (tc.w == 0.0) uvw = sign(tc.xyz) * 1.2676506e30; // 2^100
         // DOT_STR_3D on a cube map: its +X face is read as a 2D texture at
         // ((1 + s) / 2, (1 - t) / 2), whatever r and q (hardware:
         // Dot_STR_3D_cube_q DotSTR3D_CubeQ_PlusX / _MinusX: s = +1 and -1
