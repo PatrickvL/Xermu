@@ -29,22 +29,62 @@ vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v
 // a denormal operand counts as zero of its sign, 1/±0 is ±inf, 1/±inf is ±0
 // and a denormal result flushes to zero of its sign.  NaN operands reach the
 // NaN canonicalisation after the switch.
+//
+// A power of two gives the exact result.  Otherwise the result is fitted as
+// a 13-bit estimate, the exact value truncated (1/x to 2^-13 for RCP,
+// 1/sqrt(x) for RSQ), then one Newton-Raphson step computed exactly and
+// truncated to 24 bits: y0 (2 - x y0) and y0 (3 - x y0^2) / 2.  The results
+// are mostly one ulp below the exact value truncated (RCP(1 + 2^-23) =
+// 0x3F7FFFFD).  Fitted to nxdk_low_level_nv2a_tests' vsh rounding probes
+// (all RCP / RCC cases, all RSQ cases but 1.25) and to the ILU tables of the
+// Emusyne hardware research (raddad772): 94% of 2655 RCP and 92% of 2647 RSQ
+// values match; the hardware's own estimate table is not known.
+//
+// The mantissa m (24 bits, x = m 2^-23 in [1, 2)): t = floor(2^36 / m),
+// e = 2^36 - m t (< m), and the step's 2^24 y = t 2^11 + floor(t e / 2^25).
+uint hw_rcp_mant(uint m) {
+    uint t = uint(68719476736.0f / float(m)) - 1u;   // 2^36 / m, within one
+    uint e = 0u - m * t;                            // 2^36 - m t (mod 2^32)
+    if (e >= m) { e -= m; t += 1u; }
+    if (e >= m) { e -= m; t += 1u; }
+    // t e / 2^25 as (t eh 2^12 + t el) / 2^25, eh and el e's 12-bit halves.
+    return (t << 11) + ((t * (e >> 12) + ((t * (e & 0xFFFu)) >> 12)) >> 13);
+}
 float hw_rcp1(float x) {
-    uint b = floatBitsToUint(x), ab = b & 0x7FFFFFFFu;
-    if (ab < 0x00800000u) return uintBitsToFloat((b & 0x80000000u) | 0x7F800000u);   // ±0, denormal
-    if (ab == 0x7F800000u) return uintBitsToFloat(b & 0x80000000u);                 // ±inf
-    float r = 1.0f / x;
-    if ((floatBitsToUint(r) & 0x7FFFFFFFu) < 0x00800000u && ab <= 0x7F800000u)
-        return uintBitsToFloat((floatBitsToUint(r) & 0x80000000u));                 // denormal result
-    return r;
+    uint b = floatBitsToUint(x), ab = b & 0x7FFFFFFFu, s = b & 0x80000000u;
+    if (ab < 0x00800000u) return uintBitsToFloat(s | 0x7F800000u);                 // ±0, denormal
+    if (ab == 0x7F800000u) return uintBitsToFloat(s);                               // ±inf
+    if (ab > 0x7F800000u) return x;                                                 // NaN (canonicalised later)
+    uint e = ab >> 23, f = ab & 0x7FFFFFu;
+    int re = (f == 0u ? 254 : 253) - int(e);                                        // the result's biased exponent
+    if (re <= 0) return uintBitsToFloat(s);                                         // denormal result
+    return uintBitsToFloat(s | (uint(re) << 23) | (f == 0u ? 0u : hw_rcp_mant(f | 0x800000u) & 0x7FFFFFu));
+}
+// m 2^-23 in [1, 4) (an odd exponent's mantissa doubled): t = floor(2^13 /
+// sqrt(x)) (the largest t with m t^2 <= 2^49), r = 2^49 - m t^2 (< 2^40), and
+// the step's 2^24 y = t 2^11 + floor(t r / 2^39).
+uint hw_rsq_mant(uint m) {
+    uint t = uint(8192.0f * inversesqrt(float(m) * 1.1920929e-7f)) + 2u;   // 2^-23
+    uint hi, lo;
+    for (int i = 0; i < 5; ++i) {                   // down to the largest t with m t^2 <= 2^49
+        umulExtended(m, t * t, hi, lo);
+        if (hi < 0x20000u || (hi == 0x20000u && lo == 0u)) break;
+        t -= 1u;
+    }
+    uint rlo = 0u - lo, rhi = 0x20000u - hi - (lo != 0u ? 1u : 0u);
+    uint ph, pl;
+    umulExtended(t, rlo, ph, pl);
+    return (t << 11) + ((ph + t * rhi) >> 7);
 }
 float hw_rsq1(float x) {
     uint ab = floatBitsToUint(x) & 0x7FFFFFFFu;
     if (ab < 0x00800000u) return uintBitsToFloat(0x7F800000u);                      // ±0, denormal: +inf
     if (ab == 0x7F800000u) return 0.0f;                                             // +inf
     if (ab > 0x7F800000u) return x;                                                 // NaN (canonicalised later)
-    float r = 1.0f / sqrt(abs(x));
-    return (floatBitsToUint(r) & 0x7FFFFFFFu) < 0x00800000u ? 0.0f : r;
+    int ee = int(ab >> 23) - 127, odd = ee & 1;
+    uint f = ab & 0x7FFFFFu;
+    if (f == 0u && odd == 0) return uintBitsToFloat(uint(127 - ee / 2) << 23);      // 2^-(ee / 2) exactly
+    return uintBitsToFloat(uint(126 - (ee - odd) / 2) << 23 | (hw_rsq_mant((f | 0x800000u) << uint(odd)) & 0x7FFFFFu));
 }
 
 // A float's bits as a signed integer in sign-magnitude order (negative

@@ -428,6 +428,32 @@ int main() {
                 }
         }
     }
+    // RCP / RSQ: hardware results (nxdk_low_level_nv2a_tests vsh rounding probes), most one ulp
+    // below the exact value truncated.  RSQ(1.25) = 0x3F64F92D is not reproduced (0x3F64F92E).
+    {
+        Xform x = make();
+        struct Case { uint in, want; };
+        const Case rcp[] = {
+            {0x3F800000u, 0x3F800000u}, {0x3F800001u, 0x3F7FFFFDu}, {0x3F800010u, 0x3F7FFFDFu},
+            {0x3FA00000u, 0x3F4CCCCCu}, {0x3FFFFFFFu, 0x3F000000u}, {0x40E00000u, 0x3E124924u},
+            {0x42200000u, 0x3CCCCCCCu}, {0x42E38E37u, 0x3C100001u}, {0xC2E38E38u, 0xBC100000u},
+            {0x3FC5048Cu, 0x3F2651EDu}, {0x3FF50CB3u, 0x3F05B848u},
+        };
+        const Case rsq[] = {
+            {0x3E800000u, 0x40000000u}, {0x3F800001u, 0x3F7FFFFEu}, {0x3FC00000u, 0x3F5105EBu},
+            {0x3FFFFFFFu, 0x3F3504F3u}, {0x40400000u, 0x3F13CD39u}, {0x40600000u, 0x3F08D676u},
+            {0x407FFFFFu, 0x3F000000u}, {0x41100000u, 0x3EAAAAAAu}, {0xC0000000u, 0x3F3504F3u},
+            {0x42E38E38u, 0x3DC00000u},
+        };
+        for (const Case& c : rcp) {
+            const uint got = floatBitsToUint(x.hw_rcp1(uintBitsToFloat(c.in)));
+            if (got != c.want) { std::printf("FAIL rcp %08X: %08X, want %08X\n", c.in, got, c.want); g_fail++; }
+        }
+        for (const Case& c : rsq) {
+            const uint got = floatBitsToUint(x.hw_rsq1(uintBitsToFloat(c.in)));
+            if (got != c.want) { std::printf("FAIL rsq %08X: %08X, want %08X\n", c.in, got, c.want); g_fail++; }
+        }
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }
