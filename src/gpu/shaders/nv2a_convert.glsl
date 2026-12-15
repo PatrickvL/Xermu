@@ -26,9 +26,9 @@ float nv_float_to_u8(float x) {
 // the sum, B = 1/2).  As B it keeps the full sum (nxdk_pgraph_tests
 // Combiner SpecularR0SumFlags: 0.5 x (1 + 1) reads 254), and as D the
 // output saturates (px_c1_final f.sum.00).
+// (nv_u8(), nv2a_texdecode.glsl: the low byte, exactly n / 255.)
 float nv_final_sum_as_a(float s) {
-    float n = floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f);
-    return (n >= 256.0f ? n - 256.0f : n) / 255.0f;
+    return nv_u8(uint(floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f)));
 }
 
 // MUX_SELECT_LSB: bit 0 of R0's alpha byte, a negative alpha as its two's
