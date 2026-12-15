@@ -1049,7 +1049,8 @@ vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r 
 // words fold to the single mapping as before.
 vec4 apply_mapping(vec4 v, uint mapping) {
     const float SC[8] = float[8](1.0, -1.0, 2.0, -2.0, 1.0, -1.0, 1.0, -1.0);
-    const float BI[8] = float[8](0.0, 1.0, -1.0, 1.0, -0.5, 0.5, 0.0, 0.0);
+    // (The half bias is 128 / 255, see output_mapping().)
+    const float BI[8] = float[8](0.0, 1.0, -1.0, 1.0, -128.0 / 255.0, 128.0 / 255.0, 0.0, 0.0);
     vec4 lo = max(v, 0.0);
     vec4 f = mapping >= 6u ? v : mapping >= 2u ? lo : min(lo, 1.0);
     precise vec4 r = f * SC[mapping & 7u] + BI[mapping & 7u];
@@ -1072,9 +1073,14 @@ float alpha_input(uint b) {
 }
 
 // Output mappings as (v + bias) * scale (see apply_mapping).
+// The half of the biases (here and in the input mappings) is 128 / 255,
+// the byte 0x80: Combiner ShiftClamping's BIAS of 191 + 191 stores 254, not
+// 254.5 rounded, and Texture signed component tests' "h" readout, a signed
+// byte s read as 2s / 255 times HALFBIAS_NEGATE(0) plus it, stores 255,
+// 192, 127, 1 and 64 for 7F, 40, FF, 81 and C0.
 vec4 output_mapping(vec4 v, uint m) {
     const float SC[8] = float[8](1.0, 1.0, 2.0, 2.0, 4.0, 1.0, 0.5, 1.0);
-    const float BI[8] = float[8](0.0, -0.5, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0);
+    const float BI[8] = float[8](0.0, -128.0 / 255.0, 0.0, -128.0 / 255.0, 0.0, 0.0, 0.0, 0.0);
     precise vec4 r = (v + BI[m & 7u]) * SC[m & 7u];
     return r;
 }
