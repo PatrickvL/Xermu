@@ -532,8 +532,8 @@ int main() {
               "unpack of the archive file: its game folder, as open_disc boots it");
         const uint64_t limit = vfs::cache_limit();
         vfs::set_cache_limit(100000);
-        vfs::UnpackStatus small;
-        check(!vfs::unpack(folder, small, err) && err.find("room") != std::string::npos,
+        vfs::UnpackStatus no_room;
+        check(!vfs::unpack(folder, no_room, err) && err.find("room") != std::string::npos,
               "an unpack the disc cache has no room for returns false, saying so");
         vfs::set_cache_limit(limit);
     }
