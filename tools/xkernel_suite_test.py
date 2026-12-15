@@ -16,9 +16,14 @@ least <min passed> tests pass.  Exit 77 (skipped) without the XBE.
 
 Two tests need the retail XBE public key, which only the user's own BIOS
 provides (--key-bios, else XERMU_KEY_BIOS; the boot finds the key in it):
-without it their failures are reported as skipped (needs user data) and
-not counted; with it the kernel must have taken the key and both must
-pass, on top of <min passed>.
+with it the kernel must have taken the key and both must pass, on top of
+<min passed>.  Without it the run uses Xermu's test stub key
+(XERMU_STUB_PUBKEY=1, not a console key; XERMU_STUB_PUBKEY=0 in the
+environment turns it off): XePublicKeyData then counts like any test, and
+XcVerifyPKCS1Signature, whose first check verifies a signature made with
+the retail key, is reported as skipped (needs user data) when that check is
+its only error.  With neither key both failures are reported as skipped
+and <min passed> is one lower.
 """
 import os
 import re
@@ -28,6 +33,20 @@ import tempfile
 
 # Tests that need the retail public key (from the user's BIOS).
 NEEDS_KEY = {'XcVerifyPKCS1Signature', 'XePublicKeyData'}
+# The one check the test stub key cannot pass: a retail-key signature.
+RETAIL_SIGNATURE_ERROR = 'Expected XcVerifyPKCS1Signature return = 0x1, Got = 0x0'
+
+
+def needs_user_key(out, name, have_key, stub):
+    """Whether a failed test failed only for want of the retail key."""
+    if name not in NEEDS_KEY or have_key:
+        return False
+    if not stub:
+        return True
+    if name != 'XcVerifyPKCS1Signature':
+        return False
+    m = re.search(r'XcVerifyPKCS1Signature: Tests Starting(.*?)XcVerifyPKCS1Signature: One or more', out, re.S)
+    return bool(m) and m.group(1).count('ERROR(') == 1 and RETAIL_SIGNATURE_ERROR in m.group(1)
 
 
 def main():
@@ -51,6 +70,8 @@ def main():
         env.pop('XERMU_KEY_BIOS', None)
         if key_bios:
             env['XERMU_KEY_BIOS'] = key_bios
+        else:
+            env.setdefault('XERMU_STUB_PUBKEY', '1')
         run = subprocess.run([test, '--xbe', xbe, '--steps', '20000000000'] + extra,
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode == 77:
@@ -59,11 +80,17 @@ def main():
     passed = re.findall(r'(\d{3}) - (\w+): All tests PASSED', out)
     failed = re.findall(r'(\d{3}) - (\w+): One or more tests FAILED', out)
     finished = 'End of Tests' in out
-    have_key = 'XePublicKeyData from the loader' in out
+    # The kernel says where its key came from only as "the loader": without
+    # a BIOS key, that is the stub key (load_kernel_public_key).
+    loader_key = 'XePublicKeyData from the loader' in out
+    have_key = loader_key and bool(key_bios)
+    stub = loader_key and not key_bios
+    if not have_key and not stub:
+        min_passed -= 1   # <min passed> counts XePublicKeyData, which passes with the stub key
     ok = finished and len(passed) >= min_passed
     counted = []
     for num, name in failed:
-        if name in NEEDS_KEY and not have_key:
+        if needs_user_key(out, name, have_key, stub):
             print(f"SKIPPED {num} {name} (needs user data: the retail public key from the user's BIOS)")
         else:
             counted.append((num, name))

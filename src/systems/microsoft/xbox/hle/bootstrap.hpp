@@ -1,5 +1,6 @@
 #pragma once
 #include "systems/microsoft/xbox/bios_pubkey.hpp"
+#include "systems/microsoft/xbox/stub_pubkey.hpp"
 #include <algorithm>
 // ---------------------------------------------------------------------------
 // bootstrap.hpp — Xbox system bootstrap (shared between GUI and test runner).
@@ -644,10 +645,24 @@ inline void hle_launch_pic_acpi(XboxHardware& hw) {
 
 inline bool load_user_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, std::string& how);
 
+// The XBE public key for a kernel to export: the user's BIOS key
+// (load_user_public_key); else, only with XERMU_STUB_PUBKEY=1 (tests), the
+// test stub key (stub_pubkey.hpp, Xermu's own, not a console key), with
+// `stub` set.  False: neither (`how` says why the BIOS gave none).
+inline bool load_kernel_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, std::string& how, bool& stub) {
+    stub = false;
+    if (load_user_public_key(cfg, out, how)) return true;
+    if (!stub_pubkey::wanted()) return false;
+    out = stub_pubkey::blob();
+    stub = true;
+    return true;
+}
+
 // XePublicKeyData: the XBE signing public key from the user's own BIOS when
-// one is given (load_user_public_key), else the key blob header with a zero
-// modulus (Xermu ships no Microsoft key; XcVerifyPKCS1Signature accepts
-// signatures for a zero modulus, as the HLE always did).
+// one is given (load_kernel_public_key; the test stub key on request), else
+// the key blob header with a zero modulus (Xermu ships no Microsoft key;
+// XcVerifyPKCS1Signature accepts signatures for a zero modulus, as the HLE
+// always did).
 template <typename Say>
 inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     uint8_t* kd = xbe::pptr(*sys.exec, xbe::KDATA_XePublicKeyData());
@@ -655,9 +670,11 @@ inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     memcpy(kd, bios_pubkey::expected_header(), bios_pubkey::HEADER_SIZE);
     bios_pubkey::Blob key;
     std::string how;
-    if (load_user_public_key(cfg, key, how)) {
+    bool stub;
+    if (load_kernel_public_key(cfg, key, how, stub)) {
         memcpy(kd, key.data(), key.size());
-        say(("[boot] XePublicKeyData from the user's BIOS: " + how).c_str());
+        say(stub ? "[boot] XePublicKeyData: the test stub key (XERMU_STUB_PUBKEY), not a console key"
+                 : ("[boot] XePublicKeyData from the user's BIOS: " + how).c_str());
     } else if (how != "no BIOS image given") {
         say(("[boot] XBE public key not found: " + how).c_str());
     }

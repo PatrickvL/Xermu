@@ -3,6 +3,7 @@
 // fixed seed, a random 2048-bit "modulus" (no real key), placed in plain
 // view or inside a region RC4-encrypted with a random test key.
 #include "systems/microsoft/xbox/bios_pubkey.hpp"
+#include "systems/microsoft/xbox/stub_pubkey.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -133,6 +134,16 @@ void from_file() {
     remove(keyfile.c_str());
 }
 
+// The test stub key (tools/gen_stub_pubkey.py) has the layout of a key
+// blob: the header, a 2048-bit odd modulus, 8 zero bytes.
+void stub_key() {
+    const Blob& b = systems::xbox::stub_pubkey::blob();
+    CHECK(plausible(b.data()));
+    bool tail_zero = true;
+    for (size_t i = HEADER_SIZE + MODULUS_SIZE; i < BLOB_SIZE; ++i) tail_zero = tail_zero && b[i] == 0;
+    CHECK(tail_zero);
+}
+
 }  // namespace
 
 int main() {
@@ -140,6 +151,7 @@ int main() {
     decoys();
     encrypted();
     from_file();
+    stub_key();
     if (g_failures) {
         printf("test_bios_pubkey: %d failure(s)\n", g_failures);
         return 1;
