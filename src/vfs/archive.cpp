@@ -421,12 +421,20 @@ private:
             struct archive_entry* e = nullptr;
             int idx = 0;
             int hr;
+            bool restart = false;
             while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
                 if (stopping()) return;
                 note_progress(a_.ident_, uint64_t(archive_filter_bytes(r.a, -1)), a_.file_->size());
                 std::shared_ptr<Slot> s;
                 {
                     std::unique_lock<std::mutex> lock(m_);
+                    // A member asked for behind this pass: the next pass
+                    // starts now, not after the rest of the archive.
+                    for (auto& [i, b] : slots_) {
+                        if (i >= idx) break;
+                        if (!b->complete && !b->failed) { restart = true; break; }
+                    }
+                    if (restart) break;
                     auto it = slots_.find(idx);
                     if (it != slots_.end()) {
                         if (!it->second->complete && !it->second->failed) s = it->second;
@@ -443,6 +451,7 @@ private:
                 wanted.erase(idx);
                 ++idx;
             }
+            if (restart) continue;
             // Asked for but not met in this pass: missing, or a read error.
             fail_wanted(wanted, hr == ARCHIVE_EOF ? std::string("member not found") : r.error());
         }
