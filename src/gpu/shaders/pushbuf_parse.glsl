@@ -1349,18 +1349,23 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     if (k == last && a == 0u) immediate_vertex();
 }
 
-// SET_VERTEX_DATA2S / SET_VERTEX_DATA4S_M (the named attributes:
-// kelvin_method()).
-bool attribute_method(uint method, uint d) {
-    if (method >= 0x1900u && method < 0x1940u) {          // SET_VERTEX_DATA2S
-        set_attribute_dword((method - 0x1900u) / 4u, 1u, 2u, 0u, d);
-        return true;
+// A current-attribute method's word as set_attribute_dword() takes it
+// (attribute, kind, components, word); x = ~0 for any other method (and
+// SET_VERTEX_DATA4UB, kelvin_method()).  mc: its method code.
+uvec4 attribute_word(uint mc, uint method) {
+    if (mc < MC_ATTRS) {   // a named one (NAMED_ATTRIBUTE)
+        uvec4 e = NAMED_ATTRIBUTE[mc];
+        return uvec4(e.y, e.z, e.w, (method - e.x) / 4u);
     }
-    if (method >= 0x1980u && method < 0x1A00u) {          // SET_VERTEX_DATA4S_M
-        set_attribute_dword((method - 0x1980u) / 8u, 1u, 4u, ((method - 0x1980u) / 4u) & 1u, d);
-        return true;
-    }
-    return false;
+    uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;
+    if (i < 32u) return uvec4(i / 2u, 0u, 2u, i & 1u);
+    i = (method - 0x1900u) / 4u;                          // SET_VERTEX_DATA2S
+    if (i < 16u) return uvec4(i, 1u, 2u, 0u);
+    i = (method - 0x1980u) / 4u;                          // SET_VERTEX_DATA4S_M
+    if (i < 32u) return uvec4(i / 2u, 1u, 4u, i & 1u);
+    i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
+    if (i < 64u) return uvec4(i / 4u, 0u, 4u, i & 3u);
+    return uvec4(~0u);
 }
 
 // ===================== Clear ===============================================
@@ -1635,10 +1640,11 @@ bool evaluator_method(uint method, uint d) {
 }
 
 void kelvin_method(uint method, uint d, uint addr) {
+    // (One set_attribute_dword() call: every call is inlined.)
     uint mc = method_code(method);
-    if (mc < MC_ATTRS) {   // a named current-attribute method (NAMED_ATTRIBUTE)
-        uvec4 e = NAMED_ATTRIBUTE[mc];
-        set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
+    uvec4 w = attribute_word(mc, method);
+    if (w.x != ~0u) {
+        set_attribute_dword(w.x, w.y, w.z, w.w, d);
         pg_write(method, d);
         return;
     }
@@ -1682,22 +1688,6 @@ void kelvin_method(uint method, uint d, uint addr) {
             s_set(S_ATTR + a * 4u + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
         pg_write(method, d);
         if (a == 0u) immediate_vertex();
-        return;
-    }
-    if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
-        uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
-        set_attribute_dword(i / 4u, 0u, 4u, i & 3u, d);
-        pg_write(method, d);
-        return;
-    }
-    if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
-        uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;
-        set_attribute_dword(i / 2u, 0u, 2u, i & 1u, d);
-        pg_write(method, d);
-        return;
-    }
-    if (attribute_method(method, d)) {
-        pg_write(method, d);
         return;
     }
 
@@ -2161,141 +2151,183 @@ void parse_begin() {
 // Parse until the end of the batch (false), or until a method pass queued
 // cooperative copies (true: call again after them).
 bool parse_run() { PROF_ZONE(PC_WALK);
-    if (r_pending) {
-        r_pending = false;
-        if (r_kelvin && r_method == NV097_SET_BEGIN_END) begin_end_pass1(r_d);
-        else process_method_pass1(r_subch, r_method, r_d, r_addr);
-        method_done(true, r_kelvin, r_subch, r_method, r_d);
-        if (g_copies_pending) return true;
-    }
-    while (budget > 0u && (loop_budget == 0u || g_work < loop_budget)) {
-        g_work++;
-        // The next method: from CACHE1, or a data dword of the push buffer.
-        uint method, subch, d, addr;
-        bool queued = !prefetch && qcount != 0u;
-        if (queued) {
-            uint e = CTL_CACHE1 + qhead * 3u;
-            method = gpu.data[e] & 0x1FFCu;
-            subch  = (gpu.data[e] >> 13) & 7u;
-            d      = gpu.data[e + 1u];
-            addr   = gpu.data[e + 2u];
-        } else {
-            if (prefetch && qcount == CACHE1_DEPTH) break;
-            // The push buffer DMA object bounds GET (a derailed pusher faults
-            // instead of walking through memory).
-            if (get > g_dma_limit) { if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_MEM_FAULT; gpu.data[CTL_ERROR] += 1u; break; }
-            if (pc == 0u) {
-                if (get == put) break;
-                uint hdr = pb_read(get);
-                get += 4u;
-                PROF_COUNT(dw[PD_HEADER]++);
-                budget--;
-                if (hdr == 0u) { pm = 0u; continue; }                       // NOP (a header of no methods)
-                if ((hdr & 0xE0000003u) == 0x20000000u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0x1FFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; } // OLD_JUMP
-                if ((hdr & 3u) == 1u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
-                if ((hdr & 3u) == 2u) {                                       // CALL
-                    gpu.data[CTL_S0_CALLS] += 1u;
-                    // (Titles end a subroutine with a JUMP, RETURN not working on
-                    // NV2A, and clear DMA_SUBROUTINE themselves before the next
-                    // CALL; nxbx raises the error too.)
-                    if ((subr & 1u) != 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_CALL_SUBR_ACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
-                    subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
-                    continue;
-                }
-                if (hdr == 0x00020000u) {                                     // RETURN
-                    gpu.data[CTL_S0_RETURNS] += 1u;
-                    if ((subr & 1u) == 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_RET_SUBR_INACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
-                    get = subr & 0x1FFFFFFCu; subr = 0u;
-                    continue;
-                }
-                uint masked = hdr & 0xE0030003u;
-                if (masked != 0u && masked != 0x40000000u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_INVALID_CMD; gpu.data[CTL_ERROR] += 1u; break; }
-                pm = hdr;
-                pc = (hdr >> 18) & 0x7FFu;
-                continue;
-            }
-            method = pm & 0x1FFCu;
-            subch  = (pm >> 13) & 7u;
-            // Fast path: the rest of an index / inline-vertex run that
-            // extends the pending draw goes to the vertex scratch in one
-            // loop (what process_method -> scratch_append does per dword;
-            // these methods never end a batch).  Most method dwords of a
-            // frame are such runs.
-            if (!prefetch && (pm & 0x40000000u) != 0u &&
-                (method == NV097_ARRAY_ELEMENT16 || method == NV097_ARRAY_ELEMENT32 ||
-                 method == NV097_INLINE_ARRAY)) {
-                uint fcls = g_cls[subch];
-                uint kind = method == NV097_INLINE_ARRAY ? KIND_INLINE : KIND_INDEXED;
-                uint per = method == NV097_ARRAY_ELEMENT16 ? 2u : 1u;
-                uint pos = gpu.data[CTL_SCRATCH_COUNT];
-                if ((fcls == 0u || fcls == 0x97u) && gpu.data[CTL_PENDING_KIND] == kind &&
-                    gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos) {
-                    uint n = min(pc, budget);
-                    if (put > get) n = min(n, (put - get) / 4u);
-                    n = min(n, (MAX_SCRATCH - min(pos, MAX_SCRATCH)) / per);
-                    uint lim = g_dma_limit;
-                    n = get <= lim ? min(n, (lim - get) / 4u + 1u) : 0u;
-                    if (loop_budget != 0u) n = min(n, max(loop_budget - min(g_work, loop_budget), 1u));
-                    if (n > 0u) {
-                        PROF_ZONE(PC_PAYLOAD);
-                        PROF_COUNT(dw[PD_PAYLOAD] += n);
-                        g_work += n;
-                        uint mn = gpu.data[CTL_PENDING_MIN_INDEX], mx = gpu.data[CTL_PENDING_MAX_INDEX];
-                        [[dont_unroll]] for (uint i = 0u; i < n; i++) {
-                            uint v = PB_FETCH32(base, get + i * 4u);
-                            if (per == 2u) {
-                                gpu.data[SCRATCH_DW + pos + 2u * i]      = v & 0xFFFFu;
-                                gpu.data[SCRATCH_DW + pos + 2u * i + 1u] = v >> 16;
-                                mn = min(mn, min(v & 0xFFFFu, v >> 16));
-                                mx = max(mx, max(v & 0xFFFFu, v >> 16));
-                            } else {
-                                gpu.data[SCRATCH_DW + pos + i] = v;
-                                mn = min(mn, v);
-                                mx = max(mx, v);
-                            }
-                        }
-                        gpu.data[CTL_PENDING_MIN_INDEX] = mn;
-                        gpu.data[CTL_PENDING_MAX_INDEX] = mx;
-                        g_data_shadow = PB_FETCH32(base, get + (n - 1u) * 4u);
-                        get += 4u * n;
-                        pc -= n;
-                        budget -= n;
-                        gpu.data[CTL_SCRATCH_COUNT] = pos + n * per;
-                        gpu.data[CTL_PENDING_COUNT] += n * per;
-                        g_stat_methods += n;
+    // (A method's pass 1 left for after the copies runs first, at the loop's
+    // one pass 1 site: the compiler inlines every call, and a second site
+    // would double the largest part of the shader.)
+    bool resume = r_pending;
+    r_pending = false;
+    while (resume || (budget > 0u && (loop_budget == 0u || g_work < loop_budget))) {
+        uint method = r_method, subch = r_subch, d = r_d, addr = r_addr, r = 2u;
+        bool kelvin = r_kelvin;
+        bool begin_end = resume && kelvin && method == NV097_SET_BEGIN_END;
+        if (!resume) {
+            g_work++;
+            // The next method: from CACHE1, or a data dword of the push buffer.
+            bool queued = !prefetch && qcount != 0u;
+            if (queued) {
+                uint e = CTL_CACHE1 + qhead * 3u;
+                method = gpu.data[e] & 0x1FFCu;
+                subch  = (gpu.data[e] >> 13) & 7u;
+                d      = gpu.data[e + 1u];
+                addr   = gpu.data[e + 2u];
+            } else {
+                if (prefetch && qcount == CACHE1_DEPTH) break;
+                // The push buffer DMA object bounds GET (a derailed pusher faults
+                // instead of walking through memory).
+                if (get > g_dma_limit) { if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_MEM_FAULT; gpu.data[CTL_ERROR] += 1u; break; }
+                if (pc == 0u) {
+                    if (get == put) break;
+                    uint hdr = pb_read(get);
+                    get += 4u;
+                    PROF_COUNT(dw[PD_HEADER]++);
+                    budget--;
+                    if (hdr == 0u) { pm = 0u; continue; }                       // NOP (a header of no methods)
+                    if ((hdr & 0xE0000003u) == 0x20000000u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0x1FFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; } // OLD_JUMP
+                    if ((hdr & 3u) == 1u) { gpu.data[CTL_JMP_SHADOW] = get; get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
+                    if ((hdr & 3u) == 2u) {                                       // CALL
+                        gpu.data[CTL_S0_CALLS] += 1u;
+                        // (Titles end a subroutine with a JUMP, RETURN not working on
+                        // NV2A, and clear DMA_SUBROUTINE themselves before the next
+                        // CALL; nxbx raises the error too.)
+                        if ((subr & 1u) != 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_CALL_SUBR_ACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                        subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
                         continue;
                     }
+                    if (hdr == 0x00020000u) {                                     // RETURN
+                        gpu.data[CTL_S0_RETURNS] += 1u;
+                        if ((subr & 1u) == 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_RET_SUBR_INACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                        get = subr & 0x1FFFFFFCu; subr = 0u;
+                        continue;
+                    }
+                    uint masked = hdr & 0xE0030003u;
+                    if (masked != 0u && masked != 0x40000000u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_INVALID_CMD; gpu.data[CTL_ERROR] += 1u; break; }
+                    pm = hdr;
+                    pc = (hdr >> 18) & 0x7FFu;
+                    continue;
                 }
+                method = pm & 0x1FFCu;
+                subch  = (pm >> 13) & 7u;
+                // Fast path: the rest of an index / inline-vertex run that
+                // extends the pending draw goes to the vertex scratch in one
+                // loop (what process_method -> scratch_append does per dword;
+                // these methods never end a batch).  Most method dwords of a
+                // frame are such runs.
+                if (!prefetch && (pm & 0x40000000u) != 0u &&
+                    (method == NV097_ARRAY_ELEMENT16 || method == NV097_ARRAY_ELEMENT32 ||
+                     method == NV097_INLINE_ARRAY)) {
+                    uint fcls = g_cls[subch];
+                    uint kind = method == NV097_INLINE_ARRAY ? KIND_INLINE : KIND_INDEXED;
+                    uint per = method == NV097_ARRAY_ELEMENT16 ? 2u : 1u;
+                    uint pos = gpu.data[CTL_SCRATCH_COUNT];
+                    if ((fcls == 0u || fcls == 0x97u) && gpu.data[CTL_PENDING_KIND] == kind &&
+                        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos) {
+                        uint n = min(pc, budget);
+                        if (put > get) n = min(n, (put - get) / 4u);
+                        n = min(n, (MAX_SCRATCH - min(pos, MAX_SCRATCH)) / per);
+                        uint lim = g_dma_limit;
+                        n = get <= lim ? min(n, (lim - get) / 4u + 1u) : 0u;
+                        if (loop_budget != 0u) n = min(n, max(loop_budget - min(g_work, loop_budget), 1u));
+                        if (n > 0u) {
+                            PROF_ZONE(PC_PAYLOAD);
+                            PROF_COUNT(dw[PD_PAYLOAD] += n);
+                            g_work += n;
+                            uint mn = gpu.data[CTL_PENDING_MIN_INDEX], mx = gpu.data[CTL_PENDING_MAX_INDEX];
+                            [[dont_unroll]] for (uint i = 0u; i < n; i++) {
+                                uint v = PB_FETCH32(base, get + i * 4u);
+                                if (per == 2u) {
+                                    gpu.data[SCRATCH_DW + pos + 2u * i]      = v & 0xFFFFu;
+                                    gpu.data[SCRATCH_DW + pos + 2u * i + 1u] = v >> 16;
+                                    mn = min(mn, min(v & 0xFFFFu, v >> 16));
+                                    mx = max(mx, max(v & 0xFFFFu, v >> 16));
+                                } else {
+                                    gpu.data[SCRATCH_DW + pos + i] = v;
+                                    mn = min(mn, v);
+                                    mx = max(mx, v);
+                                }
+                            }
+                            gpu.data[CTL_PENDING_MIN_INDEX] = mn;
+                            gpu.data[CTL_PENDING_MAX_INDEX] = mx;
+                            g_data_shadow = PB_FETCH32(base, get + (n - 1u) * 4u);
+                            get += 4u * n;
+                            pc -= n;
+                            budget -= n;
+                            gpu.data[CTL_SCRATCH_COUNT] = pos + n * per;
+                            gpu.data[CTL_PENDING_COUNT] += n * per;
+                            g_stat_methods += n;
+                            continue;
+                        }
+                    }
+                }
+                d      = pb_read(get);
+                addr   = (base + get) & ram_mask();
+                g_data_shadow = d;
             }
-            d      = pb_read(get);
-            addr   = (base + get) & ram_mask();
-            g_data_shadow = d;
-        }
-        bool kelvin = ((g_kelvin >> subch) & 1u) != 0u;
-        // The fast path (nv2a_method_code.glsl, from MC_FAST on): most Kelvin
-        // methods of a frame only store their register or extend the pending
-        // DRAW_ARRAYS range, and the general path (process_method(),
-        // kelvin_method()) cost them ~10 times what they need on an Intel Xe.
-        uint mc = !prefetch && kelvin ? method_code(method) : MC_GENERAL;
-        bool start = false;
-        if (mc == MC_DRAW_ARRAYS) {
-            // Extends the pending range, or starts one when none is pending
-            // (else the general path flushes the pending draw first).
-            uint pk = gpu.data[CTL_PENDING_KIND];
-            start = pk == KIND_NONE;
-            if (!start && (pk != KIND_ARRAYS ||
-                           gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] != (d & 0x00FFFFFFu)))
-                mc = MC_GENERAL;
-        }
-        if (mc >= MC_FAST) {
-            PROF_ZONE(PC_DECODE);
-            PROF_COUNT(dw[PD_STATE]++);
-            // ends_batch() for these: only when the vertex state versions
-            // run out.
-            if (batch_has_draws) {
-                uint n = g_vstate_count;
-                if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) {
-                    gpu.data[CTL_S0_BATCH_END] = BE_VSTATE;
+            kelvin = ((g_kelvin >> subch) & 1u) != 0u;
+            // The fast path (nv2a_method_code.glsl, from MC_FAST on): most Kelvin
+            // methods of a frame only store their register or extend the pending
+            // DRAW_ARRAYS range, and the general path (process_method(),
+            // kelvin_method()) cost them ~10 times what they need on an Intel Xe.
+            uint mc = !prefetch && kelvin ? method_code(method) : MC_GENERAL;
+            bool start = false;
+            if (mc == MC_DRAW_ARRAYS) {
+                // Extends the pending range, or starts one when none is pending
+                // (else the general path flushes the pending draw first).
+                uint pk = gpu.data[CTL_PENDING_KIND];
+                start = pk == KIND_NONE;
+                if (!start && (pk != KIND_ARRAYS ||
+                               gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] != (d & 0x00FFFFFFu)))
+                    mc = MC_GENERAL;
+            }
+            if (mc >= MC_FAST) {
+                PROF_ZONE(PC_DECODE);
+                PROF_COUNT(dw[PD_STATE]++);
+                // ends_batch() for these: only when the vertex state versions
+                // run out.
+                if (batch_has_draws) {
+                    uint n = g_vstate_count;
+                    if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) {
+                        gpu.data[CTL_S0_BATCH_END] = BE_VSTATE;
+                        break;
+                    }
+                }
+                budget--;
+                if (queued) {
+                    qhead = (qhead + 1u) % CACHE1_DEPTH;
+                    qcount--;
+                } else {
+                    get += 4u;
+                    pc--;
+                    if ((pm & 0x40000000u) == 0u) pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
+                }
+                g_work += 64u;
+                g_stat_methods++;
+                if (mc == MC_DRAW_ARRAYS) {
+                    if (start) {
+                        gpu.data[CTL_PENDING_KIND]  = KIND_ARRAYS;
+                        gpu.data[CTL_PENDING_FIRST] = d & 0x00FFFFFFu;
+                        gpu.data[CTL_PENDING_COUNT] = (d >> 24) + 1u;
+                    } else {
+                        gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
+                    }
+                } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
+                    pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
+                } else if (mc != MC_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
+                    // (see kelvin_method(): an invalid depth function is ignored)
+                    if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
+                    pg_write(method, d);
+                }
+                continue;
+            }
+            if (!prefetch) {
+                if (ends_batch(subch, method, d)) break;
+                if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) {
+                    stall = 3u;
+#ifdef NV2A_CPP
+                    // The lag model's fill at a flip stall (Nv2aCpuPusher::
+                    // flip_fill, off by default): FLIP_STALL and what follows go
+                    // into CACHE1 as behind a trap, FLIP_STALL first.
+                    if (cpp_flip_fill) { prefetch = true; continue; }
+#endif
                     break;
                 }
             }
@@ -2306,102 +2338,64 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             } else {
                 get += 4u;
                 pc--;
-                if ((pm & 0x40000000u) == 0u) pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
-            }
-            g_work += 64u;
-            g_stat_methods++;
-            if (mc == MC_DRAW_ARRAYS) {
-                if (start) {
-                    gpu.data[CTL_PENDING_KIND]  = KIND_ARRAYS;
-                    gpu.data[CTL_PENDING_FIRST] = d & 0x00FFFFFFu;
-                    gpu.data[CTL_PENDING_COUNT] = (d >> 24) + 1u;
-                } else {
-                    gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
+                if ((pm & 0x40000000u) == 0u)   // increasing methods advance
+                    pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
+                if (prefetch) {
+                    uint e = CTL_CACHE1 + ((qhead + qcount) % CACHE1_DEPTH) * 3u;
+                    gpu.data[e] = method | (subch << 13);
+                    gpu.data[e + 1u] = d;
+                    gpu.data[e + 2u] = addr;
+                    qcount++;
+                    continue;
                 }
-            } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
-                pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
-            } else if (mc != MC_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
-                // (see kelvin_method(): an invalid depth function is ignored)
-                if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
-                pg_write(method, d);
             }
-            continue;
-        }
-        if (!prefetch) {
-            if (ends_batch(subch, method, d)) break;
-            if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) {
-                stall = 3u;
 #ifdef NV2A_CPP
-                // The lag model's fill at a flip stall (Nv2aCpuPusher::
-                // flip_fill, off by default): FLIP_STALL and what follows go
-                // into CACHE1 as behind a trap, FLIP_STALL first.
-                if (cpp_flip_fill) { prefetch = true; continue; }
-#endif
-                break;
-            }
-        }
-        budget--;
-        if (queued) {
-            qhead = (qhead + 1u) % CACHE1_DEPTH;
-            qcount--;
-        } else {
-            get += 4u;
-            pc--;
-            if ((pm & 0x40000000u) == 0u)   // increasing methods advance
-                pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
-            if (prefetch) {
-                uint e = CTL_CACHE1 + ((qhead + qcount) % CACHE1_DEPTH) * 3u;
-                gpu.data[e] = method | (subch << 13);
-                gpu.data[e + 1u] = d;
-                gpu.data[e + 2u] = addr;
-                qcount++;
+            if (kelvin && (method == NV097_SET_BEGIN_PATCH0 || method == NV097_SET_END_PATCH)) {
+                // The evaluator's primitive (see "The evaluator"): BEGIN_PATCH0
+                // opens TRIANGLES, END_PATCH closes it, as SET_BEGIN_END does.
+                pg_write(method, d);
+                if (method == NV097_SET_BEGIN_PATCH0) {
+                    gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u;
+                    gpu.data[CTL_EVAL + 4u] = 0u; gpu.data[CTL_EVAL + 5u] = 0u;
+                }
+                g_stat_methods++;
+                flush_pending();
+                uint be = method == NV097_SET_BEGIN_PATCH0 ? 5u : 0u;
+                if (g_copies_pending) {
+                    r_pending = true;
+                    r_subch = subch; r_method = NV097_SET_BEGIN_END; r_d = be; r_addr = addr; r_kelvin = kelvin;
+                    return true;
+                }
+                begin_end_pass1(be);
                 continue;
             }
-        }
-#ifdef NV2A_CPP
-        if (kelvin && (method == NV097_SET_BEGIN_PATCH0 || method == NV097_SET_END_PATCH)) {
-            // The evaluator's primitive (see "The evaluator"): BEGIN_PATCH0
-            // opens TRIANGLES, END_PATCH closes it, as SET_BEGIN_END does.
-            pg_write(method, d);
-            if (method == NV097_SET_BEGIN_PATCH0) {
-                gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u;
-                gpu.data[CTL_EVAL + 4u] = 0u; gpu.data[CTL_EVAL + 5u] = 0u;
-            }
-            g_stat_methods++;
-            flush_pending();
-            uint be = method == NV097_SET_BEGIN_PATCH0 ? 5u : 0u;
-            if (g_copies_pending) {
-                r_pending = true;
-                r_subch = subch; r_method = NV097_SET_BEGIN_END; r_d = be; r_addr = addr; r_kelvin = kelvin;
-                return true;
-            }
-            begin_end_pass1(be);
-            continue;
-        }
 #endif
-        if (kelvin && method == NV097_SET_BEGIN_END) {
-            // process_method() for it: the pending draw is flushed (pass 0).
-            PROF_ZONE(PC_DECODE);
-            PROF_COUNT(dw[PD_STATE]++);
-            g_work += 64u;
-            g_stat_methods++;
-            flush_pending();
-            if (g_copies_pending) {
+            if (kelvin && method == NV097_SET_BEGIN_END) {
+                // process_method() for it: the pending draw is flushed (pass 0).
+                PROF_ZONE(PC_DECODE);
+                PROF_COUNT(dw[PD_STATE]++);
+                g_work += 64u;
+                g_stat_methods++;
+                flush_pending();
+                if (g_copies_pending) {
+                    r_pending = true;
+                    r_subch = subch; r_method = method; r_d = d; r_addr = addr; r_kelvin = kelvin;
+                    return true;
+                }
+                begin_end_pass1(d);
+                continue;   // (method_done() has nothing to do for it)
+            }
+            PROF_METHOD(kelvin, method);
+            r = process_method(subch, method, d, addr);
+            if (r == 2u && g_copies_pending) {
                 r_pending = true;
                 r_subch = subch; r_method = method; r_d = d; r_addr = addr; r_kelvin = kelvin;
                 return true;
             }
-            begin_end_pass1(d);
-            continue;   // (method_done() has nothing to do for it)
         }
-        PROF_METHOD(kelvin, method);
-        uint r = process_method(subch, method, d, addr);
-        if (r == 2u && g_copies_pending) {
-            r_pending = true;
-            r_subch = subch; r_method = method; r_d = d; r_addr = addr; r_kelvin = kelvin;
-            return true;
-        }
-        if (r == 2u) process_method_pass1(subch, method, d, addr);
+        resume = false;
+        if (begin_end) begin_end_pass1(d);
+        else if (r == 2u) process_method_pass1(subch, method, d, addr);
         method_done(r != 0u, kelvin, subch, method, d);
         if (g_copies_pending) return true;
     }

@@ -88,9 +88,11 @@ vec4 decode_attribute(uint fmt, uint addr) {
     return r;
 }
 
+// (One decode_attribute() call: every call is inlined.)
 vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr) {
     uint fmt = ds(draw, DS_ATTR_FORMAT + i);
     if (((fmt >> 4) & 0xFu) == 0u) return current_attribute(i);
+    uint addr;
     if (kind == 2u) {
         // Inline: enabled attributes packed in order, dword aligned.
         uint stride = 0u, offset = 0u;
@@ -105,16 +107,18 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
 #ifdef NV2A_VERTEX_ARENA
         g_from_arena = false;
 #endif
-        return decode_attribute(fmt, inline_addr * 4u + vertex * stride + offset);
-    }
-    uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
-    g_from_scratch = false;
+        addr = inline_addr * 4u + vertex * stride + offset;
+    } else {
+        uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
+        g_from_scratch = false;
 #ifdef NV2A_VERTEX_ARENA
-    // (The copy's base maps the same addresses: base + vertex * stride.)
-    g_from_arena = ((gpu.data[VARENA_MASK_DW + draw] >> i) & 1u) != 0u;
-    if (g_from_arena) base = gpu.data[VARENA_BASE_DW + draw * 16u + i];
+        // (The copy's base maps the same addresses: base + vertex * stride.)
+        g_from_arena = ((gpu.data[VARENA_MASK_DW + draw] >> i) & 1u) != 0u;
+        if (g_from_arena) base = gpu.data[VARENA_BASE_DW + draw * 16u + i];
 #endif
-    return decode_attribute(fmt, base + vertex * (fmt >> 8));
+        addr = base + vertex * (fmt >> 8);
+    }
+    return decode_attribute(fmt, addr);
 }
 
 // Fetches stream vertex `s` of a draw into v_regs.
