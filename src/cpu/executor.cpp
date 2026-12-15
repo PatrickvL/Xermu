@@ -906,8 +906,10 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
     // Stack bounds check: if ESP is too low to push the interrupt frame
     // (12-16 bytes), halt to prevent infinite fault loops.
     // When paging is enabled, ESP is a VA — only check for near-zero wrap.
+    // Unpaged, the frame's RAM is where ESP's view puts it (the HLE's
+    // system region maps stacks there).
     uint32_t frame_size = has_error ? 16 : 12;
-    if (esp < frame_size || (!paging_enabled() && esp > ram_size)) {
+    if (esp < frame_size || (!paging_enabled() && unpaged_alias(ctx, esp - frame_size) >= ram_size)) {
         xlog::print(xlog::Level::error, "[exec] stack overflow delivering vector %u (ESP=0x%08X)\n",
                 vector, esp);
         ctx.halted = true;
