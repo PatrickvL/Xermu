@@ -44,6 +44,9 @@ const uint SPIN_LIMIT = 65536u;
 #endif
 // The state buffer, writable, for the occlusion query count only.
 layout(set = 0, binding = 0) buffer StateBufferCounters { uint data[]; } gpu_rw;
+// The state buffer as dword quadruples: four adjacent dwords at a multiple
+// of four are one read (ds4(), the draw's snapshot; the extension record at x).
+layout(set = 0, binding = 0) readonly buffer StateBufferQuads { uvec4 v[]; } gpu4;
 layout(set = 0, binding = 2, rgba8) uniform coherent image2D rt;
 layout(set = 0, binding = 3, r32ui) uniform coherent uimage2D zt;
 
@@ -77,6 +80,7 @@ layout(push_constant) uniform PushConstants {
 };
 
 uint g_draw;
+uvec4 ds4(uint field) { return gpu4.v[(DRAW_STATE_DW + g_draw * DRAW_STATE_DWORDS + field) >> 2]; }
 
 // Specialization constant 0 (Nv2aFsKey::RASTER, nv2a_fs_key.hpp
 // nv2a_raster_key()): which seldom used parts of the fragment's path the
@@ -1348,7 +1352,7 @@ vec4 logic_op(vec4 s, vec4 d, uint fmt) {
 // sp: the pixel in surface samples (main(): p / scale), for the occlusion
 // count and the dither, so that nothing is divided inside the interlock.
 void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bool depth_test,
-                bool stencil_test, uint control0) {
+                bool stencil_test, uint control0, uvec4 d16) {
     if (live && (depth_test || stencil_test)) {
         uint word = imageLoad(zt, p).r;
         uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
@@ -1357,7 +1361,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
                : (control0 & 0x1000u) != 0u
                    ? zeta_float_encode(clamp(g_depth_value, 0.0, zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
                    : uint(clamp(g_depth_value, 0.0, zkind == 1u ? 65535.0 : 16777215.0));
-        bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
+        bool zpass = !depth_test || compare(d16.y, z, zbuf);
         uint snew = sbuf;
         if (stencil_test) {
             uint ref = gpu.data[x + EXT_STENCIL_FUNC + 1u] & 0xFFu;
@@ -1372,7 +1376,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             }
             if (!spass) zpass = false;
         }
-        uint znew = zpass && depth_test && ds(g_draw, 18u) != 0u ? z : zbuf;
+        uint znew = zpass && depth_test && d16.z != 0u ? z : zbuf;
         uint nword = zkind == 1u ? (word & 0xFFFF0000u) | znew : (znew << 8) | snew;
         if (nword != word) imageStore(zt, p, uvec4(nword));
         live = zpass;
@@ -1384,7 +1388,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
         all(equal(sp * max(scale, 1u), uvec2(p))))
         atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
     if (live) {
-        uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
+        uint mask = d16.w;   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
         bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,
                          (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
         if (any(wm)) {
@@ -1395,12 +1399,13 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             vec4 src = color;
             bool dither = rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
-            bool blending = rk(RK_BLEND) && ds(g_draw, 12u) != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
+            // (The snapshot's dwords 12-15: SET_BLEND_ENABLE, _FUNC_SFACTOR, _FUNC_DFACTOR, _EQUATION.)
+            uvec4 d12 = rk(RK_BLEND) ? ds4(12u) : uvec4(0u);
+            bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
                 color = blend_source(color, sfmt, sp, dither);
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
-                src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
-                            dst, blend_factor(ds(g_draw, 14u), color, dst, k));
+                src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), dst, blend_factor(d12.z, color, dst, k));
             }
             src = surface_quantize(src, sfmt, sp, dither && !blending);
             if (logic) src = logic_op(src, dst, sfmt);
@@ -1735,6 +1740,8 @@ void main() {
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
+    // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
+    uvec4 e28 = gpu4.v[(x + EXT_CULL_FACE) >> 2];
     bool live = !g_clip_kill && !uncovered;
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
@@ -1742,8 +1749,8 @@ void main() {
         // area sign accounts for y pointing down); NV2A FRONT_FACE CW =
         // 0x900, CCW = 0x901; CULL_FACE FRONT 0x404, BACK 0x405,
         // FRONT_AND_BACK 0x408.
-        bool front = (gpu.data[x + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
-        uint cf = gpu.data[x + EXT_CULL_FACE];
+        bool front = (e28.y == 0x901u) == gl_FrontFacing;
+        uint cf = e28.x;
         if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
     }
     if (rk(RK_ALPHA_TEST) && gpu.data[x + EXT_ALPHA_TEST] != 0u &&
@@ -1766,10 +1773,11 @@ void main() {
         color.a *= float(32u * cnt - 1u) / 255.0;
         if (cnt == 0u) live = false;
     }
-    uint zkind = gpu.data[x + EXT_ZETA_KIND];
-    bool depth_test = rk(RK_DEPTH_TEST) && ds(g_draw, 16u) != 0u && zkind != 0u;
+    uint zkind = e28.w, control0 = e28.z;
+    // (The snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK.)
+    uvec4 d16 = ds4(16u);
+    bool depth_test = rk(RK_DEPTH_TEST) && d16.x != 0u && zkind != 0u;
     bool stencil_test = rk(RK_STENCIL) && gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
-    uint control0 = gpu.data[x + EXT_CONTROL0];
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
     if (!depth_range_test(control0)) live = false;
 
@@ -1777,7 +1785,7 @@ void main() {
     if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
-    raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0);
+    raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0, d16);
     endInvocationInterlockARB();
 #else
     // Only fragments still alive touch the targets, and no helper
@@ -1792,7 +1800,7 @@ void main() {
             bool got = (imageAtomicOr(lk, lp, bit) & bit) == 0u;
             if (got || spin >= SPIN_LIMIT) {
                 memoryBarrierImage();
-                raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0);
+                raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0, d16);
                 memoryBarrierImage();
                 if (got) imageAtomicAnd(lk, lp, ~bit);
                 break;
