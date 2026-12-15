@@ -548,6 +548,20 @@ int capture_main(int argc, char** argv) {
         vfs::set_wait_abort([t0, limit = opt.time_limit] {
             return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= limit;
         });
+    // A title in an archive decodes into the disc cache in one pass first,
+    // as in the frontend (vfs::unpack): else each large member behind the
+    // decoder's position decodes a solid archive again from its start.  The
+    // rest decodes on in the background while the title runs (its reads wait
+    // in place for their bytes: the run is the same either way).
+    vfs::UnpackStatus unpack;
+    if (vfs::needs_unpack(opt.xbe)) {
+        std::string err;
+        if (vfs::unpack(opt.xbe, unpack, err))
+            printf("[capture] unpacked up to the boot file in %.1f s; the rest decodes on\n",
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        else
+            printf("[capture] not unpacked (%s): members decode when read\n", err.c_str());
+    }
 
     Vk vk;
     systems::xbox::Nv2aVkRenderer renderer;

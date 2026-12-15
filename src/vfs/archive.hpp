@@ -56,6 +56,9 @@ public:
 // How far the decoder of the archive with identity `ident` read its file
 // (false before it started).
 bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& total);
+// Bytes the disc cache may hold in all: its limit, or what its folder holds
+// now plus the room its disk has (less the free space it always leaves).
+uint64_t cache_capacity();
 
 // The host file's identity part: absolute path, size, modification time.
 std::string host_identity(const std::string& host_path);

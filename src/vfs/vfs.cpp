@@ -2,6 +2,7 @@
 // helpers follow cermu's src/core/vfs/vfs.cpp; archive I/O is archive.cpp.
 #include "vfs/vfs.hpp"
 #include "vfs/archive.hpp"
+#include "vfs/disc.hpp"
 #include "vfs/formats.hpp"
 
 #include <algorithm>
@@ -335,7 +336,16 @@ uint64_t decode_distance(const std::string& path) {
     return before;
 }
 
-bool unpack(const std::string& path, UnpackStatus& status, std::string& err) {
+// An archive file stands for the disc in it that open_disc boots (its first
+// game folder or image); any other path for itself.
+static std::string title_in(const std::string& path) {
+    if (!is_archive_extension(extension(path))) return path;
+    const std::vector<std::string> m = find_mountables(path, 4, Access::Scan);
+    return m.empty() ? path : m[0];
+}
+
+bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
+    const std::string path = title_in(title);
     if (!is_archive_path(path)) return true;
     Resolved r;
     if (!resolve(path, Access::Random, r, err)) return false;
@@ -355,6 +365,15 @@ bool unpack(const std::string& path, UnpackStatus& status, std::string& err) {
             if (!m.dir && m.index >= 0 && m.name.compare(0, prefix.size(), prefix) == 0) members.push_back(&m);
     }
     if (members.empty()) { err = "nothing to unpack in " + path; return false; }
+    // All of them stay in the cache while the title runs: they must fit.
+    uint64_t need = 0;
+    for (const detail::Member* m : members)
+        if (m->size != detail::UNKNOWN_SIZE) need += m->size;
+    if (const uint64_t room = detail::cache_capacity(); need > room) {
+        err = "the disc cache has room for " + std::to_string(room >> 20) + " MiB, the title needs " +
+              std::to_string(need >> 20) + " MiB (free disk space; XERMU_VFS_CACHE_LIMIT_GB)";
+        return false;
+    }
     // Open them all (the decoder then serves them in one pass, in archive
     // order), then wait for those up to the boot file, one by one, so that
     // a cancel is seen between them.
@@ -378,6 +397,22 @@ bool unpack(const std::string& path, UnpackStatus& status, std::string& err) {
     std::lock_guard<std::mutex> lock(status.m);
     status.keep = std::move(open);
     return true;
+}
+
+bool needs_unpack(const std::string& title) {
+    const std::string path = title_in(title);
+    if (!is_archive_path(path)) return false;
+    const std::string ext = extension(path);
+    if (is_image_extension(ext)) return true;   // a disc image: read anywhere
+    std::string xbe;
+    if (ext == ".xbe") xbe = path;
+    else if (path.size() >= 2 && path.compare(path.size() - 2, 2, "!/") == 0) xbe = path + "default.xbe";
+    else {
+        xbe = path;
+        while (!xbe.empty() && xbe.back() == '/') xbe.pop_back();
+        xbe += "/default.xbe";
+    }
+    return decode_distance(xbe) > (32ull << 20);
 }
 
 bool decode_progress(const std::string& ident, uint64_t& done, uint64_t& total) {

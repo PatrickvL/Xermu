@@ -526,6 +526,16 @@ int main() {
         vfs::UnpackStatus cancelled;
         cancelled.cancel = true;
         check(!vfs::unpack(folder, cancelled, err), "a cancelled unpack returns false");
+        check(!vfs::needs_unpack(folder), "needs_unpack: not for a default.xbe 500 kB into the stream");
+        vfs::UnpackStatus whole;
+        check(vfs::unpack(str(hdd), whole, err) && whole.keep.size() == 3,
+              "unpack of the archive file: its game folder, as open_disc boots it");
+        const uint64_t limit = vfs::cache_limit();
+        vfs::set_cache_limit(100000);
+        vfs::UnpackStatus small;
+        check(!vfs::unpack(folder, small, err) && err.find("room") != std::string::npos,
+              "an unpack the disc cache has no room for returns false, saying so");
+        vfs::set_cache_limit(limit);
     }
 
     std::printf("the title library\n");

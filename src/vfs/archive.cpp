@@ -279,6 +279,19 @@ void evict(const fs::path& dir, uint64_t need) {
 
 } // namespace
 
+uint64_t cache_capacity() {
+    const fs::path dir = vfs::u8path(vfs::cache_dir());
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    uint64_t held = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        const uint64_t n = it->is_regular_file(e2) ? uint64_t(it->file_size(e2)) : 0;
+        if (!e2) held += n;
+    }
+    return (std::min)(vfs::cache_limit(), held + disk_room(dir));
+}
+
 bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& total) {
     std::lock_guard<std::mutex> lock(g_progress_m);
     auto it = g_progress.find(ident);

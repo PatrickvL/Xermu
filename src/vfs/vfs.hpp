@@ -115,7 +115,8 @@ uint64_t decode_distance(const std::string& path);
 // ---- Unpacking ----
 // Decode every file of a game in an archive into the cache (Access::Random)
 // in one pass: `path` is a folder or an archive's root (all files below
-// it) or one member (a disc image).  A solid archive otherwise decodes from
+// it), one member (a disc image) or the archive file (the disc open_disc
+// boots in it).  A solid archive otherwise decodes from
 // its start again for each large member read later (a game's level files),
 // which stalls the title for as long.  Blocks until the file the boot reads
 // first is decoded (the folder's default.xbe; the image itself), failed,
@@ -131,6 +132,11 @@ struct UnpackStatus {
     std::vector<FilePtr> keep; // the game's files, decoding (set by unpack)
 };
 bool unpack(const std::string& path, UnpackStatus& status, std::string& err);
+// Whether `path` (a title in an archive: a disc image, a folder, its
+// default.xbe; an archive file: the disc open_disc boots in it, as for
+// unpack) is worth unpacking before its boot: a disc image, or a
+// default.xbe more than 32 MiB into a solid stream.
+bool needs_unpack(const std::string& path);
 // How far the decoder of the archive `ident` has read the archive file:
 // bytes read and its size.  False if it has not started.
 bool decode_progress(const std::string& ident, uint64_t& done, uint64_t& total);

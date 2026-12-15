@@ -1779,7 +1779,7 @@ struct App {
     // the image, no dashboard).
     // (A disc: an image, an archive, a path inside one, an XBE inside one.)
     bool launch_xbe(const std::string& path) {
-        if (needs_unpack(path)) { start_unpack(path); return true; }
+        if (vfs::needs_unpack(path)) { start_unpack(path); return true; }
         Launch l;
         l.kind = Launch::Kind::Hle;
         if (vfs::is_disc_path(path)) l.cfg.xiso_path = path;
@@ -1806,20 +1806,6 @@ struct App {
     // (vfs::UnpackStatus::keep): held until another game is unpacked.
     std::shared_ptr<UnpackJob> unpack_keep;
 
-    static bool needs_unpack(const std::string& path) {
-        if (!vfs::is_archive_path(path)) return false;
-        const std::string ext = vfs::extension(path);
-        if (vfs::is_image_extension(ext)) return true;   // a disc image: read anywhere
-        std::string xbe;
-        if (ext == ".xbe") xbe = path;
-        else if (path.size() >= 2 && path.compare(path.size() - 2, 2, "!/") == 0) xbe = path + "default.xbe";
-        else {
-            xbe = path;
-            while (!xbe.empty() && xbe.back() == '/') xbe.pop_back();
-            xbe += "/default.xbe";
-        }
-        return vfs::decode_distance(xbe) > (32ull << 20);
-    }
     void start_unpack(const std::string& path) {
         cancel_library_scan();
         cancel_unpack();
