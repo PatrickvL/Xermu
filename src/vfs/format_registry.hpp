@@ -54,6 +54,28 @@ struct format_descriptor_t {
     FilePtr (*open)(FilePtr file, const PartOpener& parts, std::string& err) = nullptr;
 };
 
+// ---- Launch rules ----
+// Which file in an archive (or a folder in one) a system starts: each
+// system registers its rules, in its order of preference, and
+// vfs::find_launch_files lists the titles by them.  A file goes to the
+// first rule that takes it.
+enum launch_flag_t : uint32_t {
+    // The title is the folder holding the file, with everything below it:
+    // listed shallowest first, never one inside another.  One at the root
+    // makes the whole archive the title; top-level ones that hold every
+    // file are the archive's titles, and nothing else is opened.
+    LAUNCH_FOLDER = 1u << 0,
+    // Listed only for title libraries (find_launch_files' `listing`), and
+    // only outside the folder titles of the rules before it.
+    LAUNCH_LOOSE  = 1u << 1,
+};
+struct launch_rule_t {
+    const char* name;            // the file's name, any case ("default.xbe"); "*.ext": any with that extension; null: any
+    uint32_t    capabilities;    // its format has one of these (FORMAT_CAP_VOLUME); 0: any
+    uint32_t    flags;           // launch_flag_t bits
+    bool (*probe)(const File& f) = nullptr;   // the file must pass this too (opened for a scan); null: none
+};
+
 class FormatRegistry {
 public:
     static constexpr size_t HEAD_BYTES = 64;    // what identify() sees at most
@@ -73,6 +95,9 @@ public:
     std::vector<std::string> get_all_extensions(uint32_t caps = ~0u) const;
     // ".a,.b,..." of the same (cermu's file-dialog filter).
     std::string get_file_dialog_filter(uint32_t caps = ~0u) const;
+    // Adds a system's launch rules after the ones registered (once per table).
+    void register_launch_rules(const launch_rule_t* rules, size_t count);
+    const std::vector<launch_rule_t>& launch_rules() const { return launch_rules_; }
     // The compound extensions (".tar.gz", ...), which vfs::extension() keeps whole.
     const std::vector<std::string>& compound_extensions() const { return compound_; }
 
@@ -80,6 +105,8 @@ private:
     FormatRegistry() = default;
     std::vector<const format_descriptor_t*> formats_;
     std::vector<std::string> compound_;
+    std::vector<launch_rule_t> launch_rules_;
+    std::vector<const launch_rule_t*> launch_tables_;
 };
 
 // Case-insensitive extension comparison, dots included (cermu's).

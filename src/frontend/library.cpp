@@ -95,7 +95,7 @@ thread_local ArchiveCache* g_archive_cache = nullptr;   // during scan_library (
 
 bool has_archive_ext(const fs::path& p) { return vfs::is_archive_extension(vfs::extension(path_to_utf8(p.filename()))); }
 
-// The discs in an archive (vfs::find_mountables, scan mode), from the
+// The discs in an archive (vfs::find_launch_files, scan mode), from the
 // cache when it knows the archive.
 std::vector<std::string> archive_discs(const std::string& path) {
     const std::string id = vfs::identity(path);
@@ -103,7 +103,7 @@ std::vector<std::string> archive_discs(const std::string& path) {
         auto it = g_archive_cache->discs.find(id);
         if (it != g_archive_cache->discs.end()) return it->second;
     }
-    std::vector<std::string> d = vfs::find_mountables(path, 4, vfs::Access::Scan, /*loose_xbes=*/true);
+    std::vector<std::string> d = vfs::find_launch_files(path, 4, vfs::Access::Scan, /*listing=*/true);
     if (g_archive_cache) { g_archive_cache->discs[id] = d; g_archive_cache->dirty = true; }
     return d;
 }

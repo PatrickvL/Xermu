@@ -224,115 +224,14 @@ private:
     mutable std::vector<FilePtr> handles_;
 };
 
-bool has_default_xbe(const std::vector<TreeEntry>& tree, const std::string& dir) {
-    for (const TreeEntry& t : tree) {
-        if (t.dir) continue;
-        const std::string want = dir.empty() ? "default.xbe" : dir + "/default.xbe";
-        if (detail::iequals(t.rel, want)) return true;
-    }
-    return false;
-}
-
-std::string archive_root(const std::string& archive) {
-    if (is_archive_path(archive)) return archive;
-    return archive + std::string(ARCHIVE_DELIMITER);
-}
-
-std::string inner_join(const std::string& root, const std::string& rel) {
-    if (rel.empty()) return root;
-    if (root.size() >= 2 && root.compare(root.size() - 2, 2, "!/") == 0) return root + rel;
-    return root + '/' + rel;
-}
-
-void find_in(const std::string& archive, int depth, Access access, bool loose, std::vector<std::string>& out) {
-    std::string err;
-    const std::string root = archive_root(archive);
-    const std::vector<TreeEntry> tree = archive_tree(root, err, access);
-    if (tree.empty()) return;
-    if (has_default_xbe(tree, "")) { out.push_back(root); return; }
-    // Game folders at the top ("Game/default.xbe", what an "HDD ready"
-    // archive holds) that hold everything in the archive: those are its
-    // titles, as a kernel would launch them.  Nothing else is opened: a disc
-    // image's header, or a nested archive, may lie behind gigabytes of a
-    // solid stream.
-    {
-        std::vector<std::string> top;
-        for (const TreeEntry& t : tree) {
-            if (t.dir) continue;
-            const size_t s = t.rel.find('/');
-            if (s != std::string::npos && t.rel.find('/', s + 1) == std::string::npos &&
-                detail::iequals(t.rel.substr(s + 1), "default.xbe"))
-                top.push_back(t.rel.substr(0, s));
-        }
-        auto in_top = [&](const std::string& rel) {
-            for (const std::string& f : top)
-                if (rel.size() > f.size() && rel.compare(0, f.size(), f) == 0 && rel[f.size()] == '/') return true;
-            return false;
-        };
-        const bool all = !top.empty() && std::all_of(tree.begin(), tree.end(), [&](const TreeEntry& t) {
-            return in_top(t.rel) || (t.dir && std::find(top.begin(), top.end(), t.rel) != top.end());
-        });
-        if (all) {
-            std::sort(top.begin(), top.end());
-            for (const std::string& f : top) out.push_back(inner_join(root, f));
-            return;
-        }
-    }
-    // Disc images, XDVDFS ones first.
-    std::vector<std::string> xbox, other;
-    for (const TreeEntry& t : tree) {
-        if (t.dir || !is_image_extension(extension(t.rel)) || is_later_split_part(t.rel)) continue;
-        const std::string p = inner_join(root, t.rel);
-        FilePtr f = open(p, err, Access::Scan);
-        uint64_t base;
-        uint8_t head[FormatRegistry::HEAD_BYTES] = {};
-        const size_t n = f ? f->read(0, head, sizeof head) : 0;
-        const format_descriptor_t* wrapper = f ? FormatRegistry::instance().identify(head, n, f->size(), nullptr) : nullptr;
-        const bool xbox_only = wrapper && wrapper->open;     // CCI, CSO: Xbox formats, whatever they hold
-        (f && (xbox_only || find_xdvdfs(*f, base)) ? xbox : other).push_back(p);
-    }
-    std::sort(xbox.begin(), xbox.end());
-    std::sort(other.begin(), other.end());
-    out.insert(out.end(), xbox.begin(), xbox.end());
-    // Game folders: a folder with default.xbe, none inside another one.
-    std::vector<std::string> folders;
-    for (const TreeEntry& t : tree) {
-        if (t.dir || !detail::iequals(base_name(t.rel), "default.xbe")) continue;
-        const size_t s = t.rel.rfind('/');
-        folders.push_back(s == std::string::npos ? std::string() : t.rel.substr(0, s));
-    }
-    std::sort(folders.begin(), folders.end(), [](const std::string& a, const std::string& b) {
-        const auto da = std::count(a.begin(), a.end(), '/'), db = std::count(b.begin(), b.end(), '/');
-        return da != db ? da < db : a < b;
-    });
-    std::vector<std::string> taken;
-    for (const std::string& f : folders) {
-        bool nested = false;
-        for (const std::string& t : taken) if (f.compare(0, t.size() + 1, t + '/') == 0) nested = true;
-        if (nested) continue;
-        taken.push_back(f);
-        out.push_back(inner_join(root, f));
-    }
-    if (loose) {
-        // XBEs in folders without a default.xbe, outside the game folders.
-        std::vector<std::string> xbes;
-        for (const TreeEntry& t : tree) {
-            if (t.dir || extension(t.rel) != ".xbe" || detail::iequals(base_name(t.rel), "default.xbe")) continue;
-            bool inside = false;
-            for (const std::string& g : taken)
-                if (g.empty() || t.rel.compare(0, g.size() + 1, g + '/') == 0) inside = true;
-            if (!inside) xbes.push_back(inner_join(root, t.rel));
-        }
-        std::sort(xbes.begin(), xbes.end());
-        out.insert(out.end(), xbes.begin(), xbes.end());
-    }
-    out.insert(out.end(), other.begin(), other.end());
-    if (depth <= 0) return;
-    std::vector<std::string> nested;
-    for (const TreeEntry& t : tree)
-        if (!t.dir && is_archive_extension(extension(t.rel))) nested.push_back(inner_join(root, t.rel));
-    std::sort(nested.begin(), nested.end());
-    for (const std::string& n : nested) find_in(n, depth - 1, access, loose, out);
+// An XDVDFS disc: in a volume wrapper (CCI, CSO: Xbox formats, whatever
+// they hold) or with an XDVDFS volume in one of the disc layouts.
+bool xdvdfs_disc(const File& f) {
+    uint8_t head[FormatRegistry::HEAD_BYTES] = {};
+    const size_t n = f.read(0, head, sizeof head);
+    const format_descriptor_t* wrapper = FormatRegistry::instance().identify(head, n, f.size(), nullptr);
+    uint64_t base;
+    return (wrapper && wrapper->open) || find_xdvdfs(f, base);
 }
 
 } // namespace
@@ -391,10 +290,19 @@ FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err) {
     });
 }
 
-std::vector<std::string> find_mountables(const std::string& archive, int max_depth, Access access, bool loose_xbes) {
-    std::vector<std::string> out;
-    find_in(archive, max_depth, access, loose_xbes, out);
-    return out;
+// The titles in an archive, in this order (vfs::find_launch_files): the
+// archive's own folder if it holds default.xbe (or its top-level game
+// folders, when they hold everything); XDVDFS images, by name; game
+// folders, shallowest first; in title listings, the other XBEs, outside
+// game folders; the other images; then the same inside nested archives.
+void register_disc_launch_rules(FormatRegistry& r) {
+    static const launch_rule_t rules[] = {
+        {nullptr, FORMAT_CAP_VOLUME, 0, xdvdfs_disc},
+        {"default.xbe", 0, LAUNCH_FOLDER},
+        {"*.xbe", 0, LAUNCH_LOOSE},
+        {nullptr, FORMAT_CAP_VOLUME, 0},
+    };
+    r.register_launch_rules(rules, std::size(rules));
 }
 
 bool open_disc(const std::string& path, Disc& out, std::string& err, Access access) {
@@ -415,24 +323,22 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
         std::vector<TreeEntry> tree = archive_tree(path, err, access);
         if (tree.empty() && !err.empty()) return false;
         // (A folder with neither is still a disc: the image of that folder.)
-        if (!has_default_xbe(tree, "")) {
-            const std::vector<std::string> m = find_mountables(path, 4, access);
-            if (!m.empty() && m[0] != path && m[0] != archive_root(path)) return open_disc(m[0], out, err, access);
-            if (m.empty() && !parse_path(path).archive_path.empty() && tree.empty()) {
-                err = "nothing in " + path;
-                return false;
-            }
-            if (m.empty() && parse_path(path).archive_path.empty()) {
-                err = "no Xbox disc or game folder in " + filename(parse_path(path).real_path);
-                return false;
-            }
+        const std::vector<std::string> m = find_launch_files(path, 4, access);
+        if (!m.empty() && m[0] != path) return open_disc(m[0], out, err, access);
+        if (m.empty() && !parse_path(path).archive_path.empty() && tree.empty()) {
+            err = "nothing in " + path;
+            return false;
+        }
+        if (m.empty() && parse_path(path).archive_path.empty()) {
+            err = "no Xbox disc or game folder in " + filename(parse_path(path).real_path);
+            return false;
         }
         std::vector<BuildEntry> entries;
         for (TreeEntry& t : tree) entries.push_back({std::move(t.rel), t.dir, t.size});
         const std::string root = path;
         out.image = build_xdvdfs(std::move(entries), [root, access](const std::string& rel) -> FilePtr {
             std::string e;
-            return open(inner_join(root, rel), e, access);
+            return open(join_path(root, rel), e, access);
         });
         out.source = path;
         out.built = out.xdvdfs = true;
@@ -440,7 +346,7 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
     }
     // An archive file: the disc in it.
     if (is_archive_extension(extension(path))) {
-        const std::vector<std::string> m = find_mountables(path, 4, access);
+        const std::vector<std::string> m = find_launch_files(path, 4, access);
         if (m.empty()) {
             if (exists(path)) { err = "no Xbox disc or game folder in " + filename(path); return false; }
             err = "cannot open " + path;

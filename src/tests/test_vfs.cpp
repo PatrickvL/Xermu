@@ -14,7 +14,7 @@
 //     archives;
 //   - XDVDFS images built from folders (host and archive), read back by
 //     XisoImage (the HLE's reader) and as the ATAPI drive's disc;
-//   - open_disc / find_mountables: the disc image or game folder an archive
+//   - open_disc / find_launch_files: the disc image or game folder an archive
 //     holds, XDVDFS images first;
 //   - the title library: titles in archives named from their certificates,
 //     loose XBEs, and the scan cache;
@@ -474,9 +474,13 @@ int main() {
         m.insert(m.end(), more.v.begin(), more.v.end());
         const fs::path set = dir / "set.7z";
         check(write_archive(set, Kind::SevenZip, m), "a 7z with an XISO, a game folder and a PC ISO");
-        const std::vector<std::string> found = vfs::find_mountables(str(set));
+        const std::vector<std::string> found = vfs::find_launch_files(str(set));
         check(found.size() == 3 && found[0] == str(set) + "!/Disc.iso" && found[1] == str(set) + "!/Folder Game" &&
-              found[2] == str(set) + "!/a_pc_disc.iso", "find_mountables: XDVDFS image, game folder, other image");
+              found[2] == str(set) + "!/a_pc_disc.iso", "find_launch_files: XDVDFS image, game folder, other image");
+        check(vfs::launch_file(str(set) + "!/") == str(set) + "!/default.xbe" &&
+              vfs::launch_file(str(set) + "!/Folder Game/") == str(set) + "!/Folder Game/default.xbe" &&
+              vfs::launch_file(str(set) + "!/Folder Game/x.XBE") == str(set) + "!/Folder Game/x.XBE" &&
+              vfs::launch_file(found[0]) == found[0], "launch_file: a folder's default.xbe, an XBE or image itself");
         vfs::Disc d;
         check(vfs::open_disc(str(set), d, err) && d.source == found[0] && d.xdvdfs && !d.built, "open_disc: the XISO first");
         xbe::XisoImage x;
@@ -492,7 +496,7 @@ int main() {
         // A zip with only a game folder at its root.
         const fs::path root_game = dir / "rootgame.zip";
         check(write_archive(root_game, Kind::Zip, game_folder("", 4)), "a zip holding a game at its root");
-        check(vfs::find_mountables(str(root_game)) == std::vector<std::string>{str(root_game) + "!/"} &&
+        check(vfs::find_launch_files(str(root_game)) == std::vector<std::string>{str(root_game) + "!/"} &&
               vfs::open_disc(str(root_game), d, err) && d.built, "the archive itself is the game folder");
         check(!vfs::open_disc(str(zip), d, err) && !err.empty(), "an archive without a disc: an error");
     }
@@ -508,8 +512,8 @@ int main() {
                                      .add("Game Two/default.xbe", titled_xbe(0x41420003, "Game Two")).v),
               "a 7z holding one game folder");
         const std::string folder = str(hdd) + "!/Game Two";
-        check(vfs::find_mountables(str(hdd)) == std::vector<std::string>{folder},
-              "find_mountables: the game folder, nothing else opened");
+        check(vfs::find_launch_files(str(hdd)) == std::vector<std::string>{folder},
+              "find_launch_files: the game folder, nothing else opened");
         check(vfs::decode_distance(folder + "/default.xbe") == 500000,
               "decode_distance: the members before default.xbe in the 7z");
         check(vfs::decode_distance(str(zip) + "!/" + files[1].name) == 0, "decode_distance: 0 in a zip");

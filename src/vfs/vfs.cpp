@@ -2,7 +2,6 @@
 // helpers follow cermu's src/core/vfs/vfs.cpp; archive I/O is archive.cpp.
 #include "vfs/vfs.hpp"
 #include "vfs/archive.hpp"
-#include "vfs/disc.hpp"
 #include "vfs/format_registry.hpp"
 
 #include <algorithm>
@@ -321,11 +320,11 @@ uint64_t decode_distance(const std::string& path) {
     return before;
 }
 
-// An archive file stands for the disc in it that open_disc boots (its first
-// game folder or image); any other path for itself.
+// An archive file stands for its first title (find_launch_files); any
+// other path for itself.
 static std::string title_in(const std::string& path) {
     if (!is_archive_extension(extension(path))) return path;
-    const std::vector<std::string> m = find_mountables(path, 4, Access::Scan);
+    const std::vector<std::string> m = find_launch_files(path, 4, Access::Scan);
     return m.empty() ? path : m[0];
 }
 
@@ -363,8 +362,8 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
     // order), then wait for those up to the boot file, one by one, so that
     // a cancel is seen between them.
     std::sort(members.begin(), members.end(), [](auto* a, auto* b) { return a->index < b->index; });
-    const std::string boot = self && !self->dir ? self->name : (self ? self->name + '/' : std::string()) + "default.xbe";
-    size_t last = members.size() - 1;   // no default.xbe: all of them
+    const std::string boot = self && !self->dir ? self->name : (self ? self->name + '/' : std::string()) + filename(launch_file(path));
+    size_t last = members.size() - 1;   // no launch file: all of them
     for (size_t i = 0; i < members.size(); ++i)
         if (detail::iequals(members[i]->name, boot)) { last = i; break; }
     std::vector<FilePtr> open;
@@ -387,17 +386,8 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
 bool needs_unpack(const std::string& title) {
     const std::string path = title_in(title);
     if (!is_archive_path(path)) return false;
-    const std::string ext = extension(path);
-    if (is_image_extension(ext)) return true;   // a disc image: read anywhere
-    std::string xbe;
-    if (ext == ".xbe") xbe = path;
-    else if (path.size() >= 2 && path.compare(path.size() - 2, 2, "!/") == 0) xbe = path + "default.xbe";
-    else {
-        xbe = path;
-        while (!xbe.empty() && xbe.back() == '/') xbe.pop_back();
-        xbe += "/default.xbe";
-    }
-    return decode_distance(xbe) > (32ull << 20);
+    if (is_image_extension(extension(path))) return true;   // a disc image: read anywhere
+    return decode_distance(launch_file(path)) > (32ull << 20);
 }
 
 bool decode_progress(const std::string& ident, uint64_t& done, uint64_t& total) {

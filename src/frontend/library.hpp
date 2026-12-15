@@ -9,7 +9,7 @@
 // searched.  XISO images (.iso / .xiso holding an XDVDFS volume) are listed
 // beside the XBEs, named from the default.xbe inside.  Archives (vfs.hpp:
 // zip, 7z, rar, tar...) list each disc image and game folder in them, also
-// in nested archives (vfs::find_mountables), as VFS paths ("a.7z!/b.iso");
+// in nested archives (vfs::find_launch_files), as VFS paths ("a.7z!/b.iso");
 // what an archive held is cached by its path, size and time
 // (vfs::cache_dir()/library.tsv, written after each archive, so that an
 // interrupted scan keeps what it read).  Hidden directories are skipped.

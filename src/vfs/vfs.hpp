@@ -112,14 +112,26 @@ std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Ac
 // apart), outside archives, or for what cannot be resolved.
 uint64_t decode_distance(const std::string& path);
 
+// ---- Launch files ----
+// The titles in an archive (`archive` names the archive file or a folder
+// in one), by the launch rules the systems registered (format_registry.hpp),
+// then the same inside nested archives, to `max_depth` levels.  `listing`
+// adds the rules' LAUNCH_LOOSE files (title libraries).  VFS paths.
+std::vector<std::string> find_launch_files(const std::string& archive, int max_depth = 4,
+                                           Access access = Access::Random, bool listing = false);
+// The file a title starts: the title itself when a launch rule names it
+// (an executable, a disc image), else the folder rules' file in it
+// ("a.7z!/Game" -> "a.7z!/Game/default.xbe").
+std::string launch_file(const std::string& title);
+
 // ---- Unpacking ----
 // Decode every file of a game in an archive into the cache (Access::Random)
 // in one pass: `path` is a folder or an archive's root (all files below
-// it), one member (a disc image) or the archive file (the disc open_disc
-// boots in it).  A solid archive otherwise decodes from
+// it), one member (a disc image) or the archive file (its first title,
+// find_launch_files).  A solid archive otherwise decodes from
 // its start again for each large member read later (a game's level files),
 // which stalls the title for as long.  Blocks until the file the boot reads
-// first is decoded (the folder's default.xbe; the image itself), failed,
+// first is decoded (launch_file: the folder's default.xbe; the image itself), failed,
 // or `cancel` is set (checked between members); the other files go on
 // decoding in the background (a below-normal priority thread) for as long
 // as `keep` holds them open, and a read of one not decoded yet waits for
@@ -133,9 +145,9 @@ struct UnpackStatus {
 };
 bool unpack(const std::string& path, UnpackStatus& status, std::string& err);
 // Whether `path` (a title in an archive: a disc image, a folder, its
-// default.xbe; an archive file: the disc open_disc boots in it, as for
-// unpack) is worth unpacking before its boot: a disc image, or a
-// default.xbe more than 32 MiB into a solid stream.
+// launch file; an archive file: its first title, as for unpack) is worth
+// unpacking before its boot: a disc image, or a launch file more than
+// 32 MiB into a solid stream.
 bool needs_unpack(const std::string& path);
 // How far the decoder of the archive `ident` has read the archive file:
 // bytes read and its size.  False if it has not started.

@@ -11,12 +11,14 @@ namespace vfs {
 // The VFS's own formats, each registered next to its code.
 void register_archive_formats(FormatRegistry& r);      // archive.cpp
 void register_image_formats(FormatRegistry& r);        // compressed_image.cpp
+void register_disc_launch_rules(FormatRegistry& r);    // disc.cpp
 
 FormatRegistry& FormatRegistry::instance() {
     static FormatRegistry r = [] {
         FormatRegistry reg;
         register_image_formats(reg);
         register_archive_formats(reg);
+        register_disc_launch_rules(reg);
         return reg;
     }();
     return r;
@@ -27,6 +29,12 @@ void FormatRegistry::register_format(const format_descriptor_t* d) {
     formats_.push_back(d);
     for (const char* const* e = d->extensions; e && *e; ++e)
         if (std::string_view(*e).find('.', 1) != std::string_view::npos) compound_.emplace_back(*e);
+}
+
+void FormatRegistry::register_launch_rules(const launch_rule_t* rules, size_t count) {
+    if (std::find(launch_tables_.begin(), launch_tables_.end(), rules) != launch_tables_.end()) return;
+    launch_tables_.push_back(rules);
+    launch_rules_.insert(launch_rules_.end(), rules, rules + count);
 }
 
 const format_descriptor_t* FormatRegistry::find_by_extension(std::string_view ext) const {

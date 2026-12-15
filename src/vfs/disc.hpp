@@ -5,7 +5,8 @@
 //   - a disc image file: XISO, a full dump (XDVDFS after the video
 //     partition), or any other ISO (read raw);
 //   - an archive (nested to any depth): the disc image or the game folder in
-//     it, found as find_mountables() says;
+//     it, found by the launch rules
+//     (vfs::find_launch_files);
 //   - a folder with an Xbox game's files, on the host or in an archive: an
 //     XDVDFS image is built for it (build_xdvdfs), its files read in place.
 // ---------------------------------------------------------------------------
@@ -44,15 +45,8 @@ struct Disc {
 // The disc `path` names.  False with `err` if there is none.
 bool open_disc(const std::string& path, Disc& out, std::string& err, Access access = Access::Random);
 
-// Discs in an archive (`archive` names the archive file or a folder in
-// one), in this order: the archive's own folder if it holds default.xbe;
-// disc images (.iso / .xiso, XDVDFS first, by name); folders holding a
-// default.xbe (shallowest first); with `loose_xbes`, the other XBEs, in
-// folders without a default.xbe (the title library lists those, as it
-// does on the host); disc images without XDVDFS; then the same inside
-// nested archives, to `max_depth` levels.  VFS paths.
-std::vector<std::string> find_mountables(const std::string& archive, int max_depth = 4,
-                                         Access access = Access::Random, bool loose_xbes = false);
+// The discs in an archive are vfs::find_launch_files' titles, by the
+// launch rules disc.cpp registers (register_disc_launch_rules).
 
 // The XDVDFS volume base in `f` (0 for an XISO, the game partition of a
 // full dump), if there is one, by the disc layouts.
