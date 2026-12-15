@@ -560,9 +560,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
-    // r / q is r times 1 / q rounded toward zero (nv_rcp_rz).
-    float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * nv_rcp_rz(tc.w) : tc.z;
-    g_tex.shadow_r = mode == 2u ? clamp(rq, 0.0, dmax) : 0.0;
+    // r / q is r times 1 / q rounded toward zero (nv_rcp_rz): computed for
+    // PROJECT3D only, the one mode that takes it (and not in a shader without
+    // depth textures, where nothing reads the reference).
+    g_tex.shadow_r = 0.0;
+    if (TK_HAS_DEPTH && mode == 2u) {
+        float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * nv_rcp_rz(tc.w) : tc.z;
+        g_tex.shadow_r = clamp(rq, 0.0, dmax);
+    }
     // Outside a depth map the border colour's low 24 (Z24) or 16 (Z16) bits
     // are the depth, compared as a texel's: border 0 and 80000000 read 0,
     // FFFFFFFF and 00FFFFFF the greatest depth (Emusyne hardware research,
@@ -1265,7 +1270,9 @@ vec4 logic_op(vec4 s, vec4 d, uint fmt) {
     return r;
 }
 
-void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_test,
+// sp: the pixel in surface samples (main(): p / scale), for the occlusion
+// count and the dither, so that nothing is divided inside the interlock.
+void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bool depth_test,
                 bool stencil_test, uint control0) {
     if (live && (depth_test || stencil_test)) {
         uint word = imageLoad(zt, p).r;
@@ -1299,7 +1306,7 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
     // render target's pixel of it at the top left of its scale × scale
     // block, so that it counts once whatever the render scale).
     if (rk(RK_ZPASS_COUNT) && live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
-        p.x % int(max(scale, 1u)) == 0 && p.y % int(max(scale, 1u)) == 0)
+        all(equal(sp * max(scale, 1u), uvec2(p))))
         atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
     if (live) {
         uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
@@ -1318,8 +1325,7 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
                             dst, blend_factor(ds(g_draw, 14u), color, dst, k));
             }
-            src = surface_quantize(src, sfmt, uvec2(p) / max(scale, 1u),
-                                   vs_read(NV097_SET_DITHER_ENABLE) != 0u);
+            src = surface_quantize(src, sfmt, sp, vs_read(NV097_SET_DITHER_ENABLE) != 0u);
             if (logic) src = logic_op(src, dst, sfmt);
             vec4 o = mix(dst, src, vec4(wm));
             if (no_alpha) o.a = 1.0;                // drawn
@@ -1694,7 +1700,7 @@ void main() {
     if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
-    raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
+    raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0);
     endInvocationInterlockARB();
 #else
     // Only fragments still alive touch the targets, and no helper
@@ -1709,7 +1715,7 @@ void main() {
             bool got = (imageAtomicOr(lk, lp, bit) & bit) == 0u;
             if (got || spin >= SPIN_LIMIT) {
                 memoryBarrierImage();
-                raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
+                raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0);
                 memoryBarrierImage();
                 if (got) imageAtomicAnd(lk, lp, ~bit);
                 break;
