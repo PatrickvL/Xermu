@@ -390,9 +390,15 @@ void main() {
     bool psmooth = prim >= 5u && !fill_line && !fill_point &&
                    vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u &&
                    (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
+    // Cylinder wrap of u (SET_TEXTURE_ADDRESS bit 4; stage t's in bit t
+    // here): a triangle's u takes the short way around, so every vertex
+    // needs the other two (see where the texture outputs are written).
+    uint cyl_bits = 0u;
+    if (prim >= 5u && !fill_line && !fill_point)
+        for (uint t = 0u; t < 4u; t++) cyl_bits |= ((dext(draw, EXT_TEX_ADDRESS + t) >> 4u) & 1u) << t;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
-    if ((near_far || wslope || zslope || psmooth) && prim >= 5u && !fill_line && !fill_point) {
+    if ((near_far || wslope || zslope || psmooth || cyl_bits != 0u) && prim >= 5u && !fill_line && !fill_point) {
         tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
         tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
         extra = 2u;
@@ -407,6 +413,7 @@ void main() {
     vec4 ps_r0[9], ps_r1[9];   // the other two vertices' attributes (ps_pack)
     vec3 ps_iw = vec3(0.0);    // the grown vertex's attribute weights of own, tri0, tri1
     float ps_isum = 0.0;
+    vec4 cyl_u0 = vec4(0.0), cyl_u1 = vec4(0.0);   // tri0's, tri1's u of each stage
     [[dont_unroll]] for (uint ii = 0u; ii < iters + extra; ii++) {
         uint i = ii - min(ii, extra);
         uint sv = ii < extra ? (ii == 0u ? tri0 : tri1)
@@ -418,6 +425,10 @@ void main() {
         corner2 = other;
         other = screen;
         screen = TRANSFORM_VERTEX(draw, sv);
+        if (cyl_bits != 0u && ii < 2u) {
+            vec4 u = vec4(o_regs[9].x, o_regs[10].x, o_regs[11].x, o_regs[12].x);
+            if (ii == 0u) cyl_u0 = u; else cyl_u1 = u;
+        }
         if (psmooth && ii < 2u) {   // tri0's, tri1's attributes (see the polygon smoothing below)
             vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
             SPECULAR_OUTPUTS(program);
@@ -690,6 +701,20 @@ void main() {
     // a huge distance (FogGen_VS-*-radial: fully fogged in every mode).
     bool radial_program = program && vs_read(NV097_SET_FOG_GEN_MODE) == 1u;
     v_fog    = fog_output(radial_program ? uintBitsToFloat(0x7F7FFFFFu) : o_regs[5].x);
+    // Cylinder wrap (Emusyne hardware research, raddad772: probe tx_wrap
+    // "cylinder on ends E"; TextureWrapMode CylinderWrapping): a vertex's u
+    // more than 1/2 below the triangle's largest gains 1, so the triangle
+    // interpolates across the wrap (.9 to .1 runs .9 to 1.1; .7 to .3 and
+    // .9 to 1.1 stay; .5 to 1.5 is 1.5 throughout).  Independent of the
+    // vertex order, so a quad's two triangles agree on their shared edge.
+    // v's bit (12) changes nothing with v mirrored (CylinderWrapping); v
+    // repeated and r, q untested, so not applied.
+    if (cyl_bits != 0u && extra == 2u) {
+        [[unroll]] for (uint t = 0u; t < 4u; t++) {
+            float u = o_regs[9u + t].x, m = max(u, max(cyl_u0[t], cyl_u1[t]));
+            if ((cyl_bits & (1u << t)) != 0u && u < m - 0.5) o_regs[9u + t].x = u + 1.0;
+        }
+    }
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
     v_tex2   = o_regs[11];
