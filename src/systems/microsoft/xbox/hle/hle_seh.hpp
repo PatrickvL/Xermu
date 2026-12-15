@@ -176,24 +176,32 @@ inline void rtl_capture_context(Executor& exec) {
 }
 
 // The return addresses of the calls on the stack, innermost first, from a
-// kernel call's stub: the call's own return address ([ESP]), then each EBP
-// frame's ([EBP + 4]) while the frames lie inside the thread's stack (the
-// TIB's StackLimit and StackBase at FS:8 and FS:4) and go up.  At most
-// `max` (RtlWalkFrameChain; RtlCaptureStackBackTrace takes a slice).
+// kernel call's stub, as oxkrnl's RtlWalkFrameChain walks them: the call's
+// own return address ([ESP], with EBP as the frame above it), then each EBP
+// frame's ([EBP + 4]), inside the thread's stack (the TIB's StackBase at
+// FS:4).  A frame is taken only when its saved EBP leads further up the
+// stack, so the walk ends without the frame whose saved EBP is the 0 a
+// thread starts with: a console's walk stops in the title's outermost
+// function (xbox_kernel_test_suite pull request 75, hardware log).  A
+// return address inside the stack or below 64 KiB also ends it.
+// At most `max` (RtlWalkFrameChain; RtlCaptureStackBackTrace takes a slice).
 inline uint32_t hle_walk_frames(Executor& exec, uint32_t* out, uint32_t max) {
     GuestMem mem = guest_mem(exec);
-    if (!max) return 0;
-    uint32_t n = 0;
-    if (const uint32_t ret = mem.rd32(exec.ctx.gp[GP_ESP])) out[n++] = ret;
     const uint32_t fs = exec.ctx.fs_base;
-    const uint32_t base = fs ? mem.rd32(fs + 4) : 0, limit = fs ? mem.rd32(fs + 8) : 0;
-    uint32_t ebp = exec.ctx.gp[GP_EBP];
-    while (n < max && base && ebp >= limit && ebp + 8 <= base && !(ebp & 3)) {
-        const uint32_t ret = mem.rd32(ebp + 4), next = mem.rd32(ebp);
-        if (!ret) break;
+    const uint32_t end = fs ? mem.rd32(fs + 4) : 0;
+    uint32_t fp = exec.ctx.gp[GP_ESP] - 4;   // as if the stub had pushed EBP
+    if (!end || fp >= end) return 0;
+    uint32_t next = exec.ctx.gp[GP_EBP], ret = mem.rd32(fp + 4);
+    const uint32_t start = fp;
+    uint32_t n = 0;
+    while (n < max) {
+        if (!(fp < next && next < end)) break;
+        if ((start < ret && ret < end) || ret < 0x10000u) break;
         out[n++] = ret;
-        if (next <= ebp) break;
-        ebp = next;
+        fp = next;
+        if (fp >= end || end - fp < 8) break;
+        next = mem.rd32(fp);
+        ret = mem.rd32(fp + 4);
     }
     return n;
 }

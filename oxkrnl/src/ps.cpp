@@ -6,6 +6,10 @@
 #include "ob.h"
 #include "ps.h"
 
+// swap.S: SystemRoutine(StartRoutine, StartContext), else
+// StartRoutine(StartContext), with EBP = 0 as the frame walk's end.
+extern "C" void XKCDECL xk_call_thread_routine(void* system_routine, void* start_routine, void* start_context);
+
 namespace {
 
 constexpr KPRIORITY NORMAL_PRIORITY = 8;
@@ -17,10 +21,7 @@ struct TlsTemplate {
 } g_tls;
 
 void ps_thread_start(void* start_routine, void* start_context, void* system_routine) {
-    if (system_routine)
-        reinterpret_cast<void(XBOXAPI*)(void*, void*)>(system_routine)(start_routine, start_context);
-    else
-        reinterpret_cast<void(XBOXAPI*)(void*)>(start_routine)(start_context);
+    xk_call_thread_routine(system_routine, start_routine, start_context);
     PsTerminateSystemThread(X_STATUS_SUCCESS);
 }
 

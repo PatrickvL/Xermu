@@ -24,6 +24,15 @@
 // Cxbx-Reloaded and ReactOS); see oxkrnl/NOTICE.  The __try/__except around
 // the walk is gone (no compiler SEH here): the walk stays inside the thread's
 // stack, so it reads only mapped memory.
+//
+// A frame whose saved frame pointer does not lead further up the stack ends
+// the walk without its return address being taken (ReactOS takes that last
+// one).  The outermost frame of a thread, whose saved EBP is the 0 the
+// thread starts with (xk_call_thread_routine), is thus left out: a console's
+// walk stops in the title's outermost function, as the hardware log of the
+// suite's RtlWalkFrameChain test shows (xbox_kernel_test_suite pull request
+// 75: 10 frames, the last a return into the title's thread start routine,
+// none into the kernel).
 
 #include "ke.h"
 
@@ -62,7 +71,6 @@ extern "C" ULONG XBOXAPI RtlWalkFrameChain
 
 	ULONG i = 0;
 	/* Loop the frames */
-	BOOLEAN StopSearch = FALSE;
 	for (i = 0; i < Count; i++) {
 		/*
 		 * Leave if we're past the stack,
@@ -86,10 +94,9 @@ extern "C" ULONG XBOXAPI RtlWalkFrameChain
 			break;
 		}
 
-		/* Check if the new pointer is above the old one and past the end */
+		/* The new pointer must be above the old one and below the end */
 		if (!((Stack < NewStack) && (NewStack < StackEnd))) {
-			/* Stop searching after this entry */
-			StopSearch = TRUE;
+			break;
 		}
 
 		/* Also make sure that the EIP isn't a stack address */
@@ -99,13 +106,6 @@ extern "C" ULONG XBOXAPI RtlWalkFrameChain
 
 		/* Save this frame */
 		Callers[i] = reinterpret_cast<PVOID>(Eip);
-
-		/* Check if we should continue */
-		if (StopSearch) {
-			/* Return the next index */
-			i++;
-			break;
-		}
 
 		/* Move to the next stack */
 		Stack = NewStack;
