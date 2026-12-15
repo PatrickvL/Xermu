@@ -270,6 +270,10 @@ effect on the suites they touch in their commit messages, for example:
 Speed-only changes (fragment-shader variants, the pre-transform pass, host
 images) were checked to change no page in either direction.
 
+All 115 suites, measured on 2026-12-15 (main 1df399f to 5e8dde5): 3833 of 3953
+images bit-exact (96.96 %), 119 differ, 1 missing; 86 suites match fully (on
+2026-12-11: 3797, 96.05 %, 79 suites).
+
 Beyond the golden images, the renderer and the NV2A's registers are checked
 against values read on a console:
 
@@ -283,7 +287,10 @@ against values read on a console:
   point sprite r coordinate, and the CPU's CPUID and CR0.ET.
 - abaire's **nxdk_low_level_nv2a_tests** (public domain) check registers
   rather than images: PGRAPH RDI, M2MF strides and notifiers, the PTIMER
-  alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1.
+  alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1. On
+  2026-12-15, 70 of 78 pass with either push buffer parser; the misses are
+  two PTIMER alarm tests and six vertex-shader tests (RCP, RCC and RSQ 1 ulp
+  high, three knock-on failures).
 - Questions only hardware can answer are written as new nxdk_pgraph_tests
   and run on a console ([nv2a-xemu-lessons.md](nv2a-xemu-lessons.md)).
   The anti-aliased sample points come from the Smoothing_control hardware

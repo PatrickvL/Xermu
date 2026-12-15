@@ -32,6 +32,11 @@ Two public-key tests need the retail XBE public key, found at run time in a
 BIOS image you supply (`XERMU_TEST_KERNEL_SUITE_BIOS`); without one they are
 reported as skipped.
 
+Measured on 2026-12-15 (main 1df399f to 5e8dde5), expanded suite, no retail
+key: HLE and oxkrnl both pass 332, 1 fails (319 RtlWalkFrameChain walks 11
+frames where 8 are expected), 2 skip for the missing key and 43 are skipped by
+the suite itself.
+
 ## HLE kernel
 
 `src/systems/microsoft/xbox/hle/`: the XBE loader points each kernel thunk at a stub that

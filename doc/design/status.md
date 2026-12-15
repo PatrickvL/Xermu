@@ -22,6 +22,11 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
 - Kernel test suite minimum pass counts enforced by ctest: HLE 85 of 87 and
   331 of 378 (expanded suite); oxkrnl 84 of 87 and 332 of 378
   ([kernels.md](kernels.md#measured-against-the-kernel-test-suite)).
+- Expanded suite measured on 2026-12-15 (main 1df399f to 5e8dde5, no retail
+  key): HLE and oxkrnl both pass 332 of 378, 1 fails, 2 skip for the missing
+  key and 43 are skipped by the suite itself. HLE measured 332, ctest minimum
+  331 (IoQueueThreadIrp, test 077, now passes). The failure on both is 319
+  RtlWalkFrameChain: 11 frames where 8 are expected.
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-01: Halo reaches its
   first level, Blowout its mission select (dc8ba82, [oxkrnl.md](oxkrnl.md#games-under-the-kernel)).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-14 (120 guest
@@ -47,6 +52,19 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
 - The surface store writes back only rows that fragments reached (b0b491c):
   on the Dolphin sample its GPU time fell by about 40 % (normalised for the
   GPU clock), golden results unchanged.
+- nxdk_pgraph_tests, all 115 suites, measured on 2026-12-15 (main 1df399f to
+  5e8dde5): 3833 of 3953 images bit-exact (96.96 %), 119 differ, 1 missing; 86
+  suites match fully. On 2026-12-11: 3797 (96.05 %), 79 suites fully. Newly
+  full since: Volume_texture, TextureWrapMode, Surface_format, Stipple_tests,
+  Fog_eye_space_W, Attrib_setter, Antialiasing_tests; W_param 19 → 7
+  differing, W_buffering 63 → 53, Texture_anisotropy 3 → 2.
+- nxdk_low_level_nv2a_tests on 2026-12-15: 70 of 78 pass, with the CPU and
+  with the GPU push buffer parser (m2mf 19/19, pfifo 5/5, pgraph_ctx_switch
+  1/1, ptimer_alarm 14/16, vsh 31/37). PTIMER: the alarm flag does not latch
+  in INTR_0, and writing 0 clears the pending bit. Vertex shader: RCP, RCC
+  and RSQ are 1 ulp high, and three more tests fail as knock-on effects. The
+  investigatory clock, pfifo_cache1 and xemu_guest_info builds are not
+  counted.
 - Golden-image results per fix: see [nv2a-renderer.md](nv2a-renderer.md#checking-accuracy).
 
 ## APU

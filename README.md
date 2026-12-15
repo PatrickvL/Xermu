@@ -41,6 +41,9 @@ kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
   Method and pusher errors, vertex decoding, pixel conversions, sample
   points and polygon offset were corrected against results measured on a
   console.
+- **Accuracy, measured 2026-12-15:** 3833 of 3953 nxdk_pgraph_tests images
+  bit-exact (96.96 %, 86 of 115 suites fully); 332 of 378 kernel test suite
+  tests under HLE and oxkrnl alike; 70 of 78 nxdk_low_level_nv2a_tests.
 - **Media:** game folders, Xbox disc images and archives, streamed.
 - **Frontend:** a title library, one settings panel, rebindable keyboard,
   mouse and gamepad input, console controls (eject, discs, power), video
