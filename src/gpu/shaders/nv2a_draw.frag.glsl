@@ -259,6 +259,7 @@ int address(int c, int size, uint mode) {
 // exact half up.  sample_level() then returns S itself (exact as a float,
 // S < 2^24).
 bool g_tex_isum = false;
+bool g_tex_vseq = false;   // the volume filter's three rounded steps (sample_level())
 // Specialization constant 21 (the renderer's XERMU_VK_ISUM_BYTES, default
 // on): the integer filter sums the texels' bytes as decoded (fetch()'s
 // want_bytes), not their float values rounded back to bytes.
@@ -314,7 +315,14 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
     uint corners = conv != 0u ? 9u : !linear ? 1u : TK_HAS_FILT_GENERIC && vol && s.z > 1u ? 8u : 4u;
     bool isum = g_tex_isum && corners == 4u;
-    bool bytes_sum = OPT_ISUM_BYTES && isum;
+    // An unsigned 8-bit colour volume filters in three steps, each rounded
+    // to 8 bits (an exact half up): the x pairs, then y, then z (probe
+    // tx_volume's 4x4x4 noise: 5 of 500 bytes off by 1, against 110 for one
+    // rounding of the exact trilinear sum; all 5 at x = y = .5, unexplained).
+    // r sums the y results times their z weights, in bytes.
+    bool seq = g_tex_vseq && corners == 8u;
+    bool bytes_sum = OPT_ISUM_BYTES && (isum || seq);
+    vec4 ax = vec4(0.0), ay = vec4(0.0);
     uvec2 fw = uvec2(f.xy * 256.0);
     uvec4 sum = uvec4(0u);
     vec4 r = vec4(0.0);
@@ -325,18 +333,24 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
         float w = linear ? w3.x * w3.y * (corners == 8u ? w3.z : 1.0) : 1.0;
         if (conv == 2u) w = float((2 - abs(o.x)) * (2 - abs(o.y))) / 16.0;
         else if (conv != 0u) w = o == ivec3(0) ? 0.5 : o.x != 0 && o.y >= 0 ? 0.125 : 0.0;
-        if (w == 0.0) continue;
+        if (w == 0.0 && !seq) continue;
         ivec3 i = i0 + o;
         ivec3 a = ivec3(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y),
                         vol ? address(i.z, is.z, modes.z) : 0);
         vec4 t = g_tex.border_color;
         uvec4 tb = g_tex.border_bytes;
-        if (!any(lessThan(a, ivec3(0)))) t = fetch(base, uint(a.x), uint(a.y), uint(a.z), ss, bytes_sum, tb);
-        if (isum) sum += (o.x != 0 ? fw.x : 256u - fw.x) * (o.y != 0 ? fw.y : 256u - fw.y) *
+        if (w != 0.0 && !any(lessThan(a, ivec3(0)))) t = fetch(base, uint(a.x), uint(a.y), uint(a.z), ss, bytes_sum, tb);
+        if (seq) {
+            vec4 b = w == 0.0 ? vec4(0.0) : bytes_sum ? vec4(tb) : round(t * 255.0);
+            if (o.x == 0) { ax = b * w3.x; continue; }
+            vec4 vx = floor(ax + b * w3.x + 0.5);
+            if (o.y == 0) { ay = vx * w3.y; continue; }
+            r += floor(ay + vx * w3.y + 0.5) * w3.z;
+        } else if (isum) sum += (o.x != 0 ? fw.x : 256u - fw.x) * (o.y != 0 ? fw.y : 256u - fw.y) *
                          (bytes_sum ? tb : uvec4(round(t * 255.0)));
         else r += w * t;
     }
-    return isum ? vec4(sum) : r;
+    return isum ? vec4(sum) : seq ? r / 255.0 : r;
 }
 
 #ifdef NV2A_HOST_IMAGES
@@ -669,6 +683,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (!TK_HAS_LEVELS2) { nlev = 1u; l1 = l0; lf = 0.0; }
     g_tex_isum = linear && conv == 0u &&
                  (host || (dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u && g_tex.d.dims != 3u));
+    g_tex_vseq = linear && conv == 0u && !host && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
+                 g_tex.d.dims == 3u;
     // (A host image stage: the same arithmetic as the integer filter below,
     // g_tex_isum = linear for its states.)
     vec4 r = vec4(0.0);
