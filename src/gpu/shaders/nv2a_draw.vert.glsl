@@ -18,7 +18,6 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "nv2a_common.glsl"
-#define NV2A_CONVERT_NO_TEXEL   // (nv_colour8() only)
 #include "nv2a_convert.glsl"
 
 layout(push_constant) uniform PushConstants {

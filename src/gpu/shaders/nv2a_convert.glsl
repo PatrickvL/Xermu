@@ -1,12 +1,32 @@
 // ---------------------------------------------------------------------------
 // nv2a_convert.glsl — fixed-point conversions of the pixel pipeline that the
-// hardware does differently from round-to-nearest.  One source: the draw
-// fragment shader and, as C++, test_nv2a_convert.
+// hardware does differently from round-to-nearest, and nv_u8().  One source: the draw
+// shaders, the texel decode (nv2a_texel.glsl) and, as C++, the texel decode's
+// mirror and test_nv2a_convert.
 //
 // Hardware results: the Emusyne hardware probe (Emusyne hardware research,
 // raddad772, CC-BY-4.0; github.com/raddad772/emusyne-hw-research, xbox/
 // reference/*.txt and HARDWARE_NOTES.md).
 // ---------------------------------------------------------------------------
+
+// A byte v as the float v / 255 (the texel decode's channels, nv2a_texdecode.glsl,
+// and the conversions below).
+float nv_u8(uint v) {
+    // v / 255 rounded to nearest even, integers only (no device float mode
+    // matters): v / 255 = 0.vvvv... in binary (v repeated every 8 bits).
+    // 32 bits of the repetition shifted so the leading one is bit 31 still
+    // hold 25 valid bits (24 significant + rounding bit); the infinite tail
+    // always holds a one bit, so ties cannot occur.
+    v &= 0xFFu;
+    // (No early return for 0: findMSB(0) is -1, the shift 8, and the bits
+    // computed for it are not used.)
+    int  p = findMSB(v);                         // 0..7
+    uint w = (v * 0x01010101u) << (7 - p);       // leading one at bit 31
+    // The mantissa's leading one (bit 23) is added into the exponent field,
+    // hence 118 = 127 - 8 - 1.  A rounding carry (only v = 255) bumps the
+    // exponent the same way, giving exactly 1.0.
+    return uintBitsToFloat(v == 0u ? 0u : (uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
+}
 
 // A PASS_THROUGH texture coordinate in [0, 1] becomes an 8-bit channel as
 // floor(255 x + 63/1024), not round(255 x): 0.25 stores 3F, 0.75 BF (probe
@@ -26,14 +46,10 @@ float nv_float_to_u8(float x) {
 // the sum, B = 1/2).  As B it keeps the full sum (nxdk_pgraph_tests
 // Combiner SpecularR0SumFlags: 0.5 x (1 + 1) reads 254), and as D the
 // output saturates (px_c1_final f.sum.00).
-// (nv_u8(), nv2a_texdecode.glsl: the low byte, exactly n / 255.  Not in
-// the vertex shader, which includes this file for nv_colour8() and has no
-// texel decode.)
-#ifndef NV2A_CONVERT_NO_TEXEL
+// (nv_u8(): the low byte, exactly n / 255.)
 float nv_final_sum_as_a(float s) {
     return nv_u8(uint(floor(clamp(s, 0.0f, 2.0f) * 255.0f + 0.5f)));
 }
-#endif
 
 // MUX_SELECT_LSB: bit 0 of R0's alpha byte, a negative alpha as its two's
 // complement byte: -k / 255 selects as k does (probe px_c5 "mux lsb rgb

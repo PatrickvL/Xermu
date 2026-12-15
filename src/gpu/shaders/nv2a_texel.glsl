@@ -63,6 +63,7 @@ const float ZETA_F16_MAX = 511.9375, ZETA_F24_MAX = 1.0e30;
 // The layout and the colour / DXT / YUV decode: nv2a_texdecode.glsl (also
 // compiled as C++: the texture cache's host layout, test_nv2a_texdecode).  Here: the stage state, the depth
 // formats and the cache's arena reads.
+#include "nv2a_convert.glsl"   // (nv_u8())
 #include "nv2a_texdecode.glsl"
 
 // ===================== Stage classes =======================================

@@ -6,11 +6,11 @@
 #include <cmath>
 #include <cstdio>
 
-#include "gpu/nv2a_texdecode_cpp.hpp"
+#include "gpu/nv2a_glsl_cpp.hpp"
 
 namespace systems::inline microsoft::xbox {
 namespace glsl {
-struct Convert : TexDecode {   // (nv_u8())
+struct Convert {
 #include "gpu/shaders/nv2a_convert.glsl"
 };
 } // namespace glsl

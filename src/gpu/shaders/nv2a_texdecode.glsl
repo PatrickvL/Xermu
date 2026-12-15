@@ -23,22 +23,7 @@ uint nv_ram16(uint a) { return (ram_read32(a) >> ((a & 2u) * 8u)) & 0xFFFFu; }
 uint nv_expand5(uint v) { return (v << 3) | (v >> 2); }
 uint nv_expand6(uint v) { return (v << 2) | (v >> 4); }
 uint nv_expand4(uint v) { return (v << 4) | v; }
-float nv_u8(uint v) {
-    // v / 255 rounded to nearest even, integers only (no device float mode
-    // matters): v / 255 = 0.vvvv... in binary (v repeated every 8 bits).
-    // 32 bits of the repetition shifted so the leading one is bit 31 still
-    // hold 25 valid bits (24 significant + rounding bit); the infinite tail
-    // always holds a one bit, so ties cannot occur.
-    v &= 0xFFu;
-    // (No early return for 0: findMSB(0) is -1, the shift 8, and the bits
-    // computed for it are not used.)
-    int  p = findMSB(v);                         // 0..7
-    uint w = (v * 0x01010101u) << (7 - p);       // leading one at bit 31
-    // The mantissa's leading one (bit 23) is added into the exponent field,
-    // hence 118 = 127 - 8 - 1.  A rounding carry (only v = 255) bumps the
-    // exponent the same way, giving exactly 1.0.
-    return uintBitsToFloat(v == 0u ? 0u : (uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
-}
+// (nv_u8(): nv2a_convert.glsl, which every includer takes before this file.)
 vec4 nv_rgba8(uint r, uint g, uint b, uint a) { return vec4(nv_u8(r), nv_u8(g), nv_u8(b), nv_u8(a)); }
 
 // ===================== Formats and layout ==================================

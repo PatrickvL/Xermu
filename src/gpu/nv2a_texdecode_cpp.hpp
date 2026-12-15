@@ -35,6 +35,7 @@ struct TexDecode {
     TexDecode(const void* r, uint bytes) : ram(static_cast<const uint*>(r)), ram_mask(bytes - 1u) {}
     uint ram_read32(uint addr) const { return ram ? ram[(addr & ram_mask) >> 2] : 0u; }
 
+#include "shaders/nv2a_convert.glsl"   // (nv_u8())
 #include "shaders/nv2a_texdecode.glsl"
 };
 

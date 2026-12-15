@@ -113,7 +113,6 @@ vec4 unpack_color(uint c) {
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
 #include "nv2a_dither.glsl"
-#include "nv2a_convert.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
