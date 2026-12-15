@@ -189,16 +189,25 @@ vec4 fog_output(float d) {
 }
 
 // The polygon offset slope with w-buffering, constant per triangle: the
-// w gradient at a reference point near where the rasteriser starts the
-// triangle, w(R)^2 * max(|d(1/w)/dx|, |d(1/w)/dy|) (1/w is linear in
-// screen space).  R is the lower right corner of the triangle's first
-// pixel: the first row of pixel centres it covers inside window clip
-// rectangle 0, at the end of that row nearer the top vertex.  (Golden:
-// W buffering *_ZS1 print Z = w + 65536 * slope; RoofQuad / WallQuad's two
-// triangles give 6466 and 44202 / 199543, i.e. w at R = (151, 367) and
-// (637, 1), to a few units in 2^16.)  p: screen positions, w: their w.
-// The differences of 1/w are taken as (w0 - wi) / (w0 wi), which keeps
-// them for large, nearly equal w (LargeZ: w 16777046 and 16777047).
+// change of w between two neighbouring pixel centres at a reference pixel
+// R, in x and in y, the larger one.  (W buffering TriH / TriV / Floor /
+// Roof / Wall / Clip*, OffsetRef_*: every documented value to within 1.)
+//  * Row: s = the row of the triangle's top (clipped to window clip
+//    rectangle 0), floor(top - 0.5).  Rows 4 * floor(s / 4) + 2 and the one
+//    below, when s is at or below the clip's top edge; above it, a clip
+//    edge at row 0 takes rows 0 and 1, any other edge c the rows
+//    4 * floor(c / 4) + 2 and below (TriH, OffsetRef_ClipTop*, ClipF).
+//  * Column: on the first row of pixel centres, at the end nearer the top
+//    vertex.  The left end: a window clip edge c left of the triangle,
+//    2 * floor(c / 2) (OffsetRef_ClipLeft*, ClipW); else 4 * floor(L / 4)
+//    + 2, L its first pixel (TriV).  The right end, R its last pixel:
+//    2 * floor(R / 2) (WallQuad's right triangle).
+//  * A change in x where w falls to the right is scaled by 60152 / 65536
+//    (fitted, not derived: TriV and OffsetRef_ClipLeft, the only cases
+//    with w falling in x; rising w in x, WallQuad, takes it unscaled).
+// The differences of w are taken as d(1/w) w(a) w(b), which keeps them for
+// large, nearly equal w (LargeZ: w 16777046 and 16777047).
+// p: screen positions, w: their w.
 float w_offset_slope(vec2 p[3], vec3 w) {
     vec3 q = vec3(0.0, (w.x - w.y) / (w.x * w.y), (w.x - w.z) / (w.x * w.z));   // 1/w - 1/w0
     vec2 e1 = p[1] - p[0], e2 = p[2] - p[0];
@@ -231,28 +240,33 @@ float w_offset_slope(vec2 p[3], vec3 w) {
     }
     float ymin = poly[0].y;
     for (uint i = 1u; i < n; i++) ymin = min(ymin, poly[i].y);
-    float row = ceil(ymin - 0.5), yc = row + 0.5;
-    // The span of that row of centres.
+    float s = floor(ymin - 0.5);
+    float yr = s >= lo.y ? 4.0 * floor(s / 4.0) + 2.0 : lo.y == 0.0 ? 0.0 : 4.0 * floor(lo.y / 4.0) + 2.0;
+    // The span of the triangle on the first row of centres.
+    float yc = max(max(s, lo.y), 0.0) + 0.5;
     float xl = 1e30, xr = -1e30;
-    for (uint i = 0u; i < n; i++) {
-        vec2 a = poly[i], b = poly[(i + 1u) % n];
+    for (uint i = 0u; i < 3u; i++) {
+        vec2 a = p[i], b = p[(i + 1u) % 3u];
         if ((a.y <= yc) != (b.y <= yc)) {
             float x = mix(a.x, b.x, (yc - a.y) / (b.y - a.y));
             xl = min(xl, x); xr = max(xr, x);
         }
     }
     if (xl > xr) {
-        for (uint i = 0u; i < n; i++) if (poly[i].y == ymin) { xl = poly[i].x; xr = xl; }
+        for (uint i = 0u; i < n; i++) if (poly[i].y == ymin) { xl = min(xl, poly[i].x); xr = max(xr, poly[i].x); }
     }
-    float pl = ceil(xl - 0.5), pr = max(ceil(xr - 0.5) - 1.0, pl);
+    float l0 = ceil(xl - 0.5), pl = max(l0, lo.x), pr = min(ceil(xr - 0.5) - 1.0, hi.x - 1.0);
     uint t = p[1].y < p[0].y || (p[1].y == p[0].y && p[1].x < p[0].x) ? 1u : 0u;
     if (p[2].y < p[t].y || (p[2].y == p[t].y && p[2].x < p[t].x)) t = 2u;
-    float px = abs(p[t].x - (pl + 0.5)) <= abs(p[t].x - (pr + 0.5)) ? pl : pr;
-    float wr = 1.0 / (1.0 / w.x + dot(g, vec2(px + 1.0, row + 1.0) - p[0]));
-    float slope = wr * wr * max(abs(g.x), abs(g.y));
-    return isnan(slope) ? 0.0 : slope;
+    float px = abs(p[t].x - (pl + 0.5)) > abs(p[t].x - (pr + 0.5)) ? 2.0 * floor(pr / 2.0)
+             : lo.x > l0 ? 2.0 * floor(lo.x / 2.0) : 4.0 * floor(pl / 4.0) + 2.0;
+    float qr = 1.0 / w.x + dot(g, vec2(px, yr) + 0.5 - p[0]);
+    float wr = 1.0 / qr;
+    float dx = g.x * wr / (qr + g.x), dy = g.y * wr / (qr + g.y);
+    if (dx > 0.0) dx *= 60152.0 / 65536.0;
+    float slope = max(abs(dx), abs(dy));
+    return isnan(slope) || isinf(slope) ? 0.0 : slope;
 }
-
 
 
 // Points and lines are drawn as quads (two triangles, six list vertices
