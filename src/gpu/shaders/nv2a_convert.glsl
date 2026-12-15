@@ -109,21 +109,16 @@ float nv_rcp_rz(float q) {
     return uintBitsToFloat((floatBitsToUint(q) & 0x80000000u) | (((253u - (b >> 23)) << 23) + (n - 0x800000u)));
 }
 
-// a times b rounded toward zero (fp32).  The product rounded to nearest is
-// stepped one ulp toward zero when that rounding went up: the 48-bit product
-// of the significands (12-bit halves) gives the bits below the kept 24.
+// a times b rounded toward zero (fp32).  The product rounded to nearest, p,
+// is stepped one ulp toward zero when that rounding went up: when p's
+// significand, shifted to the exact product's scale (k = 23..25 bits),
+// exceeds the 48-bit product of a's and b's.  The two differ by less than
+// 2^24, so their difference modulo 2^32 (the low words only) has its sign.
 float nv_mul_rz(float a, float b) {
     float p = a * b, ap = abs(p);
     if (!(ap >= 1.0e-30f && ap <= 1.0e30f && abs(a) >= 1.0e-30f && abs(b) >= 1.0e-30f)) return p;
-    uint ma = (floatBitsToUint(a) & 0x7FFFFFu) | 0x800000u, mb = (floatBitsToUint(b) & 0x7FFFFFu) | 0x800000u;
-    uint ah = ma >> 12, al = ma & 0xFFFu, bh = mb >> 12, bl = mb & 0xFFFu;
-    uint mid = ah * bl + al * bh;                                  // < 2^25
-    uint lo = al * bl + ((mid & 0xFFFu) << 12);                    // < 2^25
-    uint hi = ah * bh + (mid >> 12) + (lo >> 24);                  // product = hi 2^24 + lo
-    lo &= 0xFFFFFFu;
-    bool top = hi >= 0x800000u;                                    // a 48-bit product
-    uint keep = top ? hi : (hi << 1) | (lo >> 23), tail = top ? lo : lo & 0x7FFFFFu;
-    uint hb = top ? 0x800000u : 0x400000u;
-    bool up = tail > hb || (tail == hb && (keep & 1u) != 0u);
-    return up ? uintBitsToFloat(floatBitsToUint(p) - 1u) : p;
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b), up = floatBitsToUint(p);
+    uint ma = (ua & 0x7FFFFFu) | 0x800000u, mb = (ub & 0x7FFFFFu) | 0x800000u, mp = (up & 0x7FFFFFu) | 0x800000u;
+    uint k = ((up >> 23) & 0xFFu) + 150u - ((ua >> 23) & 0xFFu) - ((ub >> 23) & 0xFFu);
+    return int((mp << k) - ma * mb) > 0 ? uintBitsToFloat(up - 1u) : p;
 }

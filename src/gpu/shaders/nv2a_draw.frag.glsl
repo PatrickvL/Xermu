@@ -575,15 +575,17 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // The divide is a multiply by 1 / q, both rounded toward zero: s = q
         // reads just below 1, the texture's last row or column under wrap
         // (Texgen_normal_map ShiftHMinus / ShiftVMinus: t = 0.5 ny / 0.5 ny).
-        if (tc.w != 0.0 && tc.w != 1.0) {
-            float rq = nv_rcp_rz(tc.w);
-            uvw = vec3(nv_mul_rz(tc.x, rq), nv_mul_rz(tc.y, rq), nv_mul_rz(tc.z, rq));
-        }
         // q = 0: s / q is a huge value of s's sign, 0 for s = 0. Clamped it
         // reads an edge (Texgen_with_texture_matrix ObjectLinear_Arbitrary:
         // four quadrants by the signs of s and t); wrapped, a huge float is
         // a whole number and reads texel 0 (Texgen_normal_map MatrixOff).
-        if (tc.w == 0.0) uvw = sign(tc.xyz) * 1.2676506e30; // 2^100
+        if (tc.w != 1.0) {
+            if (tc.w == 0.0) uvw = sign(tc.xyz) * 1.2676506e30; // 2^100
+            else {
+                float rq = nv_rcp_rz(tc.w);
+                uvw = vec3(nv_mul_rz(tc.x, rq), nv_mul_rz(tc.y, rq), nv_mul_rz(tc.z, rq));
+            }
+        }
         // DOT_STR_3D on a cube map: its +X face is read as a 2D texture at
         // ((1 + s) / 2, (1 - t) / 2), whatever r and q (hardware:
         // Dot_STR_3D_cube_q DotSTR3D_CubeQ_PlusX / _MinusX: s = +1 and -1
