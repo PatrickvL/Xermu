@@ -30,24 +30,28 @@ vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v
 // and a denormal result flushes to zero of its sign.  NaN operands reach the
 // NaN canonicalisation after the switch.
 //
-// A power of two gives the exact result.  Otherwise the result is fitted as
-// a 13-bit estimate, the exact value truncated (1/x to 2^-13 for RCP,
-// 1/sqrt(x) for RSQ), then one Newton-Raphson step computed exactly and
-// truncated to 24 bits: y0 (2 - x y0) and y0 (3 - x y0^2) / 2.  The results
-// are mostly one ulp below the exact value truncated (RCP(1 + 2^-23) =
-// 0x3F7FFFFD).  Fitted to nxdk_low_level_nv2a_tests' vsh rounding probes
-// (all RCP / RCC cases, all RSQ cases but 1.25) and to the ILU tables of the
-// Emusyne hardware research (raddad772): 94% of 2655 RCP and 92% of 2647 RSQ
-// values match; the hardware's own estimate table is not known.
+// A power of two gives the exact result.  Otherwise the result is two
+// Newton-Raphson steps from a 7-bit estimate, each computed exactly and then
+// truncated: y0 (2 - x y0) for RCP and y0 (3 - x y0^2) / 2 for RSQ, the first
+// step kept to 13 bits and the second to 24.  The estimate is picked by the
+// top 6 fraction bits (and for RSQ the exponent's parity): the reciprocal
+// (square root) of that interval's midpoint, rounded to 7 bits and at most
+// 127/128.  Both steps land below the exact value, so the results are mostly
+// one ulp below the exact value truncated (RCP(1 + 2^-23) = 0x3F7FFFFD).
 //
-// The mantissa m (24 bits, x = m 2^-23 in [1, 2)): t = floor(2^36 / m),
-// e = 2^36 - m t (< m), and the step's 2^24 y = t 2^11 + floor(t e / 2^25).
+// This structure is fitted, not a documented design: it reproduces every
+// RCP, RCC and RSQ value of nxdk_low_level_nv2a_tests' vsh rounding probes
+// and of the ILU tables of the Emusyne hardware research (raddad772).
+//
+// The mantissa m (24 bits, x = m 2^-23 in [1, 2)), the estimate q 2^-7:
+// t = floor(q (2^31 - m q) / 2^24) is the first step's 2^13 y, e = 2^36 - m t
+// (>= 0, < 2^26), and the second step's 2^24 y = t 2^11 + floor(t e / 2^25).
 uint hw_rcp_mant(uint m) {
-    uint t = uint(68719476736.0f / float(m)) - 1u;   // 2^36 / m, within one
+    uint q = (32768u / (129u + ((m >> 16) & 0x7Eu)) + 1u) >> 1;   // 128 / the midpoint, to nearest
+    uint d = 0x80000000u - m * q;
+    uint t = (q * (d >> 7) + ((q * (d & 0x7Fu)) >> 7)) >> 17;
     uint e = 0u - m * t;                            // 2^36 - m t (mod 2^32)
-    if (e >= m) { e -= m; t += 1u; }
-    if (e >= m) { e -= m; t += 1u; }
-    // t e / 2^25 as (t eh 2^12 + t el) / 2^25, eh and el e's 12-bit halves.
+    // t e / 2^25 as (t eh 2^12 + t el) / 2^25, eh and el e's halves.
     return (t << 11) + ((t * (e >> 12) + ((t * (e & 0xFFFu)) >> 12)) >> 13);
 }
 float hw_rcp1(float x) {
@@ -60,21 +64,27 @@ float hw_rcp1(float x) {
     if (re <= 0) return uintBitsToFloat(s);                                         // denormal result
     return uintBitsToFloat(s | (uint(re) << 23) | (f == 0u ? 0u : hw_rcp_mant(f | 0x800000u) & 0x7FFFFFu));
 }
-// m 2^-23 in [1, 4) (an odd exponent's mantissa doubled): t = floor(2^13 /
-// sqrt(x)) (the largest t with m t^2 <= 2^49), r = 2^49 - m t^2 (< 2^40), and
-// the step's 2^24 y = t 2^11 + floor(t r / 2^39).
+// m 2^-23 in [1, 4) (an odd exponent's mantissa doubled), c / 128 its
+// interval's midpoint.  The estimate q 2^-7 is 1 / sqrt(c / 128) to nearest:
+// the largest q with (2 q - 1)^2 c <= 2^23, which stays within 64..127.
+// t = floor(q (3 2^37 - m q^2) / 2^32) is the first step's 2^13 y,
+// r = 2^49 - m t^2 (>= 0), and the second step's 2^24 y = t 2^11 +
+// floor(t r / 2^39).
 uint hw_rsq_mant(uint m) {
-    uint t = uint(8192.0f * inversesqrt(float(m) * 1.1920929e-7f)) + 2u;   // 2^-23
-    uint hi, lo;
-    for (int i = 0; i < 5; ++i) {                   // down to the largest t with m t^2 <= 2^49
-        umulExtended(m, t * t, hi, lo);
-        if (hi < 0x20000u || (hi == 0x20000u && lo == 0u)) break;
-        t -= 1u;
+    uint odd = m >> 24;
+    uint c = (129u + ((m >> (16u + odd)) & 0x7Eu)) << odd;
+    uint q = 64u;
+    for (uint b = 32u; b != 0u; b >>= 1) {
+        uint u = 2u * (q + b) - 1u;
+        if (u * u * c <= 0x800000u) q += b;
     }
-    uint rlo = 0u - lo, rhi = 0x20000u - hi - (lo != 0u ? 1u : 0u);
-    uint ph, pl;
-    umulExtended(t, rlo, ph, pl);
-    return (t << 11) + ((ph + t * rhi) >> 7);
+    uint hi, lo, ph, pl;
+    umulExtended(m, q * q, hi, lo);
+    umulExtended(q, 0u - lo, ph, pl);
+    uint t = q * (96u - hi - (lo != 0u ? 1u : 0u)) + ph;
+    umulExtended(m, t * t, hi, lo);
+    umulExtended(t, 0u - lo, ph, pl);
+    return (t << 11) + ((ph + t * (0x20000u - hi - (lo != 0u ? 1u : 0u))) >> 7);
 }
 float hw_rsq1(float x) {
     uint ab = floatBitsToUint(x) & 0x7FFFFFFFu;
