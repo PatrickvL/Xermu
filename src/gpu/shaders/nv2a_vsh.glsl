@@ -418,8 +418,13 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
                 // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
                 // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
                 // LIT.z = EXP.z of w times LOG.z of y (Vertex_shader_ILU_precision
-                // LIT_Z).
-                float p = ilu_logp_z(yb) * clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
+                // LIT_Z), the power in fixed point: floored to a multiple of
+                // 2^-13, and 0 below 2^-13 in size (fitted to the LIT tables of
+                // the Emusyne hardware research, raddad772: 252 of 252 results,
+                // and nxdk_low_level_nv2a_tests' sqrt(2) power-clamp cases).
+                float w = clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
+                w = abs(w) < 1.220703125e-4f ? 0.0f : floor(w * 8192.0f) * 1.220703125e-4f;
+                float p = ilu_logp_z(yb) * w;
                 s = p >= 128.0f ? inf : ilu_exp2_z(p);
             }
             il = vec4(1.0f, d, s, 1.0f);
