@@ -1887,12 +1887,14 @@ void Nv2aVkRenderer::destroy() {
         const SlotStats& t = slot_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] state slots %u: batches %llu (parsed while the GPU rastered "
                     "the previous one: %llu); waits for the GPU by cause: RAM write %llu, RAM read %llu, zpass %llu, "
-                    "texture hash %llu, host images %llu, slot reuse %llu; synced %llu MB; RAM mirror copied %llu MB\n", state_slots,
+                    "host images %llu, slot reuse %llu; texture hashes skipped (queued stores) %llu; synced %llu MB; "
+                    "RAM mirror copied %llu MB\n", state_slots,
                     (unsigned long long)t.batches, (unsigned long long)t.overlapped,
                     (unsigned long long)t.drain_ram_write, (unsigned long long)t.drain_ram_read,
-                    (unsigned long long)t.drain_zpass, (unsigned long long)t.drain_texcache_ram,
+                    (unsigned long long)t.drain_zpass,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
-                    (unsigned long long)(slot_sync.synced_bytes >> 20), (unsigned long long)(mirror_pages_copied >> 8));
+                    (unsigned long long)t.texcache_hash_skips, (unsigned long long)(slot_sync.synced_bytes >> 20),
+                    (unsigned long long)(mirror_pages_copied >> 8));
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
@@ -2717,7 +2719,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // last raster part no longer waits.  Waits remain where the next parse
     // or the CPU needs the GPU's results: a slot's reuse, the parser's RAM
     // writes and its reads of RAM the queued passes write (hz_pages), the
-    // occlusion count, the texture cache's RAM hash and host image changes;
+    // occlusion count, the texture cache's host image changes (its hash of
+    // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
     const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
@@ -3145,11 +3148,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             drain();
         };
         auto tc_ram = [&](uint32_t lo, uint32_t hi) {
-            if (cpu_parser.hazard.active && hz_overlaps(lo, hi)) {
-                ++slot_stats.drain_texcache_ram;
-                s0_cause = NW_TEX_HASH;
-                drain();
-            }
+            const bool stored = cpu_parser.hazard.active && hz_overlaps(lo, hi);
+            if (stored) ++slot_stats.texcache_hash_skips;
+            return stored;
         };
         auto tc_images = [&] {
             if (any_busy()) { ++slot_stats.drain_texcache_images; s0_cause = NW_TEX_IMAGES; drain(); }
@@ -3166,7 +3167,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             cpu_parser.hazard.user = &parser_drain;
             cpu_parser.hazard.drain = [](void* u, bool write) { (*static_cast<decltype(parser_drain)*>(u))(write); };
             texcache.hooks.user = &hook_ctx;
-            texcache.hooks.ram_read = [](void* u, uint32_t lo, uint32_t hi) { (*static_cast<Ctx*>(u)->ram)(lo, hi); };
+            texcache.hooks.ram_written = [](void* u, uint32_t lo, uint32_t hi) { return (*static_cast<Ctx*>(u)->ram)(lo, hi); };
             texcache.hooks.images = [](void* u) { (*static_cast<Ctx*>(u)->images)(); };
             texcache.hooks.gpu_read = [](void* u, uint32_t pa, uint32_t size) { (*static_cast<Ctx*>(u)->read)(pa, size); };
             texcache.slots_active = true;

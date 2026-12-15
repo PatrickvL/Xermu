@@ -40,6 +40,16 @@ struct TexCacheTest {
     }
     bool stale(uint32_t id) const { return c.entries[id].needs_decode; }
     void decoded(uint32_t id) { c.entries[id].needs_decode = false; }
+    // The hash at an entry's first use in a render, a queued store or not.
+    void rehash(uint32_t id, const uint8_t* ram, bool queued) {
+        c.hooks.user = &queued;
+        c.hooks.ram_written = [](void* u, uint32_t, uint32_t) { return *static_cast<bool*>(u); };
+        c.rehash(c.entries[id], ram);
+        c.hooks = {};
+    }
+    bool hash_valid(uint32_t id) const { return c.entries[id].hash_valid; }
+    void forget_hash(uint32_t id) { c.entries[id].hash_valid = false; }
+    uint64_t hashed() const { return c.stats.hashed_bytes; }
 };
 } // namespace systems::xbox
 
@@ -88,6 +98,22 @@ int main() {
         r.decoded(f);
         r.c.end_batch();
         check(r.stale(f), "reset list: entry stale after each store");
+    }
+    {   // The first use's hash: skipped while a queued batch stores the range.
+        TexCacheTest h;
+        std::vector<uint8_t> ram(2 * SIZE, 7);
+        const uint32_t id = h.add(0, SIZE);
+        h.forget_hash(id);
+        h.rehash(id, ram.data(), false);
+        check(h.stale(id) && h.hash_valid(id) && h.hashed() == SIZE, "hashed, decoded: no valid hash before");
+        h.decoded(id);
+        h.rehash(id, ram.data(), false);
+        check(!h.stale(id) && h.hashed() == 2 * SIZE, "unchanged bytes: no decode");
+        h.rehash(id, ram.data(), true);
+        check(h.stale(id) && !h.hash_valid(id) && h.hashed() == 2 * SIZE, "queued store: decode, no hash");
+        h.decoded(id);
+        h.rehash(id, ram.data(), false);
+        check(h.stale(id) && h.hash_valid(id), "after a skipped hash: hashed and decoded again");
     }
     if (bad) return 1;
     std::printf("texcache dirty list: all checks passed\n");

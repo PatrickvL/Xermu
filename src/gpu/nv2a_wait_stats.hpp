@@ -20,7 +20,6 @@ enum Nv2aWaitCause : uint32_t {
     NW_AUTO_MEASURE,   // Auto's measurement of the GPU parser (whole submissions)
     NW_HZ_RAM_WRITE,   // the CPU parser writes RAM queued work reads or writes
     NW_HZ_RAM_READ,    // the CPU parser reads RAM queued work writes
-    NW_TEX_HASH,       // the texture cache hashes RAM queued work writes
     NW_TEX_IMAGES,     // the texture cache changes host images queued work samples
     NW_ZPASS,          // the next parse reads the occlusion count queued draws count
     NW_RENDER_END,     // render() returns: all work done (the guest sees RAM and registers)
@@ -30,7 +29,7 @@ enum Nv2aWaitCause : uint32_t {
 
 inline const char* nv2a_wait_cause_name(uint32_t c) {
     static const char* const n[NW_N] = {"cmd-slot", "state-slot", "batch-end", "gpu-parse", "auto-measure",
-                                        "hz-ram-write", "hz-ram-read", "tex-hash", "tex-images", "zpass",
+                                        "hz-ram-write", "hz-ram-read", "tex-images", "zpass",
                                         "render-end", "rt-init"};
     return c < NW_N ? n[c] : "?";
 }

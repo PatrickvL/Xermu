@@ -482,7 +482,7 @@ struct Nv2aVkRenderer {
     // for in-flight batches by cause.
     struct SlotStats {
         uint64_t batches = 0, overlapped = 0;   // batches parsed in slots / while a batch was on the GPU
-        uint64_t drain_ram_write = 0, drain_ram_read = 0, drain_zpass = 0, drain_texcache_ram = 0,
+        uint64_t drain_ram_write = 0, drain_ram_read = 0, drain_zpass = 0, texcache_hash_skips = 0,
                  drain_texcache_images = 0, drain_slot_reuse = 0;
     } slot_stats;
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)

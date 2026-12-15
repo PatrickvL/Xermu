@@ -1049,11 +1049,13 @@ void Nv2aTexCache::begin_render() {
         for (const Entry& e : entries) if (e.live) used += e.arena_dws;
         xlog::print(xlog::Level::debug,
                     "[texcache] lookups %llu hits %llu decodes %llu (%llu texels) uncached %llu evictions %llu "
-                    "hashed %llu MB in %.1f ms, %llu unchanged by page generation; %zu entries, arena %llu / %u MB\n",
+                    "hashed %llu MB in %.1f ms (%llu skipped: queued stores), %llu unchanged by page generation; "
+                    "%zu entries, arena %llu / %u MB\n",
                     (unsigned long long)stats.lookups, (unsigned long long)stats.hits,
                     (unsigned long long)stats.decodes, (unsigned long long)stats.decoded_texels,
                     (unsigned long long)stats.uncached, (unsigned long long)stats.evictions,
                     (unsigned long long)(stats.hashed_bytes >> 20), stats.hash_ns * 1e-6,
+                    (unsigned long long)stats.hash_skips,
                     (unsigned long long)stats.gen_skips, live,
                     (unsigned long long)(used * 4 >> 20), arena_dwords >> 18);
         xlog::print(xlog::Level::debug, "[texcache] RGBA8 in spare room: %llu stored, %llu denied, %llu released for space\n",
@@ -1368,6 +1370,28 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
     }
 }
 
+// A batch still on the GPU stores there: the entry is decoded after it (the
+// queue's order), the hash would decide nothing, nor wait for that batch.
+// Else: the source's hash, and a decode if it changed.
+void Nv2aTexCache::rehash(Entry& e, const uint8_t* ram) {
+    if (hooks.ram_written && (hooks.ram_written(hooks.user, e.src_lo, e.src_hi) ||
+                              (e.pal_hi && hooks.ram_written(hooks.user, e.pal_lo, e.pal_hi)))) {
+        e.needs_decode = true;
+        e.hash_valid = false;
+        ++stats.hash_skips;
+        return;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
+    if (e.pal_hi) h ^= rotl(hash_bytes(ram + e.pal_lo, e.pal_hi - e.pal_lo), 17);
+    stats.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - t0).count());
+    stats.hashed_bytes += (e.src_hi - e.src_lo) + (e.pal_hi - e.pal_lo);
+    if (!e.hash_valid || h != e.hash) e.needs_decode = true;
+    e.hash = h;
+    e.hash_valid = true;
+}
+
 void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes) {
     if (!enabled) return;
     ++batch_serial;
@@ -1413,21 +1437,8 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 if (e.pal_hi) ram_watch.watch(ram_watch.user, e.pal_lo, e.pal_hi - e.pal_lo);
                                 e.gen_sum = gen_sum(e);
                             }
-                            // (Batches still on the GPU may store there.)
-                            if (hooks.ram_read) {
-                                hooks.ram_read(hooks.user, e.src_lo, e.src_hi);
-                                if (e.pal_hi) hooks.ram_read(hooks.user, e.pal_lo, e.pal_hi);
-                            }
-                            auto t0 = std::chrono::steady_clock::now();
-                            uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
-                            if (e.pal_hi) h ^= rotl(hash_bytes(ram + e.pal_lo, e.pal_hi - e.pal_lo), 17);
-                            stats.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - t0).count());
-                            stats.hashed_bytes += (e.src_hi - e.src_lo) + (e.pal_hi - e.pal_lo);
-                            if (!e.hash_valid || h != e.hash) e.needs_decode = true;
-                            e.hash = h;
-                            e.hash_valid = true;
                             e.epoch = epoch;
+                            rehash(e, ram);
                         }
                         if (e.needs_decode && e.job_batch != batch_serial) {
                             if (jobs.size() < MAX_JOBS) {

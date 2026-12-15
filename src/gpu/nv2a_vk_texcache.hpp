@@ -137,14 +137,13 @@ struct Nv2aTexCache {
     VkDeviceSize table_offset(uint32_t s) const { return VkDeviceSize(s) * table_stride * 4; }
     VkDeviceSize table_range() const { return table_stride ? VkDeviceSize(TABLE_DWORDS) * 4 : VK_WHOLE_SIZE; }
     // Set by the renderer while batches prepared earlier may still run on
-    // the GPU (state slots), else unset: ram_read before the CPU reads guest
-    // RAM [lo, hi) (the hash: RAM those batches' surface stores may write),
-    // images before a host image is made or dropped and the image
-    // descriptors change (no batch may still use them).  Both wait for what
-    // they must.
+    // the GPU (state slots), else unset: ram_written, whether those batches
+    // may write guest RAM [lo, hi) (their surface stores); images before a
+    // host image is made or dropped and the image descriptors change (waits
+    // until no batch may still use them).
     struct Hooks {
         void* user = nullptr;
-        void (*ram_read)(void* user, uint32_t lo, uint32_t hi) = nullptr;
+        bool (*ram_written)(void* user, uint32_t lo, uint32_t hi) = nullptr;
         void (*images)(void* user) = nullptr;
         // watch_sources(): each RAM range the batch's draws read.
         void (*gpu_read)(void* user, uint32_t pa, uint32_t size) = nullptr;
@@ -340,6 +339,7 @@ private:
     bool make_arena_view(VkDevice dev, uint32_t max_elems, VkDeviceSize bytes);
     bool watching() const { return use_watch && ram_watch.watch && ram_watch.gen; }
     uint64_t gen_sum(const Entry& e) const;
+    void rehash(Entry& e, const uint8_t* ram);
     uint32_t lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes);
     bool alloc(uint32_t dws, uint32_t& at);
     void release(uint32_t id);
@@ -348,7 +348,7 @@ private:
 
     struct Stats {
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
-        uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0;
+        uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0, hash_skips = 0;
         uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
         uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
     } stats;
