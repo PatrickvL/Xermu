@@ -198,9 +198,15 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             // The direction is used as given, not normalised (Specular
             // ControlFlags_FF: D3D-style (1, 0, 1) lights the quads
             // sqrt(2) times brighter than the unit direction).
+            // A local viewer evaluates the second triplet on (N·H)², as a
+            // local light does; an infinite viewer the first on N·H, not
+            // clamped at 0 (Emusyne hardware research, raddad772: tx_spec2,
+            // every curve within 1 of 255; "infinite H -z N +n": N·H < 0
+            // still lights where the curve is positive there).
             vec3 dir = pg_vec3(l + LIGHT_DIRECTION);
             ndl = max(dot(n, dir), 0.0);
-            ndh = max(dot(n, local_eye ? normalize(normalize(dir) + vp_eye) : pg_vec3(l + LIGHT_HALF_VECTOR)), 0.0);
+            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : dot(n, pg_vec3(l + LIGHT_HALF_VECTOR));
+            half_built = local_eye;
         } else {
             vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
