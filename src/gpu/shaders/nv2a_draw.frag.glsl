@@ -1226,9 +1226,11 @@ vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     if (fmt > 3u) return round(c * 255.0) / 255.0;
     uvec3 c8 = uvec3(round(c.rgb * 255.0));
     uint gbits = fmt == 3u ? 6u : 5u;                   // R5G6B5 / X1R5G5B5
-    uvec3 f = dither ? uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y), nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y),
-                             nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y))
-                     : uvec3(c8.r >> 3, c8.g >> (8u - gbits), c8.b >> 3);
+    // (A branch, not a select: the dither is not computed where it is off.)
+    uvec3 f = uvec3(c8.r >> 3, c8.g >> (8u - gbits), c8.b >> 3);
+    if (dither)
+        f = uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y), nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y),
+                  nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y));
     return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
 }
 
