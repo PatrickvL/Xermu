@@ -123,17 +123,20 @@ bool g_tex_tie = false;
 bool g_tex_str3d = false;
 float g_tex_tie_dy = 0.0;
 
-// Two's complement 8-bit channel → [-1, 1].
+// Two's complement 8-bit channel → [-1, 1]: s / 127.5, so a signed byte s
+// reads 2s / 255 (Emusyne hardware research, raddad772: tx_formats, signed
+// channels shown plain and negated: 55h reads AAh, 7Fh FEh, -7Fh negated FEh,
+// -80h negated FFh).
 float signed8(float c) {
     float x = round(c * 255.0);
-    return max((x >= 128.0 ? x - 256.0 : x) / 127.0, -1.0);
+    return max((x >= 128.0 ? x - 256.0 : x) / 127.5, -1.0);
 }
-// A signed byte as the filter sees it: -128 stays -128 / 127 until after
+// A signed byte as the filter sees it: -128 stays -128 / 127.5 until after
 // filtering (Texture_filter FilterTie_A8R8G8B8_Signed: 7F|80 reads 01 at
 // k = -2, 127 - 255 * 126 / 256 = 1.49 rounded).
 float signed8_raw(float c) {
     float x = round(c * 255.0);
-    return (x >= 128.0 ? x - 256.0 : x) / 127.0;
+    return (x >= 128.0 ? x - 256.0 : x) / 127.5;
 }
 
 // Y16 (G:B) and YB16YA16 (YA = G:B, YB = A:R) texels as the filter sees
@@ -666,7 +669,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // (The integer filter's sums: one level's S, or two levels' blended.)
         if (g_tex_isum) r = floor(r / 65536.0 + 0.5) / 255.0;
         else if (linear || nlev == 2u || conv != 0u)
-            r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.0 + 0.5) / 127.0, sg);
+            r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.5 + 0.5) / 127.5, sg);
         r = mix(r, max(r, vec4(-1.0)), sg);
     }
     return r;
@@ -705,10 +708,10 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
             // filtered as 16-bit values, Bump_map R16B16 pages.)
             // The bytes are read unsigned whatever the sign flags (Bump_map
             // R16B16 Gs / As quadrants read as Gu / Au): a signed channel's
-            // x / 127 goes back to its byte.
+            // x * 127.5 goes back to its byte.
             uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
             bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
-            vec4 xs = round(c * 127.0);
+            vec4 xs = floor(c * 127.5 + 0.5);
             vec4 x = mix(c * 255.0, mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg), xr = round(x);
             vec4 b = mix(x, xr, lessThan(abs(x - xr), vec4(1.0 / 1024.0)));
             return vec3((b.a * 256.0 + b.r) / 65536.0, (b.g * 256.0 + b.b) / 65536.0, 1.0);
@@ -725,7 +728,7 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
             vec4 b;
             for (uint i = 0u; i < 4u; i++) {
                 bool sg = (sm & (i == 3u ? 1u : 2u << i)) != 0u;
-                float x = sg ? round(c[i] * 127.0) : round(c[i] * 255.0);
+                float x = sg ? floor(c[i] * 127.5 + 0.5) : round(c[i] * 255.0);
                 b[i] = sg && x < 0.0 ? x + 256.0 : x;
             }
             float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
@@ -748,12 +751,13 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
     }
     // The byte mappings read the texel bytes whatever the input's sign
     // flags (Texture signed component tests DotST: the RSIGNED rows read
-    // as the unsigned ones): undo the signed conversion (x / 127; 0x80
+    // as the unsigned ones): undo the signed conversion (x * 127.5, an exact
+    // half up, as -1 is the clamped 0x80; 0x80
     // comes back as 0x81).
     uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
     for (uint i = 0u; i < 3u; i++) {
         if ((sm & (2u << i)) == 0u) continue;
-        float x = round(c[i] * 127.0);
+        float x = floor(c[i] * 127.5 + 0.5);
         c[i] = (x < 0.0 ? x + 256.0 : x) / 255.0;
     }
     if (m == 0u) return c.rgb;
@@ -770,9 +774,9 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
 // wraps at 0x80 (Texture signed component tests BumpEnvDecode: with a
 // 0.25 matrix 0x7F, 0x80, 0x81, 0xFF move the lookup by +63.5, -64,
 // -63.5, -0.5 texels; BumpEnvFiltered).  (A signed channel arrives as
-// x / 127 clamped at -1: 0x80 reads as 0x81.)
+// x / 127.5 clamped at -1: 0x80 reads as 0x81.)
 float bump_channel(uint input_stage, uint chan_bit, float c) {
-    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return round(c * 127.0) / 128.0;
+    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return floor(c * 127.5 + 0.5) / 128.0;
     float x = round(c * 255.0);
     return (x >= 128.0 ? x - 256.0 : x) / 128.0;
 }
@@ -843,7 +847,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             if (mode == 7u) {
                 float lr = src.r;
                 if ((ds(g_draw, DS_TEX_FILTER + in_stage) & 0x20000000u) != 0u) {
-                    float x = round(lr * 127.0);
+                    float x = floor(lr * 127.5 + 0.5);
                     lr = (x < 0.0 ? x + 256.0 : x) / 255.0;
                 }
                 lum = lr * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
