@@ -50,8 +50,14 @@ struct Kernel {
     }
     ~Kernel() { exec.ram = exec.phys = nullptr; }
 
-    uint32_t rd32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
-    void wr32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
+    // Guest bytes by address: system-region VAs go through their mapping.
+    struct Mem {
+        Kernel* k;
+        uint8_t* operator+(uint32_t a) const { return k->ram.data() + unpaged_alias(k->exec.ctx, a); }
+        uint8_t& operator[](uint32_t a) const { return *(*this + a); }
+    } mem{this};
+    uint32_t rd32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + unpaged_alias(exec.ctx, a), 4); return v; }
+    void wr32(uint32_t a, uint32_t v) { memcpy(ram.data() + unpaged_alias(exec.ctx, a), &v, 4); }
 
     // Call kernel export `ordinal` with stdcall arguments; returns EAX.
     uint32_t call(uint32_t ordinal, std::initializer_list<uint32_t> args) {
@@ -78,7 +84,7 @@ struct Kernel {
 static uint32_t object_attributes(Kernel& k, const char* name) {
     const uint32_t str = SCRATCH + 0x100, buf = SCRATCH + 0x120, oa = SCRATCH + 0x1A0;
     const uint32_t len = (uint32_t)strlen(name);
-    memcpy(k.ram.data() + buf, name, len);
+    memcpy(k.mem + buf, name, len);
     k.wr32(str, len | (len + 1) << 16);                  // OBJECT_STRING {Length, MaximumLength, Buffer}
     k.wr32(str + 4, buf);
     k.wr32(oa, 0); k.wr32(oa + 4, str); k.wr32(oa + 8, 0x40);
@@ -106,7 +112,7 @@ static void test_io_create_file(Kernel& k) {
     const uint32_t off = SCRATCH + 0x10;
     k.wr32(off, 2); k.wr32(off + 4, 0);
     CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, buf, 4, off}) == X_STATUS_SUCCESS && k.pops == 8);
-    CHECK(memcmp(k.ram.data() + buf, "2345", 4) == 0 && k.rd32(iosb + 4) == 4);
+    CHECK(memcmp(k.mem + buf, "2345", 4) == 0 && k.rd32(iosb + 4) == 4);
     CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     oa = object_attributes(k, "\\Device\\CdRom0\\missing.bin");
     CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1, 0, 0}) == 0xC0000034u);  // NAME_NOT_FOUND
@@ -187,10 +193,9 @@ static void test_thread_handles(Kernel& k) {
     {
         const ThreadStart st = ps_start_thread(k.heap, k.exec, k.heap.pending_threads.back(), 0);
         // The KPCR is in the system region (XbeHeap::sys_alloc).
-        auto vr32 = [&](uint32_t va) { return k.rd32(unpaged_alias(k.exec.ctx, va)); };
         CHECK(st.fs_base - SYSTEM_VA_BASE < SYSTEM_VA_SIZE);
-        CHECK(st.fs_base && vr32(st.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) == st.fs_base + 0x1000);
-        CHECK(vr32(st.fs_base + 0x1000 + 0x12C) == th);
+        CHECK(st.fs_base && k.rd32(st.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) == st.fs_base + 0x1000);
+        CHECK(k.rd32(st.fs_base + 0x1000 + 0x12C) == th);
         k.heap.thread_fs.erase(th);
     }
     // Resuming through a duplicate resumes the thread.
@@ -206,7 +211,7 @@ static void test_thread_handles(Kernel& k) {
     k.heap.thread_fs[th] = FS_BASE;
     constexpr uint32_t KTHREAD = SCRATCH + 0xC00;
     k.wr32(FS_BASE + xboxkrnl::kpcr::CURRENT_THREAD, KTHREAD);
-    k.ram[KTHREAD] = 6;                                          // a thread's dispatcher header
+    k.mem[KTHREAD] = 6;                                          // a thread's dispatcher header
     CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_THREAD, out, 2}) == X_STATUS_SUCCESS);
     const uint32_t cur = k.rd32(out);
     CHECK(cur != XbeHeap::CURRENT_THREAD && cur != th);
@@ -231,7 +236,7 @@ static void test_thread_handles(Kernel& k) {
     // when it exits, seen through the duplicate.
     CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS);
     k.heap.signal_thread_object(k.ram.data(), (uint32_t)k.ram.size(), th);
-    CHECK(k.rd32(obj + 4) == 1 && k.ram[obj + 0x77] == 1);      // signaled, HasTerminated
+    CHECK(k.rd32(obj + 4) == 1 && k.mem[obj + 0x77] == 1);      // signaled, HasTerminated
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
     // Without memory for its stack, a thread is not created (nboxkrnl:
     // MmCreateKernelStack fails, STATUS_INSUFFICIENT_RESOURCES).
@@ -287,8 +292,8 @@ static void test_symbolic_links(Kernel& k) {
     printf("=== NtOpenSymbolicLinkObject, NtQuerySymbolicLinkObject ===\n");
     // IoCreateSymbolicLink(POBJECT_STRING Link, POBJECT_STRING Device), as XAPI makes D:.
     const uint32_t link = SCRATCH + 0x300, dev = SCRATCH + 0x308, lbuf = SCRATCH + 0x310, dbuf = SCRATCH + 0x320;
-    memcpy(k.ram.data() + lbuf, "\\??\\D:", 6);
-    memcpy(k.ram.data() + dbuf, "\\Device\\CdRom0", 14);
+    memcpy(k.mem + lbuf, "\\??\\D:", 6);
+    memcpy(k.mem + dbuf, "\\Device\\CdRom0", 14);
     k.wr32(link, 6 | 7 << 16); k.wr32(link + 4, lbuf);
     k.wr32(dev, 14 | 15 << 16); k.wr32(dev + 4, dbuf);
     CHECK(k.call(ORD_IoCreateSymbolicLink, {link, dev}) == X_STATUS_SUCCESS && k.pops == 2);
@@ -299,7 +304,7 @@ static void test_symbolic_links(Kernel& k) {
     const uint32_t h = k.rd32(out);
     k.wr32(target, 0 | 64 << 16); k.wr32(target + 4, tbuf);    // empty, 64 bytes of room
     CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == X_STATUS_SUCCESS && k.pops == 3);
-    CHECK((k.rd32(target) & 0xFFFF) == 14 && memcmp(k.ram.data() + tbuf, "\\Device\\CdRom0", 14) == 0);
+    CHECK((k.rd32(target) & 0xFFFF) == 14 && memcmp(k.mem + tbuf, "\\Device\\CdRom0", 14) == 0);
     CHECK(k.rd32(ret_len) == 15);
     k.wr32(target, 0 | 8 << 16);                                 // too small
     CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == 0xC0000023u);
@@ -333,7 +338,7 @@ static void test_query_information(Kernel& k) {
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 1 /*FileFsVolumeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(iosb + 4) == 17);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == X_STATUS_SUCCESS);
-    CHECK(k.rd32(info + 8) == 4 && memcmp(k.ram.data() + info + 12, "GDFX", 4) == 0);
+    CHECK(k.rd32(info + 8) == 4 && memcmp(k.mem + info + 12, "GDFX", 4) == 0);
     k.wr32(iosb, 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 18, 1}) == INFO_LENGTH_MISMATCH);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 2 /*FileFsLabelInformation*/}) == INVALID_INFO_CLASS);
@@ -347,7 +352,7 @@ static void test_query_information(Kernel& k) {
     CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == X_STATUS_SUCCESS && k.pops == 6);
     const uint32_t d = k.rd32(out);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == X_STATUS_SUCCESS);
-    CHECK(k.rd32(info + 4) == 42 && k.rd32(info + 8) == 4 && memcmp(k.ram.data() + info + 12, "FATX", 4) == 0);
+    CHECK(k.rd32(info + 4) == 42 && k.rd32(info + 8) == 4 && memcmp(k.mem + info + 12, "FATX", 4) == 0);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 8, 4}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 7 && k.rd32(info + 4) == 0);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == X_STATUS_SUCCESS);
@@ -367,10 +372,10 @@ static void test_query_directory(Kernel& k) {
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x42, 1, 0, 1}) == 0x80000005u);  // BUFFER_OVERFLOW
     CHECK(k.pops == 10 && k.rd32(info + 0x3C) == 7 && k.rd32(iosb + 4) == 0x42);
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == X_STATUS_SUCCESS);
-    CHECK(k.rd32(info + 0x3C) == 7 && memcmp(k.ram.data() + info + 0x40, "aaa.bin", 7) == 0);
+    CHECK(k.rd32(info + 0x3C) == 7 && memcmp(k.mem + info + 0x40, "aaa.bin", 7) == 0);
     CHECK(k.rd32(info + 0x28) == 3);                                 // EndOfFile
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == X_STATUS_SUCCESS);
-    CHECK(memcmp(k.ram.data() + info + 0x40, "bbb.bin", 7) == 0);
+    CHECK(memcmp(k.mem + info + 0x40, "bbb.bin", 7) == 0);
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == 0x80000006u);  // NO_MORE_FILES
     CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
 
@@ -378,7 +383,7 @@ static void test_query_directory(Kernel& k) {
     // STATUS_NO_SUCH_FILE (FindFirstFile: ERROR_FILE_NOT_FOUND), and a
     // later one ends it with STATUS_NO_MORE_FILES.
     const uint32_t mask = SCRATCH + 0x200, mask_buf = SCRATCH + 0x210;
-    memcpy(k.ram.data() + mask_buf, "ccc.bin", 7);
+    memcpy(k.mem + mask_buf, "ccc.bin", 7);
     k.wr32(mask, 7 | 8 << 16);
     k.wr32(mask + 4, mask_buf);
     CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, object_attributes(k, "\\Device\\CdRom0\\dir"), iosb, 3, 1}) == X_STATUS_SUCCESS);
@@ -456,7 +461,7 @@ static void test_signal_satisfies_waiters(Kernel& k) {
     CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == X_STATUS_SUCCESS);
     const uint32_t ev = k.rd32(out), ev_obj = k.heap.objects[ev];
     CHECK(!wait_as(k, A, ev, st) && !wait_as(k, B, ev, st));
-    CHECK(k.heap.waiters_of(ev_obj) == (std::vector<uint32_t>{A, B}));
+    CHECK(k.heap.waiters_of(k.heap.obj_pa(ev_obj)) == (std::vector<uint32_t>{A, B}));
     CHECK(k.call(ORD_KeSetEvent, {ev_obj, 0, 0}) == 0 && k.rd32(ev_obj + 4) == 1);
     CHECK(wait_as(k, A, ev, st) && st == 0);
     k.wr32(ev_obj + 4, 0);
@@ -639,7 +644,7 @@ static void test_query_name_classes(Kernel& k) {
     const uint32_t h = open_media_file(k), iosb = SCRATCH + 8, info = SCRATCH + 0x400;
     // FileNameInformation: the name on the volume.
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 9}) == X_STATUS_SUCCESS);
-    CHECK(k.rd32(info) == 9 && memcmp(k.ram.data() + info + 4, "\\file.bin", 9) == 0);
+    CHECK(k.rd32(info) == 9 && memcmp(k.mem + info + 4, "\\file.bin", 9) == 0);
     CHECK(k.rd32(iosb + 4) == 13);
     // Too small for the name: what fits, STATUS_BUFFER_OVERFLOW.
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 9}) == BUFFER_OVERFLOW);
@@ -651,7 +656,7 @@ static void test_query_name_classes(Kernel& k) {
     CHECK(k.call(ORD_NtSetInformationFile, {h, iosb, pos, 8, 14}) == X_STATUS_SUCCESS);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 128, 18}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info + 48) == 10 && k.rd32(info + 76) == 0x80000000u && k.rd32(info + 80) == 3);
-    CHECK(k.rd32(info + 96) == 9 && memcmp(k.ram.data() + info + 100, "\\file.bin", 9) == 0);
+    CHECK(k.rd32(info + 96) == 9 && memcmp(k.mem + info + 100, "\\file.bin", 9) == 0);
     CHECK(k.rd32(iosb + 4) == 109);
     // FileAttributeTagInformation; no short names or streams on FATX.
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 35}) == X_STATUS_SUCCESS);
@@ -709,7 +714,7 @@ static void test_object_types_and_headers(Kernel& k) {
     CHECK(k.call(ORD_ObReferenceObjectByHandle, {mu, ev_type, out}) == 0xC0000024u);
     CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS && k.call(ORD_NtClose, {mu}) == X_STATUS_SUCCESS);
     // MmIsAddressValid: the kernel's views of RAM too.
-    CHECK(k.call(ORD_MmIsAddressValid, {0x80000000u + SCRATCH}) == 1 && k.call(ORD_MmIsAddressValid, {0xD0000000u}) == 0);
+    CHECK(k.call(ORD_MmIsAddressValid, {0x80000000u + SCRATCH}) == 1 && k.call(ORD_MmIsAddressValid, {0xEFFFF000u}) == 0);
 }
 
 static void test_read_write_locks(Kernel& k) {
@@ -726,7 +731,7 @@ static void test_read_write_locks(Kernel& k) {
         return (int32_t)k.rd32(L) == lock && k.rd32(L + 4) == ww && k.rd32(L + 8) == rw && k.rd32(L + 12) == re;
     };
     k.call(ORD_ExInitializeReadWriteLock, {L});
-    CHECK(counts(-1, 0, 0, 0) && k.ram[L + 0x10] == 1 && k.ram[L + 0x20] == 5);
+    CHECK(counts(-1, 0, 0, 0) && k.mem[L + 0x10] == 1 && k.mem[L + 0x20] == 5);
     CHECK(call_as(A, ORD_ExAcquireReadWriteLockExclusive) && counts(0, 0, 0, 0));
     CHECK(!call_as(B, ORD_ExAcquireReadWriteLockExclusive) && counts(1, 1, 0, 0));
     CHECK(!call_as(B, ORD_ExAcquireReadWriteLockExclusive) && counts(1, 1, 0, 0));   // a retry counts once
@@ -743,7 +748,7 @@ static void test_symbolic_link_status(Kernel& k) {
     const uint32_t s1 = SCRATCH + 0x700, s2 = SCRATCH + 0x708, b1 = SCRATCH + 0x710, b2 = SCRATCH + 0x760;
     auto str = [&](uint32_t s, uint32_t b, const char* text) {
         const uint32_t len = (uint32_t)strlen(text);
-        memcpy(k.ram.data() + b, text, len);
+        memcpy(k.mem + b, text, len);
         k.wr32(s, len | (len + 1) << 16); k.wr32(s + 4, b);
         return s;
     };
@@ -774,32 +779,32 @@ static void test_des(Kernel& k) {
     const uint8_t k1[8] = {0x13, 0x34, 0x57, 0x79, 0x9B, 0xBC, 0xDF, 0xF1};
     const uint8_t p[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
     const uint8_t c[8] = {0x85, 0xE8, 0x13, 0x54, 0x0F, 0x0A, 0xB4, 0x05};
-    for (int i = 0; i < 3; ++i) memcpy(k.ram.data() + key + 8 * i, k1, 8);
-    memcpy(k.ram.data() + in, p, 8);
+    for (int i = 0; i < 3; ++i) memcpy(k.mem + key + 8 * i, k1, 8);
+    memcpy(k.mem + in, p, 8);
     k.call(ORD_XcKeyTable, {0, table, key});
     CHECK(k.pops == 3);
     k.call(ORD_XcBlockCrypt, {0, out, in, table, 1});
-    CHECK(k.pops == 5 && memcmp(k.ram.data() + out, c, 8) == 0);
+    CHECK(k.pops == 5 && memcmp(k.mem + out, c, 8) == 0);
     k.call(ORD_XcBlockCrypt, {0, out, out, table, 0});
-    CHECK(memcmp(k.ram.data() + out, p, 8) == 0);
+    CHECK(memcmp(k.mem + out, p, 8) == 0);
     // The round keys' layout (hle_des.hpp): bytes 0-3 hold six bits each at
     // bits 2-7; bytes 4-7, as a word, six-bit groups rotated left by four.
     for (uint32_t r = 0; r < 16; ++r) {
-        for (uint32_t i = 0; i < 4; ++i) CHECK((k.ram[table + 8 * r + i] & 0x03) == 0);
+        for (uint32_t i = 0; i < 4; ++i) CHECK((k.mem[table + 8 * r + i] & 0x03) == 0);
         const uint32_t w = k.rd32(table + 8 * r + 4), unrotated = (w >> 4) | (w << 28);
         CHECK((unrotated & 0x03030303u) == 0);
     }
     // Triple DES with one key three times is DES.
     k.call(ORD_XcKeyTable, {1, table, key});
     k.call(ORD_XcBlockCrypt, {1, out, in, table, 1});
-    CHECK(memcmp(k.ram.data() + out, c, 8) == 0);
+    CHECK(memcmp(k.mem + out, c, 8) == 0);
     // CBC: a zero IV's first block is the block cipher's; the feedback ends on it.
-    memset(k.ram.data() + fb, 0, 8);
+    memset(k.mem + fb, 0, 8);
     k.call(ORD_XcBlockCryptCBC, {0, 8, out, in, table, 1, fb});
-    CHECK(k.pops == 7 && memcmp(k.ram.data() + out, c, 8) == 0 && memcmp(k.ram.data() + fb, c, 8) == 0);
-    memset(k.ram.data() + fb, 0, 8);
+    CHECK(k.pops == 7 && memcmp(k.mem + out, c, 8) == 0 && memcmp(k.mem + fb, c, 8) == 0);
+    memset(k.mem + fb, 0, 8);
     k.call(ORD_XcBlockCryptCBC, {0, 8, out, out, table, 0, fb});
-    CHECK(memcmp(k.ram.data() + out, p, 8) == 0);
+    CHECK(memcmp(k.mem + out, p, 8) == 0);
 }
 
 static void test_reference_counts(Kernel& k) {
@@ -873,21 +878,21 @@ static void test_xe_sections(Kernel& k, const fsys::path& xbe) {
     const uint32_t sec = SCRATCH + 0x600, head = SCRATCH + 0x640, tail = SCRATCH + 0x642, va = 0x00200000u;
     k.wr32(sec, 0); k.wr32(sec + 4, va); k.wr32(sec + 8, 0x20); k.wr32(sec + 0xC, 0x100); k.wr32(sec + 0x10, 8);
     k.wr32(sec + 0x18, 0); k.wr32(sec + 0x1C, head); k.wr32(sec + 0x20, tail); k.wr32(head, 0);
-    memset(k.ram.data() + va, 0xCC, 0x40);
+    memset(k.mem + va, 0xCC, 0x40);
     // The first load reads the section: its data, zeros to VirtualSize.
     CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.pops == 1);
-    CHECK(memcmp(k.ram.data() + va, "SECTION!", 8) == 0 && k.ram[va + 8] == 0 && k.ram[va + 0x1F] == 0);
-    CHECK(k.ram[va + 0x20] == 0xCC);                                    // past VirtualSize
+    CHECK(memcmp(k.mem + va, "SECTION!", 8) == 0 && k.mem[va + 8] == 0 && k.mem[va + 0x1F] == 0);
+    CHECK(k.mem[va + 0x20] == 0xCC);                                    // past VirtualSize
     CHECK(k.rd32(sec + 0x18) == 1 && (k.rd32(head) & 0xFFFF) == 1 && (k.rd32(head) >> 16) == 1);
     // Later loads only count; unloads count down and keep the contents.
-    k.ram[va] = 'X';
-    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.rd32(sec + 0x18) == 2 && k.ram[va] == 'X');
+    k.mem[va] = 'X';
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.rd32(sec + 0x18) == 2 && k.mem[va] == 'X');
     CHECK(k.call(ORD_XeUnloadSection, {sec}) == X_STATUS_SUCCESS && k.pops == 1 && k.rd32(sec + 0x18) == 1);
     CHECK(k.call(ORD_XeUnloadSection, {sec}) == X_STATUS_SUCCESS && k.rd32(sec + 0x18) == 0);
-    CHECK(k.rd32(head) == 0 && k.ram[va] == 'X');
+    CHECK(k.rd32(head) == 0 && k.mem[va] == 'X');
     CHECK(k.call(ORD_XeUnloadSection, {sec}) == INVALID_PARAMETER);
     // Loaded again: read afresh (an overlay switched back in).
-    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.ram[va] == 'S');
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.mem[va] == 'S');
 }
 
 static void test_dpc_and_interrupt_removal(Kernel& k) {
@@ -896,15 +901,15 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     // set, its arguments stored); inserted again: FALSE.  KeRemoveQueueDpc
     // takes it off the queue.  (Xbox kernel test suite.)
     const uint32_t dpc = SCRATCH + 0x700, active = FS_BASE + KPCR_DPC_ROUTINE_ACTIVE;
-    memset(k.ram.data() + dpc, 0, 0x20);                 // a fresh KDPC (KeInitializeDpc)
+    memset(k.mem + dpc, 0, 0x20);                 // a fresh KDPC (KeInitializeDpc)
     k.wr32(dpc + 0x0C, 0x00012000u);                     // DeferredRoutine
     k.wr32(dpc + 0x10, 0x00000077u);                     // DeferredContext
     k.wr32(active, 1);
     CHECK(k.call(121, {}) == 1);
     CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 1, 2}) == 1 && k.heap.pending_dpcs.size() == 1);
-    CHECK(k.ram[dpc + 2] == 1 && k.rd32(dpc + 0x14) == 1 && k.rd32(dpc + 0x18) == 2);
+    CHECK(k.mem[dpc + 2] == 1 && k.rd32(dpc + 0x14) == 1 && k.rd32(dpc + 0x18) == 2);
     CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 3, 4}) == 0 && k.rd32(dpc + 0x14) == 1 && k.heap.pending_dpcs.size() == 1);
-    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty() && k.ram[dpc + 2] == 0);
+    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty() && k.mem[dpc + 2] == 0);
     CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 0);
     // From a thread with no DPC active, it runs at once: Routine(Dpc,
     // Context, Arg1, Arg2) returning to HLE_DPC_RETURN, which returns TRUE.
@@ -915,31 +920,31 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     default_hle_handler(k.exec, ORD_KeInsertQueueDpc, &k.heap);
     const uint32_t esp = k.exec.ctx.gp[GP_ESP];
     // It runs at DISPATCH_LEVEL; the caller's IRQL is kept below the frame.
-    CHECK(k.exec.ctx.eip == 0x00012000u && k.rd32(active) == 1 && k.heap.pending_dpcs.empty() && k.ram[dpc + 2] == 0);
+    CHECK(k.exec.ctx.eip == 0x00012000u && k.rd32(active) == 1 && k.heap.pending_dpcs.empty() && k.mem[dpc + 2] == 0);
     CHECK(k.rd32(esp) == hle_stub_addr(HLE_DPC_RETURN) && k.rd32(esp + 4) == dpc && k.rd32(esp + 8) == 0x77 &&
           k.rd32(esp + 12) == 5 && k.rd32(esp + 16) == 6 && k.rd32(esp + 20) == 0 && k.rd32(esp + 24) == RET_ADDR);
-    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 2);
+    CHECK(k.mem[FS_BASE + KPCR_IRQL] == 2);
     k.exec.ctx.gp[GP_ESP] = esp + 20;                    // the routine returned (stdcall, 4 arguments)
     default_hle_handler(k.exec, HLE_DPC_RETURN, &k.heap);
     CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.rd32(active) == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
-    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 0);
+    CHECK(k.mem[FS_BASE + KPCR_IRQL] == 0);
     CHECK(!k.exec.ctx.halted);
     // At DISPATCH_LEVEL it is queued and the DISPATCH interrupt requested;
     // lowering the IRQL below it ends the thread's run (run_step runs it).
-    k.ram[FS_BASE + KPCR_IRQL] = 2;
-    CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 7, 8}) == 1 && k.heap.pending_dpcs.size() == 1 && k.ram[dpc + 2] == 1);
+    k.mem[FS_BASE + KPCR_IRQL] = 2;
+    CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 7, 8}) == 1 && k.heap.pending_dpcs.size() == 1 && k.mem[dpc + 2] == 1);
     CHECK(hle_irql_pending(k.exec) == 4u);
     k.fastcall(ORD_KfLowerIrql, 1);
-    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 1 && k.exec.ctx.halted && k.heap.irql_exit && hle_irql_pending(k.exec) == 0);
+    CHECK(k.mem[FS_BASE + KPCR_IRQL] == 1 && k.exec.ctx.halted && k.heap.irql_exit && hle_irql_pending(k.exec) == 0);
     k.exec.ctx.halted = false; k.heap.irql_exit = false;
     CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1);
-    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.mem[FS_BASE + KPCR_IRQL] = 0;
     // KeDisconnectInterrupt: the ISR is no longer connected.
     const uint32_t intr = SCRATCH + 0x740;
-    memset(k.ram.data() + intr, 0, 0x20);
+    memset(k.mem + intr, 0, 0x20);
     k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 3);   // routine, context, bus level
-    k.ram[intr + 0x10] = 0;                                                         // not connected
-    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 1 && k.heap.isrs.count(3) && k.ram[intr + 0x10] == 1);
+    k.mem[intr + 0x10] = 0;                                                         // not connected
+    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 1 && k.heap.isrs.count(3) && k.mem[intr + 0x10] == 1);
     CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 0);                             // connected already
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 1 && k.pops == 1 && !k.heap.isrs.count(3));
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 0);
@@ -959,11 +964,11 @@ static void test_interrupt_vector(Kernel& k) {
 static void test_irql(Kernel& k) {
     printf("=== IRQL: raise/lower, software interrupts, interrupt vectors, KeSynchronizeExecution ===\n");
     // The IRQL is the KPCR's Irql byte; raising returns the old one.
-    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.mem[FS_BASE + KPCR_IRQL] = 0;
     CHECK(k.call(ORD_KeGetCurrentIrql, {}) == 0);
     k.exec.ctx.gp[GP_ECX] = 2;
-    CHECK(k.call(ORD_KfRaiseIrql, {}) == 0 && k.ram[FS_BASE + KPCR_IRQL] == 2);
-    CHECK(k.call(ORD_KeRaiseIrqlToDpcLevel, {}) == 2 && k.call(130, {}) == 2 && k.ram[FS_BASE + KPCR_IRQL] == 28);
+    CHECK(k.call(ORD_KfRaiseIrql, {}) == 0 && k.mem[FS_BASE + KPCR_IRQL] == 2);
+    CHECK(k.call(ORD_KeRaiseIrqlToDpcLevel, {}) == 2 && k.call(130, {}) == 2 && k.mem[FS_BASE + KPCR_IRQL] == 28);
     // A software interrupt requested while masked stays pending until the
     // IRQL goes below it; one cleared before is not taken.
     k.fastcall(48, 1);
@@ -972,35 +977,35 @@ static void test_irql(Kernel& k) {
     k.fastcall(38, 2);
     CHECK(hle_irql_pending(k.exec) == 2u);
     k.fastcall(ORD_KfLowerIrql, 2);
-    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 2 && hle_irql_pending(k.exec) == 2u && !k.exec.ctx.halted);
+    CHECK(k.mem[FS_BASE + KPCR_IRQL] == 2 && hle_irql_pending(k.exec) == 2u && !k.exec.ctx.halted);
     k.fastcall(ORD_KiUnlockDispatcherDatabase, 0);       // the APC interrupt is dismissed (no run exit)
-    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 0 && hle_irql_pending(k.exec) == 0 && !k.exec.ctx.halted);
+    CHECK(k.mem[FS_BASE + KPCR_IRQL] == 0 && hle_irql_pending(k.exec) == 0 && !k.exec.ctx.halted);
     // A device interrupt held at its IRQL ends the run when unmasked.
-    k.ram[FS_BASE + KPCR_IRQL] = 20;
+    k.mem[FS_BASE + KPCR_IRQL] = 20;
     hle_set_irql_pending(k.exec, 1u << 12);
     k.fastcall(ORD_KfLowerIrql, 12);
     CHECK(!k.exec.ctx.halted && hle_irql_pending(k.exec) == 1u << 12);
     k.fastcall(ORD_KfLowerIrql, 11);
     CHECK(k.exec.ctx.halted && k.heap.irql_exit && hle_irql_pending(k.exec) == 0);
     k.exec.ctx.halted = false; k.heap.irql_exit = false;
-    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.mem[FS_BASE + KPCR_IRQL] = 0;
     // KeSynchronizeExecution: the routine runs at the interrupt's IRQL with
     // its context and returns to HLE_SYNC_RETURN, which gives its result
     // back with the caller's IRQL.
     const uint32_t intr = SCRATCH + 0x7C0;
-    memset(k.ram.data() + intr, 0, 0x20);
-    k.ram[intr + 0x0C] = 12;
+    memset(k.mem + intr, 0, 0x20);
+    k.mem[intr + 0x0C] = 12;
     k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, intr); k.wr32(STACK + 8, 0x00014000u); k.wr32(STACK + 12, 0x55);
     k.exec.ctx.gp[GP_ESP] = STACK;
     default_hle_handler(k.exec, ORD_KeSynchronizeExecution, &k.heap);
-    CHECK(k.exec.ctx.eip == 0x00014000u && k.exec.ctx.gp[GP_ESP] == STACK && k.ram[FS_BASE + KPCR_IRQL] == 12);
+    CHECK(k.exec.ctx.eip == 0x00014000u && k.exec.ctx.gp[GP_ESP] == STACK && k.mem[FS_BASE + KPCR_IRQL] == 12);
     CHECK(k.rd32(STACK) == hle_stub_addr(HLE_SYNC_RETURN) && k.rd32(STACK + 4) == 0x55 && k.rd32(STACK + 8) == 0 &&
           k.rd32(STACK + 12) == RET_ADDR);
     k.wr32(STACK + 4, 1);                                // the routine returned TRUE (RET 4); the stub pushed EAX
     k.exec.ctx.gp[GP_ESP] = STACK + 4;
     default_hle_handler(k.exec, HLE_SYNC_RETURN, &k.heap);
     CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.exec.ctx.eip == RET_ADDR && k.exec.ctx.gp[GP_ESP] == STACK + 16 &&
-          k.ram[FS_BASE + KPCR_IRQL] == 0);
+          k.mem[FS_BASE + KPCR_IRQL] == 0);
 }
 
 static void test_kernel_apc(Kernel& k) {
@@ -1009,41 +1014,41 @@ static void test_kernel_apc(Kernel& k) {
     // kernel-mode APC with no normal context.
     const uint32_t apc = SCRATCH + 0x800, me = 0x00071000u;
     k.wr32(FS_BASE + 0x28, me);                          // KPCR CurrentThread
-    memset(k.ram.data() + apc, 0xCC, 0x28);
+    memset(k.mem + apc, 0xCC, 0x28);
     CHECK(k.call(ORD_KeInitializeApc, {apc, me, 0x00015000u, 0, 0, 1, 0x1234}) == 0xDEADBEEFu && k.pops == 7);
-    CHECK((k.rd32(apc) & 0xFFFF) == 18 && k.ram[apc + 2] == 0 && k.ram[apc + 3] == 0 && k.rd32(apc + 4) == me);
+    CHECK((k.rd32(apc) & 0xFFFF) == 18 && k.mem[apc + 2] == 0 && k.mem[apc + 3] == 0 && k.rd32(apc + 4) == me);
     CHECK(k.rd32(apc + 0x10) == 0x00015000u && k.rd32(apc + 0x18) == 0 && k.rd32(apc + 0x1C) == 0);
     // Queued to the current thread at PASSIVE_LEVEL it is delivered before
     // the call returns: KernelRoutine(Apc, &Normal, &Context, &Arg1, &Arg2)
     // at APC_LEVEL, returning to HLE_APC_RETURN, which gives TRUE back.
-    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.mem[FS_BASE + KPCR_IRQL] = 0;
     k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, apc); k.wr32(STACK + 8, 0x11); k.wr32(STACK + 12, 0x22);
     k.wr32(STACK + 16, 0);
     k.exec.ctx.gp[GP_ESP] = STACK;
     default_hle_handler(k.exec, 118, &k.heap);
     const uint32_t esp = k.exec.ctx.gp[GP_ESP];
-    CHECK(k.exec.ctx.eip == 0x00015000u && k.ram[FS_BASE + KPCR_IRQL] == 1 && k.ram[apc + 3] == 0);
+    CHECK(k.exec.ctx.eip == 0x00015000u && k.mem[FS_BASE + KPCR_IRQL] == 1 && k.mem[apc + 3] == 0);
     CHECK(k.rd32(esp) == hle_stub_addr(HLE_APC_RETURN) && k.rd32(esp + 4) == apc);
     CHECK(k.rd32(k.rd32(esp + 16)) == 0x11 && k.rd32(k.rd32(esp + 20)) == 0x22);   // &Arg1, &Arg2
     k.exec.ctx.gp[GP_ESP] = esp + 24;                    // the kernel routine returned (RET 20)
     k.exec.ctx.gp[GP_EAX] = 0x5555;
     default_hle_handler(k.exec, HLE_APC_RETURN, &k.heap);
-    CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.ram[FS_BASE + KPCR_IRQL] == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
+    CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.mem[FS_BASE + KPCR_IRQL] == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
     CHECK(k.heap.kernel_apcs.empty());
     // At APC_LEVEL it stays queued (inserted again: FALSE) until the IRQL goes below.
-    k.ram[FS_BASE + KPCR_IRQL] = 1;
-    CHECK(k.call(118, {apc, 0, 0, 0}) == 1 && k.ram[apc + 3] == 1 && k.heap.kernel_apcs.size() == 1);
+    k.mem[FS_BASE + KPCR_IRQL] = 1;
+    CHECK(k.call(118, {apc, 0, 0, 0}) == 1 && k.mem[apc + 3] == 1 && k.heap.kernel_apcs.size() == 1);
     CHECK(k.call(118, {apc, 0, 0, 0}) == 0);
     k.heap.kernel_apcs.clear();
-    k.ram[apc + 3] = 0;
+    k.mem[apc + 3] = 0;
     hle_set_irql_pending(k.exec, 0);
-    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.mem[FS_BASE + KPCR_IRQL] = 0;
     // KeInitializeInterrupt: BusInterruptLevel = Vector - 0x30, Irql, not connected, mode.
     const uint32_t intr = SCRATCH + 0x840;
-    memset(k.ram.data() + intr, 0xCC, 0x20);
+    memset(k.mem + intr, 0xCC, 0x20);
     CHECK(k.call(ORD_KeInitializeInterrupt, {intr, 0x00013000u, 0x1234, 0x3E, 12, 0, 1}) == 0xDEADBEEFu && k.pops == 7);
-    CHECK(k.rd32(intr + 8) == 14 && k.rd32(intr + 12) == 12 && k.ram[intr + 0x10] == 0 && k.ram[intr + 0x11] == 1 &&
-          k.ram[intr + 0x12] == 0);
+    CHECK(k.rd32(intr + 8) == 14 && k.rd32(intr + 12) == 12 && k.mem[intr + 0x10] == 0 && k.mem[intr + 0x11] == 1 &&
+          k.mem[intr + 0x12] == 0);
 }
 
 static void test_thread_priorities(Kernel& k) {
@@ -1068,8 +1073,8 @@ static void test_saved_data_dbgprint_stacks(Kernel& k) {
     // DbgPrint formats its arguments (cdecl: nothing popped).
     const uint32_t fmt = SCRATCH + 0x780, str = SCRATCH + 0x7C0;
     const char* f = "x=%d y=%04X s=%s %%\n";
-    memcpy(k.ram.data() + fmt, f, strlen(f) + 1);
-    memcpy(k.ram.data() + str, "ok", 3);
+    memcpy(k.mem + fmt, f, strlen(f) + 1);
+    memcpy(k.mem + str, "ok", 3);
     k.wr32(STACK + 4, fmt); k.wr32(STACK + 8, (uint32_t)-5); k.wr32(STACK + 12, 0xAB); k.wr32(STACK + 16, str);
     k.exec.ctx.gp[GP_ESP] = STACK;
     CHECK(hle_format(k.exec, fmt, 1) == "x=-5 y=00AB s=ok %\n");
@@ -1119,7 +1124,7 @@ static void test_time_fields(Kernel& k) {
     k.call(ORD_RtlTimeToTimeFields, {tm, tf});
     CHECK(k.pops == 2);
     int16_t f[8];
-    memcpy(f, k.ram.data() + tf, 16);
+    memcpy(f, k.mem + tf, 16);
     CHECK(f[0] == 2002 && f[1] == 11 && f[2] == 15 && f[3] == 13 && f[4] == 45 && f[5] == 30 && f[6] == 250 && f[7] == 5);
     k.wr32(tm, 0); k.wr32(tm + 4, 0);
     CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1 && k.pops == 2);
@@ -1128,24 +1133,24 @@ static void test_time_fields(Kernel& k) {
     const int64_t neg = -9223372036854771616LL;
     k.wr32(tm, (uint32_t)(uint64_t)neg); k.wr32(tm + 4, (uint32_t)((uint64_t)neg >> 32));
     k.call(ORD_RtlTimeToTimeFields, {tm, tf});
-    memcpy(f, k.ram.data() + tf, 16);
+    memcpy(f, k.mem + tf, 16);
     CHECK(f[0] == 650 && f[1] == 5 && f[2] == 10 && f[3] == 1190 && f[4] == 14 && f[5] == 41 && f[6] == 819 && f[7] == 2);
     const uint64_t big = 9223372036854775807ull;
     k.wr32(tm, (uint32_t)big); k.wr32(tm + 4, (uint32_t)(big >> 32));
     k.call(ORD_RtlTimeToTimeFields, {tm, tf});
-    memcpy(f, k.ram.data() + tf, 16);
+    memcpy(f, k.mem + tf, 16);
     CHECK(f[0] == 30828 && f[1] == 9 && f[2] == 14 && f[3] == 2 && f[4] == 48 && f[5] == 5 && f[6] == 477 && f[7] == 4);
     // The epoch is a Monday; February 29th only in leap years.
     k.wr32(tm, 0); k.wr32(tm + 4, 0);
     k.call(ORD_RtlTimeToTimeFields, {tm, tf});
-    memcpy(f, k.ram.data() + tf, 16);
+    memcpy(f, k.mem + tf, 16);
     CHECK(f[0] == 1601 && f[1] == 1 && f[2] == 1 && f[7] == 1);
     const int16_t feb29[8] = { 2003, 2, 29, 0, 0, 0, 0, 0 };
-    memcpy(k.ram.data() + tf, feb29, 16);
+    memcpy(k.mem + tf, feb29, 16);
     k.wr32(tm, 0x5A5A5A5Au);
     CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 0 && k.rd32(tm) == 0x5A5A5A5Au);
     const int16_t leap[8] = { 2004, 2, 29, 0, 0, 0, 0, 0 };
-    memcpy(k.ram.data() + tf, leap, 16);
+    memcpy(k.mem + tf, leap, 16);
     CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1);
 }
 
@@ -1317,7 +1322,7 @@ static void test_paged_virtual_memory(Kernel& k) {
     CHECK(k.heap.vm_scattered_pages == 3 && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
     const uint32_t word = 0x44332211u;
     CHECK(k.exec.write_guest_block(v + 0xFFE, 4, &word));
-    CHECK(k.ram[p0 + 0xFFE] == 0x11 && k.ram[p0 + 0xFFF] == 0x22 && k.ram[p1] == 0x33 && k.ram[p1 + 1] == 0x44);
+    CHECK(k.mem[p0 + 0xFFE] == 0x11 && k.mem[p0 + 0xFFF] == 0x22 && k.mem[p1] == 0x33 && k.mem[p1 + 1] == 0x44);
     // Kernel calls take buffers across them page by page: XcSHAUpdate over
     // 0x200 bytes straddling the two pages hashes what an identity copy does.
     {
@@ -1325,16 +1330,16 @@ static void test_paged_virtual_memory(Kernel& k) {
         for (int i = 0; i < 0x200; ++i) data[i] = uint8_t(i * 7 + 3);
         CHECK(k.exec.write_guest_block(v + 0xF00, sizeof data, data));
         const uint32_t ctx = SCRATCH + 0x200, dig = SCRATCH + 0x300, flat = SCRATCH + 0x400;
-        memcpy(k.ram.data() + flat, data, sizeof data);
+        memcpy(k.mem + flat, data, sizeof data);
         uint8_t d1[20], d2[20];
         k.call(ORD_XcSHAInit, {ctx});
         k.call(ORD_XcSHAUpdate, {ctx, v + 0xF00, sizeof data});
         k.call(ORD_XcSHAFinal, {ctx, dig});
-        memcpy(d1, k.ram.data() + dig, 20);
+        memcpy(d1, k.mem + dig, 20);
         k.call(ORD_XcSHAInit, {ctx});
         k.call(ORD_XcSHAUpdate, {ctx, flat, sizeof data});
         k.call(ORD_XcSHAFinal, {ctx, dig});
-        memcpy(d2, k.ram.data() + dig, 20);
+        memcpy(d2, k.mem + dig, 20);
         CHECK(memcmp(d1, d2, 20) == 0);
     }
     // Out of RAM: the commit fails and leaves nothing committed.
@@ -1413,29 +1418,29 @@ static const uint8_t kPkcsDigest[20] = {
 static void test_pkcs1_verify(Kernel& k) {
     printf("=== XcVerifyPKCS1Signature / XcPKEncPublic ===\n");
     const uint32_t key = SCRATCH + 0x400, sig = SCRATCH + 0x500, dig = SCRATCH + 0x600, out = SCRATCH + 0x700;
-    memcpy(k.ram.data() + key, kPkcsKey, sizeof kPkcsKey);
-    memcpy(k.ram.data() + sig, kPkcsSig, sizeof kPkcsSig);
-    memcpy(k.ram.data() + dig, kPkcsDigest, sizeof kPkcsDigest);
+    memcpy(k.mem + key, kPkcsKey, sizeof kPkcsKey);
+    memcpy(k.mem + sig, kPkcsSig, sizeof kPkcsSig);
+    memcpy(k.mem + dig, kPkcsDigest, sizeof kPkcsDigest);
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 1 && k.pops == 3);
-    k.ram[dig] ^= 1;
+    k.mem[dig] ^= 1;
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 0);     // another digest
-    k.ram[dig] ^= 1;
-    k.ram[sig + 5] ^= 0x10;
+    k.mem[dig] ^= 1;
+    k.mem[sig + 5] ^= 0x10;
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 0);     // an altered signature
-    k.ram[sig + 5] ^= 0x10;
+    k.mem[sig + 5] ^= 0x10;
     // XcPKEncPublic raises the signature to the public exponent: the PKCS
     // block, the digest reversed in its low 20 bytes, over bits / 8 + 8 bytes.
-    memset(k.ram.data() + out, 0xCC, 0x100);
-    memset(k.ram.data() + sig + 128, 0, 8);
+    memset(k.mem + out, 0xCC, 0x100);
+    memset(k.mem + sig + 128, 0, 8);
     CHECK(k.call(341 /*XcPKEncPublic*/, {key, sig, out}) == 1 && k.pops == 3);
     bool reversed = true;
-    for (int i = 0; i < 20; ++i) reversed = reversed && k.ram[out + i] == kPkcsDigest[19 - i];
-    CHECK(reversed && k.ram[out + 136] == 0xCC);
+    for (int i = 0; i < 20; ++i) reversed = reversed && k.mem[out + i] == kPkcsDigest[19 - i];
+    CHECK(reversed && k.mem[out + 136] == 0xCC);
     // A key with a zero modulus (XePublicKeyData without the user's BIOS)
     // cannot check anything: accepted, as the HLE always did.  Not a key: refused.
-    memset(k.ram.data() + key + 20, 0, 136);
+    memset(k.mem + key + 20, 0, 136);
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 1);
-    k.ram[key] = 'X';
+    k.mem[key] = 'X';
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 0);
 }
 
@@ -1443,7 +1448,7 @@ static void test_queue_threads(Kernel& k) {
     printf("=== KeRemoveQueue / KeRundownQueue: the thread's Queue ===\n");
     const uint32_t q = SCRATCH + 0xA00, q2 = SCRATCH + 0xA40, e1 = SCRATCH + 0xA80, e2 = SCRATCH + 0xA88;
     const uint32_t kthread = SCRATCH + 0xC00, timeout = SCRATCH + 0xA90;
-    memset(k.ram.data() + kthread, 0, 0x100);
+    memset(k.mem + kthread, 0, 0x100);
     k.wr32(FS_BASE + 0x28, kthread);                     // KPCR Prcb.CurrentThread
     k.wr32(timeout, 0); k.wr32(timeout + 4, 0);
     k.call(ORD_KeInitializeQueue, {q, 1});
@@ -1464,26 +1469,26 @@ static void test_system_time_and_settings(Kernel& k) {
     printf("=== NtSetSystemTime / ExSaveNonVolatileSetting ===\n");
     const uint32_t now = SCRATCH + 0xB00, prev = SCRATCH + 0xB08, q = SCRATCH + 0xB10;
     const uint64_t t = 0x01D0000000000000ull, saved = k.heap.boot_system_time;
-    memcpy(k.ram.data() + now, &t, 8);
+    memcpy(k.mem + now, &t, 8);
     systems::xbox::CmosState cmos;            // the CMOS is marked valid
     k.heap.cmos_ptr = &cmos;
     CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0 && k.pops == 2);
     CHECK(cmos.regs[0x10] == 0x55 && cmos.regs[0x6F] == 0xAA && cmos.regs[0x80] == 0x55 && cmos.regs[0xFF] == 0xAA);
     k.heap.cmos_ptr = nullptr;
     uint64_t p = 0, got = 0;
-    memcpy(&p, k.ram.data() + prev, 8);
+    memcpy(&p, k.mem + prev, 8);
     CHECK(p == saved);
     k.call(ORD_KeQuerySystemTime, {q});
-    memcpy(&got, k.ram.data() + q, 8);
+    memcpy(&got, k.mem + q, 8);
     CHECK(got == t);
-    memcpy(k.ram.data() + now, &saved, 8);
+    memcpy(k.mem + now, &saved, 8);
     CHECK(k.call(ORD_NtSetSystemTime, {now, 0}) == 0 && k.heap.boot_system_time == saved);
     // HighPart above 0x20000000: refused, PreviousTime and the clock untouched (nboxkrnl).
     const uint64_t too_late = 0x2000000100000000ull, marker = 0x1234;
-    memcpy(k.ram.data() + now, &too_late, 8);
-    memcpy(k.ram.data() + prev, &marker, 8);
+    memcpy(k.mem + now, &too_late, 8);
+    memcpy(k.mem + prev, &marker, 8);
     CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0xC000000Du && k.heap.boot_system_time == saved);
-    memcpy(&p, k.ram.data() + prev, 8);
+    memcpy(&p, k.mem + prev, 8);
     CHECK(p == marker);
     const uint32_t v = SCRATCH + 0xB20;
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 4, v, 4}) == 0xC000000Du && k.pops == 4);
@@ -1558,9 +1563,9 @@ static void test_string_init_contiguous(Kernel& k) {
     k.exec.ctx.ram_size = RAM_SIZE;
     constexpr uint32_t CONTIG = 0x80000000u;
     const uint32_t str = SCRATCH + 0x300, ansi = SCRATCH + 0x340, wide = SCRATCH + 0x380;
-    memcpy(k.ram.data() + ansi, "U:\\", 4);
+    memcpy(k.mem + ansi, "U:\\", 4);
     const char16_t w[] = u"E:\\a";
-    memcpy(k.ram.data() + wide, w, sizeof w);
+    memcpy(k.mem + wide, w, sizeof w);
     k.call(ORD_RtlInitAnsiString, {CONTIG | str, CONTIG | ansi});
     CHECK(k.pops == 2);
     CHECK(k.rd32(str) == (3u | 4u << 16));           // Length 3, MaximumLength 4
@@ -1570,7 +1575,7 @@ static void test_string_init_contiguous(Kernel& k) {
     CHECK(k.call(ORD_RtlCreateUnicodeString, {CONTIG | str, CONTIG | wide}) == 1);
     CHECK((k.rd32(str) & 0xFFFF) == 8);
     const uint32_t copy = k.rd32(str + 4);
-    CHECK(copy && memcmp(k.ram.data() + (copy & ~CONTIG), w, sizeof w) == 0);
+    CHECK(copy && memcmp(k.mem + copy, w, sizeof w) == 0);
     k.exec.ctx.unpaged_aliases = aliases;
     k.exec.ctx.ram_size = ram;
 }

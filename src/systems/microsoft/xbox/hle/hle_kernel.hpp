@@ -917,8 +917,15 @@ struct XbeHeap {
     // set for the call.
     uint8_t* ram_view = nullptr;
     uint32_t ram_view_size = 0;
+    // The RAM behind a kernel object's address (objects are in the system
+    // region, sys_pool_alloc; `ram_ctx` is set by the first one).
+    const GuestContext* ram_ctx = nullptr;
+    uint32_t obj_pa(uint32_t obj) const {
+        if (ram_ctx) return hle_ram_pa(*ram_ctx, obj);
+        return obj >= 0x80000000u ? obj - 0x80000000u : obj;
+    }
     uint8_t* object_header(uint32_t obj) const {
-        const uint32_t pa = obj >= 0x80000000u ? obj - 0x80000000u : obj;
+        const uint32_t pa = obj_pa(obj);
         return ram_view && pa >= 0x10 && pa <= ram_view_size ? ram_view + pa - 0x10 : nullptr;
     }
     void add_header_count(uint32_t obj, uint32_t off, int32_t delta) {
@@ -969,9 +976,9 @@ struct XbeHeap {
         for (auto it = thread_objects.begin(); it != thread_objects.end(); )
             it = it->second == obj ? thread_objects.erase(it) : std::next(it);
         for (auto it = pulsed.begin(); it != pulsed.end(); )
-            it = it->second == obj ? pulsed.erase(it) : std::next(it);
-        io_completion_packets.erase(obj);
-        timers.erase(obj);
+            it = it->second == obj_pa(obj) ? pulsed.erase(it) : std::next(it);
+        io_completion_packets.erase(obj_pa(obj));
+        timers.erase(obj_pa(obj));
         if (linked_mutants.erase(obj + 0x10))   // an owned mutant goes off its owner's list
             if (uint8_t* h = object_header(obj)) {
                 uint32_t f, b;
@@ -1051,13 +1058,15 @@ struct XbeHeap {
     void signal_thread_object(uint8_t* ram, uint32_t ram_size, uint32_t handle) {
         auto it = thread_objects.find(handle);
         if (it == thread_objects.end()) return;
-        const uint32_t obj = it->second;
-        uint32_t one = 1;
-        memcpy(ram + obj + 4, &one, 4);
-        ram[obj + 0x2C] = 4;                        // KTHREAD State: Terminated
-        ram[obj + 0x77] = 1;                        // KTHREAD HasTerminated
+        const uint32_t obj = it->second, pa = obj_pa(obj);
+        if (uint64_t(pa) + 0x78 <= ram_size) {
+            uint32_t one = 1;
+            memcpy(ram + pa + 4, &one, 4);
+            ram[pa + 0x2C] = 4;                     // KTHREAD State: Terminated
+            ram[pa + 0x77] = 1;                     // KTHREAD HasTerminated
+        }
         sync_progress = true;
-        satisfy_waiters(ram, ram_size, obj);
+        satisfy_waiters(ram, ram_size, pa);
         thread_objects.erase(it);
         deref_object(obj);
     }
@@ -1234,21 +1243,80 @@ struct XbeHeap {
     // is granule-aligned while that is possible, so that the window maps
     // it; else it is reached through the table path.  Zeroed; returns the
     // VA, 0 without RAM or VA.
-    uint32_t sys_alloc(Executor& exec, uint32_t size, uint32_t guard) {
+    uint32_t sys_alloc(Executor& exec, uint32_t size, uint32_t guard, uint32_t va_align = 0x1000) {
         size = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
-        const uint32_t g = uint32_t(std::max<size_t>(exec.user_host_granule(), 0x1000));
+        const uint32_t g = uint32_t(std::max<size_t>(exec.user_host_granule(), va_align));
         const uint32_t whole = (size + g - 1) & ~(g - 1);
         uint32_t align = g, pa = g > 0x1000 ? alloc(whole, g, false, 0xFFFFFFFFu, 0, true) : 0;
         if (pa) {
             size = whole;
         } else {
-            align = 0x1000;
+            align = va_align;
             if (!(pa = alloc(size, 0x1000, false, 0xFFFFFFFFu, 0, true))) return 0;
         }
         memset(exec.phys + pa, 0, size);
         const uint32_t va = sys_map(exec, pa, size, guard, true, align);
         if (!va) free(pa);
         return va;
+    }
+    // The kernel's pool (ExAllocatePool, kernel objects, IRPs, strings) in
+    // the system region as well, out of the VA = PA memory the title's
+    // contiguous allocations need (Fable: a 6.8 MB one failed among the
+    // small blocks spread over it).  Small blocks (16-byte units) come from
+    // 64 KB chunks of sys_alloc (physically contiguous, 64 KB aligned VAs;
+    // a block never spans two), larger ones are a sys_alloc of their own.
+    // Chunks stay once made.  Not zeroed; 0 without memory.  free() takes
+    // both back.
+    static constexpr uint32_t SYS_POOL_CHUNK = 0x10000u;
+    std::map<uint32_t, uint32_t> sys_pool_free;      // free ranges in the chunks: VA -> size
+    Executor* sys_exec = nullptr;                    // (for free(): the system region's mappings)
+    uint32_t sys_pool_alloc(Executor& exec, uint32_t size) {
+        sys_exec = &exec;
+        ram_ctx = &exec.ctx;
+        const uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
+        uint32_t va = 0;
+        if (block > SYS_POOL_CHUNK / 4) {
+            if (!(va = sys_alloc(exec, size, 0))) return 0;
+            alloc_sizes[va] = size;
+            return va;
+        }
+        auto it = std::find_if(sys_pool_free.begin(), sys_pool_free.end(), [&](const auto& f) { return f.second >= block; });
+        if (it == sys_pool_free.end()) {
+            const uint32_t chunk = sys_alloc(exec, SYS_POOL_CHUNK, 0, SYS_POOL_CHUNK);
+            if (!chunk) return 0;
+            it = sys_pool_free.emplace(chunk, SYS_POOL_CHUNK).first;
+        }
+        va = it->first;
+        const uint32_t left = it->second - block;
+        sys_pool_free.erase(it);
+        if (left) sys_pool_free[va + block] = left;
+        alloc_sizes[va] = size;
+        block_sizes[va] = block;
+        return va;
+    }
+    // free() for the system region: a pool block or a sys_alloc mapping.
+    uint32_t sys_pool_release(uint32_t va) {
+        alloc_sizes.erase(va);
+        auto b = block_sizes.find(va);
+        if (b == block_sizes.end()) {
+            const SysMapping* m = sys_mapping(va);
+            if (!m || va & 0xFFFu || !m->owns_ram || !sys_exec) return 0;
+            const uint32_t n = m->size;
+            sys_release(*sys_exec, va);
+            return n;
+        }
+        uint32_t a = va, n = b->second;
+        const uint32_t freed = n;
+        block_sizes.erase(b);
+        // Merge with the free neighbours in the same chunk.
+        auto next = sys_pool_free.find(a + n);
+        if (next != sys_pool_free.end() && ((a + n) & (SYS_POOL_CHUNK - 1))) { n += next->second; sys_pool_free.erase(next); }
+        auto prev = sys_pool_free.lower_bound(a);
+        if ((a & (SYS_POOL_CHUNK - 1)) && prev != sys_pool_free.begin() && (--prev, prev->first + prev->second == a)) {
+            a = prev->first; n += prev->second; sys_pool_free.erase(prev);
+        }
+        sys_pool_free[a] = n;
+        return freed;
     }
     // Give back what sys_alloc returned (its VA and RAM); false if `va` is not one.
     bool sys_release(Executor& exec, uint32_t va) {
@@ -1699,16 +1767,6 @@ struct XbeHeap {
         (void)size;
         return base ? base | 0x80000000u : base;
     }
-    // Pool memory: at VA = PA while more than VA_PA_RESERVE of it is left
-    // (see alloc), else through the contiguous view (the kernel's pool is in
-    // system space on a console), on the physical pages under the XBE image
-    // too.
-    uint32_t alloc_pool(uint32_t size) {
-        if (va_pa_free() >= uint64_t(VA_PA_RESERVE) + size)
-            if (const uint32_t a = alloc(size)) return a;
-        if (const uint32_t a = alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true)) return contiguous_va(a, size);
-        return alloc(size);
-    }
 
     // Top-down, as the kernel's allocators: the highest free placement
     // below the limit (contiguous_limit and `max_end` for contiguous memory,
@@ -1820,6 +1878,7 @@ struct XbeHeap {
     // block lowers the bump pointer).  Unknown addresses are ignored.
     // Returns the size of the block freed, 0 if none.
     uint32_t free(uint32_t addr) {
+        if (addr - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) return sys_pool_release(addr);
         if (addr >= 0xF0000000u) addr -= 0xF0000000u;
         else if (addr >= 0x80000000u) addr -= 0x80000000u;
         auto it = block_sizes.find(addr);
@@ -1851,6 +1910,7 @@ struct XbeHeap {
     // if unknown.
     uint32_t allocation_size(uint32_t base) const {
         if (base - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) {
+            if (auto a = alloc_sizes.find(base); a != alloc_sizes.end()) return a->second;
             auto it = sys_maps.find(base);
             return it != sys_maps.end() ? it->second.size : 0;
         }
@@ -1939,6 +1999,7 @@ struct XbeHeap {
         persisted_pages.clear();
         sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
         sys_maps.clear();
+        sys_pool_free.clear();
         cs_spin_count = 0;
         fsc_cache_pages = 16;
         smc_scratch = 0;
@@ -2787,7 +2848,7 @@ inline void ke_initialize_dispatcher_header(Executor& exec, uint32_t obj, uint8_
 // counts are kept in XbeHeap::refs, not in the header).  0 when memory ran
 // out.
 inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size, uint32_t type) {
-    const uint32_t block = heap.alloc(size + obtype::HEADER, 16);
+    const uint32_t block = heap.sys_pool_alloc(exec, size + obtype::HEADER);
     if (!block) return 0;
     memset(gptr(exec, block), 0, size + obtype::HEADER);
     memcpy(gptr(exec, block + obtype::HDR_TYPE), &type, 4);
@@ -4919,8 +4980,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t size = stack_arg(exec, 0);
         const bool contiguous = ordinal == ORD_MmAllocateContiguousMemory;
         uint32_t addr = contiguous ? heap->contiguous_va(heap->alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true), size)
-                                   : heap->alloc_pool(size);
-        if (addr) memset(pptr(exec, XbeHeap::ram_alias_pa(addr)), 0, size);
+                                   : heap->sys_pool_alloc(exec, size);
+        if (addr) memset(contiguous ? pptr(exec, XbeHeap::ram_alias_pa(addr)) : gptr(exec, addr), 0, size);
         if (addr && contiguous) heap->set_page_protect(XbeHeap::ram_alias_pa(addr), size, XbeHeap::X_PAGE_READWRITE);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 1);
@@ -5673,8 +5734,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_ExAllocatePoolWithTag: {
         // PVOID ExAllocatePoolWithTag(ULONG size, ULONG tag)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->alloc_pool(size);
-        if (addr) memset(pptr(exec, XbeHeap::ram_alias_pa(addr)), 0, size);
+        uint32_t addr = heap->sys_pool_alloc(exec, size);
+        if (addr) memset(gptr(exec, addr), 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
         return true;
@@ -6369,7 +6430,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         }
         if (allocate) {
             out_max = (uint16_t)(out_len + out_unit);
-            out_buf = heap->alloc(out_max, 16);
+            out_buf = heap->sys_pool_alloc(exec, out_max);
             if (!out_buf) status = 0xC0000017u;            // STATUS_NO_MEMORY
         } else if (gin(exec, dest, 8)) {
             memcpy(&out_max, gptr(exec, dest) + 2, 2);
@@ -6497,7 +6558,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 len += 2;
             }
         }
-        uint32_t buf = heap->alloc(len + 2);
+        uint32_t buf = heap->sys_pool_alloc(exec, len + 2);
         if (buf) gread(exec, src, gptr(exec, buf), len + 2);
         if (gin(exec, dest, 8)) {
             uint16_t max_len = len + 2;

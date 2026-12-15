@@ -56,13 +56,13 @@ struct Kernel {
         exec.ctx.fs_base = FS_BASE;
     }
 
-    uint32_t rd32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
-    uint16_t rd16(uint32_t a) const { uint16_t v; memcpy(&v, ram.data() + a, 2); return v; }
-    void wr32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
-    void wr16(uint32_t a, uint16_t v) { memcpy(ram.data() + a, &v, 2); }
-    void wrs(uint32_t a, const char* s) { memcpy(ram.data() + a, s, strlen(s) + 1); }
+    uint32_t rd32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + unpaged_alias(exec.ctx, a), 4); return v; }
+    uint16_t rd16(uint32_t a) const { uint16_t v; memcpy(&v, ram.data() + unpaged_alias(exec.ctx, a), 2); return v; }
+    void wr32(uint32_t a, uint32_t v) { memcpy(ram.data() + unpaged_alias(exec.ctx, a), &v, 4); }
+    void wr16(uint32_t a, uint16_t v) { memcpy(ram.data() + unpaged_alias(exec.ctx, a), &v, 2); }
+    void wrs(uint32_t a, const char* s) { memcpy(ram.data() + unpaged_alias(exec.ctx, a), s, strlen(s) + 1); }
     void wrw(uint32_t a, const char* s) { for (size_t i = 0; i <= strlen(s); ++i) wr16(a + 2 * (uint32_t)i, (uint8_t)s[i]); }
-    std::string rds(uint32_t a, size_t n) const { return std::string((const char*)ram.data() + a, n); }
+    std::string rds(uint32_t a, size_t n) const { return std::string((const char*)ram.data() + unpaged_alias(exec.ctx, a), n); }
 
     uint32_t call(uint32_t ordinal, std::initializer_list<uint32_t> args, uint32_t ecx = 0, uint32_t edx = 0) {
         uint32_t esp = STACK;

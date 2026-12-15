@@ -330,7 +330,7 @@ inline uint32_t io_build_irp(Executor& exec, XbeHeap& heap, uint32_t dev, uint8_
     using namespace io;
     const uint8_t stack = std::max<uint8_t>(1, io_rd8(exec, dev + X_DEV_STACK_SIZE));
     const uint32_t size = X_IRP_SIZE + stack * X_SL_SIZE;
-    const uint32_t irp = heap.alloc(size, 16);
+    const uint32_t irp = heap.sys_pool_alloc(exec, size);
     if (!irp) return 0;
     GuestMem mem = guest_mem(exec);
     mem.zero(irp, size);
@@ -390,7 +390,7 @@ inline void io_synchronous_request(Executor& exec, XbeHeap& heap, bool ioctl) {
     const int nargs = ioctl ? 8 : 5;
     const uint8_t major = ioctl ? ((stack_arg(exec, 7) & 0xFF) ? X_IRP_MJ_INTERNAL_DEVICE_CONTROL : X_IRP_MJ_DEVICE_CONTROL)
                                 : (uint8_t)stack_arg(exec, 0);
-    const uint32_t block = heap.alloc(24, 16);     // KEVENT (16) + IO_STATUS_BLOCK (8)
+    const uint32_t block = heap.sys_pool_alloc(exec, 24);   // KEVENT (16) + IO_STATUS_BLOCK (8)
     const uint32_t irp = block ? io_build_irp(exec, heap, dev, major) : 0;
     if (!irp) {
         if (block) heap.free(block);
@@ -541,7 +541,7 @@ inline void io_create_device(Executor& exec, XbeHeap& heap) {
     // After an OBJECT_HEADER naming IoDeviceObjectType (ob_create_object's
     // layout); a named device can be opened by its name (ObOpenObjectByName:
     // Xbox kernel test suite) and stays until IoDeleteDevice.
-    const uint32_t block = heap.alloc(size + 0x10, 16);
+    const uint32_t block = heap.sys_pool_alloc(exec, size + 0x10);
     const uint32_t dev = block ? block + 0x10 : 0;
     if (!dev) {
         exec.ctx.gp[GP_EAX] = ST_INSUFFICIENT_RESOURCES;

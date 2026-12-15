@@ -320,7 +320,7 @@ inline uint32_t hle_allocate_irp(Executor& exec, XbeHeap& heap, uint8_t stack) {
     using namespace io;
     if (!stack) stack = 1;
     const uint32_t size = X_IRP_SIZE + stack * X_SL_SIZE;
-    const uint32_t irp = heap.alloc(size, 16);
+    const uint32_t irp = heap.sys_pool_alloc(exec, size);
     if (!irp) return 0;
     hle_initialize_irp(exec, irp, size, stack);
     heap.io_irps.insert(irp);
@@ -355,7 +355,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         HleStr d = hle_read_str(mem, dest);
         if (allocate) {
             d.max = s.len;
-            d.buf = heap->alloc(std::max<uint32_t>(s.len, 2), 16);
+            d.buf = heap->sys_pool_alloc(exec, std::max<uint32_t>(s.len, 2));
             if (!d.buf) return X_STATUS_NO_MEMORY;
             hle_set_str(mem, dest, 0, d.max, d.buf);
         } else if (s.len > d.max) {
