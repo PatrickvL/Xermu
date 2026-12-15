@@ -4,7 +4,7 @@
 #include "systems/microsoft/xbox/hle/ucs2.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "vfs/disc.hpp"
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 
 #include <algorithm>
 #include <chrono>

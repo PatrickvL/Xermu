@@ -57,12 +57,12 @@ std::string parent_path(std::string_view path);
 // The host directory that holds the outermost file ("/a/b.zip!/c" -> "/a").
 std::string host_directory(std::string_view path);
 
-// Archive extensions the readers take (".zip", ".7z", ...; formats.hpp's
-// registry).
+// Archive extensions the readers take (".zip", ".7z", ...; the format
+// registry's FORMAT_CAP_CONTAINER, format_registry.hpp).
 const std::vector<std::string>& archive_extensions();
 bool is_archive_extension(std::string_view ext);
 // Disc image extensions (never opened as archives): .iso, .xiso, and the
-// image wrappers' (.cci, .cso; formats.hpp).
+// image wrappers' (.cci, .cso; FORMAT_CAP_VOLUME in format_registry.hpp).
 bool is_image_extension(std::string_view ext);
 // A path that names a disc by its name: a disc image, an archive, or a
 // path inside an archive (vfs/disc.hpp opens it).

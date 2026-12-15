@@ -451,7 +451,7 @@ endfunction()
 # ---------------------------------------------------------------------------
 include(cmake/archive_deps.cmake)
 add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp src/vfs/disc.cpp
-            src/vfs/compressed_image.cpp src/vfs/formats.cpp)
+            src/vfs/compressed_image.cpp src/vfs/format_registry.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
 target_link_libraries(xermu_vfs PRIVATE xermu_libarchive)
 if(NOT WIN32)

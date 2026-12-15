@@ -3,7 +3,7 @@
 #include "vfs/vfs.hpp"
 #include "vfs/archive.hpp"
 #include "vfs/disc.hpp"
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -113,35 +113,20 @@ std::string filename(std::string_view path) {
 
 std::string extension(std::string_view path) {
     const std::string name = filename(path);
-    for (const std::string& c : compound_extensions())   // ".tar.gz" and the like: one extension
+    for (const std::string& c : FormatRegistry::instance().compound_extensions())   // ".tar.gz" and the like: one extension
         if (ends_with_ci(name, c) && name.size() > c.size()) return c;
     const size_t dot = name.rfind('.');
     if (dot == std::string::npos || dot == 0) return {};
     return lower(name.substr(dot));
 }
 
-// The extensions of one kind of format, in the registry's order.
-static std::vector<std::string> extensions_of(FormatKind kind) {
-    std::vector<std::string> out;
-    for (const Format* f : formats())
-        if (f->kind == kind) out.insert(out.end(), f->extensions.begin(), f->extensions.end());
-    return out;
-}
-
 const std::vector<std::string>& archive_extensions() {
-    static const std::vector<std::string> exts = extensions_of(FormatKind::Archive);
+    static const std::vector<std::string> exts = FormatRegistry::instance().get_all_extensions(FORMAT_CAP_CONTAINER);
     return exts;
 }
 
-bool is_archive_extension(std::string_view ext) {
-    const Format* f = format_for_extension(ext);
-    return f && f->kind == FormatKind::Archive;
-}
-
-bool is_image_extension(std::string_view ext) {
-    const Format* f = format_for_extension(ext);
-    return f && f->kind == FormatKind::Image;
-}
+bool is_archive_extension(std::string_view ext) { return extension_has(ext, FORMAT_CAP_CONTAINER); }
+bool is_image_extension(std::string_view ext) { return extension_has(ext, FORMAT_CAP_VOLUME); }
 
 bool is_disc_path(std::string_view path) {
     if (is_archive_path(path)) return true;
@@ -151,8 +136,9 @@ bool is_disc_path(std::string_view path) {
 
 std::vector<std::string> disc_dialog_extensions() {
     std::vector<std::string> out;
-    for (const Format* f : formats())       // images first, then archives
-        for (const std::string& e : f->extensions)
+    const FormatRegistry& r = FormatRegistry::instance();
+    for (uint32_t caps : {FORMAT_CAP_VOLUME, FORMAT_CAP_CONTAINER})   // images first, then archives
+        for (const std::string& e : r.get_all_extensions(caps))
             if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));   // dialogs match the last extension
     return out;
 }
@@ -328,8 +314,7 @@ uint64_t decode_distance(const std::string& path) {
     std::string err;
     if (!resolve(path, Access::Scan, r, err) || !r.archive || r.inner.empty()) return 0;
     const detail::Member* m = r.archive->find(r.inner);
-    const Format* fmt = format_for_extension(extension(r.archive->name_));
-    if (!m || m->dir || m->index < 0 || (fmt && fmt->members_independent)) return 0;
+    if (!m || m->dir || m->index < 0 || extension_has(extension(r.archive->name_), FORMAT_CAP_INDEPENDENT_MEMBERS)) return 0;
     uint64_t before = 0;
     for (const detail::Member& o : r.archive->members())
         if (!o.dir && o.index >= 0 && o.index < m->index && o.size != detail::UNKNOWN_SIZE) before += o.size;

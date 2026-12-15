@@ -1,8 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// vfs/compressed_image.hpp — block-compressed Xbox disc images (image
-// wrappers in formats.hpp's registry), read as the plain image they hold, one 2048-byte block at a time (nothing is
-// decompressed up front):
+// vfs/compressed_image.hpp — block-compressed Xbox disc images (volume
+// wrappers in format_registry.hpp), read as the plain image they hold, one
+// 2048-byte block at a time (nothing is decompressed up front):
 //
 //   CCI  (Team Resurgent's format, read as XboxToolkit's CCIContainerReader
 //        and CCISectorDecoder read it): a 32-byte header
@@ -33,13 +33,14 @@
 // Neither format has been tried with an image made by those tools yet: the
 // tests build images to the layouts above.
 // ---------------------------------------------------------------------------
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 
 namespace vfs {
 
-// The two formats' descriptors (formats.cpp lists them).
-const Format& cci_format();
-const Format& cso_format();
+// The two formats' descriptors (registered with the plain image's by
+// register_image_formats).
+const format_descriptor_t& cci_format();
+const format_descriptor_t& cso_format();
 
 // Raw LZ4 block decoder: the bytes written to `dst` (at most `cap`), or -1
 // when `src` is not a valid LZ4 block for that space.

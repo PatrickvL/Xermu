@@ -9,7 +9,7 @@
 // start, u32 sector, u32 size, u8 attributes, u8 name length, name), sorted
 // by upper-cased name; no entry crosses a sector, unused bytes are 0xFF.
 #include "vfs/disc.hpp"
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 #include "vfs/archive.hpp"
 
 #include <algorithm>
@@ -285,10 +285,10 @@ void find_in(const std::string& archive, int depth, Access access, bool loose, s
         const std::string p = inner_join(root, t.rel);
         FilePtr f = open(p, err, Access::Scan);
         uint64_t base;
-        uint8_t head[64] = {};
+        uint8_t head[FormatRegistry::HEAD_BYTES] = {};
         const size_t n = f ? f->read(0, head, sizeof head) : 0;
-        const Format* wrapper = image_wrapper_for(head, n);
-        const bool xbox_only = wrapper && wrapper->xbox_only;     // an Xbox format, whatever it holds
+        const format_descriptor_t* wrapper = f ? FormatRegistry::instance().identify(head, n, f->size(), nullptr) : nullptr;
+        const bool xbox_only = wrapper && wrapper->open;     // CCI, CSO: Xbox formats, whatever they hold
         (f && (xbox_only || find_xdvdfs(*f, base)) ? xbox : other).push_back(p);
     }
     std::sort(xbox.begin(), xbox.end());
@@ -448,7 +448,7 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
         }
         return open_disc(m[0], out, err, access);
     }
-    // A disc image.  A later part of a split image (formats.hpp's
+    // A disc image.  A later part of a split image (format_registry.hpp's
     // split_parts) stands for the whole image: open its first part.
     std::string stem, ext;
     int part = 0;

@@ -9,7 +9,7 @@
 //   - a folder with an Xbox game's files, on the host or in an archive: an
 //     XDVDFS image is built for it (build_xdvdfs), its files read in place.
 // ---------------------------------------------------------------------------
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 #include "vfs/vfs.hpp"
 
 #include <functional>
@@ -18,13 +18,27 @@
 
 namespace vfs {
 
+// ---- Disc layouts ----
+// Where the Xbox filesystem (XDVDFS) sits in a plain image: at the start
+// (an XISO) or after the video partition of a full disc dump.  Checked in
+// the table's order; an image matching none is read raw (another ISO).
+struct DiscLayout {
+    const char* name;           // "XGD1 full dump"
+    const char* description;
+    uint64_t    xdvdfs_base;    // where its XDVDFS volume starts
+    // A layout that cannot be told by a fixed base: true with `base` when
+    // `f` has it.  Null: the volume descriptor at xdvdfs_base decides.
+    bool (*locate)(const File& f, uint64_t& base) = nullptr;
+};
+const std::vector<DiscLayout>& disc_layouts();
+
 struct Disc {
     FilePtr     image;          // 2048-byte sectors
     std::string source;         // the image file or folder chosen (a VFS path)
     bool        built = false;  // an XDVDFS image built from a folder
     bool        xdvdfs = false; // an XDVDFS volume at xdvdfs_base
     uint64_t    xdvdfs_base = 0;
-    const DiscLayout* layout = nullptr;   // the image's layout (formats.hpp), when found in one
+    const DiscLayout* layout = nullptr;   // the image's layout (disc_layouts), when found in one
 };
 
 // The disc `path` names.  False with `err` if there is none.
@@ -41,7 +55,7 @@ std::vector<std::string> find_mountables(const std::string& archive, int max_dep
                                          Access access = Access::Random, bool loose_xbes = false);
 
 // The XDVDFS volume base in `f` (0 for an XISO, the game partition of a
-// full dump), if there is one, by the disc layouts (formats.hpp).
+// full dump), if there is one, by the disc layouts.
 bool find_xdvdfs(const File& f, uint64_t& base);
 // The same, with the layout found (null: none).
 const DiscLayout* find_layout(const File& f, uint64_t& base);

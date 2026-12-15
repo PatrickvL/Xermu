@@ -130,8 +130,8 @@ bool parse_cci(FilePtr f, uint64_t first, Part& out, uint32_t& shift, std::strin
     return true;
 }
 
-bool probe_cci(const uint8_t* head, size_t len) { return len >= 4 && get32(head) == kCciMagic; }
-bool probe_cso(const uint8_t* head, size_t len) { return len >= 4 && get32(head) == kCsoMagic; }
+float identify_cci(const uint8_t* head, size_t len, uint64_t, const char*) { return len >= 4 && get32(head) == kCciMagic ? 1.0f : 0.0f; }
+float identify_cso(const uint8_t* head, size_t len, uint64_t, const char*) { return len >= 4 && get32(head) == kCsoMagic ? 1.0f : 0.0f; }
 
 FilePtr open_cci(FilePtr first, const PartOpener& open_part, std::string& err) {
     std::vector<Part> parts(1);
@@ -186,30 +186,24 @@ FilePtr open_cso(FilePtr first, const PartOpener& open_part, std::string& err) {
     return std::make_shared<CompressedImage>(Kind::cso, shift, std::move(parts), blocks);
 }
 
+const char* const kCciExt[] = {".cci", nullptr};
+const char* const kCsoExt[] = {".cso", nullptr};
+const char* const kIsoExt[] = {".iso", ".xiso", nullptr};
+constexpr uint32_t kWrapper = FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS;
+
+const format_descriptor_t kCci = {"CCI", "Compressed Xbox disc image (CCI)", kCciExt, kWrapper, identify_cci, open_cci};
+const format_descriptor_t kCso = {"CSO", "Compressed Xbox disc image (CSO, LZ4)", kCsoExt, kWrapper, identify_cso, open_cso};
+// A plain disc image: an XISO, a full dump (XDVDFS after the video
+// partition) or any other ISO, read as it is (disc.cpp finds the XDVDFS).
+const format_descriptor_t kIso = {"ISO", "Disc image (XISO, full dump or ISO)", kIsoExt, FORMAT_CAP_VOLUME};
+
 } // namespace
 
-const Format& cci_format() {
-    static const Format f = [] {
-        Format x{"CCI", "Compressed Xbox disc image (CCI)", FormatKind::Image, {".cci"}};
-        x.probe = probe_cci;
-        x.open = open_cci;
-        x.split_parts = true;
-        x.xbox_only = true;
-        return x;
-    }();
-    return f;
-}
+const format_descriptor_t& cci_format() { return kCci; }
+const format_descriptor_t& cso_format() { return kCso; }
 
-const Format& cso_format() {
-    static const Format f = [] {
-        Format x{"CSO", "Compressed Xbox disc image (CSO, LZ4)", FormatKind::Image, {".cso"}};
-        x.probe = probe_cso;
-        x.open = open_cso;
-        x.split_parts = true;
-        x.xbox_only = true;
-        return x;
-    }();
-    return f;
+void register_image_formats(FormatRegistry& r) {
+    for (const format_descriptor_t* f : {&kIso, &kCci, &kCso}) r.register_format(f);
 }
 
 int lz4_decode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap) {

@@ -27,7 +27,7 @@
 #include "frontend/library.hpp"
 #include "vfs/compressed_image.hpp"
 #include "vfs/disc.hpp"
-#include "vfs/formats.hpp"
+#include "vfs/format_registry.hpp"
 #include "vfs/vfs.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 
@@ -579,30 +579,32 @@ int main() {
         const std::vector<std::string> dialog = {"iso", "xiso", "cci", "cso", "zip", "7z", "rar", "tar",
                                                  "tgz", "txz", "gz", "xz", "lzma", "cab"};
         check(vfs::disc_dialog_extensions() == dialog, "file-dialog extensions: as before, in order");
-        check(vfs::compound_extensions() == std::vector<std::string>{".tar.gz", ".tar.xz", ".tar.lzma"} &&
+        const vfs::FormatRegistry& reg = vfs::FormatRegistry::instance();
+        check(reg.compound_extensions() == std::vector<std::string>{".tar.gz", ".tar.xz", ".tar.lzma"} &&
               vfs::extension("/a/b.tar.lzma") == ".tar.lzma" && vfs::extension("/a/b.TGZ") == ".tgz",
               "compound extensions stay whole");
         bool kinds = true;
         for (const char* e : {".iso", ".xiso", ".cci", ".cso"}) kinds &= vfs::is_image_extension(e) && !vfs::is_archive_extension(e);
         for (const std::string& e : archives) kinds &= vfs::is_archive_extension(e) && !vfs::is_image_extension(e);
-        kinds &= !vfs::is_image_extension(".xbe") && !vfs::is_archive_extension(".xbe") && !vfs::format_for_extension("");
+        kinds &= !vfs::is_image_extension(".xbe") && !vfs::is_archive_extension(".xbe") && !reg.find_by_extension("");
         check(kinds, "each extension is one kind of format");
         size_t names = 0;
         bool described = true;
-        for (const vfs::Format* f : vfs::formats()) {
+        for (const vfs::format_descriptor_t* f : reg.get_formats()) {
             ++names;
-            described &= f->name && *f->name && f->description && !f->extensions.empty();
-            for (const std::string& e : f->extensions) described &= vfs::format_for_extension(e) == f;
-            if (f->kind == vfs::FormatKind::Image) described &= (f->probe == nullptr) == (f->open == nullptr);
+            described &= f->name && *f->name && f->description && f->extensions && *f->extensions;
+            for (const char* const* e = f->extensions; e && *e; ++e) described &= reg.find_by_extension(*e) == f;
+            described &= (f->identify == nullptr) == (f->open == nullptr);
         }
         check(names == 11 && described, "every format is named, described and found by its extensions");
-        check(vfs::format_for_extension(".ZIP")->members_independent && vfs::format_for_extension(".gz")->raw_stream &&
-              !vfs::format_for_extension(".tar.gz")->raw_stream, "archive properties: zip members apart, lone streams");
+        check(vfs::extension_has(".ZIP", vfs::FORMAT_CAP_INDEPENDENT_MEMBERS) && vfs::extension_has(".gz", vfs::FORMAT_CAP_RAW_STREAM) &&
+              !vfs::extension_has(".tar.gz", vfs::FORMAT_CAP_RAW_STREAM), "archive properties: zip members apart, lone streams");
+        check(reg.get_file_dialog_filter(vfs::FORMAT_CAP_VOLUME) == ".iso,.xiso,.cci,.cso", "the file-dialog filter of the images");
         const uint8_t plain[16] = {'M', 'I', 'C', 'R'};
         std::string err;
         bool wrapped = true;
         auto mf = std::make_shared<vfs::MemFile>(plain, sizeof plain);
-        check(!vfs::image_wrapper_for(plain, sizeof plain) && vfs::open_image(mf, nullptr, err, &wrapped) == mf && !wrapped,
+        check(!reg.identify(plain, sizeof plain, sizeof plain, ".iso") && vfs::open_image(mf, nullptr, err, &wrapped) == mf && !wrapped,
               "a plain image opens as itself");
     }
 
@@ -640,7 +642,7 @@ int main() {
         const std::vector<int> seeds = {1, 2, 3, 1};
         std::string err;
         const std::vector<uint8_t> cci = make_cci(seeds, {false, true, false, false});
-        check(vfs::image_wrapper_for(cci.data(), cci.size()) == &vfs::cci_format(), "a CCI header is recognised");
+        check(vfs::FormatRegistry::instance().identify(cci.data(), 64, cci.size(), nullptr) == &vfs::cci_format(), "a CCI header is recognised");
         vfs::FilePtr img = vfs::open_image(std::make_shared<vfs::MemFile>(cci), nullptr, err);
         check(reads_back(img, expected_image(seeds)), "CCI: compressed and stored blocks read back");
 
@@ -658,7 +660,7 @@ int main() {
 
         const std::vector<int> cseeds = {1, 2, 3, 2, 1};
         const auto cso = make_cso(cseeds, {1, 0, 1, 2, 1}, 99);
-        check(vfs::image_wrapper_for(cso[0].data(), cso[0].size()) == &vfs::cso_format(), "a CSO header is recognised");
+        check(vfs::FormatRegistry::instance().identify(cso[0].data(), 64, cso[0].size(), nullptr) == &vfs::cso_format(), "a CSO header is recognised");
         img = vfs::open_image(std::make_shared<vfs::MemFile>(cso[0]), nullptr, err);
         check(reads_back(img, expected_image(cseeds)), "CSO: plain, LZ4 and stored frame blocks read back");
         const auto split = make_cso(cseeds, {1, 0, 1, 2, 1}, 3);
