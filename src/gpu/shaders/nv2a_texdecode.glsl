@@ -117,7 +117,8 @@ uint nv_dxt_mix(uint a, uint b, uint idx, bool four) {
 // source step below e + step / 2 (e the exact colour, step 8 for red and
 // blue, 4 for green), the one whose low bits are the texel's in a fixed 4x4
 // pattern; blue's is red's upside down.  Red and blue under 11 read 0 and
-// over 250 read 255; green under 6 and over 252 (green 5 and 253 untested).
+// over 250 read 255; green under 5 and over 252 (green 253 untested; 5
+// reads 5: tx_volume's DXT1 8x8x8).
 // Endpoints too; DXT3 and DXT5 colours round.  Hardware behaviour
 // cross-checked against Emusyne hardware research, raddad772: tx_dxt_dither,
 // tx_dxt.  `num` / `den` is e, `p` the texel's pattern value.
@@ -125,7 +126,7 @@ uint nv_dxt1_dither(uint num, uint den, uint p, bool green) {
     int s = green ? 4 : 8;
     int m = int((2u * num + uint(s - 1) * den) / (2u * den));
     m -= (m + s - int(p)) & (s - 1);
-    return m < (green ? 6 : 11) ? 0u : m > (green ? 252 : 250) ? 255u : uint(m);
+    return m < (green ? 5 : 11) ? 0u : m > (green ? 252 : 250) ? 255u : uint(m);
 }
 uvec4 nv_dxt_bytes(uint cf, uint addr, uint x, uint y) {
     uint color_addr = cf == 0x0Cu ? addr : addr + 8u;

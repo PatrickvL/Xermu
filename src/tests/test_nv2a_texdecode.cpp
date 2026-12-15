@@ -70,7 +70,7 @@ static vec4 ref_dxt(uint cf, uint addr, uint x, uint y) {
             const int s = i == 1 ? 4 : 8, p = pat[i == 1][(i == 2 ? 3u - y : y) * 4u + x];
             int m = int(std::floor(v + s / 2.0 - 0.5));
             m -= ((m - p) % s + s) % s;
-            c[i] = m < (i == 1 ? 6 : 11) ? 0u : m > (i == 1 ? 252 : 250) ? 255u : uint(m);
+            c[i] = m < (i == 1 ? 5 : 11) ? 0u : m > (i == 1 ? 252 : 250) ? 255u : uint(m);
         }
     }
     if (!four && idx == 3) c[3] = 0;
