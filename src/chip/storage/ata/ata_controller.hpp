@@ -120,6 +120,13 @@ struct AtaController {
         dvd.set_signature();
     }
 
+    // The drives' model strings (IDENTIFY words 27-46): the machine's
+    // choice, set before the guest reads them; blank until then.
+    void set_models(const char* hdd_model, const char* dvd_model) {
+        set_ata_string(reinterpret_cast<uint16_t*>(hdd.identify) + 27, hdd_model, 40);
+        set_ata_string(reinterpret_cast<uint16_t*>(dvd.identify) + 27, dvd_model, 40);
+    }
+
     // INTRQ of both channels.
     void set_irq(IrqLine primary_irq, IrqLine secondary_irq) {
         primary.bus.irq = primary_irq;
@@ -164,7 +171,7 @@ struct AtaController {
         w[1]  = 16383;
         w[3]  = 16;
         w[6]  = 63;
-        set_ata_string(w + 27, "XBOX HDD", 40);
+        set_ata_string(w + 27, "", 40);   // model: set_models
         set_ata_string(w + 10, "0123456789", 20);
         set_ata_string(w + 23, "1.00", 8);
         w[47] = 0x8000 | AtaDevice::MAX_MULTIPLE;
@@ -186,7 +193,7 @@ struct AtaController {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
         w[0]  = 0x8580;   // ATAPI, CD/DVD, removable, 12-byte packets
-        set_ata_string(w + 27, "XBOX DVD", 40);
+        set_ata_string(w + 27, "", 40);   // model: set_models
         set_ata_string(w + 10, "0000000001", 20);
         set_ata_string(w + 23, "1.00", 8);
         w[49] = 0x0300;   // LBA, DMA
