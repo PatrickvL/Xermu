@@ -1204,19 +1204,58 @@ struct XbeHeap {
     std::map<uint32_t, SysMapping> sys_maps;
     // Map [pa, pa + size) (page-aligned) at the lowest free system VA with
     // `guard` unmapped bytes below it; returns the VA of pa, 0 if none.
-    uint32_t sys_map(Executor& exec, uint32_t pa, uint32_t size, uint32_t guard, bool owns_ram) {
-        const uint32_t need = size + guard;
+    // Memory of its own (owns_ram) is also mapped in the fastmem window
+    // (Executor::host_map_user), where the host can: JIT code reaches it
+    // directly then.  For that the VA is aligned like pa to the host's
+    // granule (`align`, a power of two).
+    uint32_t sys_map(Executor& exec, uint32_t pa, uint32_t size, uint32_t guard, bool owns_ram, uint32_t align = 0x1000) {
         for (auto it = sys_free.begin(); it != sys_free.end(); ++it) {
-            if (it->second < need) continue;
-            const uint32_t at = it->first, left = it->second - need;
+            const uint32_t fa = it->first, fend = it->first + it->second;
+            const uint32_t va = (fa + guard + align - 1) & ~(align - 1);
+            if (va < fa || va > fend || fend - va < size) continue;
             sys_free.erase(it);
-            if (left) sys_free[at + need] = left;
-            const uint32_t va = at + guard;
+            if (va - guard > fa) sys_free[fa] = va - guard - fa;
+            if (va + size < fend) sys_free[va + size] = fend - (va + size);
             for (uint32_t off = 0; off < size; off += 0x1000) exec.map_system_page(va + off, pa + off);
             sys_maps[va] = {pa, size, guard, owns_ram};
+            if (owns_ram) exec.host_map_user(va, pa, size);
             return va;
         }
         return 0;
+    }
+    // The kernel's own memory (thread stacks with an unmapped guard page
+    // below, KPCRs): RAM from anywhere, the physical pages under the XBE
+    // image too (only the contiguous view reaches them at their physical
+    // address), mapped in the system region as the kernel's system PTEs
+    // do.  Memory at VA = PA stays free for the title's contiguous
+    // allocations (Need for Speed Underground 2 took all of it but the
+    // image's pages with one, and had no RAM left for its threads).  On a
+    // host whose window granule is above a page (Windows: 64 KB) the RAM
+    // is granule-aligned while that is possible, so that the window maps
+    // it; else it is reached through the table path.  Zeroed; returns the
+    // VA, 0 without RAM or VA.
+    uint32_t sys_alloc(Executor& exec, uint32_t size, uint32_t guard) {
+        size = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
+        const uint32_t g = uint32_t(std::max<size_t>(exec.user_host_granule(), 0x1000));
+        const uint32_t whole = (size + g - 1) & ~(g - 1);
+        uint32_t align = g, pa = g > 0x1000 ? alloc(whole, g, false, 0xFFFFFFFFu, 0, true) : 0;
+        if (pa) {
+            size = whole;
+        } else {
+            align = 0x1000;
+            if (!(pa = alloc(size, 0x1000, false, 0xFFFFFFFFu, 0, true))) return 0;
+        }
+        memset(exec.phys + pa, 0, size);
+        const uint32_t va = sys_map(exec, pa, size, guard, true, align);
+        if (!va) free(pa);
+        return va;
+    }
+    // Give back what sys_alloc returned (its VA and RAM); false if `va` is not one.
+    bool sys_release(Executor& exec, uint32_t va) {
+        SysMapping m{};
+        if (!sys_unmap(exec, va, &m)) return false;
+        if (m.owns_ram) free(m.pa);
+        return true;
     }
     // The mapping whose first page is `va`'s page, or null.
     const SysMapping* sys_mapping(uint32_t va) const {
@@ -1230,6 +1269,7 @@ struct XbeHeap {
         const uint32_t base = it->first;
         const SysMapping m = it->second;
         sys_maps.erase(it);
+        if (m.owns_ram) exec.host_unmap_user(base, m.size);
         for (uint32_t off = 0; off < m.size; off += 0x1000) exec.unmap_system_page(base + off);
         uint32_t a = base - m.guard, n = m.size + m.guard;
         auto next = sys_free.find(a + n);
@@ -3911,20 +3951,21 @@ inline void hle_call_thread_notify(Executor& exec, XbeHeap& heap, uint32_t ethre
 }
 
 // A thread's memory, taken when it is created, as the kernel's
-// MmCreateKernelStack: its stack (with the FX save area and TLS data) and
-// its KPCR + KTHREAD, at VA = PA.  False (nothing taken) without the memory.
-inline bool ps_alloc_thread(XbeHeap& heap, PendingThread& t) {
+// MmCreateKernelStack: its stack (with the FX save area and TLS data, an
+// unmapped guard page below) and its KPCR + KTHREAD, in the system region
+// (XbeHeap::sys_alloc).  False (nothing taken) without the memory.
+inline bool ps_alloc_thread(XbeHeap& heap, Executor& exec, PendingThread& t) {
     t.stack_total = (std::max<uint32_t>(t.stack_size, 0x10000u) + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
-    t.stack = heap.alloc(t.stack_total);
-    t.fs = t.stack ? heap.alloc(0x2000) : 0;
-    if (!t.fs && t.stack) heap.free(t.stack);
+    t.stack = heap.sys_alloc(exec, t.stack_total, 0x1000);
+    t.fs = t.stack ? heap.sys_alloc(exec, 0x2000, 0) : 0;
+    if (!t.fs && t.stack) heap.sys_release(exec, t.stack);
     return t.fs != 0;
 }
 
 // A new thread, queued for the scheduler; its handle, 0 without the memory
 // for it (PsCreateSystemThreadEx: STATUS_INSUFFICIENT_RESOURCES).
 inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
-    if (!ps_alloc_thread(heap, t)) return 0;
+    if (!ps_alloc_thread(heap, exec, t)) return 0;
     // The thread object: signaled when the thread exits; referenced by
     // its handle and by the running thread.
     // ETHREAD-sized (0x140): XAPI's GetExitCodeThread reads it (HasTerminated

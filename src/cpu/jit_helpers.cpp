@@ -130,10 +130,11 @@ static void phys_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
 
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
-    // An access running from one page of the paged user range into the
-    // next: the pages are not adjacent in RAM, so it goes through the
-    // range's MMIO callbacks (byte by byte) at its virtual address.
-    const bool split = in_user_paged(*ctx, pa) && (pa & (GUEST_PAGE_SIZE - 1)) + size > GUEST_PAGE_SIZE;
+    // An access running from one page of the paged user range (or the
+    // system region) into the next: the pages need not be adjacent in RAM,
+    // so it goes through the range's MMIO callbacks (byte by byte) at its
+    // virtual address.
+    const bool split = in_page_mapped(*ctx, pa) && (pa & (GUEST_PAGE_SIZE - 1)) + size > GUEST_PAGE_SIZE;
     if (!split) {
         const uint32_t va = pa;
         pa = unpaged_alias(*ctx, pa);
@@ -176,7 +177,7 @@ uint64_t mem_resolve_mmio(GuestContext* ctx, uint32_t pa, uint32_t access) {
     uint32_t end = ctx->ram_size;
     if (ctx->ram_aliases && ctx->ram_size >= 0x04000000u && ctx->ram_size <= 0x0C000000u) end = 0x10000000u;
     const uint32_t a = unpaged_alias(*ctx, pa);
-    if (a < end && size <= end - a && !in_user_paged(*ctx, pa)) return pa;
+    if (a < end && size <= end - a && !in_page_mapped(*ctx, pa)) return pa;
     return mem_resolve(ctx, pa, access);
 }
 

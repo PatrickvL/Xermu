@@ -186,8 +186,11 @@ static void test_thread_handles(Kernel& k) {
     CHECK(k.rd32(tid) == th && k.rd32(k.heap.objects[th] + 0x12C) == th);
     {
         const ThreadStart st = ps_start_thread(k.heap, k.exec, k.heap.pending_threads.back(), 0);
-        CHECK(st.fs_base && k.rd32(st.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) == st.fs_base + 0x1000);
-        CHECK(k.rd32(st.fs_base + 0x1000 + 0x12C) == th);
+        // The KPCR is in the system region (XbeHeap::sys_alloc).
+        auto vr32 = [&](uint32_t va) { return k.rd32(unpaged_alias(k.exec.ctx, va)); };
+        CHECK(st.fs_base - SYSTEM_VA_BASE < SYSTEM_VA_SIZE);
+        CHECK(st.fs_base && vr32(st.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) == st.fs_base + 0x1000);
+        CHECK(vr32(st.fs_base + 0x1000 + 0x12C) == th);
         k.heap.thread_fs.erase(th);
     }
     // Resuming through a duplicate resumes the thread.

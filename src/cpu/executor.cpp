@@ -1390,11 +1390,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (code_pa < ram_size) {
                 const uint32_t page_remain = GUEST_PAGE_SIZE - (code_pa & 0xFFF);
                 code_ptr = rom_buf;
-                if (!user_host_maps_.empty() && in_user_paged(ctx, eip)) {
+                if (!user_host_maps_.empty() && in_page_mapped(ctx, eip)) {
                     unhost_code_page(eip);
                     if (page_remain < 15) unhost_code_page((eip | 0xFFF) + 1);
                 }
-                if (!paging_enabled() && !in_user_paged(ctx, eip)) {
+                if (!paging_enabled() && !in_page_mapped(ctx, eip)) {
                     code_len = std::min(ram_size - code_pa, page_remain + 15);
                     memcpy(rom_buf, phys + code_pa, code_len);
                 } else if (page_remain >= 15) {

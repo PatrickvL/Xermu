@@ -91,6 +91,11 @@ inline uint32_t system_alias(const GuestContext& ctx, uint32_t va) {
 inline bool in_user_paged(const GuestContext& ctx, uint32_t va) {
     return ctx.usermap && va - USER_PAGED_BASE < USER_PAGED_SIZE;
 }
+// True for an address of the paged user range or the system region while
+// it has pages mapped: their virtual pages are not their physical ones.
+inline bool in_page_mapped(const GuestContext& ctx, uint32_t va) {
+    return in_user_paged(ctx, va) || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE);
+}
 
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.unpaged_aliases) return system_alias(ctx, pa);
@@ -490,11 +495,15 @@ struct Executor {
     // covers it, and a store faulting there is taken as one to the page.
     // A page that code is translated from through the paged VA is taken
     // off (unhost_code_page): its writes must reach the range's callbacks.
+    // The system region's pages (map_system_page) take the same fast path.
     size_t user_host_granule() const { return platform::window_map_granule(fastmem_window); }
+    static bool host_mappable(uint32_t va, uint32_t len) {
+        if (va - USER_PAGED_BASE < USER_PAGED_SIZE) return len <= USER_PAGED_BASE + USER_PAGED_SIZE - va;
+        return va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE && len <= SYSTEM_VA_BASE + SYSTEM_VA_SIZE - va;
+    }
     bool host_map_user(uint32_t va, uint32_t pa, uint32_t len) {
         const size_t g = user_host_granule();
-        if (!g || va - USER_PAGED_BASE >= USER_PAGED_SIZE || len > USER_PAGED_BASE + USER_PAGED_SIZE - va ||
-            (va | pa | len) & (g - 1) || pa > ram_size || len > ram_size - pa)
+        if (!g || !host_mappable(va, len) || (va | pa | len) & (g - 1) || pa > ram_size || len > ram_size - pa)
             return false;
         std::lock_guard<std::mutex> lock(ram_watch_mutex_);
         if (!platform::window_map(fastmem_window, va, pa, len)) return false;

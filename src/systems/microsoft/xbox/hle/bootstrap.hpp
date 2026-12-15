@@ -2165,7 +2165,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         // a terminated thread's kernel stack (its KPCR stays: the HLE keys
         // threads by it).
         sys.threads[cur].alive = false;
-        sys.hle_heap.free(sys.threads[cur].stack);
+        sys.hle_heap.sys_release(*sys.exec, sys.threads[cur].stack);
         sys.hle_heap.signal_thread_object(sys.exec->phys, sys.exec->ram_size, sys.threads[cur].handle);
         xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 

@@ -54,8 +54,8 @@ uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
         if (r.view && offset >= r.offset && offset - r.offset < r.length)
             return uint32_t(r.backing_offset + (offset - r.offset));
     }
-    // A host-mapped page of the HLE's paged user range (host_map_user).
-    if (!user_host_va_.empty() && offset - USER_PAGED_BASE < USER_PAGED_SIZE) {
+    // A host-mapped page of the HLE's paged user range or system region (host_map_user).
+    if (!user_host_va_.empty() && offset < 0x100000000ull && host_mappable(uint32_t(offset), 1)) {
         const uint32_t pa = unpaged_alias(ctx, uint32_t(offset));
         if (pa != uint32_t(offset) && pa < ram_size && user_host_view(pa) == (uint32_t(offset) & ~0xFFFu)) return pa;
     }
@@ -747,7 +747,7 @@ bool Executor::register_trace_code(Trace* t, uint32_t code_pa, const uint8_t* by
 
 uint32_t Executor::next_code_page(uint32_t eip, uint32_t code_pa) {
     const uint32_t next_va = (eip | 0xFFF) + 1;
-    if (!paging_enabled()) return in_user_paged(ctx, next_va) ? unpaged_alias(ctx, next_va) : (code_pa | 0xFFF) + 1;
+    if (!paging_enabled()) return in_page_mapped(ctx, next_va) ? unpaged_alias(ctx, next_va) : (code_pa | 0xFFF) + 1;
     // Only a look-up (walk_va): no CR2, A bits or TLB fill.  Whether and
     // when a trace is built depends on the host (code cache flushes, links,
     // paged fastmem), which guest-visible state must not.
