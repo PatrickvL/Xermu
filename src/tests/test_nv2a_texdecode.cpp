@@ -64,6 +64,14 @@ static vec4 ref_dxt(uint cf, uint addr, uint x, uint y) {
         double v = idx == 0 ? a[i] : idx == 1 ? b[i] : four ? (idx == 2 ? (2.0 * a[i] + b[i]) / 3 : (a[i] + 2.0 * b[i]) / 3)
                                                             : idx == 2 ? (a[i] + b[i]) / 2.0 : 0.0;
         c[i] = uint(std::floor(v + 0.5));          // round half up
+        if (cf == 0x0Cu && (four || idx != 3u)) {    // DXT1: dithered by a 4x4 texel pattern
+            static const int pat[2][16] = {{3, 7, 4, 0, 5, 1, 6, 2, 0, 4, 7, 3, 2, 6, 1, 5},
+                                           {0, 2, 3, 1, 3, 1, 2, 0, 2, 0, 1, 3, 1, 3, 0, 2}};
+            const int s = i == 1 ? 4 : 8, p = pat[i == 1][(i == 2 ? 3u - y : y) * 4u + x];
+            int m = int(std::floor(v + s / 2.0 - 0.5));
+            m -= ((m - p) % s + s) % s;
+            c[i] = m < (i == 1 ? 6 : 11) ? 0u : m > (i == 1 ? 252 : 250) ? 255u : uint(m);
+        }
     }
     if (!four && idx == 3) c[3] = 0;
     if (cf == 0x0Eu) {
@@ -480,21 +488,41 @@ int main(int argc, char** argv) {
                 }
     }
 
+    // DXT1 as read on the console (Emusyne hardware research, raddad772:
+    // tx_dxt_dither, four colours, index 2, blocks 1 and 3): RGB by texel.
+    {
+        static const uint blocks[2][2] = {{0x00000000u | 0x14A1u, 0xAAAAAAAAu}, {0x00200000u | 0x1DE3u, 0xAAAAAAAAu}};
+        static const uint hw[2][16] = {
+            {0x0B6400, 0x006200, 0x0C6300, 0x006500, 0x0D6300, 0x006500, 0x0E6200, 0x006400,
+             0x006200, 0x0C6400, 0x006500, 0x0B6300, 0x006500, 0x0E6300, 0x006400, 0x0D6200},
+            {0x138012, 0x0F7E0E, 0x0C7F11, 0x10810D, 0x0D7F10, 0x11810C, 0x0E7E0F, 0x128013,
+             0x107E0D, 0x0C8011, 0x0F810E, 0x137F12, 0x128113, 0x0E7F0F, 0x11800C, 0x0D7E10}};
+        for (int k = 0; k < 2; ++k) {
+            g_ram[0x1000] = blocks[k][0];
+            g_ram[0x1001] = blocks[k][1];
+            for (uint t = 0; t < 16; ++t) {
+                const uint v = hw[k][t];
+                check4("dxt1 console", 0x0C, t, g_d.nv_dxt_texel(0x0C, 0x4000, t % 4u, t / 4u),
+                       ref_rgba(v >> 16, (v >> 8) & 255u, v & 255u, 255));
+            }
+        }
+    }
+
     // DXT volumes: the memory block of each block (x, y) of each slice, as
     // read on the console (Emusyne hardware research, raddad772: tx_volume,
     // DXT1 8x8x8 and 8x8x2, by slice, row, column).  Block n's colour holds
-    // green n.
+    // green 2n (6 bits): 8n - 2 to 8n + 4 after the dither, so n = (g + 3) / 8.
     {
         static const uint order8[32] = {0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15,
                                         16, 20, 24, 28, 17, 21, 25, 29, 18, 22, 26, 30, 19, 23, 27, 31};
         static const uint order2[8] = {0, 2, 4, 6, 1, 3, 5, 7};
-        for (uint n = 0; n < 32u; ++n) { g_ram[0x8000 / 4 + n * 2] = (n << 5) | (n << 21); g_ram[0x8000 / 4 + n * 2 + 1] = 0u; }
+        for (uint n = 0; n < 32u; ++n) { g_ram[0x8000 / 4 + n * 2] = ((2u * n) << 5) * 0x10001u; g_ram[0x8000 / 4 + n * 2 + 1] = 0u; }
         NvTex t = g_d.nv_tex_format(0x0Cu);
         for (uint depth : {8u, 2u})
             for (uint k = 0; k < depth * 4u; ++k) {
                 uint z = k / 4u, y = (k / 2u) & 1u, x = k & 1u;
                 uvec4 c = g_d.nv_texel_packed_bytes(t, 0x8000, x * 4u, y * 4u, z, uvec4(8u, 8u, depth, 0u));
-                check_bits("dxt volume block", depth, k, c.y >> 2, depth == 8u ? order8[k] : order2[k]);
+                check_bits("dxt volume block", depth, k, (c.y + 3u) / 8u, depth == 8u ? order8[k] : order2[k]);
             }
     }
 

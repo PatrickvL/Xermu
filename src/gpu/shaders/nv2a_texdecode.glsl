@@ -108,10 +108,24 @@ vec4 nv_texel_value(NvTex t, uint v) {
 // alpha (w0 a0 + w1 a1 + 3) / 7 and (w0 a0 + w1 a1 + 2) / 5.  (Golden
 // captures: as good as the fractional decode everywhere, better on
 // Texture_DXT MIPDXT3 / MIPDXT5_64x256_bands; truncation is worse.)  So
-// every DXT texel is n / 255.
+// every DXT texel is n / 255.  DXT1 then dithers (nv_dxt1_dither()).
 uint nv_dxt_mix(uint a, uint b, uint idx, bool four) {
     if (!four) return (a + b + 1u) / 2u;
     return idx == 2u ? (2u * a + b + 1u) / 3u : (a + 2u * b + 1u) / 3u;
+}
+// DXT1's colours are dithered by texel position: of the values in the one
+// source step below e + step / 2 (e the exact colour, step 8 for red and
+// blue, 4 for green), the one whose low bits are the texel's in a fixed 4x4
+// pattern; blue's is red's upside down.  Red and blue under 11 read 0 and
+// over 250 read 255; green under 6 and over 252 (green 5 and 253 untested).
+// Endpoints too; DXT3 and DXT5 colours round.  Hardware behaviour
+// cross-checked against Emusyne hardware research, raddad772: tx_dxt_dither,
+// tx_dxt.  `num` / `den` is e, `p` the texel's pattern value.
+uint nv_dxt1_dither(uint num, uint den, uint p, bool green) {
+    int s = green ? 4 : 8;
+    int m = int((2u * num + uint(s - 1) * den) / (2u * den));
+    m -= (m + s - int(p)) & (s - 1);
+    return m < (green ? 6 : 11) ? 0u : m > (green ? 252 : 250) ? 255u : uint(m);
 }
 uvec4 nv_dxt_bytes(uint cf, uint addr, uint x, uint y) {
     uint color_addr = cf == 0x0Cu ? addr : addr + 8u;
@@ -126,6 +140,16 @@ uvec4 nv_dxt_bytes(uint cf, uint addr, uint x, uint y) {
     else if (idx == 1u) { r = br; g = bg; b = bb; }
     else if (!four && idx == 3u) { r = 0u; g = 0u; b = 0u; a = 0u; }   // DXT1 transparent black
     else { r = nv_dxt_mix(ar, br, idx, four); g = nv_dxt_mix(ag, bg, idx, four); b = nv_dxt_mix(ab, bb, idx, four); }
+    if (cf == 0x0Cu && (four || idx != 3u)) {
+        uint wa = idx == 0u ? 1u : idx == 1u ? 0u : four ? 4u - idx : 1u;
+        uint wb = idx == 0u ? 0u : idx == 1u ? 1u : four ? idx - 1u : 1u;
+        uint pos = y * 4u + x, bpos = (3u - y) * 4u + x;
+        uint rp = ((pos < 8u ? 0x26150473u : 0x51623740u) >> (4u * (pos & 7u))) & 7u;
+        uint bp = ((bpos < 8u ? 0x26150473u : 0x51623740u) >> (4u * (bpos & 7u))) & 7u;
+        r = nv_dxt1_dither(wa * ar + wb * br, wa + wb, rp, false);
+        g = nv_dxt1_dither(wa * ag + wb * bg, wa + wb, (0x8DD22778u >> (2u * pos)) & 3u, true);
+        b = nv_dxt1_dither(wa * ab + wb * bb, wa + wb, bp, false);
+    }
     if (cf == 0x0Eu) {            // DXT3: explicit 4-bit alpha
         uint abits = nv_ram16(addr + (y * 4u + x) / 4u * 2u);
         a = nv_expand4((abits >> (4u * (x & 3u))) & 0xFu);
