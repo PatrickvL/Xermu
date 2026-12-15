@@ -915,12 +915,13 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             // checker alpha 0x7F blends 0.5 whatever the luminance.)
             g_tex_tie = direct || mode <= 3u;
             r = sample_stage(t, scoord, smode);
-            // The scaled byte is truncated after adding about 1/32 (Emusyne
+            // The scaled byte is truncated after adding 34/1024 (Emusyne
             // hardware research, raddad772: probe tx_bump, the luminance
             // rows: floor(255 c lum + e) for e in 32.1 / 1024 .. 36.1 / 1024
             // reads every ARGB row exactly; rounding misses up to 96 bytes).  The
-            // colour is a byte first (a YUV texel's converted colour too: Bump_env_lum
-            // BumpEnvLum_YUY2_L / _UYVY_L).
+            // colour is taken as a byte first.  (A YUV luminance source,
+            // Bump_env_lum BumpEnvLum_YUY2_L / _UYVY_L, reads 1 lower than
+            // hardware: not modelled.)
             if (mode == 7u) r.rgb = floor(round(r.rgb * 255.0) * lum + 34.0 / 1024.0) / 255.0;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
         }
