@@ -577,7 +577,7 @@ int capture_main(int argc, char** argv) {
     systems::xbox::XboxSystem sys;
     systems::xbox::BootConfig cfg;
     cfg.xbe_path = opt.xbe;
-    // A disc: an image, an archive, a path inside one (vfs/disc.hpp).
+    // A disc: an image, an archive, a path inside one (media/disc.hpp).
     if (vfs::is_disc_path(opt.xbe)) { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
@@ -743,7 +743,9 @@ int capture_main(int argc, char** argv) {
                     if (image->open(file, err)) sys.hle_heap.fs.set_dvd_image(image);
                     else printf("[capture] panel: %s: %s\n", file.c_str(), err.c_str());
                 } else {
-                    sys.hw->ide.dvd.open_disc(file.c_str());
+                    std::string err;
+                    if (vfs::FilePtr disc = systems::xbox::media::open_disc_image(file, err)) sys.hw->ide.dvd.insert_disc(disc);
+                    else printf("[capture] panel: %s: %s\n", file.c_str(), err.c_str());
                 }
             }
             printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.smc.tray_state());

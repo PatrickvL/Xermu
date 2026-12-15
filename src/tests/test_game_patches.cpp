@@ -1,7 +1,7 @@
 // test_game_patches.cpp — the .JMP parser and applier (src/systems/microsoft/xbox/hle/game_patches.hpp).
 #include "systems/microsoft/xbox/hle/game_patches.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
-#include "vfs/disc.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -282,9 +282,9 @@ static void test_disc_overlay() {
 #else
     setenv("XERMU_PATCH_DIR", (tmp / "patches").string().c_str(), 1);
 #endif
-    vfs::Disc disc;
+    systems::xbox::media::Disc disc;
     std::string err;
-    CHECK(vfs::open_disc((tmp / "disc").string(), disc, err));
+    CHECK(systems::xbox::media::open_disc((tmp / "disc").string(), disc, err));
     std::vector<std::string> said;
     auto say = [&](const char* s) { said.push_back(s); };
     vfs::FilePtr img = systems::xbox::patch_disc_image(disc.image, say);
@@ -306,8 +306,8 @@ static void test_disc_overlay() {
     x2.resize(0x1234, 0x22);
     { std::ofstream f(tmp / "disc" / "sub" / "extra.xbe", std::ios::binary); f.write(reinterpret_cast<const char*>(x2.data()), std::streamsize(x2.size())); }
     { std::ofstream(tmp / "patches" / "p.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#Grow\nAPPEND:0102\n"; }
-    vfs::Disc disc2;
-    CHECK(vfs::open_disc((tmp / "disc").string(), disc2, err));
+    systems::xbox::media::Disc disc2;
+    CHECK(systems::xbox::media::open_disc((tmp / "disc").string(), disc2, err));
     said.clear();
     img = systems::xbox::patch_disc_image(disc2.image, say);
     CHECK(img != disc2.image && img->size() > disc2.image->size() && img->size() % 2048 == 0);

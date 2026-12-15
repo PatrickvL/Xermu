@@ -6,6 +6,7 @@
 //     the CPU's run (request_exit);
 //   - a disc swap: tray open, AtaDevice::open_disc(new image), tray closed
 //     -> TRAY_STATE 0x60 and UNIT ATTENTION 28/00 once at the drive.
+#include "systems/microsoft/xbox/media/disc.hpp"
 #include "systems/microsoft/xbox/xbox_system.hpp"
 #include "test_executor.hpp"
 
@@ -90,7 +91,10 @@ void test_disc_swap() {
     // The kernel's answer to the eject button: TRAY_EJECT 0.
     m.smc(chip::pic16lc_smc::TRAY_EJECT, false, chip::pic16lc_smc::EJECT_OPEN);
     CHECK(m.smc(chip::pic16lc_smc::TRAY_STATE, true) == chip::pic16lc_smc::TRAY_OPEN);
-    CHECK(dvd.open_disc(img.string().c_str()));
+    std::string err;
+    vfs::FilePtr disc = systems::xbox::media::open_disc_image(img.string(), err);
+    CHECK(disc != nullptr);
+    dvd.insert_disc(disc);
     CHECK(m.smc(chip::pic16lc_smc::TRAY_STATE, true) == chip::pic16lc_smc::TRAY_OPEN);
     CHECK(!dvd.atapi_need_media() && dvd.sense_key == chip::ata::scsi::X_SENSE_NOT_READY && dvd.sense_ascq == 0x02);
     // Host side close (HLE path: SmbusState::move_tray directly).

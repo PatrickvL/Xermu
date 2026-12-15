@@ -65,7 +65,7 @@ struct BootConfig {
     std::string xbe_path;          // XBE file to load (HLE or LLE-kernel mode)
     std::string bios_path;         // BIOS image for LLE boot
     std::string mcpx_path;         // optional MCPX ROM for LLE boot
-    std::string xiso_path;         // disc to mount as D: (XISO, or a disc / game folder in an archive: vfs::open_disc)
+    std::string xiso_path;         // disc to mount as D: (XISO, or a disc / game folder in an archive: systems::xbox::media::open_disc)
     // Disc image (XISO, full dump or ISO) in the emulated DVD drive for the
     // LLE boots (BIOS, guest kernel), read through ATAPI.  HLE ignores it
     // and keeps its host-folder D:.
@@ -1245,16 +1245,16 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
 // Put cfg.dvd_path in the DVD drive (primary IDE slave): a disc image, a
-// disc in an archive, or a game folder (vfs::open_disc).  False if there
+// disc in an archive, or a game folder (systems::xbox::media::open_disc).  False if there
 // is none.
 template <typename Say>
 inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     if (cfg.dvd_path.empty()) return true;
     AtaDevice& dvd = sys.hw->ide.dvd;
     char msg[1024];
-    vfs::Disc disc;
+    systems::xbox::media::Disc disc;
     std::string err;
-    if (!vfs::open_disc(cfg.dvd_path, disc, err)) {
+    if (!systems::xbox::media::open_disc(cfg.dvd_path, disc, err)) {
         snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s: %s", cfg.dvd_path.c_str(), err.c_str());
         say(msg);
         return false;

@@ -11,14 +11,12 @@ namespace vfs {
 // The VFS's own formats, each registered next to its code.
 void register_archive_formats(FormatRegistry& r);      // archive.cpp
 void register_image_formats(FormatRegistry& r);        // compressed_image.cpp
-void register_disc_launch_rules(FormatRegistry& r);    // disc.cpp
 
 FormatRegistry& FormatRegistry::instance() {
     static FormatRegistry r = [] {
         FormatRegistry reg;
         register_image_formats(reg);
         register_archive_formats(reg);
-        register_disc_launch_rules(reg);
         return reg;
     }();
     return r;

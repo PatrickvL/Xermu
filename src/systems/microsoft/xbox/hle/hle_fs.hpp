@@ -1062,7 +1062,7 @@ private:
         ++dvd_gen_;
     }
     // The title media directory as the XDVDFS image the VFS builds for a
-    // folder (vfs::build_xdvdfs_from_host, the layout the DVD drive reads a
+    // folder (systems::xbox::media::build_xdvdfs_from_host, the layout the DVD drive reads a
     // folder disc in), for the sector of each file (dvd_extent); built for
     // the disc dvd_layout_gen_ (~0: none yet; null if it cannot be built).
     std::shared_ptr<XisoImage> dvd_layout_;
@@ -1072,7 +1072,7 @@ private:
         dvd_layout_gen_ = dvd_gen_;
         std::string err;
         auto img = std::make_shared<XisoImage>();
-        if (img->open(vfs::build_xdvdfs_from_host(root, err), root, err)) dvd_layout_ = std::move(img);
+        if (img->open(systems::xbox::media::build_xdvdfs_from_host(root, err), root, err)) dvd_layout_ = std::move(img);
     }
 
 public:
@@ -1080,7 +1080,7 @@ public:
     // Where a read of `length` bytes at `offset` (< 0: the position) of a
     // file on the title media lies on the disc: the byte offset from the
     // XDVDFS partition's start and the bytes the read gets.  An image's
-    // files (XISO, or a folder or archive opened through vfs::open_disc) lie
+    // files (XISO, or a folder or archive opened through systems::xbox::media::open_disc) lie
     // where the image has them.  A host directory's files lie where the
     // VFS's image of it has them (build_xdvdfs_from_host: directory tables
     // breadth-first from sector 33, then the files' data in path order),

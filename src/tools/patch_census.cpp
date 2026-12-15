@@ -5,7 +5,7 @@
 //
 //   xermu_patch_census [--dir <patch dir>] [--all] <title> ...
 //
-// A title is anything vfs::open_disc takes (an image, a game folder, a disc
+// A title is anything systems::xbox::media::open_disc takes (an image, a game folder, a disc
 // in an archive) or an .xbe file.  Every XBE on a disc is checked against
 // every patch made for its title (title ID, BPS source CRC, or file name).
 // Output: one tab-separated line per (XBE, patch):
@@ -16,7 +16,7 @@
 // ---------------------------------------------------------------------------
 #include "frontend/patch_db.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
-#include "vfs/disc.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/file.hpp"
 #include "vfs/vfs.hpp"
 
@@ -126,9 +126,9 @@ void check_title(const fp::Database& db, const std::string& path, bool all, Tota
         if (!xbes) ++t.unread;
         return;
     }
-    vfs::Disc disc;
+    systems::xbox::media::Disc disc;
     xbe::XisoImage iso;
-    if (!vfs::open_disc(path, disc, err) || !iso.open(disc.image, path, err)) {
+    if (!systems::xbox::media::open_disc(path, disc, err) || !iso.open(disc.image, path, err)) {
         ++t.unread;
         fprintf(stderr, "%s: %s\n", path.c_str(), err.c_str());
         return;

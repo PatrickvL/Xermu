@@ -445,12 +445,15 @@ function(xermu_shader_cpp target)
 endfunction()
 
 # ---------------------------------------------------------------------------
-# xermu_vfs — files inside archives (nested), disc images and game folders
-# as discs (src/vfs).  Kept out of xermu_cpu: embedders of the CPU core need
-# no archive readers.  Every executable below links it (see the end).
+# xermu_vfs — files inside archives (nested) and disc images, with a
+# registry of file formats and launch rules (src/vfs).  Kept out of
+# xermu_cpu: embedders of the CPU core need no archive readers.
+# xermu_xbox_media — Xbox discs on it (XDVDFS images, game folders as
+# discs) and the Xbox formats it registers.  Every executable below links
+# both (see the end).
 # ---------------------------------------------------------------------------
 include(cmake/archive_deps.cmake)
-add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp src/vfs/disc.cpp
+add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp
             src/vfs/compressed_image.cpp src/vfs/format_registry.cpp
             src/vfs/launch.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
@@ -460,6 +463,10 @@ if(NOT WIN32)
 endif()
 target_compile_features(xermu_vfs PUBLIC cxx_std_20)
 xermu_warnings(xermu_vfs)
+add_library(xermu_xbox_media STATIC src/systems/microsoft/xbox/media/disc.cpp
+            src/systems/microsoft/xbox/media/formats.cpp)
+target_link_libraries(xermu_xbox_media PUBLIC xermu_vfs)
+xermu_warnings(xermu_xbox_media)
 
 # ---------------------------------------------------------------------------
 # xermu_lib86cpu — lib86cpu-compatible interface on top of the core.  Put
@@ -487,7 +494,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/patch_db.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
-    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_vfs)
+    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_xbox_media)
     xermu_warnings(xermu_frontend_core)
 
     # Which patches of the local patch database apply to which titles.
@@ -634,7 +641,7 @@ xermu_warnings(test_online_session)
 
 add_executable(test_game_patches src/tests/test_game_patches.cpp)
 target_include_directories(test_game_patches PRIVATE src src/cpu)
-target_link_libraries(test_game_patches PRIVATE xermu_vfs)
+target_link_libraries(test_game_patches PRIVATE xermu_xbox_media)
 xermu_warnings(test_game_patches)
 
 add_executable(test_title_updates src/tests/test_title_updates.cpp)
@@ -1820,12 +1827,12 @@ if(XERMU_BUILD_FRONTEND)
     include(CPack)
 endif()
 
-# The VFS for every executable: the devices and the HLE file system
-# (header-only) open discs through it.
+# The VFS and Xbox discs for every executable: the devices and the HLE file
+# system (header-only) open discs through them.
 get_property(_xermu_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(t ${_xermu_targets})
     get_target_property(_type ${t} TYPE)
     if(_type STREQUAL "EXECUTABLE" AND NOT t MATCHES "^xermu_example")
-        target_link_libraries(${t} PRIVATE xermu_vfs)
+        target_link_libraries(${t} PRIVATE xermu_xbox_media)
     endif()
 endforeach()

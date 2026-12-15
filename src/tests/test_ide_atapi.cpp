@@ -5,6 +5,7 @@
 // byte count, bus-master DMA, and a tiny synthetic XDVDFS image read back
 // from memory and from a file.
 #include "chip/storage/ata/ata_controller.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -424,7 +425,10 @@ void test_file_disc() {
     fwrite(img.data(), 1, img.size(), f);
     fclose(f);
     Rig r(false);
-    CHECK(r.ide.dvd.open_disc(path.c_str()));
+    std::string err;
+    vfs::FilePtr disc = systems::xbox::media::open_disc_image(path, err);
+    CHECK(disc != nullptr);
+    r.ide.dvd.insert_disc(disc);
     CHECK(r.ide.dvd.xbox_disc);
     uint8_t c[12];
     cdb_read10(c, 34, 1);
@@ -432,7 +436,7 @@ void test_file_disc() {
     std::vector<uint8_t> d = r.data_in(0xFFFE);
     CHECK(d.size() == DVD_SECTOR && memcmp(d.data(), &img[34 * DVD_SECTOR], DVD_SECTOR) == 0);
     r.ide.dvd.close_disc();
-    CHECK(!r.ide.dvd.open_disc("does-not-exist.iso"));
+    CHECK(!systems::xbox::media::open_disc_image("does-not-exist.iso", err));
     remove(path.c_str());
 }
 

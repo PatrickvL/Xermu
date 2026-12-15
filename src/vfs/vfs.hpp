@@ -65,7 +65,7 @@ bool is_archive_extension(std::string_view ext);
 // image wrappers' (.cci, .cso; FORMAT_CAP_VOLUME in format_registry.hpp).
 bool is_image_extension(std::string_view ext);
 // A path that names a disc by its name: a disc image, an archive, or a
-// path inside an archive (vfs/disc.hpp opens it).
+// path inside an archive (a system's disc code opens it).
 bool is_disc_path(std::string_view path);
 // "iso;xiso;zip;7z;..." (file dialog patterns), and the same as a list.
 std::string disc_dialog_pattern();

@@ -27,11 +27,10 @@
 // READY, REQUEST SENSE, INQUIRY, START STOP UNIT, PREVENT ALLOW MEDIUM
 // REMOVAL, READ CAPACITY, READ(10), READ(12), SEEK(10), MODE SENSE(10) and
 // MODE SELECT(10).  Errors are CHECK CONDITION with sense data.  The disc is
-// an image in memory (attach_disc) or a vfs::File (insert_disc, open_disc),
-// read only: an XISO (XDVDFS at sector 32), a full disc dump (its game
-// partition is LBA 0), or any other ISO; open_disc also takes a disc in an
-// archive (nested too) and a game folder (vfs/disc.hpp builds its XDVDFS
-// image).  For an Xbox disc the Xbox security mode page (0x3E) reads
+// an image in memory (attach_disc) or a vfs::File (insert_disc), read
+// only: an XISO (XDVDFS at sector 32), a full disc dump (its game partition
+// is LBA 0), or any other ISO (systems/.../media/disc.hpp opens one from
+// any path: a disc in an archive, a game folder).  For an Xbox disc the Xbox security mode page (0x3E) reads
 // as a real drive reports an authenticated disc, as nboxkrnl and Cxbx-R do;
 // the challenge/response itself is not emulated (MODE SELECT is taken and
 // ignored).
@@ -42,7 +41,7 @@
 #include <initializer_list>
 #include <string>
 
-#include "vfs/disc.hpp"
+#include "vfs/file.hpp"
 
 #include "chip/chip_link.hpp"
 #include "chip/storage/ata/drive_mechanics.hpp"
@@ -462,18 +461,6 @@ struct AtaDevice {
         image_size = image->size();
         image_file = std::move(image);
         detect_disc();
-    }
-    // Insert the disc `path` names (vfs::open_disc: an image file, a disc in
-    // an archive, a game folder).  False with `err` if there is none.
-    bool open_disc(const std::string& path, std::string& err) {
-        vfs::Disc d;
-        if (!vfs::open_disc(path, d, err)) return false;
-        insert_disc(std::move(d.image));
-        return true;
-    }
-    bool open_disc(const char* path) {
-        std::string err;
-        return open_disc(std::string(path), err);
     }
     // Eject: no disc.
     void close_disc() {

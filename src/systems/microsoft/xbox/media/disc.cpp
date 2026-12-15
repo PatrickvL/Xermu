@@ -1,4 +1,4 @@
-// disc.cpp — discs from VFS paths, and XDVDFS images built from folders
+// media/disc.cpp — discs from VFS paths, and XDVDFS images built from folders
 // (see disc.hpp).
 //
 // The XDVDFS layout written (xboxdevwiki "XDVDFS", as xiso.hpp reads it):
@@ -8,9 +8,7 @@
 // 4-byte aligned entries (u16 left, u16 right in dwords from the table
 // start, u32 sector, u32 size, u8 attributes, u8 name length, name), sorted
 // by upper-cased name; no entry crosses a sector, unused bytes are 0xFF.
-#include "vfs/disc.hpp"
-#include "vfs/format_registry.hpp"
-#include "vfs/archive.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -20,9 +18,14 @@
 
 namespace fs = std::filesystem;
 
-namespace vfs {
+namespace systems::inline microsoft::xbox::media {
+
+using namespace vfs;
 
 namespace {
+
+// The Xbox formats, registered with every program that opens discs.
+[[maybe_unused]] const bool g_registered = (register_formats(), true);
 
 constexpr uint32_t SECTOR = 2048;
 constexpr const char* MAGIC = "MICROSOFT*XBOX*MEDIA";
@@ -224,16 +227,6 @@ private:
     mutable std::vector<FilePtr> handles_;
 };
 
-// An XDVDFS disc: in a volume wrapper (CCI, CSO: Xbox formats, whatever
-// they hold) or with an XDVDFS volume in one of the disc layouts.
-bool xdvdfs_disc(const File& f) {
-    uint8_t head[FormatRegistry::HEAD_BYTES] = {};
-    const size_t n = f.read(0, head, sizeof head);
-    const format_descriptor_t* wrapper = FormatRegistry::instance().identify(head, n, f.size(), nullptr);
-    uint64_t base;
-    return (wrapper && wrapper->open) || find_xdvdfs(f, base);
-}
-
 } // namespace
 
 const std::vector<DiscLayout>& disc_layouts() {
@@ -290,19 +283,9 @@ FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err) {
     });
 }
 
-// The titles in an archive, in this order (vfs::find_launch_files): the
-// archive's own folder if it holds default.xbe (or its top-level game
-// folders, when they hold everything); XDVDFS images, by name; game
-// folders, shallowest first; in title listings, the other XBEs, outside
-// game folders; the other images; then the same inside nested archives.
-void register_disc_launch_rules(FormatRegistry& r) {
-    static const launch_rule_t rules[] = {
-        {nullptr, FORMAT_CAP_VOLUME, 0, xdvdfs_disc},
-        {"default.xbe", 0, LAUNCH_FOLDER},
-        {"*.xbe", 0, LAUNCH_LOOSE},
-        {nullptr, FORMAT_CAP_VOLUME, 0},
-    };
-    r.register_launch_rules(rules, std::size(rules));
+FilePtr open_disc_image(const std::string& path, std::string& err) {
+    Disc d;
+    return open_disc(path, d, err) ? d.image : nullptr;
 }
 
 bool open_disc(const std::string& path, Disc& out, std::string& err, Access access) {
@@ -381,4 +364,4 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
     return true;
 }
 
-} // namespace vfs
+} // namespace systems::xbox::media

@@ -194,7 +194,7 @@ constexpr uint32_t kWrapper = FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS;
 const format_descriptor_t kCci = {"CCI", "Compressed Xbox disc image (CCI)", kCciExt, kWrapper, identify_cci, open_cci};
 const format_descriptor_t kCso = {"CSO", "Compressed Xbox disc image (CSO, LZ4)", kCsoExt, kWrapper, identify_cso, open_cso};
 // A plain disc image: an XISO, a full dump (XDVDFS after the video
-// partition) or any other ISO, read as it is (disc.cpp finds the XDVDFS).
+// partition) or any other ISO, read as it is (a system finds its filesystem in it).
 const format_descriptor_t kIso = {"ISO", "Disc image (XISO, full dump or ISO)", kIsoExt, FORMAT_CAP_VOLUME};
 
 } // namespace

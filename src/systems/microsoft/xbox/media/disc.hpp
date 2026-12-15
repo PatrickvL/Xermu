@@ -1,12 +1,12 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// vfs/disc.hpp — a disc for the emulated DVD drive and the HLE title media
+// media/disc.hpp — an Xbox disc for the emulated DVD drive and the HLE title media
 // from any path the VFS reaches:
 //   - a disc image file: XISO, a full dump (XDVDFS after the video
 //     partition), or any other ISO (read raw);
 //   - an archive (nested to any depth): the disc image or the game folder in
-//     it, found by the launch rules
-//     (vfs::find_launch_files);
+//     it, found by the launch rules (register_formats,
+//     vfs::find_launch_files);
 //   - a folder with an Xbox game's files, on the host or in an archive: an
 //     XDVDFS image is built for it (build_xdvdfs), its files read in place.
 // ---------------------------------------------------------------------------
@@ -17,7 +17,16 @@
 #include <string>
 #include <vector>
 
-namespace vfs {
+namespace systems::inline microsoft::xbox::media {
+
+using vfs::Access;
+using vfs::File;
+using vfs::FilePtr;
+
+// Registers the Xbox formats and launch rules with the VFS's format
+// registry (media/formats.cpp).  Done at start-up by disc.cpp, so with
+// every program that opens discs; calling it again does nothing.
+void register_formats();
 
 // ---- Disc layouts ----
 // Where the Xbox filesystem (XDVDFS) sits in a plain image: at the start
@@ -45,8 +54,12 @@ struct Disc {
 // The disc `path` names.  False with `err` if there is none.
 bool open_disc(const std::string& path, Disc& out, std::string& err, Access access = Access::Random);
 
+// The image of the disc `path` names (open_disc), for a drive's
+// insert_disc; null with `err` if there is none.
+FilePtr open_disc_image(const std::string& path, std::string& err);
+
 // The discs in an archive are vfs::find_launch_files' titles, by the
-// launch rules disc.cpp registers (register_disc_launch_rules).
+// launch rules register_formats adds.
 
 // The XDVDFS volume base in `f` (0 for an XISO, the game partition of a
 // full dump), if there is one, by the disc layouts.
@@ -67,4 +80,4 @@ FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(cons
 // The XDVDFS image of a host folder.
 FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err);
 
-} // namespace vfs
+} // namespace systems::xbox::media

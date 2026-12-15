@@ -3,7 +3,7 @@
 #include "frontend/paths.hpp"
 #include "systems/microsoft/xbox/hle/ucs2.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
-#include "vfs/disc.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/format_registry.hpp"
 
 #include <algorithm>

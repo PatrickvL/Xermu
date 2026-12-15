@@ -2448,8 +2448,8 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     // A guest kernel reads the drive (ATAPI): the next command after the
     // tray closes reports the new medium.  A folder (on the host or in an
     // archive) goes in as an XDVDFS image built from it.
-    vfs::Disc disc;
-    if (!vfs::open_disc(path, disc, err)) return false;
+    systems::xbox::media::Disc disc;
+    if (!systems::xbox::media::open_disc(path, disc, err)) return false;
     // Enabled game patches go in through the drive: it serves the patched
     // XBE bytes from an overlay (the files on disk stay untouched).
     vfs::FilePtr image = systems::xbox::patch_disc_image(disc.image, [](const char* m) {

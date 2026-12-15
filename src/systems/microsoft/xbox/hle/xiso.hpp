@@ -17,7 +17,7 @@
 //
 // The image is a vfs::File: a host file, a member of an archive (nested to
 // any depth, "a.7z!/b.iso"), or an image built from a game folder on the
-// host or in an archive (vfs/disc.hpp).
+// host or in an archive (media/disc.hpp).
 // ---------------------------------------------------------------------------
 #include <algorithm>
 #include <cctype>
@@ -29,7 +29,7 @@
 #include <string>
 #include <vector>
 
-#include "vfs/disc.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 
 namespace xbe {
 
@@ -50,12 +50,12 @@ public:
     XisoImage(const XisoImage&) = delete;
     XisoImage& operator=(const XisoImage&) = delete;
 
-    // Open the disc `path` names (vfs::open_disc: an image, an archive, a
+    // Open the disc `path` names (systems::xbox::media::open_disc: an image, an archive, a
     // game folder) and find its XDVDFS volume.  False (with `err`) if it
     // cannot be read or holds no XDVDFS volume.
     bool open(const std::string& path, std::string& err, vfs::Access access = vfs::Access::Random) {
-        vfs::Disc d;
-        if (!vfs::open_disc(path, d, err, access)) return false;
+        systems::xbox::media::Disc d;
+        if (!systems::xbox::media::open_disc(path, d, err, access)) return false;
         const bool ok = open(d.image, path, err);
         if (ok) source_ = d.source;
         return ok;
@@ -65,7 +65,7 @@ public:
         file_.reset();
         source_ = path;
         uint64_t b = 0;
-        if (!image || !vfs::find_xdvdfs(*image, b)) {
+        if (!image || !systems::xbox::media::find_xdvdfs(*image, b)) {
             err = "no XDVDFS volume (not an Xbox disc image)";
             return false;
         }

@@ -26,7 +26,7 @@
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
 #include "vfs/compressed_image.hpp"
-#include "vfs/disc.hpp"
+#include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/format_registry.hpp"
 #include "vfs/vfs.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
@@ -427,9 +427,9 @@ int main() {
         for (const Member& m : game_folder("", 1))
             if (m.dir) fs::create_directories(game / m.name); else spit(game / m.name, m.bytes);
         std::string err;
-        vfs::FilePtr img = vfs::build_xdvdfs_from_host(str(game), err);
+        vfs::FilePtr img = systems::xbox::media::build_xdvdfs_from_host(str(game), err);
         uint64_t base = 1;
-        check(img && vfs::find_xdvdfs(*img, base) && base == 0, "a host folder: XDVDFS at sector 32");
+        check(img && systems::xbox::media::find_xdvdfs(*img, base) && base == 0, "a host folder: XDVDFS at sector 32");
         xbe::XisoImage iso;
         check(iso.open(img, "built", err), "XisoImage reads it");
         xbe::XisoImage::Entry e;
@@ -449,7 +449,7 @@ int main() {
         // Many names in one folder: the tree spans several sectors.
         const fs::path wide = dir / "Wide";
         for (int i = 0; i < 300; ++i) spit(wide / ("file_with_a_long_name_" + std::to_string(i) + ".dat"), data(10 + i, i));
-        vfs::FilePtr wimg = vfs::build_xdvdfs_from_host(str(wide), err);
+        vfs::FilePtr wimg = systems::xbox::media::build_xdvdfs_from_host(str(wide), err);
         xbe::XisoImage w;
         bool found = w.open(wimg, "wide", err) && w.list(w.root()).size() == 300;
         for (int i = 0; found && i < 300; i += 37) {
@@ -465,7 +465,7 @@ int main() {
         std::string err;
         // An XISO (built from a folder, written out) in a 7z, beside a
         // game folder and a non-Xbox ISO.
-        vfs::FilePtr img = vfs::build_xdvdfs_from_host(str(dir / "Game"), err);
+        vfs::FilePtr img = systems::xbox::media::build_xdvdfs_from_host(str(dir / "Game"), err);
         std::vector<uint8_t> iso_bytes(img->size());
         img->read(0, iso_bytes.data(), iso_bytes.size());
         std::vector<Member> m = game_folder("Folder Game/", 2);
@@ -481,12 +481,12 @@ int main() {
               vfs::launch_file(str(set) + "!/Folder Game/") == str(set) + "!/Folder Game/default.xbe" &&
               vfs::launch_file(str(set) + "!/Folder Game/x.XBE") == str(set) + "!/Folder Game/x.XBE" &&
               vfs::launch_file(found[0]) == found[0], "launch_file: a folder's default.xbe, an XBE or image itself");
-        vfs::Disc d;
-        check(vfs::open_disc(str(set), d, err) && d.source == found[0] && d.xdvdfs && !d.built, "open_disc: the XISO first");
+        systems::xbox::media::Disc d;
+        check(systems::xbox::media::open_disc(str(set), d, err) && d.source == found[0] && d.xdvdfs && !d.built, "open_disc: the XISO first");
         xbe::XisoImage x;
         xbe::XisoImage::Entry e;
         check(x.open(str(set), err) && x.lookup("default.xbe", e) && e.size == 0x3000, "XisoImage::open on the archive");
-        check(vfs::open_disc(str(set) + "!/Folder Game", d, err) && d.built, "a game folder in it: a built image");
+        check(systems::xbox::media::open_disc(str(set) + "!/Folder Game", d, err) && d.built, "a game folder in it: a built image");
         check(x.open(str(set) + "!/Folder Game", err) && x.lookup("media/movie.bik", e) && e.size == 300002,
               "the folder's files through the built image");
         std::vector<uint8_t> got(e.size);
@@ -497,8 +497,8 @@ int main() {
         const fs::path root_game = dir / "rootgame.zip";
         check(write_archive(root_game, Kind::Zip, game_folder("", 4)), "a zip holding a game at its root");
         check(vfs::find_launch_files(str(root_game)) == std::vector<std::string>{str(root_game) + "!/"} &&
-              vfs::open_disc(str(root_game), d, err) && d.built, "the archive itself is the game folder");
-        check(!vfs::open_disc(str(zip), d, err) && !err.empty(), "an archive without a disc: an error");
+              systems::xbox::media::open_disc(str(root_game), d, err) && d.built, "the archive itself is the game folder");
+        check(!systems::xbox::media::open_disc(str(zip), d, err) && !err.empty(), "an archive without a disc: an error");
     }
 
     std::printf("an \"HDD ready\" archive: one game folder in a 7z\n");
@@ -616,18 +616,18 @@ int main() {
     {
         // The bases the hard-coded list gave before the registry, in its order.
         std::vector<uint64_t> bases;
-        for (const vfs::DiscLayout& l : vfs::disc_layouts()) bases.push_back(l.xdvdfs_base);
+        for (const systems::xbox::media::DiscLayout& l : systems::xbox::media::disc_layouts()) bases.push_back(l.xdvdfs_base);
         check(bases == std::vector<uint64_t>{0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull}, "layout bases: as before, in order");
         bool all = true;
-        for (const vfs::DiscLayout& l : vfs::disc_layouts()) {
+        for (const systems::xbox::media::DiscLayout& l : systems::xbox::media::disc_layouts()) {
             uint64_t base = ~0ull;
-            const vfs::DiscLayout* found = vfs::find_layout(SparseImage(l.xdvdfs_base, l.xdvdfs_base + (40ull << 11)), base);
+            const systems::xbox::media::DiscLayout* found = systems::xbox::media::find_layout(SparseImage(l.xdvdfs_base, l.xdvdfs_base + (40ull << 11)), base);
             all &= found == &l && base == l.xdvdfs_base;
         }
         check(all, "each layout is found at its base");
         uint64_t base = 0;
-        check(!vfs::find_layout(SparseImage(0x1000000ull, 0x2000000ull), base) &&
-              !vfs::find_xdvdfs(vfs::MemFile(std::vector<uint8_t>(4096)), base), "an image in no layout is read raw");
+        check(!systems::xbox::media::find_layout(SparseImage(0x1000000ull, 0x2000000ull), base) &&
+              !systems::xbox::media::find_xdvdfs(vfs::MemFile(std::vector<uint8_t>(4096)), base), "an image in no layout is read raw");
     }
 
     std::printf("CCI and CSO images\n");
@@ -687,10 +687,10 @@ int main() {
         write_file(cdir / "Game.1.cci", p1);
         write_file(cdir / "Game.2.cci", p2);
         write_file(cdir / "Single.cso", cso[0]);
-        vfs::Disc d;
-        check(vfs::open_disc(str(cdir / "Game.2.cci"), d, err) && d.source == str(cdir / "Game.1.cci") &&
+        systems::xbox::media::Disc d;
+        check(systems::xbox::media::open_disc(str(cdir / "Game.2.cci"), d, err) && d.source == str(cdir / "Game.1.cci") &&
               reads_back(d.image, expected_image(seeds)), "open_disc: a split CCI from either part");
-        check(vfs::open_disc(str(cdir / "Single.cso"), d, err) && reads_back(d.image, expected_image(cseeds)), "open_disc: a CSO");
+        check(systems::xbox::media::open_disc(str(cdir / "Single.cso"), d, err) && reads_back(d.image, expected_image(cseeds)), "open_disc: a CSO");
         check(vfs::is_image_extension(".cci") && vfs::is_image_extension(".CSO"), "CCI and CSO count as disc images");
     }
 
