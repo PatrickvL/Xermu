@@ -1836,7 +1836,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         uint32_t esp = sys.exec->ctx.gp[GP_ESP];
         auto push = [&](uint32_t v) {
             esp -= 4;
-            if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
+            xbe::gwrite(*sys.exec, esp, &v, 4);
         };
         push(it->second.context);
         push(it->second.object);
@@ -1917,12 +1917,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             if (mark) { const uint32_t one = 1; memcpy(sys.exec->phys + active_pa, &one, 4); }
 
             uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-            esp -= 4; if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.arg2, 4);
-            esp -= 4; if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.timer_va, 4);
-            esp -= 4; if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.context, 4);
-            esp -= 4; if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.dpc_va, 4);
+            esp -= 4; xbe::gwrite(*sys.exec, esp, &dpc.arg2, 4);
+            esp -= 4; xbe::gwrite(*sys.exec, esp, &dpc.timer_va, 4);
+            esp -= 4; xbe::gwrite(*sys.exec, esp, &dpc.context, 4);
+            esp -= 4; xbe::gwrite(*sys.exec, esp, &dpc.dpc_va, 4);
             uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
-            esp -= 4; if (uint64_t(esp) + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &sentinel, 4);
+            esp -= 4; xbe::gwrite(*sys.exec, esp, &sentinel, 4);
             sys.exec->ctx.gp[GP_ESP] = esp;
 
             sys.exec->ctx.halted = false;
