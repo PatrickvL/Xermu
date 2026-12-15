@@ -288,13 +288,15 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     // checkerboard; see doc/design/nv2a-xemu-lessons.md "Needs hardware").  The
     // hardware's value is exact there; Vulkan's interpolation can land just
     // below, by a rounding error that scales with the coordinate's change
-    // per pixel.  Values within 1/2048 of that change (at most 1/2048
+    // per pixel.  Values within 1/32768 of that change (at most 1/32768
     // texel: a projected coordinate's change grows without bound near
     // q = 0, Texture_projective_2D ExplicitQ_HorizontalCross_*) below the
-    // boundary count as on it.  A coordinate constant over the primitive
+    // boundary count as on it.  (1/2048 was too wide: probe tx_under's v
+    // offsets of -1/64 to -1/16 of a step under the edge read the texel
+    // below on hardware.)  A coordinate constant over the primitive
     // has no such error and no tie (Texgen_normal_map's flat faces), nor do
     // computed coordinates (Pixel_shader BumpEnvMap).
-    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 2048.0;
+    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
     // Mode 5 (CLAMP_TO_EDGE_OGL) is GL_CLAMP: the coordinate clamps to the
     // level's [0, size], so a filter at the edge takes half the border colour
     // (CubemapZeroVectorAddressModes OGL column); point sampling clamps to
@@ -371,7 +373,7 @@ vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     ivec2 is = ivec2(max(g_tex.size.xy >> level, uvec2(1u)));
     vec2 q = linear ? p.xy - 0.5 : p.xy;
     // (As sample_level(): the point-sampling y tie rule.)
-    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 2048.0;
+    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
     ivec2 i0 = ivec2(floor(q));
     if (!linear) {
         ivec2 a = ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
