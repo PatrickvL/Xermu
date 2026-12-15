@@ -272,9 +272,15 @@ void surface_pixel(uint mode, uint x, uint y) {
     }
 
     if (x < clip_x || y < clip_y) return;
-    zeta_pixel(false, format, x, y, p, s);
+    // Whether the colour changed is decided against the RAM before the zeta
+    // store: a zeta surface on the colour's address (colour writes masked)
+    // stores its depth there, which an unchanged colour then keeps (Color
+    // zeta overlap ColorMaskedZetaOntoColor: 0xDC87FC33, depth and the
+    // backdrop's stencil byte).
     uint v;
-    if (!color_store_value(addr, fmt, bpp, p, v)) return;
+    bool cw = color_store_value(addr, fmt, bpp, p, v);
+    zeta_pixel(false, format, x, y, p, s);
+    if (!cw) return;
     color_write(addr, bpp, v);
     if (s == 1u) color_read_back(addr, fmt, bpp, p);
 }
@@ -295,6 +301,13 @@ void store_pair(uint x, uint y) {
     uint format = gpu.data[CTL_BATCH_SURFACE + 2u];
     bool in0 = store_inside(x, y), in1 = store_inside(x + 1u, y);
     ivec2 p0 = ivec2(int(x), int(y)), p1 = p0 + ivec2(1, 0);
+    // (The colour's change is decided before the zeta store, as surface_pixel().)
+    uint fmt = format & 0xFu, cbpp = surface_color_bpp(fmt);
+    uint c0 = pixel_address(gpu.data[CTL_BATCH_SURFACE + 0u], gpu.data[CTL_BATCH_SURFACE + 1u],
+                            format, x, y, cbpp), c1 = c0 + cbpp;
+    uint cv0 = 0u, cv1 = 0u;
+    bool w0 = in0 && color_store_value(c0, fmt, cbpp, p0, cv0);
+    bool w1 = in1 && color_store_value(c1, fmt, cbpp, p1, cv1);
     if (gpu.data[CTL_BATCH_ZETA + 3u] != 0u) {
         uint bpp = gpu.data[CTL_BATCH_ZETA + 2u] == 1u ? 2u : 4u;
         uint a0 = pixel_address(gpu.data[CTL_BATCH_ZETA + 0u], gpu.data[CTL_BATCH_ZETA + 1u],
@@ -307,20 +320,14 @@ void store_pair(uint x, uint y) {
             if (in1) zeta_write(a1, bpp, v1);
         }
     }
-    uint fmt = format & 0xFu, bpp = surface_color_bpp(fmt);
-    uint a0 = pixel_address(gpu.data[CTL_BATCH_SURFACE + 0u], gpu.data[CTL_BATCH_SURFACE + 1u],
-                            format, x, y, bpp), a1 = a0 + bpp;
-    uint v0 = 0u, v1 = 0u;
-    bool w0 = in0 && color_store_value(a0, fmt, bpp, p0, v0);
-    bool w1 = in1 && color_store_value(a1, fmt, bpp, p1, v1);
-    if (w0 && w1 && bpp == 2u && (a0 & 3u) == 0u) {
-        ram_write32(a0, v0 | (v1 << 16));
+    if (w0 && w1 && cbpp == 2u && (c0 & 3u) == 0u) {
+        ram_write32(c0, cv0 | (cv1 << 16));
     } else {
-        if (w0) color_write(a0, bpp, v0);
-        if (w1) color_write(a1, bpp, v1);
+        if (w0) color_write(c0, cbpp, cv0);
+        if (w1) color_write(c1, cbpp, cv1);
     }
-    if (w0) color_read_back(a0, fmt, bpp, p0);
-    if (w1) color_read_back(a1, fmt, bpp, p1);
+    if (w0) color_read_back(c0, fmt, cbpp, p0);
+    if (w1) color_read_back(c1, fmt, cbpp, p1);
 }
 
 void main() {
