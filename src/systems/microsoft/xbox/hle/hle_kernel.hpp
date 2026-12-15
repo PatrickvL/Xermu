@@ -1775,20 +1775,11 @@ struct XbeHeap {
     // of it (MmAllocateContiguousMemoryEx with a narrow range).  The image's
     // physical pages are used only with `image_pa_ok` (see contiguous_va).
     // Blocks are kept in 16-byte units; `align` must be a power of two.
-    //
-    // The image's pages are RAM only allocations the CPU does not reach at
-    // VA = PA can use (image_pa_ok), while thread stacks and KPCRs need VA =
-    // PA RAM.  So that some of it lasts, an image_pa_ok allocation of any
-    // address takes the image's pages first (top-down there) once VA = PA
-    // RAM is down to VA_PA_RESERVE.  Burnout: Revenge's contiguous memory
-    // took all VA = PA RAM, and its next threads had no stack, with
-    // megabytes of the image's pages free.
-    static constexpr uint32_t VA_PA_RESERVE = 0x100000;
+    // One top-down search over all free RAM, the image's pages included
+    // with image_pa_ok, as nboxkrnl's MmAllocateContiguousMemoryEx and
+    // Cxbx-R's PhysicalMemory::RemoveFree search.
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000, bool contiguous = false,
                    uint32_t max_end = 0xFFFFFFFFu, uint32_t min_start = 0, bool image_pa_ok = false) {
-        if (image_pa_ok && image_pa_hi && max_end == 0xFFFFFFFFu && min_start == 0 &&
-            va_pa_free() < uint64_t(VA_PA_RESERVE) + size)
-            if (const uint32_t b = alloc(size, align, true, image_pa_hi, image_pa_lo, true)) return b;
         if (align < 16) align = 16;
         const uint32_t cap = contiguous ? std::min(contiguous_limit, max_end) : title_ram_limit;
         const uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
@@ -1854,18 +1845,6 @@ struct XbeHeap {
         if (va >= 0xFD000000u) return X_PAGE_READWRITE | X_PAGE_NOCACHE;   // devices
         auto it = page_protect.find(ram_alias_pa(va) >> 12);
         return it != page_protect.end() ? it->second : X_PAGE_READWRITE;
-    }
-
-    // Free RAM outside the image's pages (see alloc).
-    uint64_t va_pa_free() const {
-        uint64_t n = 0;
-        for (const auto& [a, len] : free_blocks) {
-            const uint64_t end = uint64_t(a) + len;
-            n += len;
-            if (a < image_pa_hi && end > image_pa_lo)
-                n -= std::min<uint64_t>(end, image_pa_hi) - std::max<uint32_t>(a, image_pa_lo);
-        }
-        return n;
     }
 
     // Hand a free range to the allocator.
