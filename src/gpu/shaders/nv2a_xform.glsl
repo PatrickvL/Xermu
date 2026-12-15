@@ -452,7 +452,13 @@ vec4 transform_vertex(uint draw, uint s) {
         uint sides = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u ? 2u : 1u;
         [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
             vec4 d, sp;
-            fixed_function_lighting(v_regs[0], XYZ(v_regs[2]), v_regs[3], v_regs[4], side != 0u, d, sp);
+            // A lit program's back side takes the back colours as its
+            // material (Specular_back ControlFlagsNoLight_VS: the back
+            // specular alphas under ALPHA_FROM_MATERIAL_SPECULAR); the fixed
+            // function's both sides the front ones (ControlFlags_FF).
+            bool bm = program && side != 0u;
+            fixed_function_lighting(v_regs[0], XYZ(v_regs[2]), bm ? v_regs[7] : v_regs[3], bm ? v_regs[8] : v_regs[4],
+                                    side != 0u, d, sp);
             o_regs[side == 0u ? 3u : 7u] = d;
             o_regs[side == 0u ? 4u : 8u] = sp;
         }
@@ -534,11 +540,12 @@ void specular_outputs(bool program) {
             SET_XYZ(o_regs[3], XYZ(o_regs[3]) + XYZ(o_regs[4]));
             SET_XYZ(o_regs[7], XYZ(o_regs[7]) + XYZ(o_regs[8]));
         }
-        // Both sides pass the *front* vertex specular through
-        // (Specular_back ControlFlagsNoLight_FF); unlit back colours stay
-        // (0, 0, 0, 1) (ControlFlagsLightDisable_FF).
+        // The fixed function passes the *front* vertex specular through on
+        // both sides (Specular_back ControlFlagsNoLight_FF), a lit program
+        // the back one on the back (ControlFlagsNoLight_VS); unlit back
+        // colours stay (0, 0, 0, 1) (ControlFlagsLightDisable_FF).
         o_regs[4] = v_regs[4];
-        if (lit) o_regs[8] = v_regs[4];
+        if (lit) o_regs[8] = program ? v_regs[8] : v_regs[4];
     }
     if ((lc & 0x20000u) == 0u) o_regs[4].w = o_regs[8].w = 1.0;
 }
