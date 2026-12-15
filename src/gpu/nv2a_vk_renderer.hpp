@@ -879,6 +879,9 @@ struct Nv2aVkRenderer {
     // The CPU parser for good, before the title's first render (the lag
     // model's puller, PusherSync::install_lag).
     void use_cpu_pusher() { pusher_mode = PusherMode::Cpu; cpu_pusher = true; choice.phase = PusherChoice::Decided; }
+    // The lag model will be installed: the CPU parser whatever the mode, so
+    // the GPU parser's pipeline is not built (set before init()).
+    bool cpu_puller = false;
     static const char* pusher_mode_name(PusherMode m) {
         return m == PusherMode::Cpu ? "cpu" : m == PusherMode::Gpu ? "gpu" : "auto";
     }

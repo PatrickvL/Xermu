@@ -1565,6 +1565,7 @@ void Nv2aVkRenderer::choose_pusher() {
 }
 
 void Nv2aVkRenderer::need_parser_pipeline() {
+    if (cpu_puller) return;
     if (pusher_mode == PusherMode::Gpu) parser_pipeline_required = true;
     if (pusher_mode == PusherMode::Cpu || parser_pipeline_started || !device) return;
     parser_pipeline_started = true;
