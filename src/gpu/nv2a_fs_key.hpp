@@ -110,6 +110,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (ext[15]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
     if (ds[16] && ext[31]) k |= 0x2000u;                            // depth test, a zeta
     if (ds[12]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
+    if (reg(0x0310) && (ds[0] & 0xFu) <= 3u) k |= 0x8000u;          // SET_DITHER_ENABLE, a 16-bit colour surface
     return k;
 }
 

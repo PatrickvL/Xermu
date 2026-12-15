@@ -100,6 +100,7 @@ const uint RK_ZPASS_COUNT = 0x800u; // SET_ZPASS_PIXEL_COUNT_ENABLE
 const uint RK_ALPHA_TEST = 0x1000u; // SET_ALPHA_TEST_ENABLE
 const uint RK_DEPTH_TEST = 0x2000u; // the depth test
 const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
+const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surface
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 
@@ -1364,7 +1365,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             bool no_alpha = surface_drawn_flag(sfmt);
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
             vec4 src = color;
-            bool dither = vs_read(NV097_SET_DITHER_ENABLE) != 0u;
+            bool dither = rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
             bool blending = rk(RK_BLEND) && ds(g_draw, 12u) != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
