@@ -27,6 +27,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -145,6 +146,12 @@ std::string cache_dir();
 // XERMU_VFS_CACHE_LIMIT_GB overrides it.
 void set_cache_limit(uint64_t bytes);
 uint64_t cache_limit();
+
+// A read of a member still decoding waits for its bytes (the emulation
+// stands still meanwhile, as if the read took no time); it gives up, with
+// a short read, once `abort` returns true (asked every 50 ms): the run's
+// end (a time limit, quit), not to be held up by the decoder.
+void set_wait_abort(std::function<bool()> abort);
 
 // A stable identity of `path`'s content (host path, size and modification
 // time of the outermost file, then the members), for caches keyed on it.

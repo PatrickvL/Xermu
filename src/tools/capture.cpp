@@ -96,6 +96,7 @@
 #include "tools/png_write.hpp"
 #include "frontend/input_script.hpp"
 #include "cpu/log.hpp"
+#include "vfs/vfs.hpp"
 
 #include <volk.h>
 #include <algorithm>
@@ -542,6 +543,11 @@ int capture_main(int argc, char** argv) {
     std::error_code ec;
     std::filesystem::create_directories(opt.out, ec);
     const auto t0 = std::chrono::steady_clock::now();
+    // A read waiting for an archive member's decoding ends at the time limit.
+    if (opt.time_limit > 0)
+        vfs::set_wait_abort([t0, limit = opt.time_limit] {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= limit;
+        });
 
     Vk vk;
     systems::xbox::Nv2aVkRenderer renderer;
@@ -569,8 +575,12 @@ int capture_main(int argc, char** argv) {
     const bool lle = !opt.bios.empty();
     const bool xkernel = !opt.kernel.empty() || lle;   // plain execution from here on
     if (!(lle ? systems::xbox::boot_lle(sys, cfg) : !opt.kernel.empty() ? systems::xbox::boot_xkernel(sys, cfg) : systems::xbox::boot_hle(sys, cfg))) {
-        printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
-        return 2;
+        // (A boot that waited for an archive member's decoding past the
+        // time limit: its read gave up.)
+        const bool late = opt.time_limit > 0 &&
+                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() >= opt.time_limit;
+        printf("[capture] RESULT end=%s steps=0 images=0\n", late ? "time-limit" : "boot-failed");
+        return late ? 0 : 2;
     }
     if (lle) sys.exec->ctx.eip = sys.entry_eip;
     printf("[capture] ide timing: %s%s\n", systems::xbox::ide_timing_name(sys.hw->ide_timing),

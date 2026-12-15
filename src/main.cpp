@@ -1382,6 +1382,8 @@ struct App {
             pusher_sync.install_write_flush(*sys.exec);
             pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // (XERMU_GPU_MODEL=sync: off)
         }
+        // A read waiting for an archive member's decoding ends at a stop.
+        vfs::set_wait_abort([this] { return emu_thread.stopping(); });
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
 

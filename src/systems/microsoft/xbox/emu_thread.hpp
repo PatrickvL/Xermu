@@ -56,6 +56,8 @@ struct EmuThread {
     // --------------- Control ---------------
 
     /// Pause emulation (the thread spins down to a CV wait).
+    bool stopping() const { return stop_flag.load(std::memory_order_acquire); }
+
     void pause()  { paused_flag.store(true,  std::memory_order_release); }
 
     /// Resume from pause.

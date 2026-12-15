@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <list>
 #include <map>
 #include <mutex>
@@ -197,6 +198,18 @@ void note_progress(const std::string& ident, uint64_t done, uint64_t total) {
     g_progress[ident] = {done, total};
 }
 
+// vfs::set_wait_abort's test.
+std::mutex g_abort_m;
+std::function<bool()> g_wait_abort;
+bool wait_aborted() {
+    std::function<bool()> f;
+    {
+        std::lock_guard<std::mutex> lock(g_abort_m);
+        f = g_wait_abort;
+    }
+    return f && f();
+}
+
 void touch(const fs::path& p) {
     std::error_code ec;
     fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
@@ -334,16 +347,14 @@ public:
 
     // Wait until `end` bytes of `s` are decoded (or it ends); the bytes
     // available from 0.
+    // (Or until vfs::set_wait_abort's test gives up.)
     uint64_t wait(Slot& s, uint64_t end) {
         std::unique_lock<std::mutex> lock(m_);
-        cv_.wait(lock, [&] { return stop_ || s.complete || s.failed || s.done >= end; });
+        while (!(stop_ || s.complete || s.failed || s.done >= end) && !wait_aborted())
+            cv_.wait_for(lock, std::chrono::milliseconds(50));
         return s.complete ? s.size : s.done;
     }
-    uint64_t wait_size(Slot& s) {
-        std::unique_lock<std::mutex> lock(m_);
-        cv_.wait(lock, [&] { return stop_ || s.complete || s.failed; });
-        return s.complete ? s.size : s.done;
-    }
+    uint64_t wait_size(Slot& s) { return wait(s, ~0ull); }
 
 private:
     static constexpr uint64_t PREFETCH_MAX = 64ull << 20;
@@ -797,6 +808,11 @@ FilePtr Archive::open_member(const Member& m, std::string& err) {
 // ===========================================================================
 
 namespace vfs {
+
+void set_wait_abort(std::function<bool()> abort) {
+    std::lock_guard<std::mutex> lock(detail::g_abort_m);
+    detail::g_wait_abort = std::move(abort);
+}
 
 const std::vector<const Format*>& libarchive_formats() {
     static const std::vector<Format> all = [] {

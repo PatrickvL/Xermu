@@ -8,6 +8,7 @@
 //   - members read in both access modes: Random (decoded into the cache in
 //     the background, reads anywhere, reused by a later open) and Scan
 //     (forward in memory, a read behind starts over), against the data;
+//   - a read waiting for a member's decoding gives up when told to;
 //   - nesting: a zip in a 7z in a tar.xz, read without extracting by hand;
 //   - listings of archive roots, folders (also implied ones) and nested
 //     archives;
@@ -401,6 +402,23 @@ int main() {
         const fs::path xz = dir / "payload.bin.xz";
         check(write_archive(xz, Kind::RawXz, Members().add("payload.bin", payload).v), "a lone .xz stream written");
         check(same_all(vfs::open(str(xz) + "!/payload.bin", err), payload), "a lone .xz stream reads as its member");
+    }
+
+    std::printf("a read waiting for decoding gives up (vfs::set_wait_abort)\n");
+    {
+        // A member behind a large one: decoding it takes a while.
+        const std::vector<uint8_t> tail = data(5000, 9);
+        const fs::path slow = dir / "slow.7z";
+        check(write_archive(slow, Kind::SevenZip, Members().add("big.bin", data(48u << 20, 8)).add("tail.bin", tail).v),
+              "a 7z with a 48 MiB member first");
+        std::string err;
+        vfs::set_wait_abort([] { return true; });
+        vfs::FilePtr f = vfs::open(str(slow) + "!/tail.bin", err);
+        std::vector<uint8_t> got(tail.size());
+        const size_t n = f ? f->read(0, got.data(), got.size()) : 1;
+        check(n == 0, "aborted: a short read at once (the member behind 48 MiB is not decoded yet)");
+        vfs::set_wait_abort(nullptr);
+        check(same_all(f, tail), "without the abort: the data");
     }
 
     std::printf("XDVDFS images built from folders\n");
