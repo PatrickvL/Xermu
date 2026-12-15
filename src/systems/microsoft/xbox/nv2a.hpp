@@ -416,11 +416,23 @@ struct Nv2aState {
     // lies behind: the check compares the TIME_0 of the last check with now.
     uint32_t alarm_prev = 0;
     bool alarm_prev_valid = false;
-    void alarm_rebase() { alarm_prev = uint32_t(ptimer_raw_ns() & ptimer::ALARM_MASK); alarm_prev_valid = true; }
+    // The time the guest has seen: reads may run ahead of the device clock (see ptimer_read_ns).
+    uint64_t ptimer_seen_ns() const { const uint64_t ns = ptimer_raw_ns(); return ns > ptimer_last ? ns : ptimer_last; }
+    void alarm_rebase() { alarm_prev = uint32_t(ptimer_seen_ns() & ptimer::ALARM_MASK); alarm_prev_valid = true; }
     // True when the alarm lies in (prev, now] on the 32-bit TIME_0 ring.
     static constexpr bool alarm_crossed(uint32_t prev, uint32_t now, uint32_t alarm) {
         const uint32_t advance = now - prev, dist = (alarm & ptimer::ALARM_MASK) - prev;
         return advance != 0 && dist != 0 && dist <= advance;
+    }
+    // Latch the alarm when TIME_0 moved past it since the last check (TIME_0 reads check too,
+    // so a poll never sees TIME_0 past the alarm before INTR_0 bit 0).
+    bool alarm_check(uint64_t ns) {
+        const uint32_t now = uint32_t(ns & ptimer::ALARM_MASK);
+        const bool hit = alarm_prev_valid && alarm_crossed(alarm_prev, now, ptimer_regs[ptimer::ALARM_0 / 4]);
+        if (hit) ptimer_regs[ptimer::INTR / 4] |= 1;
+        alarm_prev = now;
+        alarm_prev_valid = true;
+        return hit;
     }
     uint64_t ptimer_read_ns() const {
         if (!(device_clock && sub_tick && device_clock_hz == DEVICE_TICKS_PER_SECOND)) return ptimer_ns();
@@ -738,13 +750,7 @@ struct Nv2aState {
 
     void tick_timer() {
         // PTIMER alarm: INTR bit 0 when TIME_0 crosses ALARM_0 (also while masked).
-        {
-            const uint32_t now = uint32_t(ptimer_raw_ns() & ptimer::ALARM_MASK);
-            if (alarm_prev_valid && alarm_crossed(alarm_prev, now, ptimer_regs[ptimer::ALARM_0 / 4]))
-                ptimer_regs[ptimer::INTR / 4] |= 1;
-            alarm_prev = now;
-            alarm_prev_valid = true;
-        }
+        alarm_check(ptimer_seen_ns());
         if (++vblank_counter >= vblank_period()) {
             vblank_counter = 0;
             ++vblank_count;
@@ -1531,8 +1537,11 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PTIMER (0x009000) ---
     if (off >= 0x009000 && off < 0x00A000) {
         uint32_t r = off - 0x009000;
-        if (r == ptimer::TIME_0) return (uint32_t)(nv->ptimer_read_ns() & 0xFFFFFFE0u);
-        if (r == ptimer::TIME_1) return (uint32_t)(nv->ptimer_read_ns() >> 32) & 0x1FFFFFFFu;
+        if (r == ptimer::TIME_0 || r == ptimer::TIME_1) {
+            const uint64_t ns = nv->ptimer_read_ns();
+            if (nv->alarm_check(ns)) nv->update_irq();
+            return r == ptimer::TIME_0 ? uint32_t(ns) & 0xFFFFFFE0u : uint32_t(ns >> 32) & 0x1FFFFFFFu;
+        }
         if (r / 4 < Nv2aState::PTIMER_COUNT) return nv->ptimer_regs[r / 4];
         return 0;
     }
