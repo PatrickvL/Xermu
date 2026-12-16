@@ -288,6 +288,14 @@ FilePtr open_disc_image(const std::string& path, std::string& err) {
     return open_disc(path, d, err) ? d.image : nullptr;
 }
 
+// An XBE directly in the folder `tree` lists (a dashboard's xboxdash.xbe
+// with its data beside it): the folder is a game folder.
+static bool has_top_level_xbe(const std::vector<TreeEntry>& tree) {
+    for (const TreeEntry& t : tree)
+        if (!t.dir && t.rel.find('/') == std::string::npos && extension(t.rel) == ".xbe") return true;
+    return false;
+}
+
 bool open_disc(const std::string& path, Disc& out, std::string& err, Access access) {
     out = {};
     // A folder: on the host, or in an archive.
@@ -312,7 +320,7 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
             err = "nothing in " + path;
             return false;
         }
-        if (m.empty() && parse_path(path).archive_path.empty()) {
+        if (m.empty() && parse_path(path).archive_path.empty() && !has_top_level_xbe(tree)) {
             err = "no Xbox disc or game folder in " + filename(parse_path(path).real_path);
             return false;
         }

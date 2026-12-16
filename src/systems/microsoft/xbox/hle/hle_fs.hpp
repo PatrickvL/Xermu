@@ -229,6 +229,13 @@ public:
 
     const std::string& hdd_dir() const { return hdd_dir_; }
 
+    // Serve hard disk partition `p` from the host directory `dir` (the
+    // dashboard's folder as its system partition, C:).
+    void set_partition_dir(int p, const std::string& dir) {
+        for (auto& d : devices_)
+            if (d.partition == p) d.host = dir;
+    }
+
     // Serve the title media (\Device\CdRom0) from an XISO image instead of
     // a directory, until the next configure().  Its files are named by host
     // paths under XISO_ROOT, which only this class reads.

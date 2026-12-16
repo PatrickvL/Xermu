@@ -384,6 +384,38 @@ inline std::vector<uint8_t> read_file_to_vec(const std::string& path) {
 // setup_hle_fs — devices and base drive letters for the HLE file system.
 // True when the image is the dashboard.
 // ---------------------------------------------------------------------------
+// The folder of an XBE named in an archive ("a.7z!/x.xbe": "a.7z!/"), or
+// "" when `path` names no such XBE.
+inline std::string archive_xbe_folder(const std::string& path) {
+    if (!vfs::is_archive_path(path) || vfs::extension(path) != ".xbe") return {};
+    std::string dir = vfs::parent_path(path);
+    if (!vfs::is_archive_path(dir)) dir += vfs::ARCHIVE_DELIMITER;   // the archive's root folder
+    return dir;
+}
+
+// Copy the archive folder `dir` to the host folder `to` (the files not
+// there yet, or of another size), streamed: a dashboard in an archive is
+// installed on the system partition, as on a console.
+inline bool install_from_archive(const std::string& dir, const std::string& to) {
+    std::string err;
+    const std::vector<vfs::TreeEntry> tree = vfs::archive_tree(dir, err);
+    std::error_code ec;
+    std::vector<char> buf(1u << 20);
+    for (const vfs::TreeEntry& t : tree) {
+        const std::filesystem::path dst = vfs::u8path(to) / vfs::u8path(t.rel);
+        if (t.dir) { std::filesystem::create_directories(dst, ec); continue; }
+        if (std::filesystem::exists(dst, ec) && std::filesystem::file_size(dst, ec) == t.size) continue;
+        std::filesystem::create_directories(dst.parent_path(), ec);
+        const vfs::FilePtr src = vfs::open(vfs::join_path(dir, t.rel), err);
+        FILE* out = src ? vfs::detail::fopen_utf8(vfs::u8str(dst), "wb") : nullptr;
+        if (!out) return false;
+        size_t n = 0;
+        for (uint64_t off = 0; (n = src->read(off, buf.data(), buf.size())) != 0; off += n) fwrite(buf.data(), 1, n, out);
+        fclose(out);
+    }
+    return !tree.empty();
+}
+
 inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
     std::string media_dir = !cfg.media_dir.empty() ? cfg.media_dir : xbe_dir;
     if (!cfg.xiso_path.empty()) media_dir = vfs::host_directory(cfg.xiso_path);   // (also for a disc in an archive)
@@ -400,12 +432,26 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     // Y: and uses E:.
     std::error_code ec;
     bool dashboard = std::filesystem::exists(xbe_dir + "/xboxdashdata.185ead00", ec) ||
-                     cfg.xbe_path.find("xboxdash.xbe") != std::string::npos;
+                     cfg.xbe_path.find("xboxdash.xbe") != std::string::npos ||
+                     vfs::filename(cfg.xiso_path) == "xboxdash.xbe";
     if (dashboard) {
+        // On a console the dashboard is C:\xboxdash.xbe on the system
+        // partition (Partition2), its data beside it, which it also writes
+        // (C:\TDATA); the drive holds no disc.  From a host folder that
+        // folder is the system partition; from an archive it is installed
+        // there; from a disc image the image stands in for it, read-only.
+        const std::string archive_dir = archive_xbe_folder(cfg.xiso_path);
+        bool host_folder = cfg.xiso_path.empty() && std::filesystem::is_directory(xbe_dir, ec);
+        if (host_folder) fs.set_partition_dir(2, xbe_dir);
+        else if (!archive_dir.empty() && install_from_archive(archive_dir, hdd + "/Partition2")) {
+            host_folder = true;   // XeLoadSection reads the installed XBE
+            sys.hle_heap.set_xbe_path(hdd + "/Partition2/" + vfs::filename(cfg.xiso_path));
+        }
+        if (host_folder && cfg.media_dir.empty()) fs.set_dvd_none();
+        const char* sys_part = host_folder ? "\\Device\\Harddisk0\\Partition2" : "\\Device\\CdRom0";
         xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\E:", "\\Device\\Harddisk0\\Partition1");
-        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", "\\Device\\CdRom0");
-        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
-                                         ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
+        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", sys_part);
+        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\Y:", sys_part);
     }
     xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s, title updates: %s\n",
                 media_dir.c_str(), hdd.c_str(), xbe::title_update_policy_name(cfg.title_updates));
@@ -771,13 +817,14 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // the image, no dashboard needed.  An XBE path outside the image (the
     // dashboard) hosts the disc instead.
     // The disc may be in an archive, also named by an XBE in it
-    // ("a.7z!/Game/default.xbe": that XBE, D: on its folder).
+    // ("a.7z!/Game/default.xbe": that XBE, D: on its folder; "a.7z!/x.xbe":
+    // D: on the archive's root).
     std::shared_ptr<xbe::XisoImage> xiso;
     std::string xbe_path = cfg.xbe_path;
     std::string disc_path = cfg.xiso_path;
-    if (vfs::is_archive_path(disc_path) && vfs::extension(disc_path) == ".xbe") {
+    if (const std::string dir = archive_xbe_folder(disc_path); !dir.empty()) {
         if (xbe_path.empty()) xbe_path = std::string(xbe::HleFs::XISO_ROOT) + "/" + vfs::filename(disc_path);
-        disc_path = vfs::parent_path(disc_path);
+        disc_path = dir;
     }
     if (!disc_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path))) {
         xiso = std::make_shared<xbe::XisoImage>();
@@ -975,7 +1022,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // hard disk partitions live under cfg.hdd_dir.  XAPI links T:, U: and
     // Z: itself (IoCreateSymbolicLink) when the title starts.
     const bool dashboard = setup_hle_fs(sys, cfg, xbe_dir);
-    if (xiso) sys.hle_heap.fs.set_dvd_image(xiso);
+    // (A dashboard from an archive was installed on C:; the drive stays empty.)
+    if (xiso && !(dashboard && !xbe::HleFs::in_image(sys.hle_heap.xbe_path))) sys.hle_heap.fs.set_dvd_image(xiso);
     // The SMC's tray is the title media's drive: the HLE kernel reads its
     // disc from HleFs, not through the IDE drive (the frontend swaps discs
     // there while the tray is open).
