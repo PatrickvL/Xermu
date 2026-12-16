@@ -368,15 +368,17 @@ static bool guest_write(GuestContext* ctx, uint32_t va, uint32_t value, uint32_t
 }
 
 void pushfd_helper(GuestContext* ctx, uint32_t eflags_val) {
-    // The guest's IF is virtual (the host always runs with IF = 1).
-    eflags_val = (eflags_val & ~0x200u) | (ctx->virtual_if ? 0x200u : 0u);
+    // The guest's IF and TF are virtual (the host runs with IF = 1, TF = 0).
+    eflags_val = (eflags_val & ~0x300u) | (ctx->virtual_if ? 0x200u : 0u) | (ctx->guest_tf ? 0x100u : 0u);
+    eflags_val = (eflags_val & ~GUEST_VFLAGS) | ctx->guest_vflags;
     const uint32_t esp = ctx->gp[GP_ESP] - 4;
     if (guest_write(ctx, esp, eflags_val)) ctx->gp[GP_ESP] = esp;
 }
 
 // PUSHFW (66 9C): the low word of EFLAGS, ESP - 2.
 void pushfw_helper(GuestContext* ctx, uint32_t eflags_val) {
-    eflags_val = (eflags_val & ~0x200u) | (ctx->virtual_if ? 0x200u : 0u);
+    eflags_val = (eflags_val & ~0x300u) | (ctx->virtual_if ? 0x200u : 0u) | (ctx->guest_tf ? 0x100u : 0u);
+    eflags_val = (eflags_val & ~GUEST_VFLAGS) | ctx->guest_vflags;
     const uint32_t esp = ctx->gp[GP_ESP] - 2;
     if (guest_write(ctx, esp, eflags_val & 0xFFFFu, 2)) ctx->gp[GP_ESP] = esp;
 }
@@ -406,6 +408,17 @@ static uint32_t popf_common(GuestContext* ctx, uint32_t v) {
     // taken before the next instruction.  The JIT code ends the trace there
     // (the run loop delivers interrupts between traces).
     if (!was_if && ctx->virtual_if && ctx->owner && ctx->owner->irq_waiting()) ctx->irq_window = 1;
+    // TF set: the trace ends here too; the run loop single-steps from the
+    // next instruction on (#DB after it, as the POPF's trap comes then).
+    const bool was_tf = ctx->guest_tf != 0;
+    ctx->guest_tf = (v & 0x100u) != 0;
+    // (Only CPL 0 changes IOPL.)
+    const uint32_t keep = (ctx->cs_sel & 3) ? 0x3000u : 0u;
+    ctx->guest_vflags = (ctx->guest_vflags & keep) | (v & GUEST_VFLAGS & ~keep);
+    if (!was_tf && ctx->guest_tf) {
+        ctx->irq_window = 1;
+        ctx->owner->boundary_flags_ |= Executor::BOUNDARY_TF;
+    }
     // The value goes into host RFLAGS: no TF (host single-step) or AC
     // (host alignment checks).
     return v & ~(0x100u | 0x40000u);
@@ -585,14 +598,36 @@ void xlatb_helper(GuestContext* ctx) {
 // ---------------------------------------------------------------------------
 
 void iret_helper(GuestContext* ctx) {
-    uint32_t frame[3];  // EIP, CS (ignored), EFLAGS
+    uint32_t frame[5];  // EIP, CS, EFLAGS (+ ESP, SS to an outer level)
     if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 12, false)) return;
-    ctx->gp[GP_ESP] += 12;
+    const unsigned cpl = ctx->cs_sel & 3u;
+    // A return to CPL 3 (Xbox Linux's user mode) also pops ESP and SS;
+    // ring-0 returns keep the CS they had (the frame's is not loaded).
+    if ((frame[1] & 3) > (ctx->cs_sel & 3u)) {
+        if (!guest_rw(ctx, ctx->gp[GP_ESP] + 12, frame + 3, 8, false)) return;
+        // The new CS and SS must be usable at the new level, else IRET
+        // faults (Linux turns that into a signal).
+        if (const uint32_t f = ctx->owner->iret_outer_check(uint16_t(frame[1]), uint16_t(frame[4]))) {
+            ctx->fault_code  = f;
+            ctx->stop_reason = StopReason::protection;
+            return;
+        }
+        ctx->cs_sel    = (uint16_t)frame[1];
+        ctx->owner->inline_if_cpl0_ = false;
+        ctx->ss_sel    = (uint16_t)frame[4];
+        ctx->gp[GP_ESP] = frame[3];
+    } else {
+        ctx->gp[GP_ESP] += 12;
+    }
     ctx->next_eip   = frame[0];
     // Keep only safe flags (no VM, IOPL, VIF, VIP, RF); bit 1 is always set.
     // and no TF/AC, which would act on the host (single-step, alignment).
     ctx->eflags     = (frame[2] & 0x003F7FD5u & ~(0x100u | 0x40000u)) | 0x02u;
     ctx->virtual_if = (frame[2] & 0x200u) != 0;
+    ctx->guest_tf   = (frame[2] & 0x100u) != 0;
+    if (ctx->guest_tf) ctx->owner->boundary_flags_ |= Executor::BOUNDARY_TF;
+    const uint32_t keep = cpl ? 0x3000u : 0u;   // only CPL 0 changes IOPL
+    ctx->guest_vflags = (ctx->guest_vflags & keep) | (frame[2] & GUEST_VFLAGS & ~keep);
 }
 
 void retf_helper(GuestContext* ctx, uint32_t extra_pop) {

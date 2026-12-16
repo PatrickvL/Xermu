@@ -1201,12 +1201,22 @@ struct Executor {
     bool     inline_if = true;   // CLI/STI in the trace where exact (if_inline_helper)
     // The STI interrupt shadow: an STI that sets IF (IF was clear) lets an
     // interrupt in only after the next instruction.  The run loop's STI sets
-    // irq_shadow_; at the next boundary an interrupt waiting is held, and
+    // BOUNDARY_STI_SHADOW; at the next boundary an interrupt waiting is held, and
     // that one instruction runs alone (a one-instruction trace from
     // step_traces_, never linked or cached in the IBTC), then it is taken.
     // An STI in the trace never meets a boundary before its next
     // instruction (TraceBuilder).
-    bool     irq_shadow_ = false;
+    // The guest's trap flag (ctx.guest_tf, Xbox Linux's ptrace): the
+    // helpers that set it raise BOUNDARY_TF; then each boundary runs one
+    // instruction alone and raises BOUNDARY_TF_TRAP for it: #DB at the next
+    // boundary, unless an interrupt or exception came first (deliver_interrupt).
+    // Rare work at the next trace boundary, all in one byte the run loop
+    // reads once per dispatch (zero: none).
+    static constexpr uint8_t BOUNDARY_STI_SHADOW = 1, BOUNDARY_TF = 2, BOUNDARY_TF_TRAP = 4;
+    uint8_t  boundary_flags_ = 0;
+    // inline_if while the CPU is at CPL 0 (CPL 3 runs CLI/STI on the
+    // privileged path: the IOPL check); updated where the CPL changes.
+    bool     inline_if_cpl0_ = true;
     std::unordered_map<uint32_t, Trace*> step_traces_;
     uint64_t io_steps_total = 0;   // statistics (tests)
     void charge_io_steps();
@@ -1359,6 +1369,21 @@ struct Executor {
 
     // Load segment base address from GDT descriptor given a selector.
     uint32_t load_segment_base(uint16_t sel);
+    // The descriptor a selector names in the GDT (false: none readable).
+    bool read_gdt_descriptor(uint16_t sel, uint8_t desc[8]);
+    // LAR / LSL / VERR / VERW: the descriptor a selector names in the GDT or
+    // LDT, within the table's limit (false: none).
+    bool read_table_descriptor(uint16_t sel, uint8_t desc[8]);
+    // IRET to an outer level: the checks of the new CS and SS (0: they
+    // pass, else the fault as GuestContext::fault_code).
+    uint32_t iret_outer_check(uint16_t cs, uint16_t ss);
+    void segment_check(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops);
+
+    // CPL 3 (only Xbox Linux runs code there): may it run this privileged
+    // instruction, or touch these ports (IOPL, else the TSS I/O bitmap)?
+    // Checked on the privileged-instruction path only.
+    bool user_may_run(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops);
+    bool io_permitted(uint16_t port, unsigned size);
 
     // -----------------------------------------------------------------------
     // Block memory access helpers (paging-aware, page-boundary-safe).

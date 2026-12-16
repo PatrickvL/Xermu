@@ -82,6 +82,7 @@ enum class StopReason : uint32_t {
     device_not_available = 5,  // #NM: an x87/MMX/SSE instruction with CR0.TS set
     gpu_flush      = 6,  // a store into a RAM-watched page while GPU work is pending: the run
                          // loop runs Executor::gpu_flush, then the store again (fault handler)
+    protection     = 7,  // #GP/#NP/#SS from a helper (IRET to CPL 3): GuestContext::fault_code
 };
 
 // Host reserved registers during trace execution:
@@ -125,6 +126,10 @@ inline constexpr uint32_t MSR_MTRR_DEF_TYPE    = 0x2FF;   // IA32_MTRR_DEF_TYPE
 // fields will shift offsets and break the static_asserts — fix those first,
 // then rebuild.
 struct Executor;
+
+// The EFLAGS bits GuestContext::guest_vflags holds: IOPL (13:12), AC (18).
+constexpr uint32_t GUEST_VFLAGS = 0x43000u;
+inline unsigned guest_iopl(uint32_t vflags) { return (vflags >> 12) & 3u; }
 
 struct alignas(16) GuestContext {
     // GP registers [offsets 0..28], in x86 ModRM encoding order.
@@ -326,6 +331,17 @@ struct alignas(16) GuestContext {
     // page it maps (| 1), 0 if none (Executor::set_identity_remap,
     // map_image_pages); set while remap_size is.  Read by unpaged_alias only.
     const uint32_t* remap_map = nullptr;
+
+    // The guest's trap flag (EFLAGS.TF): kept apart from the host flags
+    // (host single-step), like virtual_if.  Set, the run loop executes one
+    // instruction at a time and raises #DB after each (Executor::boundary_flags_).
+    uint8_t   guest_tf         = 0;
+    // EFLAGS.IOPL and AC, also virtual (host user mode cannot hold IOPL, and
+    // AC would check the host's alignment): GUEST_VFLAGS bits.  IOPL is what
+    // CPL 3 code is checked against (Executor::user_may_run).
+    uint32_t  guest_vflags     = 0;
+    // StopReason::protection: the vector (bits 23:16) and error code (15:0).
+    uint32_t  fault_code       = 0;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

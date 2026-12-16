@@ -972,8 +972,10 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
 
     // Push interrupt frame: EFLAGS, CS, EIP (and optionally error code).
     // Merge virtual_if into the saved EFLAGS so IRETD can restore it.
-    uint32_t saved_eflags = (ctx.eflags & ~0x200u)
+    uint32_t saved_eflags = (ctx.eflags & ~(0x300u | GUEST_VFLAGS))
                           | (ctx.virtual_if ? 0x200u : 0u)
+                          | (ctx.guest_tf ? 0x100u : 0u)
+                          | ctx.guest_vflags
                           | 0x02u;  // bit 1 always set
     uint32_t esp = ctx.gp[GP_ESP];
 
@@ -982,7 +984,30 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
     // When paging is enabled, ESP is a VA — only check for near-zero wrap.
     // Unpaged, the frame's RAM is where ESP's view puts it (the HLE's
     // system region maps stacks there).
-    uint32_t frame_size = has_error ? 16 : 12;
+    // From CPL 3 (only software that enters user mode: Xbox Linux), the
+    // handler runs on the TSS's ring-0 stack (SS0:ESP0) and the frame also
+    // holds the interrupted SS:ESP and CS; a #PF says it was a user access
+    // (error code bit 2).  Ring-0 code keeps the frame it always had.
+    const bool from_user = (ctx.cs_sel & 3) != 0;
+    uint32_t user_ss = 0, user_esp = 0;
+    if (from_user) {
+        uint32_t esp0 = 0, ss0 = 0;
+        const uint32_t tss = load_segment_base(ctx.tr_sel);
+        uint32_t tpa = paging_enabled() ? translate_va(tss + 4, false) : tss + 4;
+        if (tss == 0 || tpa == ~0u || !in_ram(tpa, 8)) {
+            xlog::print(xlog::Level::error, "[exec] no ring-0 stack in the TSS (TR=%04X) for vector %u from CPL 3\n",
+                        ctx.tr_sel, vector);
+            ctx.halted = true;
+            return;
+        }
+        memcpy(&esp0, phys + tpa, 4);
+        memcpy(&ss0, phys + tpa + 4, 4);
+        user_ss = ctx.ss_sel; user_esp = ctx.gp[GP_ESP];
+        esp = esp0;
+        ctx.ss_sel = (uint16_t)ss0;
+        if (vector == 14) error_code |= 4;
+    }
+    uint32_t frame_size = (has_error ? 16 : 12) + (from_user ? 8 : 0);
     if (esp < frame_size || (!paging_enabled() && unpaged_alias(ctx, esp - frame_size) >= ram_size)) {
         xlog::print(xlog::Level::error, "[exec] stack overflow delivering vector %u (ESP=0x%08X)\n",
                 vector, esp);
@@ -1000,15 +1025,28 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
         if (pa < ram_size) memcpy(phys + pa, &val, 4);
     };
 
+    if (from_user) {
+        push32(user_ss);
+        push32(user_esp);
+    }
     push32(saved_eflags);
-    push32((uint32_t)selector);
+    push32(from_user ? (uint32_t)ctx.cs_sel : (uint32_t)selector);
     push32(return_eip);
+    if (from_user) {
+        ctx.cs_sel = selector & ~3u;
+        inline_if_cpl0_ = inline_if;
+    }
 
     if (has_error) {
         push32(error_code);
     }
 
     ctx.gp[GP_ESP] = esp;
+
+    // Every gate clears TF; an interrupt or exception taken during a
+    // single-stepped instruction replaces its #DB (BOUNDARY_TF_TRAP).
+    ctx.guest_tf = 0;
+    boundary_flags_ &= uint8_t(~BOUNDARY_TF_TRAP);
 
     // Clear IF for interrupt gates (type nibble == 0xE); trap gates (0xF) leave IF.
     if ((type_attr & 0x0F) == 0x0E) {
@@ -1191,6 +1229,7 @@ struct CpuThreadScope {
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     CpuThreadScope cpu_thread(*this);
     FpuScope fpu(*this);
+    inline_if_cpl0_ = inline_if && !(ctx.cs_sel & 3u);
     if (!vwin_checked_) {   // after the machine set up (an HLE handler or not)
         vwin_checked_ = true;
         vwin_init();
@@ -1346,13 +1385,23 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             break;
         }
         // Deliver pending hardware IRQs at trace boundaries.  In an STI's
-        // interrupt shadow (irq_shadow_, the first boundary after it) an
+        // interrupt shadow (BOUNDARY_STI_SHADOW, the first boundary after it) an
         // interrupt waits until the next instruction has run alone
-        // (step_one).
-        const bool shadow = irq_shadow_;
-        irq_shadow_ = false;
+        // (step_one).  The single-step trap of the instruction just run
+        // comes first.
+        const uint8_t slow = boundary_flags_;
+        bool shadow = false;
+        if (slow) {
+            boundary_flags_ = 0;
+            if (slow & BOUNDARY_TF_TRAP) {
+                ctx.dr[6] |= 0x4000u;   // DR6.BS
+                deliver_interrupt(1, ctx.eip);
+                prev_trace = nullptr;
+            }
+            shadow = (slow & BOUNDARY_STI_SHADOW) != 0;
+        }
         bool has_irq = irq_check ? irq_check(irq_user) : (pending_irq != 0);
-        const bool step_one = shadow && has_irq && ctx.virtual_if;
+        bool step_one = shadow && has_irq && ctx.virtual_if;
         if (step_one && stats) stats->add(CpuStats::IRQ_SHADOW);
         if (has_irq && ctx.virtual_if && !step_one) {
             uint8_t vector;
@@ -1371,12 +1420,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             prev_trace = nullptr; // chain broken by interrupt
             if (stats) stats->add(CpuStats::IRQ_DELIVERED);
         }
+        // Guest TF (Xbox Linux's ptrace and debuggers): one instruction a time.
+        const bool tf_step = slow && ctx.guest_tf;
+        step_one |= tf_step;
+        // What a boundary that does not run the instruction keeps.
+        const uint8_t keep = uint8_t((shadow ? BOUNDARY_STI_SHADOW : 0) | (tf_step ? BOUNDARY_TF : 0));
 
         uint32_t eip = ctx.eip;
         if (stats) cpu_stats_tick();
 
         if (eip == stop_at_eip) {
-            irq_shadow_ = shadow;   // still before the instruction
+            boundary_flags_ |= keep;   // still before the instruction
             result = RunExit::exit_requested;
             break;
         }
@@ -1582,7 +1636,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (!register_trace_code(t, code_pa, code_ptr)) {
                 t->valid = false;
                 if (!step_one) tcache.invalidate(eip);
-                irq_shadow_ = shadow;   // the shadow holds until the instruction runs
+                boundary_flags_ |= keep;   // the shadow holds until the instruction runs
                 ++stale_builds;
                 continue;
             }
@@ -1694,7 +1748,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // CLI/STI in the trace (if_inline_helper, cycle time): where the
         // budget is the room to the next device tick (not the step limit),
         // and no HLE handler or polling skip watches the stops.
-        ctx.inline_if_ok = inline_if && ctx.cycle_time && budget && !hle_handler && !poll_ff && tick_period &&
+        ctx.inline_if_ok = inline_if_cpl0_ && ctx.cycle_time && budget && !hle_handler && !poll_ff && tick_period &&
                            budget == tick_period - 1 - std::min(tick_counter, tick_period - 1);
         ctx.exit_slot   = nullptr;
         ctx.eip         = eip;
@@ -1707,6 +1761,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         ctx.jit_base = ctx.paged_fastmem && (ctx.cr0 & 0x80000000u) ? (uint64_t)(uintptr_t)vwin_.base
                                                                      : ctx.fastmem_base;
         ctx.pa_window_from_jit = ctx.fastmem_base - ctx.jit_base;
+        if (tf_step) boundary_flags_ |= BOUNDARY_TF | BOUNDARY_TF_TRAP;
         dispatch_trace(&ctx, t->host_code);
         MmioMap::tl_time = nullptr;
         if (dispatch_bias_) {
@@ -2124,6 +2179,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
             // Use error code computed by translate_va_jit (P, W/R, U/S bits).
             deliver_interrupt(14, ctx.eip, /*has_error=*/true, ctx.pf_error_code);
+            continue;
+        }
+
+        // #GP / #NP / #SS a helper found (IRET to CPL 3 with an unusable CS or SS).
+        if (ctx.stop_reason == StopReason::protection) {
+            prev_trace = nullptr;
+            deliver_interrupt(uint8_t(ctx.fault_code >> 16), ctx.eip, true, ctx.fault_code & 0xFFFFu);
+            ++steps;
             continue;
         }
 

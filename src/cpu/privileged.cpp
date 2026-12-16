@@ -49,17 +49,20 @@ static uint32_t compute_ea(const ZydisDecodedOperand& op, const GuestContext& ct
 // Helper: load segment base from GDT descriptor given a selector.
 // Returns 0 for null selector or if GDT is out of guest RAM.
 // ---------------------------------------------------------------------------
-uint32_t Executor::load_segment_base(uint16_t sel) {
-    if (sel == 0) return 0;  // null selector → base 0
-    uint16_t index = sel >> 3;
-    uint32_t desc_off = ctx.gdtr_base + (uint32_t)index * 8;
+static uint32_t descriptor_base(const uint8_t d[8]) {
+    return (uint32_t)d[2] | ((uint32_t)d[3] << 8) | ((uint32_t)d[4] << 16) | ((uint32_t)d[7] << 24);
+}
+static uint32_t descriptor_limit(const uint8_t d[8]) {
+    const uint32_t limit = (uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)(d[6] & 0x0F) << 16);
+    return (d[6] & 0x80) ? (limit << 12) | 0xFFF : limit;
+}
 
-    // Read 8-byte GDT descriptor
-    uint8_t desc[8];
+bool Executor::read_gdt_descriptor(uint16_t sel, uint8_t desc[8]) {
+    const uint32_t desc_off = ctx.gdtr_base + (uint32_t)(sel >> 3) * 8;
     uint32_t pa = desc_off;
     if (paging_enabled()) {
         pa = translate_va(desc_off, false);
-        if (pa == ~0u) return 0;
+        if (pa == ~0u) return false;
     }
     if (in_ram(pa, 8)) {
         memcpy(desc, phys + pa, 8);
@@ -67,16 +70,165 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
         for (int i = 0; i < 8; ++i)
             desc[i] = (uint8_t)ctx.mmio->read(pa + i, 1);
     } else {
-        return 0;
+        return false;
     }
+    return true;
+}
 
-    // Extract base from descriptor bytes:
-    // base[15:0]  = desc[2..3]
-    // base[23:16] = desc[4]
-    // base[31:24] = desc[7]
-    uint32_t base = (uint32_t)desc[2] | ((uint32_t)desc[3] << 8) |
-                    ((uint32_t)desc[4] << 16) | ((uint32_t)desc[7] << 24);
-    return base;
+uint32_t Executor::load_segment_base(uint16_t sel) {
+    if (sel == 0) return 0;  // null selector → base 0
+    uint8_t desc[8];
+    if (!read_gdt_descriptor(sel, desc)) return 0;
+
+    return descriptor_base(desc);
+}
+
+bool Executor::read_table_descriptor(uint16_t sel, uint8_t desc[8]) {
+    const uint32_t off = sel & ~7u;
+    uint32_t base = ctx.gdtr_base, limit = ctx.gdtr_limit;
+    if (sel & 4) {   // the LDT, from its GDT descriptor
+        uint8_t ld[8];
+        if ((ctx.ldtr_sel & ~3u) == 0 || (ctx.ldtr_sel & 4) || (ctx.ldtr_sel | 7u) > ctx.gdtr_limit ||
+            !read_gdt_descriptor(ctx.ldtr_sel, ld) || !(ld[5] & 0x80) || (ld[5] & 0x1F) != 0x02)
+            return false;
+        base = descriptor_base(ld);
+        limit = descriptor_limit(ld);
+    } else if (off == 0) {
+        return false;   // the null selector
+    }
+    if (off + 7 > limit) return false;
+    uint32_t pa = base + off;
+    if (paging_enabled() && (pa = translate_va(base + off, false)) == ~0u) return false;
+    if (!in_ram(pa, 8)) return false;
+    memcpy(desc, ram + pa, 8);
+    return true;
+}
+
+uint32_t Executor::iret_outer_check(uint16_t cs, uint16_t ss) {
+    auto fault = [](uint32_t vector, uint16_t sel) { return (vector << 16) | (sel & 0xFFFCu); };
+    const unsigned rpl = cs & 3u;
+    uint8_t d[8];
+    if ((cs & ~3u) == 0) return fault(13, 0);
+    if (!read_table_descriptor(cs, d)) return fault(13, cs);
+    const unsigned type = d[5] & 0x1F, dpl = (d[5] >> 5) & 3;
+    if ((type & 0x18) != 0x18) return fault(13, cs);                     // not code
+    if ((type & 0x04) ? dpl > rpl : dpl != rpl) return fault(13, cs);    // conforming / not
+    if (!(d[5] & 0x80)) return fault(11, cs);                            // #NP
+    if ((ss & ~3u) == 0 || (ss & 3u) != rpl || !read_table_descriptor(ss, d)) return fault(13, ss);
+    const unsigned stype = d[5] & 0x1F, sdpl = (d[5] >> 5) & 3;
+    if ((stype & 0x1A) != 0x12 || sdpl != rpl) return fault(13, ss);     // writable data, DPL = CPL
+    if (!(d[5] & 0x80)) return fault(12, ss);                            // #SS
+    return 0;
+}
+
+// LAR, LSL, VERR, VERW: ZF says whether the selector passes; LAR and LSL
+// then load the access rights or the limit.  Only ZF changes.
+void Executor::segment_check(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    const ZydisDecodedOperand& src = insn.mnemonic == ZYDIS_MNEMONIC_LAR || insn.mnemonic == ZYDIS_MNEMONIC_LSL
+                                   ? ops[1] : ops[0];
+    uint32_t sel = 0;
+    if (src.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        uint8_t enc;
+        if (guest_reg_enc(src.reg.value, enc)) sel = ctx.gp[enc] & 0xFFFF;
+    } else {
+        const uint32_t ea = compute_ea(src, ctx);
+        uint32_t pa = ea;
+        if (paging_enabled() && (pa = translate_va(ea, false)) == ~0u) {
+            deliver_interrupt(14, ctx.eip, true, (ctx.cs_sel & 3u) ? 4u : 0u);
+            return;
+        }
+        uint16_t v = 0;
+        if (in_ram(pa, 2)) memcpy(&v, ram + pa, 2);
+        sel = v;
+    }
+    uint8_t d[8];
+    bool ok = read_table_descriptor(uint16_t(sel), d);
+    if (ok) {
+        const unsigned type = d[5] & 0x1F, dpl = (d[5] >> 5) & 3;
+        const unsigned cpl = ctx.cs_sel & 3u, rpl = sel & 3u;
+        const bool code_data = (type & 0x10) != 0;
+        const bool conforming = code_data && (type & 0x0C) == 0x0C;
+        const bool priv_ok = conforming || (dpl >= cpl && dpl >= rpl);
+        switch (insn.mnemonic) {
+        case ZYDIS_MNEMONIC_LAR:   // code/data; TSS, LDT, call/task gates
+            ok = priv_ok && (code_data || (0x1A3E >> type & 1));
+            break;
+        case ZYDIS_MNEMONIC_LSL:   // code/data; TSS, LDT
+            ok = priv_ok && (code_data || (0x0A0E >> type & 1));
+            break;
+        case ZYDIS_MNEMONIC_VERR:  // data, or readable code
+            ok = priv_ok && code_data && (!(type & 0x08) || (type & 0x02));
+            break;
+        default:                   // VERW: writable data
+            ok = priv_ok && code_data && !(type & 0x08) && (type & 0x02);
+            break;
+        }
+    }
+    if (ok && (insn.mnemonic == ZYDIS_MNEMONIC_LAR || insn.mnemonic == ZYDIS_MNEMONIC_LSL)) {
+        uint32_t v;
+        if (insn.mnemonic == ZYDIS_MNEMONIC_LAR) {
+            memcpy(&v, d + 4, 4);
+            v &= 0x00F0FF00u;
+        } else {
+            v = descriptor_limit(d);
+        }
+        uint8_t enc;
+        if (guest_reg_enc(ops[0].reg.value, enc)) {
+            if (ops[0].size == 16) ctx.gp[enc] = (ctx.gp[enc] & 0xFFFF0000u) | (v & 0xFFFFu);
+            else                   ctx.gp[enc] = v;
+        }
+    }
+    ctx.eflags = (ctx.eflags & ~0x40u) | (ok ? 0x40u : 0u);
+    ctx.eip += insn.length;
+}
+
+// The TSS I/O bitmap: one bit per port, 0 = allowed; its offset is the
+// word at TSS + 0x66, and bits past the TSS limit deny.
+bool Executor::io_permitted(uint16_t port, unsigned size) {
+    if ((ctx.cs_sel & 3u) <= guest_iopl(ctx.guest_vflags)) return true;
+    uint8_t desc[8];
+    if (ctx.tr_sel == 0 || !read_gdt_descriptor(ctx.tr_sel, desc)) return false;
+    const uint32_t base = descriptor_base(desc), limit = descriptor_limit(desc);
+    auto read_byte = [&](uint32_t off, uint8_t& v) {
+        const uint32_t pa = paging_enabled() ? translate_va(base + off, false) : base + off;
+        if (pa == ~0u || !in_ram(pa, 1)) return false;
+        v = ram[pa];
+        return true;
+    };
+    uint8_t lo = 0, hi = 0;
+    if (limit < 0x67 || !read_byte(0x66, lo) || !read_byte(0x67, hi)) return false;
+    const uint32_t map = (uint32_t)lo | ((uint32_t)hi << 8);
+    for (uint32_t p = port; p < uint32_t(port) + size; ++p) {
+        uint8_t bits = 0;
+        if (map + p / 8 > limit || !read_byte(map + p / 8, bits) || (bits >> (p % 8) & 1)) return false;
+    }
+    return true;
+}
+
+bool Executor::user_may_run(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    switch (insn.mnemonic) {
+    case ZYDIS_MNEMONIC_HLT:    case ZYDIS_MNEMONIC_LGDT:   case ZYDIS_MNEMONIC_LIDT:
+    case ZYDIS_MNEMONIC_LLDT:   case ZYDIS_MNEMONIC_LTR:    case ZYDIS_MNEMONIC_LMSW:
+    case ZYDIS_MNEMONIC_CLTS:   case ZYDIS_MNEMONIC_INVD:   case ZYDIS_MNEMONIC_WBINVD:
+    case ZYDIS_MNEMONIC_INVLPG: case ZYDIS_MNEMONIC_RDMSR:  case ZYDIS_MNEMONIC_WRMSR:
+    case ZYDIS_MNEMONIC_SYSEXIT:
+        return false;
+    case ZYDIS_MNEMONIC_CLI: case ZYDIS_MNEMONIC_STI:
+        return guest_iopl(ctx.guest_vflags) == 3;
+    case ZYDIS_MNEMONIC_RDTSC:
+        return !(ctx.cr4 & 0x4u);     // CR4.TSD
+    case ZYDIS_MNEMONIC_RDPMC:
+        return (ctx.cr4 & 0x100u) != 0;   // CR4.PCE
+    case ZYDIS_MNEMONIC_MOV:
+        for (unsigned i = 0; i < 2; ++i) {
+            if (ops[i].type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+            const ZydisRegisterClass rc = ZydisRegisterGetClass(ops[i].reg.value);
+            if (rc == ZYDIS_REGCLASS_CONTROL || rc == ZYDIS_REGCLASS_DEBUG) return false;
+        }
+        return true;
+    default:
+        return true;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -192,6 +344,11 @@ void Executor::handle_privileged() {
     }
     const ZydisDecodedInstruction& insn = cached.insn;
     const ZydisDecodedOperand*     ops  = cached.ops;
+    // CPL 3: privileged instructions raise #GP(0).
+    if ((ctx.cs_sel & 3u) && !user_may_run(insn, ops)) {
+        deliver_interrupt(13, ctx.eip, true, 0);
+        return;
+    }
 
     switch (insn.mnemonic) {
     case ZYDIS_MNEMONIC_HLT:
@@ -207,7 +364,7 @@ void Executor::handle_privileged() {
 
     case ZYDIS_MNEMONIC_STI:
         last_priv_ = PrivKind::if_flag;
-        if (!ctx.virtual_if) irq_shadow_ = true;   // the interrupt shadow (executor.hpp)
+        if (!ctx.virtual_if) boundary_flags_ |= BOUNDARY_STI_SHADOW;   // the interrupt shadow (executor.hpp)
         ctx.virtual_if = true;
         ctx.eip += insn.length;
         return;
@@ -421,6 +578,11 @@ void Executor::handle_privileged() {
         ctx.eip += insn.length;
         return;
     }
+
+    case ZYDIS_MNEMONIC_LAR: case ZYDIS_MNEMONIC_LSL:
+    case ZYDIS_MNEMONIC_VERR: case ZYDIS_MNEMONIC_VERW:
+        segment_check(insn, ops);
+        return;
 
     case ZYDIS_MNEMONIC_SLDT: {
         // SLDT r/m16 — store LDT register selector
@@ -694,6 +856,22 @@ void Executor::handle_privileged() {
             }
         }
 
+        // MOV m16, sreg — store the selector.
+        if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            if (const uint16_t* sp = seg_sel_ptr(ops[1].reg.value)) {
+                const uint32_t ea = compute_ea(ops[0], ctx);
+                uint32_t pa = ea;
+                if (paging_enabled() && (pa = translate_va(ea, true)) == ~0u) {
+                    deliver_interrupt(14, ctx.eip, true, (ctx.cs_sel & 3u) ? 6u : 2u);
+                    return;
+                }
+                if (pa + 2 <= ram_size) memcpy(phys + pa, sp, 2);
+                else if (ctx.mmio)      ctx.mmio->write(pa, *sp, 2);
+                ctx.eip += insn.length;
+                return;
+            }
+        }
+
         xlog::print(xlog::Level::error, "[exec] unhandled MOV CR/DR/SEG at EIP=%08X\n", ctx.eip);
         ctx.eip += insn.length;
         return;
@@ -745,6 +923,9 @@ void Executor::handle_privileged() {
             return;
         }
         ctx.virtual_if = false;
+        inline_if_cpl0_ = inline_if;
+        ctx.cs_sel = (uint16_t)(ctx.sysenter_cs & ~3u);
+        ctx.ss_sel = (uint16_t)((ctx.sysenter_cs & ~3u) + 8);
         ctx.gp[GP_ESP] = ctx.sysenter_esp;
         ctx.eip = ctx.sysenter_eip;
         return;
@@ -758,6 +939,9 @@ void Executor::handle_privileged() {
             deliver_interrupt(13, ctx.eip, true, 0);
             return;
         }
+        inline_if_cpl0_ = false;
+        ctx.cs_sel = (uint16_t)((ctx.sysenter_cs + 16) | 3);
+        ctx.ss_sel = (uint16_t)((ctx.sysenter_cs + 24) | 3);
         ctx.eip = ctx.gp[GP_EDX];
         ctx.gp[GP_ESP] = ctx.gp[GP_ECX];
         return;
@@ -837,6 +1021,7 @@ void Executor::handle_privileged() {
             port = (uint16_t)(ctx.gp[GP_EDX] & 0xFFFF);
 
         unsigned size = ops[1].size / 8;
+        if (!io_permitted(port, size)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
         uint32_t value = ctx.gp[GP_EAX];
         if (size == 1) value &= 0xFF;
         else if (size == 2) value &= 0xFFFF;
@@ -857,6 +1042,7 @@ void Executor::handle_privileged() {
             port = (uint16_t)(ctx.gp[GP_EDX] & 0xFFFF);
 
         unsigned size = ops[0].size / 8;
+        if (!io_permitted(port, size)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
         uint32_t value = io_read(port, size);
         io_steps_ += io_cost(port, size);
         if (io_read_is_pure(port)) last_priv_ = PrivKind::pure_in;
@@ -879,6 +1065,7 @@ void Executor::handle_privileged() {
         uint16_t port = (uint16_t)ctx.gp[GP_EDX];
         unsigned sz = (insn.mnemonic == ZYDIS_MNEMONIC_INSB) ? 1 :
                       (insn.mnemonic == ZYDIS_MNEMONIC_INSW) ? 2 : 4;
+        if (!io_permitted(port, sz)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
         bool has_rep = (insn.attributes & ZYDIS_ATTRIB_HAS_REP) != 0;
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0; // direction flag
@@ -927,6 +1114,7 @@ void Executor::handle_privileged() {
         uint16_t port = (uint16_t)ctx.gp[GP_EDX];
         unsigned sz = (insn.mnemonic == ZYDIS_MNEMONIC_OUTSB) ? 1 :
                       (insn.mnemonic == ZYDIS_MNEMONIC_OUTSW) ? 2 : 4;
+        if (!io_permitted(port, sz)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
         bool has_rep = (insn.attributes & ZYDIS_ATTRIB_HAS_REP) != 0;
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0;
