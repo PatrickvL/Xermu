@@ -3,6 +3,7 @@
 // microcontroller at SMBus 0x10 (fan, LEDs, DVD tray, A/V pack, power,
 // events).  Its behaviour is the Xbox firmware's (xemu's SMC, xboxdevwiki).
 #include "chip/chip_link.hpp"
+#include "cpu/log.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -187,9 +188,20 @@ struct Pic16lcSmc {
         switch (cmd) {
         case pic16lc_smc::FAN_MODE:         fan_mode    = v; break;
         case pic16lc_smc::FAN_SPEED:        fan_speed   = v; break;
-        case pic16lc_smc::LED_OVERRIDE:     led_mode    = v; break;
-        case pic16lc_smc::LED_STATES:       led_states  = v; break;
-        case pic16lc_smc::SCRATCH:          scratch     = v; break;
+        // The LEDs and the scratch register carry a kernel's boot and fatal
+        // error state (a flashing LED pattern, the error-display bit), logged.
+        case pic16lc_smc::LED_OVERRIDE:
+            led_mode = v;
+            xlog::print(xlog::Level::info, "[smc] LED mode %02X\n", v);
+            break;
+        case pic16lc_smc::LED_STATES:
+            led_states = v;
+            xlog::print(xlog::Level::info, "[smc] LED pattern %02X\n", v);
+            break;
+        case pic16lc_smc::SCRATCH:
+            scratch = v;
+            xlog::print(xlog::Level::info, "[smc] scratch %02X\n", v);
+            break;
         case pic16lc_smc::SMC_VERSION:      ver_index   = uint8_t(v % 3); break;
         case pic16lc_smc::RESET_ON_EJECT:   reset_eject = v; break;
         case pic16lc_smc::INTERRUPT_ENABLE: irq_enabled = v != 0; break;
@@ -198,6 +210,7 @@ struct Pic16lcSmc {
             else if (v == pic16lc_smc::EJECT_LOAD) move_tray(false);
             break;
         case pic16lc_smc::POWER_OFF:
+            xlog::print(xlog::Level::info, "[smc] power %02X\n", v);
             power_request.store(v, std::memory_order_release);
             if (power_fn) power_fn(power_user, v);
             break;

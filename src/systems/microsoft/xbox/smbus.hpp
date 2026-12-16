@@ -27,6 +27,11 @@ struct XboxSmbusDevices {
     Adm1032    temp;
     TvEncoder  encoder;
 
+    // Called once, before the EEPROM's first read: the machine may complete
+    // the built-in image then (a guest kernel's EEPROM key, bootstrap.hpp).
+    void (*eeprom_before_read)(void* user) = nullptr;
+    void*  eeprom_user = nullptr;
+
     XboxSmbusDevices() { XboxEeprom::init_default(eeprom.data); }
 
     bool ack(uint8_t addr) const {
@@ -59,6 +64,11 @@ struct XboxSmbusDevices {
                 else encoder.write(c.cmd, c.lo);
             }
         } else if (c.addr == DEV_EEPROM) {
+            if (c.read && eeprom_before_read) {
+                void (*f)(void*) = eeprom_before_read;
+                eeprom_before_read = nullptr;
+                f(eeprom_user);
+            }
             if (c.proto == GE_RW_BLOCK) {
                 if (c.read) return read_block(eeprom, c);     // block writes: not used
             } else if (c.read) {

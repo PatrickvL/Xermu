@@ -1314,6 +1314,26 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 }
 
 // ---------------------------------------------------------------------------
+// The built-in EEPROM's security section, encrypted with the running
+// kernel's own EEPROM key (export XboxEEPROMKey, ordinal 321, of the image
+// the 2BL put at PA 0x10000) when the kernel first reads the EEPROM: a
+// kernel rejects a section its key does not decrypt.  The key is read from
+// guest RAM at run time, never stored or logged.
+inline void lle_eeprom_before_read(void* user) {
+    XboxSystem& sys = *static_cast<XboxSystem*>(user);
+    constexpr uint32_t KERNEL_PA = 0x10000, ORD_EEPROM_KEY = 321;
+    Executor& exec = *sys.exec;
+    const uint32_t ram = exec.ctx.ram_size;
+    // The export's address, based at the image's PA.
+    const uint32_t pa = ram > KERNEL_PA + 0x1000 ? pe::resolve_export_by_ordinal(exec.phys, KERNEL_PA, ORD_EEPROM_KEY) : 0;
+    if (pa < KERNEL_PA || pa > ram - XboxEeprom::KEY_SIZE) {
+        xlog::print(xlog::Level::info, "[boot] EEPROM left unencrypted: no kernel EEPROM key export found\n");
+        return;
+    }
+    XboxEeprom::encrypt_security(sys.hw->smbus.eeprom.data, exec.phys + pa);
+    xlog::print(xlog::Level::info, "[boot] EEPROM security section encrypted with the kernel's EEPROM key\n");
+}
+
 // boot_lle — load BIOS (+ optional MCPX) and enter via reset vector.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
@@ -1356,6 +1376,8 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
 
     sys.hw = xbox_setup(*sys.exec, cfg.options);
     if (!attach_dvd_image(sys, cfg, say)) return false;
+    sys.hw->smbus.eeprom_before_read = lle_eeprom_before_read;
+    sys.hw->smbus.eeprom_user        = &sys;
 
     if (!sys.hw->flash.load_bios(cfg.bios_path.c_str())) {
         say("[boot] Failed to load BIOS image");
