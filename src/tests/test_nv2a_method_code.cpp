@@ -70,7 +70,7 @@ struct Codes {
                m == NV097_SET_POINT_SIZE ||
                xf_row_dword(m) != 0u ||                                              // transform constant rows
                (m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
-               (m >= 0x1500u && m < 0x16A0u) ||                                      // named attributes
+               (m >= 0x1500u && m < 0x16A0u) || named_attribute(m) < MC_ATTRS ||       // named attributes
                (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET) ||       // vertices, attributes
                m == NV097_SET_BEGIN_END || m == NV097_GET_REPORT || m == NV097_CLEAR_REPORT_VALUE ||
                m == NV097_SET_SEMAPHORE_OFFSET || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE ||
