@@ -458,6 +458,18 @@ int main() {
             if (got != c.want) { std::printf("FAIL rsq %08X: %08X, want %08X\n", c.in, got, c.want); g_fail++; }
         }
     }
+    // The composites the fixed function shares with the programs' units: a / b is a times RCP(b) (a
+    // quotient below 2^-126 is 0: Lighting_spotlight AttenSpotScale_Finite), a b + c, and a vector
+    // times a factor (0 times infinity is 0).
+    {
+        Xform x = make();
+        check("div 1 / 2^126", vec4(x.hw_div1(1.0f, 0x1p126f)), vec4(0x1p-126f));
+        check("div 0.5 / 2^126", vec4(x.hw_div1(0.5f, 0x1p126f)), vec4(0.0f));
+        check("div 3 / 0", vec4(x.hw_div1(3.0f, 0.0f)), vec4(uintBitsToFloat(0x7F800000u)));
+        check("mad", vec4(x.hw_mad1(3.0f, 0.5f, 0.25f)), vec4(1.75f));
+        check("scale by infinity", vec4(x.hw_scale3(vec3(0.0f, 1.0f, -2.0f), uintBitsToFloat(0x7F800000u)), 0.0f),
+              vec4(0.0f, uintBitsToFloat(0x7F800000u), uintBitsToFloat(0xFF800000u), 0.0f));
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }

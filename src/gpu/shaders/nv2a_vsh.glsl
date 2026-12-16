@@ -187,6 +187,11 @@ vec4 hw_add(vec4 a, vec4 b) {
 }
 float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(XYZ(hw_mul(vec4(a, 0.0f), vec4(b, 0.0f))), 0.0f)); }
 float hw_dot4(vec4 a, vec4 b) { return hw_sum(hw_mul(a, b)); }
+// Composites of the units above, for the fixed function: a / b is a times
+// RCP(b), a b + c the truncated product then the truncated sum (MAD).
+float hw_div1(float a, float b) { return hw_mul1(a, hw_rcp1(b)); }
+float hw_mad1(float a, float b, float c) { return hw_add1(hw_mul1(a, b), c); }
+vec3 hw_scale3(vec3 v, float k) { return vec3(hw_mul1(v.x, k), hw_mul1(v.y, k), hw_mul1(v.z, k)); }
 
 // The ILU's reduced-precision EXP / LOG / LIT z (Vertex_shader_ILU_precision,
 // hardware values from the nxdk_pgraph_tests golden images).

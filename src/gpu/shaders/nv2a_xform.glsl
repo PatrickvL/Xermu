@@ -131,9 +131,6 @@ vec3 eye_normal(vec3 normal) { return g_eye_normal; }
 // SET_BACK_MATERIAL_*, SET_SPECULAR_PARAMS_BACK, the lights' back colours
 // at 0x0C00 + i·64).
 CONST uint LIGHT_LOCAL_RANGE = 0x24u;
-// The light unit's multiply: 0 times anything (Inf included) is 0.
-float zmul1(float a, float b) { return a == 0.0f || b == 0.0f ? 0.0f : a * b; }
-vec3 zmul(vec3 a, float b) { return vec3(zmul1(a.x, b), zmul1(a.y, b), zmul1(a.z, b)); }
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              OUT(vec4) d0, OUT(vec4) d1) {
     // The back side's sources are SET_COLOR_MATERIAL [15:8] (from the
@@ -192,7 +189,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         if (kind == 0u) continue;
         uint l = NV097_SET_LIGHT + i * 0x80u;
         uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
-        float att = 1.0, ndl, ndh;
+        float att = 1.0, spot = 1.0, ndl, ndh;
         bool half_built = false;   // the half vector comes from the light unit
         if (kind == 1u) {
             // The direction is used as given, not normalised (Specular
@@ -218,35 +215,28 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
             half_built = true;
             if (kind == 3u) {
-                // Spot: s = spotDir·VP + w, factor (s + L) / (M·s + N) for
-                // 0 < s < 1, with falloff (L, M, N), clamped to [0, 1].  A
-                // zero denominator saturates inside the inner cone (s >= 1)
-                // as well (FoFixed_0_0_0), while the steep D3D falloffs,
-                // whose denominator turns negative just past s = 1, still
-                // give 1 there (FoFixed falloff 10..1000, PTFixed).
+                // Spot: s = spotDir·VP + w, clamped to 1, factor
+                // (s + L) / (M·s + N) with falloff (L, M, N), clamped to
+                // [0, 1]; 0 for s <= 0, s <= -L and a negative denominator.
+                // The divide is the MAC's multiply by RCP: a factor below
+                // 2^-126 is 0, and so is its product with N·L (hardware,
+                // Lighting_spotlight AttenSpotScale_Finite: falloff
+                // (0, 0, 2^126) is black under attenuation 2^126, the inner
+                // cone too, while 2^120 draws as 1).  A zero denominator
+                // gives an infinite factor (FoFixed_0_0_0: the colours
+                // saturate where the light's colour is not 0, like
+                // AtFixed_0_0_0).
                 vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
                 vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
-                float sv = dot(XYZ(sd), vp) + sd.w;
-                if (sv <= 0.0f) {
-                    att = 0.0;
-                } else if (sv < 1.0f || sf.y * sv + sf.z == 0.0f) {
-                    float f = 0.0;
-                    bool positive = false;
-                    if (sv > -sf.x) {
-                        // A zero denominator gives an infinite factor
-                        // (FoFixed_0_0_0: the colours saturate where the
-                        // light's colour is not 0, like AtFixed_0_0_0).
-                        float den = sf.y * sv + sf.z;
-                        positive = den >= 0.0f;
-                        f = den == 0.0f ? uintBitsToFloat(0x7F800000u)
-                          : den > 0.0f ? clamp((sv + sf.x) / den, 0.0f, 1.0f) : 0.0f;
-                    }
-                    // An infinite attenuation saturates wherever the factor
-                    // is positive, however small, and is 0 elsewhere
-                    // (hardware, Lighting spotlight AttenSpotEdge_C0,
-                    // AttenSpotScale_Inf with the factor / 2^122).
-                    att = bits_isinf(att) ? (positive ? att : 0.0f) : att * f;
-                }
+                float sv = min(dot(XYZ(sd), vp) + sd.w, 1.0f);
+                float den = hw_mad1(sf.y, sv, sf.z);
+                bool lit = sv > 0.0f && sv > -sf.x && den >= 0.0f;
+                // An infinite attenuation or factor saturates wherever the
+                // factor is positive, however small, and is 0 elsewhere
+                // (hardware, Lighting spotlight AttenSpotEdge_C0,
+                // AttenSpotScale_Inf with the factor / 2^122).
+                if (bits_isinf(att) || (lit && den == 0.0f)) att = lit ? uintBitsToFloat(0x7F800000u) : 0.0f;
+                else spot = lit ? clamp(hw_div1(hw_add1(sv, sf.x), den), 0.0f, 1.0f) : 0.0f;
             }
         }
         float pf = 0.0;
@@ -258,9 +248,9 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
-        c0 += zmul(pg_vec3(lc + LIGHT_AMBIENT) * amat, att);
-        c0 += zmul(pg_vec3(lc + LIGHT_DIFFUSE) * dmat, zmul1(ndl, att));
-        c1 += zmul(pg_vec3(lc + LIGHT_SPECULAR) * smat, zmul1(pf, att));
+        c0 += hw_scale3(pg_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att));
+        c0 += hw_scale3(pg_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att));
+        c1 += hw_scale3(pg_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.w);   // (SPECULAR_ENABLE: see specular_outputs())
@@ -498,14 +488,17 @@ float point_size(bool program) {
     } else if (program) {
         size = clamp(o_regs[6].x, 1.0, 64.0);
     } else {
-        float d = length(g_eye_pos);
+        // The distance is r² · RSQ(r²) and the size RSQ of the MAC's sum
+        // (hardware, Point_params Detailed_FF: the host's square roots draw
+        // some points a pixel off).
+        float r2 = hw_dot3(XYZ(g_eye_pos), XYZ(g_eye_pos)), d = hw_mul1(r2, hw_rsq1(r2));
         float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS + 4u);
         float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
         float range = pg_float(NV097_SET_POINT_PARAMS + 12u);
         float min_size = pg_float(NV097_SET_POINT_PARAMS + 28u);
         float lo = min(min_size, 63.875), hi = min(range + lo, 63.875);
-        size = inversesqrt(a + b * d + c * d * d) + pg_float(NV097_SET_POINT_PARAMS + 24u);
-        size = size * range + min_size;
+        size = hw_add1(hw_rsq1(hw_sum(vec4(a, hw_mul1(b, d), hw_mul1(c, r2), 0.0f))), pg_float(NV097_SET_POINT_PARAMS + 24u));
+        size = hw_mad1(size, range, min_size);
         size = bits_isnan(size) ? lo : clamp(size, lo, hi);
     }
     return size;
