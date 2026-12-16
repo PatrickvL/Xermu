@@ -2283,6 +2283,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         auto r = fs.create(name, obj_root(oa), access, disposition, options, h);
         mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
         set_iosb(iosb, r.status, r.information);
+        if (r.status != SUCCESS) fs.note_failed_open(name, r.status);
         xlog::print(xlog::Level::info, "[hle] %s: '%s' disp=%u -> %s 0x%X (status 0x%08X)\n",
                 is_open ? "NtOpenFile" : ordinal == ORD_IoCreateFile ? "IoCreateFile" : "NtCreateFile",
                 name.c_str(), disposition, r.status == SUCCESS ? "handle" : "failed", h, r.status);
@@ -2628,6 +2629,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 parent_ok = slash != std::string::npos &&
                             fs.stat_host(r.host.substr(0, slash), fs.device_read_only(r.device)).dir;
             }
+            fs.note_failed_open(name, parent_ok ? OBJECT_NAME_NOT_FOUND : 0xC000003Au);
             xlog::print(xlog::Level::warning, "[hle] NtQueryFullAttributesFile: '%s' -> not found%s\n", name.c_str(),
                         parent_ok ? "" : " (path)");
             return finish(parent_ok ? OBJECT_NAME_NOT_FOUND : 0xC000003Au, 2);   // OBJECT_PATH_NOT_FOUND

@@ -1682,6 +1682,7 @@ struct App {
         f.log_path = ui.log_file_path;
         if (boot_mode == systems::xbox::BootMode::Hle) {
             f.firmware_return = sys.hle_heap.relaunch.firmware_return;
+            f.failed_opens = sys.hle_heap.fs.recent_failed_opens();
             if (title_watch.folder_is_d && (f.missing_files = sys.hle_heap.fs.dvd_misses()))
                 f.first_missing = sys.hle_heap.fs.first_dvd_miss();
         }

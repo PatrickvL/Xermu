@@ -940,6 +940,7 @@ int capture_main(int argc, char** argv) {
                n.ptimer_regs[xb::ptimer::ALARM_0 / 4]);
     }
     if (!sys.threads.empty()) fputs(systems::xbox::hle_dump_threads(sys).c_str(), stdout);
+    for (const std::string& o : sys.hle_heap.fs.recent_failed_opens()) printf("[capture] failed open: %s\n", o.c_str());
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / systems::xbox::DEVICE_TICKS_PER_SECOND,

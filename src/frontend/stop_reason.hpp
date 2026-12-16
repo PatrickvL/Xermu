@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace frontend {
 
@@ -33,6 +34,7 @@ struct StopFacts {
     bool        modified_xbe = false;  // its XBE fails its own digests (xbe_integrity.hpp)
     std::string modified_detail;
     std::string launch_target;         // LaunchMissing: what it asked for
+    std::vector<std::string> failed_opens;   // the last files it could not open, oldest first (HLE)
     std::string log_path;              // the log file written now; "" none
 };
 
@@ -78,10 +80,16 @@ inline StopMessage explain_stop(const StopFacts& f) {
         tries = "Xermu doesn't know why.  Restart the title; if it stops again, the log may say why.";
     else
         tries = "Then restart the title.";
+    std::string opens;
+    if (!f.failed_opens.empty()) {
+        opens = "The last files it could not open:";
+        for (const std::string& o : f.failed_opens) opens += "\n  " + o;
+        opens += "\n\n";
+    }
     std::string log = f.log_path.empty()
                           ? "No log file is written now: choose a log level in Settings > General, then restart the title to log it."
                           : "The log: " + f.log_path;
-    m.text = what + "\n\n" + (cause.empty() ? "" : cause + "\n\n") + tries + "\n\n" + log;
+    m.text = what + "\n\n" + (cause.empty() ? "" : cause + "\n\n") + tries + "\n\n" + opens + log;
     return m;
 }
 

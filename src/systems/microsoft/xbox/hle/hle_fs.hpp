@@ -173,6 +173,8 @@ public:
             title_update_blocks_.store(o.title_update_blocks_.load());
             dvd_misses_.store(o.dvd_misses_.load());
             first_dvd_miss_ = o.first_dvd_miss();
+            std::copy(std::begin(o.failed_opens_), std::end(o.failed_opens_), failed_opens_);
+            failed_open_count_ = o.failed_open_count_;
             guest_now = std::move(o.guest_now);
             guest_times_ = std::move(o.guest_times_);
             o.handles_.clear();
@@ -284,6 +286,44 @@ public:
     std::string first_dvd_miss() const {
         std::lock_guard<std::mutex> lock(dvd_miss_m_);
         return first_dvd_miss_;
+    }
+
+    // The last failed opens (NtCreateFile / NtOpenFile / IoCreateFile /
+    // NtQueryFullAttributesFile), for the fatal-error dialog: a fixed ring,
+    // written only on a failure.  Any thread may read them; configure()
+    // keeps them (a relaunch's misses stay visible).
+    static constexpr uint32_t FAILED_OPENS = 8;
+    void note_failed_open(const std::string& name, uint32_t status) {
+        std::lock_guard<std::mutex> lock(dvd_miss_m_);
+        FailedOpen& f = failed_opens_[failed_open_count_++ % FAILED_OPENS];
+        snprintf(f.name, sizeof f.name, "%s", name.c_str());
+        f.status = status;
+    }
+    // Oldest first: "y:\default.xip: not found".
+    std::vector<std::string> recent_failed_opens() const {
+        std::lock_guard<std::mutex> lock(dvd_miss_m_);
+        std::vector<std::string> out;
+        const uint32_t n = std::min(failed_open_count_, FAILED_OPENS);
+        for (uint32_t i = failed_open_count_ - n; i != failed_open_count_; ++i) {
+            const FailedOpen& f = failed_opens_[i % FAILED_OPENS];
+            out.push_back(std::string(f.name) + ": " + open_status_name(f.status));
+        }
+        return out;
+    }
+    static std::string open_status_name(uint32_t status) {
+        switch (status) {
+        case 0xC0000034: return "not found";
+        case 0xC000003A: return "path not found";
+        case 0xC0000035: return "already exists";
+        case 0xC00000A2: return "write-protected";
+        case 0xC0000022: return "access denied";
+        case 0xC0000043: return "sharing violation";
+        case 0xC0000013: return "no disc";
+        case 0xC00000BA: return "is a folder";
+        case 0xC0000103: return "not a folder";
+        case 0xC0000033: return "invalid name";
+        default: { char b[24]; snprintf(b, sizeof b, "status 0x%08X", status); return b; }
+        }
     }
 
     // Sectors per cluster of a partition's FATX volume: from the boot
@@ -1163,6 +1203,9 @@ private:
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
     std::atomic<uint32_t> title_update_blocks_{0};
     std::atomic<uint32_t> dvd_misses_{0};
+    struct FailedOpen { char name[96]; uint32_t status; };
+    FailedOpen failed_opens_[FAILED_OPENS] = {};
+    uint32_t failed_open_count_ = 0;
     mutable std::mutex dvd_miss_m_;
     std::string first_dvd_miss_;
 };
