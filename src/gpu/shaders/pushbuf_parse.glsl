@@ -2370,6 +2370,14 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 continue;
             }
 #endif
+            // A BEGIN while a primitive is open is ignored: the open one goes
+            // on, its vertices and the following ones form one primitive of
+            // its type up to the END (Degenerate_begin_end BeginWithoutEnd:
+            // TRIANGLES begun twice more, then QUADS, draws triangles).
+            if (kelvin && method == NV097_SET_BEGIN_END && d != 0u && pg_read(NV097_SET_BEGIN_END) != 0u) {
+                g_stat_methods++;
+                continue;
+            }
             if (kelvin && method == NV097_SET_BEGIN_END) {
                 // process_method() for it: the pending draw is flushed (pass 0).
                 PROF_ZONE(PC_DECODE);
