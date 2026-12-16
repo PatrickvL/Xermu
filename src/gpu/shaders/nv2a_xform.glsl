@@ -491,7 +491,10 @@ float point_size(bool program) {
     float size;
     if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
         size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0f;
-        size = program ? (size <= 0.0f ? 1.0f : size) : max(size, 1.0f);
+        // A vertex program's 63.0 and up draw 64 pixels wide (ZPass_pixel_count
+        // ZPassPointSizeVS-0x01F8: 64 x 64, where every other whole size n
+        // draws n x n; 0x01FF 63.875 also 64).
+        size = program ? (size <= 0.0f ? 1.0f : size >= 63.0f ? 64.0f : size) : max(size, 1.0f);
     } else if (program) {
         size = clamp(o_regs[6].x, 1.0, 64.0);
     } else {
