@@ -702,7 +702,8 @@ int capture_main(int argc, char** argv) {
         renderer.raster = step >= opt.raster_from;
         if (trace_at_step && step >= trace_at_step && !tracing) {
             // One-shot memory dump for hang diagnosis.  XERMU_DUMP_VA / _PA =
-            // comma-separated hex addresses; dumps 16 dwords from each.
+            // comma-separated hex addresses (*A+O: through the pointer at A);
+            // dumps 16 dwords from each.
             auto dump = [&](const char* what, uint32_t a, bool phys) {
                 uint32_t pa = phys ? a : unpaged_alias(sys.exec->ctx, a);
                 fprintf(stderr, "[dump] %s %s=0x%08X pa=0x%08X:", what, phys ? "pa" : "va", a, pa);
@@ -720,7 +721,17 @@ int capture_main(int argc, char** argv) {
                 size_t p = 0;
                 while (p < list.size()) {
                     size_t q = std::min(list.find(',', p), list.size());
-                    uint32_t a = uint32_t(strtoul(list.substr(p, q - p).c_str(), nullptr, 16));
+                    // "*A+O": the dword at A (a pointer) plus offset O.
+                    std::string t = list.substr(p, q - p);
+                    const bool deref = !t.empty() && t[0] == '*';
+                    char* end = nullptr;
+                    uint32_t a = uint32_t(strtoul(t.c_str() + (deref ? 1 : 0), &end, 16));
+                    if (deref) {
+                        const uint32_t pa = ev[11] == 'P' ? a : unpaged_alias(sys.exec->ctx, a);
+                        uint32_t v = 0;
+                        if (pa + 4 <= sys.hw->ram_size) memcpy(&v, sys.exec->phys + pa, 4);
+                        a = v + (end && *end == '+' ? uint32_t(strtoul(end + 1, nullptr, 16)) : 0u);
+                    }
                     dump(ev, a, ev[11] == 'P');
                     p = q + 1;
                 }
@@ -883,6 +894,28 @@ int capture_main(int argc, char** argv) {
         systems::xbox::Nv2aS0Snapshot s0 = systems::xbox::s0_snapshot(renderer, sys.hw->nv2a);
         systems::xbox::s0_exec_counters(*sys.exec, s0);
         printf("%s", s0.format("[capture] S0 ").c_str());
+    }
+    {
+        // Where the pusher stands at the end: a hang shows here whether it
+        // waits on GET == PUT, a trap (PGRAPH ERROR not acknowledged / FIFO
+        // access off), a flip stall (SURFACE READ_3D == WRITE_3D) or an error.
+        namespace xb = systems::xbox;
+        const auto& n = sys.hw->nv2a;
+        const uint32_t surf = n.pgraph_regs[xb::pgraph_ctl::SURFACE / 4];
+        printf("[capture] pusher at end: GET=%08X PUT=%08X DMA_PUSH=%X PUSH0=%X DMA_STATE=%08X status=%u partial=%08X/%u "
+               "cache1=%u trap=%d PGRAPH INTR=%08X EN=%08X NSOURCE=%X FIFO=%X TRAPPED=%08X/%08X SURFACE read %u write %u "
+               "modulo %u (flip stall %s) PFIFO INTR=%08X PCRTC INTR=%X EN=%X PMC INTR_EN=%X PTIMER INTR=%X EN=%X ALARM=%08X\n",
+               n.pfifo_regs[xb::pfifo::CACHE1_DMA_GET / 4], n.pfifo_regs[xb::pfifo::CACHE1_DMA_PUT / 4],
+               n.pfifo_regs[xb::pfifo::CACHE1_DMA_PUSH / 4], n.pfifo_regs[xb::pfifo::CACHE1_PUSH0 / 4],
+               n.pfifo_regs[xb::pfifo::CACHE1_DMA_STATE / 4], c->status, c->partial_method, c->partial_count,
+               c->cache1_count, n.pgraph_trap_pending ? 1 : 0, n.pgraph_regs[xb::pgraph_ctl::INTR / 4],
+               n.pgraph_regs[xb::pgraph_ctl::INTR_EN / 4], n.pgraph_regs[xb::pgraph_ctl::NSOURCE / 4],
+               n.pgraph_regs[xb::pgraph_ctl::FIFO / 4], n.pgraph_regs[xb::pgraph_ctl::TRAPPED_ADDR / 4],
+               n.pgraph_regs[xb::pgraph_ctl::TRAPPED_DATA_LOW / 4], surf & 7u, (surf >> 4) & 7u, (surf >> 8) & 7u,
+               (surf & 7u) == ((surf >> 4) & 7u) ? "holds" : "open", n.pfifo_regs[xb::pfifo::INTR / 4],
+               n.pcrtc_regs[xb::pcrtc::INTR / 4], n.pcrtc_regs[xb::pcrtc::INTR_EN / 4], n.pmc_regs[xb::pmc::INTR_EN / 4],
+               n.ptimer_regs[xb::ptimer::INTR / 4], n.ptimer_regs[xb::ptimer::INTR_EN / 4],
+               n.ptimer_regs[xb::ptimer::ALARM_0 / 4]);
     }
     if (!sys.threads.empty()) fputs(systems::xbox::hle_dump_threads(sys).c_str(), stdout);
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
