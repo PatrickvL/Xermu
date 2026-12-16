@@ -878,11 +878,11 @@ int capture_main(int argc, char** argv) {
                (unsigned long long)sp.loaded, sp.count, (unsigned long long)(sp.bytes >> 20), (unsigned long long)sp.evicted);
     if (const auto& ts = renderer.texcache.stats; ts.lookups)
         printf("[capture] texture cache: %llu lookups, %llu decodes (%llu Mtexels), %llu after a parsed RAM write "
-               "(%llu Mtexels), %llu linear (%llu Mtexels), %llu host image fills\n",
+               "(%llu Mtexels), %llu linear (%llu Mtexels), %llu host image fills, %llu read from RAM after a write\n",
                (unsigned long long)ts.lookups, (unsigned long long)ts.decodes, (unsigned long long)(ts.decoded_texels >> 20),
                (unsigned long long)ts.decodes_written, (unsigned long long)(ts.texels_written >> 20),
                (unsigned long long)ts.decodes_linear, (unsigned long long)(ts.texels_linear >> 20),
-               (unsigned long long)ts.image_copies);
+               (unsigned long long)ts.image_copies, (unsigned long long)ts.direct_written);
     if (sys.exec->gpu_guard_pages_set.load())
         printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
                (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());

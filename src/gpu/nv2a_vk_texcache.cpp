@@ -1441,7 +1441,15 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                             e.epoch = epoch;
                             rehash(e, ram);
                         }
-                        if (e.needs_decode && e.job_batch != batch_serial) {
+                        // A linear texture a parsed RAM write changed since its last use (a
+                        // render target): this batch reads it from RAM (the direct path, the
+                        // same texel() decode), no decode pass.  Unchanged until its next use,
+                        // it is decoded then.
+                        const bool direct = lin && e.needs_decode && e.by_write && e.job_batch != batch_serial;
+                        if (direct) {
+                            e.by_write = false;
+                            ++stats.direct_written;
+                        } else if (e.needs_decode && e.job_batch != batch_serial) {
                             if (jobs.size() < MAX_JOBS) {
                                 uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
                                 j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
@@ -1457,8 +1465,8 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 e.by_write = false;
                             }
                         }
-                        if (e.needs_decode) {
-                            id = NONE;   // (no job room: direct this batch)
+                        if (direct || e.needs_decode) {
+                            id = NONE;   // (else no job room: direct this batch)
                         } else {
                             e.last_use = batch_serial;
                             // Its host image: made at its first use, filled after each decode.
