@@ -1278,6 +1278,24 @@ void scratch_append(uint kind, uint a, uint b, uint n) {
     }
 }
 
+// Within one primitive, vertices from DRAW_ARRAYS and ARRAY_ELEMENT join
+// into one vertex sequence (Overlapping_draw_modes ArrElm_DrwArr_ArrElm: a
+// strip of indices 0-3, DRAW_ARRAYS 4-6, index 7 is one strip): a pending
+// DRAW_ARRAYS range that another run does not extend becomes the indices
+// of a pending indexed draw.
+void arrays_to_indexed() {
+    uint first = gpu.data[CTL_PENDING_FIRST], count = gpu.data[CTL_PENDING_COUNT];
+    uint pos = gpu.data[CTL_SCRATCH_COUNT];
+    if (pos + count > MAX_SCRATCH) { gpu.data[CTL_ERROR] += 1u; return; }
+    g_work += count;
+    for (uint i = 0u; i < count; i++) gpu.data[SCRATCH_DW + pos + i] = first + i;
+    gpu.data[CTL_SCRATCH_COUNT] = pos + count;
+    gpu.data[CTL_PENDING_KIND] = KIND_INDEXED;
+    gpu.data[CTL_PENDING_FIRST] = pos;
+    gpu.data[CTL_PENDING_MIN_INDEX] = first;
+    gpu.data[CTL_PENDING_MAX_INDEX] = first + count - 1u;
+}
+
 void immediate_vertex() { g_imm_req = true; }
 
 // Immediate mode: snapshot the current attributes as one vertex.
@@ -1713,17 +1731,24 @@ void kelvin_method(uint method, uint d, uint addr) {
     case NV097_DRAW_ARRAYS: {
         // [23:0] = first vertex, [31:24] = count - 1.
         uint first = d & 0x00FFFFFFu, count = (d >> 24) + 1u;
-        if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS &&
-            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == first)
+        uint pk = gpu.data[CTL_PENDING_KIND];
+        bool open = pg_read(NV097_SET_BEGIN_END) != 0u;
+        if (pk == KIND_ARRAYS && gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == first)
             gpu.data[CTL_PENDING_COUNT] += count;
-        else
+        else if (open && (pk == KIND_ARRAYS || pk == KIND_INDEXED)) {
+            if (pk == KIND_ARRAYS) arrays_to_indexed();
+            g_work += count;
+            for (uint i = 0u; i < count; i++) scratch_append(KIND_INDEXED, first + i, 0u, 1u);
+        } else
             start_pending(KIND_ARRAYS, first, count);
         return;
     }
     case NV097_ARRAY_ELEMENT16:   // two 16-bit indices, low half first
+        if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) != 0u) arrays_to_indexed();
         scratch_append(KIND_INDEXED, d & 0xFFFFu, d >> 16, 2u);
         return;
     case NV097_ARRAY_ELEMENT32:
+        if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) != 0u) arrays_to_indexed();
         scratch_append(KIND_INDEXED, d, 0u, 1u);
         return;
     case NV097_INLINE_ARRAY:
