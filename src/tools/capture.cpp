@@ -113,7 +113,7 @@
 namespace {
 
 struct Options {
-    std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key;
+    std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key, hdd;
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
@@ -169,6 +169,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--raster-from" && (v = next())) o.raster_from = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
+        else if (a == "--hdd" && (v = next())) o.hdd = v;   // raw hard-disk image (BIOS, guest kernel)
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--mcpx" && (v = next())) o.mcpx = v;   // its MCPX boot ROM
         else if (a == "--rc4-key" && (v = next())) o.rc4_key = v;   // or its 2BL key
@@ -527,7 +528,7 @@ int capture_main(int argc, char** argv) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
-            "                     [--raster-from N] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F]\n"
+            "                     [--raster-from N] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
@@ -613,11 +614,12 @@ int capture_main(int argc, char** argv) {
     }
     printf("[capture] ide timing: %s%s\n", systems::xbox::ide_timing_name(sys.hw->ide_timing),
            sys.hw->ide_timing != opt.ide_timing ? " (instant ignored: the network is on)" : "");
-    systems::xbox::XkernelDisk title_disk;
-    if (xkernel && !lle) {   // a formatted hard disk for the title's drives (E:, caches)
-        title_disk = systems::xbox::xkernel_title_disk(systems::xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
-        sys.hw->ide.hdd.image_data = title_disk.data();
-        sys.hw->ide.hdd.image_size = title_disk.size();
+    // The --hdd image, else for a guest kernel a formatted hard disk for the
+    // title's drives (E:, caches).
+    systems::xbox::MachineHdd title_disk;
+    if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, opt.hdd, !lle, err)) {
+        printf("[capture] hard disk image: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", err.c_str());
+        return 2;
     }
     // The machine's RAM to the renderer, whose pusher becomes the push
     // buffer's only consumer; again for the machine a relaunch boots.

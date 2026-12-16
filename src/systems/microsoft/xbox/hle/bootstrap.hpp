@@ -72,6 +72,9 @@ struct BootConfig {
     // LLE boots (BIOS, guest kernel), read through ATAPI.  HLE ignores it
     // and keeps its host-folder D:.
     std::string dvd_path;
+    // Raw hard-disk image for the LLE boots (BIOS, guest kernel), mapped
+    // and written in place (attach_hdd).  Empty: the boot mode's default.
+    std::string hdd_path;
     std::string kernel_path;       // xboxkrnl.exe for LLE-kernel mode
     std::string nboxkrnl_path;     // nboxkrnl.exe for nboxkrnl mode
     std::string rc4_key_path;      // 16-byte RC4 key file for 2BL decryption

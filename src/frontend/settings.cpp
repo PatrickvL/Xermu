@@ -101,6 +101,7 @@ std::string settings_to_text(const Settings& s) {
     o << "region_follow_title = " << fmt_bool(s.region_follow_title) << "\n";
     o << "language = " << s.language << "\n";
     o << "dvd = " << s.dvd_path << "\n";
+    o << "hdd = " << s.hdd_image << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
     o << "title_updates = " << (s.title_updates_allow ? "allow" : "block") << "\n";
@@ -232,6 +233,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 else good = false;
             }
             else if (key == "dvd") s.dvd_path = std::string(v);
+            else if (key == "hdd") s.hdd_image = std::string(v);
             else if (key == "video_modes") {
                 s.video_modes = 0;
                 if (!v.empty())

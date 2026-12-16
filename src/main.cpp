@@ -13,8 +13,11 @@
 //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
 //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] [--rc4-key <key.bin>] LLE BIOS boot
 //   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
+//   --hdd <disk.img>  (BIOS and guest-kernel boots) a raw hard-disk image as
+//                     the hard disk, written in place; a .qcow2 is imported first
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
 //   xermu --vulkan-info                          Vulkan library and devices, then quit
+//   xermu --import-hdd <disk.qcow2> [<disk.img>] import a qcow2 into a sparse raw image, then quit
 // Frontend options:
 //   --config FILE            settings file (default: the platform config dir)
 //   --screenshot-ui PNG      write the window to PNG after N frames and quit
@@ -929,7 +932,7 @@ struct App {
     systems::xbox::XboxSystem       sys;
     std::unique_ptr<systems::xbox::NboxkrnlState> nbox = std::make_unique<systems::xbox::NboxkrnlState>();
     systems::xbox::BootMode         boot_mode = systems::xbox::BootMode::None;
-    systems::xbox::XkernelDisk      title_disk;      // a guest kernel's hard disk (boot)
+    systems::xbox::MachineHdd       title_disk;      // a guest kernel's hard disk (boot)
     systems::xbox::EmuThread        emu_thread;  // dedicated emulation thread
     systems::xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
     bool                   console_widescreen = false;   // the running console's (boot())
@@ -1245,6 +1248,16 @@ struct App {
     }
     // Stop the title and drop the emulated machine (back to the library);
     // a relaunch goes on recording.
+    // The machine's hard disk (systems::xbox::attach_hdd): cfg.hdd_path, else
+    // the generated disk when `generate`.  False, logged, when the image
+    // cannot be used.
+    template <typename Log>
+    bool attach_hdd(const systems::xbox::BootConfig& cfg, bool generate, Log&& log_fn) {
+        std::string err;
+        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, generate, err)) return true;
+        log_fn(("[boot] hard disk image: " + err).c_str());
+        return false;
+    }
     void stop_title(bool relaunch = false) {
         if (!relaunch) end_recording(rec_us(), "no picture");   // ended without its last picture
         log_run_time();
@@ -1270,7 +1283,8 @@ struct App {
         pusher_sync = systems::xbox::PusherSync();
         if (g_audio_sink) g_audio_sink->reset();
         sys = systems::xbox::XboxSystem();
-        title_disk = systems::xbox::XkernelDisk();   // after the machine that read it
+        title_disk.file.close();   // after the machine that read it
+        title_disk.generated = systems::xbox::XkernelDisk();
         nbox = std::make_unique<systems::xbox::NboxkrnlState>();
         boot_mode = systems::xbox::BootMode::None;
         state = AppState::Menu;
@@ -1300,6 +1314,7 @@ struct App {
             cfg.title_updates = settings.title_updates_allow ? xbe::TitleUpdatePolicy::Allow
                                                              : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
+        if (cfg.hdd_path.empty()) cfg.hdd_path = settings.hdd_image;   // --hdd wins
         cfg.eeprom_key_path = settings.eeprom_key_path;
         cfg.audio_mode = settings.audio_mode;
         cfg.region_follow_title = settings.region_follow_title;
@@ -1458,20 +1473,15 @@ struct App {
             ok = boot_mode != systems::xbox::BootMode::None;
             break;
         case Launch::Kind::Lle:
-            ok = systems::xbox::boot_lle(sys, cfg, log_fn);
+            ok = systems::xbox::boot_lle(sys, cfg, log_fn) && attach_hdd(cfg, false, log_fn);
             boot_mode = systems::xbox::BootMode::Lle;
             break;
         case Launch::Kind::LleKernel:
             ok = systems::xbox::boot_xkernel(sys, cfg, log_fn);
             boot_mode = systems::xbox::BootMode::LleKernel;
-            if (ok) {
-                // A formatted hard disk for the title's drives (E:, the
-                // caches), as xermu_capture gives it; in memory, kept until
-                // the machine stops (XERMU_XKERNEL_CACHE_MB).
-                title_disk = systems::xbox::xkernel_title_disk(systems::xbox::xkernel_cache_mb_from_env());
-                sys.hw->ide.hdd.image_data = title_disk.data();
-                sys.hw->ide.hdd.image_size = title_disk.size();
-            }
+            // The user's disk image, else a formatted hard disk for the
+            // title's drives (E:, the caches), as xermu_capture gives it.
+            ok = ok && attach_hdd(cfg, true, log_fn);
             break;
         case Launch::Kind::Nboxkrnl:
             cfg.kernel_path = cfg.nboxkrnl_path;   // boot_nboxkrnl_system loads kernel_path
@@ -2744,6 +2754,17 @@ int main(int argc, char** argv) {
         }
         if (!strcmp(argv[i], "--vulkan-info"))
             return vulkan_info();
+        if (!strcmp(argv[i], "--import-hdd") && i + 1 < argc) {   // <src.qcow2> [<dst.img>]
+            const std::string src = argv[i + 1];
+            const std::string dst = i + 2 < argc ? argv[i + 2] : vfs::disk_import_path(src);
+            std::string err;
+            if (!vfs::qcow2_import(src, dst, err)) {
+                xlog::console("import failed: %s\n", err.c_str());
+                return 1;
+            }
+            xlog::console("imported to %s\n", dst.c_str());
+            return 0;
+        }
     }
     // Headless (no window): only on request — --headless, or any of the
     // capture options.  Same renderer and GPU pusher as the window.
@@ -2771,7 +2792,7 @@ int main(int argc, char** argv) {
     //   --log-level off|error|warning|info|debug     overrides [log] level
     //   --log-file <path>                            overrides [log] file
     //   --debug, --log-console                       log to the console as well
-    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_hdd, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     std::string cli_ui_script;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
@@ -2792,6 +2813,7 @@ int main(int argc, char** argv) {
         else if (flag == "--mcpx" && i + 1 < argc) cli_mcpx = value();
         else if (flag == "--rc4-key" && i + 1 < argc) cli_rc4_key = value();
         else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
+        else if (flag == "--hdd" && i + 1 < argc) cli_hdd = value();
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
         else if (flag == "--log-level" && i + 1 < argc) log_cli.level = value();
         else if (flag == "--log-file" && i + 1 < argc) log_cli.file = value();
@@ -3038,6 +3060,7 @@ int main(int argc, char** argv) {
         l.cfg = app.detected;
         if (!cli_xbe.empty()) l.cfg.xbe_path = cli_xbe;
         l.cfg.dvd_path = cli_dvd;
+        l.cfg.hdd_path = cli_hdd;
         if (explicit_mode) {
             if (!cli_bios.empty() || cli_bios_auto) {
                 l.kind = Launch::Kind::Lle;

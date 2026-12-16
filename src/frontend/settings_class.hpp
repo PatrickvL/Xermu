@@ -55,6 +55,7 @@ inline const SettingInfo kSettingInfo[] = {
     {"record_input", "Record controller input", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(record_input)},
     {"video_encoder", "Video encoder", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(video_encoder)},
     {"dvd", "DVD drive", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(dvd_path)},
+    {"hdd", "Hard disk image", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(hdd_image)},
     // The AV pack: a cable swap at once (the SMC reports it); the title
     // picks its video mode by it when it starts.
     {"av_pack", "AV pack", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(av_pack)},

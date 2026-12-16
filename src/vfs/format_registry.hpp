@@ -34,6 +34,7 @@ enum format_capability_t : uint32_t {
     FORMAT_CAP_RAW_STREAM          = 1u << 8,    // a lone compressed stream (gzip): one member, the name without the extension
     FORMAT_CAP_INDEPENDENT_MEMBERS = 1u << 9,    // members compressed apart (zip): reaching one decodes no other
     FORMAT_CAP_SPLIT_PARTS         = 1u << 10,   // split into name.1.ext, name.2.ext, ...: part 1 stands for the whole
+    FORMAT_CAP_DISK                = 1u << 11,   // a hard-disk image (512-byte sectors), not a disc
 };
 
 // Opens part n (2, 3, ...) of a split image; null when there is none.

@@ -401,7 +401,7 @@ add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
 # into each executable, all of which link this library.
 target_sources(xermu_cpu PRIVATE src/chip/dsp/dsp563xx/dsp56300_jit.cpp)
 # The guest-kernel tools' title disk backing (lazy commit on Windows).
-target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp)
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp src/systems/microsoft/xbox/hdd_image.cpp)
 # The NIC's user-mode NAT (src/systems/microsoft/xbox/net_nat.hpp): host sockets, a poll thread.
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_nat.cpp)
 if(WIN32)
@@ -455,9 +455,10 @@ endfunction()
 include(cmake/archive_deps.cmake)
 add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp
             src/vfs/compressed_image.cpp src/vfs/format_registry.cpp
-            src/vfs/launch.cpp src/vfs/chd_image.cpp)
+            src/vfs/launch.cpp src/vfs/chd_image.cpp src/vfs/qcow2_image.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
-target_link_libraries(xermu_vfs PRIVATE xermu_libarchive chdr-static)
+target_include_directories(xermu_vfs PRIVATE ${libchdr_SOURCE_DIR}/deps/zstd-1.6.0)   # libchdr's bundled zstd (qcow2)
+target_link_libraries(xermu_vfs PRIVATE xermu_libarchive chdr-static zstd)
 if(NOT WIN32)
     target_link_libraries(xermu_vfs PUBLIC Threads::Threads)
 endif()
@@ -1117,6 +1118,13 @@ add_executable(test_vfs src/tests/test_vfs.cpp)
 target_include_directories(test_vfs PRIVATE src src/cpu)
 target_link_libraries(test_vfs PRIVATE xermu_vfs xermu_libarchive xermu_frontend_core)
 xermu_warnings(test_vfs)
+
+# qcow2 disk images: tiny ones built in the test (src/vfs/qcow2_image.cpp).
+add_executable(test_qcow2 src/tests/test_qcow2.cpp)
+target_include_directories(test_qcow2 PRIVATE src)
+target_link_libraries(test_qcow2 PRIVATE xermu_vfs zlibstatic)
+xermu_warnings(test_qcow2)
+add_test(NAME qcow2 COMMAND test_qcow2)
 
 add_executable(test_api src/tests/test_api.cpp)
 target_link_libraries(test_api PRIVATE xermu_cpu)

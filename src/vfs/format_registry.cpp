@@ -3,6 +3,7 @@
 #include "vfs/format_registry.hpp"
 #include "vfs/archive.hpp"
 #include "vfs/chd_image.hpp"
+#include "vfs/qcow2_image.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -22,8 +23,12 @@ FormatRegistry& FormatRegistry::instance() {
         static const char* const chd[] = {".chd", nullptr};
         static const format_descriptor_t chd_image = {"CHD", "CHD image (compressed hunks of data)", chd, FORMAT_CAP_VOLUME,
                                                       identify_chd, open_chd};
+        static const char* const qcow2[] = {".qcow2", nullptr};
+        static const format_descriptor_t qcow2_image = {"qcow2", "QEMU disk image (qcow2)", qcow2, FORMAT_CAP_DISK,
+                                                        identify_qcow2, open_qcow2};
         reg.register_format(&plain);
         reg.register_format(&chd_image);
+        reg.register_format(&qcow2_image);
         register_archive_formats(reg);
         return reg;
     }();

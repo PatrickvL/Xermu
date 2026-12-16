@@ -146,6 +146,9 @@ struct Settings {
     // Disc image in the DVD drive for BIOS / guest-kernel boots ("" = no
     // disc); --dvd overrides it.  HLE boots keep their folder D:.
     std::string dvd_path;
+    // Raw hard-disk image for BIOS / guest-kernel boots ("" = the boot
+    // mode's default disk); --hdd overrides it.
+    std::string hdd_image;
 
     // Audio: read by the host audio sink (not implemented here).
     std::string audio_device;               // "" = system default

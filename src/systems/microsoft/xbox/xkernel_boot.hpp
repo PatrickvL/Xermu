@@ -16,7 +16,11 @@
 #include "systems/microsoft/xbox/cert_keys.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/pe_loader.hpp"
+#include "systems/microsoft/xbox/hdd_image.hpp"
+#include "vfs/qcow2_image.hpp"
+#include "vfs/vfs.hpp"
 #include "../../../../oxkrnl/include/xboxkrnl/bootinfo.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -139,6 +143,42 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
         lba += sectors[p];
     }
     return disk;
+}
+
+// The machine's hard disk: the user's raw image file when one is given
+// (guest writes land in it), else, where the boot mode has one by default,
+// the generated disk above.  Kept until the machine stops.
+struct MachineHdd {
+    XkernelDisk  generated;
+    HddImageFile file;
+};
+inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_path, bool generate,
+                       std::string& err) {
+    uint8_t* data = nullptr;
+    uint64_t size = 0;
+    if (!image_path.empty()) {
+        // A qcow2 image: imported once into a raw image next to it.
+        std::string path = image_path;
+        if (vfs::extension(path) == ".qcow2") {
+            path = vfs::disk_import_path(image_path);
+            std::error_code ec;
+            if (!std::filesystem::exists(vfs::u8path(path), ec) && !vfs::qcow2_import(image_path, path, err))
+                return false;
+        }
+        if (!d.file.open(path, err)) return false;
+        data = d.file.data();
+        size = d.file.size();
+        // A disk larger than the default reports its own size (LBA28 limit).
+        const uint64_t sectors = std::min<uint64_t>(size / 512, 0x0FFFFFFFu);
+        if (sectors > sys.hw->ide.hdd.capacity) sys.hw->ide.hdd.capacity = uint32_t(sectors);
+    } else if (generate) {
+        d.generated = xkernel_title_disk(xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+        data = d.generated.data();
+        size = d.generated.size();
+    }
+    sys.hw->ide.hdd.image_data = data;
+    sys.hw->ide.hdd.image_size = size;
+    return true;
 }
 
 // Puts a file in the root directory of partition `part` (1-5) of a disk
