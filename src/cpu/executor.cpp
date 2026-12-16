@@ -1283,7 +1283,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         uint32_t spin[7];   // the spin heuristics' state
     };
     struct PollWatch {
-        uint32_t  eip = 0;          // the poll's IN (0: no candidate)
+        uint32_t  eip = 0;          // the poll's IN, or a CLI / STI (0: no candidate)
+        bool      at_in = false;    // anchored at an IN (wins over a CLI / STI)
         PollState at{};
         uint64_t  seq = 0;          // hash of the dispatches since that poll
         uint32_t  seq_n = 0;
@@ -1291,7 +1292,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         uint64_t  prev_seq = 0, prev_dsteps = 0;
         uint32_t  prev_dticks = 0;
     } poll;
-    const bool poll_ff = spin_fast_forward && poll_fast_forward && !pure_io_.empty();
+    // Anchors: an IN of a pure port (add_pure_io_read), or a CLI / STI,
+    // the latter only under a guest kernel (an HLE kernel has no idle loop
+    // of its own, and its titles keep the stops free of the check).
+    const bool poll_ff = spin_fast_forward && poll_fast_forward && (!pure_io_.empty() || !hle_handler);
     auto poll_mix = [&](uint64_t v) { poll.seq = (poll.seq ^ v) * 0x100000001B3ull; ++poll.seq_n; };
     // At a privileged stop that did not halt.  A loop iteration (poll to
     // poll at the same IN) is skipped when the last one came back to the
@@ -1308,8 +1312,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             poll = PollWatch{};
             return;
         }
-        if (last_priv_ == PrivKind::if_flag || (poll.eip && pe != poll.eip)) {
-            if (poll.eip) poll_mix(pe ^ (uint64_t(last_priv_) << 32));
+        // The loop's anchor: its IN; in a loop without one, a CLI or STI
+        // (an idle loop polling RAM with an interrupt window).  An IN found
+        // later takes over from a CLI / STI anchor.
+        const bool is_in = last_priv_ == PrivKind::pure_in;
+        // A CLI / STI anchor that the code has not come back to within a few
+        // stops is not a loop's: the current stop becomes the candidate.
+        if (poll.eip && !poll.at_in && (is_in || (pe != poll.eip && poll.seq_n >= 16))) poll = PollWatch{};
+        if (poll.eip && (pe != poll.eip || (poll.at_in && !is_in))) {
+            poll_mix(pe ^ (uint64_t(last_priv_) << 32));
             return;
         }
         PollState now;
@@ -1331,6 +1342,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                               std::memcmp(now.spin, at.spin, sizeof now.spin) == 0;
             if (same && poll.have_prev && poll.prev_seq == poll.seq && poll.prev_dsteps == dsteps &&
                 poll.prev_dticks == dticks && dticks && tick_period && tick_counter < tick_period &&
+                (poll.at_in || !device_events_pending_.load(std::memory_order_acquire)) &&
                 !(irq_check ? irq_check(irq_user) : pending_irq != 0)) {
                 // The iterations that fit before the next tick (and the step
                 // limit), worked out first: with none, the proof is skipped.
@@ -1353,6 +1365,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             poll.prev_dticks = dticks;
         }
         poll.eip   = pe;
+        poll.at_in = is_in;
         poll.at    = now;
         poll.seq   = 0;
         poll.seq_n = 0;

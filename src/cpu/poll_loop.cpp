@@ -150,6 +150,9 @@ RegRef reg_ref(ZydisRegister r) {
 // With at_head the guest is at poll_eip, the start of a loop that need not
 // poll a port (one that waits on RAM): the iteration ends on coming back
 // there.  Loads and stores outside RAM (MMIO) end the proof (no skip).
+// CLI and STI set IF as they run; a CLI or STI at poll_eip ends the
+// iteration as the IN does (an idle loop that opens an interrupt window
+// and polls RAM: the 4627 kernel's).
 bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
     if (stats) stats->add(CpuStats::POLL_PROOF);
@@ -318,8 +321,13 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
             return fl == ctx.eflags && vif == ctx.virtual_if && std::memcmp(gp, ctx.gp, sizeof gp) == 0;
         }
         if (!at_head && eip == poll_eip) {
-            // Back at the poll: its IN ends the iteration.
-            if (m != ZYDIS_MNEMONIC_IN || !pure_in(d.len, ops)) return false;
+            // Back at the poll: its IN (or CLI / STI) ends the iteration.
+            if (m == ZYDIS_MNEMONIC_CLI || m == ZYDIS_MNEMONIC_STI) {
+                vif = m == ZYDIS_MNEMONIC_STI;
+                eip = next;
+            } else if (m != ZYDIS_MNEMONIC_IN || !pure_in(d.len, ops)) {
+                return false;
+            }
             return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&
                    std::memcmp(gp, ctx.gp, sizeof gp) == 0;
         }
