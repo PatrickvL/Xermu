@@ -1359,18 +1359,25 @@ vec4 logic_op(vec4 s, vec4 d, uint fmt) {
     return r;
 }
 
+// The fragment's depth in zeta units for the depth test (before the
+// interlock: it does not depend on the targets).
+uint test_depth(uint zkind, uint control0) {
+    return !g_depth_replace ? fragment_depth(zkind, control0)
+         : (control0 & 0x1000u) != 0u
+             ? zeta_float_encode(clamp(g_depth_value, 0.0, zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
+             : uint(clamp(g_depth_value, 0.0, zkind == 1u ? 65535.0 : 16777215.0));
+}
+
 // sp: the pixel in surface samples (main(): p / scale), for the occlusion
 // count and the dither, so that nothing is divided inside the interlock.
-void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bool depth_test,
-                bool stencil_test, uint control0, uvec4 d16) {
+// z: test_depth(); bsrc: the blender's source colour (blend_source()), both
+// computed before the interlock, which then holds less work.
+void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uint x, uint zkind,
+                bool depth_test, bool stencil_test, uint control0, uvec4 d16) {
     if (live && (depth_test || stencil_test)) {
         uint word = imageLoad(zt, p).r;
         uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
         uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
-        uint z = !g_depth_replace ? fragment_depth(zkind, control0)
-               : (control0 & 0x1000u) != 0u
-                   ? zeta_float_encode(clamp(g_depth_value, 0.0, zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
-                   : uint(clamp(g_depth_value, 0.0, zkind == 1u ? 65535.0 : 16777215.0));
         bool zpass = !depth_test || compare(d16.y, z, zbuf);
         uint snew = sbuf;
         if (stencil_test) {
@@ -1415,7 +1422,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             uvec4 d12 = rk(RK_BLEND) ? ds4(12u) : uvec4(0u);
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
-                color = blend_source(color, sfmt, sp, dither);
+                color = bsrc;
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), dst, blend_factor(d12.z, color, dst, k));
             }
@@ -1796,9 +1803,14 @@ void main() {
 
     // Its surface row is drawn (the store pass writes back only those).
     if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
+    uint z = depth_test ? test_depth(zkind, control0) : 0u;
+    uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
+    // (SET_BLEND_ENABLE: the snapshot's dword 12.)
+    vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, 12u) == 0u ? color
+              : blend_source(color, sfmt, sp, rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u);
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
-    raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0, d16);
+    raster_ops(p, sp, color, bsrc, z, live, x, zkind, depth_test, stencil_test, control0, d16);
     endInvocationInterlockARB();
 #else
     // Only fragments still alive touch the targets, and no helper
@@ -1813,7 +1825,7 @@ void main() {
             bool got = (imageAtomicOr(lk, lp, bit) & bit) == 0u;
             if (got || spin >= SPIN_LIMIT) {
                 memoryBarrierImage();
-                raster_ops(p, sp, color, live, x, zkind, depth_test, stencil_test, control0, d16);
+                raster_ops(p, sp, color, bsrc, z, live, x, zkind, depth_test, stencil_test, control0, d16);
                 memoryBarrierImage();
                 if (got) imageAtomicAnd(lk, lp, ~bit);
                 break;
