@@ -733,7 +733,9 @@ bool Nv2aVkRenderer::create_descriptors() {
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_ALL;
     }
-    for (uint32_t i = 2; i < 5; ++i) {   // 4: pixel locks (portable path only)
+    // 2, 3: the full-size targets (the shaders take the targets from set 2),
+    // 4: pixel locks (portable path only).
+    for (uint32_t i = 2; i < 5; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         b[i].descriptorCount = 1;
@@ -776,11 +778,33 @@ bool Nv2aVkRenderer::create_descriptors() {
     sci.pBindings = sb;
     vk_check(vkCreateDescriptorSetLayout(device, &sci, nullptr, &stage_dsl), "stage set layout");
 
+    // Set 2: the colour and zeta targets of the surface pool entry a batch
+    // draws into (one set per entry).
+    VkDescriptorSetLayoutBinding rb[2] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+        rb[i].binding = i;
+        rb[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        rb[i].descriptorCount = 1;
+        rb[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
+    sci.bindingCount = 2;
+    sci.pBindings = rb;
+    vk_check(vkCreateDescriptorSetLayout(device, &sci, nullptr, &rt_dsl), "render target set layout");
+    const VkDescriptorPoolSize rsize = { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * Nv2aSurfacePool::MAX_ENTRIES };
+    VkDescriptorPoolCreateInfo rpci = {};
+    rpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    rpci.maxSets = Nv2aSurfacePool::MAX_ENTRIES;
+    rpci.poolSizeCount = 1;
+    rpci.pPoolSizes = &rsize;
+    vk_check(vkCreateDescriptorPool(device, &rpci, nullptr, &rt_set_pool), "render target set pool");
+    static const uint64_t pool_mb = [] { const char* e = getenv("XERMU_SURFACE_POOL_MB"); return e ? strtoull(e, nullptr, 10) : 64ull; }();
+    surf_pool.budget = pool_mb << 20;
+
     VkPushConstantRange pc = { VK_SHADER_STAGE_ALL, 0, sizeof(PushConstants) };
-    const VkDescriptorSetLayout set_layouts[2] = { dsl, stage_dsl };
+    const VkDescriptorSetLayout set_layouts[3] = { dsl, stage_dsl, rt_dsl };
     VkPipelineLayoutCreateInfo pli = {};
     pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pli.setLayoutCount = 2;
+    pli.setLayoutCount = 3;
     pli.pSetLayouts = set_layouts;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges = &pc;
@@ -904,6 +928,90 @@ void Nv2aVkRenderer::stage_sets_trim() {
     stage_default = write_stage_set(none, smp);
 }
 
+// A device-local storage image (GENERAL once its first use transitions it)
+// and its view; false (nothing left made) when that fails.
+bool Nv2aVkRenderer::make_storage_image(VkFormat fmt, uint32_t width, uint32_t height, VkImageUsageFlags extra_usage,
+                                        VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+    VkImageCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = { width, height, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | extra_usage;
+    vk_check(vkCreateImage(device, &ici, nullptr, &img), "render target");
+    if (!img) return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device, img, &req);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS) mem = VK_NULL_HANDLE;
+    VkImageViewCreateInfo vci = {};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = img;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = fmt;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (!mem || vkBindImageMemory(device, img, mem, 0) != VK_SUCCESS ||
+        vkCreateImageView(device, &vci, nullptr, &view) != VK_SUCCESS) {
+        vkDestroyImage(device, img, nullptr);
+        if (mem) vkFreeMemory(device, mem, nullptr);
+        img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE; view = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
+// Set 2 of pool entry `entry`: its colour and zeta targets.
+void Nv2aVkRenderer::write_rt_set(uint32_t entry, VkImageView color, VkImageView zeta) {
+    VkDescriptorSet& set = pool_rt[entry].set;
+    if (!set) {
+        VkDescriptorSetAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = rt_set_pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &rt_dsl;
+        if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS) { set = VK_NULL_HANDLE; return; }
+    }
+    VkDescriptorImageInfo ii[2] = { { VK_NULL_HANDLE, color, VK_IMAGE_LAYOUT_GENERAL },
+                                    { VK_NULL_HANDLE, zeta, VK_IMAGE_LAYOUT_GENERAL } };
+    VkWriteDescriptorSet wr = {};
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr.dstSet = set;
+    wr.dstBinding = 0;
+    wr.descriptorCount = 2;   // (bindings 0, 1: consecutive, one descriptor each)
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    wr.pImageInfo = ii;
+    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+}
+
+bool Nv2aVkRenderer::make_pool_entry(uint32_t w, uint32_t h) {
+    const uint32_t e = surf_pool.count;
+    auto& t = pool_rt[e];
+    w = Nv2aSurfacePool::round_size(w);
+    h = Nv2aSurfacePool::round_size(h);
+    // (Failed: no further entries; what was made goes with destroy().)
+    if (!make_storage_image(VK_FORMAT_R8G8B8A8_UNORM, w, h, 0, t.img[0], t.mem[0], t.view[0]) ||
+        !make_storage_image(VK_FORMAT_R32_UINT, w, h, 0, t.img[1], t.mem[1], t.view[1]) ||
+        (write_rt_set(e, t.view[0], t.view[1]), !t.set)) {
+        surf_pool.budget = 0;
+        return false;
+    }
+    surf_fresh |= 1u << e;
+    return true;
+}
+
+void Nv2aVkRenderer::bind_surface_set(VkCommandBuffer cmd) {
+    const VkDescriptorSet set = pool_rt[surf_cur].set;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &set, 0, nullptr);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2, 1, &set, 0, nullptr);
+}
+
 bool Nv2aVkRenderer::create_render_target() {
     // Two storage images, written only by shaders: the colour target
     // (RGBA8; the surface passes convert from / to the guest's surface
@@ -915,35 +1023,7 @@ bool Nv2aVkRenderer::create_render_target() {
     // state.
     auto make_image = [&](VkFormat fmt, VkImage& img, VkDeviceMemory& mem, VkImageView& view,
                           uint32_t binding, uint32_t width, VkImageUsageFlags extra_usage) {
-        VkImageCreateInfo ici = {};
-        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        ici.imageType = VK_IMAGE_TYPE_2D;
-        ici.format = fmt;
-        ici.extent = { width, rt_height, 1 };
-        ici.mipLevels = 1;
-        ici.arrayLayers = 1;
-        ici.samples = VK_SAMPLE_COUNT_1_BIT;
-        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | extra_usage;
-        vk_check(vkCreateImage(device, &ici, nullptr, &img), "render target");
-        if (!img) return false;
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(device, img, &req);
-        VkMemoryAllocateInfo ai = {};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vk_check(vkAllocateMemory(device, &ai, nullptr, &mem), "render target memory");
-        if (!mem) return false;
-        vk_check(vkBindImageMemory(device, img, mem, 0), "bind render target");
-        VkImageViewCreateInfo vci = {};
-        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vci.image = img;
-        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        vci.format = fmt;
-        vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        vk_check(vkCreateImageView(device, &vci, nullptr, &view), "render target view");
-        if (!view) return false;
+        if (!make_storage_image(fmt, width, rt_height, extra_usage, img, mem, view)) return false;
         VkDescriptorImageInfo ii = { VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL };
         VkWriteDescriptorSet wr = {};
         wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -978,7 +1058,7 @@ bool Nv2aVkRenderer::create_render_target() {
         // Portable path: the pixel lock bits (cleared once, at first use;
         // every holder releases its bit).  R32_UINT storage atomics are
         // guaranteed.
-        surf_res.valid = false;
+        surf_pool.invalidate_all();
         if (make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2, rt_width, 0) &&
             make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0) &&
             (caps.interlock ||
@@ -1008,6 +1088,11 @@ bool Nv2aVkRenderer::create_render_target() {
         size = std::max(size / 2, RT_SURFACE_SAMPLES);
         xlog::print(xlog::Level::warning, "[nv2a_vk] render target: retrying at %u x %u\n", size, size);
     }
+    // Surface pool entry 0: these targets.
+    write_rt_set(0, rt_color_view, rt_zeta_view);
+    if (!pool_rt[0].set) return false;
+    surf_pool.e[0].width = rt_width;
+    surf_pool.e[0].height = rt_height;
     if (rt_width < RT_SURFACE_SAMPLES * std::max(render_scale, 1u))
         xlog::print(xlog::Level::warning, "[nv2a_vk] render target %u x %u: surfaces wider than %u samples are cut at scale %u\n",
                     rt_width, rt_height, rt_width / std::max(render_scale, 1u), render_scale);
@@ -1961,6 +2046,18 @@ void Nv2aVkRenderer::destroy() {
     if (rt_zeta_mem)      vkFreeMemory(device, rt_zeta_mem, nullptr);
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
     if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
+    for (uint32_t e = 1; e < Nv2aSurfacePool::MAX_ENTRIES; ++e)
+        for (int i = 0; i < 2; ++i) {
+            if (pool_rt[e].view[i]) vkDestroyImageView(device, pool_rt[e].view[i], nullptr);
+            if (pool_rt[e].img[i])  vkDestroyImage(device, pool_rt[e].img[i], nullptr);
+            if (pool_rt[e].mem[i])  vkFreeMemory(device, pool_rt[e].mem[i], nullptr);
+        }
+    for (auto& t : pool_rt) t = PoolTargets{};   // (sets: freed with their pool)
+    surf_pool = Nv2aSurfacePool{};
+    if (rt_set_pool)      vkDestroyDescriptorPool(device, rt_set_pool, nullptr);
+    if (rt_dsl)           vkDestroyDescriptorSetLayout(device, rt_dsl, nullptr);
+    rt_set_pool = VK_NULL_HANDLE;
+    rt_dsl = VK_NULL_HANDLE;
     if (layout)           vkDestroyPipelineLayout(device, layout, nullptr);
     if (stage_pool)       vkDestroyDescriptorPool(device, stage_pool, nullptr);
     if (stage_dsl)        vkDestroyDescriptorSetLayout(device, stage_dsl, nullptr);
@@ -2131,15 +2228,35 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     return true;
 }
 
+void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2],
+                                 uint32_t hi[2]) {
+    // The load's extent: from offset 0 to the clip rectangle's end
+    // (pitch-linear only).
+    const uint32_t* bs = c->batch_surface;
+    const uint32_t* bz = c->batch_zeta;
+    const uint32_t fmt = bs[2] & 0xFu, x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
+    const uint32_t bpp = fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
+    const uint32_t k[Nv2aSurfacePool::KEY_DW] = { bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bz[0], bz[1], bz[2], bz[3] };
+    std::memcpy(key, k, sizeof k);
+    lo[0] = hi[0] = bs[0];
+    lo[1] = hi[1] = bz[0];
+    if (x1 && y1) {
+        hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
+        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * (bz[2] == 1u ? 2u : 4u);
+    }
+}
+
 void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c) {
     uint32_t n = c->dirty_count;
-    if (n > PfifoControlBlock::MAX_DIRTY) { surf_res.valid = false; return; }
-    // (The batch's own surface stores: the list's last entries.)
-    if (c->dispatch[0] && c->dispatch[1]) n -= std::min(n, c->batch_zeta[3] ? 2u : 1u);
+    if (n > PfifoControlBlock::MAX_DIRTY) { surf_pool.invalidate_all(); return; }
+    // (The batch's own surface stores: the list's last entries; they keep
+    // the entry of the batch's own key, the one it draws into.)
+    const uint32_t own = c->dispatch[0] && c->dispatch[1] ? std::min(n, c->batch_zeta[3] ? 2u : 1u) : 0u;
+    uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
+    surface_key(c, key, lo, hi);
     for (uint32_t i = 0; i < n; ++i) {
-        const uint64_t lo = c->dirty[i * 2], hi = lo + c->dirty[i * 2 + 1];
-        for (int s = 0; s < 2; ++s)
-            if (lo < surf_res.hi[s] && surf_res.lo[s] < hi) { surf_res.valid = false; return; }
+        const uint64_t a = c->dirty[i * 2], b = a + c->dirty[i * 2 + 1];
+        surf_pool.written(a, b, i >= n - own ? key : nullptr);
     }
 }
 
@@ -2147,43 +2264,55 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // (XERMU_CLIP_SCISSOR=0: draws may change the targets outside the clip
     // rectangle, where the store writes nothing back.)
     static const bool on = [] { const char* s = getenv("XERMU_CLIP_SCISSOR"); return !(s && s[0] == '0'); }();
-    // The batch's surfaces: the load's extent (from offset 0 to the clip
-    // rectangle's end; pitch-linear only), and what else it depends on.
-    const uint32_t* bs = c->batch_surface;
-    const uint32_t* bz = c->batch_zeta;
-    const uint32_t fmt = bs[2] & 0xFu, x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
-    const bool linear = ((bs[2] >> 8) & 0xFu) != 2u;
-    const uint32_t bpp = fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
-    const uint32_t key[11] = { bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bz[0], bz[1], bz[2], bz[3] };
-    uint32_t lo[2] = { bs[0], bz[0] }, hi[2] = { bs[0], bz[0] };
-    if (x1 && y1) {
-        hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
-        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * (bz[2] == 1u ? 2u : 4u);
-    }
+    uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
+    surface_key(c, key, lo, hi);
+    const bool linear = ((c->batch_surface[2] >> 8) & 0xFu) != 2u;
+    const uint32_t x1 = c->batch_surface[3] + c->batch_surface[5], y1 = c->batch_surface[4] + c->batch_surface[6];
     const auto& w = texcache.ram_watch;
     const bool usable = on && linear && render_scale <= 1 && texcache.use_watch && w.watched && w.gen && c->dispatch[0] && c->dispatch[1] &&
-                        hi[0] <= ram_bytes && hi[1] <= ram_bytes;
-    bool resident = usable && surf_res.valid && std::memcmp(key, surf_res.key, sizeof key) == 0;
+                        hi[0] <= ram_bytes && hi[1] <= ram_bytes && x1 <= rt_width && y1 <= rt_height;
+    int i = surf_pool.find(key);
+    if (!usable) {
+        // The full-size target; no entry keeps this key.
+        if (i >= 0) surf_pool.e[i].valid = false;
+        surf_pool.e[0].valid = false;
+        surf_cur = 0;
+        ++surf_pool.loaded;
+        return false;
+    }
+    bool resident = i >= 0 && surf_pool.e[i].valid;
     if (resident) {
+        const auto& x = surf_pool.e[i];
         size_t g = 0;
         for (int s = 0; s < 2 && resident; ++s)
             for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s] && resident; p += 0x1000u)
-                resident = w.gen(w.user, p) == surf_res.gens[g++];
+                resident = w.gen(w.user, p) == x.gens[g++];
     }
-    resident ? ++surf_res.skipped : ++surf_res.loaded;
-    // From here: what this batch's load (or the resident targets) holds,
+    if (resident) {
+        ++surf_pool.skipped;
+        if (i > 0) ++surf_pool.pool_hits;
+    } else {
+        ++surf_pool.loaded;
+        if (i < 0) {
+            i = surf_pool.victim(x1, y1);
+            if (i < 0) i = make_pool_entry(x1, y1) ? surf_pool.added(x1, y1) : 0;
+        }
+        surf_pool.assign(i, key);
+    }
+    surf_cur = uint32_t(i);
+    surf_pool.touch(i);
+    // From here: what this batch's load (or the resident target) holds,
     // while a store to their RAM bumps its pages' generations: every page
     // watched now (the batch's surfaces are, watch_sources), else none.
-    surf_res.valid = usable;
-    if (!usable) return resident;
-    std::memcpy(surf_res.key, key, sizeof key);
-    surf_res.gens.clear();
+    auto& x = surf_pool.e[i];
+    x.valid = true;
+    x.gens.clear();
     for (int s = 0; s < 2; ++s) {
-        surf_res.lo[s] = lo[s];
-        surf_res.hi[s] = hi[s];
+        x.lo[s] = lo[s];
+        x.hi[s] = hi[s];
         for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s]; p += 0x1000u) {
-            if (!w.watched(w.user, p)) { surf_res.valid = false; return resident; }
-            surf_res.gens.push_back(w.gen(w.user, p));
+            if (!w.watched(w.user, p)) { x.valid = false; return resident; }
+            x.gens.push_back(w.gen(w.user, p));
         }
     }
     return resident;
@@ -2200,10 +2329,32 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     const VkDeviceSize ctl_off = slot_off + GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
-    if (parse || !range) surf_res.valid = false;   // (GPU-parsed: its RAM writes unknown here)
+    if (parse || !range) {   // (GPU-parsed: its RAM writes unknown here; the full-size target)
+        surf_pool.invalidate_all();
+        surf_cur = 0;
+    }
+    if (surf_fresh) {   // (new pool targets: GENERAL for their whole life)
+        VkImageMemoryBarrier ib[2 * Nv2aSurfacePool::MAX_ENTRIES] = {};
+        uint32_t n = 0;
+        for (uint32_t e = 0; e < Nv2aSurfacePool::MAX_ENTRIES; ++e)
+            if (surf_fresh >> e & 1u)
+                for (VkImage img : pool_rt[e].img) {
+                    ib[n].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+                    ib[n].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+                    ib[n].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+                    ib[n].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+                    ib[n].srcQueueFamilyIndex = ib[n].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                    ib[n].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+                    ib[n++].image = img;
+                }
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr,
+                             0, nullptr, n, ib);
+        surf_fresh = 0;
+    }
 
     profiler.mark(cmd, iteration, 0);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
+    bind_surface_set(cmd);
     if (parse) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
@@ -3100,7 +3251,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }, store && !slotted, taken, &r);
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
-        if (gpu_fault::device_lost()) surf_res.valid = false;
+        if (gpu_fault::device_lost()) surf_pool.invalidate_all();
         if (!slotted || gpu_fault::device_lost()) {
             s0_cause = NW_BATCH_END;
             drain();   // (a lost device ends the loop early)
@@ -3202,7 +3353,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), ram_mirror, ram_bytes, frame_id, guest_ram);
             else
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
-            if (surf_res.valid) surface_resident_writes(ctl());
+            if (surf_pool.any_valid()) surface_resident_writes(ctl());
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
             if (state_slots > 1) slot_sync.wrote(state_slot, cpu_parser.written);
             if (measure_cpu)

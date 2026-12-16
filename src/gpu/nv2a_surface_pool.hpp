@@ -1,0 +1,96 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// nv2a_surface_pool.hpp — which render targets hold which guest surfaces
+// (the Vulkan renderer's surface residency).  Vulkan-free bookkeeping.
+//
+// Entry 0 is the full-size render target; entries 1.. are smaller targets
+// (at least the surface's extent), made on demand within a byte budget.  A
+// CPU-known batch draws into one entry.  After its store the entry holds
+// what a load of the same surfaces would read back (surface.comp.glsl), so
+// a later batch with the same key skips its load while the entry is valid:
+// no RAM write there since (the renderer checks the pages' write
+// generations, and written() drops the entries a parsed RAM write overlaps,
+// but for a batch's own stores into its own entry).  Between batches an
+// entry's images are untouched, so any number of surfaces stay resident.
+//
+// Key: colour offset, pitch, format, clip rectangle, zeta offset, pitch,
+// format, enable (PfifoControlBlock::batch_surface / batch_zeta).  Keys are
+// unique among the entries.  A miss takes a free slot within the budget,
+// else the least recently used entry the extent fits (entry 0 fits all).
+// test_nv2a_surface_pool.
+// ---------------------------------------------------------------------------
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace systems::inline microsoft::xbox {
+
+struct Nv2aSurfacePool {
+    static constexpr uint32_t MAX_ENTRIES = 16;
+    static constexpr uint32_t KEY_DW = 11;
+    struct Entry {
+        bool     valid = false;
+        uint32_t key[KEY_DW] = {};
+        uint32_t lo[2] = {}, hi[2] = {};   // colour, zeta RAM [lo, hi) (hi = lo: none)
+        std::vector<uint32_t> gens;        // their pages' write generations (the renderer's)
+        uint32_t width = 0, height = 0;    // the entry's target size (pixels)
+        uint64_t used = 0;                 // LRU stamp
+    };
+    Entry e[MAX_ENTRIES];
+    uint32_t count = 1;            // entries made (entry 0: the full-size target)
+    uint64_t bytes = 0, budget = 0;   // extra entries' target bytes, their limit
+    uint64_t clock = 0;
+    uint64_t skipped = 0, loaded = 0, pool_hits = 0;   // (statistics; pool_hits: skipped, entry 1..)
+
+    static uint64_t entry_bytes(uint32_t w, uint32_t h) { return uint64_t(w) * h * 8u; }   // RGBA8 + R32UI
+    // The size an entry for an extent of w x h gets (64-pixel steps).
+    static uint32_t round_size(uint32_t v) { return (v + 63u) & ~63u; }
+
+    void invalidate_all() { for (uint32_t i = 0; i < count; ++i) e[i].valid = false; }
+    bool any_valid() const {
+        for (uint32_t i = 0; i < count; ++i) if (e[i].valid) return true;
+        return false;
+    }
+    // The entry with this key (valid or not), else -1.
+    int find(const uint32_t* key) const {
+        for (uint32_t i = 0; i < count; ++i)
+            if (std::memcmp(e[i].key, key, sizeof e[i].key) == 0) return int(i);
+        return -1;
+    }
+    // A RAM write [lo, hi): drops every valid entry it overlaps, but the one
+    // with key `own` (a batch's own surface store; nullptr: none).
+    void written(uint64_t lo, uint64_t hi, const uint32_t* own) {
+        for (uint32_t i = 0; i < count; ++i) {
+            Entry& x = e[i];
+            if (!x.valid || (own && std::memcmp(x.key, own, sizeof x.key) == 0)) continue;
+            for (int s = 0; s < 2; ++s)
+                if (lo < x.hi[s] && x.lo[s] < hi) { x.valid = false; break; }
+        }
+    }
+    // A miss for an extent of w x h: the entry to load into, or -1 when the
+    // budget allows a new one (the caller makes its targets, then added()).
+    int victim(uint32_t w, uint32_t h) const {
+        const uint32_t rw = round_size(w), rh = round_size(h);
+        if (count < MAX_ENTRIES && bytes + entry_bytes(rw, rh) <= budget) return -1;
+        int best = 0;   // (entry 0 fits every extent)
+        for (uint32_t i = 1; i < count; ++i)
+            if (e[i].width >= w && e[i].height >= h && e[i].used < e[best].used) best = int(i);
+        return best;
+    }
+    int added(uint32_t w, uint32_t h) {
+        Entry& x = e[count];
+        x = Entry{};
+        x.width = round_size(w);
+        x.height = round_size(h);
+        bytes += entry_bytes(x.width, x.height);
+        return int(count++);
+    }
+    void touch(int i) { e[i].used = ++clock; }
+    // Entry i now takes key `key` (its gens and extent set by the caller).
+    void assign(int i, const uint32_t* key) {
+        std::memcpy(e[i].key, key, sizeof e[i].key);
+        e[i].valid = false;
+    }
+};
+
+} // namespace systems::xbox

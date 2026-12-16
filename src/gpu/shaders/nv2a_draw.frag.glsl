@@ -47,8 +47,8 @@ layout(set = 0, binding = 0) buffer StateBufferCounters { uint data[]; } gpu_rw;
 // The state buffer as dword quadruples: four adjacent dwords at a multiple
 // of four are one read (ds4(), the draw's snapshot; the extension record at x).
 layout(set = 0, binding = 0) readonly buffer StateBufferQuads { uvec4 v[]; } gpu4;
-layout(set = 0, binding = 2, rgba8) uniform coherent image2D rt;
-layout(set = 0, binding = 3, r32ui) uniform coherent uimage2D zt;
+layout(set = 2, binding = 0, rgba8) uniform coherent image2D rt;
+layout(set = 2, binding = 1, r32ui) uniform coherent uimage2D zt;
 
 layout(location = 0) in  vec4 v_color0;   // oD0 (diffuse)
 layout(location = 1) in  vec4 v_color1;   // oD1 (specular)

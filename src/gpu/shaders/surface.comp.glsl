@@ -30,8 +30,8 @@
 #include "nv2a_surface_a7.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-layout(set = 0, binding = 2, rgba8) uniform image2D rt;
-layout(set = 0, binding = 3, r32ui) uniform uimage2D zt;
+layout(set = 2, binding = 0, rgba8) uniform image2D rt;
+layout(set = 2, binding = 1, r32ui) uniform uimage2D zt;
 
 layout(push_constant) uniform PushConstants {
     uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull, 4 = store by rows

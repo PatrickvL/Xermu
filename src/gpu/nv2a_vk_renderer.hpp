@@ -66,6 +66,7 @@
 #include "nv2a_state_slots.hpp"
 #include "nv2a_vertex_arena.hpp"
 #include "nv2a_vk_texcache.hpp"
+#include "nv2a_surface_pool.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
 #include "nv2a_xf_class.hpp"
@@ -684,6 +685,21 @@ struct Nv2aVkRenderer {
     VkImage          rt_lock          = VK_NULL_HANDLE;
     VkDeviceMemory   rt_lock_mem      = VK_NULL_HANDLE;
     VkImageView      rt_lock_view     = VK_NULL_HANDLE;
+    // Set 2: an entry's colour and zeta target (bindings 0, 1); per
+    // surface pool entry (surf_pool, entry 0 the targets above).
+    VkDescriptorSetLayout rt_dsl      = VK_NULL_HANDLE;
+    VkDescriptorPool rt_set_pool      = VK_NULL_HANDLE;
+    struct PoolTargets {
+        VkImage img[2] = {};
+        VkDeviceMemory mem[2] = {};
+        VkImageView view[2] = {};
+        VkDescriptorSet set = VK_NULL_HANDLE;
+    } pool_rt[Nv2aSurfacePool::MAX_ENTRIES];
+    uint32_t         surf_cur         = 0;   // the entry the batch draws into
+    uint32_t         surf_fresh       = 0;   // entries whose targets want the GENERAL layout (bits)
+    void write_rt_set(uint32_t entry, VkImageView color, VkImageView zeta);
+    bool make_storage_image(VkFormat fmt, uint32_t width, uint32_t height, VkImageUsageFlags extra_usage,
+                            VkImage& img, VkDeviceMemory& mem, VkImageView& view);
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
     // Render target size: RT_SURFACE_SAMPLES × render_scale (see
@@ -1194,21 +1210,17 @@ public:
     void wait_gpu_mt(uint64_t serial);
     void wait_gpu_idle_mt() { if (const uint64_t s = gpu_deferred_serial.load(std::memory_order_acquire)) wait_gpu_mt(s); }
     struct DeferStats { uint64_t renders = 0, deferred = 0, drained = 0, refused = 0; } defer_stats;
-    // Surface residency (CPU-known batches, render scale 1): the render
-    // targets still hold what the last batch's store left, which the store
-    // made equal to what a load would read back.  The next batch on the same
-    // surfaces skips its load unless their RAM changed since: a CPU or host
-    // write (the pages' write generations, watched from before that batch's
-    // load), or another load, a RAM write there the parser listed (its
-    // dirty list, but for the batch's own surface stores at its end) or a
-    // GPU-parsed iteration in between (valid cleared).
-    struct SurfaceResidency {
-        bool     valid = false;
-        uint32_t key[11] = {};
-        uint32_t lo[2] = {}, hi[2] = {};   // colour, zeta RAM [lo, hi) (hi = lo: none)
-        std::vector<uint32_t> gens;        // their pages' write generations
-        uint64_t skipped = 0, loaded = 0;
-    } surf_res;
+    // Surface residency (CPU-known batches, render scale 1; see
+    // nv2a_surface_pool.hpp): a pool of render targets, each holding what
+    // its last batch's store left, which the store made equal to what a
+    // load would read back.  A batch on the surfaces of a valid entry draws
+    // into it and skips its load: no RAM write there since, neither a CPU or
+    // host write (the pages' write generations, watched from before the
+    // entry's load) nor one the parser listed (its dirty list, but for a
+    // batch's own surface stores into its own entry), nor a GPU-parsed
+    // iteration (all entries dropped).  XERMU_SURFACE_POOL_MB: the extra
+    // targets' budget (default 64; 0: the full-size target only).
+    Nv2aSurfacePool surf_pool;
     std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
 private:
     // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
@@ -1217,12 +1229,17 @@ private:
     // of a batch's draws continues on the render targets).
     void record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse = true, bool raster_passes = true,
                           const DrawRange* range = nullptr, bool surface_load = true, bool surface_store = true);
-    // The CPU-known batch about to be recorded: whether its surfaces are
-    // resident (surf_res; its load is then skipped), and from it on the
-    // residency's watch and key.
+    // The CPU-known batch about to be recorded: the pool entry it draws
+    // into (surf_cur), whether its surfaces are resident there (its load is
+    // then skipped), and from it on the entry's watch and key.
     bool surface_resident(const PfifoControlBlock* c);
-    // After a parse: a RAM write it listed there ends the residency.
+    // After a parse: a RAM write it listed drops the entries it overlaps.
     void surface_resident_writes(const PfifoControlBlock* c);
+    // The batch's key and surface extent (colour, zeta RAM [lo, hi)).
+    static void surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2], uint32_t hi[2]);
+    // A pool entry's targets (w x h), its set 2, made now; false: none.
+    bool make_pool_entry(uint32_t w, uint32_t h);
+    void bind_surface_set(VkCommandBuffer cmd);
     bool load_resident = false;   // record_iteration: skip the load pass
     // The vertex pre-transform pass for a CPU-known range's draws; returns
     // whether it ran (else the range draws with the full vertex shader).
