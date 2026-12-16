@@ -552,10 +552,14 @@ struct Executor {
         }
         return true;
     }
-    // Unmap [va, va + len): a mapping reaching outside it is unmapped whole
-    // and its outside parts mapped again (where granule aligned).
+    // Unmap [va, va + len).  Where the window unmaps any page of a mapping
+    // (4 KB granule, POSIX), only that part goes: the rest stays mapped as
+    // it is (its pages keep their host page tables).  With whole views
+    // (Windows) a mapping reaching outside is unmapped whole and its outside
+    // parts mapped again (where granule aligned).
     void host_unmap_user(uint32_t va, uint32_t len) {
         if (user_host_maps_.empty()) return;
+        const bool pieces = user_host_granule() == GUEST_PAGE_SIZE;
         struct Piece { uint32_t va, pa, len; };
         Piece keep[2];
         int kept = 0;
@@ -565,14 +569,19 @@ struct Executor {
             if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second.len > va) --it;
             while (it != user_host_maps_.end() && it->first < va + len) {
                 const uint32_t mva = it->first, mlen = it->second.len, mpa = it->second.pa;
-                platform::window_unmap(fastmem_window, mva, mlen);
-                for (uint32_t o = 0; o < mlen; o += 0x1000) user_host_va_[(mpa + o) >> 12] = 0;
+                const uint32_t lo = pieces ? (std::max)(mva, va) : mva;
+                const uint32_t hi = pieces ? (std::min)(mva + mlen, va + len) : mva + mlen;
+                platform::window_unmap(fastmem_window, lo, hi - lo);
+                for (uint32_t o = lo - mva; o < hi - mva; o += 0x1000) user_host_va_[(mpa + o) >> 12] = 0;
                 it = user_host_maps_.erase(it);
                 if (mva < va) keep[kept++] = {mva, mpa, va - mva};
                 if (mva + mlen > va + len) keep[kept++] = {va + len, mpa + (va + len - mva), mva + mlen - (va + len)};
             }
+            if (pieces)
+                for (int i = 0; i < kept; ++i) user_host_maps_[keep[i].va] = {keep[i].len, keep[i].pa};
         }
-        for (int i = 0; i < kept; ++i) host_map_user(keep[i].va, keep[i].pa, keep[i].len);
+        if (!pieces)
+            for (int i = 0; i < kept; ++i) host_map_user(keep[i].va, keep[i].pa, keep[i].len);
     }
     void unhost_code_page(uint32_t va) { host_unmap_user(va & ~0xFFFu, 0x1000); }
     // The paged VA RAM page `pa` is host-mapped at, 0 if none.
