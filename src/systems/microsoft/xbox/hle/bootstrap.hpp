@@ -1375,6 +1375,12 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     sys.hw = xbox_setup(*sys.exec, cfg.options);
+    // PRAMIN as the hardware maps it (the last MB of RAM, top down), as for
+    // the guest kernels: the kernel in flash writes instance memory through
+    // the PRAMIN window beyond the first 64 KB (its semaphore DMA object),
+    // and the pushers read it from RAM.
+    sys.hw->nv2a.pramin_reversed = true;
+    sys.hw->nv2a.pramin_top = sys.exec->ram_size;
     if (!attach_dvd_image(sys, cfg, say)) return false;
     sys.hw->smbus.eeprom_before_read = lle_eeprom_before_read;
     sys.hw->smbus.eeprom_user        = &sys;
