@@ -742,7 +742,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         bvec4 sg = bvec4((sm & 2u) != 0u, (sm & 4u) != 0u, (sm & 8u) != 0u, (sm & 1u) != 0u);
         // (The integer filter's sums: one level's S, or two levels' blended.)
         if (g_tex_isum) r = floor(r / 65536.0 + 0.5) / 255.0;
-        else if (linear || nlev == 2u || conv != 0u)
+        // The mean of several point taps (anisotropy) is rounded the same
+        // way: (FF + 66) / 2 gives B3 (Texture_anisotropy Anisotropy-2).
+        else if (linear || nlev == 2u || conv != 0u || ntap > 1u)
             r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.5 + 0.5) / 127.5, sg);
         r = mix(r, max(r, vec4(-1.0)), sg);
     }
