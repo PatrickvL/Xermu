@@ -2152,7 +2152,12 @@ inline uint32_t hle_file_span_io(Executor& exec, HleFs& fs, bool is_read, uint32
         if (is_read) {
             // fread writes the buffer with read(2), which cannot take the
             // SMC fault of a code page (an overlay loaded over old code).
-            exec.prepare_host_write(uint32_t(p - exec.phys), n);
+            // A read the drive completes between run() calls
+            // (hle_complete_dvd_reads) is still on the CPU thread: GPU work
+            // that reads the buffer runs first, as inside run().
+            const uint32_t pa = uint32_t(p - exec.phys);
+            if (!exec.on_cpu_thread()) exec.gpu_flush_before_store(pa, n);
+            exec.prepare_host_write(pa, n);
             status = fs.read(handle, p, n, off, got);
         } else {
             status = fs.write(handle, p, n, off, got);
