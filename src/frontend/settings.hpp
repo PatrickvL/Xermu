@@ -149,6 +149,11 @@ struct Settings {
     // Raw hard-disk image for BIOS / guest-kernel boots ("" = the boot
     // mode's default disk); --hdd overrides it.
     std::string hdd_image;
+    // BIOS starts: the files the launch-time search found (boot_files.hpp;
+    // a cache: searched again only when one is gone), and whether a found
+    // file is used without asking.
+    std::string found_bios, found_mcpx, found_key;
+    bool use_found_bios_files = false;
 
     // Audio: read by the host audio sink (not implemented here).
     std::string audio_device;               // "" = system default

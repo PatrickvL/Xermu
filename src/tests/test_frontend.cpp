@@ -20,6 +20,7 @@
 #include "frontend/stop_reason.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/patch_db.hpp"
+#include "frontend/boot_files.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/input_script.hpp"
@@ -1469,6 +1470,103 @@ static void test_input_script(const std::filesystem::path& dir) {
     CHECK(input_record_name("/x/Crazy Taxi 3.iso") == "Crazy_Taxi_3");
 }
 
+// The BIOS-start file finder (boot_files.hpp) on a synthetic tree, with
+// synthetic items and their hashes (no real key or ROM).
+static void test_boot_files(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    using systems::xbox::sha256;
+    using systems::xbox::sha256_hex;
+    struct Item { size_t size; uint8_t fill; KnownKind kind; const char* name; std::string hex; };
+    Item items[] = {
+        { 16, 0x11, KnownKind::key_mcpx10, "test key", {} },
+        { 512, 0x22, KnownKind::mcpx10_rom, "test ROM", {} },
+        { 256u << 10, 0x33, KnownKind::bios, "test BIOS", {} },
+        { 1u << 20, 0x44, KnownKind::bios_mcpx11, "test 1.1 BIOS", {} },
+        { 16, 0x55, KnownKind::key_mcpx11, "test 1.1 key", {} },
+    };
+    std::vector<KnownImage> table;
+    for (Item& it : items) {
+        const std::vector<uint8_t> d(it.size, it.fill);
+        it.hex = sha256_hex(sha256(d.data(), d.size()));
+    }
+    for (const Item& it : items) table.push_back({ it.hex.c_str(), it.name, it.kind });
+    const fs::path root = dir / "boot_files";
+    auto put = [&](const fs::path& p, size_t size, uint8_t fill) {
+        fs::create_directories(p.parent_path());
+        std::ofstream(p, std::ios::binary).write(std::string(size, char(fill)).data(), std::streamsize(size));
+        return path_to_utf8(p);
+    };
+    const std::string key  = put(root / "a" / "k.bin", 16, 0x11);
+    const std::string rom  = put(root / "a" / "b" / "rom.bin", 512, 0x22);
+    const std::string bios = put(root / "a" / "b" / "c" / "bios.bin", 256u << 10, 0x33);
+    const std::string b11  = put(root / "x" / "new.bin", 1u << 20, 0x44);
+    const std::string k11  = put(root / "x" / "k11.bin", 16, 0x55);
+    put(root / "a" / "b" / "c" / "d" / "deep.bin", 16, 0x11);       // depth 4: not reached
+    put(root / ".hidden" / "k.bin", 16, 0x11);                       // hidden: skipped
+    put(root / "a" / "odd.bin", 17, 0x11);                           // a size no such file has
+
+    const KnownImage* t = table.data();
+    const size_t n = table.size();
+    CHECK(identify_boot_file(key, t, n) && identify_boot_file(key, t, n)->kind == KnownKind::key_mcpx10);
+    CHECK(identify_boot_file(path_to_utf8(root / "a" / "odd.bin"), t, n) == nullptr);
+    CHECK(boot_file_size_ok(16) && boot_file_size_ok(1u << 20) && !boot_file_size_ok(17));
+
+    // What a start still needs.
+    BootNeeds need = boot_needs("", "", "", t, n);
+    CHECK(need.bios && !need.rom_or_key && !need.unsupported);
+    need = boot_needs(bios, "", "", t, n);
+    CHECK(!need.bios && need.rom_or_key);
+    CHECK(!boot_needs(bios, "", key, t, n).any());
+    CHECK(!boot_needs(bios, rom, "", t, n).any());
+    CHECK(!boot_needs(path_to_utf8(root / "a" / "odd.bin"), "", "", t, n).any());   // unknown: maybe an open BIOS
+    need = boot_needs(b11, "", "", t, n);
+    CHECK(need.bios && need.unsupported);
+    CHECK(boot_needs(bios, "", k11, t, n).unsupported);
+
+    // The search: within depth 3, wanted roles only, supported kinds only.
+    SearchPlan plan;
+    plan.dirs.push_back(path_to_utf8(root));
+    bool want[kBootRoles] = { true, true, true };
+    SearchResult r = search_boot_files(plan, want, SearchLimits{}, t, n);
+    CHECK(r.found[kBootBios].path == bios);
+    CHECK(r.found[kBootMcpxRom].path == rom);
+    CHECK(r.found[kBootKey].path == key);
+    CHECK(!r.cut_short);
+    SearchLimits shallow;
+    shallow.max_depth = 2;
+    r = search_boot_files(plan, want, shallow, t, n);
+    CHECK(r.found[kBootBios].path.empty() && r.found[kBootKey].path == key);
+    bool only_key[kBootRoles] = { false, false, true };
+    r = search_boot_files(plan, only_key, SearchLimits{}, t, n);
+    CHECK(r.found[kBootBios].path.empty() && r.found[kBootKey].path == key);
+    SearchLimits few;
+    few.max_files = 2;
+    r = search_boot_files(plan, want, few, t, n);
+    CHECK(r.cut_short && r.files_seen <= 2);
+    r = search_boot_files(plan, want, SearchLimits{}, t, n, [] { return true; });
+    CHECK(r.cut_short && r.found[kBootKey].path.empty());
+
+    // The plan: existing folders only, and the files an emulator's config names.
+    HostFolders host;
+    host.home = path_to_utf8(root / "home");
+    host.data = path_to_utf8(root / "home" / "data");
+    host.user = { path_to_utf8(root / "home" / "Downloads"), path_to_utf8(root / "home" / "Documents") };
+    fs::create_directories(root / "home" / "Downloads");
+    fs::create_directories(root / "home" / "data" / "xemu" / "xemu");
+    std::ofstream(root / "home" / "data" / "xemu" / "xemu" / "xemu.toml")
+        << "[sys.files]\nbootrom_path = '" << rom << "'\nflashrom_path = \"" << bios << "\"\nhdd_path = 'x'\n";
+    plan = search_plan(path_to_utf8(root / "nobios"), host, kOsLinux);
+    CHECK(plan.dirs.size() == 2 && plan.dirs[0] == host.user[0]);   // Downloads, xemu's folder
+    CHECK(plan.files.size() == 2 && plan.files[0] == rom && plan.files[1] == bios);
+    r = search_boot_files(plan, want, SearchLimits{}, t, n);
+    CHECK(r.found[kBootMcpxRom].path == rom && r.found[kBootBios].path == bios);
+
+    // Adopting a file copies it under its role's name.
+    std::string err;
+    CHECK(adopt_boot_file(key, path_to_utf8(root / "bios"), kBootKey, err));
+    CHECK(identify_boot_file(path_to_utf8(root / "bios" / "rc4_key.bin"), t, n) != nullptr);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -1493,6 +1591,7 @@ int main() {
     test_gpu_fault();
     test_disc_set(dir);
     test_patch_db(dir);
+    test_boot_files(dir);
     test_media_control();
     test_power_watch();
     test_ui_script();

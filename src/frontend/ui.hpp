@@ -161,6 +161,18 @@ struct UiState {
         std::vector<BrowserEntry> entries;
         std::vector<std::pair<std::string, std::string>> places;
     } browser;
+    // A BIOS start's files (boot_files.hpp): the launch-time search, a hit
+    // to confirm, and the guided dialog for what is still missing (roles:
+    // BIOS, MCPX ROM, 2BL key).
+    struct BootFilesView {
+        bool        searching = false;
+        bool        open = false;              // the guided dialog
+        std::string role_name[3], status[3];
+        bool        missing[3] = {};
+        std::string unsupported;               // a supplied 4817+ item
+        bool        can_start = false;
+        std::string ask;                       // "<name> at <path>": use it? (empty: no question)
+    } boot_files;
     void open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,
                       std::string start_dir, std::string home);
 
@@ -200,6 +212,11 @@ struct UiState {
         bool display_changed = false; // the Display settings changed: new presentation parameters
         bool import_patch_archive = false;   // file dialog: an archive of game patches to import
         bool import_patch_folder = false;    // folder dialog: a folder of game patches to import
+        int  boot_files_pick = -1;    // the guided dialog: choose the file for this role
+        bool boot_files_start = false;
+        bool boot_files_cancel = false;
+        bool boot_found_yes = false;  // the search's hit (BootFilesView::ask): use it, or not
+        bool boot_found_no = false;
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;
@@ -235,6 +252,7 @@ void draw_error(UiState& ui);     // modal while error_title is set (or power_no
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
 void draw_restart_confirm(UiState& ui);
+void draw_boot_files(UiState& ui);        // UiState::boot_files: the search banner, a hit to confirm, the guided dialog
 void draw_patches(UiState& ui);           // the per-title game patches window (open_patches), and fetch results
 void open_patches(UiState& ui, const TitleEntry& e);
 void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)

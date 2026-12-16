@@ -48,6 +48,7 @@
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/host_env.hpp"
 #include "frontend/patch_db.hpp"
+#include "frontend/boot_files.hpp"
 #include "gpu/vk_loader.hpp"
 #include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
@@ -82,6 +83,7 @@
 #include <algorithm>
 #include <chrono>
 #include <atomic>
+#include <future>
 #include <cctype>
 #include <cmath>
 #include <ctime>
@@ -791,7 +793,8 @@ static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
 
 // SDL file dialogs answer through a callback, possibly on another thread.
 enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT,
-                  DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER };
+                  DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER,
+                  DIALOG_BOOT_FILE };   // + a frontend::BootFileRole: a BIOS start's file
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -1258,6 +1261,178 @@ struct App {
         log_fn(("[boot] hard disk image: " + err).c_str());
         return false;
     }
+    // ---- BIOS starts: their files (frontend/boot_files.hpp) ----
+    // A BIOS start that lacks its BIOS, or the MCPX ROM / 2BL key its BIOS
+    // needs, waits: a bounded search (off the UI thread, only while nothing
+    // usable is located) offers what it finds, then the guided dialog asks
+    // for the rest.  HLE, guest-kernel and Auto starts never get here.
+    Launch bios_launch;                                 // the start that waits
+    bool   bios_waiting = false;
+    bool   bios_searched = false;                       // this start's search ran
+    std::future<frontend::SearchResult> bios_search;
+    std::atomic<bool> bios_search_stop{false};
+    std::vector<std::pair<int, frontend::BootFile>> bios_found;   // hits to confirm (role, file)
+
+    std::string bios_dir() const {
+        return pref_dir.empty() ? std::string() : frontend::path_to_utf8(frontend::path_from_utf8(pref_dir) / "bios");
+    }
+    std::string& bios_cfg_path(systems::xbox::BootConfig& c, int role) {
+        return role == frontend::kBootBios ? c.bios_path : role == frontend::kBootMcpxRom ? c.mcpx_path : c.rc4_key_path;
+    }
+    std::string& bios_found_setting(int role) {
+        return role == frontend::kBootBios ? settings.found_bios : role == frontend::kBootMcpxRom ? settings.found_mcpx
+                                                                  : settings.found_key;
+    }
+    frontend::BootNeeds bios_needs(const systems::xbox::BootConfig& c) const {
+        using systems::xbox::KNOWN_IMAGES;
+        return frontend::boot_needs(c.bios_path, c.mcpx_path, c.rc4_key_path, KNOWN_IMAGES, std::size(KNOWN_IMAGES));
+    }
+    // The files a start has: its own, else the per-user BIOS folder's, else
+    // the search's cached finds (each only while it exists).
+    void bios_fill(systems::xbox::BootConfig& c) {
+        std::error_code ec;
+        for (int r = 0; r < frontend::kBootRoles; ++r) {
+            std::string& p = bios_cfg_path(c, r);
+            if (!p.empty()) continue;
+            const std::string own = bios_dir().empty() ? "" : bios_dir() + "/" + frontend::boot_role_file(r);
+            if (!own.empty() && std::filesystem::is_regular_file(frontend::path_from_utf8(own), ec)) p = own;
+            else if (std::filesystem::is_regular_file(frontend::path_from_utf8(bios_found_setting(r)), ec)) p = bios_found_setting(r);
+        }
+    }
+    bool bios_files_ready(const Launch& l) {
+        Launch w = l;
+        bios_fill(w.cfg);
+        const frontend::BootNeeds need = bios_needs(w.cfg);
+        if (!need.any()) {
+            if (w.cfg.bios_path == l.cfg.bios_path && w.cfg.mcpx_path == l.cfg.mcpx_path &&
+                w.cfg.rc4_key_path == l.cfg.rc4_key_path)
+                return true;
+            bios_waiting = false;
+            boot(w);              // with the files filled in
+            return false;
+        }
+        bios_launch = w;
+        bios_waiting = true;
+        if (!bios_searched && !need.unsupported) {
+            bios_searched = true;
+            bool want[frontend::kBootRoles] = { need.bios, need.rom_or_key, need.rom_or_key };
+            frontend::SearchPlan plan = frontend::search_plan(
+                bios_dir(), frontend::host_folders([](const char* n) { return SDL_getenv(n); }),
+#ifdef _WIN32
+                frontend::kOsWindows
+#elif defined(__APPLE__)
+                frontend::kOsMac
+#else
+                frontend::kOsLinux
+#endif
+            );
+            bios_search_stop = false;
+            ui.boot_files.searching = true;
+            bios_search = std::async(std::launch::async, [this, plan, want0 = want[0], want1 = want[1]] {
+                const bool wants[frontend::kBootRoles] = { want0, want1, want1 };
+                using systems::xbox::KNOWN_IMAGES;
+                return frontend::search_boot_files(plan, wants, frontend::SearchLimits{}, KNOWN_IMAGES,
+                                                   std::size(KNOWN_IMAGES), [this] { return bios_search_stop.load(); });
+            });
+            return false;
+        }
+        bios_show_dialog();
+        return false;
+    }
+    // Each frame: the search's end, then its hits one at a time.
+    void bios_poll() {
+        if (ui.boot_files.searching && bios_search.valid() &&
+            bios_search.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            ui.boot_files.searching = false;
+            const frontend::SearchResult r = bios_search.get();
+            const std::string line = "[boot] BIOS file search: " + std::to_string(r.files_seen) + " entries looked at" +
+                                     (r.cut_short ? " (cut short)" : "");
+            log(line.c_str());
+            xlog::print(xlog::Level::info, "%s\n", line.c_str());
+            for (int role = 0; role < frontend::kBootRoles; ++role)
+                if (!r.found[role].path.empty()) bios_found.push_back({ role, r.found[role] });
+            // An MCPX ROM or a key will do: one is enough.
+            if (!r.found[frontend::kBootMcpxRom].path.empty() && !r.found[frontend::kBootKey].path.empty())
+                bios_found.erase(std::remove_if(bios_found.begin(), bios_found.end(),
+                                                [](const auto& f) { return f.first == frontend::kBootMcpxRom; }),
+                                 bios_found.end());
+            bios_next_found();
+        }
+        if (ui.act.boot_found_yes || ui.act.boot_found_no) {
+            if (ui.act.boot_found_yes && !bios_found.empty()) bios_use_found(bios_found.front().first, bios_found.front().second.path);
+            if (!bios_found.empty()) bios_found.erase(bios_found.begin());
+            ui.boot_files.ask.clear();
+            bios_next_found();
+        }
+        if (ui.act.boot_files_pick >= 0) request_pick(DIALOG_BOOT_FILE + ui.act.boot_files_pick);
+        if (ui.act.boot_files_start && bios_waiting) { bios_waiting = false; bios_searched = false; boot(bios_launch); }
+        if (ui.act.boot_files_cancel) { bios_waiting = false; bios_searched = false; }
+    }
+    void bios_next_found() {
+        while (!bios_found.empty()) {
+            const auto& [role, f] = bios_found.front();
+            if (settings.use_found_bios_files) {
+                log((std::string("[boot] Using the ") + frontend::boot_role_name(role) + " found at " + f.path).c_str());
+                bios_use_found(role, f.path);
+                bios_found.erase(bios_found.begin());
+                continue;
+            }
+            ui.boot_files.ask = std::string(f.name ? f.name : frontend::boot_role_name(role)) + " at " + f.path;
+            return;
+        }
+        if (!bios_waiting) return;
+        // Every hit answered: start, or ask for the rest.
+        if (bios_needs(bios_launch.cfg).any()) bios_show_dialog();
+        else { bios_waiting = false; bios_searched = false; boot(bios_launch); }
+    }
+    void bios_use_found(int role, const std::string& path) {
+        bios_cfg_path(bios_launch.cfg, role) = path;
+        bios_found_setting(role) = path;   // cached: no search while it exists
+        save_settings();
+    }
+    // The guided dialog, with what the start has and lacks.
+    void bios_show_dialog() {
+        using systems::xbox::KNOWN_IMAGES;
+        const frontend::BootNeeds need = bios_needs(bios_launch.cfg);
+        frontend::UiState::BootFilesView& v = ui.boot_files;
+        for (int r = 0; r < frontend::kBootRoles; ++r) {
+            const std::string& p = bios_cfg_path(bios_launch.cfg, r);
+            const systems::xbox::KnownImage* k =
+                p.empty() ? nullptr : frontend::identify_boot_file(p, KNOWN_IMAGES, std::size(KNOWN_IMAGES));
+            v.role_name[r] = frontend::boot_role_name(r);
+            const bool lacking = r == frontend::kBootBios ? need.bios : need.rom_or_key;
+            v.missing[r] = lacking;
+            v.status[r] = !p.empty() ? (k ? k->name : "a file Xermu does not know")
+                        : lacking ? (r == frontend::kBootBios ? "missing" : "missing (this or the other)")
+                                  : "not needed";
+        }
+        v.unsupported = need.unsupported ? need.unsupported : "";
+        v.can_start = !need.any();
+        v.open = true;
+        xlog::print(xlog::Level::info, "[boot] Asking for the BIOS start's files\n");
+    }
+    // A file chosen in the dialog: known (or a BIOS, which may be an open
+    // one), then copied into the per-user BIOS folder.
+    void bios_file_chosen(int role, const std::string& path) {
+        using systems::xbox::KNOWN_IMAGES;
+        const systems::xbox::KnownImage* k = frontend::identify_boot_file(path, KNOWN_IMAGES, std::size(KNOWN_IMAGES));
+        bool supported = true;
+        const int kind_role = k ? frontend::boot_kind_role(k->kind, &supported) : -1;
+        if (k && kind_role >= 0 && !supported) {
+            ui.notify(std::string(k->name) + " is not supported yet");
+        } else if (role != frontend::kBootBios && kind_role != role) {
+            ui.notify(std::string("That file is not the ") + frontend::boot_role_name(role));
+        } else {
+            std::string err;
+            const std::string dst = bios_dir().empty() ? path : bios_dir() + "/" + frontend::boot_role_file(role);
+            if (bios_dir().empty() || frontend::adopt_boot_file(path, bios_dir(), role, err))
+                bios_cfg_path(bios_launch.cfg, role) = dst;
+            else
+                ui.notify(err);
+        }
+        if (bios_waiting) bios_show_dialog();
+    }
+
     void stop_title(bool relaunch = false) {
         if (!relaunch) end_recording(rec_us(), "no picture");   // ended without its last picture
         log_run_time();
@@ -1435,6 +1610,7 @@ struct App {
     // `relaunch`: the title rebooted into another image (l.cfg is complete,
     // settings applied); `last` stays what the user started.
     bool boot(const Launch& l, bool relaunch = false) {
+        if (l.kind == Launch::Kind::Lle && !relaunch && !bios_files_ready(l)) return false;   // asks first
         cancel_library_scan();   // the title's disc reads come first
         // A relaunch goes on recording: its guest time counts on from the
         // machine before (as xermu_capture counts it).
@@ -1883,7 +2059,7 @@ struct App {
         extra_boot_ids.clear();
         auto add = [&](const char* label, int id) { ui.extra_boots.push_back(label); extra_boot_ids.push_back(id); };
         if (!detected.xbe_path.empty()) { add("Dashboard (HLE)", EXTRA_DASH); add("Open XISO...", EXTRA_XISO); }
-        if (!detected.bios_path.empty()) add("BIOS (LLE)", EXTRA_BIOS);
+        add("BIOS (LLE)", EXTRA_BIOS);   // without a BIOS found: it asks for one (bios_files_ready)
         if (!detected.kernel_path.empty() && !detected.xbe_path.empty()) add("Dashboard (LLE kernel)", EXTRA_DASH_LLE);
     }
     void extra_boot(int index) {
@@ -2333,6 +2509,11 @@ struct App {
             break;
         }
         case DIALOG_PATCH_FOLDER: sp = {"Import game patches from a folder", nullptr, nullptr, {}}; break;
+        case int(DIALOG_BOOT_FILE) + frontend::kBootBios:
+        case int(DIALOG_BOOT_FILE) + frontend::kBootMcpxRom:
+        case int(DIALOG_BOOT_FILE) + frontend::kBootKey:
+            sp = {frontend::boot_role_name(kind - DIALOG_BOOT_FILE), "Binary files", "bin;rom", {"bin", "rom"}};
+            break;
         default: return;
         }
         if (!script_picks.empty()) {   // the scripted test answers the dialog
@@ -2374,6 +2555,11 @@ struct App {
         case DIALOG_EEPROM:
         case DIALOG_EEPROM_KEY:
             set_eeprom(path, kind == DIALOG_EEPROM_KEY);
+            break;
+        case int(DIALOG_BOOT_FILE) + frontend::kBootBios:
+        case int(DIALOG_BOOT_FILE) + frontend::kBootMcpxRom:
+        case int(DIALOG_BOOT_FILE) + frontend::kBootKey:
+            bios_file_chosen(kind - DIALOG_BOOT_FILE, path);
             break;
         case DIALOG_DVD:
             settings.dvd_path = path;
@@ -3515,6 +3701,7 @@ int main(int argc, char** argv) {
         frontend::draw_error(ui);
         frontend::draw_shortcuts(ui);
         frontend::draw_restart_confirm(ui);
+        frontend::draw_boot_files(ui);
         ImGui::Render();
 
         app.kbm_allowed = app.state == AppState::Running && !app.library_over_title && focused && !ui.rebind.active &&
@@ -3549,6 +3736,7 @@ int main(int argc, char** argv) {
         if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);
         if (act.browse_folder) app.request_pick(DIALOG_FOLDER);
         if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
+        app.bios_poll();
         if (act.quit || app.quit_requested) quit = true;
         if (act.fullscreen) want_fullscreen = true;
         if (act.pause) app.toggle_pause();

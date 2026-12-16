@@ -316,6 +316,9 @@ void tab_general(UiState& ui) {
                 "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
                 "--dvd on the command line overrides it.");
     setting_note(ui, "dvd");
+    if (ImGui::Checkbox("Use found BIOS files without asking", &s.use_found_bios_files)) ui.act.settings_changed = true;
+    help_marker("A BIOS start that lacks its BIOS, MCPX boot ROM or 2BL key looks for your copies in your "
+                "folders and other emulators' folders.  Off: it asks before using one it found.");
 
     {
         int pack = std::max(av_pack_index(s.av_pack), 0);
@@ -2076,6 +2079,85 @@ void draw_file_browser(UiState& ui) {
         b.refocus = true;
     }
     if (!open) { b.open = false; ui.focus_library = true; }
+}
+
+void draw_boot_files(UiState& ui) {
+    UiState::BootFilesView& v = ui.boot_files;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const ImVec2 mid(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f);
+    if (v.searching) {
+        ImGui::SetNextWindowPos(mid, ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.85f);
+        if (ImGui::Begin("##bootsearch", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                                                      ImGuiWindowFlags_NoNav))
+            ImGui::TextColored(kAccent, "Looking for your BIOS files...");
+        ImGui::End();
+    }
+    // A file the search found: ask once.
+    const char* ask_id = "##bootfound";
+    if (!v.ask.empty() && !ImGui::IsPopupOpen(ask_id)) ImGui::OpenPopup(ask_id);
+    ImGui::SetNextWindowPos(mid, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal(ask_id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        if (v.ask.empty()) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::TextColored(kAccent, "Found %s", v.ask.c_str());
+            ImGui::TextUnformatted("Use it?");
+            ImGui::Spacing();
+            if (ImGui::Button("Use it", ImVec2(px(110), 0)) || scripted("bootfound:Use")) ui.act.boot_found_yes = true;
+            ImGui::SameLine();
+            if (ImGui::Button("No", ImVec2(px(110), 0)) || scripted("bootfound:No") ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+                ui.act.boot_found_no = true;
+            if (ui.act.boot_found_yes || ui.act.boot_found_no) ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+    // The guided dialog: what is there, what is missing.
+    const char* id = "##bootfiles";
+    if (v.open && v.ask.empty() && !ui.browser.open && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    ImGui::SetNextWindowPos(mid, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
+    if (!v.open || ui.browser.open) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    ImGui::TextColored(kAccent, "Files for a BIOS start");
+    ImGui::PushTextWrapPos(px(520));
+    ImGui::TextUnformatted("Xermu includes no BIOS, boot ROM or key. Choose your own copies; "
+                           "they are copied into Xermu's BIOS folder.");
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (ImGui::BeginTable("##bootroles", 3, ImGuiTableFlags_SizingFixedFit)) {
+        for (int r = 0; r < 3; ++r) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(v.role_name[r].c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextColored(v.missing[r] ? kWarn : kAccent, "%s", v.status[r].c_str());
+            ImGui::TableNextColumn();
+            ImGui::PushID(r);
+            if (ImGui::SmallButton("Choose...")) ui.act.boot_files_pick = r;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!v.unsupported.empty()) ImGui::TextColored(kWarn, "%s is not supported yet.", v.unsupported.c_str());
+    ImGui::Spacing();
+    ImGui::BeginDisabled(!v.can_start);
+    if (ImGui::Button("Start", ImVec2(px(110), 0)) || (v.can_start && scripted("bootfiles:Start"))) ui.act.boot_files_start = true;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(px(110), 0)) || scripted("bootfiles:Cancel") ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        ui.act.boot_files_cancel = true;
+    if (ui.act.boot_files_start || ui.act.boot_files_cancel) {
+        v.open = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 } // namespace frontend
