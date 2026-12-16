@@ -832,7 +832,7 @@ shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
 // destination × (1 − beta), rounded: (s·b + d·(255 − b) + 127) / 255 with
 // the 8-bit beta; golden Image_blit ImgBlt_BLENDAND_* match all pixels).
 // The X8R8G8B8 formats write alpha 0 (Z8) or 255 (O8: X8R8G8B8_X8R8G8B8)
-// (ImgBlt_*_ZRGB / _XRGB).
+// (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0 (Z1) or 1 (X1) (Op_SRCCOPY).
 uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta) {
     uint v = s;
     if (op == 2u && bpp == 4u) {
@@ -843,6 +843,8 @@ uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta) {
             v |= ((sc * beta + dc * (255u - beta) + 127u) / 255u) << c;
         }
     }
+    if (fmt == 2u) v &= 0x7FFFu;
+    if (fmt == 3u) v |= 0x8000u;
     if (fmt == 6u) v &= 0x00FFFFFFu;
     if (fmt == 7u) v |= 0xFF000000u;
     return v;
