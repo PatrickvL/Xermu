@@ -837,6 +837,12 @@ int capture_main(int argc, char** argv) {
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
+    if (!sys.hw) {   // a relaunch that did not boot: no machine left to report on
+        printf("[capture] RESULT end=%s steps=%u images=%u relaunches=%u into=%s\n", end, step, images,
+               relaunch_count, relaunches.c_str());
+        fflush(stdout);
+        return 1;
+    }
     if (!captured_last) capture("_last");
     pusher_sync.lag_stop();   // (the render thread: its jobs are done, the counters below final)
 
