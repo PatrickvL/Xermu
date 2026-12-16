@@ -6,18 +6,18 @@
 org 0x1000
 
     ; ------------------------------------------------------------------
-    ; 1. Read IA32_MTRRCAP (MSR 0x2FF) — should report 8 variable ranges
+    ; 1. Read IA32_MTRRCAP (MSR 0xFE) — should report 8 variable ranges
     ; ------------------------------------------------------------------
-    mov ecx, 0x2FF
+    mov ecx, 0xFE
     rdmsr
     ; EAX should have VCNT=8 (bits 7:0) and FIX=1 (bit 8)
     and eax, 0x1FF          ; mask VCNT + FIX bit
     ASSERT_EQ eax, 0x108    ; 8 variable ranges, fixed-range support
 
     ; ------------------------------------------------------------------
-    ; 2. Write + read IA32_MTRR_DEF_TYPE (MSR 0xFE)
+    ; 2. Write + read IA32_MTRR_DEF_TYPE (MSR 0x2FF)
     ; ------------------------------------------------------------------
-    mov ecx, 0xFE
+    mov ecx, 0x2FF
     mov edx, 0
     mov eax, 0x00000C06     ; enable MTRR (bit 11) + fixed (bit 10) + WB default (6)
     wrmsr

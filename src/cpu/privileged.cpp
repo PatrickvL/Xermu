@@ -265,6 +265,8 @@ void Executor::handle_privileged() {
         case MSR_SYSENTER_CS:  val = ctx.sysenter_cs;  break;
         case MSR_SYSENTER_ESP: val = ctx.sysenter_esp; break;
         case MSR_SYSENTER_EIP: val = ctx.sysenter_eip; break;
+        case MSR_PERFCTR0: case MSR_PERFCTR1:       val = ctx.perfctr[msr - MSR_PERFCTR0]; break;
+        case MSR_PERFEVTSEL0: case MSR_PERFEVTSEL1: val = ctx.perfevtsel[msr - MSR_PERFEVTSEL0]; break;
         case MSR_TSC:
             val = read_tsc();
             break;
@@ -277,7 +279,7 @@ void Executor::handle_privileged() {
             break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     val = ctx.mtrr_def_type; break;
-        case MSR_MTRRCAP:           val = 0x0000000000000508ULL; break; // 8 VR, FIX, no WC
+        case MSR_MTRRCAP:           val = 0x0000000000000508ULL; break; // 8 VR, FIX, WC
         case MSR_MTRR_FIX64K:       val = ctx.mtrr_fix64k; break;
         case MSR_MTRR_FIX16K_80000: val = ctx.mtrr_fix16k[0]; break;
         case MSR_MTRR_FIX16K_A0000: val = ctx.mtrr_fix16k[1]; break;
@@ -305,6 +307,10 @@ void Executor::handle_privileged() {
         case MSR_SYSENTER_CS:  ctx.sysenter_cs  = (uint32_t)val; break;
         case MSR_SYSENTER_ESP: ctx.sysenter_esp = (uint32_t)val; break;
         case MSR_SYSENTER_EIP: ctx.sysenter_eip = (uint32_t)val; break;
+        case MSR_PERFCTR0: case MSR_PERFCTR1:
+            ctx.perfctr[msr - MSR_PERFCTR0] = uint64_t(int64_t(int32_t(uint32_t(val)))) & 0xFFFFFFFFFFull;
+            break;
+        case MSR_PERFEVTSEL0: case MSR_PERFEVTSEL1: ctx.perfevtsel[msr - MSR_PERFEVTSEL0] = (uint32_t)val; break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     ctx.mtrr_def_type = val; break;
         case MSR_MTRR_FIX64K:       ctx.mtrr_fix64k = val; break;
@@ -706,10 +712,10 @@ void Executor::handle_privileged() {
     }
 
     case ZYDIS_MNEMONIC_RDPMC: {
-        // RDPMC: read performance counter ECX into EDX:EAX.
-        // Xbox kernel initialises PMCs but doesn't depend on values.
-        ctx.gp[GP_EAX] = 0;
-        ctx.gp[GP_EDX] = 0;
+        // RDPMC: read performance counter ECX (0 or 1) into EDX:EAX.
+        const uint64_t v = ctx.gp[GP_ECX] < 2 ? ctx.perfctr[ctx.gp[GP_ECX]] : 0;
+        ctx.gp[GP_EAX] = (uint32_t)v;
+        ctx.gp[GP_EDX] = (uint32_t)(v >> 32);
         ctx.eip += insn.length;
         return;
     }

@@ -240,6 +240,39 @@ void test_fldcw_rdpmc(MemoryMode mode) {
     e->destroy();
 }
 
+// The P6 counter MSRs keep what is written: WRMSR sets bits 31:0 and bit 31
+// fills bits 39:32 (Linux's PMU probe writes one and reads it back); RDMSR
+// and RDPMC read the 40 bits.  The event selects keep all 32 bits.
+void test_perf_msrs(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0xB9, 0xC2, 0x00, 0x00, 0x00,                   // mov ecx, 0xC2 (PERFCTR1)
+        0xB8, 0xCD, 0xAB, 0x00, 0x80,                   // mov eax, 0x8000ABCD
+        0x31, 0xD2,                                     // xor edx, edx
+        0x0F, 0x30,                                     // wrmsr
+        0x31, 0xC0,                                     // xor eax, eax
+        0x0F, 0x32,                                     // rdmsr
+        0x89, 0xC3,                                     // mov ebx, eax
+        0x89, 0xD6,                                     // mov esi, edx
+        0xB9, 0x87, 0x01, 0x00, 0x00,                   // mov ecx, 0x187 (PERFEVTSEL1)
+        0xB8, 0x79, 0x00, 0x43, 0x00,                   // mov eax, 0x00430079
+        0x0F, 0x30,                                     // wrmsr
+        0x31, 0xC0,                                     // xor eax, eax
+        0x0F, 0x32,                                     // rdmsr
+        0x89, 0xC5,                                     // mov ebp, eax
+        0xB9, 0x01, 0x00, 0x00, 0x00,                   // mov ecx, 1
+        0x0F, 0x33,                                     // rdpmc
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const RunExit why = e->run(CODE, 100);
+    check(why == RunExit::halted && e->ctx.gp[GP_EBX] == 0x8000ABCDu && e->ctx.gp[GP_ESI] == 0xFF,
+          "PERFCTR1 reads back 0xFF8000ABCD");
+    check(e->ctx.gp[GP_EBP] == 0x00430079u, "PERFEVTSEL1 reads back");
+    check(e->ctx.gp[GP_EAX] == 0x8000ABCDu && e->ctx.gp[GP_EDX] == 0xFF, "RDPMC 1 reads PERFCTR1");
+    e->destroy();
+}
+
 struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
 
 void test_isa_filter() {
@@ -356,6 +389,7 @@ int main() {
         test_cr0_ts_keeps_traces(mode);
         test_fldcw_rdpmc(mode);
         test_maskmovq(mode);
+        test_perf_msrs(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

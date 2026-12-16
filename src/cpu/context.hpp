@@ -91,6 +91,11 @@ inline constexpr uint32_t MSR_TSC              = 0x10;
 // EBL_CR_POWERON: bits 25:22 and 27 give the core/bus ratio (the Pentium III
 // power-on configuration; nxdk's QueryPerformanceFrequency decodes it).
 inline constexpr uint32_t MSR_EBL_CR_POWERON   = 0x2A;
+// P6 performance monitoring: two 40-bit counters and their event selects.
+inline constexpr uint32_t MSR_PERFCTR0         = 0xC1;
+inline constexpr uint32_t MSR_PERFCTR1         = 0xC2;
+inline constexpr uint32_t MSR_PERFEVTSEL0      = 0x186;
+inline constexpr uint32_t MSR_PERFEVTSEL1      = 0x187;
 inline constexpr uint32_t MSR_SYSENTER_CS      = 0x174;
 inline constexpr uint32_t MSR_SYSENTER_ESP     = 0x175;
 inline constexpr uint32_t MSR_SYSENTER_EIP     = 0x176;
@@ -101,8 +106,8 @@ inline constexpr uint32_t MSR_MTRR_FIX16K_80000 = 0x258;
 inline constexpr uint32_t MSR_MTRR_FIX16K_A0000 = 0x259;
 inline constexpr uint32_t MSR_MTRR_FIX4K_BASE  = 0x268;
 inline constexpr uint32_t MSR_MTRR_FIX4K_END   = 0x26F;
-inline constexpr uint32_t MSR_MTRR_DEF_TYPE    = 0xFE;
-inline constexpr uint32_t MSR_MTRRCAP          = 0x2FF;
+inline constexpr uint32_t MSR_MTRRCAP          = 0xFE;    // IA32_MTRRCAP (SDM Vol. 4)
+inline constexpr uint32_t MSR_MTRR_DEF_TYPE    = 0x2FF;   // IA32_MTRR_DEF_TYPE
 
 // Host reserved registers during trace execution:
 //   R12 = fastmem_base   (uint8_t* to guest PA 0)
@@ -170,6 +175,7 @@ struct alignas(16) GuestContext {
     uint64_t  mtrr_fix16k[2]   = {};  // MSR_MTRR_FIX16K_80000, _A0000
     uint64_t  mtrr_fix4k[8]    = {};  // MSR_MTRR_FIX4K_BASE–END
     uint64_t  mtrr_def_type    = 0x00000006; // MSR_MTRR_DEF_TYPE (default = WB)
+
 
     // Debug registers (DR0–DR3 = breakpoint addresses, DR6 = status, DR7 = control)
     uint32_t  dr[8] = {};  // DR0–DR7
@@ -310,6 +316,12 @@ struct alignas(16) GuestContext {
 
     // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
     CpuStats* stats = nullptr;
+
+    // P6 performance-monitoring MSRs.  They hold what is written (a counter:
+    // 40 bits, WRMSR sets bits 31:0 and sign-extends bit 31 into 39:32);
+    // counting events is not modelled.
+    uint64_t  perfctr[2]       = {};  // MSR_PERFCTR0, MSR_PERFCTR1
+    uint32_t  perfevtsel[2]    = {};  // MSR_PERFEVTSEL0, MSR_PERFEVTSEL1
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);
