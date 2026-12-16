@@ -135,7 +135,8 @@ int main() {
     // two pages that are not adjacent in RAM takes each part from its own
     // page; an unmapped page floats.  In fastmem, a range mapped into the
     // window (host_map_user) is reached directly, and a page that code runs
-    // from is taken off the window again (unhost_code_page).
+    // from is taken off the window again (unhost_code_page), the rest of its
+    // mapping kept.
     for (int variant = 0; variant < 3; ++variant) {
         const MemoryMode mode = variant == 1 ? MemoryMode::handlers : MemoryMode::fastmem;
         auto exec = make_test_executor();
@@ -203,7 +204,12 @@ int main() {
             const uint8_t c3[] = { 0xB8, 0x99, 0x00, 0x00, 0x00, 0xF4 };   // mov eax, 0x99 / hlt
             memcpy(exec->phys + 0x28000, c3, sizeof c3);
             exec->run(0x40028000u, 1000);
-            ok = ok && exec->ctx.gp[GP_EAX] == 0x99u && exec->user_host_maps_.empty();
+            // Only the code page leaves the window; the rest of its mapping
+            // stays where the window maps 4 KB pages.
+            const bool small_g = exec->user_host_granule() == 0x1000;
+            ok = ok && exec->ctx.gp[GP_EAX] == 0x99u && exec->user_host_view(0x28000) == 0 &&
+                 exec->user_host_view(0x29000) == (small_g ? 0x40029000u : 0) &&
+                 exec->user_host_maps_.size() == (small_g ? 2u : 0u);
         }
         std::printf("  %-9s user range%s %s\n", mode == MemoryMode::fastmem ? "fastmem" : "handlers",
                     variant == 2 ? " (window)" : "", ok ? "ok" : "FAIL");
