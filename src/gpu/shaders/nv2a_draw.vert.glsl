@@ -524,7 +524,9 @@ void main() {
         // (6.3; 64 pixels and more draw 1 pixel wide: Line_width 0064.x and
         // FFFFFFFF are thin, 0063.7 is not.)
         uint lw = vs_read(NV097_SET_LINE_WIDTH);
-        float width = lw >= 0x200u ? 1.0 : max(float(lw) / 8.0, 1.0);
+        // Width 0 draws nothing (Line_width Line_0000.0, ZPass_pixel_count
+        // ZPassLineWidth-0x0000: no pixel counted); 1/8 .. 7/8 draw 1 wide.
+        float width = lw >= 0x200u ? 1.0 : lw == 0u ? 0.0 : max(float(lw) / 8.0, 1.0);
         // Diagonal lines are wider: the half width is (w / 2) (max + min / 2)
         // / length of the segment's |dx|, |dy| (an approximate length over
         // the exact one).  Line_width pages: 9.5 / 21 / 45 degree edges
@@ -543,7 +545,7 @@ void main() {
         // vertical line at offset k stores what a horizontal one stores at
         // k + 1/8).
         bool smooth_line = !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
-        float k = smooth_line ? 2.0 : 0.0;
+        float k = smooth_line && width > 0.0 ? 2.0 : 0.0;
         screen.xy += nrm * (corner.y - 0.5) * (width + k);
         // Ties: an edge on a pixel centre covers it on the right, not the
         // left (Line_width 0003.0 / 0005.0: a vertical line at x = 160.0
