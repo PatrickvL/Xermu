@@ -346,9 +346,11 @@ CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlo
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 CONST uint CARRY_OUTPUTS      = 1u << 5;
-CONST uint IMMEDIATE_DW       = 0x110000 / 4;   // [4096][16] vec4
-CONST uint MAX_IMMEDIATE      = 4096;
+CONST uint IMMEDIATE_DW       = 0x110000 / 4;   // [3840][16] vec4
 CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
+// (The immediate vertices end where the scratch starts: 4096 of them ran
+// 256 into it.)
+CONST uint MAX_IMMEDIATE      = (SCRATCH_DW - IMMEDIATE_DW) / 64u;
 CONST uint MAX_SCRATCH        = 1u << 20;
 CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 
