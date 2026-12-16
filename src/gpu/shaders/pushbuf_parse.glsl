@@ -1316,9 +1316,20 @@ void immediate_vertex_now() {
     }
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
-        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n)
-        gpu.data[CTL_PENDING_COUNT] += 1u;
-    else
+        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n) {
+        uint c = gpu.data[CTL_PENDING_COUNT] + 1u;
+        gpu.data[CTL_PENDING_COUNT] = c;
+        // A list primitive longer than the immediate records (hardware takes
+        // tens of thousands of vertices: High_vertex_count inlinebuffers,
+        // 34952 quad vertices) is drawn in parts: where the records run out
+        // at a whole primitive, the vertices so far are drawn and the batch
+        // ends (batch_end_reason()); the next one starts the records over.
+        // (Strips, fans and loops would need their last vertices carried:
+        // they still stop at the end of the records.)
+        uint prim = pg_read(NV097_SET_BEGIN_END);
+        uint per = prim == 1u ? 1u : prim == 2u ? 2u : prim == 5u ? 3u : prim == 8u ? 4u : 0u;
+        if (per != 0u && n + 1u + per > MAX_IMMEDIATE && c % per == 0u) g_flush_req = true;
+    } else
         start_pending(KIND_IMMEDIATE, n, 1u);
 }
 
@@ -2048,6 +2059,10 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     }
     // (BEGIN_PATCH0 opens the evaluator's primitive, at most 16 x 16 x 6
     // immediate vertices, and 16 x 6 per transition: see "The evaluator".)
+    // An open primitive drawn so far because the immediate records ran out
+    // (immediate_vertex_now()): the next batch takes its other vertices.
+    if (pg_read(NV097_SET_BEGIN_END) != 0u && gpu.data[CTL_PENDING_KIND] == KIND_NONE &&
+        gpu.data[CTL_IMM_COUNT] + 4u > MAX_IMMEDIATE) return BE_LIMITS;
     if ((method == NV097_SET_BEGIN_END && d != 0u) || method == NV097_SET_BEGIN_PATCH0) {
         if (!g_samples_known) {
             if (samples_batch_surface()) return BE_SAMPLES;
