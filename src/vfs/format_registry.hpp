@@ -117,19 +117,17 @@ bool extension_has(std::string_view ext, uint32_t caps);
 
 // The plain image in `file` when its header names a volume wrapper (`file`
 // itself otherwise; `wrapped` says which).  Null with `err` when the
-// wrapper finds it damaged.
+// wrapper finds it damaged.  A plain image split into parts reads as one:
+// `file`, then what `parts` opens for 2, 3, ... up to the first it has not.
 FilePtr open_image(FilePtr file, const PartOpener& parts, std::string& err, bool* wrapped = nullptr);
 
 // Split images: "Game.1.cci" -> ("Game", 1, ".cci") when the extension's
 // format has FORMAT_CAP_SPLIT_PARTS.  False for any other name.
 bool split_part_name(std::string_view path, std::string& stem, int& part, std::string& ext);
 
-// "Game.2.cci", "Game.3.cso", ...: a part that only continues the image of
-// part 1, left out of listings.
-inline bool is_later_split_part(std::string_view path) {
-    std::string stem, ext;
-    int part = 0;
-    return split_part_name(path, stem, part, ext) && part > 1;
-}
+// "Game.2.iso" -> "Game.1.iso": the part 1 whose image a later part only
+// continues (left out of listings when part 1 is there; otherwise it is an
+// image of its own, "Game v1.2.iso").  "" for part 1 and any other name.
+std::string split_first_part(std::string_view path);
 
 } // namespace vfs

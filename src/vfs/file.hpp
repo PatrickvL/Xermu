@@ -142,4 +142,32 @@ private:
     uint64_t off_, size_;
 };
 
+// Files one after another, read as one (the parts of a split disc image).
+class ConcatFile final : public File {
+public:
+    explicit ConcatFile(std::vector<FilePtr> parts) : parts_(std::move(parts)) {
+        for (const FilePtr& p : parts_) ends_.push_back(size_ += p->size());
+    }
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        size_t done = 0;
+        auto* out = static_cast<uint8_t*>(buf);
+        // The first part that ends past `off`.
+        size_t i = size_t(std::upper_bound(ends_.begin(), ends_.end(), off) - ends_.begin());
+        for (; done < len && i < parts_.size(); ++i) {
+            const uint64_t begin = ends_[i] - parts_[i]->size();
+            const size_t want = (size_t)std::min<uint64_t>(len - done, ends_[i] - (off + done));
+            const size_t got = parts_[i]->read(off + done - begin, out + done, want);
+            done += got;
+            if (got < want) break;
+        }
+        return done;
+    }
+
+private:
+    std::vector<FilePtr> parts_;
+    std::vector<uint64_t> ends_;   // where each part ends
+    uint64_t size_ = 0;
+};
+
 } // namespace vfs

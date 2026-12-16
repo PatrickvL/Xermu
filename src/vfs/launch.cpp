@@ -67,10 +67,15 @@ void find_in(const std::string& archive, int depth, Access access, bool listing,
         }
     }
     // Each file goes to the first rule that takes it (the probe opens it).
+    // A later part of a split image beside its part 1 is no title: part 1 is.
+    auto continues = [&](const std::string& rel) {
+        const std::string first = split_first_part(rel);
+        return !first.empty() && std::any_of(tree.begin(), tree.end(), [&](const TreeEntry& o) { return o.rel == first; });
+    };
     std::vector<size_t> rule_of(tree.size(), rules.size());
     for (size_t i = 0; i < tree.size(); ++i) {
         const TreeEntry& t = tree[i];
-        if (t.dir || is_later_split_part(t.rel)) continue;
+        if (t.dir || continues(t.rel)) continue;
         FilePtr f;
         bool opened = false;
         for (size_t r = 0; r < rules.size() && rule_of[i] == rules.size(); ++r) {

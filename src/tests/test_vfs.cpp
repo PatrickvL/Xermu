@@ -680,8 +680,9 @@ int main() {
         std::string stem, ext;
         int part = 0;
         check(vfs::split_part_name("/g/Game.2.CCI", stem, part, ext) && stem == "/g/Game" && part == 2 && ext == ".CCI" &&
-              !vfs::split_part_name("/g/Game.cci", stem, part, ext) && !vfs::split_part_name("/g/Game.2.iso", stem, part, ext) &&
-              vfs::is_later_split_part("a.3.cso") && !vfs::is_later_split_part("a.1.cso"), "split part names");
+              !vfs::split_part_name("/g/Game.cci", stem, part, ext) && !vfs::split_part_name("/g/Game.2.zip", stem, part, ext) &&
+              vfs::split_first_part("a.3.cso") == "a.1.cso" && vfs::split_first_part("a.1.cso").empty() &&
+              vfs::split_first_part("Game v1.iso").empty(), "split part names");
 
         // On the host, through open_disc: part 2 opens the whole image.
         const fs::path cdir = dir / "cci";
@@ -694,6 +695,41 @@ int main() {
               reads_back(d.image, expected_image(seeds)), "open_disc: a split CCI from either part");
         check(systems::xbox::media::open_disc(str(cdir / "Single.cso"), d, err) && reads_back(d.image, expected_image(cseeds)), "open_disc: a CSO");
         check(vfs::is_image_extension(".cci") && vfs::is_image_extension(".CSO"), "CCI and CSO count as disc images");
+    }
+
+    std::printf("split ISO images\n");
+    {
+        // An XISO split in three (as dumps are at FATX's 4 GiB file limit),
+        // the cuts off sector boundaries.
+        std::string err;
+        const vfs::FilePtr img = systems::xbox::media::build_xdvdfs_from_host(str(dir / "Game"), err);
+        std::vector<uint8_t> iso(img ? img->size() : 0);
+        if (img) img->read(0, iso.data(), iso.size());
+        const size_t cut1 = 70001, cut2 = iso.size() - 3000;
+        const fs::path sdir = dir / "split";
+        fs::create_directories(sdir);
+        write_file(sdir / "Game.1.iso", {iso.begin(), iso.begin() + ptrdiff_t(cut1)});
+        write_file(sdir / "Game.2.iso", {iso.begin() + ptrdiff_t(cut1), iso.begin() + ptrdiff_t(cut2)});
+        write_file(sdir / "Game.3.iso", {iso.begin() + ptrdiff_t(cut2), iso.end()});
+        systems::xbox::media::Disc d;
+        check(img && systems::xbox::media::open_disc(str(sdir / "Game.3.iso"), d, err) && d.source == str(sdir / "Game.1.iso") &&
+              d.xdvdfs && same_all(d.image, iso), "open_disc: a split XISO from any part, read as one");
+        check(d.image && same_at(*d.image, iso, cut1 - 100, 200) && same_at(*d.image, iso, cut2 - 5, 3005), "reads across the cuts");
+        // A lone ISO whose name looks like a part: an image of its own.
+        write_file(sdir / "Solo v1.2.iso", iso);
+        check(systems::xbox::media::open_disc(str(sdir / "Solo v1.2.iso"), d, err) && d.source == str(sdir / "Solo v1.2.iso") &&
+              same_all(d.image, iso), "a lone \"v1.2.iso\": itself");
+        write_file(sdir / "Lone.1.iso", iso);
+        check(systems::xbox::media::open_disc(str(sdir / "Lone.1.iso"), d, err) && same_all(d.image, iso), "a lone part 1: itself");
+        // In an archive: part 1 is the title, a lone later part one too.
+        Members m;
+        m.add("Game.1.iso", {iso.begin(), iso.begin() + ptrdiff_t(cut1)}).add("Game.2.iso", {iso.begin() + ptrdiff_t(cut1), iso.end()})
+         .add("Other.2.xiso", iso);
+        const fs::path arc = dir / "split.zip";
+        check(write_archive(arc, Kind::Zip, m.v), "a zip with a split XISO and a lone part 2");
+        check(vfs::find_launch_files(str(arc)) == std::vector<std::string>{str(arc) + "!/Game.1.iso", str(arc) + "!/Other.2.xiso"},
+              "find_launch_files: part 1 stands for its image; a lone part 2 for itself");
+        check(systems::xbox::media::open_disc(str(arc), d, err) && d.xdvdfs && same_all(d.image, iso), "open_disc: the split XISO in it");
     }
 
     fs::remove_all(dir, ec);

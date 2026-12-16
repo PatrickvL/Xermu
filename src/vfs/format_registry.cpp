@@ -16,7 +16,8 @@ FormatRegistry& FormatRegistry::instance() {
         FormatRegistry reg;
         // A plain disc image, read as it is (a system finds its filesystem in it).
         static const char* const iso[] = {".iso", nullptr};
-        static const format_descriptor_t plain = {"ISO", "Disc image (ISO), read as it is", iso, FORMAT_CAP_VOLUME};
+        static const format_descriptor_t plain = {"ISO", "Disc image (ISO), read as it is", iso,
+                                                  FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS};
         reg.register_format(&plain);
         register_archive_formats(reg);
         return reg;
@@ -84,7 +85,11 @@ FilePtr open_image(FilePtr file, const PartOpener& parts, std::string& err, bool
     uint8_t head[FormatRegistry::HEAD_BYTES] = {};
     const size_t n = file->read(0, head, sizeof head);
     const format_descriptor_t* f = FormatRegistry::instance().identify(head, n, file->size(), nullptr);
-    if (!f || !f->open) return file;
+    if (!f || !f->open) {
+        std::vector<FilePtr> all{std::move(file)};
+        for (FilePtr p; parts && (p = parts(int(all.size()) + 1));) all.push_back(std::move(p));
+        return all.size() == 1 ? all[0] : std::make_shared<ConcatFile>(std::move(all));
+    }
     if (wrapped) *wrapped = true;
     return f->open(std::move(file), parts, err);
 }
@@ -101,6 +106,12 @@ bool split_part_name(std::string_view path, std::string& stem, int& part, std::s
     stem = std::string(path.substr(0, d - 1));
     ext = std::string(path.substr(dot));
     return true;
+}
+
+std::string split_first_part(std::string_view path) {
+    std::string stem, ext;
+    int part = 0;
+    return split_part_name(path, stem, part, ext) && part > 1 ? stem + ".1" + ext : std::string();
 }
 
 } // namespace vfs

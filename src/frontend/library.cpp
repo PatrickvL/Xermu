@@ -31,10 +31,11 @@ std::string lowered(std::string_view s) {
 
 bool has_xbe_ext(const fs::path& p) { return lowered(path_to_utf8(p.extension())) == ".xbe"; }
 // A disc image (.iso, .xiso, .cci, .cso), except the later parts of a split
-// CCI/CSO image ("Game.2.cci"): part 1 stands for the whole image.
+// image ("Game.2.iso") beside its part 1, which stands for the whole image.
 bool has_xiso_ext(const fs::path& p) {
-    const std::string name = path_to_utf8(p.filename());
-    return vfs::is_image_extension(vfs::extension(name)) && !vfs::is_later_split_part(name);
+    const std::string path = path_to_utf8(p), first = vfs::split_first_part(path);
+    std::error_code ec;
+    return vfs::is_image_extension(vfs::extension(path)) && (first.empty() || !fs::exists(path_from_utf8(first), ec));
 }
 
 // Archive results kept between runs (vfs::cache_dir()/library.tsv), keyed

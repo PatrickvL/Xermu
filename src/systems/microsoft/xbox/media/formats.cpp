@@ -25,7 +25,7 @@ constexpr uint32_t kWrapper = FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS;
 
 // In this order after the VFS's own (".iso" first): the file dialogs list
 // the disc images as .iso, .xiso, .cci, .cso.
-const format_descriptor_t kXiso = {"XISO", "XDVDFS image (an Xbox game partition alone)", kXisoExt, FORMAT_CAP_VOLUME};
+const format_descriptor_t kXiso = {"XISO", "XDVDFS image (an Xbox game partition alone)", kXisoExt, kWrapper};
 const format_descriptor_t kCci = {"CCI", "Compressed Xbox disc image (CCI, LZ4)", kCciExt, kWrapper, identify_cci, open_cci};
 const format_descriptor_t kCso = {"CSO", "Compressed Xbox disc image (CSO, LZ4)", kCsoExt, kWrapper, identify_cso, open_cso};
 const format_descriptor_t kXbe = {"XBE", "Xbox executable", kXbeExt, FORMAT_CAP_LOADABLE, identify_xbe};
