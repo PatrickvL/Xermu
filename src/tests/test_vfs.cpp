@@ -167,6 +167,32 @@ std::vector<std::vector<uint8_t>> make_cso(const std::vector<int>& seeds, const 
     for (size_t i = 0; i <= n; ++i) put32(h, 24 + i * 4, index[i]);
     return parts;
 }
+// An uncompressed CHD v5 of `data` (chdman's layout: the 124-byte header,
+// then the map, one big-endian u32 per hunk: its offset / hunk size, then
+// the hunks).  All-zero hunks get map entry 0, which reads as zeros.
+std::vector<uint8_t> make_chd(const std::vector<uint8_t>& data, uint32_t hunk) {
+    auto be = [](std::vector<uint8_t>& v, size_t at, uint64_t x, int n) { for (int i = 0; i < n; ++i) v[at + i] = uint8_t(x >> (8 * (n - 1 - i))); };
+    const uint32_t hunks = uint32_t((data.size() + hunk - 1) / hunk);
+    const uint64_t first = (124 + 4ull * hunks + hunk - 1) / hunk;   // the first hunk's offset / hunk size
+    std::vector<uint8_t> v(124 + 4ull * hunks);
+    std::memcpy(v.data(), "MComprHD", 8);
+    be(v, 8, 124, 4);
+    be(v, 12, 5, 4);
+    be(v, 32, data.size(), 8);
+    be(v, 40, 124, 8);
+    be(v, 56, hunk, 4);
+    be(v, 60, 2048, 4);
+    v.resize(first * hunk);
+    for (uint32_t i = 0, stored = 0; i < hunks; ++i) {
+        std::vector<uint8_t> h(hunk);
+        std::memcpy(h.data(), data.data() + uint64_t(i) * hunk, std::min<size_t>(hunk, data.size() - uint64_t(i) * hunk));
+        if (std::all_of(h.begin(), h.end(), [](uint8_t c) { return c == 0; })) continue;
+        be(v, 124 + 4ull * i, first + stored++, 4);
+        v.insert(v.end(), h.begin(), h.end());
+    }
+    return v;
+}
+
 std::vector<uint8_t> expected_image(const std::vector<int>& seeds) {
     std::vector<uint8_t> v;
     for (int s : seeds) { const std::vector<uint8_t> b = image_block(s); v.insert(v.end(), b.begin(), b.end()); }
@@ -580,7 +606,7 @@ int main() {
         const std::vector<std::string> archives = {".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz", ".txz",
                                                    ".tar.xz", ".tar.lzma", ".gz", ".xz", ".lzma", ".cab"};
         check(vfs::archive_extensions() == archives, "archive extensions: as before, in order");
-        const std::vector<std::string> dialog = {"iso", "xiso", "cci", "cso", "zip", "7z", "rar", "tar",
+        const std::vector<std::string> dialog = {"iso", "chd", "xiso", "cci", "cso", "zip", "7z", "rar", "tar",
                                                  "tgz", "txz", "gz", "xz", "lzma", "cab"};
         check(vfs::dialog_extensions({vfs::FORMAT_CAP_VOLUME, vfs::FORMAT_CAP_CONTAINER}) == dialog &&
               vfs::dialog_extensions({vfs::FORMAT_CAP_LOADABLE}) == std::vector<std::string>{"xbe"},
@@ -602,10 +628,10 @@ int main() {
             for (const char* const* e = f->extensions; e && *e; ++e) described &= reg.find_by_extension(*e) == f;
             if (f->capabilities & vfs::FORMAT_CAP_VOLUME) described &= (f->identify == nullptr) == (f->open == nullptr);
         }
-        check(names == 13 && described, "every format is named, described and found by its extensions");
+        check(names == 14 && described, "every format is named, described and found by its extensions");
         check(vfs::extension_has(".ZIP", vfs::FORMAT_CAP_INDEPENDENT_MEMBERS) && vfs::extension_has(".gz", vfs::FORMAT_CAP_RAW_STREAM) &&
               !vfs::extension_has(".tar.gz", vfs::FORMAT_CAP_RAW_STREAM), "archive properties: zip members apart, lone streams");
-        check(reg.get_file_dialog_filter(vfs::FORMAT_CAP_VOLUME) == ".iso,.xiso,.cci,.cso", "the file-dialog filter of the images");
+        check(reg.get_file_dialog_filter(vfs::FORMAT_CAP_VOLUME) == ".iso,.chd,.xiso,.cci,.cso", "the file-dialog filter of the images");
         const uint8_t plain[16] = {'M', 'I', 'C', 'R'};
         std::string err;
         bool wrapped = true;
@@ -730,6 +756,32 @@ int main() {
         check(vfs::find_launch_files(str(arc)) == std::vector<std::string>{str(arc) + "!/Game.1.iso", str(arc) + "!/Other.2.xiso"},
               "find_launch_files: part 1 stands for its image; a lone part 2 for itself");
         check(systems::xbox::media::open_disc(str(arc), d, err) && d.xdvdfs && same_all(d.image, iso), "open_disc: the split XISO in it");
+    }
+
+    std::printf("CHD images\n");
+    {
+        std::string err;
+        const vfs::FilePtr img = systems::xbox::media::build_xdvdfs_from_host(str(dir / "Game"), err);
+        std::vector<uint8_t> iso(img ? img->size() : 0);
+        if (img) img->read(0, iso.data(), iso.size());
+        const std::vector<uint8_t> chd = make_chd(iso, 8192);
+        bool wrapped = false;
+        const vfs::FilePtr plain = vfs::open_image(std::make_shared<vfs::MemFile>(chd), nullptr, err, &wrapped);
+        check(img && wrapped && same_all(plain, iso) && same_at(*plain, iso, 8192 - 10, 30) && chd.size() < iso.size(),
+              "CHD: an uncompressed v5 image reads back, zero hunks too");
+        std::vector<uint8_t> cut(chd.begin(), chd.begin() + 100);
+        check(!vfs::open_image(std::make_shared<vfs::MemFile>(cut), nullptr, err) && err.find("CHD") == 0, "CHD: a truncated one is refused");
+        const fs::path cdir = dir / "chd";
+        fs::create_directories(cdir);
+        write_file(cdir / "Game.chd", chd);
+        systems::xbox::media::Disc d;
+        check(systems::xbox::media::open_disc(str(cdir / "Game.chd"), d, err) && d.xdvdfs && same_all(d.image, iso), "open_disc: an XISO in a CHD");
+        Members m;
+        m.add("a_pc.iso", data(40 * 2048, 5)).add("Game.chd", chd);
+        const fs::path arc = dir / "chd.zip";
+        check(write_archive(arc, Kind::Zip, m.v) &&
+              vfs::find_launch_files(str(arc)) == std::vector<std::string>{str(arc) + "!/Game.chd", str(arc) + "!/a_pc.iso"},
+              "find_launch_files: an XDVDFS CHD with the XDVDFS images");
     }
 
     fs::remove_all(dir, ec);

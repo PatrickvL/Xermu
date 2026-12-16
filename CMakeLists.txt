@@ -455,9 +455,9 @@ endfunction()
 include(cmake/archive_deps.cmake)
 add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp
             src/vfs/compressed_image.cpp src/vfs/format_registry.cpp
-            src/vfs/launch.cpp)
+            src/vfs/launch.cpp src/vfs/chd_image.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
-target_link_libraries(xermu_vfs PRIVATE xermu_libarchive)
+target_link_libraries(xermu_vfs PRIVATE xermu_libarchive chdr-static)
 if(NOT WIN32)
     target_link_libraries(xermu_vfs PUBLIC Threads::Threads)
 endif()

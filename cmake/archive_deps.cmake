@@ -1,6 +1,7 @@
 # ---------------------------------------------------------------------------
 # Archive readers for the VFS (src/vfs): libarchive with zlib (zip deflate,
-# gzip) and liblzma (7z LZMA/LZMA2, xz).  All three are static and built
+# gzip) and liblzma (7z LZMA/LZMA2, xz), and libchdr (CHD images, with its
+# own bundled LZMA SDK, miniz, zstd and dr_flac).  All are static and built
 # from source, outside the default target and the install, so that every
 # platform reads the same formats without system packages.
 # ---------------------------------------------------------------------------
@@ -81,6 +82,16 @@ FetchContent_Declare(libarchive
     ${_xermu_exclude}
 )
 xermu_fetch_excluded(libarchive)
+
+# libchdr (BSD-3): reads CHD images; its codecs come bundled.
+set(CHDR_WANT_TESTS OFF CACHE BOOL "" FORCE)
+set(INSTALL_STATIC_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(libchdr
+    GIT_REPOSITORY https://github.com/rtissera/libchdr.git
+    GIT_TAG        72db197125ab29f1ef3bec4066884ec0e10851c8
+    ${_xermu_exclude}
+)
+xermu_fetch_excluded(libchdr)
 
 set(BUILD_TESTING ${_xermu_saved_build_testing})
 set(BUILD_SHARED_LIBS ${_xermu_saved_shared})

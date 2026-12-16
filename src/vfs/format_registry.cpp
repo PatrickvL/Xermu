@@ -2,6 +2,7 @@
 // (format_registry.hpp; after cermu's src/core/formats/format_registry.cpp).
 #include "vfs/format_registry.hpp"
 #include "vfs/archive.hpp"
+#include "vfs/chd_image.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -18,7 +19,11 @@ FormatRegistry& FormatRegistry::instance() {
         static const char* const iso[] = {".iso", nullptr};
         static const format_descriptor_t plain = {"ISO", "Disc image (ISO), read as it is", iso,
                                                   FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS};
+        static const char* const chd[] = {".chd", nullptr};
+        static const format_descriptor_t chd_image = {"CHD", "CHD image (compressed hunks of data)", chd, FORMAT_CAP_VOLUME,
+                                                      identify_chd, open_chd};
         reg.register_format(&plain);
+        reg.register_format(&chd_image);
         register_archive_formats(reg);
         return reg;
     }();

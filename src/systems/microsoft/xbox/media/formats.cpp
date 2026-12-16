@@ -30,14 +30,19 @@ const format_descriptor_t kCci = {"CCI", "Compressed Xbox disc image (CCI, LZ4)"
 const format_descriptor_t kCso = {"CSO", "Compressed Xbox disc image (CSO, LZ4)", kCsoExt, kWrapper, identify_cso, open_cso};
 const format_descriptor_t kXbe = {"XBE", "Xbox executable", kXbeExt, FORMAT_CAP_LOADABLE, identify_xbe};
 
-// An XDVDFS disc: CCI or CSO (Xbox formats, whatever they hold), or an
-// XDVDFS volume in one of the disc layouts.
+// An XDVDFS disc: CCI or CSO (Xbox formats, whatever they hold, listed
+// without decoding), or an XDVDFS volume in one of the disc layouts, in
+// the image as it is or in the one another wrapper (CHD) holds.
 bool xdvdfs_disc(const File& f) {
     uint8_t head[FormatRegistry::HEAD_BYTES] = {};
     const size_t n = f.read(0, head, sizeof head);
     const format_descriptor_t* wrapper = FormatRegistry::instance().identify(head, n, f.size(), nullptr);
+    if (wrapper == &kCci || wrapper == &kCso) return true;
     uint64_t base;
-    return wrapper == &kCci || wrapper == &kCso || find_xdvdfs(f, base);
+    if (!wrapper || !wrapper->open) return find_xdvdfs(f, base);
+    std::string err;
+    const FilePtr plain = wrapper->open(FilePtr(&f, [](const File*) {}), nullptr, err);
+    return plain && find_xdvdfs(*plain, base);
 }
 
 // The titles in an archive, in this order: the archive's own folder if it
