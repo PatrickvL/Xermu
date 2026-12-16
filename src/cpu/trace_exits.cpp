@@ -54,8 +54,8 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
                 return;
             }
         }
-        // Far JMP (JMP ptr16:32): use offset portion as target EIP.
-        // Segment changes are ignored (flat 32-bit model on Xbox).
+        // Far JMP (JMP ptr16:32): the trace builder sends it to the run
+        // loop, which loads CS; here only the offset counts (flat model).
         if (op.type == ZYDIS_OPERAND_TYPE_POINTER) {
             emit_epilog_static(e, (uint32_t)op.ptr.offset);
             return;

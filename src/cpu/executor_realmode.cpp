@@ -139,7 +139,8 @@ bool Executor::interpret_real_mode_boot() {
                 sel = fetch_word(pa + 3);
             }
             // Switch to protected mode: set EIP, we're done with real mode.
-            ctx.eip = target;
+            ctx.eip    = target;
+            ctx.cs_sel = sel;
             ctx.cr0 |= 1; // ensure PE=1
             xlog::print(xlog::Level::info, "[boot16] Far JMP to %04X:%08X - entering protected mode\n", sel, target);
             return true;

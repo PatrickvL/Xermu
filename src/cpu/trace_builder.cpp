@@ -466,6 +466,18 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         // Look up the instruction's class via O(1) dispatch table
         InsnClassFlags icf = lookup_flags(insn.mnemonic);
 
+        // ---- Far JMP ptr16:32: the run loop loads CS (a pushed CS, an
+        //      interrupt frame's, carries the selector) ----
+        if (insn.mnemonic == ZYDIS_MNEMONIC_JMP && ops[0].type == ZYDIS_OPERAND_TYPE_POINTER) {
+            emit_save_all_gp(e);
+            emit_save_eflags(e);
+            emit_write_next_eip_imm(e, guest_pc);
+            emit_stop_exit(e, StopReason::privileged);
+            x64::ret(e);
+            done_flag = true;
+            goto advance;
+        }
+
         // ---- JMP/CALL the trace continues through ----
         if (follow && followed < MAX_FOLLOWED) {
             if (uint32_t target = follow_target(insn, ops, guest_pc, guest_eip, code_len, hooks)) {

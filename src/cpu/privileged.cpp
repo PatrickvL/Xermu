@@ -1158,6 +1158,17 @@ void Executor::handle_privileged() {
     // clean-copied by the JIT.  In Xbox flat mode the segment value is
     // irrelevant; just load the 32-bit offset into the register and
     // store the 16-bit segment selector into ES/DS.
+    // Far JMP ptr16:32 (the trace builder routes only this form here).
+    case ZYDIS_MNEMONIC_JMP:
+        if (ops[0].type == ZYDIS_OPERAND_TYPE_POINTER) {
+            ctx.cs_sel = ops[0].ptr.segment;
+            ctx.eip    = uint32_t(ops[0].ptr.offset);
+        } else {
+            xlog::print(xlog::Level::error, "[exec] unexpected JMP form at EIP=%08X\n", ctx.eip);
+            ctx.halted = true;
+        }
+        return;
+
     // PUSH/POP sreg (the trace builder routes only these forms here).
     case ZYDIS_MNEMONIC_PUSH:
     case ZYDIS_MNEMONIC_POP: {
