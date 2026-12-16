@@ -622,6 +622,35 @@ inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
     heap.block_sizes[pa] = size;
 }
 
+// The XBE image's pages at boot (XbeHeap::ImagePages), as the kernel's
+// loader leaves them: paged, the headers and the preloaded sections get RAM
+// now and their bytes from `bytes` (the image as the loader wrote it, from
+// its base).  False without RAM.
+inline bool load_image_pages(XboxSystem& sys, uint32_t lo, uint32_t size, const std::vector<uint8_t>& xbe,
+                             const std::vector<uint8_t>& bytes) {
+    xbe::XbeHeap& heap = sys.hle_heap;
+    xbe::image_pages_init(heap, *sys.exec, lo, size);
+    uint32_t base, headers, count, sections;
+    memcpy(&base, xbe.data() + 0x104, 4);
+    memcpy(&headers, xbe.data() + 0x108, 4);
+    memcpy(&count, xbe.data() + 0x11C, 4);
+    memcpy(&sections, xbe.data() + 0x120, 4);
+    std::vector<xbe::ImageRange> ranges{{base, headers}};
+    const uint64_t sh = uint64_t(sections) - base;   // section headers, 0x38 bytes each
+    for (uint32_t i = 0; i < count && sh + 0x38ull * (i + 1) <= xbe.size(); ++i) {
+        uint32_t flags, va, vsize;
+        memcpy(&flags, xbe.data() + sh + 0x38ull * i, 4);
+        memcpy(&va, xbe.data() + sh + 0x38ull * i + 4, 4);
+        memcpy(&vsize, xbe.data() + sh + 0x38ull * i + 8, 4);
+        if (flags & xbe::SECTION_PRELOAD) ranges.push_back({va, vsize});
+    }
+    if (!xbe::image_load(*sys.exec, heap, ranges)) return false;
+    const uint32_t g = heap.image.granule;
+    for (uint32_t c = 0; c < heap.image.chunk_pa.size(); ++c)
+        if (heap.image.chunk_pa[c]) memcpy(sys.exec->phys + heap.image.chunk_pa[c], bytes.data() + size_t(c) * g, g);
+    return true;
+}
+
 inline bool hle_irq_check(void* user);   // run_step's interrupt timing (below)
 
 // The interrupt controllers' masks and the ACPI block as the kernel leaves
@@ -783,9 +812,12 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // The kernel pages the XBE image: its virtual addresses (from 0x10000)
     // are not its physical pages, and titles claim that physical memory
     // with MmAllocateContiguousMemoryEx (Halo: [0x61000, 0x19A6000)).  Here
-    // the image's pages are RAM just below the kernel image, reached
-    // through an identity remap of its virtual range; the physical RAM under
-    // that range is free.
+    // the image's virtual range is a paged identity remap: its headers and
+    // preloaded sections get RAM from the allocator (top-down: just below
+    // the kernel image), any other section at XeLoadSection (image_load).
+    // The physical RAM under that range is free.  Where the host cannot map
+    // pages, the whole image goes to RAM just below the kernel image (a
+    // linear remap), if it fits there.
     uint32_t image_lo = 0, image_size = 0, image_ram = 0;
     if (xbe_data.size() >= 0x110 && memcmp(xbe_data.data(), "XBEH", 4) == 0) {
         uint32_t base = 0, size_of_image = 0;
@@ -800,8 +832,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     const std::vector<const PersistedRange*> keep = persisted_ranges_to_keep(cfg, sys.exec->ram_size, kimage_pa);
     if (image_size) {
         image_ram = place_image_pages(kimage_pa, image_size, image_lo + image_size, keep);
-        if (!image_ram ||
-            !sys.exec->set_identity_remap(image_lo, image_size, image_ram)) {
+        if (!sys.exec->set_identity_remap(image_lo, image_size, image_ram ? image_ram : Executor::NO_LINEAR_REMAP,
+                                          true)) {
             say("[boot] cannot remap the XBE image");
             return false;
         }
@@ -835,12 +867,14 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // Parse XBE headers and map sections.
     sys.xbe_info = xbe::load_xbe(sys.exec->phys, sys.exec->ram_size, xbe_data.data(), xbe_data.size(), kimage_pa);
-    if (image_size) {
-        // The loader wrote the image at its virtual addresses as physical
-        // ones: move it to its pages, leaving that physical RAM free.
-        memcpy(sys.exec->phys + image_ram, sys.exec->phys + image_lo, image_size);
-        memset(sys.exec->phys + image_lo, 0, image_size);
-    }
+    // The loader wrote the image at its virtual addresses as physical ones:
+    // move it to its pages (paged: kept aside until they have RAM), leaving
+    // that physical RAM free.
+    const bool image_paged = image_size && sys.exec->image_paged();
+    std::vector<uint8_t> image_bytes;
+    if (image_paged) image_bytes.assign(sys.exec->phys + image_lo, sys.exec->phys + image_lo + image_size);
+    else if (image_size) memcpy(sys.exec->phys + image_ram, sys.exec->phys + image_lo, image_size);
+    if (image_size) memset(sys.exec->phys + image_lo, 0, image_size);
     hle_kernel_time_setup(sys.hw, xbe::xbox_boot_system_time_from_host());
     sys.hle_heap.boot_system_time  = sys.hw->ke_boot_system_time;
     sys.hle_heap.hw_boot_system_time = &sys.hw->ke_boot_system_time;
@@ -880,7 +914,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         sys.hle_heap.image_pa_lo = image_lo;
         sys.hle_heap.image_pa_hi = image_lo + image_size;
     }
-    sys.hle_heap.reserve_top(image_size ? image_ram : kimage_pa);
+    sys.hle_heap.reserve_top(image_size && !image_paged ? image_ram : kimage_pa);
     // The contiguous view shows the HLE kernel image over the RAM at
     // KIMAGE_VA's physical address (the retail kernel's own frames, never
     // handed out on hardware): memory there would be returned as
@@ -894,6 +928,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         claim_physical(sys.hle_heap, r->pa, size);
         memcpy(sys.exec->phys + r->pa, r->data.data(), size);
         for (uint32_t p = r->pa >> 12; p < (r->pa + size) >> 12; ++p) sys.hle_heap.persisted_pages.insert(p);
+    }
+    if (image_size && !load_image_pages(sys, image_lo, image_size, xbe_data, image_bytes)) {
+        say("[boot] no RAM for the XBE image's preloaded sections");
+        return false;
     }
     if (cfg.av_saved_data) {
         const uint32_t fb_page = unpaged_alias(sys.exec->ctx, cfg.av_saved_data) >> 12;
@@ -919,8 +957,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     xbe::write_hle_stubs(sys.exec->phys);
     sys.hle_heap.set_xbe_path(xbe_path);
     // DSP DMA warning (apu.hpp): the image's physical pages.
-    sys.hw->apu.image_lo = image_size ? image_ram : sys.xbe_info.base_address;
-    sys.hw->apu.image_hi = image_size ? image_ram + image_size : image_end;
+    sys.hw->apu.image_lo = image_size && !image_paged ? image_ram : sys.xbe_info.base_address;
+    sys.hw->apu.image_hi = image_size && !image_paged ? image_ram + image_size : image_end;
     const std::string& xbe_dir = sys.hle_heap.xbe_directory;
 
     // ---- Xbox devices and drive letters ----

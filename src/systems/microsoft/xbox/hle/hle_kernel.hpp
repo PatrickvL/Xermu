@@ -1580,6 +1580,14 @@ struct XbeHeap {
     struct VmPiece { uint32_t va, pa, len; };
     std::unordered_map<uint32_t, VmCluster> vm_clusters;
     uint64_t vm_cluster_pages = 0, vm_scattered_pages = 0;   // pages committed each way (statistics)
+    // RAM taken from the allocator as no allocation of its own (the XBE
+    // image's pages, VM clusters), given back in pieces of any page size.
+    uint32_t take_ram(uint32_t size, uint32_t align) {
+        const uint32_t pa = alloc(size, align, false, 0xFFFFFFFFu, 0, true);
+        if (pa) { alloc_sizes.erase(pa); block_sizes.erase(pa); }
+        return pa;
+    }
+    void give_ram(uint32_t pa, uint32_t size) { block_sizes[pa] = size; free(pa); }
     // Commit the uncommitted pages of [base, base + size) of paged region
     // `r`: zeroed and mapped.  False (and nothing changed) without RAM.
     bool vm_commit(Executor& exec, VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
@@ -1752,6 +1760,17 @@ struct XbeHeap {
     // contiguous view, so only contiguous allocations that may be returned
     // as 0x80000000 + PA use it (contiguous_va).
     uint32_t image_pa_lo = 0, image_pa_hi = 0;
+    // The image's own pages, as the kernel's loader gives them RAM: the
+    // headers and the preloaded sections from boot, any other section while
+    // XeLoadSection has it loaded (image_load / image_unload).  RAM comes
+    // per granule (Executor::map_granule) of [va, + size), taken from the
+    // allocator and given back whole.  Without `paged` the whole image has
+    // RAM (a linear remap).
+    struct ImagePages {
+        uint32_t va = 0, granule = 0x1000;
+        bool paged = false;
+        std::vector<uint32_t> chunk_pa;   // per granule: its RAM, 0 for none
+    } image;
     bool in_image_pa(uint32_t base, uint32_t size) const {
         return base < image_pa_hi && base + size > image_pa_lo;
     }
@@ -1996,6 +2015,7 @@ struct XbeHeap {
         next_alloc = heap_base;
         contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
         image_pa_lo = image_pa_hi = 0;
+        image = ImagePages{};
         alloc_sizes.clear();
         block_sizes.clear();
         free_blocks.clear();
@@ -4176,14 +4196,111 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     return {esp, t.system_routine ? t.system_routine : t.start_routine, fs};
 }
 
+// ---- The XBE image's pages (XbeHeap::ImagePages) ----
+struct ImageRange { uint32_t va, size; };
+inline int xe_image_page_mapped(Executor& exec, uint32_t va);
+
+// Set up the image's pages for [va, va + size) (64 KB aligned), none with
+// RAM: paged as the executor's remap is.
+inline void image_pages_init(XbeHeap& heap, const Executor& exec, uint32_t va, uint32_t size) {
+    XbeHeap::ImagePages& im = heap.image;
+    im.va = va;
+    im.paged = exec.image_paged();
+    im.granule = exec.map_granule();
+    im.chunk_pa.assign(im.paged ? (size + im.granule - 1) / im.granule : 0, 0);
+}
+
+// The granules [first, last) holding [r.va, r.va + r.size); false if none.
+inline bool image_chunk_span(const XbeHeap::ImagePages& im, ImageRange r, uint32_t& first, uint32_t& last) {
+    if (!r.size || r.va < im.va) return false;
+    first = (r.va - im.va) / im.granule;
+    last = uint32_t(std::min<uint64_t>(im.chunk_pa.size(), (uint64_t(r.va - im.va) + r.size + im.granule - 1) / im.granule));
+    return first < last;
+}
+
+// Map granules [c, c + n) of the image onto RAM [pa, + n granules), zeroed.
+inline void image_map_chunks(Executor& exec, XbeHeap::ImagePages& im, uint32_t c, uint32_t n, uint32_t pa) {
+    for (uint32_t i = 0; i < n; ++i) im.chunk_pa[c + i] = pa + i * im.granule;
+    memset(exec.phys + pa, 0, size_t(n) * im.granule);
+    exec.map_image_pages(im.va + c * im.granule, pa, n * im.granule);
+}
+
+// Give the image's pages of `ranges` RAM (zeroed) where they have none: one
+// block for all if there is one (one host mapping per run), else one block
+// per granule.  False (nothing changed) without RAM.
+inline bool image_load(Executor& exec, XbeHeap& heap, const std::vector<ImageRange>& ranges) {
+    XbeHeap::ImagePages& im = heap.image;
+    if (!im.paged) return true;
+    std::vector<uint32_t> need;
+    uint32_t first, last;
+    for (ImageRange r : ranges)
+        if (image_chunk_span(im, r, first, last))
+            for (uint32_t c = first; c < last; ++c)
+                if (!im.chunk_pa[c]) need.push_back(c);
+    std::sort(need.begin(), need.end());
+    need.erase(std::unique(need.begin(), need.end()), need.end());
+    if (need.empty()) return true;
+    const uint32_t g = im.granule;
+    if (const uint32_t pa = heap.take_ram(uint32_t(need.size()) * g, g)) {
+        for (size_t i = 0; i < need.size();) {
+            size_t j = i + 1;
+            while (j < need.size() && need[j] == need[j - 1] + 1) ++j;
+            image_map_chunks(exec, im, need[i], uint32_t(j - i), pa + uint32_t(i) * g);
+            i = j;
+        }
+        return true;
+    }
+    std::vector<uint32_t> pas;
+    for (size_t i = 0; i < need.size(); ++i) {
+        const uint32_t pa = heap.take_ram(g, g);
+        if (!pa) {
+            for (uint32_t p : pas) heap.give_ram(p, g);
+            return false;
+        }
+        pas.push_back(pa);
+    }
+    for (size_t i = 0; i < need.size(); ++i) image_map_chunks(exec, im, need[i], 1, pas[i]);
+    return true;
+}
+
+// After a section's last XeUnloadSection: the granules of `r` none of whose
+// pages is mapped any more (xe_image_page_mapped: the head and tail pages
+// stay while their shared counts are nonzero, as nboxkrnl's decommit
+// leaves them) give their RAM back, contents and all.
+inline void image_unload(Executor& exec, XbeHeap& heap, ImageRange r) {
+    XbeHeap::ImagePages& im = heap.image;
+    uint32_t first, last;
+    if (!im.paged || !image_chunk_span(im, r, first, last)) return;
+    const uint32_t g = im.granule;
+    auto unused = [&](uint32_t c) {
+        if (!im.chunk_pa[c]) return false;
+        for (uint32_t o = 0; o < g; o += 0x1000)
+            if (xe_image_page_mapped(exec, im.va + c * g + o) == 1) return false;
+        return true;
+    };
+    for (uint32_t c = first; c < last;) {
+        if (!unused(c)) { ++c; continue; }
+        uint32_t n = 1;
+        while (c + n < last && unused(c + n)) ++n;
+        exec.unmap_image_pages(im.va + c * g, n * g);
+        for (uint32_t i = c; i < c + n; ++i) {
+            heap.give_ram(im.chunk_pa[i], g);
+            im.chunk_pa[i] = 0;
+        }
+        c += n;
+    }
+}
+
 // XBE sections (XBEIMAGE_SECTION in the image header: Flags, VirtualAddress,
 // VirtualSize, FileAddress, FileSize, SectionName, SectionReferenceCount,
 // HeadReferenceCount*, TailReferenceCount* (USHORT), ...).  A section's
 // first XeLoadSection reads it afresh from the XBE: zeroed, then its file
 // data (titles keep overlay sections at the same address and switch between
-// them); later loads only count.  XeUnloadSection counts down; the memory
-// keeps its contents (Cxbx-Reloaded: Apex needs them).  The loader counts
-// the preloaded sections as loaded once.  nboxkrnl's XeLoadSection.
+// them); later loads only count.  The section's pages get RAM at its first
+// load and give it back when no loaded section shares them any more
+// (image_load / image_unload; nboxkrnl and Cxbx-Reloaded decommit them at
+// the last XeUnloadSection).  The loader counts the preloaded sections as
+// loaded once.  nboxkrnl's XeLoadSection.
 inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(sec, 0x24)) return 0xC000000Du;             // STATUS_INVALID_PARAMETER
@@ -4203,10 +4320,14 @@ inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
             fclose(f);
         }
         if (!ok) return 0xC0000102u;                        // STATUS_FILE_CORRUPT_ERROR
+        if (!image_load(exec, heap, {{va, vsize}})) return 0xC0000017u;   // STATUS_NO_MEMORY
+        char name[9] = {};
+        for (uint32_t i = 0, n = mem.rd32(sec + 0x14); i < 8 && mem.ok(n + i, 1) && *mem.ptr(n + i); ++i) name[i] = char(*mem.ptr(n + i));
+        xlog::print(xlog::Level::info, "[hle] XeLoadSection %s: %08X+%X\n", name, va, vsize);
         // Page by page: the image's pages need not be contiguous in RAM.
         for (uint32_t off = 0; off < vsize; ) {
             const uint32_t n = std::min(vsize - off, 0x1000u - ((va + off) & 0xFFFu));
-            if (!mem.ok(va + off, n)) return 0xC000000Du;
+            if (!mem.ok(va + off, n)) { image_unload(exec, heap, {va, vsize}); return 0xC000000Du; }
             // New code: drop the page's traces (and its write protection) first.
             exec.code_page_written((uint32_t)(mem.ptr(va + off) - exec.phys) & ~0xFFFu);
             memcpy(mem.ptr(va + off), data.data() + off, n);
@@ -4245,15 +4366,17 @@ inline int xe_image_page_mapped(Executor& exec, uint32_t va) {
     return 1;
 }
 
-inline uint32_t xe_unload_section(Executor& exec, uint32_t sec) {
+inline uint32_t xe_unload_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(sec, 0x24)) return 0xC000000Du;
     const uint32_t count = mem.rd32(sec + 0x18);
     if (count == 0) return 0xC000000Du;                     // not loaded: STATUS_INVALID_PARAMETER
     mem.wr32(sec + 0x18, count - 1);
-    if (count == 1)
+    if (count == 1) {
         for (uint32_t at : { mem.rd32(sec + 0x1C), mem.rd32(sec + 0x20) })
             if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); if (c) --c; memcpy(mem.ptr(at), &c, 2); }
+        image_unload(exec, heap, {mem.rd32(sec + 4), mem.rd32(sec + 8)});
+    }
     return 0;
 }
 
@@ -6575,7 +6698,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_XeUnloadSection:
         // NTSTATUS XeUnloadSection(PXBE_SECTION_HEADER)
-        exec.ctx.gp[GP_EAX] = xe_unload_section(exec, stack_arg(exec, 0));
+        exec.ctx.gp[GP_EAX] = xe_unload_section(exec, *heap, stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
 

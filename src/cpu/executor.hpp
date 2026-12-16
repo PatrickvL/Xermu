@@ -97,9 +97,16 @@ inline bool in_page_mapped(const GuestContext& ctx, uint32_t va) {
     return in_user_paged(ctx, va) || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE);
 }
 
+// What unpaged_alias gives for a page of the identity remap that has no RAM
+// (an XBE section not loaded): neither RAM nor a device, so accesses float.
+static constexpr uint32_t UNBACKED_ALIAS_BASE = 0x20000000u;
+
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.unpaged_aliases) return system_alias(ctx, pa);
-    if (pa - ctx.remap_va < ctx.remap_size) return pa - ctx.remap_va + ctx.remap_ram;
+    if (pa - ctx.remap_va < ctx.remap_size) {
+        const uint32_t e = ctx.remap_map[(pa - ctx.remap_va) >> 12];
+        return e ? (e & ~0xFFFu) | (pa & 0xFFFu) : UNBACKED_ALIAS_BASE + (pa - ctx.remap_va);
+    }
     if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
@@ -414,7 +421,26 @@ struct Executor {
     // physical RAM at [va, va + size) stays reachable through the 0x80000000
     // / 0xF0000000 views and through phys (devices).  Call before init();
     // needs unpaged_aliases.  False if invalid.
-    bool set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset);
+    // With `paged`, the range's pages get RAM one run at a time instead
+    // (map_image_pages: the kernel loads XBE sections on demand) and have
+    // none at first; `ram_offset` (or NO_LINEAR_REMAP) is then only where
+    // the whole range goes if the fastmem window cannot map pages
+    // (image_paged() false after init()).
+    static constexpr uint32_t NO_LINEAR_REMAP = ~0u;
+    bool set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset, bool paged = false);
+    // After init(): whether the remap's pages are given RAM by map_image_pages.
+    bool image_paged() const { return image_paged_; }
+    // The unit map_image_pages takes (VA, RAM and length): what the fastmem
+    // window maps pages in (64 KB on Windows), at least 4 KB.
+    uint32_t map_granule() const {
+        const size_t g = user_host_granule();
+        return g > GUEST_PAGE_SIZE ? uint32_t(g) : GUEST_PAGE_SIZE;
+    }
+    // Give the paged remap's pages [va, va + len) the RAM [pa, pa + len), or
+    // take their RAM away (their traces go; accesses float until mapped
+    // again).  Units of map_granule(); false if out of range.
+    bool map_image_pages(uint32_t va, uint32_t pa, uint32_t len);
+    void unmap_image_pages(uint32_t va, uint32_t len);
 
     // HLE system memory: map the page at `va` in [SYSTEM_VA_BASE,
     // + SYSTEM_VA_SIZE) onto the RAM page `pa`, or unmap it.  What the
@@ -497,7 +523,9 @@ struct Executor {
     // off (unhost_code_page): its writes must reach the range's callbacks.
     // The system region's pages (map_system_page) take the same fast path.
     size_t user_host_granule() const { return platform::window_map_granule(fastmem_window); }
-    static bool host_mappable(uint32_t va, uint32_t len) {
+    bool host_mappable(uint32_t va, uint32_t len) const {
+        if (image_paged_ && va - identity_remap_va < identity_remap_size)
+            return len <= identity_remap_va + identity_remap_size - va;
         if (va - USER_PAGED_BASE < USER_PAGED_SIZE) return len <= USER_PAGED_BASE + USER_PAGED_SIZE - va;
         return va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE && len <= SYSTEM_VA_BASE + SYSTEM_VA_SIZE - va;
     }
@@ -524,16 +552,27 @@ struct Executor {
         }
         return true;
     }
+    // Unmap [va, va + len): a mapping reaching outside it is unmapped whole
+    // and its outside parts mapped again (where granule aligned).
     void host_unmap_user(uint32_t va, uint32_t len) {
         if (user_host_maps_.empty()) return;
-        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-        auto it = user_host_maps_.upper_bound(va);
-        if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second.len > va) --it;
-        while (it != user_host_maps_.end() && it->first < va + len) {
-            platform::window_unmap(fastmem_window, it->first, it->second.len);
-            for (uint32_t o = 0; o < it->second.len; o += 0x1000) user_host_va_[(it->second.pa + o) >> 12] = 0;
-            it = user_host_maps_.erase(it);
+        struct Piece { uint32_t va, pa, len; };
+        Piece keep[2];
+        int kept = 0;
+        {
+            std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+            auto it = user_host_maps_.upper_bound(va);
+            if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second.len > va) --it;
+            while (it != user_host_maps_.end() && it->first < va + len) {
+                const uint32_t mva = it->first, mlen = it->second.len, mpa = it->second.pa;
+                platform::window_unmap(fastmem_window, mva, mlen);
+                for (uint32_t o = 0; o < mlen; o += 0x1000) user_host_va_[(mpa + o) >> 12] = 0;
+                it = user_host_maps_.erase(it);
+                if (mva < va) keep[kept++] = {mva, mpa, va - mva};
+                if (mva + mlen > va + len) keep[kept++] = {va + len, mpa + (va + len - mva), mva + mlen - (va + len)};
+            }
         }
+        for (int i = 0; i < kept; ++i) host_map_user(keep[i].va, keep[i].pa, keep[i].len);
     }
     void unhost_code_page(uint32_t va) { host_unmap_user(va & ~0xFFFu, 0x1000); }
     // The paged VA RAM page `pa` is host-mapped at, 0 if none.
@@ -629,6 +668,11 @@ struct Executor {
     uint32_t identity_remap_va   = 0;
     uint32_t identity_remap_size = 0;    // 0: none
     uint32_t identity_remap_ram  = 0;
+    bool     identity_remap_paged = false;   // asked for (set_identity_remap)
+    bool     image_paged_ = false;           // in effect (init)
+    std::vector<uint32_t> image_map_;        // GuestContext::remap_map
+    // Host-map the backed runs of the paged remap in [lo, hi) (granule aligned).
+    void host_image_runs(uint32_t lo, uint32_t hi);
 
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the

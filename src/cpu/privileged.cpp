@@ -62,7 +62,7 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
         if (pa == ~0u) return 0;
     }
     if (in_ram(pa, 8)) {
-        memcpy(desc, ram + pa, 8);
+        memcpy(desc, phys + pa, 8);
     } else if (ctx.mmio) {
         for (int i = 0; i < 8; ++i)
             desc[i] = (uint8_t)ctx.mmio->read(pa + i, 1);
@@ -139,7 +139,7 @@ void Executor::handle_privileged() {
     }
 
     if (code_pa < ram_size) {
-        pc = ram + code_pa;
+        pc = phys + code_pa;
         avail = ram_size - code_pa;
         if (avail > 15) avail = 15;
     } else if (ctx.mmio) {
@@ -343,8 +343,8 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
             if (in_ram(pa, 6)) {
-                memcpy(&ctx.gdtr_limit, ram + pa, 2);
-                memcpy(&ctx.gdtr_base,  ram + pa + 2, 4);
+                memcpy(&ctx.gdtr_limit, phys + pa, 2);
+                memcpy(&ctx.gdtr_base,  phys + pa + 2, 4);
             } else if (ctx.mmio) {
                 ctx.gdtr_limit = (uint16_t)ctx.mmio->read(pa, 2);
                 ctx.gdtr_base  = ctx.mmio->read(pa + 2, 4);
@@ -363,8 +363,8 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
             if (in_ram(pa, 6)) {
-                memcpy(&ctx.idtr_limit, ram + pa, 2);
-                memcpy(&ctx.idtr_base,  ram + pa + 2, 4);
+                memcpy(&ctx.idtr_limit, phys + pa, 2);
+                memcpy(&ctx.idtr_base,  phys + pa + 2, 4);
             } else if (ctx.mmio) {
                 ctx.idtr_limit = (uint16_t)ctx.mmio->read(pa, 2);
                 ctx.idtr_base  = ctx.mmio->read(pa + 2, 4);
@@ -389,7 +389,7 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
             if (in_ram(pa, 2))
-                memcpy(&sel, ram + pa, 2);
+                memcpy(&sel, phys + pa, 2);
             else if (ctx.mmio)
                 sel = (uint16_t)ctx.mmio->read(pa, 2);
         }
@@ -413,7 +413,7 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
             if (in_ram(pa, 2))
-                memcpy(&sel, ram + pa, 2);
+                memcpy(&sel, phys + pa, 2);
             else if (ctx.mmio)
                 sel = (uint16_t)ctx.mmio->read(pa, 2);
         }
@@ -437,7 +437,7 @@ void Executor::handle_privileged() {
             }
             if (in_ram(pa, 2)) {
                 uint16_t v = ctx.ldtr_sel;
-                memcpy(ram + pa, &v, 2);
+                memcpy(phys + pa, &v, 2);
             } else if (ctx.mmio) {
                 ctx.mmio->write(pa, ctx.ldtr_sel, 2);
             }
@@ -461,7 +461,7 @@ void Executor::handle_privileged() {
             }
             if (in_ram(pa, 2)) {
                 uint16_t v = ctx.tr_sel;
-                memcpy(ram + pa, &v, 2);
+                memcpy(phys + pa, &v, 2);
             } else if (ctx.mmio) {
                 ctx.mmio->write(pa, ctx.tr_sel, 2);
             }
@@ -480,8 +480,8 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
             if (in_ram(pa, 6)) {
-                memcpy(ram + pa, &ctx.gdtr_limit, 2);
-                memcpy(ram + pa + 2, &ctx.gdtr_base, 4);
+                memcpy(phys + pa, &ctx.gdtr_limit, 2);
+                memcpy(phys + pa + 2, &ctx.gdtr_base, 4);
             } else if (ctx.mmio) {
                 ctx.mmio->write(pa, ctx.gdtr_limit, 2);
                 ctx.mmio->write(pa + 2, ctx.gdtr_base, 4);
@@ -507,8 +507,8 @@ void Executor::handle_privileged() {
                 if (hle_idt_base) { limit = 0x7FF; base = hle_idt_base; }
             }
             if (in_ram(pa, 6)) {
-                memcpy(ram + pa, &limit, 2);
-                memcpy(ram + pa + 2, &base, 4);
+                memcpy(phys + pa, &limit, 2);
+                memcpy(phys + pa + 2, &base, 4);
             } else if (ctx.mmio) {
                 ctx.mmio->write(pa, limit, 2);
                 ctx.mmio->write(pa + 2, base, 4);
@@ -658,7 +658,7 @@ void Executor::handle_privileged() {
                         }
                     }
                     if (pa < ram_size)
-                        memcpy(&val, ram + pa, 2);
+                        memcpy(&val, phys + pa, 2);
                     else if (ctx.mmio)
                         val = (uint16_t)ctx.mmio->read(pa, 2);
                 }
@@ -908,10 +908,10 @@ void Executor::handle_privileged() {
                 const uint8_t* b = reinterpret_cast<const uint8_t*>(&val);
                 for (unsigned k = 0; k < sz; ++k) {
                     const uint32_t a = k < first ? pa + k : pa2 + (k - first);
-                    if (a < ram_size) ram[a] = b[k];
+                    if (a < ram_size) phys[a] = b[k];
                     else if (ctx.mmio) ctx.mmio->write(a, b[k], 1);
                 }
-            } else if (pa < ram_size) memcpy(ram + pa, &val, sz);
+            } else if (pa < ram_size) memcpy(phys + pa, &val, sz);
             else if (ctx.mmio) ctx.mmio->write(pa, val, sz);
             ctx.gp[GP_EDI] += step;
             if (has_rep) --ctx.gp[GP_ECX];
@@ -951,10 +951,10 @@ void Executor::handle_privileged() {
                 uint8_t* b = reinterpret_cast<uint8_t*>(&val);
                 for (unsigned k = 0; k < sz; ++k) {
                     const uint32_t a = k < first ? pa + k : pa2 + (k - first);
-                    if (a < ram_size) b[k] = ram[a];
+                    if (a < ram_size) b[k] = phys[a];
                     else if (ctx.mmio) b[k] = uint8_t(ctx.mmio->read(a, 1));
                 }
-            } else if (pa < ram_size) memcpy(&val, ram + pa, sz);
+            } else if (pa < ram_size) memcpy(&val, phys + pa, sz);
             else if (ctx.mmio) val = ctx.mmio->read(pa, sz);
             io_write(port, val, sz);
             io_steps_ += cost;
@@ -1000,12 +1000,12 @@ void Executor::handle_privileged() {
         }
         if (push) {
             uint32_t val = *sel;  // zero-extended to the slot size
-            if (in_ram(pa, slot)) memcpy(ram + pa, &val, slot);
+            if (in_ram(pa, slot)) memcpy(phys + pa, &val, slot);
             else if (ctx.mmio)    ctx.mmio->write(pa, val, slot);
             ctx.gp[GP_ESP] = sp - slot;
         } else {
             uint16_t val = 0;
-            if (in_ram(pa, 2))  memcpy(&val, ram + pa, 2);
+            if (in_ram(pa, 2))  memcpy(&val, phys + pa, 2);
             else if (ctx.mmio)  val = (uint16_t)ctx.mmio->read(pa, 2);
             *sel = val;
             if (ops[0].reg.value == ZYDIS_REGISTER_FS) ctx.fs_base = load_segment_base(val);
@@ -1037,8 +1037,8 @@ void Executor::handle_privileged() {
             uint32_t offset = 0;
             uint16_t sel    = 0;
             if (in_ram(pa, 6)) {
-                memcpy(&offset, ram + pa, 4);
-                memcpy(&sel,    ram + pa + 4, 2);
+                memcpy(&offset, phys + pa, 4);
+                memcpy(&sel,    phys + pa + 4, 2);
             } else if (ctx.mmio) {
                 offset = ctx.mmio->read(pa, 4);
                 sel    = (uint16_t)ctx.mmio->read(pa + 4, 2);

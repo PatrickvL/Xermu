@@ -64,5 +64,37 @@ int main() {
         if (!ok) ++failures;
         exec->destroy();
     }
+    // A paged remap (the HLE's XBE image with sections loaded on demand): no
+    // RAM at first, then a granule at a time (map_image_pages); a page
+    // without RAM floats, and its RAM goes with unmap_image_pages.
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
+        const char* name = mode == MemoryMode::fastmem ? "paged fm" : "paged hd";
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
+        exec->unpaged_aliases = true;
+        exec->memory_mode = mode;
+        bool ok = exec->set_identity_remap(REMAP_VA, REMAP_SIZE, Executor::NO_LINEAR_REMAP, true);
+        if (!exec->init()) { std::printf("init failed\n"); return 1; }
+        const uint32_t g = exec->map_granule();
+        ok &= exec->image_paged() && unpaged_alias(exec->ctx, REMAP_VA) == UNBACKED_ALIAS_BASE &&
+              exec->map_image_pages(REMAP_VA, REMAP_RAM, g) && !exec->map_image_pages(REMAP_VA + REMAP_SIZE, REMAP_RAM, g);
+        const uint8_t code[] = {
+            0xC7, 0x05, 0x00, 0x00, 0x01, 0x00, 0x33, 0x33, 0x33, 0x33,  // mov dword [0x00010000], 0x33333333 (mapped)
+            0xA1, 0x00, 0x00, 0x01, 0x00,                                // mov eax, [0x00010000]
+            0x8B, 0x1D, 0x00, 0x00, 0x02, 0x00,                          // mov ebx, [0x00020000] (no RAM: floats)
+            0xF4,                                                        // hlt
+        };
+        exec->load_guest(0x1000, code, sizeof code);
+        exec->ctx.gp[GP_ESP] = 0x80000;
+        exec->run(0x1000, 1000);
+        ok &= exec->ctx.gp[GP_EAX] == 0x33333333u && exec->ctx.gp[GP_EBX] != 0x33333333u &&
+              rd32(exec->phys + REMAP_RAM) == 0x33333333u && rd32(exec->phys + REMAP_VA) == 0 &&
+              unpaged_alias(exec->ctx, REMAP_VA + 4) == REMAP_RAM + 4;
+        exec->unmap_image_pages(REMAP_VA, g);
+        ok &= unpaged_alias(exec->ctx, REMAP_VA + 4) == UNBACKED_ALIAS_BASE + 4;
+        std::printf("  %-9s %s eax=%08X ebx=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX]);
+        if (!ok) ++failures;
+        exec->destroy();
+    }
     return failures ? 1 : 0;
 }

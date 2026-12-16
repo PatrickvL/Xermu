@@ -206,8 +206,8 @@ struct alignas(16) GuestContext {
     uint32_t  overlay_size = 0;        //   (0: no overlay)
     uint32_t  overlay_ram  = 0;
     uint32_t  remap_va     = 0;        // Executor::set_identity_remap
-    uint32_t  remap_size   = 0;        //   (0: none)
-    uint32_t  remap_ram    = 0;
+    uint32_t  remap_size   = 0;        //   (0: none; its pages: remap_map)
+    uint32_t  reserved_    = 0;        // keeps the CTX_ASM_* offsets
     bool      link_back_edges = false; // budgeted linking of loop back-edges
                                        // (off while the spin heuristics,
                                        // which need loops to exit, are on)
@@ -322,6 +322,10 @@ struct alignas(16) GuestContext {
     // counting events is not modelled.
     uint64_t  perfctr[2]       = {};  // MSR_PERFCTR0, MSR_PERFCTR1
     uint32_t  perfevtsel[2]    = {};  // MSR_PERFEVTSEL0, MSR_PERFEVTSEL1
+    // HLE: per page of the identity remap [remap_va, + remap_size) the RAM
+    // page it maps (| 1), 0 if none (Executor::set_identity_remap,
+    // map_image_pages); set while remap_size is.  Read by unpaged_alias only.
+    const uint32_t* remap_map = nullptr;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

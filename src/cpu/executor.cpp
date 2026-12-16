@@ -207,12 +207,63 @@ static bool valid_identity_remap(uint32_t ram_size, uint32_t va, uint32_t size, 
     return ram_offset >= va + size || va >= ram_offset + size;   // disjoint
 }
 
-bool Executor::set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset) {
-    if (!valid_identity_remap(ram_size, va, size, ram_offset)) return false;
-    identity_remap_va   = va;
-    identity_remap_size = size;
-    identity_remap_ram  = ram_offset;
+bool Executor::set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset, bool paged) {
+    const bool linear = valid_identity_remap(ram_size, va, size, ram_offset);
+    const bool fits = size && !((va | size) & 0xFFFFu) && va <= ram_size && size <= ram_size - va;
+    if (!linear && !(paged && ram_offset == NO_LINEAR_REMAP && fits)) return false;
+    identity_remap_va    = va;
+    identity_remap_size  = size;
+    identity_remap_ram   = linear ? ram_offset : NO_LINEAR_REMAP;
+    identity_remap_paged = paged;
     return true;
+}
+
+bool Executor::map_image_pages(uint32_t va, uint32_t pa, uint32_t len) {
+    const uint32_t g = map_granule();
+    if (!image_paged_ || ((va | pa | len) & (g - 1)) || va - identity_remap_va >= identity_remap_size ||
+        len > identity_remap_va + identity_remap_size - va || pa > ram_size || len > ram_size - pa)
+        return false;
+    for (uint32_t o = 0; o < len; o += GUEST_PAGE_SIZE)
+        image_map_[(va - identity_remap_va + o) >> 12] = (pa + o) | 1u;
+    host_image_runs(va, va + len);
+    return true;
+}
+
+void Executor::unmap_image_pages(uint32_t va, uint32_t len) {
+    const uint32_t g = map_granule();
+    if (!image_paged_ || ((va | len) & (g - 1)) || va - identity_remap_va >= identity_remap_size ||
+        len > identity_remap_va + identity_remap_size - va)
+        return;
+    host_unmap_user(va, len);
+    for (uint32_t o = 0; o < len; o += GUEST_PAGE_SIZE) {
+        uint32_t& e = image_map_[(va - identity_remap_va + o) >> 12];
+        if (e && is_code_page(e & ~0xFFFu)) code_page_written(e & ~0xFFFu);
+        e = 0;
+    }
+}
+
+void Executor::host_image_runs(uint32_t lo, uint32_t hi) {
+    const uint32_t g = map_granule();
+    if (!user_host_granule()) return;
+    auto pa_of = [&](uint32_t v) { return image_map_[(v - identity_remap_va) >> 12]; };
+    // A granule whose pages are one aligned run of RAM.
+    auto whole = [&](uint32_t v) {
+        const uint32_t e = pa_of(v);
+        if (!e || ((e & ~0xFFFu) & (g - 1))) return false;
+        for (uint32_t o = GUEST_PAGE_SIZE; o < g; o += GUEST_PAGE_SIZE)
+            if (pa_of(v + o) != e + o) return false;
+        return true;
+    };
+    for (uint32_t v = lo; v < hi;) {
+        if (!whole(v)) { v += g; continue; }
+        const uint32_t pa = pa_of(v) & ~0xFFFu;
+        uint32_t n = g;
+        // Windows unmaps a view whole: one granule each there.
+        if (g == GUEST_PAGE_SIZE)
+            while (v + n < hi && whole(v + n) && (pa_of(v + n) & ~0xFFFu) == pa + n) n += g;
+        host_map_user(v, pa, n);
+        v += n;
+    }
 }
 
 bool Executor::set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offset) {
@@ -238,7 +289,7 @@ static int fastmem_layout(uint32_t ram_size, bool ram_aliases, bool unpaged_alia
     int n = 0;
     if (unpaged_aliases && rm_size) {
         if (rm_va) out[n++] = { 0, rm_va, 0, true };
-        out[n++] = { rm_va, rm_size, rm_ram, true };
+        if (rm_ram != Executor::NO_LINEAR_REMAP) out[n++] = { rm_va, rm_size, rm_ram, true };   // else a gap (paged)
         if (rm_va + rm_size < ram_size)
             out[n++] = { uint64_t(rm_va) + rm_size, ram_size - (rm_va + rm_size), uint64_t(rm_va) + rm_size, true };
     } else {
@@ -279,19 +330,34 @@ bool Executor::init(MmioMap* mmio) {
                     unpaged_overlay_va, unpaged_overlay_size, unpaged_overlay_ram);
         unpaged_overlay_size = 0;
     }
-    if (identity_remap_size &&
+    if (identity_remap_size && !(identity_remap_paged && identity_remap_ram == NO_LINEAR_REMAP) &&
         !valid_identity_remap(ram_size, identity_remap_va, identity_remap_size, identity_remap_ram)) {
         xlog::print(xlog::Level::error, "[mem] invalid identity remap 0x%08X+0x%X -> RAM 0x%08X: ignored\n",
                     identity_remap_va, identity_remap_size, identity_remap_ram);
         identity_remap_size = 0;
     }
     live_ = true;
+    image_paged_ = identity_remap_paged;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
-        int count = fastmem_layout(ram_size, ram_aliases, unpaged_aliases, unpaged_overlay_va,
-                                   unpaged_overlay_size, unpaged_overlay_ram, identity_remap_va,
-                                   identity_remap_size, identity_remap_ram, ranges);
-        fastmem_window = platform::alloc_window(ram_size, ranges, count);
+        // A paged remap starts as a gap of the window, its pages mapped one
+        // run at a time; where the window cannot map pages, the remap is
+        // linear (if it has RAM for that).
+        auto build = [&] {
+            int count = fastmem_layout(ram_size, ram_aliases, unpaged_aliases, unpaged_overlay_va,
+                                       unpaged_overlay_size, unpaged_overlay_ram, identity_remap_va,
+                                       identity_remap_size, image_paged_ ? NO_LINEAR_REMAP : identity_remap_ram,
+                                       ranges);
+            fastmem_window = platform::alloc_window(ram_size, ranges, count);
+        };
+        build();
+        if (fastmem_window.base && image_paged_ && !platform::window_map_granule(fastmem_window) &&
+            identity_remap_ram != NO_LINEAR_REMAP) {
+            platform::free_window(fastmem_window);
+            fastmem_window = {};
+            image_paged_ = false;
+            build();
+        }
         if (!fastmem_window.base) {
             // Without the 4 GB window, fastmem accesses to MMIO would reach
             // host memory outside it.  Resolve every access through
@@ -314,7 +380,7 @@ bool Executor::init(MmioMap* mmio) {
         }
     }
     if (!ram) return false;
-    memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
+    memset(phys, 0, ram_size); // zero-fill (matches Xbox kernel boot); the window may have gaps (paged remap)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
     page_dropped_code_.assign(ram_size / GUEST_PAGE_SIZE, {});
     page_next_deps_.assign(ram_size / GUEST_PAGE_SIZE, {});
@@ -371,7 +437,11 @@ bool Executor::init(MmioMap* mmio) {
     ctx.overlay_ram  = unpaged_overlay_ram;
     ctx.remap_va     = identity_remap_va;
     ctx.remap_size   = unpaged_aliases ? identity_remap_size : 0;
-    ctx.remap_ram    = identity_remap_ram;
+    image_map_.assign(identity_remap_size >> 12, 0);
+    if (!image_paged_)
+        for (uint32_t o = 0; o < identity_remap_size; o += GUEST_PAGE_SIZE)
+            image_map_[o >> 12] = (identity_remap_ram + o) | 1u;
+    ctx.remap_map    = image_map_.empty() ? nullptr : image_map_.data();
     ctx.phys_base    = (uint64_t)(uintptr_t)phys;
     if (CpuStats::enabled()) {
         if (!stats) stats = std::make_unique<CpuStats>();
@@ -964,7 +1034,7 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
     const uint32_t code = phys(c.eip);
     if (code != ~0u && in_ram(code, 16)) {
         xlog::print(level, "[exec]   code:");
-        for (int i = 0; i < 16; ++i) xlog::print(level, " %02X", ram[code + i]);
+        for (int i = 0; i < 16; ++i) xlog::print(level, " %02X", this->phys[code + i]);
         xlog::print(level, "\n");
     }
     const uint32_t stack = phys(c.gp[GP_ESP]);
@@ -972,7 +1042,7 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
         xlog::print(level, "[exec]   stack:");
         for (int i = 0; i < 8; ++i) {
             uint32_t v;
-            memcpy(&v, ram + stack + i * 4, 4);
+            memcpy(&v, this->phys + stack + i * 4, 4);
             xlog::print(level, " %08X", v);
         }
         xlog::print(level, "\n");
