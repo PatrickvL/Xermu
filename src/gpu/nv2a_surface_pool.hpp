@@ -26,7 +26,7 @@
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aSurfacePool {
-    static constexpr uint32_t MAX_ENTRIES = 16;
+    static constexpr uint32_t MAX_ENTRIES = 64;
     static constexpr uint32_t KEY_DW = 11;
     struct Entry {
         bool     valid = false;
@@ -40,7 +40,8 @@ struct Nv2aSurfacePool {
     uint32_t count = 1;            // entries made (entry 0: the full-size target)
     uint64_t bytes = 0, budget = 0;   // extra entries' target bytes, their limit
     uint64_t clock = 0;
-    uint64_t skipped = 0, loaded = 0, pool_hits = 0;   // (statistics; pool_hits: skipped, entry 1..)
+    uint64_t skipped = 0, loaded = 0, pool_hits = 0, evicted = 0;   // (statistics; pool_hits: skipped, entry 1..;
+                                                                 //  evicted: misses that reused a valid entry)
 
     static uint64_t entry_bytes(uint32_t w, uint32_t h) { return uint64_t(w) * h * 8u; }   // RGBA8 + R32UI
     // The size an entry for an extent of w x h gets (64-pixel steps).
@@ -88,6 +89,7 @@ struct Nv2aSurfacePool {
     void touch(int i) { e[i].used = ++clock; }
     // Entry i now takes key `key` (its gens and extent set by the caller).
     void assign(int i, const uint32_t* key) {
+        evicted += e[i].valid && std::memcmp(e[i].key, key, sizeof e[i].key) != 0;
         std::memcpy(e[i].key, key, sizeof e[i].key);
         e[i].valid = false;
     }

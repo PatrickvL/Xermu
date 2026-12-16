@@ -259,9 +259,11 @@ void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
 }
 
 // Record RAM written by the GPU (copied back when RAM is a mirror).  A
-// range equal to the list's last one is not listed again, but for the
-// batch's surface stores at its end (mark_surface_dirty): those are the
-// list's last entries then (the renderer's surface residency).
+// range equal to the list's last one of this parse is not listed again, but
+// for the batch's surface stores at its end (mark_surface_dirty): those are
+// the list's last entries then (the renderer's surface residency, which
+// takes a list kept across parses from where it left off).
+uint g_dirty_floor = 0u;   // the list's length when this parse began
 void append_dirty(uint start, uint size) {
     uint n = gpu.data[CTL_DIRTY_COUNT];
     if (n < MAX_DIRTY) {
@@ -273,7 +275,7 @@ void append_dirty(uint start, uint size) {
 
 void mark_dirty(uint start, uint size) {
     uint n = gpu.data[CTL_DIRTY_COUNT];
-    if (n > 0u && n <= MAX_DIRTY &&
+    if (n > g_dirty_floor && n <= MAX_DIRTY &&
         gpu.data[CTL_DIRTY + (n - 1u) * 2u] == start &&
         gpu.data[CTL_DIRTY + (n - 1u) * 2u + 1u] == size)
         return;
@@ -2155,6 +2157,7 @@ void parse_begin() {
         if (g_cls[i] == 0u || g_cls[i] == 0x97u) g_kelvin |= 1u << i;
     }
     g_dma_limit = gpu.data[CTL_DMA_LIMIT];
+    g_dirty_floor = gpu.data[CTL_DIRTY_COUNT];
     get  = gpu.data[CTL_DMA_GET];
     put  = gpu.data[CTL_DMA_PUT];
     base = gpu.data[CTL_DMA_BASE];

@@ -67,6 +67,7 @@ int main() {
     check(!hit && c == 0, "C: entry 0 (least recently used, fits all)");
     const int d = pick(p, 0x02200000u, 640, 480, &hit);
     check(!hit && d == a, "D: A's entry (least recently used)");
+    check(p.evicted == 1, "D evicted A (C took the unused entry 0)");
     uint32_t k[Nv2aSurfacePool::KEY_DW];
     key_of(0x01504000u, k);
     check(p.find(k) < 0, "A's key gone");

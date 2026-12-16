@@ -797,8 +797,18 @@ bool Nv2aVkRenderer::create_descriptors() {
     rpci.poolSizeCount = 1;
     rpci.pPoolSizes = &rsize;
     vk_check(vkCreateDescriptorPool(device, &rpci, nullptr, &rt_set_pool), "render target set pool");
-    static const uint64_t pool_mb = [] { const char* e = getenv("XERMU_SURFACE_POOL_MB"); return e ? strtoull(e, nullptr, 10) : 64ull; }();
-    surf_pool.budget = pool_mb << 20;
+    if (const char* e = getenv("XERMU_SURFACE_POOL_MB")) {
+        surf_pool.budget = strtoull(e, nullptr, 10) << 20;
+    } else {   // (scaled to the device's memory: low-VRAM devices keep room)
+        VkPhysicalDeviceMemoryProperties mp;
+        vkGetPhysicalDeviceMemoryProperties(physical, &mp);
+        VkDeviceSize heap = 0;
+        for (uint32_t i = 0; i < mp.memoryHeapCount; ++i)
+            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) heap = std::max(heap, mp.memoryHeaps[i].size);
+        surf_pool.budget = std::clamp<uint64_t>(heap / 32, 16ull << 20, 256ull << 20);
+    }
+    xlog::print(xlog::Level::info, "[nv2a_vk] surface pool: %llu MB, at most %u entries\n",
+                (unsigned long long)(surf_pool.budget >> 20), Nv2aSurfacePool::MAX_ENTRIES);
 
     VkPushConstantRange pc = { VK_SHADER_STAGE_ALL, 0, sizeof(PushConstants) };
     const VkDescriptorSetLayout set_layouts[3] = { dsl, stage_dsl, rt_dsl };
@@ -1002,7 +1012,7 @@ bool Nv2aVkRenderer::make_pool_entry(uint32_t w, uint32_t h) {
         surf_pool.budget = 0;
         return false;
     }
-    surf_fresh |= 1u << e;
+    surf_fresh |= uint64_t(1) << e;
     return true;
 }
 
@@ -2246,15 +2256,17 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     }
 }
 
-void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c) {
-    uint32_t n = c->dirty_count;
+void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own_stores) {
+    const uint32_t n = c->dirty_count;
+    from = std::min(from, n);
+    if (!surf_pool.any_valid()) return;
     if (n > PfifoControlBlock::MAX_DIRTY) { surf_pool.invalidate_all(); return; }
     // (The batch's own surface stores: the list's last entries; they keep
     // the entry of the batch's own key, the one it draws into.)
-    const uint32_t own = c->dispatch[0] && c->dispatch[1] ? std::min(n, c->batch_zeta[3] ? 2u : 1u) : 0u;
+    const uint32_t own = own_stores && c->dispatch[0] && c->dispatch[1] ? std::min(n - from, c->batch_zeta[3] ? 2u : 1u) : 0u;
     uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
     surface_key(c, key, lo, hi);
-    for (uint32_t i = 0; i < n; ++i) {
+    for (uint32_t i = from; i < n; ++i) {
         const uint64_t a = c->dirty[i * 2], b = a + c->dirty[i * 2 + 1];
         surf_pool.written(a, b, i >= n - own ? key : nullptr);
     }
@@ -2329,7 +2341,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     const VkDeviceSize ctl_off = slot_off + GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
-    if (parse || !range) {   // (GPU-parsed: its RAM writes unknown here; the full-size target)
+    if (raster_passes && !range) {   // (the GPU's counts: its batches unknown here; the full-size target)
         surf_pool.invalidate_all();
         surf_cur = 0;
     }
@@ -2642,7 +2654,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->ramht       = regs.ramht;
     c->pramin_base = regs.pramin_base;
     c->ram_size    = ram_bytes;
-    c->dirty_count = 0;
+    if (!cpu_pusher) surface_resident_writes(c, surf_dirty_seen, false);   // (GPU parses the last render drew nothing for)
+    c->dirty_count = surf_dirty_seen = 0;
     c->pgraph_surface = regs.pgraph_surface;
     for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
     c->dma_limit   = regs.dma_limit;
@@ -3186,7 +3199,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint8_t* rs = read_state();
         const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(rs + GpuBufferLayout::DRAW_CMD_OFFSET);
         uint32_t d = 0, v = 0;   // where the next part starts: draw, list vertex
-        if (!cpu_pusher) texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
+        if (!cpu_pusher) {   // (the GPU parse's RAM writes, read back)
+            texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
+            surface_resident_writes(c, surf_dirty_seen);
+            surf_dirty_seen = c->dirty_count;
+        }
         const uint32_t* host_state = reinterpret_cast<const uint32_t*>(rs);
         const bool arena = cpu_pusher && arena_fill(host_state, draws);
         const uint32_t* masks = arena ? arena_masks : nullptr;
@@ -3353,7 +3370,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), ram_mirror, ram_bytes, frame_id, guest_ram);
             else
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
-            if (surf_pool.any_valid()) surface_resident_writes(ctl());
+            surface_resident_writes(ctl(), 0);
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
             if (state_slots > 1) slot_sync.wrote(state_slot, cpu_parser.written);
             if (measure_cpu)

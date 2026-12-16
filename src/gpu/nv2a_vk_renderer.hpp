@@ -696,7 +696,7 @@ struct Nv2aVkRenderer {
         VkDescriptorSet set = VK_NULL_HANDLE;
     } pool_rt[Nv2aSurfacePool::MAX_ENTRIES];
     uint32_t         surf_cur         = 0;   // the entry the batch draws into
-    uint32_t         surf_fresh       = 0;   // entries whose targets want the GENERAL layout (bits)
+    uint64_t         surf_fresh       = 0;   // entries whose targets want the GENERAL layout (bits)
     void write_rt_set(uint32_t entry, VkImageView color, VkImageView zeta);
     bool make_storage_image(VkFormat fmt, uint32_t width, uint32_t height, VkImageUsageFlags extra_usage,
                             VkImage& img, VkDeviceMemory& mem, VkImageView& view);
@@ -1239,10 +1239,12 @@ public:
     // into it and skips its load: no RAM write there since, neither a CPU or
     // host write (the pages' write generations, watched from before the
     // entry's load) nor one the parser listed (its dirty list, but for a
-    // batch's own surface stores into its own entry), nor a GPU-parsed
-    // iteration (all entries dropped).  XERMU_SURFACE_POOL_MB: the extra
-    // targets' budget (default 64; 0: the full-size target only).
+    // batch's own surface stores into its own entry), nor an iteration
+    // drawn with the GPU's counts (all entries dropped).
+    // XERMU_SURFACE_POOL_MB: the extra targets' budget (default: 1/32 of the
+    // largest device-local heap, 16 to 256 MB; 0: the full-size target only).
     Nv2aSurfacePool surf_pool;
+    uint32_t surf_dirty_seen = 0;   // GPU parser: the dirty[] entries surface_resident_writes() took
     std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
 private:
     // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
@@ -1255,8 +1257,9 @@ private:
     // into (surf_cur), whether its surfaces are resident there (its load is
     // then skipped), and from it on the entry's watch and key.
     bool surface_resident(const PfifoControlBlock* c);
-    // After a parse: a RAM write it listed drops the entries it overlaps.
-    void surface_resident_writes(const PfifoControlBlock* c);
+    // After a parse: a RAM write it listed (dirty[from..]) drops the entries
+    // it overlaps; `own`: the list ends with the batch's own stores.
+    void surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own = true);
     // The batch's key and surface extent (colour, zeta RAM [lo, hi)).
     static void surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2], uint32_t hi[2]);
     // A pool entry's targets (w x h), its set 2, made now; false: none.

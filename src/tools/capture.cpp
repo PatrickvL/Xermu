@@ -874,8 +874,8 @@ int capture_main(int argc, char** argv) {
            (unsigned long long)sys.hw->nv2a.write_flushes);
     if (const auto& sp = renderer.surf_pool; sp.skipped + sp.loaded)
         printf("[capture] surface residency: %llu loads skipped (%llu from pool entries), %llu loaded (CPU-known batches); "
-               "%u entries, %llu MB\n", (unsigned long long)sp.skipped, (unsigned long long)sp.pool_hits,
-               (unsigned long long)sp.loaded, sp.count, (unsigned long long)(sp.bytes >> 20));
+               "%u entries, %llu MB, %llu evictions\n", (unsigned long long)sp.skipped, (unsigned long long)sp.pool_hits,
+               (unsigned long long)sp.loaded, sp.count, (unsigned long long)(sp.bytes >> 20), (unsigned long long)sp.evicted);
     if (sys.exec->gpu_guard_pages_set.load())
         printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
                (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());
