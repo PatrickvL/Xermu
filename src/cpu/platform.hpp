@@ -473,8 +473,11 @@ inline bool window_map(AliasedWindow& w, uint64_t offset, uint64_t backing_offse
     auto base8 = static_cast<uint8_t*>(w.base);
 #ifdef _WIN32
     auto& apis = win10_mem_apis();
-    // Cut the piece out of its placeholder, then replace it with a view.
-    if (!VirtualFree(base8 + offset, length, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) return false;
+    // Cut the piece out of its placeholder, then replace it with a view.  A
+    // piece that is a whole placeholder already (a gap of the window's
+    // layout, or what window_unmap left) has nothing to cut: the split's
+    // result is not checked, the view's is.
+    VirtualFree(base8 + offset, length, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
     return apis.pMapViewOfFile3(w.section, nullptr, base8 + offset, backing_offset, length,
                                 MEM_REPLACE_PLACEHOLDER, detail::window_prot_win(prot), nullptr, 0) != nullptr;
 #else

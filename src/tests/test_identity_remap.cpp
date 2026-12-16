@@ -66,18 +66,24 @@ int main() {
     }
     // A paged remap (the HLE's XBE image with sections loaded on demand): no
     // RAM at first, then a granule at a time (map_image_pages); a page
-    // without RAM floats, and its RAM goes with unmap_image_pages.
-    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
-        const char* name = mode == MemoryMode::fastmem ? "paged fm" : "paged hd";
+    // without RAM floats, and its RAM goes with unmap_image_pages.  In
+    // fastmem, pages the window does not map (variant 2: taken off it, as
+    // where the host cannot map them) go through image_region_read/write.
+    for (int variant = 0; variant < 3; ++variant) {
+        const MemoryMode mode = variant == 1 ? MemoryMode::handlers : MemoryMode::fastmem;
+        const char* name = variant == 0 ? "paged fm" : variant == 1 ? "paged hd" : "paged slow";
         auto exec = make_test_executor();
+        MmioMap mmio;
         exec->set_machine_options(true);
         exec->unpaged_aliases = true;
         exec->memory_mode = mode;
         bool ok = exec->set_identity_remap(REMAP_VA, REMAP_SIZE, Executor::NO_LINEAR_REMAP, true);
-        if (!exec->init()) { std::printf("init failed\n"); return 1; }
+        if (!exec->init(&mmio)) { std::printf("init failed\n"); return 1; }
+        mmio.add(REMAP_VA, REMAP_SIZE, Executor::image_region_read, Executor::image_region_write, exec.get());
         const uint32_t g = exec->map_granule();
         ok &= exec->image_paged() && unpaged_alias(exec->ctx, REMAP_VA) == UNBACKED_ALIAS_BASE &&
               exec->map_image_pages(REMAP_VA, REMAP_RAM, g) && !exec->map_image_pages(REMAP_VA + REMAP_SIZE, REMAP_RAM, g);
+        if (variant == 2) exec->host_unmap_user(REMAP_VA, g);
         const uint8_t code[] = {
             0xC7, 0x05, 0x00, 0x00, 0x01, 0x00, 0x33, 0x33, 0x33, 0x33,  // mov dword [0x00010000], 0x33333333 (mapped)
             0xA1, 0x00, 0x00, 0x01, 0x00,                                // mov eax, [0x00010000]
@@ -92,7 +98,7 @@ int main() {
               unpaged_alias(exec->ctx, REMAP_VA + 4) == REMAP_RAM + 4;
         exec->unmap_image_pages(REMAP_VA, g);
         ok &= unpaged_alias(exec->ctx, REMAP_VA + 4) == UNBACKED_ALIAS_BASE + 4;
-        std::printf("  %-9s %s eax=%08X ebx=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX]);
+        std::printf("  %-10s %s eax=%08X ebx=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX]);
         if (!ok) ++failures;
         exec->destroy();
     }

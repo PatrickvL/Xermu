@@ -26,13 +26,20 @@
 #include <immintrin.h>
 #endif
 
+// A patched site's access is RAM at its address, except in the paged
+// remap (the HLE's XBE image): its addresses are not its RAM, and its
+// MMIO callbacks resolve them (Executor::image_region_read).
+static inline bool dispatch_ram(const GuestContext* ctx, uint32_t pa) {
+    return pa < ctx->ram_size && pa - ctx->remap_va >= ctx->remap_size;
+}
+
 extern "C" {
 
 void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
                         uint32_t dst, uint32_t size_bytes) {
     const uint32_t dst_gp_idx = dst & 7u;
     uint32_t val;
-    if (pa < ctx->ram_size) {
+    if (dispatch_ram(ctx, pa)) {
         // Direct RAM access (site was patched on prior MMIO fault for this EIP,
         // but this execution's PA happens to land in RAM).
         val = 0;
@@ -68,7 +75,7 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
                          uint32_t src_gp_idx, uint32_t size_bytes) {
-    if (pa < ctx->ram_size) {
+    if (dispatch_ram(ctx, pa)) {
         uint32_t val = ctx->gp[src_gp_idx];
         memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &val, size_bytes);
     } else if (ctx->mmio) {
@@ -78,7 +85,7 @@ void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
                              uint32_t value, uint32_t size_bytes) {
-    if (pa < ctx->ram_size) {
+    if (dispatch_ram(ctx, pa)) {
         memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &value, size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, value, size_bytes);

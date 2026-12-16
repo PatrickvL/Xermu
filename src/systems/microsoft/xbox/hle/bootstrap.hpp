@@ -937,6 +937,11 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         say("[boot] no RAM for the XBE image's preloaded sections");
         return false;
     }
+    // An access to it the window does not take (a page it does not map, a
+    // patched MMIO site): Executor::image_region_read.
+    if (image_size)
+        sys.hw->mmio.add(image_lo, image_size, Executor::image_region_read, Executor::image_region_write,
+                         sys.exec.get());
     if (cfg.av_saved_data) {
         const uint32_t fb_page = unpaged_alias(sys.exec->ctx, cfg.av_saved_data) >> 12;
         if (sys.hle_heap.persisted_pages.count(fb_page)) sys.hle_heap.av_saved_data = cfg.av_saved_data;

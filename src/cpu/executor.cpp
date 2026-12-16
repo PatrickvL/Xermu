@@ -261,7 +261,11 @@ void Executor::host_image_runs(uint32_t lo, uint32_t hi) {
         // Windows unmaps a view whole: one granule each there.
         if (g == GUEST_PAGE_SIZE)
             while (v + n < hi && whole(v + n) && (pa_of(v + n) & ~0xFFFu) == pa + n) n += g;
-        host_map_user(v, pa, n);
+        if (!host_map_user(v, pa, n) && !image_host_warned_) {
+            image_host_warned_ = true;
+            xlog::print(xlog::Level::info, "[mem] the window does not map XBE image pages at 0x%08X: "
+                        "they take the slow path\n", v);
+        }
         v += n;
     }
 }

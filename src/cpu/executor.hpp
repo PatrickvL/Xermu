@@ -646,24 +646,44 @@ struct Executor {
         hle_paging(hle_paging_user, PAGE, va);   // only on the floating path
         return system_alias(ctx, va);
     }
-    static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {
+    // The paged remap's pages (the HLE's XBE image) where the window does
+    // not map them (a host that cannot map there, e.g. a Windows placeholder
+    // it cannot split, or past vm.max_map_count): through remap_map; a page
+    // without RAM floats.
+    uint32_t image_pa(uint32_t va) { return unpaged_alias(ctx, va); }
+    // Each byte from its own page (PA_OF), as MMIO callbacks.
+    template <uint32_t (Executor::*PA_OF)(uint32_t)>
+    static uint32_t pages_read(uint32_t va, unsigned size, void* user) {
         Executor& e = *static_cast<Executor*>(user);
         uint32_t v = 0;
         for (unsigned i = 0; i < size; ++i) {
-            const uint32_t pa = e.user_pa(va + i);
+            const uint32_t pa = (e.*PA_OF)(va + i);
             const uint32_t b = pa < e.ram_size ? e.phys[pa] : 0xFFu;
             v |= b << (8 * i);
         }
         return v;
     }
-    static void user_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
+    template <uint32_t (Executor::*PA_OF)(uint32_t)>
+    static void pages_write(uint32_t va, uint32_t val, unsigned size, void* user) {
         Executor& e = *static_cast<Executor*>(user);
         for (unsigned i = 0; i < size; ++i) {
-            const uint32_t pa = e.user_pa(va + i);
+            const uint32_t pa = (e.*PA_OF)(va + i);
             if (pa >= e.ram_size) continue;
             if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
             e.phys[pa] = uint8_t(val >> (8 * i));
         }
+    }
+    static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {
+        return pages_read<&Executor::user_pa>(va, size, user);
+    }
+    static void user_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
+        pages_write<&Executor::user_pa>(va, val, size, user);
+    }
+    static uint32_t image_region_read(uint32_t va, unsigned size, void* user) {
+        return pages_read<&Executor::image_pa>(va, size, user);
+    }
+    static void image_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
+        pages_write<&Executor::image_pa>(va, val, size, user);
     }
     uint32_t identity_remap_va   = 0;
     uint32_t identity_remap_size = 0;    // 0: none
@@ -671,6 +691,7 @@ struct Executor {
     bool     identity_remap_paged = false;   // asked for (set_identity_remap)
     bool     image_paged_ = false;           // in effect (init)
     std::vector<uint32_t> image_map_;        // GuestContext::remap_map
+    bool     image_host_warned_ = false;     // host_image_runs: a mapping failed (logged once, info)
     // Host-map the backed runs of the paged remap in [lo, hi) (granule aligned).
     void host_image_runs(uint32_t lo, uint32_t hi);
 
