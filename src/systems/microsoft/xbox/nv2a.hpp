@@ -36,8 +36,11 @@ static constexpr uint32_t ENABLE    = 0x200;   // subsystem enable
 static constexpr uint32_t ENABLE_MASK   = 0x13111113;
 static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
 
-// BOOT_0 default: NV2A chip revision
-static constexpr uint32_t NV2A_CHIP_ID     = 0x02A000A1;
+// BOOT_0: NV2A revision A3, as a retail 1.0 console reads it (dumped by
+// ergo720 for nxbx).  The X-code table of the early BIOSes picks the core
+// PLL by this low byte: A1 gets 191.67 MHz (NVPLL 0x00011701), others
+// 233.33 MHz (0x00011C01), which pbkit (nxdk) requires.
+static constexpr uint32_t NV2A_CHIP_ID     = 0x02A000A3;
 
 // PMC_INTR_0 bit assignments (per xemu / NV2A hardware docs)
 static constexpr uint32_t INTR_PFIFO  = (1u << 8);

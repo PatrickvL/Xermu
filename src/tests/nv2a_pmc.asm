@@ -35,7 +35,7 @@ PTIMER_INTR_EN equ NV2A + 0x009140
 
 ; === 1. PMC_BOOT_0 ===
     mov eax, [PMC_BOOT]
-    ASSERT_EQ eax, 0x02A000A1
+    ASSERT_EQ eax, 0x02A000A3
 
 ; === 2. PMC_ENABLE default ===
     mov eax, [PMC_ENABLE]

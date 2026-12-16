@@ -48,7 +48,7 @@ SCRATCH       equ 0x50000
 ; rebuilds the trace with a slow-path CALL, and returns the register value.
 ; ===========================================================================
     mov eax, [PMC_BOOT_0]
-    ASSERT_EQ eax, 0x02A000A1           ; 1 — NV2A chip ID
+    ASSERT_EQ eax, 0x02A000A3           ; 1 — NV2A chip ID
 
 ; ===========================================================================
 ; Test 2: MMIO write + readback
@@ -82,7 +82,7 @@ SCRATCH       equ 0x50000
 ; ===========================================================================
     mov dword [SCRATCH], 0xDEADBEEF     ; RAM write (fast path, no fault)
     mov eax, [PMC_BOOT_0]               ; MMIO read (slow path after rebuild)
-    ASSERT_EQ eax, 0x02A000A1           ; 5
+    ASSERT_EQ eax, 0x02A000A3           ; 5
     mov eax, [SCRATCH]                  ; RAM read (verify no double-write)
     ASSERT_EQ eax, 0xDEADBEEF           ; 6
 
@@ -111,11 +111,11 @@ SCRATCH       equ 0x50000
 ; is still correct after multiple calls.
 ; ===========================================================================
     call .repeated_mmio
-    ASSERT_EQ eax, 0x02A000A1           ; 11
+    ASSERT_EQ eax, 0x02A000A3           ; 11
     call .repeated_mmio
-    ASSERT_EQ eax, 0x02A000A1           ; 12
+    ASSERT_EQ eax, 0x02A000A3           ; 12
     call .repeated_mmio
-    ASSERT_EQ eax, 0x02A000A1           ; 13
+    ASSERT_EQ eax, 0x02A000A3           ; 13
     jmp .test9
 
 .repeated_mmio:
@@ -131,7 +131,7 @@ SCRATCH       equ 0x50000
 .test9:
     mov dword [ACI_GLOB_CNT], 0x01      ; AC'97: global control
     mov eax, [PMC_BOOT_0]               ; NV2A read in same trace
-    ASSERT_EQ eax, 0x02A000A1           ; 14
+    ASSERT_EQ eax, 0x02A000A3           ; 14
     mov eax, [ACI_GLOB_CNT]             ; AC'97 readback
     ASSERT_EQ eax, 0x01                 ; 15
 

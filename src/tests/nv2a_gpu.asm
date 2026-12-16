@@ -2,7 +2,7 @@
 ; nv2a_gpu.asm — NV2A GPU register tests (--xbox mode).
 ;
 ; Tests PFIFO, PGRAPH, PRAMDAC, and PRAMIN register stubs:
-;   1. PMC_BOOT_0 = NV2A chip ID (0x02A000A1)
+;   1. PMC_BOOT_0 = NV2A chip ID (0x02A000A3)
 ;   2. PFIFO_CACHES write/read
 ;   3. PFIFO_MODE write/read
 ;   4. CACHE1_PUSH0 write/read
@@ -65,7 +65,7 @@ CACHE1_DMA_STATE  equ NV2A + 0x003228
 
 ; === 1. PMC_BOOT_0 = NV2A chip ID ===
     mov eax, [PMC_BOOT_0]
-    ASSERT_EQ eax, 0x02A000A1
+    ASSERT_EQ eax, 0x02A000A3
 
 ; === 2. PFIFO_CACHES write/read ===
     mov dword [PFIFO_CACHES], 1

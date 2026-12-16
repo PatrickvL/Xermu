@@ -77,6 +77,6 @@ start:
     ; Test 6: PMC_BOOT_0 sanity check.
     ; ================================================================
     mov eax, [NV2A + 0x000000]
-    ASSERT_EQ eax, 0x02A000A1
+    ASSERT_EQ eax, 0x02A000A3
 
     PASS

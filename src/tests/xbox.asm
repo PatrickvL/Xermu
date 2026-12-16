@@ -53,7 +53,7 @@ ORG 0x1000
 
 ; === 6. NV2A MMIO: read PMC_BOOT_0 at 0xFD000000 ===
     mov eax, [0xFD000000]
-    ASSERT_EQ eax, 0x02A000A1
+    ASSERT_EQ eax, 0x02A000A3
 
 ; === 7. Flash ROM: read from its top mirror (should be 0xFF empty); the
 ;        NV2A aperture at 0xF0000000 shows RAM ===
