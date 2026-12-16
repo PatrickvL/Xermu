@@ -598,6 +598,15 @@ int capture_main(int argc, char** argv) {
         return late ? 0 : 2;
     }
     if (lle) sys.exec->ctx.eip = sys.entry_eip;
+    // XERMU_SERIAL_OUT=FILE: COM1's output (a guest kernel's debug output,
+    // Linux's serial console) to FILE, unbuffered so that a killed run keeps it.
+    if (const char* so = getenv("XERMU_SERIAL_OUT"); so && *so) {
+        if (FILE* f = fopen(so, "wb")) {
+            setvbuf(f, nullptr, _IONBF, 0);
+            sys.hw->uart.sink_user = f;
+            sys.hw->uart.sink = [](char c, void* user) { fputc(c, static_cast<FILE*>(user)); };
+        }
+    }
     printf("[capture] ide timing: %s%s\n", systems::xbox::ide_timing_name(sys.hw->ide_timing),
            sys.hw->ide_timing != opt.ide_timing ? " (instant ignored: the network is on)" : "");
     systems::xbox::XkernelDisk title_disk;
