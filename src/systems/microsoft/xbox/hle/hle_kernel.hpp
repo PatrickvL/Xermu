@@ -3999,8 +3999,14 @@ inline void hle_call_thread_notify(Executor& exec, XbeHeap& heap, uint32_t ethre
 // MmCreateKernelStack: its stack (with the FX save area and TLS data, an
 // unmapped guard page below) and its KPCR + KTHREAD, in the system region
 // (XbeHeap::sys_alloc).  False (nothing taken) without the memory.
+// KernelStackSize as the kernel takes it: rounded up to pages, at least
+// KERNEL_STACK_SIZE (12 KB; PsCreateSystemThread passes that).
+inline uint32_t ps_kernel_stack_size(const PendingThread& t) {
+    return std::max<uint32_t>((t.stack_size + 0xFFFu) & ~0xFFFu, 0x3000u);
+}
+
 inline bool ps_alloc_thread(XbeHeap& heap, Executor& exec, PendingThread& t) {
-    t.stack_total = (std::max<uint32_t>(t.stack_size, 0x10000u) + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
+    t.stack_total = (ps_kernel_stack_size(t) + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
     t.stack = heap.sys_alloc(exec, t.stack_total, 0x1000);
     t.fs = t.stack ? heap.sys_alloc(exec, 0x2000, 0) : 0;
     if (!t.fs && t.stack) heap.sys_release(exec, t.stack);
@@ -4146,7 +4152,7 @@ struct ThreadStart { uint32_t esp = 0, eip = 0, fs_base = 0; };
 
 inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingThread& t, uint32_t tls_dir) {
     const uint32_t fs = t.fs;
-    uint32_t esp = init_thread(exec, fs, t.stack + t.stack_total, std::max<uint32_t>(t.stack_size, 0x10000u),
+    uint32_t esp = init_thread(exec, fs, t.stack + t.stack_total, ps_kernel_stack_size(t),
                                t.tls_size, tls_dir);
     // The thread's id (the one PsCreateSystemThread(Ex) returned) in the
     // KTHREAD its KPCR names.  Black compares GetCurrentThreadId with the
