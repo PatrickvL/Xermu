@@ -454,9 +454,10 @@ struct Nv2aLagModelT {
         bool     trap_fill = false, carry_busy = false;
         uint32_t predicted = 0;   // the scanner's stop, and its state there
         uint32_t s_get = 0, s_pm = 0, s_pc = 0, s_subr = 0, s_surface = 0, s_qcount = 0, s_cls[8] = {};
-        // Out (the render thread):
+        // Out (the render thread; final once marked READY, Nv2aVkRenderer::ready_hook):
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
+        bool     ready = false;
     };
 
     struct Pending {
@@ -475,6 +476,8 @@ struct Nv2aLagModelT {
     Nv2aRenderWorker worker;
     bool threaded = false;
     std::vector<Job*> free_jobs;   // (CPU thread)
+    std::deque<std::pair<uint64_t, Job*>> retired;   // committed, still running: job_seq, job (CPU thread)
+    Job*     rt_job = nullptr;     // the job the render thread runs
     // The render thread's: a job disagreed with the scanner; from then on
     // the jobs go on from the parser's own state, until the CPU thread's
     // barrier (rt_mismatch) has reloaded the scanner.
@@ -489,6 +492,7 @@ struct Nv2aLagModelT {
         stop_thread();
         for (Pending& pe : pending) delete pe.job;
         for (Job* j : free_jobs) delete j;
+        for (auto& rj : retired) delete rj.second;
     }
 
     uint64_t now() const { return clock ? *clock : 0; }
@@ -518,6 +522,8 @@ struct Nv2aLagModelT {
             // arrays copied, before it waits for their GPU work.)
             rr.parsed_user = this;
             rr.parsed_hook = [](void* u) { static_cast<Nv2aLagModelT*>(u)->worker.mark_running(); };
+            // (And once its results are final: what the commit waits for.)
+            rr.ready_hook = [](void* u, const Nv2aVkRenderer::PusherRegs& p) { static_cast<Nv2aLagModelT*>(u)->ready(p); };
         }
     }
     // Finish the queued jobs and end the render thread (before the renderer
@@ -525,7 +531,7 @@ struct Nv2aLagModelT {
     void stop_thread() {
         worker.stop();
         if (r) {
-            r->parsed_hook = nullptr; r->parsed_user = nullptr;
+            r->parsed_hook = nullptr; r->ready_hook = nullptr; r->parsed_user = nullptr;
             r->wait_gpu_idle_mt();   // (deferred render ends: their GPU work)
             r->defer_drain = false;
         }
@@ -536,9 +542,19 @@ struct Nv2aLagModelT {
         if (!threaded || worker.done(job_seq)) return;
         const auto t0 = std::chrono::steady_clock::now();
         worker.wait(job_seq);
+        waited(cause, t0);
+    }
+    void waited(Nv2aS0Stats::RtWait cause, std::chrono::steady_clock::time_point t0) {
         nv->s0.rt_waits[cause].add();
         nv->s0.rt_wait_ns[cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now() - t0).count()));
+    }
+    // CPU thread: until job `job_seq`'s results are final (READY, or done).
+    void wait_ready(uint64_t job_seq) {
+        if (!threaded || worker.marked(job_seq, Nv2aRenderWorker::READY)) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        worker.wait_marked(job_seq, Nv2aRenderWorker::READY);
+        waited(Nv2aS0Stats::RT_COMMIT, t0);
     }
     // Every job posted so far is done: the parser's state and the RAM it
     // read and wrote are those of all inputs (nothing is committed).
@@ -551,9 +567,7 @@ struct Nv2aLagModelT {
         if (!threaded || worker.marked(job_seq)) return;
         const auto t0 = std::chrono::steady_clock::now();
         worker.wait_marked(job_seq);
-        nv->s0.rt_waits[cause].add();
-        nv->s0.rt_wait_ns[cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                         std::chrono::steady_clock::now() - t0).count()));
+        waited(cause, t0);
     }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
@@ -882,6 +896,7 @@ struct Nv2aLagModelT {
     void post(Nv2aS0Stats::Cause cause, bool trap_fill) {
         Nv2aState& n = *nv;
         n.gpu_pusher = true;
+        reap();
         Job* j;
         if (free_jobs.empty()) {
             j = new Job;
@@ -895,6 +910,7 @@ struct Nv2aLagModelT {
         j->p.pgraph_surface = surface;
         j->trap_fill = trap_fill;
         j->carry_busy = !pending.empty();
+        j->ready = false;
         const uint32_t get0 = get;
         j->predicted = fetch(j->p, j->src, trap_fill);
         j->s_get = scan.get; j->s_pm = scan.pm; j->s_pc = scan.pc; j->s_subr = scan.subr;
@@ -925,7 +941,9 @@ struct Nv2aLagModelT {
         }
         const PfifoControlBlock* c = r->ctl();
         const uint32_t methods0 = c->stat_methods, batches0 = c->stat_batches;
+        rt_job = &j;
         pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy);
+        rt_job = nullptr;
         c = r->ctl();
         nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
         nv->s0.batches.add(uint32_t(c->stat_batches - batches0));
@@ -937,7 +955,27 @@ struct Nv2aLagModelT {
         rt_get = j.p.dma_get;
         rt_subr = j.p.subroutine;
         rt_surface = j.p.pgraph_surface;
-        j.e = pusher_effects(*r, j.p);
+        if (!j.ready) j.e = pusher_effects(*r, j.p);   // (READY: the CPU thread may read them already)
+    }
+    // The render thread, inside the job's last render (ready_hook): its
+    // effects and fence writes are final; the commit takes them from here on.
+    void ready(const Nv2aVkRenderer::PusherRegs& p) {
+        if (!rt_job || !worker.on_worker_thread()) return;
+        rt_job->e = pusher_effects(*r, p);
+        rt_job->ready = true;
+        worker.mark_running(Nv2aRenderWorker::READY);
+    }
+    // (CPU thread) The committed jobs done since: reused.
+    void reap() {
+        while (!retired.empty() && worker.done(retired.front().first)) {
+            free_job(retired.front().second);
+            retired.pop_front();
+        }
+    }
+    void free_job(Job* j) {
+        j->fences.clear();
+        if (free_jobs.size() < 16) free_jobs.push_back(j);
+        else delete j;
     }
 
     static void commit_event(void* u, uint64_t s) {
@@ -950,13 +988,15 @@ struct Nv2aLagModelT {
         Pending pe = std::move(pending.front());
         pending.pop_front();
         if (Job* j = pe.job) {
-            // The job's results, once it is done.
-            wait_job(pe.job_seq, early ? Nv2aS0Stats::RT_BARRIER : Nv2aS0Stats::RT_COMMIT);
+            // The job's results, once final (a barrier: once it is done,
+            // since the pusher's state is reloaded from the parser's).  The
+            // job may still run on: reused once done.
+            if (early) wait_job(pe.job_seq, Nv2aS0Stats::RT_BARRIER);
+            else wait_ready(pe.job_seq);
             pe.e = j->e;
             pe.fences.swap(j->fences);
-            j->fences.clear();
-            if (free_jobs.size() < 16) free_jobs.push_back(j);
-            else delete j;
+            if (worker.done(pe.job_seq)) free_job(j);
+            else retired.emplace_back(pe.job_seq, j);
         }
         // The guest's INCREMENTs since the run apply on top of the flip
         // counters it left.
@@ -977,6 +1017,8 @@ struct Nv2aLagModelT {
     void barrier() {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
+        sync(Nv2aS0Stats::RT_BARRIER);   // (committed jobs still running)
+        reap();
         wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
         valid = false;
     }

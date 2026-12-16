@@ -1052,6 +1052,28 @@ struct Nv2aVkRenderer {
     // Run the GPU pusher over [dma_get, dma_put) and everything it draws.
     // Blocking.  Updates regs.dma_get / subroutine / ref.
     void render(PusherRegs& regs);
+    static void regs_from_ctl(PusherRegs& regs, const PfifoControlBlock* c) {   // (render()'s results)
+        regs.pgraph_surface = c->pgraph_surface;
+        regs.trapped    = c->trap_pending != 0;
+        regs.dma_fault  = c->status == 4;
+        regs.dma_error  = c->dma_error;   // (also behind a trap: status 2)
+        regs.trap_addr  = c->trap_addr;
+        regs.trap_data  = c->trap_data;
+        regs.trap_nsource = c->trap_pending;
+        regs.dma_get    = c->dma_get;
+        regs.subroutine = c->subroutine;
+        regs.ref        = c->ref;
+        regs.pgraph_ref = c->pgraph_ref;
+        regs.ref_valid        = (c->ref_seen & 1) != 0;
+        regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+    }
+    // The render thread (Nv2aLagModel, parsed_user): called on it once the
+    // run's results are final for the guest (`regs` as render() returns
+    // them): parsed, and the GPU work it leaves in flight either done or
+    // the RAM that work writes and reads guarded (the deferred render end).
+    // What render() does after it (the next state slot's wait) changes
+    // nothing the guest sees.
+    void (*ready_hook)(void* user, const PusherRegs& regs) = nullptr;
 
     // Display mode for scanout: framebuffer address (RAM offset), size,
     // pitch in bytes and pixel format.

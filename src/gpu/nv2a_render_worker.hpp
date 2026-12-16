@@ -110,25 +110,27 @@ public:
     }
     bool wait_idle() { return wait(posted()); }
 
-    // A point inside a job (the NV2A: its parse is done, the GPU may still
-    // run it): the worker marks the job it runs; wait_marked(seq) returns
-    // once job `seq` and every earlier one are marked or done.  (Jobs that
-    // never mark: their end counts.)
-    void mark_running() {
+    // Points inside a job (the NV2A: its parse is done, k = PARSED; its
+    // results are final, k = READY; the GPU may still run it): the worker
+    // marks the job it runs; wait_marked(seq, k) returns once job `seq` and
+    // every earlier one are marked k or done.  (Jobs that never mark k:
+    // their end counts.)
+    enum Mark : uint32_t { PARSED, READY, MARKS };
+    void mark_running(Mark k = PARSED) {
         if (!threaded()) return;
         {
             std::lock_guard<std::mutex> lock(m_);
-            marked_.store(done_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+            marked_[k].store(done_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
         }
         done_cv_.notify_all();
     }
-    bool marked(uint64_t seq) const {
-        return done(seq) || marked_.load(std::memory_order_acquire) >= seq;
+    bool marked(uint64_t seq, Mark k = PARSED) const {
+        return done(seq) || marked_[k].load(std::memory_order_acquire) >= seq;
     }
-    bool wait_marked(uint64_t seq) {
-        if (marked(seq)) return false;
+    bool wait_marked(uint64_t seq, Mark k = PARSED) {
+        if (marked(seq, k)) return false;
         std::unique_lock<std::mutex> lock(m_);
-        done_cv_.wait(lock, [&] { return marked(seq); });
+        done_cv_.wait(lock, [&] { return marked(seq, k); });
         return true;
     }
 
@@ -169,7 +171,7 @@ private:
     std::mutex              m_;
     std::condition_variable cv_, done_cv_;
     std::deque<void*>       jobs_;
-    std::atomic<uint64_t>   posted_{0}, done_{0}, marked_{0};
+    std::atomic<uint64_t>   posted_{0}, done_{0}, marked_[MARKS] = {};
     RunFn                   run_ = nullptr;
     StartFn                 on_start_ = nullptr;
     void*                   user_ = nullptr;

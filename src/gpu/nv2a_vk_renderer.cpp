@@ -3375,6 +3375,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // (The render thread: the run's batches are parsed and their vertex
         // arrays copied; what follows waits for the GPU.)
         if (parsed_hook && c->status != 1) parsed_hook(parsed_user);
+        // (The run's last render: its results, for the render thread.)
+        auto ready = [&] {
+            if (!ready_hook || c->status == 1) return;
+            regs_from_ctl(regs, c);
+            ready_hook(parsed_user, regs);
+        };
         if (slotted) {
             // All done; slot 0 the current one again, up to date.  Deferred
             // (defer): the queued work stays in flight, the RAM it writes
@@ -3390,6 +3396,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                     gpu_deferred_serial.store(timeline.submitted, std::memory_order_release);
                     deferred = true;
                     ++defer_stats.deferred;
+                    ready();
                     switch_slot((state_slot + 1) % state_slots);
                 } else {
                     ++defer_stats.refused;
@@ -3408,6 +3415,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 }
                 use_state_slot(0);
                 c = ctl();
+                ready();
             }
             cpu_parser.hazard = {};
             texcache.hooks = {};
@@ -3490,19 +3498,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     write_back_dirty();
     profiler.add_cpu(Nv2aVkProfiler::WRITE_BACK, t_wb);
     profiler.end_render(c->stat_methods - methods_before);
-    regs.pgraph_surface = c->pgraph_surface;
-    regs.trapped    = c->trap_pending != 0;
-    regs.dma_fault  = c->status == 4;
-    regs.dma_error  = c->dma_error;   // (also behind a trap: status 2)
-    regs.trap_addr  = c->trap_addr;
-    regs.trap_data  = c->trap_data;
-    regs.trap_nsource = c->trap_pending;
-    regs.dma_get    = c->dma_get;
-    regs.subroutine = c->subroutine;
-    regs.ref        = c->ref;
-    regs.pgraph_ref = c->pgraph_ref;
-    regs.ref_valid        = (c->ref_seen & 1) != 0;
-    regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+    regs_from_ctl(regs, c);
     if (host_perf_on) {
         host_perf.add_render(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_render).count());
         if (host_perf.tick()) host_perf_window();

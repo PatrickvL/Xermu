@@ -125,6 +125,9 @@ struct ParserRenderer {
     void (*parsed_hook)(void* user) = nullptr;
     void* parsed_user = nullptr;
     uint64_t parsed_calls = 0;
+    // (And once its results are final, before its GPU part: after_parse_us.)
+    void (*ready_hook)(void* user, const PusherRegs& regs) = nullptr;
+    uint64_t ready_calls = 0;
     // (Nv2aVkRenderer's deferred render end: none here.)
     bool defer_drain = false;
     std::atomic<uint64_t> gpu_done_mt{0};
@@ -172,24 +175,13 @@ struct ParserRenderer {
             c->dirty_count = 0;
         }
         if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user); }
-        if (after_parse_us) std::this_thread::sleep_for(std::chrono::microseconds(after_parse_us));
         if (short_at && c->dma_get == short_at) {
             c->dma_get -= 8;
             short_at = 0;
         }
-        regs.pgraph_surface = c->pgraph_surface;
-        regs.trapped = c->trap_pending != 0;
-        regs.dma_fault = c->status == 4;
-        regs.dma_error = c->dma_error;
-        regs.trap_addr = c->trap_addr;
-        regs.trap_data = c->trap_data;
-        regs.trap_nsource = c->trap_pending;
-        regs.dma_get = c->dma_get;
-        regs.subroutine = c->subroutine;
-        regs.ref = c->ref;
-        regs.pgraph_ref = c->pgraph_ref;
-        regs.ref_valid = (c->ref_seen & 1) != 0;
-        regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+        Nv2aVkRenderer::regs_from_ctl(regs, c);
+        if (ready_hook && c->status != 1) { ++ready_calls; ready_hook(parsed_user, regs); }
+        if (after_parse_us) std::this_thread::sleep_for(std::chrono::microseconds(after_parse_us));
     }
 };
 
@@ -407,7 +399,7 @@ void test_sync_points() {
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "before the due time: GET not committed");
         m.advance(1);
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put && !m.nv.lag_busy, "at the due time: GET committed, idle");
-        check(!m.lag.jobs_pending(), "at the due time: the job is done");
+        check(m.r.ready_calls == 1, "at the due time: the job's results are final");
         // (The renderer's delay is random in [0, 30 ms]: the kick itself must not have waited for it.)
         check(m.nv.s0.rt_jobs.get() == 1, "one job");
         check(std::chrono::duration<double>(t_kick).count() < 10.0, "the kick returned");
@@ -441,6 +433,22 @@ void test_sync_points() {
         check(!m.lag.jobs_pending(), "sync: then the whole job");
         m.advance(lag_ticks);
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
+    }
+    {   // A commit waits for the job's results, not for the job's GPU part
+        // (after the ready hook); a barrier then waits for the job.
+        Machine m(true, 0);
+        m.r.after_parse_us = 300000;
+        uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        m.advance(lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put && !m.nv.lag_busy, "ready: GET committed at the due time");
+        check(m.lag.jobs_pending(), "ready: the job's part after its results is not waited for");
+        put = write_run(m, put, 8);
+        m.kick(put);   // (a job behind the running one)
+        m.advance(lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "ready: the next kick committed too");
+        m.write_pusher_reg();
+        check(!m.lag.jobs_pending() && m.lag.retired.empty(), "ready: a barrier waits for the running jobs");
     }
     {   // A barrier waits for all jobs and commits them, early.
         Machine m(true, 0);
