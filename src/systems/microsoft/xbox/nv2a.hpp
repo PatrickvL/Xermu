@@ -214,7 +214,11 @@ static constexpr uint32_t NTSC_TOTAL_LINES = 525;  // NTSC total scanlines/frame
 namespace prmcio {
 static constexpr uint32_t CRX = 0x3D4;   // CRTC index (byte)
 static constexpr uint32_t CR  = 0x3D5;   // CRTC data of the indexed register (byte)
-} // namespace pcrtc
+// Input status 1 (read): bit 3 vertical retrace, bit 0 display disabled
+// (blanking); a kernel waits on bit 3 for a frame's retrace.
+static constexpr uint32_t INPUT_STATUS_1 = 0x3DA;
+static constexpr uint8_t  ST1_DISPLAY_OFF = 0x01, ST1_VRETRACE = 0x08;
+} // namespace prmcio
 
 // PRMDIO (0x681000): the VGA DAC palette through byte ports.  The NV2A
 // passes every scanned-out colour channel through it (the gamma ramp,
@@ -516,6 +520,15 @@ struct Nv2aState {
     // device clock).
     uint32_t vblank_period() const {
         return device_clock_hz ? uint32_t(uint64_t(device_clock_hz) * refresh_den / refresh_num) : VBLANK_PERIOD;
+    }
+    // Input status 1: the vertical retrace runs from the vblank for the
+    // CRTC's retrace length (CR11 end less CR10 start, low 4 bits: the VGA
+    // compare), 3 lines (NTSC vertical sync) while it is unprogrammed.
+    uint8_t input_status_1() const {
+        uint32_t lines = (crtc_cr[0x11] - crtc_cr[0x10]) & 0x0F;
+        if (!lines) lines = 3;
+        const uint64_t retrace_ticks = uint64_t(vblank_period()) * lines / raster_total();
+        return vblank_counter < retrace_ticks ? prmcio::ST1_VRETRACE | prmcio::ST1_DISPLAY_OFF : 0;
     }
 
     // Captured initial DMA_GET at the moment DMA push is first enabled.
@@ -1601,6 +1614,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
             uint8_t b = 0;
             if (r == prmcio::CRX) b = nv->crtc_index;
             else if (r == prmcio::CR) b = nv->crtc_cr[nv->crtc_index];
+            else if (r == prmcio::INPUT_STATUS_1) b = nv->input_status_1();
             v |= uint32_t(b) << (8 * i);
         }
         return v;
