@@ -509,9 +509,14 @@ float point_size(bool program) {
 }
 
 // NaN colour outputs become 1.0 (xemu c720af00bb; clamp() of a NaN is
-// undefined in GLSL).
-vec4 nan_to_one(vec4 v) {
-    return mix(v, vec4(1.0), bvec4(bits_isnan(v.x), bits_isnan(v.y), bits_isnan(v.z), bits_isnan(v.w)));
+// undefined in GLSL).  A vertex program's NaN with the sign bit set becomes
+// 0, as -inf does: MOV of -NaN to oD0 gives black, the arithmetic ops' NaN
+// is positive (canon_nan) and gives white (Attrib_float -NaNq_NaNq,
+// -NaNs_NaNs).  (The fixed function's sign of a NaN is untested.)
+vec4 nan_colour(vec4 v, bool program) {
+    uvec4 u = floatBitsToUint(v);
+    vec4 n = program ? vec4(lessThan(u, uvec4(0x80000000u))) : vec4(1.0);
+    return mix(v, n, bvec4(bits_isnan(v.x), bits_isnan(v.y), bits_isnan(v.z), bits_isnan(v.w)));
 }
 
 // The specular outputs D1 / B1 per SET_SPECULAR_ENABLE and SET_LIGHT_CONTROL

@@ -277,13 +277,14 @@ vec2 quad_corner(uint k) {
 
 
 
-// Colour outputs: NaN -> 1, clamped; a program's rounded to 8 bits.
+// Colour outputs: NaN -> 1 (a program's -NaN -> 0), clamped; a program's
+// rounded to 8 bits.
 // The fixed function's lit colours land a little below an exact half step
 // (Lighting_accumulation ColorPrecision-HalfStep: ambient base + 0.5 / 255,
 // 1.5 / 255, 2.5 / 255 read 0, 1, 2, + 0.56 / 255 reads 1, where rounding
 // the exact value would give 0 or 1, 2, 3): 0.002 of a step is taken off.
 vec4 vertex_colour(vec4 c, bool program) {
-    c = clamp(nan_to_one(c), 0.0, 1.0);
+    c = clamp(nan_colour(c, program), 0.0, 1.0);
     if (!program && xf_lighting()) c = max(c - 0.002 / 255.0, 0.0);
     return program ? vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a)) / 255.0 : c;   // (see q8c, fragment shader)
 }
