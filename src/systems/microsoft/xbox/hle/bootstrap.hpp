@@ -390,15 +390,19 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\D:", "\\Device\\CdRom0");
     xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\CdRom0:", "\\Device\\CdRom0");
     xbe::io_create_symbolic_link(sys.hle_heap, "CDROM0:", "\\Device\\CdRom0");
-    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\E:", "\\Device\\Harddisk0\\Partition1");
-    // The dashboard runs from C: and finds xodash/ on Y:; titles see the
-    // system and cache partitions there.
+    // A retail kernel links only D: and CdRom0:; a title links the hard disk
+    // partitions it uses itself (Xbox Live Arcade relaunches when its own
+    // \??\C: link fails).  The dashboard runs from C:, finds xodash/ on
+    // Y: and uses E:.
     std::error_code ec;
     bool dashboard = std::filesystem::exists(xbe_dir + "/xboxdashdata.185ead00", ec) ||
                      cfg.xbe_path.find("xboxdash.xbe") != std::string::npos;
-    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
-    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
-                                     ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
+    if (dashboard) {
+        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\E:", "\\Device\\Harddisk0\\Partition1");
+        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", "\\Device\\CdRom0");
+        xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
+                                         ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
+    }
     xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s, title updates: %s\n",
                 media_dir.c_str(), hdd.c_str(), xbe::title_update_policy_name(cfg.title_updates));
     return dashboard;
