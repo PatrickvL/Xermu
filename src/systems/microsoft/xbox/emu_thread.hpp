@@ -195,9 +195,10 @@ private:
                 paced = sys->hw;
                 if (paced) paced->realtime = &pacer;
             }
-            if (boot_mode == BootMode::Nboxkrnl || boot_mode == BootMode::LleKernel) {
-                // A kernel of its own (nboxkrnl, or an xboxkrnl.exe booted
-                // from its entry point): plain execution, real interrupts.
+            if (boot_mode == BootMode::Nboxkrnl || boot_mode == BootMode::LleKernel || boot_mode == BootMode::Lle) {
+                // A kernel of its own (nboxkrnl, an xboxkrnl.exe booted from
+                // its entry point, or a BIOS's): plain execution, real
+                // interrupts, as xermu_capture runs them.
                 // Its HLT runs the GPU pusher over what the CPU queued
                 // (the frontend's pusher hook, under its lock), so a guest
                 // waiting for the GPU does not wait for the slice to end.
@@ -216,7 +217,8 @@ private:
                     // Fatal: EIP=0xFFFFFFFF or execution of illegal instruction
                     // A kernel that halts with interrupts off has stopped
                     // (HalReturnToFirmware, a bug check).
-                    const bool stopped = boot_mode == BootMode::LleKernel && !sys->exec->ctx.virtual_if;
+                    const bool stopped = (boot_mode == BootMode::LleKernel || boot_mode == BootMode::Lle) &&
+                                         !sys->exec->ctx.virtual_if;
                     if (eip == 0xFFFF'FFFFu || stopped) {
                         halt_eip_.store(eip, std::memory_order_relaxed);
                         halt_eax_.store(sys->exec->ctx.gp[GP_EAX], std::memory_order_relaxed);
@@ -228,7 +230,7 @@ private:
                     // just loop back to give another time slice.
                 }
             } else {
-                // HLE / LLE-kernel / LLE modes use run_step.
+                // HLE: its scheduler (run_step).
                 if (!run_step(*sys, STEPS_PER_ITER)) {
                     halt_eip_.store(sys->exec->ctx.eip, std::memory_order_relaxed);
                     halt_eax_.store(sys->exec->ctx.gp[GP_EAX], std::memory_order_relaxed);
