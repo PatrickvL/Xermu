@@ -157,6 +157,7 @@ namespace pgraph_ctl {
 static constexpr uint32_t INTR       = 0x100;
 static constexpr uint32_t NSOURCE    = 0x108;
 static constexpr uint32_t INTR_EN    = 0x140;
+static constexpr uint32_t CTX_SWITCH1 = 0x14C;  // the current object: GRCLASS [7:0]
 static constexpr uint32_t CTX_STATUS = 0x170;
 static constexpr uint32_t TRAPPED_ADDR     = 0x704;
 static constexpr uint32_t TRAPPED_DATA_LOW = 0x708;
@@ -176,6 +177,10 @@ static constexpr uint32_t RDI_CONSTANT_DWORDS = 192 * 4;
 static constexpr uint32_t CTX_VSH_CONSTANTS = 0x231C;
 
 static constexpr uint32_t INTR_ERROR = 1u << 20;
+// A subchannel class no method handler knows: the Kelvin subchannels while
+// the CPU has written CTX_SWITCH1 GRCLASS 0 (class 0 itself means "not
+// known" to the parser and is handled as Kelvin).
+static constexpr uint32_t CLASS_NONE = 0x100;
 static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
 
 // Kelvin methods whose value PGRAPH keeps in a register that the CPU reads
@@ -567,6 +572,14 @@ struct Nv2aState {
     // METHOD_COUNT_0): the pusher's method state takes the written method,
     // subchannel and count before its next run (apply_dma_state_write).
     bool dma_state_written = false;
+    // The guest wrote CTX_SWITCH1: a GRCLASS of 0 disables the Kelvin
+    // subchannels (their methods do nothing) until a write of another class
+    // gives it back (apply_dma_state_write).  kelvin_disabled says whether
+    // that is in effect; until then CTX_SWITCH1 reads GRCLASS 0x97, the
+    // Kelvin object, so that a read-modify-write restores it (hardware:
+    // nxdk_pgraph_tests Context_switch GRZero).
+    bool ctx_switch1_written = false;
+    bool kelvin_disabled = false;
     uint32_t cache1_methods = 0;   // the pusher's method count CACHE1_GET has taken (apply_pusher_effects)
     bool pusher_error() const { return (pfifo_regs[pfifo::CACHE1_DMA_STATE / 4] & pfifo::DMA_STATE_ERROR) != 0; }
     void raise_pusher_error(uint32_t code) {
@@ -1563,6 +1576,8 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
         if (r == pgraph_ctl::RDI_DATA) return nv->rdi_read_data();
         if (r == 0x700 && (nv->lag_busy || nv->pgraph_trap_pending)) return nv->pgraph_regs[r / 4] | 1u;
+        if (r == pgraph_ctl::CTX_SWITCH1 && !nv->kelvin_disabled && (nv->pgraph_regs[r / 4] & 0xFFu) == 0)
+            return nv->pgraph_regs[r / 4] | 0x97u;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
@@ -1881,7 +1896,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             }
             return;
         }
-        if (r == pgraph_ctl::SURFACE && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user);
+        if ((r == pgraph_ctl::SURFACE || r == pgraph_ctl::CTX_SWITCH1) && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user);
+        if (r == pgraph_ctl::CTX_SWITCH1) nv->ctx_switch1_written = true;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
         if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_FIFO_ENABLE);

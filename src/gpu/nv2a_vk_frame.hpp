@@ -203,7 +203,19 @@ void s0_after_run(R& r, Nv2aState& nv, const Nv2aVkRenderer::PusherRegs& p, uint
 // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT [28:18]
 // (the control block's partial method is in header form).  Only while the
 // CPU thread owns the control block (no job pending).
+// Also a guest write of PGRAPH CTX_SWITCH1 (Nv2aState::ctx_switch1_written).
 inline void apply_dma_state_write(Nv2aState& nv, PfifoControlBlock* c) {
+    if (nv.ctx_switch1_written && c) {
+        nv.ctx_switch1_written = false;
+        const uint32_t cls = nv.pgraph_regs[pgraph_ctl::CTX_SWITCH1 / 4] & 0xFFu;
+        bool off = false;
+        for (uint32_t& k : c->subchan_class) {
+            if (cls == 0 && k == 0x97u) k = pgraph_ctl::CLASS_NONE;
+            else if (cls != 0 && k == pgraph_ctl::CLASS_NONE) k = cls;
+            off |= k == pgraph_ctl::CLASS_NONE;
+        }
+        nv.kelvin_disabled = off;
+    }
     if (!nv.dma_state_written || !c) return;
     nv.dma_state_written = false;
     const uint32_t v = nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4];
