@@ -321,6 +321,30 @@ void test_isa_filter() {
     check(decode_guest(d, cut, sizeof cut, insn, ops) == GuestDecode::undecodable, "decode_guest: cut short undecodable");
 }
 
+// MASKMOVQ stores the bytes of mm0 whose mask byte (mm1) has its top bit
+// set to DS:[EDI] and leaves the rest of the qword alone (it raised #UD:
+// the store's address is a hidden operand).
+void test_maskmovq(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0x0F, 0x6F, 0x05, 0x00, 0x30, 0x00, 0x00,   // movq mm0, [0x3000]  (data)
+        0x0F, 0x6F, 0x0D, 0x08, 0x30, 0x00, 0x00,   // movq mm1, [0x3008]  (mask)
+        0x0F, 0xF7, 0xC1,                           // maskmovq mm0, mm1   -> [edi]
+        0x0F, 0x77,                                 // emms
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const uint64_t data[3] = { 0x8877665544332211ull, 0x80007F80FF000180ull, 0xAAAAAAAAAAAAAAAAull };
+    e->load_guest(DATA, data, sizeof data);
+    e->ctx.gp[GP_EDI] = DATA + 16;
+    const RunExit why = e->run(CODE, 100);
+    uint64_t out;
+    std::memcpy(&out, e->phys + DATA + 16, sizeof out);
+    check(why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode &&
+          e->ctx.gp[GP_EDI] == DATA + 16 && out == 0x88AAAA5544AAAA11ull, "maskmovq stores the masked bytes at [edi]");
+    e->destroy();
+}
+
 } // namespace
 
 int main() {
@@ -331,6 +355,7 @@ int main() {
         test_mmx_opsize_prefix(mode);
         test_cr0_ts_keeps_traces(mode);
         test_fldcw_rdpmc(mode);
+        test_maskmovq(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

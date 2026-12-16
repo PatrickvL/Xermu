@@ -1045,6 +1045,38 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 }
 
 // ---------------------------------------------------------------------------
+// MASKMOVQ mm, mm: a byte-masked store to the implicit DS:[EDI] (a hidden
+// operand, so the ModRM rewrite has nothing to rewrite).  The host form
+// addresses [RDI]: the guest EDI is parked in R11 around it, as the AH..BH
+// forms park ESI (emit_rewrite_mem_to_fastmem), and the address resolves as
+// theirs do (HighByteResolve: MMIO to the bounce buffer, no fault per
+// access).  The access reads too, so that a bounced qword keeps the bytes
+// the mask leaves alone.
+// ---------------------------------------------------------------------------
+static bool emit_maskmovq(Emitter& e, const ZydisDecodedInstruction& insn,
+                          const ZydisDecodedOperand& mem_op, const uint8_t* raw) {
+    if (insn.address_width != 32) return false;
+    GuestAccess a = guest_access_of(mem_op);
+    a.read = true;
+    const bool was = e.mem_handlers;
+    if (!was) { e.mem_handlers = true; e.resolve_mmio_only = true; }
+    const bool ok = emit_ea_to_r14(e, mem_op);
+    if (ok) {
+        emit_guest_access(e, a);
+        x64::mov(e, x64::R11, x64::RDI);
+        x64::lea(e, x64::RDI, x64::mem(x64::R12, x64::R14, 1));
+        const uint32_t site = (uint32_t)e.pos;
+        e.emit8(0x0F); e.emit8(0xF7); e.emit8(raw[insn.length - 1]);   // ModRM: mod=11
+        x64::mov(e, x64::RDI, x64::R11);
+        e.add_mem_site(site);
+        emit_guest_access_done(e, a);
+    }
+    e.mem_handlers = was;
+    e.resolve_mmio_only = false;
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
 // emit_handler_fpu_mem — x87 instructions with memory operand forms.
 // Register-only forms (FADD ST(i),ST(0) etc.) are verbatim-copied.
 // Memory forms use the generic rewriter to access [R12+R14].
@@ -1056,6 +1088,8 @@ bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     int mem_idx = -1;
     if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx))
         return emit_register_form(e, insn, ops, raw);
+    if (insn.mnemonic == ZYDIS_MNEMONIC_MASKMOVQ)
+        return emit_maskmovq(e, insn, ops[mem_idx], raw);
     // Also used for unclassified memory instructions (CMPXCHG8B, BT [m],
     // SHLD [m], ...).  MMIO through these is emulated by the fault handler.
     return emit_memory_form(e, insn, ops, raw, mem_idx);
