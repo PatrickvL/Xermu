@@ -3,9 +3,10 @@
 //
 // XERMU_GPU_PROFILE=<seconds> (any value > 0; non-numeric = 2) turns it on.
 // Every pusher iteration then writes a timestamp before and after each of
-// its passes (parse, surface clear, load, texture decode, draw, store), and the draw pass is
-// wrapped in a pipeline-statistics query (vertex invocations, clipped
-// primitives, fragment invocations) when the device supports them.  The
+// its passes (parse, surface clear, load, texture decode, vertex
+// pre-transform, draw, store), and the draw pass is wrapped in a
+// pipeline-statistics query (vertex invocations, clipped primitives,
+// fragment invocations) when the device supports them.  The
 // CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
 // is timed too, and each submission's GPU time from its first command to
 // its last: submit-wait beyond that is submission latency or another
@@ -27,12 +28,12 @@ namespace systems::inline microsoft::xbox {
 
 struct Nv2aVkProfiler {
     // GPU phases of one pusher iteration, in recording order.
-    enum Phase : uint32_t { PARSE, CLEAR, LOAD, DECODE, DRAW, STORE, PHASES };
+    enum Phase : uint32_t { PARSE, CLEAR, LOAD, DECODE, VXF, DRAW, STORE, PHASES };
     // CPU phases of render().
     enum CpuPhase : uint32_t { RAM_SYNC, SUBMIT_WAIT, WRITE_BACK, CPU_PARSE, CPU_PHASES };
 
     static const char* phase_name(uint32_t p) {
-        static const char* n[PHASES] = { "parse", "clear", "load", "decode", "draw", "store" };
+        static const char* n[PHASES] = { "parse", "clear", "load", "decode", "vxf", "draw", "store" };
         return n[p];
     }
     static const char* cpu_name(uint32_t p) {

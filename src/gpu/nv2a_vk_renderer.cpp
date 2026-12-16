@@ -2450,6 +2450,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // CPU-known draws: their stream vertices transformed once, before the
     // render pass (see record_vxf); the draws then read them.
     const bool vxf = range && record_vxf(cmd, *range);
+    profiler.mark(cmd, iteration, P::VXF + 1);
     profiler.begin_draw_stats(cmd, iteration);
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     // (The draws' pipelines are bound below: per draw on the range path,
