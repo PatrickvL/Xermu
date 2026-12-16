@@ -24,6 +24,7 @@
 #define NV2A_RAM_QUALIFIER restrict
 #define NV2A_PG_READ_DEFINED
 #include "nv2a_common.glsl"
+#include "nv2a_dither.glsl"
 
 // PARSE_LANES invocations (specialization constant 0, set by the renderer:
 // 128, or 1 on llvmpipe); only the bulk copies use more than one.
@@ -828,19 +829,42 @@ shared uint s_op2d;
 shared uvec4 s_op2d_a, s_op2d_b, s_op2d_c;
 shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
 
-// One blit pixel: SRCCOPY, or BLEND_AND (colour = source × beta +
-// destination × (1 − beta), rounded: (s·b + d·(255 − b) + 127) / 255 with
-// the 8-bit beta; golden Image_blit ImgBlt_BLENDAND_* match all pixels).
-// The X8R8G8B8 formats write alpha 0 (Z8) or 255 (O8: X8R8G8B8_X8R8G8B8)
-// (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0 (Z1) or 1 (X1) (Op_SRCCOPY).
-uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta) {
+// One blit pixel.  SRCCOPY copies; BLEND_AND is source × beta +
+// destination × (1 − beta) with the 8-bit beta: (s·b + d·(255 − b) + 127)
+// / 255 on 8-bit channels (golden Image_blit ImgBlt_BLENDAND_* match all
+// pixels).  The 16-bit formats work on their 5 / 6-bit fields and dither
+// the fraction, see blit_field().  The X8R8G8B8 formats write alpha 0 (Z8)
+// or 255 (O8: X8R8G8B8_X8R8G8B8) (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0
+// (Z1) or 1 (X1) (Op_SRCCOPY).
+uint blit_mix8(uint s, uint d, uint b) { return (s * b + d * (255u - b) + 127u) / 255u; }
+
+// A 16-bit field of `bits` (5, or 6 for R5G6B5's green) blended in its own
+// precision, rounded to eighths (quarters for 6 bits) and the fraction
+// dithered with the 3D surface dither's table read one row down (fitted,
+// not derived: Op_BLENDAND Z1R5G5B5, X1R5G5B5 and R5G6B5 match all pixels
+// with rows y + 1 or y + 3, at x of the 16-bit pixels; 2D_Blend_Formats
+// Blend_16bit_Line_Pack too).
+uint blit_field(uint s, uint d, uint b, uint bits, uint set, uint x, uint y) {
+    uint steps = bits == 5u ? 8u : 4u;
+    uint t = ((s * b + d * (255u - b)) * steps + 127u) / 255u;
+    uint inc = nv_dither_inc(set, (t % steps) * (8u / steps), x, y + 1u) ? 1u : 0u;
+    return min(t / steps + inc, (1u << bits) - 1u);
+}
+
+uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta, uint x, uint y) {
     uint v = s;
-    if (op == 2u && bpp == 4u) {
-        uint d = ram_read32(daddr);
-        v = d & 0xFF000000u;
-        for (uint c = 0u; c < 24u; c += 8u) {
-            uint sc = (s >> c) & 0xFFu, dc = (d >> c) & 0xFFu;
-            v |= ((sc * beta + dc * (255u - beta) + 127u) / 255u) << c;
+    if (op == 2u) {
+        uint d = ram_read_px(daddr, bpp);
+        uint bb = beta * 0x01010101u;
+        if (bpp == 4u) {
+            v = d & 0xFF000000u;
+            for (uint c = 0u; c < 24u; c += 8u)
+                v |= blit_mix8((s >> c) & 0xFFu, (d >> c) & 0xFFu, (bb >> c) & 0xFFu) << c;
+        } else if (bpp == 2u) {
+            uint gb = fmt == 4u ? 6u : 5u, rs = gb + 5u;
+            v = blit_field(s & 31u, d & 31u, bb & 0xFFu, 5u, 0u, x, y)
+              | blit_field((s >> 5) & ((1u << gb) - 1u), (d >> 5) & ((1u << gb) - 1u), (bb >> 8) & 0xFFu, gb, 1u, x, y) << 5
+              | blit_field((s >> rs) & 31u, (d >> rs) & 31u, (bb >> 16) & 0xFFu, 5u, 0u, x, y) << rs;
         }
     }
     if (fmt == 2u) v &= 0x7FFFu;
@@ -870,14 +894,15 @@ void two_d_run(uint lane) { PROF_ZONE(PC_2D);
         uint sa = a.x + y * a.z + x * (strided ? op : bpp), da = a.y + y * a.w + x * (strided ? fmt : bpp);
         if (da + bpp - 1u > s_op2d_limit) continue;
         uint s = ram_read_px(sa, bpp);
-        ram_write_px(da, kind == OP2D_BLIT ? blit_pixel(s, da, op, fmt, bpp, c.x) : s, bpp);
+        ram_write_px(da, kind == OP2D_BLIT ? blit_pixel(s, da, op, fmt, bpp, c.x, (c.w & 0xFFFFu) + x, (c.w >> 16) + y) : s, bpp);
     }
 }
 
 // Queue an operation over w × h units of bpp bytes (invocation 0).
 // `tail`: pixels of row h after the h whole rows.
+// `org`: the destination's first pixel (x | y << 16, for the dither).
 void queue_op2d(uint kind, uint src, uint dst, uint sp, uint dp, uint w, uint h, uint tail, uint bpp,
-                uint opfmt, uint beta) {
+                uint opfmt, uint beta, uint org) {
     if (w == 0u || (h == 0u && tail == 0u)) return;
     uint rows = h + (tail != 0u ? 1u : 0u);
     uint slo = src, shi = src + (rows - 1u) * sp + w * bpp;
@@ -885,7 +910,7 @@ void queue_op2d(uint kind, uint src, uint dst, uint sp, uint dp, uint w, uint h,
     s_op2d = kind;
     s_op2d_a = uvec4(src, dst, sp, dp);
     s_op2d_b = uvec4(w, h, bpp, opfmt);
-    s_op2d_c = uvec4(beta, (slo < dhi && dlo < shi) ? 1u : 0u, tail, 0u);
+    s_op2d_c = uvec4(beta, (slo < dhi && dlo < shi) ? 1u : 0u, tail, org);
     g_work += (w * h + tail + PARSE_LANES - 1u) / PARSE_LANES + 1u;
     g_copies_pending = true;
     mark_dirty(dlo & ram_mask(), dhi - dlo);
@@ -945,7 +970,7 @@ void image_blit(uint size) {
         uint tb = gpu.data[CTL_PFB_TILES + t * 2u], tl = gpu.data[CTL_PFB_TILES + t * 2u + 1u];
         if ((tb & 1u) != 0u && dst >= (tb & ~0x3FFFu) && dst <= tl && dst + len > tl + 1u) { s_op2d_limit = tl; break; }
     }
-    queue_op2d(OP2D_BLIT, src & ram_mask(), dst, sp, dp, w, h, tail, bpp, op | (fmt << 8), beta);
+    queue_op2d(OP2D_BLIT, src & ram_mask(), dst, sp, dp, w, h, tail, bpp, op | (fmt << 8), beta, uint(dx0) | (uint(dy0) << 16));
 }
 
 // Memory to memory format BUFFER_NOTIFY: LINE_COUNT lines of
@@ -966,7 +991,7 @@ void m2m_copy(uint subch) {
             // Whole dwords when everything is aligned.
             bool words = ((src | dst | sp | dp | len) & 3u) == 0u;
             s_op2d_limit = 0xFFFFFFFFu;
-            queue_op2d(OP2D_COPY, src, dst, sp, dp, words ? len / 4u : len, count, 0u, words ? 4u : 1u, 0u, 0u);
+            queue_op2d(OP2D_COPY, src, dst, sp, dp, words ? len / 4u : len, count, 0u, words ? 4u : 1u, 0u, 0u, 0u);
         } else {
             s_op2d_limit = 0xFFFFFFFFu;
             queue_copy_strided(src, dst, sp, dp, len, count, sin_, sout);
