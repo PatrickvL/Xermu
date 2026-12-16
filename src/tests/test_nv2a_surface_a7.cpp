@@ -2,8 +2,8 @@
 // (src/gpu/shaders/nv2a_surface_a7.glsl, compiled here as C++ on the GLSL
 // prelude): for every 8-bit alpha, the render target's quantized alpha is
 // what a surface store and load give, it is a fixed point (a second store
-// and load keep it), and every 7-bit value loads to the 8-bit value it
-// stores back as.
+// and load keep it), the drawn mark sets and clears without changing what
+// is stored, and every 7-bit value loads to the 8-bit value it stores back as.
 #include <cstdint>
 #include <cstdio>
 
@@ -26,6 +26,12 @@ int main() {
         const uint32_t via_ram = s.nv_a7_load(s.nv_a7_store(a8));
         if (q8 != via_ram || s.nv_a7_load(s.nv_a7_store(q8)) != q8) {
             if (bad++ < 10) std::printf("FAIL alpha %u: quantized %u, store/load %u\n", a8, q8, via_ram);
+        }
+        // The drawn mark: set and cleared without changing what the store writes.
+        const uint32_t m8 = uint32_t(s.nv_a7_mark(q) * 255.0f + 0.5f);
+        if (s.nv_a7_marked(q8) || !s.nv_a7_marked(m8) || s.nv_a7_store(m8) != s.nv_a7_store(q8) ||
+            uint32_t(s.nv_a7_unmark(float(m8) / 255.0f) * 255.0f + 0.5f) != q8) {
+            if (bad++ < 10) std::printf("FAIL mark %u\n", q8);
         }
     }
     for (uint32_t a7 = 0; a7 < 128; ++a7)

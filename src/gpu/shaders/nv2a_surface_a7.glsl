@@ -20,3 +20,18 @@ float nv_a7_quantize(float a) {
     uint a8 = uint(round(clamp(a, 0.0f, 1.0f) * 255.0f));
     return float(nv_a7_load(nv_a7_store(a8))) / 255.0f;
 }
+
+// The drawn mark: a quantized alpha has bit 0 equal to bit 7, so bit 0
+// is free to mark the pixels a draw wrote (bit 0 != bit 7).  The store
+// writes exactly those pixels, which then get the X bit even where their
+// colour is unchanged (Surface alpha LogicOp_XA_*: NOOP).  nv_a7_unmark
+// gives the alpha the blender reads; both ignore the mark's state.
+float nv_a7_mark(float a) {
+    uint a8 = uint(round(a * 255.0f));
+    return float((a8 & 0xFEu) | ((a8 >> 7) ^ 1u)) / 255.0f;
+}
+float nv_a7_unmark(float a) {
+    uint a8 = uint(round(a * 255.0f));
+    return float((a8 & 0xFEu) | (a8 >> 7)) / 255.0f;
+}
+bool nv_a7_marked(uint a8) { return ((a8 ^ (a8 >> 7)) & 1u) != 0u; }

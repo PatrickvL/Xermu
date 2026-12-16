@@ -108,13 +108,12 @@ void clear_pixel() {
     if ((flags & 0x40u) != 0u) mask |= 0x000000FFu;
     if ((flags & 0x80u) != 0u) mask |= 0xFF000000u;
     if (bpp == 4u) {
-        // The X bits of X8R8G8B8 (alpha byte) and X1A7R8G8B8 (bit 31) are
-        // forced to 0 (Z) or 1 (O) as the colour is written (xemu
-        // 5c6c5501c7; golden: Clear SCF_X8R8G8B8_* / SCF_X1A7R8G8B8_*).
-        if (mask != 0u) {
-            if (fmt == 4u || fmt == 5u) { mask |= 0xFF000000u; value = fmt == 5u ? value | 0xFF000000u : value & 0x00FFFFFFu; }
-            if (fmt == 6u || fmt == 7u) { mask |= 0x80000000u; value = fmt == 7u ? value | 0x80000000u : value & 0x7FFFFFFFu; }
-        }
+        // A clear with A forces the X bits of X8R8G8B8 (alpha byte) and
+        // X1A7R8G8B8 (bit 31) to 0 (Z) or 1 (O); one without A keeps the
+        // top byte (xemu 5c6c5501c7; golden: Clear SCF_X8R8G8B8_* /
+        // SCF_X1A7R8G8B8_*, Surface alpha PartialClear_*).
+        if (fmt == 4u || fmt == 5u) value = fmt == 5u ? value | 0xFF000000u : value & 0x00FFFFFFu;
+        if (fmt == 6u || fmt == 7u) value = fmt == 7u ? value | 0x80000000u : value & 0x7FFFFFFFu;
         uint old = ram_read32(addr);
         ram_write32(addr, (old & ~mask) | (value & mask));
         return;
@@ -198,12 +197,12 @@ void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
 // was: the store's format conversion forces bits (the X of X1R5G5B5 / X8 /
 // X1A7 formats) that only the pixels the NV2A writes get.  (Golden: Surface
 // format.)  Formats without alpha mark the drawn pixels
-// (surface_drawn_flag()); X1A7 keeps a real alpha, so there a pixel no draw
-// changed is skipped.
+// (surface_drawn_flag()), X1A7 the free bit 0 of its alpha (nv_a7_mark()).
 bool color_store_value(uint addr, uint fmt, uint bpp, ivec2 p, out uint v) {
     uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
     v = 0u;
-    if (surface_drawn_flag(fmt) ? c.a == 0u : c == load_color(addr, fmt, bpp)) return false;
+    if (surface_drawn_flag(fmt) ? c.a == 0u : (fmt == 6u || fmt == 7u) ? !nv_a7_marked(c.a)
+                                                                     : c == load_color(addr, fmt, bpp)) return false;
     if (bpp == 1u) {                                 // B8: blue
         v = c.b;
     } else if (bpp == 2u) {

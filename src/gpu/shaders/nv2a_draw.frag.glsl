@@ -1405,7 +1405,9 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             vec4 dst = imageLoad(rt, p);
             uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
             bool no_alpha = surface_drawn_flag(sfmt);
+            bool a7 = sfmt == 6u || sfmt == 7u;
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
+            if (a7) dst.a = nv_a7_unmark(dst.a);
             vec4 src = color;
             bool dither = rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
@@ -1421,6 +1423,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, bool live, uint x, uint zkind, bo
             if (logic) src = logic_op(src, dst, sfmt);
             vec4 o = mix(dst, src, vec4(wm));
             if (no_alpha) o.a = 1.0;                // drawn
+            if (a7) o.a = nv_a7_mark(o.a);
             imageStore(rt, p, o);
         }
     }
