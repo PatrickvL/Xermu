@@ -1269,6 +1269,7 @@ struct App {
     Launch bios_launch;                                 // the start that waits
     bool   bios_waiting = false;
     bool   bios_searched = false;                       // this start's search ran
+    bool   bios_setup_mode = false;                     // opened from Settings: no start
     std::future<frontend::SearchResult> bios_search;
     std::atomic<bool> bios_search_stop{false};
     std::vector<std::pair<int, frontend::BootFile>> bios_found;   // hits to confirm (role, file)
@@ -1314,8 +1315,26 @@ struct App {
         bios_launch = w;
         bios_waiting = true;
         if (!bios_searched && !need.unsupported) {
+            bios_start_search(need.bios, need.rom_or_key);
+            return false;
+        }
+        bios_show_dialog();
+        return false;
+    }
+    // Settings' "Set up BIOS files...": the same search and dialog, no start.
+    void bios_setup() {
+        bios_launch = Launch{};
+        bios_launch.cfg = detected;
+        bios_fill(bios_launch.cfg);
+        bios_waiting = false;
+        bios_setup_mode = true;
+        const bool no_bios = bios_launch.cfg.bios_path.empty();
+        const bool no_rom_key = bios_launch.cfg.mcpx_path.empty() && bios_launch.cfg.rc4_key_path.empty();
+        if (no_bios || no_rom_key) bios_start_search(no_bios, no_rom_key);
+        else bios_show_dialog();
+    }
+    void bios_start_search(bool want_bios, bool want_rom_key) {
             bios_searched = true;
-            bool want[frontend::kBootRoles] = { need.bios, need.rom_or_key, need.rom_or_key };
             frontend::SearchPlan plan = frontend::search_plan(
                 bios_dir(), frontend::host_folders([](const char* n) { return SDL_getenv(n); }),
 #ifdef _WIN32
@@ -1328,16 +1347,12 @@ struct App {
             );
             bios_search_stop = false;
             ui.boot_files.searching = true;
-            bios_search = std::async(std::launch::async, [this, plan, want0 = want[0], want1 = want[1]] {
-                const bool wants[frontend::kBootRoles] = { want0, want1, want1 };
+            bios_search = std::async(std::launch::async, [this, plan, want_bios, want_rom_key] {
+                const bool wants[frontend::kBootRoles] = { want_bios, want_rom_key, want_rom_key };
                 using systems::xbox::KNOWN_IMAGES;
                 return frontend::search_boot_files(plan, wants, frontend::SearchLimits{}, KNOWN_IMAGES,
                                                    std::size(KNOWN_IMAGES), [this] { return bios_search_stop.load(); });
             });
-            return false;
-        }
-        bios_show_dialog();
-        return false;
     }
     // Each frame: the search's end, then its hits one at a time.
     void bios_poll() {
@@ -1366,7 +1381,7 @@ struct App {
         }
         if (ui.act.boot_files_pick >= 0) request_pick(DIALOG_BOOT_FILE + ui.act.boot_files_pick);
         if (ui.act.boot_files_start && bios_waiting) { bios_waiting = false; bios_searched = false; boot(bios_launch); }
-        if (ui.act.boot_files_cancel) { bios_waiting = false; bios_searched = false; }
+        if (ui.act.boot_files_cancel) { bios_waiting = false; bios_searched = false; bios_setup_mode = false; }
     }
     void bios_next_found() {
         while (!bios_found.empty()) {
@@ -1380,6 +1395,7 @@ struct App {
             ui.boot_files.ask = std::string(f.name ? f.name : frontend::boot_role_name(role)) + " at " + f.path;
             return;
         }
+        if (bios_setup_mode) { bios_show_dialog(); return; }
         if (!bios_waiting) return;
         // Every hit answered: start, or ask for the rest.
         if (bios_needs(bios_launch.cfg).any()) bios_show_dialog();
@@ -1400,14 +1416,16 @@ struct App {
             const systems::xbox::KnownImage* k =
                 p.empty() ? nullptr : frontend::identify_boot_file(p, KNOWN_IMAGES, std::size(KNOWN_IMAGES));
             v.role_name[r] = frontend::boot_role_name(r);
-            const bool lacking = r == frontend::kBootBios ? need.bios : need.rom_or_key;
+            const bool lacking = bios_setup_mode ? p.empty() : r == frontend::kBootBios ? need.bios : need.rom_or_key;
             v.missing[r] = lacking;
             v.status[r] = !p.empty() ? (k ? k->name : "a file Xermu does not know")
+                        : bios_setup_mode ? "not set"
                         : lacking ? (r == frontend::kBootBios ? "missing" : "missing (this or the other)")
                                   : "not needed";
         }
         v.unsupported = need.unsupported ? need.unsupported : "";
         v.can_start = !need.any();
+        v.setup = bios_setup_mode;
         v.open = true;
         xlog::print(xlog::Level::info, "[boot] Asking for the BIOS start's files\n");
     }
@@ -1430,7 +1448,7 @@ struct App {
             else
                 ui.notify(err);
         }
-        if (bios_waiting) bios_show_dialog();
+        if (bios_waiting || bios_setup_mode) bios_show_dialog();
     }
 
     void stop_title(bool relaunch = false) {
@@ -2059,7 +2077,7 @@ struct App {
         extra_boot_ids.clear();
         auto add = [&](const char* label, int id) { ui.extra_boots.push_back(label); extra_boot_ids.push_back(id); };
         if (!detected.xbe_path.empty()) { add("Dashboard (HLE)", EXTRA_DASH); add("Open XISO...", EXTRA_XISO); }
-        add("BIOS (LLE)", EXTRA_BIOS);   // without a BIOS found: it asks for one (bios_files_ready)
+        if (!detected.bios_path.empty()) add("BIOS (LLE)", EXTRA_BIOS);
         if (!detected.kernel_path.empty() && !detected.xbe_path.empty()) add("Dashboard (LLE kernel)", EXTRA_DASH_LLE);
     }
     void extra_boot(int index) {
@@ -3732,6 +3750,7 @@ int main(int argc, char** argv) {
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
         if (act.browse_eeprom_key) app.request_pick(DIALOG_EEPROM_KEY);
         if (act.browse_dvd) app.request_pick(DIALOG_DVD);
+        if (act.setup_bios_files) app.bios_setup();
         if (act.import_patch_archive) app.request_pick(DIALOG_PATCH_ARCHIVE);
         if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);
         if (act.browse_folder) app.request_pick(DIALOG_FOLDER);

@@ -316,6 +316,10 @@ void tab_general(UiState& ui) {
                 "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
                 "--dvd on the command line overrides it.");
     setting_note(ui, "dvd");
+    if (ImGui::Button("Set up BIOS files...") || scripted("settings:Set up BIOS files")) ui.act.setup_bios_files = true;
+    help_marker("The BIOS image, MCPX boot ROM and 2BL key a BIOS start uses: what Xermu has, a search of "
+                "your folders and other emulators' folders, and files to choose.  A BIOS start that lacks "
+                "one opens this by itself.");
     if (ImGui::Checkbox("Use found BIOS files without asking", &s.use_found_bios_files)) ui.act.settings_changed = true;
     help_marker("A BIOS start that lacks its BIOS, MCPX boot ROM or 2BL key looks for your copies in your "
                 "folders and other emulators' folders.  Off: it asks before using one it found.");
@@ -2139,20 +2143,26 @@ void draw_boot_files(UiState& ui) {
             ImGui::TextColored(v.missing[r] ? kWarn : kAccent, "%s", v.status[r].c_str());
             ImGui::TableNextColumn();
             ImGui::PushID(r);
-            if (ImGui::SmallButton("Choose...")) ui.act.boot_files_pick = r;
+            if (ImGui::SmallButton("Choose...") || scripted("bootfiles:Choose " + std::to_string(r))) ui.act.boot_files_pick = r;
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
     if (!v.unsupported.empty()) ImGui::TextColored(kWarn, "%s is not supported yet.", v.unsupported.c_str());
     ImGui::Spacing();
-    ImGui::BeginDisabled(!v.can_start);
-    if (ImGui::Button("Start", ImVec2(px(110), 0)) || (v.can_start && scripted("bootfiles:Start"))) ui.act.boot_files_start = true;
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    if (ImGui::Button("Cancel", ImVec2(px(110), 0)) || scripted("bootfiles:Cancel") ||
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-        ui.act.boot_files_cancel = true;
+    if (v.setup) {
+        if (ImGui::Button("Close", ImVec2(px(110), 0)) || scripted("bootfiles:Close") ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ui.act.boot_files_cancel = true;
+    } else {
+        ImGui::BeginDisabled(!v.can_start);
+        if (ImGui::Button("Start", ImVec2(px(110), 0)) || (v.can_start && scripted("bootfiles:Start"))) ui.act.boot_files_start = true;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel", ImVec2(px(110), 0)) || scripted("bootfiles:Cancel") ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+            ui.act.boot_files_cancel = true;
+    }
     if (ui.act.boot_files_start || ui.act.boot_files_cancel) {
         v.open = false;
         ImGui::CloseCurrentPopup();

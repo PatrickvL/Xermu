@@ -171,6 +171,7 @@ struct UiState {
         bool        missing[3] = {};
         std::string unsupported;               // a supplied 4817+ item
         bool        can_start = false;
+        bool        setup = false;             // opened from Settings: Close, no start
         std::string ask;                       // "<name> at <path>": use it? (empty: no question)
     } boot_files;
     void open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,
@@ -212,6 +213,7 @@ struct UiState {
         bool display_changed = false; // the Display settings changed: new presentation parameters
         bool import_patch_archive = false;   // file dialog: an archive of game patches to import
         bool import_patch_folder = false;    // folder dialog: a folder of game patches to import
+        bool setup_bios_files = false;   // Settings: the BIOS files dialog, no start
         int  boot_files_pick = -1;    // the guided dialog: choose the file for this role
         bool boot_files_start = false;
         bool boot_files_cancel = false;
