@@ -70,65 +70,39 @@ void ram_write8_masked(uint addr, uint v) {
     atomicOr(ram.d[word >> 2], (v & 0xFFu) << shift);
 }
 
-void clear_zeta_pixel(uint cb, uint x, uint y, uint flags) {
-    uint format = gpu.data[cb + 6u];
-    uint zpitch = gpu.data[cb + 14u] & 0xFFFFu, kind = gpu.data[cb + 14u] >> 16;
-    uint value = gpu.data[cb + 15u];
-    if (kind == 1u) {
-        if ((flags & 1u) == 0u) return;
-        uint addr = pixel_address(gpu.data[cb + 13u], zpitch, format, x, y, 2u);
-        ram_write16_masked(addr, value, 0xFFFFu);
-        return;
-    }
-    // Z24S8: Z [31:8], stencil [7:0].
-    uint m = ((flags & 1u) != 0u ? 0xFFFFFF00u : 0u) | ((flags & 2u) != 0u ? 0xFFu : 0u);
-    uint addr = pixel_address(gpu.data[cb + 13u], zpitch, format, x, y, 4u);
-    uint old = m == 0xFFFFFFFFu ? 0u : ram_read32(addr);
-    ram_write32(addr, (old & ~m) | (value & m));
-}
+// A clear's parameters (the slot's dwords 4-15, three quad loads), decoded
+// into what every pixel writes: per surface its value already in the
+// surface format, the bits written, the bytes per pixel.  The same for the
+// whole dispatch (no per-pixel state).
+struct ClearPrep {
+    uvec2 origin, end;    // the rectangle, exclusive end
+    uint caddr, cpitch, format, cbpp, cvalue, cmask;   // colour (cmask 0: none)
+    uint zaddr, zpitch, zbpp, zvalue, zmask;           // zeta (zmask 0: none)
+};
 
-void clear_pixel() {
-    uint cb = clear_base();
-    uint x = gl_GlobalInvocationID.x + gpu.data[cb + 7u];
-    uint y = gl_GlobalInvocationID.y + gpu.data[cb + 8u];
-    if (x >= gpu.data[cb + 9u] || y >= gpu.data[cb + 10u]) return;
-    uint flags0 = gpu.data[cb + 12u];
-    if ((flags0 & 3u) != 0u) clear_zeta_pixel(cb, x, y, flags0);
-    if ((flags0 & 0xF0u) == 0u) return;
-    uint format = gpu.data[cb + 6u];
-    uint fmt = format & 0xFu;
-    uint value = gpu.data[cb + 11u];
-    uint flags = gpu.data[cb + 12u];
-    uint bpp = surface_color_bpp(fmt);
-    uint addr = pixel_address(gpu.data[cb + 4u], gpu.data[cb + 5u], format, x, y, bpp);
-    // CLEAR_SURFACE bits 4..7 = R, G, B, A.
-    uint mask = 0u;
-    if ((flags & 0x10u) != 0u) mask |= 0x00FF0000u;
-    if ((flags & 0x20u) != 0u) mask |= 0x0000FF00u;
-    if ((flags & 0x40u) != 0u) mask |= 0x000000FFu;
-    if ((flags & 0x80u) != 0u) mask |= 0xFF000000u;
-    if (bpp == 4u) {
-        // A clear with A forces the X bits of X8R8G8B8 (alpha byte) and
-        // X1A7R8G8B8 (bit 31) to 0 (Z) or 1 (O); one without A keeps the
-        // top byte (xemu 5c6c5501c7; golden: Clear SCF_X8R8G8B8_* /
-        // SCF_X1A7R8G8B8_*, Surface alpha PartialClear_*).
-        if (fmt == 4u || fmt == 5u) value = fmt == 5u ? value | 0xFF000000u : value & 0x00FFFFFFu;
-        if (fmt == 6u || fmt == 7u) value = fmt == 7u ? value | 0x80000000u : value & 0x7FFFFFFFu;
-        uint old = ram_read32(addr);
-        ram_write32(addr, (old & ~mask) | (value & mask));
+// The colour clear's value and mask in the surface format.  CLEAR_SURFACE
+// bits 4..7 = R, G, B, A.  A clear with A forces the X bits of X8R8G8B8
+// (alpha byte) and X1A7R8G8B8 (bit 31) to 0 (Z) or 1 (O); one without A
+// keeps the top byte (xemu 5c6c5501c7; golden: Clear SCF_X8R8G8B8_* /
+// SCF_X1A7R8G8B8_*, Surface alpha PartialClear_*).  16 bpp: the clear value
+// is already in the surface format (its low 16 bits are written as they
+// are; Direct3D converts the colour before it sets it), except that
+// X1R5G5B5 forces its X bit to 0 (Z) or 1 (O); per-channel masks on 5 / 6
+// bits.  (Golden: Clear SCF_R5G6B5, SCF_X1R5G5B5_O1R5G5B5,
+// SFC_X1R5G5B5_Z1R5G5B5.)  B8: the value's low byte, G8B8 its low 16 bits.
+void clear_color_prep(uint fmt, uint flags, uint value, inout ClearPrep c) {
+    uint mask = ((flags & 0x10u) != 0u ? 0x00FF0000u : 0u) | ((flags & 0x20u) != 0u ? 0x0000FF00u : 0u) |
+                ((flags & 0x40u) != 0u ? 0x000000FFu : 0u) | ((flags & 0x80u) != 0u ? 0xFF000000u : 0u);
+    c.cvalue = value;
+    c.cmask = mask;
+    if (c.cbpp == 4u) {
+        if (fmt == 4u || fmt == 5u) c.cvalue = fmt == 5u ? value | 0xFF000000u : value & 0x00FFFFFFu;
+        if (fmt == 6u || fmt == 7u) c.cvalue = fmt == 7u ? value | 0x80000000u : value & 0x7FFFFFFFu;
         return;
     }
-    // 16 bpp: the clear value is already in the surface format (its low 16
-    // bits are written as they are; Direct3D converts the colour before it
-    // sets it), except that X1R5G5B5 forces its X bit to 0 (Z) or 1 (O).
-    // Per-channel masks on 5 / 6 bits.  (Golden: Clear SCF_R5G6B5,
-    // SCF_X1R5G5B5_O1R5G5B5, SFC_X1R5G5B5_Z1R5G5B5.)
-    if (fmt == 9u) {                                   // B8: the value's low byte
-        if ((mask & 0xFFu) != 0u) ram_write8_masked(addr, value);
-        return;
-    }
+    if (fmt == 9u) { c.cmask = (mask & 0xFFu) != 0u ? 0xFFu : 0u; return; }   // B8
     uint v = value & 0xFFFFu, m = 0u;
-    if (fmt == 0xAu) {                                 // G8B8: the value's low 16 bits
+    if (fmt == 0xAu) {                                 // G8B8
         m = ((mask & 0x0000FF00u) != 0u ? 0xFF00u : 0u) | ((mask & 0x000000FFu) != 0u ? 0x00FFu : 0u);
     } else if (fmt == 3u) {
         if ((mask & 0x00FF0000u) != 0u) m |= 0xF800u;
@@ -141,7 +115,57 @@ void clear_pixel() {
         if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
         if (m != 0u) m |= 0x8000u;
     }
+    c.cvalue = v;
+    c.cmask = m;
+}
+
+ClearPrep clear_prep(uint cb) {
+    uvec4 a = uvec4(gpu.data[cb + 4u], gpu.data[cb + 5u], gpu.data[cb + 6u], gpu.data[cb + 7u]);
+    uvec4 b = uvec4(gpu.data[cb + 8u], gpu.data[cb + 9u], gpu.data[cb + 10u], gpu.data[cb + 11u]);
+    uvec4 z = uvec4(gpu.data[cb + 12u], gpu.data[cb + 13u], gpu.data[cb + 14u], gpu.data[cb + 15u]);
+    ClearPrep c;
+    c.origin = uvec2(a.w, b.x);
+    c.end = b.yz;
+    c.caddr = a.x; c.cpitch = a.y; c.format = a.z;
+    uint flags = z.x, fmt = a.z & 0xFu;
+    c.cbpp = surface_color_bpp(fmt);
+    c.cmask = 0u;
+    if ((flags & 0xF0u) != 0u) clear_color_prep(fmt, flags, b.w, c);
+    // Zeta: Z16 when depth is cleared; Z24S8: Z [31:8], stencil [7:0].
+    uint kind = z.z >> 16;
+    c.zaddr = z.y; c.zpitch = z.z & 0xFFFFu; c.zvalue = z.w;
+    c.zbpp = kind == 1u ? 2u : 4u;
+    c.zmask = kind == 1u ? ((flags & 1u) != 0u ? 0xFFFFu : 0u)
+            : ((flags & 1u) != 0u ? 0xFFFFFF00u : 0u) | ((flags & 2u) != 0u ? 0xFFu : 0u);
+    return c;
+}
+
+// One cleared pixel of a surface: v under mask m.  A pixel written whole
+// needs no read.  16 bpp written whole: pixel x even writes the dword of
+// pixels x and x + 1 when both are cleared and share it (a plain store
+// instead of two atomics each); x + 1 then writes nothing.  (Pixels x and
+// x + 1 are adjacent in both layouts: x's bit 0 is the swizzle's first.)
+void clear_write(uint addr, uint bpp, uint v, uint m, uint x, ClearPrep c) {
+    if (bpp == 4u) {
+        ram_write32(addr, m == 0xFFFFFFFFu ? v : (ram_read32(addr) & ~m) | (v & m));
+        return;
+    }
+    if (bpp == 1u) { ram_write8_masked(addr, v); return; }
+    bool pair = m == 0xFFFFu && ((addr ^ (x << 1)) & 2u) == 0u;   // (x even starts a dword)
+    if (pair && (x & 1u) == 0u && x + 1u < c.end.x) { ram_write32(addr, (v & 0xFFFFu) * 0x10001u); return; }
+    if (pair && (x & 1u) != 0u && x > c.origin.x) return;
     ram_write16_masked(addr, v, m);
+}
+
+void clear_pixel() {
+    ClearPrep c = clear_prep(clear_base());
+    uint x = gl_GlobalInvocationID.x + c.origin.x;
+    uint y = gl_GlobalInvocationID.y + c.origin.y;
+    if (x >= c.end.x || y >= c.end.y) return;
+    if (c.zmask != 0u)
+        clear_write(pixel_address(c.zaddr, c.zpitch, c.format, x, y, c.zbpp), c.zbpp, c.zvalue, c.zmask, x, c);
+    if (c.cmask != 0u)
+        clear_write(pixel_address(c.caddr, c.cpitch, c.format, x, y, c.cbpp), c.cbpp, c.cvalue, c.cmask, x, c);
 }
 
 // The colour surface pixel at `addr` as the render target holds it (8-bit
