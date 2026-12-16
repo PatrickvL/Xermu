@@ -830,20 +830,25 @@ shared uvec4 s_op2d_a, s_op2d_b, s_op2d_c;
 shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
 
 // One blit pixel.  SRCCOPY copies; BLEND_AND is source × beta +
-// destination × (1 − beta) with the 8-bit beta: (s·b + d·(255 − b) + 127)
-// / 255 on 8-bit channels (golden Image_blit ImgBlt_BLENDAND_* match all
-// pixels).  The 16-bit formats work on their 5 / 6-bit fields and dither
-// the fraction, see blit_field().  The X8R8G8B8 formats write alpha 0 (Z8)
-// or 255 (O8: X8R8G8B8_X8R8G8B8) (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0
-// (Z1) or 1 (X1) (Op_SRCCOPY).
+// destination × (1 − beta) with the 8-bit beta, SRCCOPY_PREMULT source ×
+// beta4 and BLEND_AND_PREMULT source × beta4 + destination × (1 − beta4),
+// beta4 per channel (ARGB): (s·b + d·(255 − b) + 127) / 255 on 8-bit
+// channels (golden Image_blit ImgBlt_BLENDAND_*, Op_SRCCOPYPRE,
+// Op_BLENDANDPRE match all pixels; the source's alpha does not scale them).
+// The 16-bit formats work on their 5 / 6-bit fields and dither the
+// fraction, see blit_field().  The X8R8G8B8 formats write alpha 0 (Z8) or
+// 255 (O8: X8R8G8B8_X8R8G8B8) (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0
+// (Z1) or 1 (X1) (Op_SRCCOPY).  (The 32-bit alpha byte with the PREMULT
+// operations and the beta4 channel weighting the destination are untested:
+// the pages use 0x80808080.)
 uint blit_mix8(uint s, uint d, uint b) { return (s * b + d * (255u - b) + 127u) / 255u; }
 
 // A 16-bit field of `bits` (5, or 6 for R5G6B5's green) blended in its own
 // precision, rounded to eighths (quarters for 6 bits) and the fraction
 // dithered with the 3D surface dither's table read one row down (fitted,
-// not derived: Op_BLENDAND Z1R5G5B5, X1R5G5B5 and R5G6B5 match all pixels
-// with rows y + 1 or y + 3, at x of the 16-bit pixels; 2D_Blend_Formats
-// Blend_16bit_Line_Pack too).
+// not derived: Op_BLENDAND, Op_SRCCOPYPRE and Op_BLENDANDPRE Z1R5G5B5,
+// X1R5G5B5 and R5G6B5 match all pixels with rows y + 1 or y + 3, at x of
+// the 16-bit pixels).
 uint blit_field(uint s, uint d, uint b, uint bits, uint set, uint x, uint y) {
     uint steps = bits == 5u ? 8u : 4u;
     uint t = ((s * b + d * (255u - b)) * steps + 127u) / 255u;
@@ -853,12 +858,13 @@ uint blit_field(uint s, uint d, uint b, uint bits, uint set, uint x, uint y) {
 
 uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta, uint x, uint y) {
     uint v = s;
-    if (op == 2u) {
-        uint d = ram_read_px(daddr, bpp);
-        uint bb = beta * 0x01010101u;
+    bool pre = op == 4u || op == 5u;
+    if (op == 2u || pre) {
+        uint d = op == 4u ? 0u : ram_read_px(daddr, bpp);
+        uint bb = pre ? beta : beta * 0x01010101u;
         if (bpp == 4u) {
-            v = d & 0xFF000000u;
-            for (uint c = 0u; c < 24u; c += 8u)
+            v = pre ? 0u : d & 0xFF000000u;
+            for (uint c = 0u; c < (pre ? 32u : 24u); c += 8u)
                 v |= blit_mix8((s >> c) & 0xFFu, (d >> c) & 0xFFu, (bb >> c) & 0xFFu) << c;
         } else if (bpp == 2u) {
             uint gb = fmt == 4u ? 6u : 5u, rs = gb + 5u;
@@ -954,9 +960,9 @@ void image_blit(uint size) {
     }
     if (dx1 <= dx0 || dy1 <= dy0) return;
     uint op = s2d(BLT_OP);
-    if (op != 3u && op != 2u) { gpu.data[CTL_ERROR] += 1u; return; }   // (only SRCCOPY / BLEND_AND)
+    if (op < 2u || op > 5u) { gpu.data[CTL_ERROR] += 1u; return; }   // (no SRCCOPY_AND / ROP_AND)
     uint beta = s2d(BETA1);
-    beta = (beta & 0x80000000u) != 0u ? 0u : (beta >> 23) & 0xFFu;
+    beta = op >= 4u ? s2d(BETA4) : (beta & 0x80000000u) != 0u ? 0u : (beta >> 23) & 0xFFu;
     uint src = (dma_handle_base(s2d(S2D_SRC_DMA)) + s2d(S2D_OFF_SRC)) + uint(sy) * sp + uint(sx) * bpp;
     uint dst = ((dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST)) + uint(dy0) * dp + uint(dx0) * bpp) & ram_mask();
     uint w = uint(dx1 - dx0), h = uint(dy1 - dy0), tail = 0u;
