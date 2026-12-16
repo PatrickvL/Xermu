@@ -5134,6 +5134,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         const uint32_t va = heap->contiguous_va(addr, size);
         xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X range=%08X-%08X align=%08X protect=%08X -> addr=%08X\n",
                 size, lowest, highest, align, protect, va);
+        if (!va && xlog::enabled(xlog::Level::debug)) {
+            uint64_t total = 0;
+            uint32_t run = 0, at = 0;
+            for (const auto& [a, n] : heap->free_blocks) {
+                total += n;
+                if (n > run) { run = n; at = a; }
+            }
+            xlog::print(xlog::Level::debug, "[hle]   free: %llu KB, largest run %08X+%X\n", (unsigned long long)(total >> 10), at, run);
+        }
         exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 5);
         return true;
