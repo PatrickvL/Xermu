@@ -628,7 +628,7 @@ int main() {
             for (const char* const* e = f->extensions; e && *e; ++e) described &= reg.find_by_extension(*e) == f;
             if (f->capabilities & vfs::FORMAT_CAP_VOLUME) described &= (f->identify == nullptr) == (f->open == nullptr);
         }
-        check(names == 14 && described, "every format is named, described and found by its extensions");
+        check(names == 15 && described, "every format is named, described and found by its extensions");
         check(vfs::extension_has(".ZIP", vfs::FORMAT_CAP_INDEPENDENT_MEMBERS) && vfs::extension_has(".gz", vfs::FORMAT_CAP_RAW_STREAM) &&
               !vfs::extension_has(".tar.gz", vfs::FORMAT_CAP_RAW_STREAM), "archive properties: zip members apart, lone streams");
         check(reg.get_file_dialog_filter(vfs::FORMAT_CAP_VOLUME) == ".iso,.chd,.xiso,.cci,.cso", "the file-dialog filter of the images");
