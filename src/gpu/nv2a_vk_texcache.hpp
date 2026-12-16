@@ -275,6 +275,7 @@ private:
         uint64_t gen_sum = 0;                   // RAM write generations of its pages at the last hash
         bool gen_valid = false;
         bool needs_decode = true;
+        bool by_write = false;                  // needs_decode from a parsed RAM write (statistics)
         uint32_t epoch = 0;                     // render of the last validation
         uint64_t last_use = 0;                  // batch serial
         uint64_t job_batch = 0;
@@ -346,12 +347,15 @@ private:
     void invalidate_range(uint32_t lo, uint32_t hi);
     void invalidate_all();
 
+public:
     struct Stats {
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
+        uint64_t decodes_written = 0, texels_written = 0, decodes_linear = 0, texels_linear = 0;
         uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0, hash_skips = 0;
         uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
         uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
     } stats;
+private:
     bool log_stats = false;
     // XERMU_TEXCACHE_RGBA (default on): a colour texture of the raw-word kind
     // (3) is stored as RGBA8 instead (kind 1 / 4: the fragment shader reads

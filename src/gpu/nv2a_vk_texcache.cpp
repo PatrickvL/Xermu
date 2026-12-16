@@ -1084,6 +1084,7 @@ void Nv2aTexCache::invalidate_range(uint32_t lo, uint32_t hi) {
         if (!e.live) continue;
         if ((lo < e.src_hi && e.src_lo < hi) || (lo < e.pal_hi && e.pal_lo < hi)) {
             e.needs_decode = true;
+            e.by_write = true;
             e.hash_valid = false;
         }
     }
@@ -1451,6 +1452,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 e.job_batch = batch_serial;
                                 ++stats.decodes;
                                 stats.decoded_texels += e.total;
+                                if (e.by_write) { ++stats.decodes_written; stats.texels_written += e.total; }
+                                if (lin) { ++stats.decodes_linear; stats.texels_linear += e.total; }
+                                e.by_write = false;
                             }
                         }
                         if (e.needs_decode) {

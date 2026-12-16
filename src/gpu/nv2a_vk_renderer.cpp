@@ -2431,10 +2431,11 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
+    profiler.mark(cmd, iteration, P::LOAD + 1);
     // The batch's texture decodes (CPU-known draws), after the clear and
     // load passes as the draws see RAM, before the draws.
     if (range && surface_load) texcache.record_decodes(cmd, layout);
-    profiler.mark(cmd, iteration, P::LOAD + 1);
+    profiler.mark(cmd, iteration, P::DECODE + 1);
     if (draw_stamp_query != ~0u) {   // (see draw_stamp_query)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, draw_stamp_query);
         draw_stamp_query = ~0u;
