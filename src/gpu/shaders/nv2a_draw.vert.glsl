@@ -471,6 +471,12 @@ void main() {
     // The triangle's negative w is made positive, so that it is degenerate
     // in clip space too.
     bool flip_w = false;
+    // A behind-the-eye vertex's |w| stays within 2^±96 of the triangle's
+    // other two: the clipper loses the outside-the-edges triangle past a
+    // ratio of about 2^120 (W_param prog_w_zero_inf_bitri: w = -0 or -2^-58
+    // against 2^64), while the result does not change (the vertex with the
+    // smaller |w| dominates the interpolation either way).
+    vec2 w_range = vec2(0.0f, uintBitsToFloat(0x7F7FFFFFu));
     if (line) {
         if (all(equal(round(other.xy * 16.0), round(screen.xy * 16.0)))) fill_cull = true;
     } else if (prim >= 5u && !fill_point && (floatBitsToUint(screen.w) & 0x80000000u) != 0u) {
@@ -484,6 +490,8 @@ void main() {
         // (Within 2^20 pixels, where the products stay finite and exact
         // enough: a far vertex, x / w ~ 1e36, is no degenerate join.)
         vec2 m = max(max(abs(a), abs(b)), abs(c));
+        vec2 ow = abs(vec2(clamp_away_zero_inf(sa.w), clamp_away_zero_inf(sb.w)));
+        w_range = vec2(max(ow.x, ow.y) * uintBitsToFloat(0x0F800000u), min(ow.x, ow.y) * uintBitsToFloat(0x6F800000u));
         flip_w = max(m.x, m.y) < 16777216.0 &&
                  (b.x - a.x) * (c.y - a.y) == (c.x - a.x) * (b.y - a.y);
     }
@@ -617,6 +625,7 @@ void main() {
     // interpolation stays perspective-correct.
     float w = clamp_away_zero_inf(screen.w);
     if (flip_w) w = abs(w);
+    else if (w < 0.0f) w = -clamp(-w, w_range.x, w_range.y);
     // Screen x and y saturate per axis at ±2^127: FLT_MAX and infinity
     // draw as 2^127 (hardware, Huge_screen_xy: a far vertex at (+inf, 2^125)
     // gives a slope of 1/4, (FLT_MAX, FLT_MAX / 2) one of 1; 2^127 itself
