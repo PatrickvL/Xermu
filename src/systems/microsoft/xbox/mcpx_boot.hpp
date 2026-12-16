@@ -15,7 +15,8 @@
 //   - X-codes run against the machine's own devices (PCI 0xCF8/0xCFC,
 //     SMBus, LPC I/O, memory and MMIO), so their effects are the devices'
 //     own;
-//   - with no 2BL key (an open BIOS such as Cromwell), the ROM-hide exit
+//   - when no 2BL key decrypts the flash's 2BL (an open BIOS such as
+//     Cromwell), the ROM-hide exit
 //     continues at physical address 0: Cromwell's X-codes poke a jump to
 //     its entry there for that path (its "overflow trick").  Execution goes
 //     to 0 directly instead of through the bytes at the top of the flash.

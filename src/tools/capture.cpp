@@ -113,7 +113,7 @@
 namespace {
 
 struct Options {
-    std::string xbe, out = ".", device, kernel, dvd, bios;
+    std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key;
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
@@ -170,6 +170,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
+        else if (a == "--mcpx" && (v = next())) o.mcpx = v;   // its MCPX boot ROM
+        else if (a == "--rc4-key" && (v = next())) o.rc4_key = v;   // or its 2BL key
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
         else if (a == "--av-pack" && (v = next())) {
             if (!chip::pic16lc_smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
@@ -525,7 +527,7 @@ int capture_main(int argc, char** argv) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
-            "                     [--raster-from N] <default.xbe> | --bios <flash.bin>\n"
+            "                     [--raster-from N] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F]\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
@@ -587,6 +589,8 @@ int capture_main(int argc, char** argv) {
     cfg.options.video_standard = opt.video_standard;
     cfg.options.pal60 = opt.pal60;
     cfg.bios_path = opt.bios;
+    cfg.mcpx_path = opt.mcpx;
+    cfg.rc4_key_path = opt.rc4_key;
     const bool lle = !opt.bios.empty();
     const bool xkernel = !opt.kernel.empty() || lle;   // plain execution from here on
     if (!(lle ? systems::xbox::boot_lle(sys, cfg) : !opt.kernel.empty() ? systems::xbox::boot_xkernel(sys, cfg) : systems::xbox::boot_hle(sys, cfg))) {

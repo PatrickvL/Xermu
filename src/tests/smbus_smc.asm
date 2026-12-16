@@ -126,9 +126,12 @@ SMB_COMMAND equ 0xC008
     movzx eax, al
     ASSERT_EQ eax, 0x05
 
-; === 12. Challenge bytes ===
+; === 12. Challenge bytes: non-zero (a 1.0 2BL halts on an all-zero challenge) ===
     SMC_READ 0x1C
     movzx eax, al
-    ASSERT_EQ eax, 0
+    ASSERT_EQ eax, 0x5A
+    SMC_READ 0x1F
+    movzx eax, al
+    ASSERT_EQ eax, 0xC3
 
     PASS

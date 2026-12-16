@@ -11,7 +11,7 @@
 //   xermu <game.iso>                             boot an XISO's default.xbe (HLE)
 //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   nboxkrnl mode
 //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
-//   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
+//   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] [--rc4-key <key.bin>] LLE BIOS boot
 //   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
 //   xermu --vulkan-info                          Vulkan library and devices, then quit
@@ -2765,13 +2765,13 @@ int main(int argc, char** argv) {
     //                                                 boots from its entry point
     //   xermu --xkernel <xboxkrnl.exe> [<game.xbe>]  the same, the title optional
     //                                                 (the open kernel, oxkrnl/)
-    //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
+    //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] [--rc4-key <key.bin>] LLE BIOS boot
     //   --dvd <image.iso>                            disc image in the DVD drive
     //                                                 (BIOS and kernel boots)
     //   --log-level off|error|warning|info|debug     overrides [log] level
     //   --log-file <path>                            overrides [log] file
     //   --debug, --log-console                       log to the console as well
-    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     std::string cli_ui_script;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
@@ -2790,6 +2790,7 @@ int main(int argc, char** argv) {
             explicit_mode = true;
         }
         else if (flag == "--mcpx" && i + 1 < argc) cli_mcpx = value();
+        else if (flag == "--rc4-key" && i + 1 < argc) cli_rc4_key = value();
         else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
         else if (flag == "--log-level" && i + 1 < argc) log_cli.level = value();
@@ -3042,6 +3043,7 @@ int main(int argc, char** argv) {
                 l.kind = Launch::Kind::Lle;
                 if (!cli_bios.empty()) l.cfg.bios_path = cli_bios;
                 if (!cli_mcpx.empty()) l.cfg.mcpx_path = cli_mcpx;
+                if (!cli_rc4_key.empty()) l.cfg.rc4_key_path = cli_rc4_key;
             } else if (!cli_nboxkrnl.empty() && !l.cfg.xbe_path.empty()) {
                 l.kind = Launch::Kind::Nboxkrnl;
                 l.cfg.nboxkrnl_path = cli_nboxkrnl;

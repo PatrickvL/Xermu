@@ -18,6 +18,7 @@
 #include "systems/microsoft/xbox/hle/hle_paging.hpp"
 #include "systems/microsoft/xbox/eeprom.hpp"
 #include "systems/microsoft/xbox/mcpx_boot.hpp"
+#include "systems/microsoft/xbox/known_images.hpp"
 #include "systems/microsoft/xbox/hle/kernel_image.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_boot.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_host.hpp"
@@ -1139,11 +1140,28 @@ inline void rc4_crypt(const uint8_t* key, size_t key_len,
     }
 }
 
-// 2BL constants
-static constexpr uint32_t BL2_LOAD_ADDR = 0x00090000u;  // RAM address where MCPX 1.0 loads 2BL
-static constexpr uint32_t BL2_SIZE      = 0x6000u;       // MCPX 1.0 decrypts 24 KB
-static constexpr uint32_t MCPX_KEY_OFF  = 0x1A5u;        // RC4 key offset in MCPX 1.0 ROM
-static constexpr uint32_t MCPX_KEY_LEN  = 16u;           // RC4 key length
+// The MCPX 1.0's 2BL (xboxdevwiki, Boot Process; checked on images): after
+// the X-codes it RC4-decrypts the 24 KB below the flash's top 512 bytes
+// (0xFFFF9E00) to 0x90000.  A good decryption has BL2_MAGIC at +0x5FE4; the
+// ROM then jumps to the address in the 2BL's first dword.  Otherwise it hides
+// its ROM and execution runs on from the top of the flash (the open-BIOS path).
+static constexpr uint32_t BL2_LOAD_ADDR  = 0x00090000u;
+static constexpr uint32_t BL2_SIZE       = 0x6000u;
+static constexpr uint32_t BL2_FLASH_END  = 0x200u;       // the 2BL ends 512 bytes below the flash's top
+static constexpr uint32_t BL2_MAGIC_OFF  = 0x5FE4u;
+static constexpr uint32_t BL2_MAGIC      = 0x7854794Au;
+static constexpr uint32_t MCPX_KEY_OFF   = 0x1A5u;        // RC4 key offset in MCPX 1.0 ROM
+static constexpr uint32_t MCPX_KEY_LEN   = 16u;           // RC4 key length
+
+// Decrypt the flash's 2BL with `key` into `out` (BL2_SIZE bytes); true when
+// the result carries the 2BL magic, as the MCPX checks it.
+inline bool decrypt_2bl(const uint8_t* flash, uint32_t flash_size, const uint8_t* key, uint8_t* out) {
+    memcpy(out, flash + flash_size - BL2_FLASH_END - BL2_SIZE, BL2_SIZE);
+    rc4_crypt(key, MCPX_KEY_LEN, out, BL2_SIZE);
+    uint32_t magic;
+    memcpy(&magic, out + BL2_MAGIC_OFF, 4);
+    return magic == BL2_MAGIC;
+}
 
 // The XBE signing public key from the user's own BIOS (cfg.key_bios_path,
 // else XERMU_KEY_BIOS, else cfg.bios_path), for a kernel to export as
@@ -1169,66 +1187,6 @@ inline bool load_user_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, 
         }
     }
     return bios_pubkey::load_from_bios(bios, {cfg.rc4_key_path, cfg.inner_key_path}, out, how, keys);
-}
-
-// ---------------------------------------------------------------------------
-// find_2bl_code_entry — scan flash for the 2BL executable code entry point.
-// In a pre-decrypted BIOS, the code section is in a lower-entropy region
-// of the flash (typically near offset 0x3D400 for 256KB images).
-// The entry is identified by a JMP near (E9) instruction at the start of the
-// code section, surrounded by 24KB of data with internal CALL references.
-// Returns the flash offset of the entry, or 0 on failure.
-// ---------------------------------------------------------------------------
-inline uint32_t find_2bl_code_entry(const uint8_t* flash, uint32_t flash_size)
-{
-    // Scan for E9 xx xx xx xx (JMP near rel32) followed by data/padding,
-    // in the region where entropy drops (typically 0x30000-0x3FE00 for 256KB).
-    // We look for the JMP and verify there are CALL near instructions nearby.
-    uint32_t scan_start = flash_size > 0x40000 ? flash_size - 0x10000 : flash_size / 2;
-    uint32_t scan_end   = flash_size - 0x200; // leave room for MCPX overlay
-
-    for (uint32_t off = scan_start; off < scan_end; off += 0x10) {
-        if (flash[off] != 0xE9) continue;
-
-        // Decode JMP target — must land within reasonable range
-        int32_t rel;
-        memcpy(&rel, flash + off + 1, 4);
-        uint32_t target = off + 5 + (uint32_t)rel;
-        if (target <= off || target >= scan_end) continue;
-
-        // Verify: count CALL near (E8) with in-range targets in the next 8KB
-        uint32_t check_end = off + 0x2000;
-        if (check_end > flash_size) check_end = flash_size;
-        int call_count = 0;
-        for (uint32_t ci = off; ci + 5 < check_end; ci++) {
-            if (flash[ci] != 0xE8) continue;
-            int32_t crel;
-            memcpy(&crel, flash + ci + 1, 4);
-            uint32_t ctarget = ci + 5 + (uint32_t)crel;
-            if (ctarget >= off && ctarget < check_end)
-                call_count++;
-        }
-        if (call_count >= 5) // real code has many internal calls
-            return off;
-    }
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
-// is_bios_pre_decrypted — check if the BIOS 2BL region appears to already
-// be decrypted (e.g., copyright string visible in first 24KB).
-// ---------------------------------------------------------------------------
-inline bool is_bios_pre_decrypted(const uint8_t* flash, uint32_t flash_size)
-{
-    // Check first 24KB for "Microsoft" copyright string (visible in plaintext)
-    uint32_t check_len = BL2_SIZE < flash_size ? BL2_SIZE : flash_size;
-    const char* sig = "Microsoft";
-    size_t sig_len = 9;
-    for (uint32_t i = 0; i + sig_len <= check_len; i++) {
-        if (memcmp(flash + i, sig, sig_len) == 0)
-            return true;
-    }
-    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1347,14 +1305,24 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
         say("[boot] Failed to load BIOS image");
         return false;
     }
-    say("[boot] BIOS loaded into flash");
+    // Which known image each supplied file is (known_images.hpp: hashes only).
+    auto known_name = [](const std::string& path) -> const char* {
+        const std::vector<uint8_t> d = read_file_to_vec(path);
+        const char* n = d.empty() ? nullptr : known_image_name(d.data(), d.size());
+        return n ? n : "unknown";
+    };
+    const char* bios_name = known_name(cfg.bios_path);
+    {
+        char msg[160];
+        snprintf(msg, sizeof msg, "[boot] BIOS loaded into flash (%s)", bios_name);
+        say(msg);
+    }
 
     // --- Restore inner RC4 key if provided ---
     // Pre-decrypted BIOS dumps often have the inner key at flash offset
     // 0x3FF9C NOP-filled (0x90) to prevent key redistribution.  If the
     // correct 16-byte inner key is supplied, write it into the flash to
     // restore the 2BL's kernel verification + decryption chain.
-    bool inner_key_restored = false;
     if (!cfg.inner_key_path.empty()) {
         auto ik = read_file_to_vec(cfg.inner_key_path);
         if (ik.size() == 16) {
@@ -1365,7 +1333,6 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                 memcpy(sys.hw->flash.data + m * 0x40000 + INNER_KEY_OFF,
                        ik.data(), 16);
             say("[boot] Inner RC4 key restored in flash");
-            inner_key_restored = true;
         } else {
             char msg[256];
             snprintf(msg, sizeof(msg),
@@ -1375,158 +1342,74 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
         }
     }
 
-    // --- Patch 2BL: bypass SHA-1 hash verification (if no inner key) ---
-    // The 2BL at offset 0x3D7AC has "JE fail" (0F 84 9C 00 00 00) that
-    // checks the SHA-1 integrity hash of the kernel data.  Pre-decrypted
-    // BIOSes with NOP-filled inner keys will always fail this check.
-    // Bypass it so the boot continues (the kernel decryption will still
-    // fail without the correct inner key, but at least the code path
-    // exercises the full 2BL flow).
-    if (!inner_key_restored) {
-        constexpr uint32_t PATCH_OFF = 0x3D7AC;
-        uint8_t* p = sys.hw->flash.data + PATCH_OFF;
-        if (p[0] == 0x0F && p[1] == 0x84) {
-            memset(p, 0x90, 6);
-            for (uint32_t m = 1; m < 4; ++m)
-                memcpy(sys.hw->flash.data + m * 0x40000 + PATCH_OFF,
-                       p, 6);
-            say("[boot] Patched 2BL: bypassed SHA-1 hash verification (no inner key)");
-        }
-    }
-
-    // --- Obtain the RC4 key for 2BL decryption ---
-    // Priority: explicit key file > extract from MCPX ROM > none (skip decrypt)
-    uint8_t rc4_key[MCPX_KEY_LEN] = {};
-    bool have_key = false;
-
-    if (!cfg.rc4_key_path.empty()) {
-        // Load raw 16-byte key file
-        auto key_data = read_file_to_vec(cfg.rc4_key_path);
-        if (key_data.size() == MCPX_KEY_LEN) {
-            memcpy(rc4_key, key_data.data(), MCPX_KEY_LEN);
-            have_key = true;
-            say("[boot] RC4 key loaded from key file");
-        } else {
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                     "[boot] RC4 key file must be %u bytes (got %zu)",
-                     MCPX_KEY_LEN, key_data.size());
-            say(msg);
-            return false;
-        }
-    } else if (!cfg.mcpx_path.empty()) {
-        // Extract key from MCPX ROM at known offset
+    // --- An MCPX ROM: the machine runs it from the reset vector ---
+    if (!cfg.mcpx_path.empty()) {
         if (!sys.hw->mcpx_rom.load(cfg.mcpx_path.c_str())) {
             say("[boot] Failed to load MCPX ROM");
             return false;
         }
-        say("[boot] MCPX ROM loaded");
-        if (MCPX_KEY_OFF + MCPX_KEY_LEN <= McpxRom::SIZE) {
-            memcpy(rc4_key, sys.hw->mcpx_rom.data + MCPX_KEY_OFF, MCPX_KEY_LEN);
-            have_key = true;
-            say("[boot] RC4 key extracted from MCPX ROM");
+        if (!sys.exec->interpret_real_mode_boot()) {
+            say("[boot] The MCPX ROM's real-mode start failed");
+            return false;
         }
-    }
-
-    // --- Decrypt and load the 2BL ---
-    bool pre_decrypted = false;
-    if (have_key) {
-        // Check if the BIOS is already decrypted (copyright string visible)
-        if (is_bios_pre_decrypted(sys.hw->flash.data, FlashState::SIZE)) {
-            say("[boot] BIOS appears pre-decrypted (copyright string found) — skipping RC4");
-            pre_decrypted = true;
-        } else {
-            // Copy 2BL from flash offset 0 into RAM at BL2_LOAD_ADDR
-            if (BL2_LOAD_ADDR + BL2_SIZE <= sys.exec->ram_size) {
-                memcpy(gptr(*sys.exec, BL2_LOAD_ADDR),
-                       sys.hw->flash.data, BL2_SIZE);
-                // RC4-decrypt the 2BL in-place
-                rc4_crypt(rc4_key, MCPX_KEY_LEN,
-                          gptr(*sys.exec, BL2_LOAD_ADDR), BL2_SIZE);
-
-                char msg[256];
-                snprintf(msg, sizeof(msg),
-                         "[boot] 2BL decrypted: first bytes %02X %02X %02X %02X at 0x%08X",
-                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 0)),
-                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 1)),
-                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 2)),
-                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 3)),
-                         BL2_LOAD_ADDR);
-                say(msg);
-
-                // Check if decryption produced valid code
-                uint8_t first = (*gptr(*sys.exec, BL2_LOAD_ADDR));
-                if (first == 0xCC || first == 0xFF || first == 0x00) {
-                    say("[boot] WARNING: decrypted 2BL starts with suspicious byte — wrong key?");
-                }
-            }
-        }
-    } else {
-        // No key provided — check if BIOS is pre-decrypted
-        if (is_bios_pre_decrypted(sys.hw->flash.data, FlashState::SIZE)) {
-            say("[boot] No RC4 key, but BIOS appears pre-decrypted — will boot from flash");
-            pre_decrypted = true;
-        } else {
-            say("[boot] No RC4 key — 2BL is still encrypted.");
-            say("[boot] Provide --rc4-key <key.bin> or --mcpx <mcpx.bin> for full LLE boot.");
-        }
-    }
-
-    // An open BIOS (no 2BL key, not pre-decrypted, e.g. Cromwell): the
-    // MCPX runs the flash's X-codes, then its ROM-hide exit (mcpx_boot.hpp).
-    if (!have_key && !pre_decrypted) {
-        uint32_t entry = 0;
-        const XcodeResult xr = mcpx_boot_open_bios(*sys.exec, *sys.hw, &entry);
-        char xmsg[160];
-        snprintf(xmsg, sizeof xmsg, "[boot] X-codes: %u executed, %s at 0x%08X", xr.steps,
-                 xr.ended ? "ended" : "did not end", xr.pc);
-        say(xmsg);
-        if (!xr.ended) return false;
-        say("[boot] MCPX ROM hidden; continuing at 0x00000000");
-        sys.entry_eip = entry;
+        char msg[160];
+        snprintf(msg, sizeof msg, "[boot] MCPX ROM loaded (%s); running it from 0x%08X", known_name(cfg.mcpx_path),
+                 sys.exec->ctx.eip);
+        say(msg);
+        sys.entry_eip = sys.exec->ctx.eip;
         sys.running = true;
         return true;
     }
 
-    // Real-mode prologue → protected mode
-    if (!sys.exec->interpret_real_mode_boot()) {
-        say("[boot] Real-mode boot failed");
-        return false;
-    }
-
-    char msg[256];
-    if (pre_decrypted) {
-        // Pre-decrypted BIOS: find the 2BL code entry in flash and execute
-        // from the flash-mapped address (MMIO code fetch).
-        uint32_t entry_off = find_2bl_code_entry(sys.hw->flash.data, FlashState::SIZE);
-        if (entry_off == 0) {
-            say("[boot] Could not find 2BL code entry in pre-decrypted BIOS");
+    // --- Else its model (mcpx_boot.hpp), with the 2BL key from a file ---
+    uint8_t rc4_key[MCPX_KEY_LEN] = {};
+    bool have_key = false;
+    if (!cfg.rc4_key_path.empty()) {
+        auto key_data = read_file_to_vec(cfg.rc4_key_path);
+        if (key_data.size() != MCPX_KEY_LEN) {
+            char msg[256];
+            snprintf(msg, sizeof(msg), "[boot] RC4 key file must be %u bytes (got %zu)", MCPX_KEY_LEN,
+                     key_data.size());
+            say(msg);
             return false;
         }
-        // The flash's top 1 MB mirror (BIOS_BASE mirrors it over 16 MB).
-        uint32_t entry_addr = 0xFFF00000u + entry_off;
-        sys.entry_eip = entry_addr;
-        // Set up stack in low RAM (the 2BL will set up its own eventually)
-        sys.exec->ctx.gp[GP_ESP] = 0x00090000;
-        snprintf(msg, sizeof(msg),
-                 "[boot] Pre-decrypted BIOS: 2BL code at flash+0x%X -> EIP=0x%08X",
-                 entry_off, entry_addr);
-    } else if (have_key) {
-        // Skip MCPX ROM — jump directly to decrypted 2BL
-        sys.entry_eip = BL2_LOAD_ADDR;
-        // Set up minimal CPU state that the 2BL expects:
-        // - Protected mode (already set by interpret_real_mode_boot)
-        // - ESP at a sane location
-        sys.exec->ctx.gp[GP_ESP] = BL2_LOAD_ADDR - 4; // stack just below 2BL
-        snprintf(msg, sizeof(msg), "[boot] Entering decrypted 2BL at EIP=0x%08X",
-                 BL2_LOAD_ADDR);
+        memcpy(rc4_key, key_data.data(), MCPX_KEY_LEN);
+        have_key = true;
+        char msg[160];
+        snprintf(msg, sizeof msg, "[boot] RC4 key loaded from key file (%s)", known_name(cfg.rc4_key_path));
+        say(msg);
+    }
+
+    // --- The MCPX: X-codes, then the 2BL when the key decrypts it ---
+    std::vector<uint8_t> bl2(BL2_SIZE);
+    const bool bl2_ok = have_key && decrypt_2bl(sys.hw->flash.data, FlashState::SIZE, rc4_key, bl2.data());
+    if (have_key && !bl2_ok) {
+        // Why: a different key (retail and debug 2BL keys differ), or a BIOS
+        // for MCPX 1.1 consoles, whose ROM checks the flash's top 512 bytes
+        // instead of decrypting a 2BL (not modelled without the ROM).
+        const bool retail_key = !strcmp(known_name(cfg.rc4_key_path), KNOWN_RC4_KEY_RETAIL);
+        say(retail_key ? "[boot] The retail MCPX 1.0 key does not decrypt this BIOS's 2BL: it may need the debug key, "
+                         "or it is a BIOS for MCPX 1.1 consoles (pass their MCPX 1.1 ROM with --mcpx)"
+                       : "[boot] This key is not the retail MCPX 1.0 key, and it does not decrypt this BIOS's 2BL");
+        say("[boot] Booting it as an open BIOS");
+    }
+    uint32_t entry = 0;
+    const XcodeResult xr = mcpx_boot_open_bios(*sys.exec, *sys.hw, &entry);
+    char msg[160];
+    snprintf(msg, sizeof msg, "[boot] X-codes: %u executed, %s at 0x%08X", xr.steps,
+             xr.ended ? "ended" : "did not end", xr.pc);
+    say(msg);
+    if (!xr.ended) return false;
+    if (bl2_ok) {
+        memcpy(gptr(*sys.exec, BL2_LOAD_ADDR), bl2.data(), BL2_SIZE);
+        memcpy(&entry, bl2.data(), 4);
+        sys.exec->ctx.eip = entry;
+        snprintf(msg, sizeof msg, "[boot] 2BL decrypted to 0x%08X; entering it at 0x%08X", BL2_LOAD_ADDR, entry);
     } else {
-        snprintf(msg, sizeof(msg), "[boot] PM entry EIP=0x%08X CR0=0x%08X",
-                 sys.exec->ctx.eip, sys.exec->ctx.cr0);
+        snprintf(msg, sizeof msg, "[boot] MCPX ROM hidden; continuing at 0x%08X", entry);
     }
     say(msg);
-
-    if (!have_key && !pre_decrypted) sys.entry_eip = sys.exec->ctx.eip;
+    sys.entry_eip = entry;
     sys.running = true;
     return true;
 }

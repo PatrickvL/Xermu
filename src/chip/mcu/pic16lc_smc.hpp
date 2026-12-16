@@ -54,6 +54,14 @@ static constexpr uint8_t CHALLENGE_0      = 0x1C;  // read: boot challenge byte 
 static constexpr uint8_t CHALLENGE_1      = 0x1D;  // read: boot challenge byte 1
 static constexpr uint8_t CHALLENGE_2      = 0x1E;  // read: boot challenge byte 2
 static constexpr uint8_t CHALLENGE_3      = 0x1F;  // read: boot challenge byte 3
+static constexpr uint8_t RESPONSE_0       = 0x20;  // write: the 2BL's challenge response, low byte
+static constexpr uint8_t RESPONSE_1       = 0x21;  // write: high byte
+// The challenge the PIC hands the 2BL (xboxdevwiki, PIC: random on the
+// hardware).  Fixed here, so runs repeat; any non-zero value does: a stock
+// 1.0 2BL halts on an all-zero challenge (observed with the Complex 4627
+// BIOS).  The response is taken without a check (the hardware PIC resets a
+// machine that answers wrongly).
+static constexpr uint8_t BOOT_CHALLENGE[4] = {0x5A, 0x3C, 0xA5, 0xC3};
 static constexpr uint8_t RESET_ON_EJECT   = 0x19;  // write: reset-on-eject flag
 static constexpr uint8_t INTERRUPT_REASON = 0x11;  // read: interrupt reason (clears it)
 static constexpr uint8_t INTERRUPT_ENABLE = 0x1A;  // write: report events (nboxkrnl writes 1)
@@ -168,7 +176,10 @@ struct Pic16lcSmc {
             irq_reason = 0;
             return r;
         }
-        default:                    return 0;   // the challenge bytes (0x1C-0x1F) included
+        case pic16lc_smc::CHALLENGE_0: case pic16lc_smc::CHALLENGE_1:
+        case pic16lc_smc::CHALLENGE_2: case pic16lc_smc::CHALLENGE_3:
+            return pic16lc_smc::BOOT_CHALLENGE[cmd - pic16lc_smc::CHALLENGE_0];
+        default:                    return 0;
         }
     }
     // A register write.

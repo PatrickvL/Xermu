@@ -534,10 +534,16 @@ inline uint64_t xbox_guest_tsc(void* user) {
     return tsc;
 }
 
-// The flash's window: the flash, and the MCPX ROM over its top while it shows.
+// The flash's window: the flash, and the MCPX ROM over its top while it
+// shows.  Bit 1 of the LPC bridge's register 0x80 hides the ROM until the
+// next reset (xboxdevwiki, Boot Process).
 inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     if (hw->mcpx_rom.loaded && pa >= McpxRom::BASE && pa - McpxRom::BASE + size <= McpxRom::SIZE) {
+        if (hw->pci.config[0][1][0][0x80] & 2) {
+            hw->mcpx_rom.loaded = false;
+            return FlashState::read(pa, size, &hw->flash);
+        }
         uint32_t val = 0;
         memcpy(&val, hw->mcpx_rom.data + (pa - McpxRom::BASE), size);
         return val;
