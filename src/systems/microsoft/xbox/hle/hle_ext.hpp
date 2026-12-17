@@ -630,6 +630,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const uint32_t t = hle_thread_key(exec, *heap, arg(0));
         auto it = heap->thread_abs_priority.find(t);
         const uint32_t old = it == heap->thread_abs_priority.end() ? 8u : it->second;
+        if (old != arg(1)) hle_priority_changed(exec, *heap);
         heap->thread_abs_priority[t] = arg(1);
         if (mem.ok(arg(0) + kth::PRIORITY, 1)) mem.ptr(arg(0) + kth::PRIORITY)[0] = (uint8_t)arg(1);   // KTHREAD Priority
         return finish(old, 2);

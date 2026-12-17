@@ -2047,6 +2047,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
+    sys.hle_heap.priority_exit = false;
     sys.hle_heap.readied.clear();   // (the ISRs' and DPCs': the choice above saw them)
     const uint64_t step_start_time = sys.hw->device_time;
     const RunExit ran_to = sys.exec->run(sys.exec->ctx.eip, max_steps);
@@ -2178,10 +2179,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         waker_keeps = top <= hle_thread_priority(sys, cur);
         sys.hle_heap.readied.clear();
     }
-    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit || sys.last_ran_raised ||
+    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit ||
+                         sys.hle_heap.priority_exit || sys.last_ran_raised ||
                          resumer_keeps || waker_keeps;
     sys.timer_exit = false;
     sys.hle_heap.irql_exit = false;
+    sys.hle_heap.priority_exit = false;
 
     // Save back
     sys.save_thread(cur);

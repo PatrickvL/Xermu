@@ -1455,6 +1455,11 @@ struct XbeHeap {
     // The thread lowered its IRQL below a pending interrupt (HLE_IRQL_LOWERED):
     // its run ended so that run_step takes the interrupt; it keeps the processor.
     bool irql_exit = false;
+    // A thread's priority changed (KeSetBasePriorityThread, KeSetPriorityThread):
+    // its run ended so that the scheduler sees the new priorities at once, as
+    // NT reschedules then; it keeps the processor unless a ready thread of
+    // higher priority is there now.
+    bool priority_exit = false;
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
@@ -1994,7 +1999,7 @@ struct XbeHeap {
         permanent_objects.clear();
         kernel_apcs.clear();
         file_object_of.clear();
-        wait_retry = yield_step = sync_progress = in_dispatch = irql_exit = false;
+        wait_retry = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
@@ -4839,6 +4844,15 @@ inline bool hle_deliver_kernel_apc(Executor& exec, XbeHeap& heap) {
     return true;
 }
 
+// A thread's priority changed: the run ends here (priority_exit), so the
+// next step runs the ready thread of the highest priority now, as NT
+// reschedules on the change: a thread raised above the caller, or the
+// caller lowered below a ready one, takes the processor at once.
+inline void hle_priority_changed(Executor& exec, XbeHeap& heap) {
+    heap.priority_exit = true;
+    exec.ctx.halted = true;
+}
+
 // The thread's IRQL went down (KfLowerIrql, the end of a DPC or of a
 // KeSynchronizeExecution routine): an interrupt pending at an IRQL it now
 // unmasks is taken.  A DISPATCH interrupt (queued DPCs, due timers) or a
@@ -6891,6 +6905,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         else inc = std::clamp(8 + inc, 1, 15) - 8;
         int32_t& cur = heap->thread_priority[thread];
         exec.ctx.gp[GP_EAX] = (uint32_t)cur;
+        if (cur != inc) hle_priority_changed(exec, *heap);
         cur = inc;
         // The KTHREAD's BasePriority, Saturation and Priority (no boosts here).
         if (GuestMem mem = guest_mem(exec); mem.ok(stack_arg(exec, 0), 0x80)) {
