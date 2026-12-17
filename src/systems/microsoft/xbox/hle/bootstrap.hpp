@@ -241,6 +241,10 @@ enum class BootMode { None, Nboxkrnl, Lle, LleKernel, Hle };
 // ---------------------------------------------------------------------------
 
 // Saved CPU context for cooperative thread scheduling.
+// A thread's quantum and what a wait charges of it, in device ticks (716
+// per ms): 20 ms and 3 ms (see hle_charge_quantum).
+constexpr int64_t HLE_QUANTUM_TICKS = 20 * 716, HLE_WAIT_QUANTUM_TICKS = 3 * 716;
+
 struct ThreadSlot {
     uint32_t gp[8]   = {};    // EAX..EDI
     uint32_t eip     = 0;
@@ -255,6 +259,7 @@ struct ThreadSlot {
     uint64_t last_run    = 0;
     uint64_t blocked_gen = ~0ull;
     bool     alertable   = false;   // that wait is alertable (XbeHeap::wait_alertable)
+    int64_t  quantum     = HLE_QUANTUM_TICKS;   // device ticks left of its quantum (hle_charge_quantum)
     // x87/SSE state (FXSAVE image) of a new thread: FNINIT, then the
     // kernel's control word 027F (53-bit precision; hardware and oxkrnl).
     alignas(16) uint8_t fpu[512] = {};
@@ -303,6 +308,8 @@ struct XboxSystem {
     int                       last_ran = -1;        // the thread of the last step
     bool                      last_ran_keeps = false;   // it may run on (GPU wait)
     bool                      last_ran_raised = false;  // it is at DISPATCH_LEVEL or above: it runs on
+    uint64_t                  run_end_at = ~0ull;   // the device time the running thread's run ends: its quantum's end (hle_irq_check)
+    int                       preempted = -1;       // a thread preempted with quantum left: it runs next at its priority
 
     // The MCPX's RAM aliases, the spin fast-forward and the HLE halt
     // sentinels (Executor::set_machine_options).
@@ -1597,6 +1604,13 @@ inline bool hle_irq_check(void* user) {
             return false;
         }
     }
+    // The running thread's quantum ended: the clock interrupt passes the
+    // processor on (run_step, hle_charge_quantum).
+    if (now >= sys.run_end_at && irql < 2) {
+        sys.run_end_at = ~0ull;
+        exec.request_exit();
+        return false;
+    }
     if (sys.hle_heap.isrs.empty()) return false;
     const uint32_t lines = hle_pending_lines(sys);
     if (const uint32_t rose = lines & ~sys.irq_lines_seen) {
@@ -1619,7 +1633,7 @@ inline bool hle_irq_check(void* user) {
 // process's normal priority (8) plus KeSetBasePriorityThread's increment,
 // saturated to 15 / 1 at +-16 and kept within 1-15 as NT keeps a thread of
 // the variable class.  Priority boosts on wake-up are not modelled.
-inline int hle_thread_priority(const XboxSystem& sys, int i) {
+inline uint32_t hle_priority_key(const XboxSystem& sys, int i) {
     const auto& heap = sys.hle_heap;
     const uint32_t fs = sys.threads[i].fs_base;
     uint32_t kthread = 0;
@@ -1633,9 +1647,31 @@ inline int hle_thread_priority(const XboxSystem& sys, int i) {
     if (const uint32_t h = sys.threads[i].handle)
         if (auto it = heap.thread_objects.find(h); it != heap.thread_objects.end()) keys[1] = xbe::hle_ram_pa(sys.exec->ctx, it->second);
     for (const uint32_t pa : {keys[1], keys[0]})
-        if (pa && (heap.thread_abs_priority.count(pa) || heap.thread_priority.count(pa)))
-            return xbe::hle_priority_of(heap, pa).priority;
-    return xbe::hle_priority_of(heap, 0).priority;
+        if (pa && (heap.thread_abs_priority.count(pa) || heap.thread_priority.count(pa))) return pa;
+    return 0;
+}
+inline int hle_thread_priority(const XboxSystem& sys, int i) {
+    return xbe::hle_priority_of(sys.hle_heap, hle_priority_key(sys, i)).priority;
+}
+
+// Thread `i`'s quantum after a step that ran `ran` device ticks and
+// completed `waits` waits, as NT's: 20 ms of running (ThreadQuantum 60,
+// three per 1 ms clock tick), less 3 ms per wait (KiUnwaitThread,
+// KiAdjustQuantumThread), and a fresh one on a wait at a real-time
+// priority or a time-critical base.  Returns whether it ended (a fresh one
+// then starts).  Measured on the Complex 4627 kernel under Xermu: 20 ms
+// slices in turn among equal priorities.
+inline bool hle_charge_quantum(XboxSystem& sys, int i, uint64_t ran, uint32_t waits) {
+    ThreadSlot& t = sys.threads[i];
+    if (waits) {
+        const xbe::HlePriority p = xbe::hle_priority_of(sys.hle_heap, hle_priority_key(sys, i));
+        if (p.priority >= 16 || p.base >= 14) t.quantum = HLE_QUANTUM_TICKS;
+        else t.quantum -= (int64_t)waits * HLE_WAIT_QUANTUM_TICKS;
+    }
+    t.quantum -= (int64_t)ran;
+    if (t.quantum > 0) return false;
+    t.quantum = HLE_QUANTUM_TICKS;
+    return true;
 }
 
 // Whether thread `i` can make progress: it is not retrying a wait, or
@@ -1755,6 +1791,10 @@ inline int hle_choose_thread(XboxSystem& sys) {
     if (sys.last_ran_keeps && last >= 0 && last < n && hle_thread_ready(sys, last) &&
         hle_thread_priority(sys, last) == top)
         return last;
+    // A thread a higher one preempted goes on first at its priority, with
+    // the rest of its quantum (NT readies it at the head of its queue).
+    if (const int p = sys.preempted; p >= 0 && p < n && hle_thread_ready(sys, p) && hle_thread_priority(sys, p) == top)
+        return p;
     if (const uint32_t h = sys.hle_heap.resume_handle) {   // NtResumeThread's thread (see there)
         for (int i = 0; i < n; ++i)
             if (sys.threads[i].alive && sys.threads[i].handle == h && hle_thread_ready(sys, i) &&
@@ -2041,12 +2081,15 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         xbe::hle_begin_shutdown(*sys.exec, sys.hle_heap);
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.wait_alertable = false;
+    sys.hle_heap.waits_done = 0;
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
     sys.hle_heap.priority_exit = false;
     sys.hle_heap.readied.clear();   // (the ISRs' and DPCs': the choice above saw them)
     const uint64_t step_start_time = sys.hw->device_time;
+    sys.run_end_at = sys.threads.size() > 1 ? step_start_time + (uint64_t)std::max<int64_t>(sys.threads[cur].quantum, 1) : ~0ull;
     const RunExit ran_to = sys.exec->run(sys.exec->ctx.eip, max_steps);
+    sys.run_end_at = ~0ull;
     // A thread that yielded in a kernel call (a zero sleep, NtYieldExecution)
     // is polling, as one the spin heuristics yielded.
     const RunExit why = ran_to == RunExit::halted && sys.hle_heap.yield_step ? RunExit::yielded : ran_to;
@@ -2100,6 +2143,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160, GPU_ROUND_TICKS = 72, DEADLOCK_TICKS = DEVICE_TICKS_PER_SECOND;
     if (gpu_progress && !nv.pusher_input) advance(GPU_ROUND_TICKS, 1u << 3);
     const uint64_t ran = sys.hw->device_time - step_start_time;
+    uint64_t blocked_ticks = 0;   // the time a blocked thread let pass (not charged to its quantum)
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
     if (sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) {
@@ -2109,6 +2153,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         if (const uint64_t at = sys.hle_heap.next_read_ready(sys.hw->device_time); at != ~0ull)
             ticks = std::min<uint64_t>(ticks, at - sys.hw->device_time);
         advance(ticks);
+        if (sys.hle_heap.wait_retry) blocked_ticks = ticks;
     }
     // KeStallExecutionProcessor: the thread busy-waits; the time up to its
     // end passes now, or up to an interrupt (taken in the next step's
@@ -2148,6 +2193,11 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.threads[cur].alertable = sys.hle_heap.wait_retry && sys.hle_heap.wait_alertable;
     sys.threads[cur].last_run = sys.hw->device_time;
     sys.last_ran = cur;
+    // A thread whose run the step limit or an interrupt ended runs on to
+    // the end of its quantum while no thread of a higher priority is ready.
+    const bool quantum_ended =
+        hle_charge_quantum(sys, cur, sys.hw->device_time - step_start_time - blocked_ticks, sys.hle_heap.waits_done);
+    const bool quantum_left = !quantum_ended && (why == RunExit::step_limit || why == RunExit::exit_requested);
     // A thread a resume released preempts the resuming thread only when
     // its priority is higher, as NT readies a thread: otherwise the caller
     // keeps the processor (Xbox kernel test suite, KeSuspendThread and
@@ -2178,7 +2228,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit ||
                          sys.hle_heap.priority_exit || sys.last_ran_raised ||
-                         resumer_keeps || waker_keeps;
+                         resumer_keeps || waker_keeps || quantum_left;
+    if (quantum_left) sys.preempted = cur;
+    else if (sys.preempted == cur) sys.preempted = -1;
     sys.timer_exit = false;
     sys.hle_heap.irql_exit = false;
     sys.hle_heap.priority_exit = false;

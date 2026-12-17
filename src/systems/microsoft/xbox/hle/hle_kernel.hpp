@@ -1191,6 +1191,7 @@ struct XbeHeap {
     struct Isr { uint32_t object, routine, context; };
     std::unordered_map<uint32_t, Isr> isrs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
+    uint32_t waits_done    = 0;      // waits the current step completed (its quantum is charged)
     bool     yield_step    = false;  // the last kernel call yielded (a polling thread)
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
@@ -2170,6 +2171,7 @@ struct XbeHeap {
         kernel_apcs.clear();
         file_object_of.clear();
         wait_retry = wait_alertable = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
+        waits_done = 0;
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
@@ -3396,7 +3398,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                     bool alertable = false) {
         wait_pass(objs, wait_all, timeout_ptr, nargs, alertable);
         heap->wait_alertable = alertable;
-        if (!heap->waiting_on.count(exec.ctx.fs_base)) heap->wait_order.erase(exec.ctx.fs_base);   // completed
+        if (!heap->waiting_on.count(exec.ctx.fs_base)) {   // completed
+            heap->wait_order.erase(exec.ctx.fs_base);
+            ++heap->waits_done;
+        }
         return true;
     };
     // KePulseEvent / NtPulseEvent: release the threads waiting on the event
@@ -4178,7 +4183,7 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
 // which gives it its stack, KPCR and TLS.  Returns the handle.
 namespace kth {
 constexpr uint32_t ALERTED = 0x2D, SATURATION = 0x31, PRIORITY = 0x32, APC_STATE = 0x34, PROCESS = 0x44,
-                   APC_QUEUEABLE = 0x4B, BASE_PRIORITY = 0x70, DISABLE_BOOST = 0x73;
+                   APC_QUEUEABLE = 0x4B, QUANTUM = 0x6C, BASE_PRIORITY = 0x70, DISABLE_BOOST = 0x73;
 // ETHREAD UniqueThread: the thread's id, as PsCreateSystemThread(Ex) returns
 // it; XAPI's GetCurrentThreadId reads it from KPCR.PrcbData.CurrentThread.
 constexpr uint32_t UNIQUE_THREAD = 0x12C;
@@ -4279,6 +4284,7 @@ inline void init_kthread_fields(Executor& exec, uint32_t kthread) {
     if (!mem.ok(kthread, 0x80)) return;
     mem.ptr(kthread + kth::PRIORITY)[0] = 8;
     mem.ptr(kthread + kth::BASE_PRIORITY)[0] = 8;
+    mem.wr32(kthread + kth::QUANTUM, 60);   // the process's ThreadQuantum (measured: a new thread's reads 60)
     for (const uint32_t list : {kth::APC_STATE, kth::APC_STATE + 8}) {
         mem.wr32(kthread + list, kthread + list);
         mem.wr32(kthread + list + 4, kthread + list);
