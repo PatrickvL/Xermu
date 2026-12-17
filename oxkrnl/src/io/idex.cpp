@@ -214,8 +214,19 @@ void IdexInitializeChannel()
 
 bool IdexAcquireChannel()
 {
-	KeWaitForSingleObject(&g_channel_lock, 0 /*Executive*/, 0 /*KernelMode*/, false, nullptr);
+	// An idle channel is taken without a wait: a wait, even one satisfied
+	// at once, charges the caller's quantum and costs a reader its I/O boost
+	// sooner.  Measured (Complex 4627 under Xermu): sequential 64 KB reads
+	// lose the boost once per 6 reads, as one charge per read does.
 	KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+	if (g_channel_lock.Header.SignalState) {
+		g_channel_lock.Header.SignalState = 0;
+	}
+	else {
+		xk_lower_irql(old);
+		KeWaitForSingleObject(&g_channel_lock, 0 /*Executive*/, 0 /*KernelMode*/, false, nullptr);
+		old = xk_raise_irql(DISPATCH_LEVEL);
+	}
 	IdexChannelObject.StartPacketRoutine(nullptr, &g_command_marker);
 	bool started = IdexChannelObject.CurrentIrp == &g_command_marker;
 	xk_lower_irql(old);
