@@ -1374,7 +1374,12 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     }
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
-    sys.hw = xbox_setup(*sys.exec, cfg.options);
+    // The kernel in flash is a guest kernel: cycle time, as for the others
+    // (the P6 table, not yet calibrated against hardware);
+    // XERMU_CYCLE_TIME=0 turns it off.
+    XboxOptions options = cfg.options;
+    options.cycle_time = true;
+    sys.hw = xbox_setup(*sys.exec, options);
     // PRAMIN as the hardware maps it (the last MB of RAM, top down), as for
     // the guest kernels: the kernel in flash writes instance memory through
     // the PRAMIN window beyond the first 64 KB (its semaphore DMA object),
