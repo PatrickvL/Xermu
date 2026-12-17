@@ -2177,8 +2177,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // Save back
     sys.save_thread(cur);
 
-    // --- The console powered off (HalInitiateShutdown, the power button) ---
-    if (sys.hle_heap.powered_off) {
+    // --- The console powered off (HalInitiateShutdown, the power button),
+    //     or stopped on an exception nothing handled (a bug check) ---
+    if (sys.hle_heap.powered_off || sys.hle_heap.seh_parked.fatal.load(std::memory_order_acquire)) {
         sys.running = false;
         return false;
     }

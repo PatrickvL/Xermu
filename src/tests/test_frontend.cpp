@@ -813,6 +813,14 @@ static void test_stop_reason() {
     f.modified_detail = "section .text digest";
     m = explain_stop(f);
     CHECK(has(m.text, "XBE is modified (section .text digest)") && !has(m.text, "doesn't know"));
+    // An exception nothing handled stopped the machine.
+    StopFacts u;
+    u.unhandled = true;
+    u.exception_code = 0xC000001D;
+    u.exception_address = 0x834E5C27;
+    m = explain_stop(u);
+    CHECK(m.title == "The title crashed");
+    CHECK(has(m.text, "stopped on an unhandled illegal instruction at 0x834E5C27"));
     // A launch target that is not there.
     StopFacts l;
     l.kind = StopFacts::Kind::LaunchMissing;

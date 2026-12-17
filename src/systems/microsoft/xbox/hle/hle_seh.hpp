@@ -78,6 +78,9 @@ struct SehFrame {
 struct SehParked {
     struct Stop { std::string what; uint32_t code = 0, address = 0, fs = 0; };
     std::atomic<uint32_t> count{0};
+    // An exception nothing handled: the kernel stops the machine
+    // (KeBugCheckEx KMODE_EXCEPTION_NOT_HANDLED), and so does the run.
+    std::atomic<bool> fatal{false};
     SehParked() = default;
     SehParked(const SehParked& o) { *this = o; }
     SehParked& operator=(const SehParked& o) {   // a machine moved whole (XboxSystem)
@@ -86,6 +89,7 @@ struct SehParked {
         std::lock_guard<std::mutex> lock(m_);
         first_ = std::move(f);
         count.store(o.count.load(std::memory_order_acquire), std::memory_order_relaxed);
+        fatal.store(o.fatal.load(std::memory_order_acquire), std::memory_order_relaxed);
         return *this;
     }
     void note(const char* what, uint32_t code, uint32_t address, uint32_t fs) {
@@ -94,7 +98,12 @@ struct SehParked {
         count.fetch_add(1, std::memory_order_release);
     }
     Stop first() const { std::lock_guard<std::mutex> lock(m_); return first_; }
-    void clear() { std::lock_guard<std::mutex> lock(m_); first_ = {}; count.store(0, std::memory_order_relaxed); }
+    void clear() {
+        std::lock_guard<std::mutex> lock(m_);
+        first_ = {};
+        count.store(0, std::memory_order_relaxed);
+        fatal.store(false, std::memory_order_relaxed);
+    }
 private:
     mutable std::mutex m_;
     Stop first_;
@@ -122,6 +131,15 @@ inline void seh_park(Executor& exec, SehParked* parked, const char* what, uint32
     if (parked) parked->note(what, code, address, exec.ctx.fs_base);
     exec.ctx.eip = hle_stub_addr(HLE_THREAD_PARKED);
     exec.ctx.halted = true;
+}
+
+// An exception no handler took: the kernel bug-checks
+// (KMODE_EXCEPTION_NOT_HANDLED) and the machine stops; the run ends there
+// instead of going on with the title's other threads.
+inline void seh_stop_machine(SehParked* parked) {
+    if (!parked) return;
+    xlog::print(xlog::Level::error, "[hle] KMODE_EXCEPTION_NOT_HANDLED: the machine stops\n");
+    parked->fatal.store(true, std::memory_order_release);
 }
 
 // The registers into a CONTEXT, with `eip` and `esp` for EIP and ESP.
@@ -311,6 +329,7 @@ inline void seh_step(Executor& exec, SehFrames& frames) {
             const uint32_t code = seh_rd(exec, f.record + REC_CODE), addr = seh_rd(exec, f.record + REC_ADDRESS);
             frames.pop_back();
             seh_park(exec, frames.parked, "exception", code, addr);
+            seh_stop_machine(frames.parked);
             return;
         }
         seh_call_handler(exec, f);
@@ -327,6 +346,7 @@ inline void seh_step(Executor& exec, SehFrames& frames) {
         const uint32_t code = seh_rd(exec, f.record + REC_CODE), addr = seh_rd(exec, f.record + REC_ADDRESS);
         frames.pop_back();
         seh_park(exec, frames.parked, "exception (unwind)", code, addr);
+        seh_stop_machine(frames.parked);
         return;
     }
     uint32_t status = 0;

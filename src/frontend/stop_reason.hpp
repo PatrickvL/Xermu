@@ -34,6 +34,8 @@ struct StopFacts {
     bool        modified_xbe = false;  // its XBE fails its own digests (xbe_integrity.hpp)
     std::string modified_detail;
     std::string launch_target;         // LaunchMissing: what it asked for
+    bool        unhandled = false;     // HLE: stopped on an exception nothing handled (a bug check)
+    uint32_t    exception_code = 0, exception_address = 0;
     std::vector<std::string> failed_opens;   // the last files it could not open, oldest first (HLE)
     std::string log_path;              // the log file written now; "" none
 };
@@ -43,6 +45,28 @@ struct StopMessage {
     std::string text;
 };
 
+// The NTSTATUS codes of CPU exceptions, as words ("" unknown).
+inline const char* exception_name(uint32_t code) {
+    switch (code) {
+    case 0xC0000005: return "access violation";
+    case 0xC000001D: return "illegal instruction";
+    case 0xC0000094: return "divide-by-zero";
+    case 0xC0000095: return "integer overflow";
+    case 0xC0000096: return "privileged instruction";
+    case 0xC00000FD: return "stack overflow";
+    case 0xC000008C: return "array bounds exception";
+    case 0xC000008E: return "floating-point divide-by-zero";
+    case 0xC0000090: return "floating-point invalid operation";
+    case 0xC0000091: return "floating-point overflow";
+    case 0xC0000093: return "floating-point underflow";
+    case 0xC000008F: return "floating-point inexact result";
+    case 0x80000003: return "breakpoint";
+    case 0x80000004: return "single step";
+    case 0x80000002: return "misaligned data access";
+    default: return "";
+    }
+}
+
 inline StopMessage explain_stop(const StopFacts& f) {
     const std::string name = f.title.empty() ? std::string("The title") : f.title;
     StopMessage m;
@@ -51,6 +75,13 @@ inline StopMessage explain_stop(const StopFacts& f) {
         m.title = "The title could not go on";
         what = name + " asked to start " + (f.launch_target.empty() ? std::string("another XBE") : f.launch_target) +
                ", which is not on its disc or hard disk.";
+    } else if (f.unhandled) {
+        m.title = "The title crashed";
+        const char* word = exception_name(f.exception_code);
+        char exc[96];
+        if (*word) snprintf(exc, sizeof exc, "an unhandled %s at 0x%08X", word, f.exception_address);
+        else snprintf(exc, sizeof exc, "an unhandled exception 0x%08X at 0x%08X", f.exception_code, f.exception_address);
+        what = name + " stopped on " + exc + ", and the Xbox stopped with it.";
     } else if (f.firmware_return >= 1 && f.firmware_return <= 3) {
         m.title = "The title asked for the dashboard";
         what = name + " asked to go to the Xbox dashboard, as titles do to show a disc or system error.  "
@@ -91,28 +122,6 @@ inline StopMessage explain_stop(const StopFacts& f) {
                           : "The log: " + f.log_path;
     m.text = what + "\n\n" + (cause.empty() ? "" : cause + "\n\n") + tries + "\n\n" + opens + log;
     return m;
-}
-
-// The NTSTATUS codes of CPU exceptions, as words ("" unknown).
-inline const char* exception_name(uint32_t code) {
-    switch (code) {
-    case 0xC0000005: return "access violation";
-    case 0xC000001D: return "illegal instruction";
-    case 0xC0000094: return "divide-by-zero";
-    case 0xC0000095: return "integer overflow";
-    case 0xC0000096: return "privileged instruction";
-    case 0xC00000FD: return "stack overflow";
-    case 0xC000008C: return "array bounds exception";
-    case 0xC000008E: return "floating-point divide-by-zero";
-    case 0xC0000090: return "floating-point invalid operation";
-    case 0xC0000091: return "floating-point overflow";
-    case 0xC0000093: return "floating-point underflow";
-    case 0xC000008F: return "floating-point inexact result";
-    case 0x80000003: return "breakpoint";
-    case 0x80000004: return "single step";
-    case 0x80000002: return "misaligned data access";
-    default: return "";
-    }
 }
 
 // The running bar's line when a title thread stopped on something nothing
