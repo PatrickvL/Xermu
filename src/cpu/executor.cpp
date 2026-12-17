@@ -618,12 +618,17 @@ void Executor::unlink_all() {
 }
 
 void Executor::unlink_virtual_page(uint32_t va) {
-    const uint32_t l1 = (va >> 12) & TraceCache::L1_MASK;
-    auto* pt = tcache.page_map[l1];
-    if (!pt) return;
     std::vector<uint32_t> eips;
-    for (Trace* t : pt->slots)
-        if (t && t->valid && (t->guest_eip >> 12) == (va >> 12)) eips.push_back(t->guest_eip);
+    // The page's traces, and those of the page before whose last
+    // instruction continues on it.
+    for (const uint32_t page : { va >> 12, (va >> 12) - 1 }) {
+        auto* pt = tcache.page_map[page & TraceCache::L1_MASK];
+        if (!pt) continue;
+        const bool spill_only = page != va >> 12;
+        for (Trace* t : pt->slots)
+            if (t && t->valid && (t->guest_eip >> 12) == page && (!spill_only || t->spill_pa != ~0u))
+                eips.push_back(t->guest_eip);
+    }
     if (!eips.empty()) {
         unlink_targets(eips);
         ibtc_clear();
@@ -633,7 +638,13 @@ void Executor::unlink_virtual_page(uint32_t va) {
 bool Executor::mapping_current(const Trace* t) const {
     if (!paging_enabled()) return true;
     const uint32_t pa = walk_va(t->guest_eip, false);
-    return pa != ~0u && (pa & GUEST_PAGE_MASK) == (t->code_pa & GUEST_PAGE_MASK);
+    return pa != ~0u && (pa & GUEST_PAGE_MASK) == (t->code_pa & GUEST_PAGE_MASK) && spill_current(t);
+}
+
+bool Executor::spill_current(const Trace* t) const {
+    if (t->spill_pa == ~0u || !paging_enabled()) return true;
+    const uint32_t pa = walk_va((t->guest_eip | 0xFFFu) + 1, false);
+    return pa != ~0u && (pa & GUEST_PAGE_MASK) == t->spill_pa;
 }
 
 void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
@@ -1537,7 +1548,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (!step_one) tcache.invalidate(eip);
             t = nullptr;
         }
-        if (t && t->code_pa != code_pa) {
+        // (Its last instruction may continue on a page mapped anew.)
+        if (t && (t->code_pa != code_pa || (t->spill_pa != ~0u && !spill_current(t)))) {
             t->valid = false;
             if (!step_one) {
                 unlink_targets({ eip });

@@ -1425,6 +1425,7 @@ set(TEST_ASM_FILES
     src/tests/flags_live.asm
     src/tests/host_ud.asm
     src/tests/sse_align_gp.asm
+    src/tests/cross_page_remap.asm
     src/tests/guest_isa.asm
     src/tests/straddle_stack.asm
     src/tests/smc_paging.asm

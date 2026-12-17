@@ -1386,6 +1386,9 @@ struct Executor {
     // size, and linking changes how many dispatches, so device time, a run
     // takes.
     bool mapping_current(const Trace* t) const;
+    // Whether the page a trace's last instruction continues on (spill_pa)
+    // is still the one mapped after its first page.
+    bool spill_current(const Trace* t) const;
 
     // Load segment base address from GDT descriptor given a selector.
     uint32_t load_segment_base(uint16_t sel);
