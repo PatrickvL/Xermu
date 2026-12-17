@@ -172,7 +172,7 @@ set(SHADER_SOURCES
 )
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
-    ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
+    ${SHADER_DIR}/nv2a_regs.h ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_ramht.glsl ${SHADER_DIR}/nv2a_method_error.glsl ${SHADER_DIR}/nv2a_method_code.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl ${SHADER_DIR}/nv2a_texlayout.glsl ${SHADER_DIR}/nv2a_texfmt.glsl
     ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl ${SHADER_DIR}/nv2a_dither.glsl ${SHADER_DIR}/nv2a_convert.glsl)
@@ -1158,6 +1158,14 @@ target_include_directories(test_counter_loop PRIVATE src src/cpu)
 target_link_libraries(test_counter_loop PRIVATE xermu_cpu)
 xermu_warnings(test_counter_loop)
 add_test(NAME counter_loop COMMAND test_counter_loop)
+# The NV2A register header (gpu/shaders/nv2a_regs.h): its field wrappers in C++
+# and, compiled by glslang, in GLSL.
+add_executable(test_nv2a_regs src/tests/test_nv2a_regs.cpp)
+target_include_directories(test_nv2a_regs PRIVATE src)
+xermu_warnings(test_nv2a_regs)
+add_test(NAME nv2a_regs COMMAND test_nv2a_regs)
+add_test(NAME nv2a_regs_glsl COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -S comp
+         ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/nv2a_regs_check.comp.glsl -o ${CMAKE_CURRENT_BINARY_DIR}/nv2a_regs_check.spv)
 # The parser's method codes (gpu/shaders/nv2a_method_code.glsl) against their rules.
 add_executable(test_nv2a_method_code src/tests/test_nv2a_method_code.cpp)
 target_include_directories(test_nv2a_method_code PRIVATE src)

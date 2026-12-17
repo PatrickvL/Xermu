@@ -161,7 +161,7 @@ int main() {
         attributes(0, v, 5);
         g_state[ext + Xform::EXT_TRANSFORM_MODE] = 0u;
         Xform x = make();
-        uint m = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_COMPOSITE_MATRIX);
+        uint m = x.vstate_base(0u) + x.vstate_index(NV097_SET_COMPOSITE_MATRIX);
         setf(m + 0u, 2.0f); setf(m + 5u, 3.0f); setf(m + 10u, 1.0f); setf(m + 15u, 1.0f);
         setf(dsb + 4u, 100.0f); setf(dsb + 5u, 50.0f);
         x.select_vstate(0u);
@@ -199,26 +199,26 @@ int main() {
         struct Run { const char* what; uint method, step, count; };
         const Run runs[] = {
             // vs_reg(): step = the method distance of consecutive words.
-            {"TEXGEN_S[4][4]", Xform::NV097_SET_TEXGEN_S, 4u, 16u},
-            {"TEXTURE_MATRIX_ENABLE[4]", Xform::NV097_SET_TEXTURE_MATRIX_ENABLE, 4u, 4u},
-            {"LIGHT[8] (LOCAL_RANGE, vectors)", Xform::NV097_SET_LIGHT, 4u, 256u},
-            {"COLOR_KEY_COLOR[4] (fragment shader)", Xform::NV097_SET_COLOR_KEY_COLOR, 4u, 4u},
-            {"TEXTURE_BORDER_COLOR[4] (fragment shader)", Xform::NV097_SET_TEXTURE_BORDER_COLOR, 64u, 4u},
-            {"WINDOW_CLIP_HORIZONTAL[8] (fragment shader)", Xform::NV097_SET_WINDOW_CLIP_HORIZONTAL, 4u, 8u},
-            {"WINDOW_CLIP_VERTICAL[8] (fragment shader)", Xform::NV097_SET_WINDOW_CLIP_VERTICAL, 4u, 8u},
+            {"TEXGEN_S[4][4]", NV097_SET_TEXGEN_S, 4u, 16u},
+            {"TEXTURE_MATRIX_ENABLE[4]", NV097_SET_TEXTURE_MATRIX_ENABLE, 4u, 4u},
+            {"LIGHT[8] (LOCAL_RANGE, vectors)", NV097_SET_LIGHT, 4u, 256u},
+            {"COLOR_KEY_COLOR[4] (fragment shader)", NV097_SET_COLOR_KEY_COLOR, 4u, 4u},
+            {"TEXTURE_BORDER_COLOR[4] (fragment shader)", NV097_SET_TEXTURE_BORDER_COLOR, 64u, 4u},
+            {"WINDOW_CLIP_HORIZONTAL[8] (fragment shader)", NV097_SET_WINDOW_CLIP_HORIZONTAL, 4u, 8u},
+            {"WINDOW_CLIP_VERTICAL[8] (fragment shader)", NV097_SET_WINDOW_CLIP_VERTICAL, 4u, 8u},
             // pg_vec3() / pg_vec4(): the vectors' words.
-            {"MODEL_VIEW_MATRIX[4]", Xform::NV097_SET_MODEL_VIEW_MATRIX0, 4u, 64u},
-            {"INVERSE_MODEL_VIEW_MATRIX[4]", Xform::NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, 4u, 64u},
-            {"TEXTURE_MATRIX[4]", Xform::NV097_SET_TEXTURE_MATRIX0, 4u, 64u},
-            {"TEXGEN_PLANE[4][4]", Xform::NV097_SET_TEXGEN_PLANE_S, 4u, 64u},
-            {"FOG_PLANE", Xform::NV097_SET_FOG_PLANE, 4u, 4u},
-            {"SCENE_AMBIENT_COLOR", Xform::NV097_SET_SCENE_AMBIENT_COLOR, 4u, 3u},
-            {"BACK_SCENE_AMBIENT_COLOR", Xform::NV097_SET_BACK_SCENE_AMBIENT_COLOR, 4u, 3u},
-            {"MATERIAL_EMISSION", Xform::NV097_SET_MATERIAL_EMISSION, 4u, 3u},
-            {"BACK_MATERIAL_EMISSION", Xform::NV097_SET_BACK_MATERIAL_EMISSION, 4u, 3u},
-            {"SPECULAR_PARAMS", Xform::NV097_SET_SPECULAR_PARAMS, 4u, 6u},
-            {"SPECULAR_PARAMS_BACK", Xform::NV097_SET_SPECULAR_PARAMS_BACK, 4u, 6u},
-            {"BACK_LIGHT[8]", Xform::NV097_SET_BACK_LIGHT, 4u, 128u},
+            {"MODEL_VIEW_MATRIX[4]", NV097_SET_MODEL_VIEW_MATRIX0, 4u, 64u},
+            {"INVERSE_MODEL_VIEW_MATRIX[4]", NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, 4u, 64u},
+            {"TEXTURE_MATRIX[4]", NV097_SET_TEXTURE_MATRIX0, 4u, 64u},
+            {"TEXGEN_PLANE[4][4]", NV097_SET_TEXGEN_PLANE_S, 4u, 64u},
+            {"FOG_PLANE", NV097_SET_FOG_PLANE, 4u, 4u},
+            {"SCENE_AMBIENT_COLOR", NV097_SET_SCENE_AMBIENT_COLOR, 4u, 3u},
+            {"BACK_SCENE_AMBIENT_COLOR", NV097_SET_BACK_SCENE_AMBIENT_COLOR, 4u, 3u},
+            {"MATERIAL_EMISSION", NV097_SET_MATERIAL_EMISSION, 4u, 3u},
+            {"BACK_MATERIAL_EMISSION", NV097_SET_BACK_MATERIAL_EMISSION, 4u, 3u},
+            {"SPECULAR_PARAMS", NV097_SET_SPECULAR_PARAMS, 4u, 6u},
+            {"SPECULAR_PARAMS_BACK", NV097_SET_SPECULAR_PARAMS_BACK, 4u, 6u},
+            {"BACK_LIGHT[8]", NV097_SET_BACK_LIGHT, 4u, 128u},
         };
         for (const Run& r : runs) {
             bool ok = true;
@@ -312,8 +312,8 @@ int main() {
     //       the same screen position, point size and outputs, bit for bit.
     {
         Xform x = make();
-        const uint lit_dw = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_LIGHTING_ENABLE);
-        if (!x.vstate_has(Xform::NV097_SET_LIGHTING_ENABLE)) { std::printf("FAIL LIGHTING_ENABLE not versioned\n"); g_fail++; }
+        const uint lit_dw = x.vstate_base(0u) + x.vstate_index(NV097_SET_LIGHTING_ENABLE);
+        if (!x.vstate_has(NV097_SET_LIGHTING_ENABLE)) { std::printf("FAIL LIGHTING_ENABLE not versioned\n"); g_fail++; }
         g_state[ext + Xform::EXT_VSTATE] = 0u;
         uint decisions = 0, bad = 0;
         const uint lits[] = {0u, 1u, 0x80000000u};
@@ -345,7 +345,7 @@ int main() {
                         const uint e = Xform::DRAW_EXT_DW + draw * Xform::DRAW_EXT_DWORDS;
                         g_state[e + Xform::EXT_TRANSFORM_MODE] = mode;
                         g_state[e + Xform::EXT_VSTATE] = version | 0x30000u;   // (constants version 3)
-                        const uint dw = x.vstate_base(version & 255u) + x.vstate_index(Xform::NV097_SET_LIGHTING_ENABLE);
+                        const uint dw = x.vstate_base(version & 255u) + x.vstate_index(NV097_SET_LIGHTING_ENABLE);
                         g_state[dw] = lit;
                         const uint want = version >= Xform::MAX_VSTATE && mode == 2u ? 3u : x.xf_draw_class(draw);
                         if (nv2a_xf_class(g_state.data(), draw) != want) bad++;
@@ -366,7 +366,7 @@ int main() {
             if (k == 3u) return uintBitsToFloat(0x00000001u);
             return (float(next() % 20001u) - 10000.0f) / 512.0f;
         };
-        const uint m = x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_COMPOSITE_MATRIX);
+        const uint m = x.vstate_base(0u) + x.vstate_index(NV097_SET_COMPOSITE_MATRIX);
         for (uint n = 0; n < 4000u; n++) {
             vec4 v[5];
             for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
@@ -375,10 +375,10 @@ int main() {
             g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : 0u;
             g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
             g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
-            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_SPECULAR_ENABLE)] = (n >> 2) & 1u;
-            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_LIGHT_CONTROL)] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
-            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_POINT_PARAMS_ENABLE)] = (n >> 5) & 1u;
-            g_state[x.vstate_base(0u) + x.vstate_index(Xform::NV097_SET_POINT_SIZE)] = next() & 0x1FFu;
+            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_SPECULAR_ENABLE)] = (n >> 2) & 1u;
+            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_LIGHT_CONTROL)] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
+            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_POINT_PARAMS_ENABLE)] = (n >> 5) & 1u;
+            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_POINT_SIZE)] = next() & 0x1FFu;
             for (uint i = 0; i < 16u; i++) setf(m + i, rf());
             struct Out { vec4 screen; float psize; vec4 o[16]; } out[2];
             for (uint k = 0; k < 2u; k++) {

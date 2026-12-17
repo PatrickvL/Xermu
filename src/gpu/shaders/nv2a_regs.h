@@ -1,0 +1,300 @@
+// ---------------------------------------------------------------------------
+// nv2a_regs.h — NV2A method offsets, object classes, push buffer command
+// encodings and register fields: one header for the C++ code and the
+// shaders (valid C++ and GLSL; shaders include it through nv2a_common.glsl).
+//
+// Names follow nouveau, envytools, pbkit and xemu (NV097_SET_...,
+// NV_PGRAPH_..., NV_PFIFO_..., NVIDIA's class names); only the facts are
+// taken.  Fields are NVIDIA DRF style, `hi:lo` (bit numbers, inclusive);
+// code reads and writes them only through the wrappers below:
+//   NV_GET(v, F)            field F of v, right-aligned
+//   NV_SET(v, F, x)         v with field F replaced by x
+//   NV_IS(v, F, VALUE)      field F of v equals F's value VALUE (F##_##VALUE)
+//   NV_FIELD(F, x)          x placed in field F (for building words)
+//   NV_TEST(v, F)           any bit of field F set in v (a flag test)
+//   NV_PLACE(F)             field F's bits in place (to test several fields at once)
+//   NV_DRF(v, REG, FIELD)   NV_GET(v, REG##_##FIELD), the short form
+// Values are right-aligned (F_VALUE); one-bit fields are fields too.
+// Blocks are ordered by value: methods by offset, each register's fields
+// (by lowest bit) under it, each field's values (by value) under the field.
+// NV_FIELD_LO / NV_FIELD_HI / NV_FIELD_MASK are the wrappers' own: not for callers.
+// Array methods: a base plus a stride macro (NV097_TEX(m, t): method m of
+// texture stage t).
+// ---------------------------------------------------------------------------
+#ifndef NV2A_REGS_H
+#define NV2A_REGS_H
+
+// --- Field wrappers (the ternary picks hi or lo out of `hi:lo`) ------------
+#define NV_FIELD_LO(f)      (false ? f)
+#define NV_FIELD_HI(f)      (true ? f)
+#define NV_FIELD_MASK(f)    (0xFFFFFFFFu >> (31 - NV_FIELD_HI(f) + NV_FIELD_LO(f)))
+#define NV_GET(v, f)        (((v) >> NV_FIELD_LO(f)) & NV_FIELD_MASK(f))
+#define NV_SET(v, f, x)     (((v) & ~(NV_FIELD_MASK(f) << NV_FIELD_LO(f))) | (((x) & NV_FIELD_MASK(f)) << NV_FIELD_LO(f)))
+#define NV_FIELD(f, x)      (((x) & NV_FIELD_MASK(f)) << NV_FIELD_LO(f))
+#define NV_PLACE(f)         (NV_FIELD_MASK(f) << NV_FIELD_LO(f))
+#define NV_TEST(v, f)       (((v) & NV_PLACE(f)) != 0u)
+#define NV_IS(v, f, value)  (NV_GET(v, f) == f##_##value)
+#define NV_DRF(v, reg, fld) NV_GET(v, reg##_##fld)
+
+// --- Methods every class has -----------------------------------------------
+#define NV_SET_OBJECT                                0x0000u
+
+// --- Object classes (NV_PGRAPH_CTX_SWITCH1_GRCLASS of the object's word 0) --
+#define NV_PGRAPH_CTX_SWITCH1_GRCLASS                7:0
+#define NV04_CONTEXT_SURFACES_2D                     0x42u
+#define NV10_CONTEXT_SURFACES_2D                     0x62u
+#define NV20_KELVIN_PRIMITIVE                        0x97u
+#define NV15_IMAGE_BLIT                              0x9Fu
+
+// --- DMA objects and RAMHT entries ------------------------------------------
+#define NV_DMA_ADJUST                                31:20         // (word 0)
+#define NV_DMA_ADDRESS                               0xFFFFF000u   // (word 2: the frame, in place)
+#define NV_RAMHT_INSTANCE                            15:0
+
+// --- Push buffer commands (envytools: the DMA pusher's first word) ----------
+#define NV_DMA_CMD_TYPE                              1:0
+#define NV_DMA_CMD_TYPE_JUMP                         1u
+#define NV_DMA_CMD_TYPE_CALL                         2u
+#define NV_DMA_CMD_METHOD_OFFSET                     0x1FFCu       // the method's byte offset (bits 12:2, in place)
+#define NV_DMA_CMD_SUBCHANNEL                        15:13
+#define NV_DMA_CMD_COUNT                             28:18
+#define NV_DMA_CMD_RETURN                            0x00020000u
+#define NV_DMA_CMD_OLD_JUMP                          0x20000000u
+#define NV_DMA_CMD_NON_INCREASING                    0x40000000u   // (masked: non-increasing methods)
+#define NV_DMA_CMD_OLD_JUMP_MASK                     0xE0000003u
+#define NV_DMA_CMD_METHODS_MASK                      0xE0030003u   // 0: increasing methods
+#define NV_DMA_CMD_OLD_JUMP_ADDRESS                  0x1FFFFFFCu
+#define NV_DMA_CMD_JUMP_ADDRESS                      0xFFFFFFFCu
+#define NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE         0x1u
+#define NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET 0x1FFFFFFCu
+
+// --- Xermu's NV_PGRAPH_SURFACE copy (CTL_PGRAPH_SURFACE, the stall scanner's
+// `surface`): the three 3D flip counters, packed low.
+#define CTL_PGRAPH_SURFACE_READ_3D                   2:0
+#define CTL_PGRAPH_SURFACE_WRITE_3D                  6:4
+#define CTL_PGRAPH_SURFACE_MODULO_3D                 10:8
+
+// --- NV062 / NV09F (2D) methods (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
+#define NV062_SET_COLOR_FORMAT                       0x0300u
+#define NV062_SET_COLOR_FORMAT_VALUE                 7:0
+#define NV09F_SET_OPERATION                          0x02FCu
+#define NV09F_SIZE                                   0x0308u
+
+// --- NV097 (Kelvin) methods by offset, each with its fields (by bit) -----
+#define NV097_NO_OPERATION                             0x0100u
+#define NV097_SET_FLIP_READ                            0x0120u
+#define NV097_SET_FLIP_WRITE                           0x0124u
+#define NV097_SET_FLIP_MODULO                          0x0128u
+#define NV097_FLIP_INCREMENT_WRITE                     0x012Cu
+#define NV097_FLIP_STALL                               0x0130u
+#define NV097_SET_CONTEXT_DMA_COLOR                    0x0194u
+#define NV097_SET_CONTEXT_DMA_ZETA                     0x0198u
+#define NV097_SET_CONTEXT_DMA_SEMAPHORE                0x01A4u
+#define NV097_SET_CONTEXT_DMA_REPORT                   0x01A8u
+#define NV097_SET_SURFACE_CLIP_HORIZONTAL              0x0200u
+#define NV097_SET_SURFACE_CLIP_HORIZONTAL_X            15:0
+#define NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH        31:16
+#define NV097_SET_SURFACE_CLIP_VERTICAL                0x0204u
+#define NV097_SET_SURFACE_CLIP_VERTICAL_Y              15:0
+#define NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT         31:16
+#define NV097_SET_SURFACE_FORMAT                       0x0208u
+#define NV097_SET_SURFACE_FORMAT_COLOR                 3:0
+#define NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8     8u
+#define NV097_SET_SURFACE_FORMAT_ZETA                  7:4
+#define NV097_SET_SURFACE_FORMAT_ZETA_Z16              1u
+#define NV097_SET_SURFACE_FORMAT_ZETA_Z24S8            2u
+#define NV097_SET_SURFACE_FORMAT_TYPE                  11:8
+#define NV097_SET_SURFACE_FORMAT_TYPE_PITCH            1u
+#define NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE          2u
+#define NV097_SET_SURFACE_FORMAT_ANTI_ALIASING         15:12
+#define NV097_SET_SURFACE_FORMAT_WIDTH                 23:16
+#define NV097_SET_SURFACE_FORMAT_HEIGHT                31:24
+#define NV097_SET_SURFACE_PITCH                        0x020Cu
+#define NV097_SET_SURFACE_PITCH_COLOR                  15:0
+#define NV097_SET_SURFACE_PITCH_ZETA                   31:16
+#define NV097_SET_SURFACE_COLOR_OFFSET                 0x0210u
+#define NV097_SET_SURFACE_ZETA_OFFSET                  0x0214u
+#define NV097_SET_COMBINER_ALPHA_ICW                   0x0260u
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0            0x0288u
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1            0x028Cu
+#define NV097_SET_CONTROL0                             0x0290u
+#define NV097_SET_LIGHT_CONTROL                        0x0294u
+#define NV097_SET_COLOR_MATERIAL                       0x0298u
+#define NV097_SET_FOG_MODE                             0x029Cu
+#define NV097_SET_FOG_GEN_MODE                         0x02A0u
+#define NV097_SET_FOG_GEN_MODE_P                       0x02A0u
+#define NV097_SET_FOG_ENABLE                           0x02A4u
+#define NV097_SET_FOG_ENABLE_P                         0x02A4u
+#define NV097_SET_FOG_COLOR                            0x02A8u
+#define NV097_SET_WINDOW_CLIP_TYPE                     0x02B4u
+#define NV097_SET_WINDOW_CLIP_HORIZONTAL               0x02C0u
+#define NV097_SET_WINDOW_CLIP_VERTICAL                 0x02E0u
+#define NV097_SET_ALPHA_TEST_ENABLE                    0x0300u
+#define NV097_SET_BLEND_ENABLE                         0x0304u
+#define NV097_SET_CULL_FACE_ENABLE                     0x0308u
+#define NV097_SET_DEPTH_TEST_ENABLE                    0x030Cu
+#define NV097_SET_DITHER_ENABLE                        0x0310u
+#define NV097_SET_LIGHTING_ENABLE                      0x0314u
+#define NV097_SET_POINT_PARAMS_ENABLE                  0x0318u
+#define NV097_SET_POINT_SMOOTH_ENABLE                  0x031Cu
+#define NV097_SET_LINE_SMOOTH_ENABLE                   0x0320u
+#define NV097_SET_POLY_SMOOTH_ENABLE                   0x0324u
+#define NV097_SET_SKIN_MODE                            0x0328u
+#define NV097_SET_STENCIL_TEST_ENABLE                  0x032Cu
+#define NV097_SET_POLYGON_OFFSET_POINT_ENABLE          0x0330u
+#define NV097_SET_POLYGON_OFFSET_LINE_ENABLE           0x0334u
+#define NV097_SET_POLYGON_OFFSET_FILL_ENABLE           0x0338u
+#define NV097_SET_ALPHA_FUNC                           0x033Cu
+#define NV097_SET_ALPHA_REF                            0x0340u
+#define NV097_SET_BLEND_FUNC_SFACTOR                   0x0344u
+#define NV097_SET_BLEND_FUNC_DFACTOR                   0x0348u
+#define NV097_SET_BLEND_COLOR                          0x034Cu
+#define NV097_SET_BLEND_EQUATION                       0x0350u
+#define NV097_SET_DEPTH_FUNC                           0x0354u
+#define NV097_SET_COLOR_MASK                           0x0358u
+#define NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE         0:0
+#define NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE        8:8
+#define NV097_SET_COLOR_MASK_RED_WRITE_ENABLE          16:16
+#define NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE        24:24
+#define NV097_SET_DEPTH_MASK                           0x035Cu
+#define NV097_SET_STENCIL_MASK                         0x0360u
+#define NV097_SET_STENCIL_FUNC                         0x0364u
+#define NV097_SET_STENCIL_FUNC_REF                     0x0368u
+#define NV097_SET_STENCIL_FUNC_MASK                    0x036Cu
+#define NV097_SET_STENCIL_OP_FAIL                      0x0370u
+#define NV097_SET_STENCIL_OP_ZFAIL                     0x0374u
+#define NV097_SET_STENCIL_OP_ZPASS                     0x0378u
+#define NV097_SET_SHADE_MODE                           0x037Cu
+#define NV097_SET_LINE_WIDTH                           0x0380u
+#define NV097_SET_POLYGON_OFFSET_SCALE_FACTOR          0x0384u
+#define NV097_SET_POLYGON_OFFSET_BIAS                  0x0388u
+#define NV097_SET_FRONT_POLYGON_MODE                   0x038Cu
+#define NV097_SET_BACK_POLYGON_MODE                    0x0390u
+#define NV097_SET_CLIP_MIN                             0x0394u
+#define NV097_SET_CLIP_MAX                             0x0398u
+#define NV097_SET_CULL_FACE                            0x039Cu
+#define NV097_SET_FRONT_FACE                           0x03A0u
+#define NV097_SET_NORMALIZATION_ENABLE                 0x03A4u
+#define NV097_SET_MATERIAL_EMISSION                    0x03A8u
+#define NV097_SET_MATERIAL_ALPHA                       0x03B4u
+#define NV097_SET_SPECULAR_ENABLE                      0x03B8u
+#define NV097_SET_LIGHT_ENABLE_MASK                    0x03BCu
+#define NV097_SET_TEXGEN_S                             0x03C0u
+#define NV097_SET_TEXTURE_MATRIX_ENABLE                0x0420u
+#define NV097_SET_POINT_SIZE                           0x043Cu
+#define NV097_SET_MODEL_VIEW_MATRIX0                   0x0480u
+#define NV097_SET_INVERSE_MODEL_VIEW_MATRIX0           0x0580u
+#define NV097_SET_COMPOSITE_MATRIX                     0x0680u
+#define NV097_SET_TEXTURE_MATRIX0                      0x06C0u
+#define NV097_SET_TEXGEN_PLANE_S                       0x0840u
+#define NV097_SET_FOG_PARAMS                           0x09C0u   // bias; + 4 = scale
+#define NV097_SET_TEXGEN_VIEW_MODEL                    0x09CCu
+#define NV097_SET_FOG_PLANE                            0x09D0u
+#define NV097_SET_SPECULAR_PARAMS                      0x09E0u
+#define NV097_SET_PROVOKING_VERTEX                     0x09FCu
+#define NV097_SET_SCENE_AMBIENT_COLOR                  0x0A10u
+#define NV097_SET_VIEWPORT_OFFSET                      0x0A20u
+#define NV097_SET_POINT_PARAMS                         0x0A30u
+#define NV097_SET_EYE_POSITION                         0x0A50u
+#define NV097_SET_COMBINER_FACTOR0                     0x0A60u
+#define NV097_SET_COMBINER_FACTOR1                     0x0A80u
+#define NV097_SET_COMBINER_ALPHA_OCW                   0x0AA0u
+#define NV097_SET_COMBINER_COLOR_ICW                   0x0AC0u
+#define NV097_SET_COLOR_KEY_COLOR                      0x0AE0u   // + 4 * stage
+#define NV097_SET_VIEWPORT_SCALE                       0x0AF0u
+#define NV097_SET_TRANSFORM_PROGRAM                    0x0B00u   // 32-dword upload window
+#define NV097_SET_TRANSFORM_CONSTANT                   0x0B80u   // 32-dword upload window
+#define NV097_SET_BACK_LIGHT                           0x0C00u
+#define NV097_SET_LIGHT                                0x1000u
+#define NV097_SET_STIPPLE_CONTROL                      0x147Cu
+#define NV097_SET_STIPPLE_PATTERN                      0x1480u   // [32]
+#define NV097_SET_VERTEX_DATA_ARRAY_OFFSET             0x1720u
+#define NV097_SET_VERTEX_DATA_ARRAY_OFFSET_ADDRESS     27:0
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT             0x1760u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE        3:0
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_D3D 0u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_S1     1u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F      2u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_OGL 4u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_S32K   5u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_CMP    6u
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE        7:4
+#define NV097_SET_VERTEX_DATA_ARRAY_FORMAT_STRIDE      31:8
+#define NV097_SET_BACK_SCENE_AMBIENT_COLOR             0x17A0u
+#define NV097_SET_BACK_MATERIAL_ALPHA                  0x17ACu
+#define NV097_SET_BACK_MATERIAL_EMISSION               0x17B0u
+#define NV097_SET_LOGIC_OP_ENABLE                      0x17BCu
+#define NV097_SET_LOGIC_OP                             0x17C0u
+#define NV097_SET_TWO_SIDE_LIGHT_EN                    0x17C4u
+#define NV097_CLEAR_REPORT_VALUE                       0x17C8u
+#define NV097_SET_ZPASS_PIXEL_COUNT_ENABLE             0x17CCu
+#define NV097_GET_REPORT                               0x17D0u
+#define NV097_SET_SHADER_CLIP_PLANE_MODE               0x17F8u
+#define NV097_SET_BEGIN_END                            0x17FCu
+#define NV097_ARRAY_ELEMENT16                          0x1800u
+#define NV097_ARRAY_ELEMENT16_VERTEX0                  15:0
+#define NV097_ARRAY_ELEMENT16_VERTEX1                  31:16
+#define NV097_ARRAY_ELEMENT32                          0x1808u
+#define NV097_DRAW_ARRAYS                              0x1810u
+#define NV097_DRAW_ARRAYS_START_INDEX                  23:0
+#define NV097_DRAW_ARRAYS_COUNT                        31:24   // count - 1
+#define NV097_INLINE_ARRAY                             0x1818u
+#define NV097_SET_EYE_VECTOR                           0x181Cu
+#define NV097_SET_VERTEX_DATA2F_M                      0x1880u
+#define NV097_SET_VERTEX_DATA4UB                       0x1940u
+#define NV097_SET_VERTEX_DATA4F_M                      0x1A00u
+#define NV097_SET_TEXTURE_OFFSET                       0x1B00u
+#define NV097_SET_TEXTURE_FORMAT                       0x1B04u
+#define NV097_SET_TEXTURE_ADDRESS                      0x1B08u
+#define NV097_SET_TEXTURE_CONTROL0                     0x1B0Cu
+#define NV097_SET_TEXTURE_CONTROL0_ENABLE              30:30
+#define NV097_SET_TEXTURE_CONTROL1                     0x1B10u
+#define NV097_SET_TEXTURE_FILTER                       0x1B14u
+#define NV097_SET_TEXTURE_IMAGE_RECT                   0x1B1Cu
+#define NV097_SET_TEXTURE_PALETTE                      0x1B20u
+#define NV097_SET_TEXTURE_BORDER_COLOR                 0x1B24u   // + 64 * stage
+#define NV097_SET_TEXTURE_SET_BUMP_ENV_MAT             0x1B28u   // then _SCALE 0x1B38, _OFFSET 0x1B3C
+#define NV097_SET_SEMAPHORE_OFFSET                     0x1D6Cu
+#define NV097_BACK_END_WRITE_SEMAPHORE_RELEASE         0x1D70u
+#define NV097_SET_ZMIN_MAX_CONTROL                     0x1D78u
+#define NV097_SET_SMOOTHING_CONTROL                    0x1D7Cu
+#define NV097_SET_ZSTENCIL_CLEAR_VALUE                 0x1D8Cu
+#define NV097_SET_COLOR_CLEAR_VALUE                    0x1D90u
+#define NV097_CLEAR_SURFACE                            0x1D94u
+#define NV097_CLEAR_SURFACE_Z                          0:0
+#define NV097_CLEAR_SURFACE_ZETA                       1:0   // Z and stencil
+#define NV097_CLEAR_SURFACE_STENCIL                    1:1
+#define NV097_CLEAR_SURFACE_COLOR                      7:4   // R, G, B, A
+#define NV097_SET_CLEAR_RECT_HORIZONTAL                0x1D98u
+#define NV097_SET_CLEAR_RECT_VERTICAL                  0x1D9Cu
+#define NV097_SET_BEGIN_PATCH0                         0x1DE0u
+#define NV097_SET_END_PATCH                            0x1DF0u
+#define NV097_SET_BEGIN_END_SWATCH                     0x1DF4u
+#define NV097_SET_BEGIN_END_CURVE                      0x1DF8u
+#define NV097_SET_CURVE_COEFFICIENTS                   0x1E00u
+#define NV097_SET_SPECULAR_FOG_FACTOR                  0x1E20u
+#define NV097_SET_SPECULAR_PARAMS_BACK                 0x1E28u
+#define NV097_SET_COMBINER_COLOR_OCW                   0x1E40u
+#define NV097_SET_COMBINER_CONTROL                     0x1E60u
+#define NV097_SET_SHADOW_DEPTH_FUNC                    0x1E6Cu
+#define NV097_SET_SHADER_STAGE_PROGRAM                 0x1E70u
+#define NV097_SET_DOT_RGBMAPPING                       0x1E74u
+#define NV097_SET_SHADER_OTHER_STAGE_INPUT             0x1E78u
+#define NV097_SET_TRANSFORM_DATA                       0x1E80u   // [4]
+#define NV097_LAUNCH_TRANSFORM_PROGRAM                 0x1E90u
+#define NV097_SET_TRANSFORM_EXECUTION_MODE             0x1E94u
+#define NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN       0x1E98u
+#define NV097_SET_TRANSFORM_PROGRAM_LOAD               0x1E9Cu
+#define NV097_SET_TRANSFORM_PROGRAM_START              0x1EA0u
+#define NV097_SET_TRANSFORM_CONSTANT_LOAD              0x1EA4u
+
+// --- NV097 arrays -----------------------------------------------------------
+#define NV097_TEXTURE_STAGES                         4u
+#define NV097_TEXTURE_STRIDE                         0x40u
+#define NV097_TEX(m, t)                              ((m) + NV097_TEXTURE_STRIDE * (t))   // method m of stage t
+#define NV097_LIGHT_STRIDE                           0x80u
+#define NV097_LIGHT_N(m, n)                          ((m) + NV097_LIGHT_STRIDE * (n))     // method m of light n
+#define NV097_VERTEX_ATTRIBUTES                      16u
+#define NV097_ATTR(m, i)                             ((m) + 4u * (i))                     // method m of attribute i
+
+#endif // NV2A_REGS_H

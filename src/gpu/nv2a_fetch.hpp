@@ -34,6 +34,7 @@
 // ---------------------------------------------------------------------------
 
 #include "nv2a_ramht.hpp"
+#include "shaders/nv2a_regs.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -115,16 +116,24 @@ struct Nv2aKickReads {
     uint32_t ram_mask = 0;
 
     void init(const uint32_t* pg) {   // pg: the parser's method registers (dword per method)
-        for (uint32_t i = 0; i < 16; ++i) { attr_off[i] = pg[(0x1720 + 4 * i) / 4]; attr_fmt[i] = pg[(0x1760 + 4 * i) / 4]; }
-        for (uint32_t t = 0; t < 4; ++t) {
-            const uint32_t m = 0x1B00 + 64 * t;
-            tex_off[t] = pg[m / 4]; tex_fmt[t] = pg[(m + 4) / 4]; tex_ctl0[t] = pg[(m + 0xC) / 4];
-            tex_ctl1[t] = pg[(m + 0x10) / 4]; tex_rect[t] = pg[(m + 0x1C) / 4]; tex_pal[t] = pg[(m + 0x20) / 4];
+        for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i) {
+            attr_off[i] = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, i) / 4];
+            attr_fmt[i] = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i) / 4];
         }
-        dma_color = pg[0x194 / 4]; dma_zeta = pg[0x198 / 4];
-        clip_h = pg[0x200 / 4]; clip_v = pg[0x204 / 4]; surf_fmt = pg[0x208 / 4]; surf_pitch = pg[0x20C / 4];
-        color_off = pg[0x210 / 4]; zeta_off = pg[0x214 / 4];
-        color_mask = pg[0x358 / 4]; depth_test = pg[0x30C / 4]; stencil_test = pg[0x32C / 4];
+        for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
+            tex_off[t] = pg[NV097_TEX(NV097_SET_TEXTURE_OFFSET, t) / 4];
+            tex_fmt[t] = pg[NV097_TEX(NV097_SET_TEXTURE_FORMAT, t) / 4];
+            tex_ctl0[t] = pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL0, t) / 4];
+            tex_ctl1[t] = pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, t) / 4];
+            tex_rect[t] = pg[NV097_TEX(NV097_SET_TEXTURE_IMAGE_RECT, t) / 4];
+            tex_pal[t] = pg[NV097_TEX(NV097_SET_TEXTURE_PALETTE, t) / 4];
+        }
+        dma_color = pg[NV097_SET_CONTEXT_DMA_COLOR / 4]; dma_zeta = pg[NV097_SET_CONTEXT_DMA_ZETA / 4];
+        clip_h = pg[NV097_SET_SURFACE_CLIP_HORIZONTAL / 4]; clip_v = pg[NV097_SET_SURFACE_CLIP_VERTICAL / 4];
+        surf_fmt = pg[NV097_SET_SURFACE_FORMAT / 4]; surf_pitch = pg[NV097_SET_SURFACE_PITCH / 4];
+        color_off = pg[NV097_SET_SURFACE_COLOR_OFFSET / 4]; zeta_off = pg[NV097_SET_SURFACE_ZETA_OFFSET / 4];
+        color_mask = pg[NV097_SET_COLOR_MASK / 4]; depth_test = pg[NV097_SET_DEPTH_TEST_ENABLE / 4];
+        stencil_test = pg[NV097_SET_STENCIL_TEST_ENABLE / 4];
         in_draw = false; idx_any = false;
     }
     void begin_walk(uint32_t mask) {
@@ -134,18 +143,20 @@ struct Nv2aKickReads {
         for (bool& v : last_tex_valid) v = false;
     }
     void end_walk() {
-        for (uint32_t i = 0; i < 16; ++i)
+        for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i)
             if (span_valid[i]) { vertex.push_back(Range{uint32_t(span_lo[i]), uint32_t(span_hi[i])}); span_valid[i] = false; }
     }
     // Vertices [first, last] of every array the draw fetches.
     void vertices(uint32_t first, uint32_t last) {
-        for (uint32_t i = 0; i < 16; ++i) {
-            const uint32_t fmt = attr_fmt[i], comps = (fmt >> 4) & 0xFu;
+        for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i) {
+            const uint32_t fmt = attr_fmt[i], comps = NV_GET(fmt, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE);
             if (!comps) continue;
-            const uint32_t type = fmt & 0xFu;
-            const uint32_t bytes = type == 0u || type == 4u || type == 6u ? 4u : type == 1u || type == 5u ? comps * 2u : comps * 4u;
-            const uint32_t stride = fmt >> 8;
-            const uint64_t base = attr_off[i] & 0x0FFFFFFFu;
+            const uint32_t type = NV_GET(fmt, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE);
+            const uint32_t bytes = type == NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_D3D || type == NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_UB_OGL ||
+                                   type == NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_CMP ? 4u
+                                 : type == NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_S1 || type == NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_S32K ? comps * 2u : comps * 4u;
+            const uint32_t stride = NV_GET(fmt, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_STRIDE);
+            const uint64_t base = NV_GET(attr_off[i], NV097_SET_VERTEX_DATA_ARRAY_OFFSET_ADDRESS);
             const uint64_t lo = base + uint64_t(first) * stride, hi = base + uint64_t(last) * stride + bytes;
             if (lo > ram_mask) continue;
             const uint64_t h = std::min<uint64_t>(hi, uint64_t(ram_mask) + 1);
@@ -161,14 +172,15 @@ struct Nv2aKickReads {
     // A draw starts: its textures and surfaces.  `dma_base(handle)`: the
     // RAM base of a DMA object.
     template <class DmaBase> void draw_starts(DmaBase&& dma_base) {
-        for (uint32_t t = 0; t < 4; ++t) {
-            if (!(tex_ctl0[t] & 0x40000000u)) continue;
+        for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
+            if (!NV_TEST(tex_ctl0[t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) continue;
             const Tex x{tex_fmt[t], tex_off[t], tex_ctl1[t], tex_pal[t], tex_rect[t]};
             if (last_tex_valid[t] && std::memcmp(&x, &last_tex[t], sizeof x) == 0) continue;
             last_tex[t] = x; last_tex_valid[t] = true;
             textures.push_back(x);
         }
-        surfaces_used(dma_base, (color_mask & 0x01010101u) != 0u, depth_test != 0u || stencil_test != 0u);
+        surfaces_used(dma_base, (color_mask & (NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) |
+                                                    NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE))) != 0u, depth_test != 0u || stencil_test != 0u);
     }
     // The surfaces a draw or clear loads and stores: every byte of rows
     // [0, y1) and columns [0, x1) at 4 bytes per pixel, or the whole
@@ -178,11 +190,12 @@ struct Nv2aKickReads {
     // in A8R8G8B8 (batch_may_write_color); the zeta surface with a depth or
     // stencil test or a zeta clear (the parser's batch_uses_zeta).
     template <class DmaBase> void surfaces_used(DmaBase&& dma_base, bool color, bool zeta) {
-        const uint32_t x1 = (clip_h & 0xFFFFu) + (clip_h >> 16), y1 = (clip_v & 0xFFFFu) + (clip_v >> 16);
+        const uint32_t x1 = NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_X) + NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH);
+        const uint32_t y1 = NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_Y) + NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT);
         auto add = [&](uint32_t base, uint32_t pitch) {
             uint64_t bytes;
-            if (((surf_fmt >> 8) & 0xFu) == 2u)
-                bytes = 4ull << std::min(((surf_fmt >> 16) & 0xFFu) + ((surf_fmt >> 24) & 0xFFu), 40u);
+            if (NV_IS(surf_fmt, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE))
+                bytes = 4ull << std::min(NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_WIDTH) + NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_HEIGHT), 40u);
             else
                 bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
             const uint32_t lo = base & ram_mask;
@@ -191,60 +204,65 @@ struct Nv2aKickReads {
             for (const Range& r : surfaces) if (r.lo == lo && r.hi == hi) return;
             surfaces.push_back(Range{lo, uint32_t(hi)});
         };
-        if ((surf_fmt & 0xFu) && dma_color && (color || (surf_fmt & 0xFu) == 8u))
-            add(dma_base(dma_color) + color_off, surf_pitch & 0xFFFFu);
-        const uint32_t zk = (surf_fmt >> 4) & 0xFu;
-        if (dma_zeta && zeta && (zk == 1u || zk == 2u)) add(dma_base(dma_zeta) + zeta_off, surf_pitch >> 16);
+        if (NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_COLOR) && dma_color && (color || NV_IS(surf_fmt, NV097_SET_SURFACE_FORMAT_COLOR, LE_A8R8G8B8)))
+            add(dma_base(dma_color) + color_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_COLOR));
+        const uint32_t zk = NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_ZETA);
+        if (dma_zeta && zeta && (zk == NV097_SET_SURFACE_FORMAT_ZETA_Z16 || zk == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8))
+            add(dma_base(dma_zeta) + zeta_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_ZETA));
     }
     template <class DmaBase> void method(uint32_t m, uint32_t d, DmaBase&& dma_base) {
-        if (m >= 0x1720u && m < 0x1760u) { attr_off[(m - 0x1720u) / 4] = d; return; }
-        if (m >= 0x1760u && m < 0x17A0u) { attr_fmt[(m - 0x1760u) / 4] = d; return; }
-        if (m >= 0x1B00u && m < 0x1C00u) {
-            const uint32_t t = (m - 0x1B00u) / 64, r = (m - 0x1B00u) % 64;
-            switch (r) {
-            case 0x00: tex_off[t] = d; break;
-            case 0x04: tex_fmt[t] = d; break;
-            case 0x0C: tex_ctl0[t] = d; break;
-            case 0x10: tex_ctl1[t] = d; break;
-            case 0x1C: tex_rect[t] = d; break;
-            case 0x20: tex_pal[t] = d; break;
+        constexpr uint32_t attr_off0 = NV097_SET_VERTEX_DATA_ARRAY_OFFSET, attr_fmt0 = NV097_SET_VERTEX_DATA_ARRAY_FORMAT;
+        constexpr uint32_t tex0 = NV097_SET_TEXTURE_OFFSET;
+        if (m >= attr_off0 && m < NV097_ATTR(attr_off0, NV097_VERTEX_ATTRIBUTES)) { attr_off[(m - attr_off0) / 4] = d; return; }
+        if (m >= attr_fmt0 && m < NV097_ATTR(attr_fmt0, NV097_VERTEX_ATTRIBUTES)) { attr_fmt[(m - attr_fmt0) / 4] = d; return; }
+        if (m >= tex0 && m < NV097_TEX(tex0, NV097_TEXTURE_STAGES)) {
+            const uint32_t t = (m - tex0) / NV097_TEXTURE_STRIDE, r = (m - tex0) % NV097_TEXTURE_STRIDE;
+            switch (r) {   // (offsets in the stage)
+            case NV097_SET_TEXTURE_OFFSET - tex0: tex_off[t] = d; break;
+            case NV097_SET_TEXTURE_FORMAT - tex0: tex_fmt[t] = d; break;
+            case NV097_SET_TEXTURE_CONTROL0 - tex0: tex_ctl0[t] = d; break;
+            case NV097_SET_TEXTURE_CONTROL1 - tex0: tex_ctl1[t] = d; break;
+            case NV097_SET_TEXTURE_IMAGE_RECT - tex0: tex_rect[t] = d; break;
+            case NV097_SET_TEXTURE_PALETTE - tex0: tex_pal[t] = d; break;
             default: break;
             }
             return;
         }
         switch (m) {
-        case 0x0194: dma_color = d; break;
-        case 0x0198: dma_zeta = d; break;
-        case 0x0200: clip_h = d; break;
-        case 0x0204: clip_v = d; break;
-        case 0x0208: surf_fmt = d; break;
-        case 0x020C: surf_pitch = d; break;
-        case 0x0210: color_off = d; break;
-        case 0x0214: zeta_off = d; break;
-        case 0x030C: depth_test = d; break;
-        case 0x032C: stencil_test = d; break;
-        case 0x0358: color_mask = d; break;
-        case 0x1D94: surfaces_used(dma_base, (d & 0xF0u) != 0u, (d & 0x03u) != 0u); break;   // CLEAR_SURFACE
-        case 0x17FC:                                    // SET_BEGIN_END
+        case NV097_SET_CONTEXT_DMA_COLOR: dma_color = d; break;
+        case NV097_SET_CONTEXT_DMA_ZETA: dma_zeta = d; break;
+        case NV097_SET_SURFACE_CLIP_HORIZONTAL: clip_h = d; break;
+        case NV097_SET_SURFACE_CLIP_VERTICAL: clip_v = d; break;
+        case NV097_SET_SURFACE_FORMAT: surf_fmt = d; break;
+        case NV097_SET_SURFACE_PITCH: surf_pitch = d; break;
+        case NV097_SET_SURFACE_COLOR_OFFSET: color_off = d; break;
+        case NV097_SET_SURFACE_ZETA_OFFSET: zeta_off = d; break;
+        case NV097_SET_DEPTH_TEST_ENABLE: depth_test = d; break;
+        case NV097_SET_STENCIL_TEST_ENABLE: stencil_test = d; break;
+        case NV097_SET_COLOR_MASK: color_mask = d; break;
+        case NV097_CLEAR_SURFACE:
+            surfaces_used(dma_base, NV_TEST(d, NV097_CLEAR_SURFACE_COLOR), NV_TEST(d, NV097_CLEAR_SURFACE_ZETA));
+            break;
+        case NV097_SET_BEGIN_END:
             if (d != 0u) { in_draw = true; idx_any = false; draw_starts(dma_base); break; }
             if (idx_any) vertices(idx_min, idx_max);
             in_draw = false; idx_any = false;
             break;
-        case 0x1800: {   // ARRAY_ELEMENT16: two indices
-            const uint32_t a = d & 0xFFFFu, b = d >> 16;
+        case NV097_ARRAY_ELEMENT16: {   // two indices
+            const uint32_t a = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX0), b = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX1);
             const uint32_t lo = std::min(a, b), hi = std::max(a, b);
             idx_min = idx_any ? std::min(idx_min, lo) : lo;
             idx_max = idx_any ? std::max(idx_max, hi) : hi;
             idx_any = true;
             break;
         }
-        case 0x1808:     // ARRAY_ELEMENT32
+        case NV097_ARRAY_ELEMENT32:
             idx_min = idx_any ? std::min(idx_min, d) : d;
             idx_max = idx_any ? std::max(idx_max, d) : d;
             idx_any = true;
             break;
-        case 0x1810: {   // DRAW_ARRAYS: start [23:0], count - 1 [31:24]
-            const uint32_t start = d & 0xFFFFFFu, count = (d >> 24) + 1u;
+        case NV097_DRAW_ARRAYS: {
+            const uint32_t start = NV_GET(d, NV097_DRAW_ARRAYS_START_INDEX), count = NV_GET(d, NV097_DRAW_ARRAYS_COUNT) + 1u;
             vertices(start, start + count - 1u);
             break;
         }
@@ -290,11 +308,11 @@ struct Nv2aStallScanner {
 
     // NV_PGRAPH_SURFACE: READ_3D advanced (the guest's INCREMENT).
     static uint32_t increment_read(uint32_t s) {
-        const uint32_t modulo = (s >> 8) & 7u;
-        const uint32_t read = modulo ? ((s & 7u) + 1u) % modulo : 0u;
-        return (s & ~7u) | read;
+        const uint32_t modulo = NV_GET(s, CTL_PGRAPH_SURFACE_MODULO_3D);
+        const uint32_t read = modulo ? (NV_GET(s, CTL_PGRAPH_SURFACE_READ_3D) + 1u) % modulo : 0u;
+        return NV_SET(s, CTL_PGRAPH_SURFACE_READ_3D, read);
     }
-    static bool flip_stalled(uint32_t s) { return (s & 7u) == ((s >> 4) & 7u); }
+    static bool flip_stalled(uint32_t s) { return NV_GET(s, CTL_PGRAPH_SURFACE_READ_3D) == NV_GET(s, CTL_PGRAPH_SURFACE_WRITE_3D); }
 
     // One render: the walk from GET until the parser's render loop would
     // end, the dwords read going to `out` (if any).  Returns the status the
@@ -321,8 +339,8 @@ struct Nv2aStallScanner {
             const bool queued = !prefetch && qcount != 0;
             if (queued) {
                 const Entry& en = q[qhead];
-                method = en.mw & 0x1FFCu;
-                subch = (en.mw >> 13) & 7u;
+                method = en.mw & NV_DMA_CMD_METHOD_OFFSET;
+                subch = NV_GET(en.mw, NV_DMA_CMD_SUBCHANNEL);
                 d = en.d;
             } else {
                 if (prefetch && qcount == CACHE1_DEPTH) break;
@@ -332,38 +350,38 @@ struct Nv2aStallScanner {
                     const uint32_t hdr = pb(get);
                     get += 4u;
                     if (hdr == 0u) continue;                                              // NOP
-                    if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; }  // OLD_JUMP
-                    if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; continue; }               // JUMP
+                    if ((hdr & NV_DMA_CMD_OLD_JUMP_MASK) == NV_DMA_CMD_OLD_JUMP) { get = hdr & NV_DMA_CMD_OLD_JUMP_ADDRESS; continue; }
+                    if (NV_IS(hdr, NV_DMA_CMD_TYPE, JUMP)) { get = hdr & NV_DMA_CMD_JUMP_ADDRESS; continue; }
                     // The subroutine errors (hardware, nxdk_low_level_nv2a_tests,
                     // one record-only run each): a CALL while one is active
                     // (CALL_SUBR_ACTIVE) stores its return address in
                     // DMA_SUBROUTINE but does not jump, GET stays past it; a
                     // RETURN without one (RET_SUBR_INACTIVE) leaves DMA_SUBROUTINE
                     // and moves GET one more word on.
-                    if ((hdr & 3u) == 2u) {                                               // CALL
-                        const bool in_call = (subr & 1u) != 0u;
-                        subr = (get & 0x1FFFFFFCu) | 1u;
+                    if (NV_IS(hdr, NV_DMA_CMD_TYPE, CALL)) {
+                        const bool in_call = (subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) != 0u;
+                        subr = (get & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET) | NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE;
                         if (in_call) { if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
-                        get = hdr & 0xFFFFFFFCu;
+                        get = hdr & NV_DMA_CMD_JUMP_ADDRESS;
                         continue;
                     }
-                    if (hdr == 0x00020000u) {                                             // RETURN
-                        if ((subr & 1u) == 0u) { get += 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
-                        get = subr & 0x1FFFFFFCu; subr = 0u;
+                    if (hdr == NV_DMA_CMD_RETURN) {
+                        if ((subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) == 0u) { get += 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
+                        get = subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET; subr = 0u;
                         continue;
                     }
-                    const uint32_t masked = hdr & 0xE0030003u;
-                    if (masked != 0u && masked != 0x40000000u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
+                    const uint32_t masked = hdr & NV_DMA_CMD_METHODS_MASK;
+                    if (masked != 0u && masked != NV_DMA_CMD_NON_INCREASING) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
                     pm = hdr;
-                    pc = (hdr >> 18) & 0x7FFu;
+                    pc = NV_GET(hdr, NV_DMA_CMD_COUNT);
                     continue;
                 }
-                method = pm & 0x1FFCu;
-                subch = (pm >> 13) & 7u;
+                method = pm & NV_DMA_CMD_METHOD_OFFSET;
+                subch = NV_GET(pm, NV_DMA_CMD_SUBCHANNEL);
                 d = pb(get);
             }
-            const bool kelvin = cls[subch] == 0u || cls[subch] == 0x97u;
-            if (!prefetch && kelvin && method == 0x0130u && flip_stalled(surface)) {   // FLIP_STALL waits
+            const bool kelvin = cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE;
+            if (!prefetch && kelvin && method == NV097_FLIP_STALL && flip_stalled(surface)) {   // FLIP_STALL waits
                 stall = FLIP;
                 if (flip_fill) { prefetch = true; continue; }
                 break;
@@ -374,43 +392,44 @@ struct Nv2aStallScanner {
             } else {
                 get += 4u;
                 --pc;
-                if ((pm & 0x40000000u) == 0u) pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);   // increasing
+                if ((pm & NV_DMA_CMD_NON_INCREASING) == 0u) pm = (pm & ~NV_DMA_CMD_METHOD_OFFSET) | ((method + 4u) & NV_DMA_CMD_METHOD_OFFSET);   // increasing
                 if (prefetch) {
-                    q[(qhead + qcount) % CACHE1_DEPTH] = Entry{method | (subch << 13), d};
+                    q[(qhead + qcount) % CACHE1_DEPTH] = Entry{method | NV_FIELD(NV_DMA_CMD_SUBCHANNEL, subch), d};
                     ++qcount;
                     // (Behind a trap: run as soon as it is released; their
                     // RAM is noted now too, and again when they run.)
-                    if (reads && kelvin && method != 0x0000u) note_reads(e, method, d);
+                    if (reads && kelvin && method != NV_SET_OBJECT) note_reads(e, method, d);
                     continue;
                 }
             }
             // The methods that change where the pusher stops.
-            if (method == 0x0000u) {   // SET_OBJECT: the class bound to the subchannel
+            if (method == NV_SET_OBJECT) {   // the class bound to the subchannel
                 const uint32_t inst = ramht_lookup(e, d);
-                cls[subch] = inst != 0xFFFFFFFFu ? (pramin_read(e, inst) & 0xFFu) : 0u;
+                cls[subch] = inst != 0xFFFFFFFFu ? NV_GET(pramin_read(e, inst), NV_PGRAPH_CTX_SWITCH1_GRCLASS) : 0u;
                 continue;
             }
             if (!kelvin) {
                 const uint32_t c = cls[subch];
-                if ((c == 0x42u || c == 0x62u) && method == 0x0300u) fmt2d = d & 0xFFu;
-                else if (c == 0x9Fu && method == 0x02FCu) op2d = d;
-                else if (c == 0x9Fu && method == 0x0308u && nv2a_merr::nv_blit_format_error(op2d, fmt2d)) {
+                if ((c == NV04_CONTEXT_SURFACES_2D || c == NV10_CONTEXT_SURFACES_2D) && method == NV062_SET_COLOR_FORMAT)
+                    fmt2d = NV_GET(d, NV062_SET_COLOR_FORMAT_VALUE);
+                else if (c == NV15_IMAGE_BLIT && method == NV09F_SET_OPERATION) op2d = d;
+                else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE && nv2a_merr::nv_blit_format_error(op2d, fmt2d)) {
                     stall = TRAP; prefetch = true;   // a method error (nv2a_method_error.glsl)
                 }
                 continue;
             }
             if (reads) note_reads(e, method, d);
             switch (method) {
-            case 0x0120u: surface = (surface & ~0x7u) | (d & 7u); break;            // SET_FLIP_READ
-            case 0x0124u: surface = (surface & ~0x70u) | ((d & 7u) << 4); break;    // SET_FLIP_WRITE
-            case 0x0128u: surface = (surface & ~0x700u) | ((d & 7u) << 8); break;   // SET_FLIP_MODULO
-            case 0x012Cu: {                                                         // FLIP_INCREMENT_WRITE
-                const uint32_t modulo = (surface >> 8) & 7u;
-                const uint32_t w = modulo ? (((surface >> 4) & 7u) + 1u) % modulo : 0u;
-                surface = (surface & ~0x70u) | (w << 4);
+            case NV097_SET_FLIP_READ: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_READ_3D, d); break;
+            case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_WRITE_3D, d); break;
+            case NV097_SET_FLIP_MODULO: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_MODULO_3D, d); break;
+            case NV097_FLIP_INCREMENT_WRITE: {
+                const uint32_t modulo = NV_GET(surface, CTL_PGRAPH_SURFACE_MODULO_3D);
+                const uint32_t w = modulo ? (NV_GET(surface, CTL_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
+                surface = NV_SET(surface, CTL_PGRAPH_SURFACE_WRITE_3D, w);
                 break;
             }
-            case 0x0100u:   // NO_OPERATION with a parameter: a software method trap
+            case NV097_NO_OPERATION:   // with a parameter: a software method trap
                 if (d != 0u) { stall = TRAP; prefetch = true; }
                 break;
             default:
@@ -424,9 +443,9 @@ struct Nv2aStallScanner {
     void note_reads(const Env& e, uint32_t method, uint32_t d) {
         reads->method(method, d, [&](uint32_t handle) {
             const uint32_t inst = ramht_lookup(e, handle);
-            const uint32_t o = inst != 0xFFFFFFFFu ? inst : (handle & 0xFFFFu) << 4;
+            const uint32_t o = inst != 0xFFFFFFFFu ? inst : NV_GET(handle, NV_RAMHT_INSTANCE) << 4;
             const uint32_t flags = pramin_read(e, o), frame = pramin_read(e, o + 8u);
-            return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFFu)) & e.ram_mask;
+            return ((frame & NV_DMA_ADDRESS) | NV_GET(flags, NV_DMA_ADJUST)) & e.ram_mask;
         });
     }
 
