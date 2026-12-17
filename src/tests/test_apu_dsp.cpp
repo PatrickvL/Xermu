@@ -1128,12 +1128,13 @@ static void test_xgscnt_per_sample() {
           "a stopped counter keeps its count: %u, then %u", at_stop, rig.reg_r(papu::XGSCNT));
 }
 
-// The CPU halts the front end (as DirectSound does when it sets the APU up
-// again): the idle voices queued for traps are dropped, so the resume does
-// not trap at once on a stale report (DirectSound reads FECTL back right
-// after the resume and writes it again, which then kept the FE trapped for
-// good).  Voices still idle and linked are reported again at the next scan.
-static void test_fe_halt_drops_idle_queue() {
+// The CPU halts and resumes a trapped front end (as DirectSound does after
+// each report, and when it sets the APU up again): the resume does not trap
+// within the write, so DirectSound's read-back right after it sees the front
+// end running (a trap there was written back and kept it trapped for good).
+// The queued idle voices are kept and the next one traps at the next device
+// tick (the last voice of a linked group has to be reached).
+static void test_fe_resume_traps_at_next_tick() {
     ApuRig rig(false);
     auto trapped = [&] {
         return (rig.reg_r(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED;
@@ -1145,15 +1146,16 @@ static void test_fe_halt_drops_idle_queue() {
         if (rig.events.has_due(rig.now)) rig.events.commit(rig.now);
     };
     for (int t = 0; t < 5000 && !trapped(); ++t) device_tick();
-    CHECK(trapped() && !rig.apu->idle_queue.empty(), "trapped with idle voices queued (%zu)",
-          rig.apu->idle_queue.size());
+    const size_t queued = rig.apu->idle_queue.size();
+    CHECK(trapped() && queued != 0, "trapped with idle voices queued (%zu)", queued);
     rig.reg_w(papu::ISTS, papu::ISTS_FETINTSTS);
     rig.reg_w(papu::FECTL, papu::FECTL_FEMETHMODE_HALTED);
     rig.reg_w(papu::FECTL, 0);
-    CHECK(!trapped() && rig.apu->idle_queue.empty(), "resume after a halt: FECTL %X, %zu queued",
+    CHECK(!trapped() && rig.apu->idle_queue.size() == queued, "resume after a halt: FECTL %X, %zu queued",
           rig.reg_r(papu::FECTL), rig.apu->idle_queue.size());
-    for (int t = 0; t < 5000 && !trapped(); ++t) device_tick();
-    CHECK(trapped(), "idle voices reported again by a later scan");
+    device_tick();
+    CHECK(trapped() && rig.apu->idle_queue.size() < queued, "the next queued voice traps at the next tick (%zu left)",
+          rig.apu->idle_queue.size());
 }
 
 // A frame's idle voices are reported one trap at a time; a queued voice the
@@ -1180,8 +1182,12 @@ static void test_idle_report_after_unlink() {
         else rig.w32(kVoices + 2 * pavs::VOICE_SIZE + pavs::TAR_PITCH_LINK, pavs::NULL_HANDLE);   // unlink 3
         rig.reg_w(papu::ISTS, papu::ISTS_FETINTSTS);
         rig.reg_w(papu::FECTL, 0);
-        CHECK(!trapped() && rig.apu->idle_queue.empty(), "%s voice 3 not reported after the resume (FECTL %X)",
-              relink ? "re-activated" : "unlinked", rig.reg_r(papu::FECTL));
+        // The next device tick takes the queued voice (and runs the frames
+        // owed, whose scan may report voice 1 again: it is still idle).
+        apu_device_tick(*rig.apu, ++rig.now);
+        CHECK(!(trapped() && (rig.reg_r(papu::FEDECPARAM) & 0xFFFF) == 3),
+              "%s voice 3 not reported after the resume (FECTL %X, param %X)", relink ? "re-activated" : "unlinked",
+              rig.reg_r(papu::FECTL), rig.reg_r(papu::FEDECPARAM));
     }
 }
 
@@ -1673,7 +1679,7 @@ int main() {
     test_ep_parking();
     test_threads();
     test_xgscnt_per_sample();
-    test_fe_halt_drops_idle_queue();
+    test_fe_resume_traps_at_next_tick();
     test_idle_report_after_unlink();
     test_gp_dump();
     test_fifo_moved_in_flight();

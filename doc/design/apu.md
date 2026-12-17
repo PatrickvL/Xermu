@@ -487,9 +487,15 @@ of it is verified on hardware.
   a report queued from before the halt trapped the front end within the
   resume, the write-back kept the trap mode, and with the interrupt
   status cleared nothing resumed it: the SE stalled for good and the title
-  went silent.  A CPU write that halts the front end now drops the queued
-  reports; voices still idle are reported again at the next scan.
-  Measured in Rayman Arena (HLE): silent from 12 s before, sound after.
+  went silent.  A CPU resume now takes the next queued report at the next
+  device tick, not within the write, so the read-back sees the front end
+  running.  (A first fix dropped the queued reports at every halt, but
+  DirectSound's trap handler halts and resumes the front end after each
+  report too: the SE never reached the later idle voices of a frame.
+  MechAssault's 3-voice stream group unlinks only on its last voice's
+  report, so a FlushEx loop waited for it for good at the mission start.)
+  Measured in Rayman Arena (HLE): the SE keeps running past 12 s (audio
+  frames for 38 s of a 40 s run); MechAssault reaches its first mission.
 - **Movie audio repeated in Kabuki Warriors (open, not the APU as far as
   seen).**  During an intro movie, a looping 16384-sample DirectSound
   buffer played unchanged for 46 s under HLE while the video advanced

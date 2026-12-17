@@ -2107,6 +2107,7 @@ inline void apu_frames_catch_up(McpxApu& apu) {
 
 // Device tick at device time `now`: frames at APU_FRAMES_PER_SECOND.
 inline void apu_device_tick(McpxApu& apu, DeviceTime now) {
+    if (!apu.idle_queue.empty() && !apu_fe_stopped(apu)) apu_fe_next_idle(apu);
     if (apu.frames_owed && !apu_fe_stopped(apu)) apu_frames_catch_up(apu);
     apu.frame_accum += APU_FRAMES_PER_SECOND;
     if (apu.frame_accum >= apu.tick_hz) {
@@ -2242,17 +2243,19 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         apu->reg(off) = val;
         return;
     case papu::FECTL:
-        // Resuming the front end lets it take the next queued idle voice;
-        // the frames the SE owes run at the next device tick
-        // (apu_frames_catch_up).
-        // Halting it drops the queued reports: DirectSound halts and resumes
-        // it when it sets the APU up again and then writes FECTL back as it
-        // read it, so a stale report trapping within the resume kept the
-        // front end trapped for good.  Voices still idle are reported again
-        // at the next scan.
+        // Resuming the front end lets it take the next queued idle voice at
+        // the next device tick, not within the write: the SE has to reach
+        // that voice first.  DirectSound reads FECTL back right after a
+        // resume and writes it again, so a trap within the resume was
+        // written back and kept the front end trapped for good (Rayman
+        // Arena went silent).  The frames the SE owes also run at the next
+        // device tick (apu_frames_catch_up).  Halting keeps the queue:
+        // DirectSound's trap handler halts and resumes the front end after
+        // each report, and the SE goes on to the next idle voice in the
+        // list, so the last voice of a linked group is reached (MechAssault
+        // waited for that voice's report with its stream group linked).
         apu->reg(off) = val;
-        if ((val & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_HALTED) apu->idle_queue.clear();
-        apu_fe_next_idle(*apu);
+        apu->update_irq();
         return;
     default:
         apu->reg(off) = val;
