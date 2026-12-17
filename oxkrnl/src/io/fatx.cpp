@@ -1319,9 +1319,28 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	UCHAR* dst = (UCHAR*)Buffer;
 	ULONG remaining = Length;
 	while (remaining && cluster != 0 && !FatxClusterIsEoc(Vol, cluster)) {
+		// One disk read for a run of clusters that follow each other on the
+		// disk (a cluster at a time, a 64 KB read of 4 KB clusters took 16
+		// drive commands, each a wait that charges the reader's quantum).
+		const ULONGLONG start = FatxClusterOffset(Vol, cluster) + offsetInCluster;
 		ULONG avail = Vol->BytesPerCluster - offsetInCluster;
 		ULONG chunk = avail < remaining ? avail : remaining;
-		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FatxClusterOffset(Vol, cluster) + offsetInCluster, chunk, dst);
+		ULONG next = cluster;
+		bool more = chunk < remaining;
+		while (more) {
+			NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+			if (!NT_SUCCESS(s)) {
+				return FatxCompleteRequest(Irp, s, Vol);
+			}
+			if (next != cluster + 1 || FatxClusterIsEoc(Vol, next)) {
+				break;
+			}
+			cluster = next;
+			ULONG add = Vol->BytesPerCluster < remaining - chunk ? Vol->BytesPerCluster : remaining - chunk;
+			chunk += add;
+			more = chunk < remaining;
+		}
+		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, start, chunk, dst);
 		if (!NT_SUCCESS(s)) {
 			return FatxCompleteRequest(Irp, s, Vol);
 		}
@@ -1329,12 +1348,7 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		remaining -= chunk;
 		offsetInCluster = 0;
 		if (remaining) {
-			ULONG next;
-			s = FatxNextCluster(Vol, cluster, &next);
-			if (!NT_SUCCESS(s)) {
-				return FatxCompleteRequest(Irp, s, Vol);
-			}
-			cluster = next;
+			cluster = next;   // the cluster after the run, looked up already
 		}
 	}
 
