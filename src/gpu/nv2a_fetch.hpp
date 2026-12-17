@@ -96,6 +96,7 @@ struct Nv2aKickReads {
     uint32_t attr_off[16] = {}, attr_fmt[16] = {};
     uint32_t tex_off[4] = {}, tex_fmt[4] = {}, tex_ctl0[4] = {}, tex_ctl1[4] = {}, tex_rect[4] = {}, tex_pal[4] = {};
     uint32_t dma_color = 0, dma_zeta = 0, clip_h = 0, clip_v = 0, surf_fmt = 0, surf_pitch = 0, color_off = 0, zeta_off = 0;
+    uint32_t color_mask = 0, depth_test = 0, stencil_test = 0;
     bool in_draw = false, idx_any = false;
     uint32_t idx_min = 0, idx_max = 0;
     // This walk's output.  Vertex ranges: one span per attribute, extended
@@ -123,6 +124,7 @@ struct Nv2aKickReads {
         dma_color = pg[0x194 / 4]; dma_zeta = pg[0x198 / 4];
         clip_h = pg[0x200 / 4]; clip_v = pg[0x204 / 4]; surf_fmt = pg[0x208 / 4]; surf_pitch = pg[0x20C / 4];
         color_off = pg[0x210 / 4]; zeta_off = pg[0x214 / 4];
+        color_mask = pg[0x358 / 4]; depth_test = pg[0x30C / 4]; stencil_test = pg[0x32C / 4];
         in_draw = false; idx_any = false;
     }
     void begin_walk(uint32_t mask) {
@@ -166,12 +168,16 @@ struct Nv2aKickReads {
             last_tex[t] = x; last_tex_valid[t] = true;
             textures.push_back(x);
         }
-        surfaces_used(dma_base);
+        surfaces_used(dma_base, (color_mask & 0x01010101u) != 0u, depth_test != 0u || stencil_test != 0u);
     }
     // The surfaces a draw or clear loads and stores: every byte of rows
     // [0, y1) and columns [0, x1) at 4 bytes per pixel, or the whole
     // swizzled surface (an upper bound, as the renderer's hz_mark_batch).
-    template <class DmaBase> void surfaces_used(DmaBase&& dma_base) {
+    // Only those the batch's store may write, as the renderer watches them
+    // (watch_draw_reads): the colour surface with a colour mask or clear, or
+    // in A8R8G8B8 (batch_may_write_color); the zeta surface with a depth or
+    // stencil test or a zeta clear (the parser's batch_uses_zeta).
+    template <class DmaBase> void surfaces_used(DmaBase&& dma_base, bool color, bool zeta) {
         const uint32_t x1 = (clip_h & 0xFFFFu) + (clip_h >> 16), y1 = (clip_v & 0xFFFFu) + (clip_v >> 16);
         auto add = [&](uint32_t base, uint32_t pitch) {
             uint64_t bytes;
@@ -185,8 +191,10 @@ struct Nv2aKickReads {
             for (const Range& r : surfaces) if (r.lo == lo && r.hi == hi) return;
             surfaces.push_back(Range{lo, uint32_t(hi)});
         };
-        if ((surf_fmt & 0xFu) && dma_color) add(dma_base(dma_color) + color_off, surf_pitch & 0xFFFFu);
-        if (dma_zeta) add(dma_base(dma_zeta) + zeta_off, surf_pitch >> 16);
+        if ((surf_fmt & 0xFu) && dma_color && (color || (surf_fmt & 0xFu) == 8u))
+            add(dma_base(dma_color) + color_off, surf_pitch & 0xFFFFu);
+        const uint32_t zk = (surf_fmt >> 4) & 0xFu;
+        if (dma_zeta && zeta && (zk == 1u || zk == 2u)) add(dma_base(dma_zeta) + zeta_off, surf_pitch >> 16);
     }
     template <class DmaBase> void method(uint32_t m, uint32_t d, DmaBase&& dma_base) {
         if (m >= 0x1720u && m < 0x1760u) { attr_off[(m - 0x1720u) / 4] = d; return; }
@@ -213,7 +221,10 @@ struct Nv2aKickReads {
         case 0x020C: surf_pitch = d; break;
         case 0x0210: color_off = d; break;
         case 0x0214: zeta_off = d; break;
-        case 0x1D94: surfaces_used(dma_base); break;   // CLEAR_SURFACE
+        case 0x030C: depth_test = d; break;
+        case 0x032C: stencil_test = d; break;
+        case 0x0358: color_mask = d; break;
+        case 0x1D94: surfaces_used(dma_base, (d & 0xF0u) != 0u, (d & 0x03u) != 0u); break;   // CLEAR_SURFACE
         case 0x17FC:                                    // SET_BEGIN_END
             if (d != 0u) { in_draw = true; idx_any = false; draw_starts(dma_base); break; }
             if (idx_any) vertices(idx_min, idx_max);

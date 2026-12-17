@@ -2272,6 +2272,26 @@ void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c, uint32_
     }
 }
 
+// Whether the batch's store may write its colour surface, so that a CPU
+// store there must wait for it (watch_sources).  Not when no draw writes
+// colour (SET_COLOR_MASK 0 in every draw's snapshot, dword 19) and no
+// clear does, on a format whose store writes only the pixels draws marked
+// (surface.comp.glsl color_store_value: all but A8R8G8B8, which compares
+// with the RAM instead): the store then writes nothing.  (A depth-only
+// pass with its colour offset at 0 otherwise watches low RAM, the
+// kernel's data, for every batch.)
+bool Nv2aVkRenderer::batch_may_write_color(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws,
+                                           uint32_t cf) {
+    constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128, DS_COLOR_MASK = 19;
+    if (cf == 8u) return true;
+    const uint32_t clears = std::min(c->clear[0], PfifoControlBlock::CLEAR_SLOTS);
+    for (uint32_t n = 0; n < clears; ++n)
+        if ((n == 0 ? c->clear : c->clear_list[n - 1])[12] & 0xF0u) return true;
+    for (uint32_t d = 0; d < std::min(draws, Nv2aTexCache::MAX_DRAWS); ++d)
+        if (state[DRAW_STATE_DW + d * DRAW_STATE_DWORDS + DS_COLOR_MASK] & 0x01010101u) return true;
+    return false;
+}
+
 bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // (XERMU_CLIP_SCISSOR=0: draws may change the targets outside the clip
     // rectangle, where the store writes nothing back.)
@@ -3222,7 +3242,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const uint32_t sw = c->batch_surface[5], sh = c->batch_surface[6];
             const uint32_t spitch = c->batch_surface[1];
             uint32_t color_pa = 0, color_bytes = 0, zeta_pa = 0, zeta_bytes = 0;
-            if (sw && sh && spitch && cf >= 1u && cf <= 0xAu) {
+            if (sw && sh && spitch && cf >= 1u && cf <= 0xAu && batch_may_write_color(c, host_state, draws, cf)) {
                 const uint32_t bpp = cf <= 3u || cf == 0xAu ? 2u : cf == 9u ? 1u : 4u;
                 color_pa = c->batch_surface[0];
                 color_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * spitch + sw * bpp;

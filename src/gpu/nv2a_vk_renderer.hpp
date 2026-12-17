@@ -1257,6 +1257,7 @@ private:
     // into (surf_cur), whether its surfaces are resident there (its load is
     // then skipped), and from it on the entry's watch and key.
     bool surface_resident(const PfifoControlBlock* c);
+    static bool batch_may_write_color(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws, uint32_t cf);
     // After a parse: a RAM write it listed (dirty[from..]) drops the entries
     // it overlaps; `own`: the list ends with the batch's own stores.
     void surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own = true);
