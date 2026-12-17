@@ -2888,7 +2888,7 @@ inline uint32_t ob_type_export(uint32_t off) { return hle_guest_addr(KDATA_BASE 
 inline void ke_initialize_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, uint32_t type) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     heap.timers.erase(timer);
-    if (!timer || !gin(exec, timer, xboxkrnl::ktimer::BYTES)) return;
+    if (!timer || !gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) return;
     memset(pptr(exec, timer), 0, xboxkrnl::ktimer::BYTES);
     (*pptr(exec, timer)) = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
     (*pptr(exec, timer + 2)) = xboxkrnl::ktimer::BYTES / 4;
@@ -2912,7 +2912,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
     heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
                                         apc ? exec.ctx.fs_base : 0};
     heap.timers_min = std::min(heap.timers_min, due);
-    if (timer && gin(exec, timer, xboxkrnl::ktimer::BYTES)) {
+    if (timer && gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) {
         const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
         (*pptr(exec, timer + 3)) = 1;                            // Inserted
         memcpy(pptr(exec, timer) + 4, &zero, 4);                 // SignalState
@@ -2928,7 +2928,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
 inline bool ke_cancel_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     const bool was = heap.timers.erase(timer) > 0;
-    if (timer && gin(exec, timer, 4)) (*pptr(exec, timer + 3)) = 0;   // Inserted
+    if (timer && gin(exec, timer_va, 4)) (*pptr(exec, timer + 3)) = 0;   // Inserted
     return was;
 }
 
@@ -5580,18 +5580,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // KDPC layout: Type(0x00,1B), Inserted(0x02,1B), Padding(0x03,1B),
         //   DpcListEntry(0x04,8B), DeferredRoutine(0x0C,4B),
         //   DeferredContext(0x10,4B), SystemArgument1(0x14,4B), SystemArgument2(0x18,4B)
-        uint32_t dpc_va  = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        const uint32_t dpc_va = stack_arg(exec, 0), dpc = hle_ram_pa(exec.ctx, dpc_va);
         uint32_t routine = stack_arg(exec, 1);
         uint32_t context = stack_arg(exec, 2);
         // Only Type, Inserted, the routine and its context are set: the list
         // entry, Padding and the system arguments are left as they are, as on
         // a console (Xbox kernel test suite).
         if (gin(exec, dpc_va, xboxkrnl::kdpc::BYTES)) {
-            (*pptr(exec, dpc_va)) = 19;      // Type = DpcObject (a CSHORT)
-            (*pptr(exec, dpc_va + 1)) = 0;
-            (*pptr(exec, dpc_va + 2)) = 0;   // Inserted
-            memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_ROUTINE, &routine, 4);
-            memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_CONTEXT, &context, 4);
+            (*pptr(exec, dpc)) = 19;      // Type = DpcObject (a CSHORT)
+            (*pptr(exec, dpc + 1)) = 0;
+            (*pptr(exec, dpc + 2)) = 0;   // Inserted
+            memcpy(pptr(exec, dpc) + xboxkrnl::kdpc::DEFERRED_ROUTINE, &routine, 4);
+            memcpy(pptr(exec, dpc) + xboxkrnl::kdpc::DEFERRED_CONTEXT, &context, 4);
         }
         stdcall_cleanup(exec, 3);
         return true;
@@ -6961,7 +6961,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
         // queue (it will not run); FALSE if it was not queued.
         const uint32_t dpc = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
-        if (gin(exec, dpc, xboxkrnl::kdpc::BYTES)) *pptr(exec, dpc + 2) = 0;   // Inserted
+        if (gin(exec, stack_arg(exec, 0), xboxkrnl::kdpc::BYTES)) *pptr(exec, dpc + 2) = 0;   // Inserted
         auto& q = heap->pending_dpcs;
         const size_t before = q.size();
         q.erase(std::remove_if(q.begin(), q.end(),

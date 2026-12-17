@@ -911,6 +911,27 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 3, 4}) == 0 && k.rd32(dpc + 0x14) == 1 && k.heap.pending_dpcs.size() == 1);
     CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty() && k.mem[dpc + 2] == 0);
     CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 0);
+    // A KDPC or KTIMER whose RAM lies at addresses the XBE image's remap
+    // covers (here a contiguous-view object over [0x200000, + 64 KB)) is
+    // set up in that RAM: its physical address is not an image address.
+    {
+        const uint32_t remap_pages[16] = {};
+        const uint32_t ram_was = k.exec.ctx.ram_size;
+        k.exec.ctx.ram_size = RAM_SIZE;
+        k.exec.ctx.unpaged_aliases = true;
+        k.exec.ctx.remap_va = 0x00200000u;
+        k.exec.ctx.remap_size = 0x10000u;
+        k.exec.ctx.remap_map = remap_pages;
+        k.call(ORD_KeInitializeDpc, {0x80200100u, 0x00012000u, 0x55u});
+        CHECK(k.ram[0x200100] == 19 && k.rd32(0x80200100u + 0x0C) == 0x00012000u && k.rd32(0x80200100u + 0x10) == 0x55u);
+        k.call(ORD_KeInitializeTimerEx, {0x80200200u, 1});
+        CHECK(k.ram[0x200200] == 9 && k.rd32(0x80200200u + 8) == 0x80200208u);
+        k.exec.ctx.remap_size = 0;
+        k.exec.ctx.remap_va = 0;
+        k.exec.ctx.remap_map = nullptr;
+        k.exec.ctx.unpaged_aliases = false;
+        k.exec.ctx.ram_size = ram_was;
+    }
     // From a thread with no DPC active, it runs at once: Routine(Dpc,
     // Context, Arg1, Arg2) returning to HLE_DPC_RETURN, which returns TRUE.
     k.wr32(active, 0);
