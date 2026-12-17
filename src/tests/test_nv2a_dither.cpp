@@ -54,6 +54,18 @@ int main() {
                 fail("saturation", x, y);
         }
     if (!differ) fail("red / blue and green patterns identical", 0, 0);
+    // A blended field: ONE / ZERO (hi = lo + one step) is the unblended
+    // dither; SRC_ALPHA 0x80 over a 0 field (middle 2 of a step of 4) at
+    // grey 0x83 increments green on 2/8 (Dither_Blend_Model: 16/64).
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x)
+            for (uint32_t c = 0; c < 256; c += 3)
+                if (d.nv_dither_blend_field(float(c), float(c + 8), 8.0f, 5, 0, x, y) != d.nv_dither_field(c, 5, 0, x, y))
+                    fail("blend ONE", c, x);
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x)
+            if (d.nv_dither_blend_field(66.5f, 68.5f, 4.0f, 6, 1, x, y) != 16 + (d.nv_dither_inc(1, 2, x, y) ? 1u : 0u))
+                fail("blend a80", x, y);
     // Golden spot values (Dither_R5G6B5_On): grey 0x41's red at (0, 1) is
     // incremented, at (0, 0) not.
     if (!d.nv_dither_inc(0, 1, 0, 1) || d.nv_dither_inc(0, 1, 0, 0)) fail("golden 0x41", 0, 1);

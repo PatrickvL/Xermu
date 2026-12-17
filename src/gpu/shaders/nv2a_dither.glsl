@@ -49,3 +49,22 @@ uint nv_dither_field(uint c8, uint bits, uint set, uint x, uint y) {
     uint n = (c8 & ((1u << sh) - 1u)) << (3u - sh);   // in eighths
     return min(f + (nv_dither_inc(set, n, x, y) ? 1u : 0u), (1u << bits) - 1u);
 }
+
+// A dithered blend's field (SET_DITHER_ENABLE with blending on).  The
+// blender takes the source plus a dither offset of (k + 1/2) / 8 field
+// steps, k = 0..7; lo and hi are the blend results (8-bit scale) for the
+// source as is and one field step up, so offset k gives lo + (hi - lo) ·
+// (k + 1/2) / 8.  The field is the lowest of those 8 results' fields, plus
+// one on as many eighths of the pattern as results carry past it.  A blend
+// that reads the destination takes the pattern at x ^ 1 (Surface_format
+// Dither_Blend_Model / Dither_Anchor / Dither_R5G6B5_On: the blended
+// blocks' masks are the opaque ones with each pixel pair swapped; the
+// ONE / ZERO row's are not).
+uint nv_dither_blend_field(float lo, float hi, float fstep, uint bits, uint set, uint x, uint y) {
+    float m = floor(min(lo + (hi - lo) * 0.0625f, lo + (hi - lo) * 0.9375f) / fstep);
+    uint n = 0u;
+    for (uint k = 0u; k < 8u; k++)
+        n += floor((lo + (hi - lo) * (float(k) + 0.5f) / 8.0f) / fstep) > m ? 1u : 0u;
+    float v = m + (nv_dither_inc(set, n, x, y) ? 1.0f : 0.0f);
+    return uint(clamp(v, 0.0f, float((1u << bits) - 1u)));
+}

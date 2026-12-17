@@ -1288,8 +1288,7 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 // whether the pixel went through RAM or not (Blend_surface
 // DstAlpha_XA_*: 129, not 128, over a 0x80 background).  With
 // SET_DITHER_ENABLE the 16-bit fields are dithered at surface pixel sp
-// (nv2a_dither.glsl).  (The dither of a blended colour is the 8-bit blend
-// result's here; the hardware's differs, see nv2a_dither.glsl.)
+// (nv2a_dither.glsl); a blended colour by blend_dithered().
 vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     c = clamp(c, 0.0, 1.0);
     if (fmt == 6u || fmt == 7u) return vec4(round(c.rgb * 255.0) / 255.0, nv_a7_quantize(c.a));
@@ -1304,26 +1303,42 @@ vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
 }
 
-// The source colour the blender sees on a 16-bit surface: the 8-bit
-// colour cut to the surface's channel depth (the bits below cleared, not
-// replicated), dithered there under SET_DITHER_ENABLE.  The blend is then
-// rounded to 8 bits and truncated by surface_quantize(), undithered.  Fits
-// every pixel of the blended Surface format X1R5G5B5 quads (source x alpha
-// over 0); hardware (Emusyne hardware research, raddad772, probe px_r2):
-// a dithered R5G6B5 ramp added to black stores the unblended dither, and
-// twice it at half source alpha over black halves the dither's steps, so
-// the dither comes before the blend.  32-bit surfaces blend the full 8-bit
-// colour.
-vec4 blend_source(vec4 c, uint fmt, uvec2 sp, bool dither) {
+// The source colour the blender sees on an undithered 16-bit surface:
+// the 8-bit colour cut to the surface's channel depth (the bits below
+// cleared, not replicated).  The blend is then rounded to 8 bits and
+// truncated by surface_quantize().  Fits every pixel of the blended
+// Surface format X1R5G5B5 quads (source x alpha over 0).  32-bit surfaces
+// blend the full 8-bit colour; dithered 16-bit ones blend_dithered().
+vec4 blend_source(vec4 c, uint fmt) {
     if (fmt > 3u) return c;
     uvec3 c8 = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
-    uint gbits = fmt == 3u ? 6u : 5u;
-    if (dither)
-        c8 = uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y) << 3, nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y) << (8u - gbits),
-                   nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y) << 3);
-    else
-        c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
+    c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
     return vec4(vec3(c8) / 255.0, c.a);
+}
+
+// A blend on a dithered 16-bit surface: the 8-bit source with the dither
+// offset of nv_dither_blend_field(), the destination field at the middle
+// of its step, the source alpha weighing a / 256 (0x80 is 1/2).  Fits every
+// readout of Surface_format Dither_Blend_Model (ONE / ZERO, and SRC_ALPHA /
+// ONE_MINUS_SRC_ALPHA at 0x80 over 0x00 and 0xC0) and the blended rows of
+// Dither_Anchor and Dither_R5G6B5_On.  An opaque source gives the
+// unblended patterns.  (Hardware, Emusyne hardware research, raddad772,
+// probe px_r2: a dithered ramp added to black stores the unblended
+// dither.)
+vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
+    vec3 fstep = vec3(8.0, fmt == 3u ? 4.0 : 8.0, 8.0);
+    vec4 s0 = vec4(round(clamp(c.rgb, 0.0, 1.0) * 255.0) / 255.0, c.a * (255.0 / 256.0));
+    vec4 dm = vec4((floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep) + 0.5) * fstep / 255.0, dst.a);
+    vec4 s1 = vec4(s0.rgb + fstep / 255.0, s0.a);
+    vec3 lo = blend(d12.w, s0, blend_factor(d12.y, s0, dm, k), dm, blend_factor(d12.z, s0, dm, k)).rgb * 255.0;
+    vec3 hi = blend(d12.w, s1, blend_factor(d12.y, s1, dm, k), dm, blend_factor(d12.z, s1, dm, k)).rgb * 255.0;
+    bool reads_dst = d12.z != 0u || (d12.y >= 0x304u && d12.y <= 0x308u);
+    uint x = reads_dst ? sp.x ^ 1u : sp.x;
+    uint gbits = fmt == 3u ? 6u : 5u;
+    uvec3 f = uvec3(nv_dither_blend_field(lo.r, hi.r, 8.0, 5u, 0u, x, sp.y),
+                    nv_dither_blend_field(lo.g, hi.g, fstep.g, gbits, 1u, x, sp.y),
+                    nv_dither_blend_field(lo.b, hi.b, 8.0, 5u, 0u, x, sp.y));
+    return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
 }
 
 // Float zeta (CONTROL0 Z_FORMAT [12]): Z16 holds an unsigned float with a
@@ -1452,9 +1467,13 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             uvec4 d12 = rk(RK_BLEND) ? ds4(12u) : uvec4(0u);
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
-                color = bsrc;
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
-                src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), dst, blend_factor(d12.z, color, dst, k));
+                if (dither && sfmt <= 3u) {
+                    src = blend_dithered(d12, color, dst, k, sfmt, sp);
+                } else {
+                    color = bsrc;
+                    src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), dst, blend_factor(d12.z, color, dst, k));
+                }
             }
             src = surface_quantize(src, sfmt, sp, dither && !blending);
             if (logic) src = logic_op(src, dst, sfmt);
@@ -1837,7 +1856,7 @@ void main() {
     uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
     vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, 12u) == 0u ? color
-              : blend_source(color, sfmt, sp, rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u);
+              : blend_source(color, sfmt);
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
     raster_ops(p, sp, color, bsrc, z, live, x, zkind, depth_test, stencil_test, control0, d16);
