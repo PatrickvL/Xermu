@@ -1427,6 +1427,9 @@ struct XbeHeap {
     // Structured exception handling in progress, per thread (FS base).
     std::unordered_map<uint32_t, SehFrames> seh;
     SehParked seh_parked;   // threads stopped on what nothing handled
+    // The loaded XBE fails its own section digests (xbe_integrity.hpp): a
+    // bad dump or a patch; "" when it passes.  Set at each boot.
+    std::string xbe_digest_failure;
     SehFrames& seh_frames(uint32_t fs) {
         SehFrames& f = seh[fs];
         f.parked = &seh_parked;

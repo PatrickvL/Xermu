@@ -31,7 +31,7 @@ struct StopFacts {
     uint32_t    eip = 0, eax = 0;      // Halted: where
     uint32_t    missing_files = 0;     // files the title could not open on D: (HLE, its folder as D:)
     std::string first_missing;
-    bool        modified_xbe = false;  // its XBE fails its own digests (xbe_integrity.hpp)
+    bool        modified_xbe = false;  // its XBE fails its own digests: a bad dump or a patch (xbe_integrity.hpp)
     std::string modified_detail;
     std::string launch_target;         // LaunchMissing: what it asked for
     bool        unhandled = false;     // HLE: stopped on an exception nothing handled (a bug check)
@@ -105,8 +105,8 @@ inline StopMessage explain_stop(const StopFacts& f) {
         cause = "Its files may be incomplete: load the complete game folder or its XISO.";
     }
     if (f.modified_xbe)
-        cause += std::string(cause.empty() ? "" : "\n\n") + "Its XBE is modified (" + f.modified_detail +
-                 "): a patch may be the cause.  Try the original XBE.";
+        cause += std::string(cause.empty() ? "" : "\n\n") + "Its XBE is not as mastered (" + f.modified_detail +
+                 "): the image may be a bad dump, or patched.  Try another dump or the original XBE.";
     if (cause.empty())
         tries = "Xermu doesn't know why.  Restart the title; if it stops again, the log may say why.";
     else

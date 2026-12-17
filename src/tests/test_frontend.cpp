@@ -810,17 +810,19 @@ static void test_stop_reason() {
     // A modified XBE is named with what failed.
     f.firmware_return = -1;
     f.modified_xbe = true;
-    f.modified_detail = "section .text digest";
+    f.modified_detail = "section .text does not match its digest";
     m = explain_stop(f);
-    CHECK(has(m.text, "XBE is modified (section .text digest)") && !has(m.text, "doesn't know"));
-    // An exception nothing handled stopped the machine.
+    CHECK(has(m.text, "XBE is not as mastered (section .text does not match its digest)") && has(m.text, "bad dump") && !has(m.text, "doesn't know"));
+    // An exception nothing handled stopped the machine; a bad dump is named.
     StopFacts u;
     u.unhandled = true;
     u.exception_code = 0xC000001D;
     u.exception_address = 0x834E5C27;
+    u.modified_xbe = true;
+    u.modified_detail = "section .text does not match its digest";
     m = explain_stop(u);
     CHECK(m.title == "The title crashed");
-    CHECK(has(m.text, "stopped on an unhandled illegal instruction at 0x834E5C27"));
+    CHECK(has(m.text, "stopped on an unhandled illegal instruction at 0x834E5C27") && has(m.text, "bad dump"));
     // A launch target that is not there.
     StopFacts l;
     l.kind = StopFacts::Kind::LaunchMissing;

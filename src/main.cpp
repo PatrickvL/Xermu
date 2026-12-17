@@ -1877,6 +1877,10 @@ struct App {
         if (boot_mode == systems::xbox::BootMode::Hle) {
             f.firmware_return = sys.hle_heap.relaunch.firmware_return;
             f.failed_opens = sys.hle_heap.fs.recent_failed_opens();
+            if (!sys.hle_heap.xbe_digest_failure.empty()) {   // also an XBE in an image or archive
+                f.modified_xbe = true;
+                f.modified_detail = sys.hle_heap.xbe_digest_failure;
+            }
             if ((f.unhandled = sys.hle_heap.seh_parked.fatal.load(std::memory_order_acquire))) {
                 const xbe::SehParked::Stop st = sys.hle_heap.seh_parked.first();
                 f.exception_code = st.code;

@@ -99,6 +99,14 @@ static void test_integrity(const std::filesystem::path& dir) {
     CHECK(r.readable && r.modified && r.detail == "section .text does not match its digest");
     r = xbe::check_xbe_integrity((dir / "missing.xbe").string());
     CHECK(!r.readable && !r.modified);
+    // The same check over the image in memory (the loader's copy).
+    r = xbe::check_xbe_integrity(xbe.data(), xbe.size());
+    CHECK(r.readable && r.modified && r.detail == "section .text does not match its digest");
+    xbe[0x1000 + 3] ^= 0x40;
+    r = xbe::check_xbe_integrity(xbe.data(), xbe.size());
+    CHECK(r.readable && !r.modified);
+    r = xbe::check_xbe_integrity(xbe.data(), 0x100);   // cut short: not an XBE
+    CHECK(!r.readable && !r.modified);
 }
 
 int main() {

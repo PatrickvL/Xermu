@@ -27,6 +27,7 @@
 #include "systems/microsoft/xbox/nboxkrnl_keys.hpp"
 #include "systems/microsoft/xbox/cert_keys.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
+#include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
 #include "systems/microsoft/xbox/online_session.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -850,6 +851,14 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     if (xbe_data.empty()) {
         say(xiso ? "[boot] Failed to read the XBE from the XISO" : "[boot] Failed to read XBE file");
         return false;
+    }
+    // Its section digests, before anything patches it: a failure names a
+    // bad dump or a patched image in the log and in a stop's message.
+    {
+        const xbe::XbeIntegrity integrity = xbe::check_xbe_integrity(xbe_data.data(), xbe_data.size());
+        sys.hle_heap.xbe_digest_failure = integrity.modified ? integrity.detail : std::string();
+        if (integrity.modified)
+            xlog::print(xlog::Level::warning, "[xbe] %s: the image may be a bad dump, or patched\n", integrity.detail.c_str());
     }
     if (xiso) {
         char msg[1024];
