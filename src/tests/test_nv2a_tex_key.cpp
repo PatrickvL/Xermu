@@ -116,10 +116,10 @@ void cases() {
     expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3) | L);
     expect("host colour key", key(1, a8, EN | 1u, filt_word(6, 2), 0, true), word(2, 1, 3) | L | 0x400u);
     expect("host signed", key(1, a8, EN, filt_word(6, 2, 1), 0, true), word(2, 1, 3) | 0x800u | L);
-    // Anisotropy (CONTROL0 [5:4]): bit 13, never a host image, never lean.
+    // Anisotropy (CONTROL0 [5:4]): bit 13, never lean; a host image per tap.
     expect("aniso 1", key(1, a8, EN | 0x10u, filt_word(6, 2)), word(2, 1, 3) | L | 0x2000u);
     expect("aniso 3", key(1, a8, EN | 0x30u, filt_word(2, 2)), word(2, 1, 2) | L | 0x2000u);
-    expect("host aniso", key(1, a8, EN | 0x20u, filt_word(6, 2), 0, true), word(2, 1, 3) | L | 0x2000u);
+    expect("host aniso", key(1, a8, EN | 0x20u, filt_word(6, 2), 0, true), word(2, 1, 3) | L | 0x2000u | H);
     ++g_tests;
     if (systems::xbox::nv2a_tex_lean_ok(word(2, 1, 3) | L | 0x2000u) || !systems::xbox::nv2a_tex_lean_ok(word(2, 1, 3) | L)) {
         std::printf("FAIL lean: anisotropy\n"); ++g_bad;

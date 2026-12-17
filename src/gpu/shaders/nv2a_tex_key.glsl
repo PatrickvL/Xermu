@@ -29,7 +29,7 @@
 //   [12]   filter classes 2 and 3: MAG and MIN both filter linearly (the
 //          stage point-samples at no LOD).
 //   [13]   anisotropic filtering (CONTROL0 [5:4] != 0): several taps per
-//          level.  Never with bit 9.
+//          level.
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -127,9 +127,8 @@ bool nv_tex_lean_ok(uint w) {
 // Whether a stage of class word `w` (without bit 9) and SET_TEXTURE_ADDRESS
 // `am` may sample its texture's host image (bit 9), given the texture has
 // one (the texture cache's: 2D, colour, no in-image border, power-of-two
-// sizes): 2D / 3D projective, a colour format, unsigned, no colour key, no
-// anisotropy,
-// point or up to 4 texels per level (no convolution), and U and V wrap,
+// sizes): 2D / 3D projective, a colour format, unsigned, no colour key,
+// point or up to 4 texels per level (anisotropy: that per tap) (no convolution), and U and V wrap,
 // mirror or clamp to edge (the device's samplers; border and the OpenGL
 // clamp stay generic).
 bool nv_tex_host_ok(uint w, uint am) {
@@ -137,6 +136,6 @@ bool nv_tex_host_ok(uint w, uint am) {
     uint u = am & 15u, v = (am >> 8) & 15u;
     return (w & 7u) == TK_MODE_PROJ &&
            (f == TK_FMT_BYTES || f == TK_FMT_DXT || f == TK_FMT_P8 || f == TK_FMT_YUV) &&
-           k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED | TK_ANISO)) == 0u &&
+           k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED)) == 0u &&
            u >= 1u && u <= 3u && v >= 1u && v <= 3u;
 }

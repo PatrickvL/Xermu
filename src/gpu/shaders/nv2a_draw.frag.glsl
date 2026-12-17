@@ -650,10 +650,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // The taps are fewer where the footprint is less anisotropic:
     // floor(major / minor) of them, at most 2^N (ratio 3 under aniso 2 or
     // 3: three taps of 1/3, one texel apart; ratio 4 under aniso 3: four).
-    // (A host image stage is never anisotropic: nv_tex_host_ok().)
     uint ntap = 1u;
     vec3 major = vec3(0.0);
-    if (TK_HAS_ANISO && !host) {
+    if (TK_HAS_ANISO) {
         uint aniso = (c0 >> 4) & 3u;
         major = length(dx) >= length(dy) ? dx : dy;
         float minor = min(length(dx), length(dy));
@@ -712,7 +711,20 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
 #ifdef NV2A_HOST_IMAGES
     // (A host image stage's levels without the loop: fewer values live
     // across it, and its body is small.)
-    if (host) {
+    if (host && TK_HAS_ANISO && ntap > 1u) {
+        // (Anisotropic: the taps as the loop below, each one host sample;
+        // one tap is the plain sample below.)
+        for (uint i = 0u; i < nlev; i++) {
+            uint l = i == 0u ? l0 : l1;
+            vec4 s = vec4(0.0);
+            [[dont_unroll]] for (uint j = 0u; j < ntap; j++) {
+                vec3 p = p0 + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
+                s += sample_host_level(t, l, p / float(1u << l), linear, modes);
+            }
+            float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
+            r += wl / float(ntap) * s;
+        }
+    } else if (host) {
         r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, l0, p0 / float(1u << l0), linear, modes);
         if (nlev == 2u) r += lf * sample_host_level(t, l1, p0 / float(1u << l1), linear, modes);
     } else
