@@ -7109,6 +7109,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 region = end - base;
                 state = p ? 0x1000u : 0x2000u;                      // MEM_COMMIT / MEM_RESERVE
                 protect = p;
+            } else if (base - exec.ctx.remap_va < exec.ctx.remap_size) {
+                // The XBE image (remapped: the allocator's free memory may
+                // lie under it): committed, as the loader commits it,
+                // executable read/write, one allocation from its base.
+                alloc_base = exec.ctx.remap_va;
+                region = exec.ctx.remap_va + exec.ctx.remap_size - base;
+                alloc_protect = protect = 0x40;                     // PAGE_EXECUTE_READWRITE
             } else if (base - USER_PAGED_BASE < USER_PAGED_SIZE) {
                 // The page-mapped range: free up to the next region.
                 auto fv = heap->vm_va_free.upper_bound(base);
