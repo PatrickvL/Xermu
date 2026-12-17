@@ -122,3 +122,19 @@ float nv_mul_rz(float a, float b) {
     uint k = ((up >> 23) & 0xFFu) + 150u - ((ua >> 23) & 0xFFu) - ((ub >> 23) & 0xFFu);
     return int((mp << k) - ma * mb) > 0 ? uintBitsToFloat(up - 1u) : p;
 }
+
+// HILO_HEMISPHERE's third component for the halves h, l (16-bit two's
+// complement, whatever the sign flags; HI and LO themselves read h / 32767):
+// Z = (floor(sqrt(2^30 - h^2 - l^2)) - 1) / 32768, 0 where that is negative.
+// Fitted, not derived: it gives the DOT_ZW depths of nxdk_pgraph_tests
+// Pixel_shader DotZW_HILOHemi_* (1234/5678: 0x3252 and 0xEF0C, which an
+// exact sqrt(1 - HI^2 - LO^2) misses by 1-4 units) and the Z rows of
+// Texture_signed_component_tests DotSTHiLoHemi (7FFF/0000 reads about 2/256).
+float nv_hilo_hemi_z(int h, int l) {
+    uint s = uint(h * h) + uint(l * l);                  // <= 2^31
+    if (s >= 0x40000000u) return 0.0f;
+    uint d = 0x40000000u - s, q = uint(sqrt(float(d)));   // (float(d) may round)
+    if (q * q > d) q -= 1u;
+    if ((q + 1u) * (q + 1u) <= d) q += 1u;
+    return float(max(q, 1u) - 1u) / 32768.0f;
+}

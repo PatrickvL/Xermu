@@ -37,6 +37,19 @@ int main() {
         check("u8((k + .75) / 255)", c.nv_float_to_u8((static_cast<float>(k) + 0.75f) / 255.0f), static_cast<float>(k));
         check("u8(k / 255)", c.nv_float_to_u8(static_cast<float>(k) / 255.0f), static_cast<float>(k));
     }
+    // HILO_HEMISPHERE Z (Pixel_shader DotZW_HILOHemi_*, Texture_signed_component_tests DotSTHiLoHemi):
+    // 1234/5678 gives 23706 / 32768 (floor(sqrt) 23707, less 1), 4000/C000 23169, 8000/8000 0.
+    check("hemi_z(1234, 5678)", c.nv_hilo_hemi_z(0x1234, 0x5678), 23706.0f / 32768.0f);
+    check("hemi_z(4000, C000)", c.nv_hilo_hemi_z(0x4000, -0x4000), 23169.0f / 32768.0f);
+    check("hemi_z(0, 0)", c.nv_hilo_hemi_z(0, 0), 32767.0f / 32768.0f);
+    check("hemi_z(8000, 8000)", c.nv_hilo_hemi_z(-0x8000, -0x8000), 0.0f);
+    check("hemi_z(7FFF, 0)", c.nv_hilo_hemi_z(0x7FFF, 0), 254.0f / 32768.0f);
+    for (int h = -32768; h < 32768; h += 7) {   // floor(sqrt) exact against the double root
+        const int l = h / 3;
+        const double d = 1073741824.0 - static_cast<double>(h) * h - static_cast<double>(l) * l;
+        const float want = d < 1 ? 0.0f : static_cast<float>(std::floor(std::sqrt(d)) - 1.0) / 32768.0f;
+        if (c.nv_hilo_hemi_z(h, l) != want && bad++ < 10) std::printf("FAIL hemi_z(%d, %d)\n", h, l);
+    }
     // The final combiner's unclamped sum as A (px_c1_final f.sum/2.00): n
     // up to 255 reads n, 256 reads 0, 257 reads 1, 510 reads 254.
     for (int n = 0; n <= 510; ++n) {

@@ -825,33 +825,21 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         return vec3(c.rg, 1.0);
     }
     if (m >= 5u) {
-        // HILO16 textures: HI = YB (A:R), LO = YA (G:B), two's complement
-        // when the stage's R / G are signed (the bytes as the texture
-        // stored them: a signed byte channel is converted back).
+        // HILO16 and 32-bit texels: HI = YB (A:R), LO = YA (G:B), the bytes
+        // as the texture stored them (a signed channel is converted back),
+        // always two's complement 16-bit / 32767: the stage's sign flags do
+        // not matter (Texture_signed_component_tests DotSTHiLoHemi(Signed),
+        // Pixel_shader DotZW_HILOHemi_*, A8R8G8B8 and YB16YA16 alike).
         uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
-        if (f == 0x33u || f == 0x36u) {
-            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;
-            vec4 b;
-            for (uint i = 0u; i < 4u; i++) {
-                bool sg = (sm & (i == 3u ? 1u : 2u << i)) != 0u;
-                float x = sg ? floor(c[i] * 127.5 + 0.5) : round(c[i] * 255.0);
-                b[i] = sg && x < 0.0 ? x + 256.0 : x;
-            }
-            float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
-            bool hs = (sm & 2u) != 0u, ls = (sm & 4u) != 0u;
-            vec2 hl = vec2(hs ? (hi >= 32768.0 ? hi - 65536.0 : hi) / 32767.0 : hi / 65535.0,
-                           ls ? (lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0 : lo / 65535.0);
-            return vec3(hl, sqrt(max(1.0 - dot(hl, hl), 0.0)));
-        }
-        // 32-bit texels split as for HILO_1, HI = A:R and LO = G:B, but
-        // two's complement 16-bit / 32767 (Texture_cubemap *_HiLoHemi:
-        // an A8B8G8R8 normal map; whether the stage's sign flags matter is
-        // not tested).
-        if (nv_fmt_bytes4(f)) {
-            vec4 b = round(c * 255.0);
-            float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
-            vec2 hl = vec2(hi >= 32768.0 ? hi - 65536.0 : hi, lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0;
-            return vec3(hl, sqrt(max(1.0 - dot(hl, hl), 0.0)));
+        if (f == 0x33u || f == 0x36u || nv_fmt_bytes4(f)) {
+            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+            bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
+            vec4 xs = floor(c * 127.5 + 0.5);
+            vec4 b = mix(round(c * 255.0), mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg);
+            int hi = int(b.a * 256.0 + b.r), lo = int(b.g * 256.0 + b.b);
+            hi -= hi >= 32768 ? 65536 : 0;
+            lo -= lo >= 32768 ? 65536 : 0;
+            return vec3(float(hi) / 32767.0, float(lo) / 32767.0, nv_hilo_hemi_z(hi, lo));
         }
         return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
     }
@@ -979,6 +967,10 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
                 // ranges [0..Zmax]"), not a 0..1 fraction.
                 g_depth_replace = true;
                 g_depth_value = dots[t] != 0.0 ? dots[t - 1u] / dots[t] : uintBitsToFloat(0x7F800000u);
+                // A negative quotient discards the fragment: neither colour
+                // nor depth is written (Pixel_shader DotZW_HILOHemi_*: the
+                // negated rows draw no quad and read back the cleared depth).
+                if (g_depth_value < 0.0) g_clip_kill = true;
             }
             if (mode == 11u && t == 2u && en) {               // DOT_RFLCT_DIFF
                 uint in3 = min((inputs >> 20) & 3u, 2u);
