@@ -152,13 +152,19 @@ XK_EXPORT_DATA(KeSystemTime);
 
 namespace {
 
+// The timers' expiration pass runs on the tick after the one a timer fell
+// due on, and then also takes the timers due by the new tick: measured on
+// the Complex 4627 kernel under Xermu, a timer set just after a tick for
+// 1, 2, 20 or 21 ms fires 2, 3, 21 or 22 ticks later, and one due at 21 ms
+// fires with one due at 20 ms on tick 21.
 void clock_isr() {
+    const ULONGLONG last_tick = read(KeInterruptTime);
     advance(KeInterruptTime, CLOCK_TIME_INCREMENT);
     advance(KeSystemTime, CLOCK_TIME_INCREMENT);
     KeTickCount = KeTickCount + 1;
     if ((KeTickCount & 0x3FF) == 0) pm_timer_64();   // keep the wrap count current
     xk_quantum_tick();
-    if (g_next_due <= read(KeInterruptTime)) KeInsertQueueDpc(&g_timer_dpc, nullptr, nullptr);
+    if (g_next_due <= last_tick) KeInsertQueueDpc(&g_timer_dpc, nullptr, nullptr);
 }
 
 // DISPATCH_LEVEL.
