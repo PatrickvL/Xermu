@@ -254,6 +254,7 @@ struct ThreadSlot {
     // (~0: it is not blocked).
     uint64_t last_run    = 0;
     uint64_t blocked_gen = ~0ull;
+    bool     alertable   = false;   // that wait is alertable (XbeHeap::wait_alertable)
     // x87/SSE state (FXSAVE image) of a new thread: FNINIT, then the
     // kernel's control word 027F (53-bit precision; hardware and oxkrnl).
     alignas(16) uint8_t fpu[512] = {};
@@ -1658,8 +1659,10 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
     // A read of the title media: when the drive has its data.
     if (const auto r = heap.io_ready_at.find(t.fs_base); r != heap.io_ready_at.end())
         return sys.hw->device_time >= r->second;
-    if (heap.wake_fs == t.fs_base || heap.pulsed.count(t.fs_base) || heap.alerted.count(t.fs_base)) return true;
-    if (auto it = heap.apcs.find(t.fs_base); it != heap.apcs.end() && !it->second.empty()) return true;
+    if (heap.wake_fs == t.fs_base || heap.pulsed.count(t.fs_base)) return true;
+    // A user APC or an alert ends only an alertable wait.
+    if (t.alertable && heap.alerted.count(t.fs_base)) return true;
+    if (auto it = heap.apcs.find(t.fs_base); t.alertable && it != heap.apcs.end() && !it->second.empty()) return true;
     if (heap.kernel_apcs.count(t.fs_base)) return true;   // a kernel APC interrupts its wait
     const auto dl = heap.wait_deadline.find(t.fs_base);
     if (dl != heap.wait_deadline.end()) {
@@ -2046,6 +2049,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (sys.hle_heap.shutdown_requested && !sys.hle_heap.shutdown_started)
         xbe::hle_begin_shutdown(*sys.exec, sys.hle_heap);
     sys.hle_heap.wait_retry = false;
+    sys.hle_heap.wait_alertable = false;
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
     sys.hle_heap.priority_exit = false;
@@ -2150,6 +2154,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;
     sys.hle_heap.sync_progress = false;
     sys.threads[cur].blocked_gen = sys.hle_heap.wait_retry ? sys.signal_gen : ~0ull;
+    sys.threads[cur].alertable = sys.hle_heap.wait_retry && sys.hle_heap.wait_alertable;
     sys.threads[cur].last_run = sys.hw->device_time;
     sys.last_ran = cur;
     // A thread a resume released preempts the resuming thread only when

@@ -1460,6 +1460,9 @@ struct XbeHeap {
     // NT reschedules then; it keeps the processor unless a ready thread of
     // higher priority is there now.
     bool priority_exit = false;
+    // The wait this step retries is alertable: user APCs and alerts end it
+    // (a non-alertable one, a synchronous I/O wait say, leaves them queued).
+    bool wait_alertable = false;
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
@@ -1999,7 +2002,7 @@ struct XbeHeap {
         permanent_objects.clear();
         kernel_apcs.clear();
         file_object_of.clear();
-        wait_retry = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
+        wait_retry = wait_alertable = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
@@ -3224,6 +3227,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
                     bool alertable = false) {
         wait_pass(objs, wait_all, timeout_ptr, nargs, alertable);
+        heap->wait_alertable = alertable;
         if (!heap->waiting_on.count(exec.ctx.fs_base)) heap->wait_order.erase(exec.ctx.fs_base);   // completed
         return true;
     };
@@ -3579,7 +3583,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             heap->yield_step = true;
             return finish(0, 3);
         }
-        uint32_t st = wait({}, false, interval, 3);
+        uint32_t st = wait({}, false, interval, 3, (arg(1) & 0xFF) != 0);
         if (exec.ctx.gp[GP_EAX] == X_STATUS_TIMEOUT && !heap->wait_retry) exec.ctx.gp[GP_EAX] = 0;
         return st;
     }
