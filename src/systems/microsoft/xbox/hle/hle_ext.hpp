@@ -285,6 +285,22 @@ inline uint32_t hle_thread_key(Executor& exec, const XbeHeap& heap, uint32_t thr
     return hle_ram_pa(exec.ctx, thread);
 }
 
+// After a priority call on `thread` (a KTHREAD or a thread object; `key`:
+// hle_thread_key's): the priority fields of a thread the HLE knows
+// (hle_store_priority_fields), else of `thread` itself.
+inline void hle_store_thread_priority(Executor& exec, const XbeHeap& heap, uint32_t thread, uint32_t key) {
+    if (const uint32_t h = hle_thread_of_kthread(exec, heap, thread); h && heap.thread_objects.count(h)) {
+        hle_store_priority_fields(exec, heap, h);
+        return;
+    }
+    GuestMem mem = guest_mem(exec);
+    if (!mem.ok(thread, 0x80)) return;
+    const HlePriority p = hle_priority_of(heap, key);
+    mem.ptr(thread + kth::PRIORITY)[0] = (uint8_t)p.priority;
+    mem.ptr(thread + kth::BASE_PRIORITY)[0] = (uint8_t)p.base;
+    mem.ptr(thread + kth::SATURATION)[0] = (uint8_t)p.saturation;
+}
+
 // FILE_OBJECT access bits (the byte after Type) for the share-access calls.
 namespace fobj {
 constexpr uint32_t ACCESS_BYTE = 0x02;
@@ -626,13 +642,14 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (mem.ok(arg(0) + 0x18, 1)) mem.ptr(arg(0) + 0x18)[0] = (uint8_t)arg(1);
         return finish(old, 2);
     }
-    case 148: { // KPRIORITY KeSetPriorityThread(PKTHREAD, KPRIORITY): the previous priority (8: normal)
+    case 148: { // KPRIORITY KeSetPriorityThread(PKTHREAD, KPRIORITY): the previous priority
+        // The thread's current priority is returned: a base-10 thread's 10
+        // (measured on the Complex 4627 kernel under Xermu).
         const uint32_t t = hle_thread_key(exec, *heap, arg(0));
-        auto it = heap->thread_abs_priority.find(t);
-        const uint32_t old = it == heap->thread_abs_priority.end() ? 8u : it->second;
+        const uint32_t old = (uint32_t)hle_priority_of(*heap, t).priority;
         if (old != arg(1)) hle_priority_changed(exec, *heap);
         heap->thread_abs_priority[t] = arg(1);
-        if (mem.ok(arg(0) + kth::PRIORITY, 1)) mem.ptr(arg(0) + kth::PRIORITY)[0] = (uint8_t)arg(1);   // KTHREAD Priority
+        hle_store_thread_priority(exec, *heap, arg(0), t);
         return finish(old, 2);
     }
     // A thread's suspend count stops at MAXIMUM_SUSPEND_COUNT (0x7F).

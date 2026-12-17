@@ -1636,15 +1636,10 @@ inline int hle_thread_priority(const XboxSystem& sys, int i) {
     uint32_t keys[2] = {kthread ? xbe::hle_ram_pa(sys.exec->ctx, kthread) : 0u, 0u};
     if (const uint32_t h = sys.threads[i].handle)
         if (auto it = heap.thread_objects.find(h); it != heap.thread_objects.end()) keys[1] = xbe::hle_ram_pa(sys.exec->ctx, it->second);
-    for (const uint32_t pa : keys)
-        if (auto it = heap.thread_abs_priority.find(pa); pa && it != heap.thread_abs_priority.end())
-            return std::clamp<int>((int)it->second, 0, 31);
-    int inc = 0;
-    for (const uint32_t pa : keys)
-        if (auto it = heap.thread_priority.find(pa); pa && it != heap.thread_priority.end()) inc = it->second;
-    if (inc >= 16) return 15;
-    if (inc <= -16) return 1;
-    return std::clamp(8 + inc, 1, 15);
+    for (const uint32_t pa : {keys[1], keys[0]})
+        if (pa && (heap.thread_abs_priority.count(pa) || heap.thread_priority.count(pa)))
+            return xbe::hle_priority_of(heap, pa).priority;
+    return xbe::hle_priority_of(heap, 0).priority;
 }
 
 // Whether thread `i` can make progress: it is not retrying a wait, or

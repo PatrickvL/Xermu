@@ -4118,6 +4118,43 @@ inline void init_kthread_fields(Executor& exec, uint32_t kthread) {
     mem.ptr(kthread + kth::APC_QUEUEABLE)[0] = 1;
 }
 
+// A thread's priorities from its entries (key: hle_thread_key's): the base
+// is the process's normal 8 plus KeSetBasePriorityThread's increment, kept
+// within 1-15 and saturated to 15 / 1 at +-16; the current priority is
+// KeSetPriorityThread's, else the base.
+struct HlePriority { int priority, base, saturation; };
+inline HlePriority hle_priority_of(const XbeHeap& heap, uint32_t key) {
+    int inc = 0;
+    if (auto it = heap.thread_priority.find(key); key && it != heap.thread_priority.end()) inc = it->second;
+    HlePriority p;
+    p.saturation = inc >= 16 ? 1 : inc <= -16 ? -1 : 0;
+    p.base = inc >= 16 ? 15 : inc <= -16 ? 1 : std::clamp(8 + inc, 1, 15);
+    p.priority = p.base;
+    if (auto it = heap.thread_abs_priority.find(key); key && it != heap.thread_abs_priority.end())
+        p.priority = std::clamp<int>((int)it->second, 0, 31);
+    return p;
+}
+
+// Priority, BasePriority and Saturation into the KTHREADs the guest reads
+// for thread `handle`: its object's and, once it runs, the one its KPCR
+// names (KeGetCurrentThread).  Measured on the Complex 4627 kernel under
+// Xermu: both read the thread's current priority after
+// KeSetBasePriorityThread / KeSetPriorityThread.
+inline void hle_store_priority_fields(Executor& exec, const XbeHeap& heap, uint32_t handle) {
+    auto obj = heap.thread_objects.find(handle);
+    if (obj == heap.thread_objects.end()) return;
+    const HlePriority p = hle_priority_of(heap, hle_ram_pa(exec.ctx, obj->second));
+    GuestMem mem = guest_mem(exec);
+    uint32_t threads[2] = {obj->second, 0};
+    if (auto fs = heap.thread_fs.find(handle); fs != heap.thread_fs.end() && fs->second) threads[1] = fs->second + HLE_KPCR_KTHREAD;
+    for (const uint32_t k : threads) {
+        if (!k || !mem.ok(k, 0x80)) continue;
+        mem.ptr(k + kth::PRIORITY)[0] = (uint8_t)p.priority;
+        mem.ptr(k + kth::BASE_PRIORITY)[0] = (uint8_t)p.base;
+        mem.ptr(k + kth::SATURATION)[0] = (uint8_t)p.saturation;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // setup_kpcr — initialise a minimal KPCR + KTHREAD at the given FS base.
 // ---------------------------------------------------------------------------
@@ -4224,6 +4261,7 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     push(hle_stub_addr(ORD_PsTerminateSystemThread));
 
     heap.thread_fs[t.handle] = fs;
+    hle_store_priority_fields(exec, heap, t.handle);   // the priorities set before it ran
     if (auto pa = heap.pending_apcs.find(t.handle); pa != heap.pending_apcs.end()) {
         heap.apcs[fs] = std::move(pa->second);
         heap.pending_apcs.erase(pa);
@@ -6924,14 +6962,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = (uint32_t)cur;
         if (cur != inc) hle_priority_changed(exec, *heap);
         cur = inc;
-        // The KTHREAD's BasePriority, Saturation and Priority (no boosts here).
-        if (GuestMem mem = guest_mem(exec); mem.ok(stack_arg(exec, 0), 0x80)) {
-            const uint32_t k = stack_arg(exec, 0);
-            const int base = inc >= 16 ? 15 : inc <= -16 ? 1 : 8 + inc;
-            mem.ptr(k + kth::BASE_PRIORITY)[0] = (uint8_t)base;
-            mem.ptr(k + kth::SATURATION)[0] = (uint8_t)(inc >= 16 ? 1 : inc <= -16 ? -1 : 0);
-            mem.ptr(k + kth::PRIORITY)[0] = (uint8_t)base;
-        }
+        hle_store_thread_priority(exec, *heap, stack_arg(exec, 0), thread);
         stdcall_cleanup(exec, 2);
         return true;
     }
