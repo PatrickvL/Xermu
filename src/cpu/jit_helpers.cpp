@@ -633,6 +633,13 @@ void iret_helper(GuestContext* ctx) {
 void retf_helper(GuestContext* ctx, uint32_t extra_pop) {
     uint32_t frame[2];  // EIP, CS
     if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 8, false)) return;
+    // A selector that names no usable code segment: #GP / #NP, as on the
+    // hardware, instead of loading it (a stray RETF in corrupt code).
+    if (const uint32_t f = ctx->owner->far_cs_check(uint16_t(frame[1]), true)) {
+        ctx->fault_code  = f;
+        ctx->stop_reason = StopReason::protection;
+        return;
+    }
     ctx->gp[GP_ESP] += 8 + extra_pop;  // RETF imm16
     ctx->next_eip    = frame[0];
     ctx->cs_sel      = (uint16_t)frame[1];

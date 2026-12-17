@@ -1392,6 +1392,9 @@ struct Executor {
     // IRET to an outer level: the checks of the new CS and SS (0: they
     // pass, else the fault as GuestContext::fault_code).
     uint32_t iret_outer_check(uint16_t cs, uint16_t ss);
+    // A far JMP or RETF: the checks of the new CS (0: it passes, else the
+    // fault as GuestContext::fault_code).  `ret`: RETF (RPL may be outer).
+    uint32_t far_cs_check(uint16_t cs, bool ret);
     void segment_check(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops);
 
     // CPL 3 (only Xbox Linux runs code there): may it run this privileged

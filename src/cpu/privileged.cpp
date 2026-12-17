@@ -104,16 +104,39 @@ bool Executor::read_table_descriptor(uint16_t sel, uint8_t desc[8]) {
     return true;
 }
 
+static uint32_t selector_fault(uint32_t vector, uint16_t sel) { return (vector << 16) | (sel & 0xFFFCu); }
+
+// The code segment a transfer to privilege level `level` lands in: a
+// present code descriptor, of DPL `level` (conforming: at most `level`).
+static uint32_t code_descriptor_check(Executor& x, uint16_t cs, unsigned level) {
+    uint8_t d[8];
+    if ((cs & ~3u) == 0) return selector_fault(13, 0);
+    if (!x.read_table_descriptor(cs, d)) return selector_fault(13, cs);
+    const unsigned type = d[5] & 0x1F, dpl = (d[5] >> 5) & 3;
+    if ((type & 0x18) != 0x18) return selector_fault(13, cs);                     // not code
+    if ((type & 0x04) ? dpl > level : dpl != level) return selector_fault(13, cs);  // conforming / not
+    if (!(d[5] & 0x80)) return selector_fault(11, cs);                            // #NP
+    return 0;
+}
+
+uint32_t Executor::far_cs_check(uint16_t cs, bool ret) {
+    const unsigned cpl = ctx.cs_sel & 3u, rpl = cs & 3u;
+    // No GDT loaded (the HLE flat model): only the running code segment,
+    // or the kernel's 0x08, is one; any other selector is beyond the limit.
+    if (ctx.gdtr_limit == 0)
+        return (cs == ctx.cs_sel || (cs & ~3u) == 0x08) ? 0 : selector_fault(13, cs);
+    if (ret) return rpl < cpl ? selector_fault(13, cs) : code_descriptor_check(*this, cs, rpl);
+    // A far JMP stays at the CPL; a non-conforming target also needs RPL <= CPL.
+    uint8_t d[8];
+    if (rpl > cpl && read_table_descriptor(cs, d) && !(d[5] & 0x04)) return selector_fault(13, cs);
+    return code_descriptor_check(*this, cs, cpl);
+}
+
 uint32_t Executor::iret_outer_check(uint16_t cs, uint16_t ss) {
-    auto fault = [](uint32_t vector, uint16_t sel) { return (vector << 16) | (sel & 0xFFFCu); };
+    auto fault = selector_fault;
     const unsigned rpl = cs & 3u;
     uint8_t d[8];
-    if ((cs & ~3u) == 0) return fault(13, 0);
-    if (!read_table_descriptor(cs, d)) return fault(13, cs);
-    const unsigned type = d[5] & 0x1F, dpl = (d[5] >> 5) & 3;
-    if ((type & 0x18) != 0x18) return fault(13, cs);                     // not code
-    if ((type & 0x04) ? dpl > rpl : dpl != rpl) return fault(13, cs);    // conforming / not
-    if (!(d[5] & 0x80)) return fault(11, cs);                            // #NP
+    if (const uint32_t f = code_descriptor_check(*this, cs, rpl)) return f;
     if ((ss & ~3u) == 0 || (ss & 3u) != rpl || !read_table_descriptor(ss, d)) return fault(13, ss);
     const unsigned stype = d[5] & 0x1F, sdpl = (d[5] >> 5) & 3;
     if ((stype & 0x1A) != 0x12 || sdpl != rpl) return fault(13, ss);     // writable data, DPL = CPL
@@ -1161,6 +1184,10 @@ void Executor::handle_privileged() {
     // Far JMP ptr16:32 (the trace builder routes only this form here).
     case ZYDIS_MNEMONIC_JMP:
         if (ops[0].type == ZYDIS_OPERAND_TYPE_POINTER) {
+            if (const uint32_t f = far_cs_check(ops[0].ptr.segment, false)) {
+                deliver_interrupt(uint8_t(f >> 16), ctx.eip, true, f & 0xFFFFu);
+                return;
+            }
             ctx.cs_sel = ops[0].ptr.segment;
             ctx.eip    = uint32_t(ops[0].ptr.offset);
         } else {

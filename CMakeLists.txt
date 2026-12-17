@@ -1392,6 +1392,7 @@ set(TEST_ASM_FILES
     src/tests/usb.asm
     src/tests/mtrr.asm
     src/tests/gdt_tss.asm
+    src/tests/far_transfer.asm
     src/tests/flash.asm
     src/tests/pfifo.asm
     src/tests/ac97.asm
