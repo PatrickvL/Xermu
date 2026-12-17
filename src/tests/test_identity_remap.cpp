@@ -96,6 +96,20 @@ int main() {
         ok &= exec->ctx.gp[GP_EAX] == 0x33333333u && exec->ctx.gp[GP_EBX] != 0x33333333u &&
               rd32(exec->phys + REMAP_RAM) == 0x33333333u && rd32(exec->phys + REMAP_VA) == 0 &&
               unpaged_alias(exec->ctx, REMAP_VA + 4) == REMAP_RAM + 4;
+        // An instruction across two granules whose RAM is not adjacent: its
+        // bytes come from each granule's RAM, not from the RAM after the first.
+        {
+            const uint32_t ram2 = REMAP_RAM + 2 * g;
+            ok &= exec->map_image_pages(REMAP_VA + g, ram2, g);
+            const uint8_t insn[] = { 0xB8, 0x44, 0x33, 0x22, 0x11, 0xF4 };   // mov eax, 0x11223344; hlt
+            memcpy(exec->phys + REMAP_RAM + g - 3, insn, 3);
+            memcpy(exec->phys + ram2, insn + 3, 3);
+            memset(exec->phys + REMAP_RAM + g, 0xEE, 3);                     // what a linear read would see
+            exec->ctx.halted = false;
+            exec->run(REMAP_VA + g - 3, 1000);
+            ok &= exec->ctx.gp[GP_EAX] == 0x11223344u;
+            exec->unmap_image_pages(REMAP_VA + g, g);
+        }
         exec->unmap_image_pages(REMAP_VA, g);
         ok &= unpaged_alias(exec->ctx, REMAP_VA + 4) == UNBACKED_ALIAS_BASE + 4;
         std::printf("  %-10s %s eax=%08X ebx=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX]);

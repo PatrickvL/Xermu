@@ -96,6 +96,11 @@ inline bool in_user_paged(const GuestContext& ctx, uint32_t va) {
 inline bool in_page_mapped(const GuestContext& ctx, uint32_t va) {
     return in_user_paged(ctx, va) || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE);
 }
+// Unpaged, whether `va`'s page and the next need not be adjacent in RAM:
+// page-mapped regions and the identity remap (its pages: map_image_pages).
+inline bool unpaged_pages_apart(const GuestContext& ctx, uint32_t va) {
+    return in_page_mapped(ctx, va) || va - ctx.remap_va < ctx.remap_size;
+}
 
 // What unpaged_alias gives for a page of the identity remap that has no RAM
 // (an XBE section not loaded): neither RAM nor a device, so accesses float.

@@ -747,7 +747,7 @@ bool Executor::register_trace_code(Trace* t, uint32_t code_pa, const uint8_t* by
 
 uint32_t Executor::next_code_page(uint32_t eip, uint32_t code_pa) {
     const uint32_t next_va = (eip | 0xFFF) + 1;
-    if (!paging_enabled()) return in_page_mapped(ctx, next_va) ? unpaged_alias(ctx, next_va) : (code_pa | 0xFFF) + 1;
+    if (!paging_enabled()) return unpaged_pages_apart(ctx, next_va) ? unpaged_alias(ctx, next_va) : (code_pa | 0xFFF) + 1;
     // Only a look-up (walk_va): no CR2, A bits or TLB fill.  Whether and
     // when a trace is built depends on the host (code cache flushes, links,
     // paged fastmem), which guest-visible state must not.

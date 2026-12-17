@@ -1565,13 +1565,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     unhost_code_page(eip);
                     if (page_remain < 15) unhost_code_page((eip | 0xFFF) + 1);
                 }
-                if (!paging_enabled() && !in_page_mapped(ctx, eip)) {
+                if (!paging_enabled() && !unpaged_pages_apart(ctx, eip)) {
                     code_len = std::min(ram_size - code_pa, page_remain + 15);
                     memcpy(rom_buf, phys + code_pa, code_len);
-                } else if (page_remain >= 15) {
+                } else if (page_remain >= 15 && (paging_enabled() || in_page_mapped(ctx, eip))) {
                     code_len = page_remain;
                     memcpy(rom_buf, phys + code_pa, code_len);
                 } else {
+                    // The identity remap spills 15 bytes over, as linear RAM
+                    // does (the same traces), from the next page's own RAM.
+                    const bool remap = !paging_enabled() && !in_page_mapped(ctx, eip);
                     memcpy(rom_buf, phys + code_pa, page_remain);
                     uint32_t next_va = (eip | 0xFFF) + 1;
                     // A look-up only (peek_va): whether and when a trace is
@@ -1579,7 +1582,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // so the walk must not set A bits or fill the TLB.
                     uint32_t next_pa = paging_enabled() ? peek_va(next_va) : unpaged_alias(ctx, next_va);
                     if (next_pa != ~0u && next_pa < ram_size) {
-                        uint32_t extra = 15 - page_remain;
+                        const uint32_t extra = std::min(remap ? 15u : 15u - page_remain, ram_size - next_pa);
                         memcpy(rom_buf + page_remain, phys + next_pa, extra);
                         code_len = page_remain + extra;
                     } else {
