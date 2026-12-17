@@ -1729,10 +1729,13 @@ inline std::string hle_dump_threads(const XboxSystem& sys) {
 // after the thread of the last step), so a thread an interrupt's DPC
 // released preempts at the step boundary when its priority is higher.  The
 // thread of the last step runs on when it may (a GPU wait) and is still of
-// the highest priority.  A ready thread that has not run for about 4 s of
-// device time runs next (NT's balance set manager boosts such a thread),
-// and a blocked one is let retry its wait every ~50 ms, in case it waits
-// for something that is not seen here.  When no thread is ready, the turn
+// the highest priority.  A ready thread of lower priority waits as long as
+// threads of higher priority are ready: the Xbox kernel has no balance set
+// manager to boost a starved thread (nboxkrnl's and oxkrnl's schedulers
+// neither; Panzer Dragoon Orta's movie server, preempted by such a boost in
+// the middle of its ring buffer update, stopped on its own consistency
+// check).  A blocked thread is let retry its wait every ~50 ms, in case it
+// waits for something that is not seen here.  When no thread is ready, the turn
 // order of the last step stands (every thread retries; time advances).
 inline int hle_choose_thread(XboxSystem& sys) {
     const int n = (int)sys.threads.size();
@@ -1740,18 +1743,16 @@ inline int hle_choose_thread(XboxSystem& sys) {
     // A thread at DISPATCH_LEVEL or above is not preempted.
     if (sys.last_ran_raised && sys.last_ran >= 0 && sys.last_ran < n && sys.runnable(sys.last_ran))
         return sys.last_ran;
-    constexpr uint64_t STARVED_TICKS = 4 * 716'000, RETRY_TICKS = 50 * 716;
+    constexpr uint64_t RETRY_TICKS = 50 * 716;
     const uint64_t now = sys.hw->device_time;
-    int starved = -1;
+    int retry = -1;
     for (int i = 0; i < n; ++i) {
-        if (!sys.runnable(i)) continue;
-        const uint64_t idle = now - std::min(now, sys.threads[i].last_run);
-        const bool ready = hle_thread_ready(sys, i);
-        if (idle >= (ready ? STARVED_TICKS : RETRY_TICKS) &&
-            (starved < 0 || sys.threads[i].last_run < sys.threads[starved].last_run))
-            starved = i;
+        if (!sys.runnable(i) || hle_thread_ready(sys, i)) continue;
+        if (now - std::min(now, sys.threads[i].last_run) >= RETRY_TICKS &&
+            (retry < 0 || sys.threads[i].last_run < sys.threads[retry].last_run))
+            retry = i;
     }
-    if (starved >= 0) return starved;
+    if (retry >= 0) return retry;
     int top = -1;
     for (int i = 0; i < n; ++i)
         if (hle_thread_ready(sys, i)) top = std::max(top, hle_thread_priority(sys, i));
