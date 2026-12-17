@@ -1186,11 +1186,13 @@ struct Nv2aState {
                 continue;
             }
 
-            // CALL: bits[1:0]=10
-            // A pusher error stops GET at the command (see raise_pusher_error).
+            // CALL: bits[1:0]=10.  Its error and RETURN's as in nv2a_fetch.hpp:
+            // a CALL while one is active stores the return address and stops
+            // past it, a RETURN without one stops one word past it.
             if ((hdr & 3) == 2) {
-                if (subr & 1) { get -= 4; raise_pusher_error(1); goto fifo_done; }   // CALL_SUBR_ACTIVE
+                const bool in_call = (subr & 1) != 0;
                 subr = (get & 0x1FFFFFFC) | 1;
+                if (in_call) { raise_pusher_error(1); goto fifo_done; }   // CALL_SUBR_ACTIVE
                 get = hdr & 0xFFFFFFFCu;
                 diag_calls++;
                 continue;
@@ -1198,7 +1200,7 @@ struct Nv2aState {
 
             if (hdr == 0x00020000u) {
                 // RETURN: restore GET from saved address.
-                if (!(subr & 1)) { get -= 4; raise_pusher_error(3); goto fifo_done; }   // RET_SUBR_INACTIVE
+                if (!(subr & 1)) { get += 4; raise_pusher_error(3); goto fifo_done; }   // RET_SUBR_INACTIVE
                 get = subr & 0x1FFFFFFC;
                 subr = 0;
                 continue;

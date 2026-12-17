@@ -334,13 +334,21 @@ struct Nv2aStallScanner {
                     if (hdr == 0u) continue;                                              // NOP
                     if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; }  // OLD_JUMP
                     if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; continue; }               // JUMP
+                    // The subroutine errors (hardware, nxdk_low_level_nv2a_tests,
+                    // one record-only run each): a CALL while one is active
+                    // (CALL_SUBR_ACTIVE) stores its return address in
+                    // DMA_SUBROUTINE but does not jump, GET stays past it; a
+                    // RETURN without one (RET_SUBR_INACTIVE) leaves DMA_SUBROUTINE
+                    // and moves GET one more word on.
                     if ((hdr & 3u) == 2u) {                                               // CALL
-                        if ((subr & 1u) != 0u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (CALL_SUBR_ACTIVE)
-                        subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
+                        const bool in_call = (subr & 1u) != 0u;
+                        subr = (get & 0x1FFFFFFCu) | 1u;
+                        if (in_call) { if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
+                        get = hdr & 0xFFFFFFFCu;
                         continue;
                     }
                     if (hdr == 0x00020000u) {                                             // RETURN
-                        if ((subr & 1u) == 0u) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
+                        if ((subr & 1u) == 0u) { get += 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
                         get = subr & 0x1FFFFFFCu; subr = 0u;
                         continue;
                     }

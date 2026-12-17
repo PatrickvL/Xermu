@@ -145,9 +145,14 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
         p.tiles[i * 2 + 1] = nv.pfb_regs[(0x244 + i * 16) / 4];
     }
     {
-        // NV_DMA limit: instance + 4.
+        // NV_DMA limit: instance + 4.  The pusher fetches in 8-byte units
+        // and runs up to two words past the limit: it faults with GET at
+        // (limit & ~7) + 16 (hardware, nxdk_low_level_nv2a_tests DMA Limit:
+        // limits 0x3F, 0x40, 0x43 fault at words 18, 20, 20, the batch at
+        // DMA offset 0; other batch alignments untested).  The parsers fault
+        // at a GET above the last word they may fetch, kept here.
         uint32_t limit = nv.pramin_read32(((regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4) + 4);
-        p.dma_limit = limit ? limit : 0xFFFFFFFF;
+        p.dma_limit = limit == 0 || limit >= 0xFFFFFFF0u ? 0xFFFFFFFFu : (limit & ~7u) + 12u;
     }
     return p;
 }

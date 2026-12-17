@@ -2264,14 +2264,19 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                         gpu.data[CTL_S0_CALLS] += 1u;
                         // (Titles end a subroutine with a JUMP, RETURN not working on
                         // NV2A, and clear DMA_SUBROUTINE themselves before the next
-                        // CALL; nxbx raises the error too.)
-                        if ((subr & 1u) != 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_CALL_SUBR_ACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
-                        subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu;
+                        // CALL.)  A CALL while one is active stores its return
+                        // address but does not jump: GET stays past it (see
+                        // nv2a_fetch.hpp).
+                        bool in_call = (subr & 1u) != 0u;
+                        subr = (get & 0x1FFFFFFCu) | 1u;
+                        if (in_call) { if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_CALL_SUBR_ACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                        get = hdr & 0xFFFFFFFCu;
                         continue;
                     }
                     if (hdr == 0x00020000u) {                                     // RETURN
                         gpu.data[CTL_S0_RETURNS] += 1u;
-                        if ((subr & 1u) == 0u) { get -= 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_RET_SUBR_INACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
+                        // Without an active CALL: GET moves one more word on (see nv2a_fetch.hpp).
+                        if ((subr & 1u) == 0u) { get += 4u; if (stall != 2u) stall = 4u; gpu.data[CTL_DMA_ERROR] = DMA_ERROR_RET_SUBR_INACTIVE; gpu.data[CTL_ERROR] += 1u; break; }
                         get = subr & 0x1FFFFFFCu; subr = 0u;
                         continue;
                     }

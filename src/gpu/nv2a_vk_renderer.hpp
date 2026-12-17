@@ -233,7 +233,7 @@ struct PfifoControlBlock {
     uint32_t trap_pending;          // 2129
     uint32_t trap_addr;             // 2130
     uint32_t trap_data;             // 2131
-    uint32_t dma_limit;             // 2132 push buffer DMA object limit (CPU → GPU)
+    uint32_t dma_limit;             // 2132 the last push buffer word fetched (CPU → GPU)
     uint32_t immediate_count;       // 2133 immediate vertices in this batch
     // The batch's zeta (depth/stencil) surface, loaded into / stored from
     // the zeta render target around the draws when one of them depth or
@@ -1031,7 +1031,7 @@ struct Nv2aVkRenderer {
     struct PusherRegs {
         uint32_t dma_put = 0, dma_get = 0, dma_base = 0, subroutine = 0;
         uint32_t ramht = 0, pramin_base = 0;
-        uint32_t dma_limit = 0xFFFFFFFF;    // push buffer DMA object limit
+        uint32_t dma_limit = 0xFFFFFFFF;    // the last push buffer word the pusher fetches (see pusher_regs)
         uint32_t pgraph_surface = 0;        // NV_PGRAPH_SURFACE (in/out)
         // NV_PFB_TILE[8]: { base | valid (bit 0), limit } (2D operations stop
         // at a tile's end).
