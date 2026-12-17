@@ -1164,8 +1164,10 @@ add_executable(test_nv2a_regs src/tests/test_nv2a_regs.cpp)
 target_include_directories(test_nv2a_regs PRIVATE src)
 xermu_warnings(test_nv2a_regs)
 add_test(NAME nv2a_regs COMMAND test_nv2a_regs)
-add_test(NAME nv2a_regs_glsl COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -S comp
-         ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/nv2a_regs_check.comp.glsl -o ${CMAKE_CURRENT_BINARY_DIR}/nv2a_regs_check.spv)
+if(TARGET glslang-standalone)   # glslang is fetched with the frontend only
+    add_test(NAME nv2a_regs_glsl COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -S comp
+             ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/nv2a_regs_check.comp.glsl -o ${CMAKE_CURRENT_BINARY_DIR}/nv2a_regs_check.spv)
+endif()
 # The parser's method codes (gpu/shaders/nv2a_method_code.glsl) against their rules.
 add_executable(test_nv2a_method_code src/tests/test_nv2a_method_code.cpp)
 target_include_directories(test_nv2a_method_code PRIVATE src)
