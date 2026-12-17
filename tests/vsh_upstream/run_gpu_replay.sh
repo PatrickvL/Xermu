@@ -6,9 +6,9 @@
 # checks run on the GPU results. Every dword that differs from the C++ run is
 # reported. The device is the first compute device, or VSH_DEVICE=<index>.
 #
-# The GPU run takes the machine-wide GPU lock: XERMU_GPU_LOCK, or else
-# tools/gpu_lock.py of the Univers repo (~/Git/Univers). Without a lock tool the
-# script refuses to run.
+# The GPU run takes the GPU lock XERMU_GPU_LOCK names (a command run as
+# "$XERMU_GPU_LOCK -- <cmd>"), else none (a machine without other GPU users,
+# e.g. CI).
 # ---------------------------------------------------------------------------
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -21,12 +21,9 @@ tests="$build/test_vsh_upstream_exceptional"
 
 lock=()
 if [ -n "${XERMU_GPU_LOCK:-}" ]; then
-    lock=($XERMU_GPU_LOCK --label vsh-compare --)
-elif [ -f "$HOME/Git/Univers/tools/gpu_lock.py" ]; then
-    lock=(python3 "$HOME/Git/Univers/tools/gpu_lock.py" --label vsh-compare --)
+    lock=($XERMU_GPU_LOCK --)
 else
-    echo "no GPU lock tool: set XERMU_GPU_LOCK" >&2
-    exit 1
+    echo "run_gpu_replay: XERMU_GPU_LOCK unset, running without a GPU lock" >&2
 fi
 
 VSH_RECORD="$work/jobs.bin" "$tests" > "$work/record.log" 2>&1

@@ -130,7 +130,8 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
 // the product, then the sum.  Infinities, NaNs and denormals take the
 // IEEE path.  Anything times zero is zero, also infinity and NaN (D3D
 // vertex programs rely on it, e.g. 0 · inf lighting terms).
-float hw_mul1(float a, float b) {
+// The product for any operands, from the full 48-bit product.
+float hw_mul_wide(float a, float b) {
     if (a == 0.0f || b == 0.0f) return 0.0f;
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
@@ -149,6 +150,21 @@ float hw_mul1(float a, float b) {
     if (e >= 255) return uintBitsToFloat(sign | 0x7F7FFFFFu);
     if (e <= 0) return uintBitsToFloat(sign);
     return uintBitsToFloat(sign | (uint(e) << 23) | (m & 0x7FFFFFu));
+}
+float hw_mul1(float a, float b) {
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
+    uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
+    int e = int(ea + eb) - 127;   // the product's exponent is e or e + 1
+    if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253) return hw_mul_wide(a, b);
+    // Normal operands and product: a · b rounded to nearest is the
+    // truncated product or one unit above it, above when the exact
+    // product's low 32 bits fall short of the rounded mantissa's (shifted
+    // by s, 23 to 25: the product's 48 bits against the result's 24).
+    precise float p = a * b;
+    uint up = floatBitsToUint(p);
+    uint s = ((up >> 23) & 0xFFu) - uint(e) + 23u;
+    uint lo = ((ua & 0x7FFFFFu) | 0x800000u) * ((ub & 0x7FFFFFu) | 0x800000u);
+    return int(lo - (((up & 0x7FFFFFu) | 0x800000u) << s)) < 0 ? uintBitsToFloat(up - 1u) : p;
 }
 vec4 hw_mul(vec4 a, vec4 b) {
     return vec4(hw_mul1(a.x, b.x), hw_mul1(a.y, b.y), hw_mul1(a.z, b.z), hw_mul1(a.w, b.w));

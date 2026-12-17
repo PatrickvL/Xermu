@@ -619,7 +619,7 @@ alone could not see a title stall on the GPU pusher.  The full GPU check
 stays a capture under the GPU lock:
 
     python3 tools/gpu_lock.py -- build/xermu_capture --xkernel build/oxkrnl/xboxkrnl.exe \
-        --dvd Vertices.iso --capture-at 300     # Univers' gpu_lock; about 26 draws
+        --dvd Vertices.iso --capture-at 300     # under the machine's GPU lock; about 26 draws
 With the GPU pusher (xermu_capture --xkernel, step 600) Vertices,
 Matrices, Lights and Textures render as under HLE (50 frames against 55,
 same images up to animation phase).  Gamepad shows its controller page at

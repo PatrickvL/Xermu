@@ -470,6 +470,28 @@ int main() {
         check("scale by infinity", vec4(x.hw_scale3(vec3(0.0f, 1.0f, -2.0f), uintBitsToFloat(0x7F800000u)), 0.0f),
               vec4(0.0f, uintBitsToFloat(0x7F800000u), uintBitsToFloat(0xFF800000u), 0.0f));
     }
+    // MUL's rounded-product path equals the full 48-bit product, bit for bit: every exponent sum
+    // around the normal range's ends, mantissas near rounding ties, and random bits.
+    {
+        Xform x = make();
+        uint rng = 0x13579BDu, differ = 0, pairs = 0;
+        auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng; };
+        auto one = [&](uint ua, uint ub) {
+            const float a = uintBitsToFloat(ua), b = uintBitsToFloat(ub);
+            const uint got = floatBitsToUint(x.hw_mul1(a, b)), want = floatBitsToUint(x.hw_mul_wide(a, b));
+            if (got != want && differ++ < 8u) std::printf("FAIL mul %08X * %08X: %08X, want %08X\n", ua, ub, got, want);
+            pairs++;
+        };
+        for (uint ea = 1u; ea < 255u; ea++)
+            for (uint k = 0; k < 64u; k++) {
+                const uint eb = k < 8u ? 127u - ea + k - 4u : next() % 256u;   // sums near 0 and 254 too
+                const uint ma = k & 1u ? 0x7FFFFFu - (next() & 7u) : next() & 0x7FFFFFu;
+                one((next() & 0x80000000u) | ea << 23 | ma, (next() & 0x807FFFFFu) | (eb & 0xFFu) << 23);
+                one((next() & 0x80000000u) | ea << 23 | ma, (next() & 0x807FFFFFu) | ((381u - ea - k % 8u) & 0xFFu) << 23);
+            }
+        for (uint n = 0; n < 2000000u; n++) one(next(), next());
+        if (differ) { std::printf("FAIL mul: %u of %u pairs differ\n", differ, pairs); g_fail++; }
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }
