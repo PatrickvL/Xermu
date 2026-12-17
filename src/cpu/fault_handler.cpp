@@ -161,7 +161,7 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
         a.read  = (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0;
         a.write = (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
     }
-    if (a.size == 0 || a.size > sizeof(exec.ctx.bounce)) return nullptr;
+    if (a.size == 0 || a.size > GuestContext::BOUNCE_MAX) return nullptr;
 
     constexpr size_t CAP = 1024;  // resolve + instruction + commit, with their slow paths
     uint8_t* t = exec.cc.alloc_thunk(CAP);
@@ -204,7 +204,7 @@ static uint8_t* build_vwin_thunk(Executor& exec, const uint8_t* site, uint8_t re
         a.read  = (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0;
         a.write = (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
     }
-    if (a.size == 0 || a.size > sizeof(exec.ctx.bounce)) return nullptr;
+    if (a.size == 0 || a.size > GuestContext::BOUNCE_MAX) return nullptr;
 
     constexpr size_t CAP = 3072;   // lookup, resolve, instruction, commit, cold paths
     uint8_t* t = exec.cc.alloc_thunk(CAP);
@@ -255,6 +255,17 @@ static uint32_t store_bytes(uint64_t rip, uint32_t pa) {
     return n < room ? n : room;
 }
 
+// The trace code `rip` stands for: an instruction whose site was patched to
+// an MMIO thunk runs there, and the site stands for it.  Null for a thunk
+// address no site jumps to.
+static const uint8_t* trace_site(const Executor& exec, const uint8_t* rip) {
+    if (rip < exec.cc.thunk_base) return rip;
+    const auto& th = exec.mmio_thunks_;
+    auto it = std::upper_bound(th.begin(), th.end(), rip,
+                               [](const uint8_t* r, const auto& e) { return r < e.first; });
+    return it == th.begin() ? nullptr : std::prev(it)->second;
+}
+
 // The trace whose host code contains `rip` (see Executor::trace_at).
 static Trace* find_trace(Executor& exec, const uint8_t* rip) {
     return exec.trace_at(rip);
@@ -297,7 +308,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             for (uint32_t off = 0; off < st.size;) {
                 const unsigned n = st.size - off >= 4 ? 4 : st.size - off >= 2 ? 2 : 1;
                 uint32_t v = 0;
-                std::memcpy(&v, exec->ctx.bounce + off, n);
+                std::memcpy(&v, exec->ctx.bounce + exec->ctx.bounce_off + off, n);
                 exec->ctx.mmio->write(st.pa + off, v, n);
                 off += n;
             }
@@ -315,16 +326,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         if (!exec->cc.contains(rip))
             return Result::not_handled;
 
-        // A DIV [mem] whose site was patched to an MMIO thunk runs there:
-        // the site stands for it.
-        const uint8_t* at = rip;
-        if (rip >= exec->cc.thunk_base) {
-            const auto& th = exec->mmio_thunks_;
-            auto it = std::upper_bound(th.begin(), th.end(), rip,
-                                       [](const uint8_t* r, const auto& e) { return r < e.first; });
-            if (it == th.begin()) return Result::not_handled;
-            at = std::prev(it)->second;
-        }
+        const uint8_t* at = trace_site(*exec, rip);
+        if (!at) return Result::not_handled;
         Trace* t = find_trace(*exec, at);
         if (!t) return Result::not_handled;
 
@@ -389,15 +392,26 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         if (!exec->cc.contains(rip)) return Result::not_handled;
         ZydisDecodedInstruction insn;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        const Trace* t = find_trace(*exec, rip);
-        const uint32_t guest_eip = t ? t->guest_eip_at(rip) : ~0u;
+        const uint8_t* at = trace_site(*exec, rip);
+        const Trace* t = at ? find_trace(*exec, at) : nullptr;
+        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
+        // (A page-straddling store runs as a copy in the trace's cold code.)
+        const uint32_t guest_eip = !t ? ~0u : gctx->cold_store_eip ? gctx->cold_store_eip : t->guest_eip_at(at);
         if (guest_eip == ~0u || !decode_host(rip, insn, ops) || insn.meta.exception_class == ZYDIS_EXCEPTION_CLASS_NONE) {
             xlog::print(xlog::Level::error, "[fault] #GP in JIT code at RIP=%p - aborting\n", (void*)rip);
             xlog::flush();
             return Result::fatal;
         }
         count(CpuStats::FAULT_OTHER);
-        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
+        gctx->cold_store_eip = 0;
+        // The access faulted before it wrote: no bounce-buffer store to
+        // commit, no single-stepped MMIO access to finish.
+        gctx->bounce_pending = false;
+        gctx->bounce_split   = false;
+        if (exec->mmio_step_.pending) {
+            exec->mmio_step_.pending = false;
+            regs.rflags &= ~0x100ull;
+        }
         gctx->next_eip    = guest_eip;
         gctx->fault_code  = 13u << 16;   // #GP, error code 0
         gctx->stop_reason = StopReason::protection;
@@ -1055,17 +1069,18 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || m.mem.type != ZYDIS_MEMOP_TYPE_MEM) continue;
             const uint32_t size = m.size / 8;
             auto* gctx = &exec->ctx;
-            if (size == 0 || size > sizeof(gctx->bounce) || exec->mmio_step_.pending) break;
+            if (size == 0 || size > GuestContext::BOUNCE_MAX || exec->mmio_step_.pending) break;
+            uint8_t* const bounce = gctx->bounce_for(mmio_pa);
             if (m.actions & ZYDIS_OPERAND_ACTION_MASK_READ)
                 for (uint32_t off = 0; off < size;) {
                     const unsigned n = size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
                     const uint32_t v = mmio->read(mmio_pa + off, n);
-                    std::memcpy(gctx->bounce + off, &v, n);
+                    std::memcpy(bounce + off, &v, n);
                     off += n;
                 }
             exec->mmio_step_ = { true, (m.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0,
                                  mmio_pa, size, regs.gpr[14] };
-            const uint64_t buf = (uint64_t)(uintptr_t)gctx->bounce;
+            const uint64_t buf = (uint64_t)(uintptr_t)bounce;
             if (m.mem.base == ZYDIS_REGISTER_RSI) regs.gpr[6] = buf;
             else regs.gpr[14] = buf - regs.gpr[12];
             regs.rflags |= 0x100;  // TF: trap after this one instruction

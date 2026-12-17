@@ -244,14 +244,20 @@ struct alignas(16) GuestContext {
 
     // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
     // mem_resolve() fills it from MMIO before a read, mem_commit() writes it
-    // back after a write.
+    // back after a write.  The access sits at bounce + bounce_off, the guest
+    // address's offset in 16 bytes, so an alignment check (a misaligned
+    // MOVAPS's #GP) acts on it as on the guest address.
     bool      bounce_pending = false;  // a write to bounce_pa is outstanding
     bool      bounce_split   = false;  // straddles two physical pages:
     uint32_t  bounce_pa      = 0;      //   [bounce_pa, + split_at) and
     uint32_t  bounce_pa2     = 0;      //   [bounce_pa2, + size - split_at)
     uint32_t  bounce_split_at = 0;
     uint32_t  bounce_size    = 0;
-    alignas(16) uint8_t bounce[512];   // FXSAVE is the largest access
+    uint32_t  bounce_off     = 0;      // the access's offset in `bounce` (address & 15)
+    static constexpr uint32_t BOUNCE_MAX = 512;   // FXSAVE is the largest access
+    alignas(16) uint8_t bounce[BOUNCE_MAX + 16];
+    // The bounce buffer for an access at guest address `addr`.
+    uint8_t* bounce_for(uint32_t addr) { bounce_off = addr & 15u; return bounce + bounce_off; }
 
     // The link slot (rel32 address) of the static exit the last dispatch
     // left through, or nullptr (a dynamic or other exit).  Written by the
@@ -342,6 +348,9 @@ struct alignas(16) GuestContext {
     uint32_t  guest_vflags     = 0;
     // StopReason::protection: the vector (bits 23:16) and error code (15:0).
     uint32_t  fault_code       = 0;
+    // The guest EIP of the store a page-straddling cold stub runs a copy of
+    // (emit_cold_stubs), while it runs; 0 otherwise.  A #GP there takes it.
+    uint32_t  cold_store_eip   = 0;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);
@@ -405,7 +414,7 @@ inline constexpr int CTX_HOST_FPU      = (int)offsetof(GuestContext, host_fpu);
 #define CTX_ASM_GP_EDI      28
 #define CTX_ASM_EFLAGS      36
 #define CTX_ASM_FASTMEM_BASE 48
-#define CTX_ASM_JIT_BASE   2256
+#define CTX_ASM_JIT_BASE   2272
 #define CTX_ASM_GUEST_FPU  112
 #define CTX_ASM_HOST_FPU   624
 // In the FXSAVE images: MXCSR at +24, XMM0-7 at +160 (16 bytes each).

@@ -1322,7 +1322,7 @@ inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
         e.split_store_stub = -1;
         s.store_code.assign(e.buf + e.split_store_op, e.buf + op_end);
         s.store_resume = e.cur();
-        e.cold_reserve += s.store_code.size();
+        e.cold_reserve += s.store_code.size() + 2 * 11;   // and its two cold_store_eip stores
     }
 }
 
@@ -1361,7 +1361,10 @@ inline void emit_cold_stubs(Emitter& e) {
             continue;
         }
         assert(s.store_resume && "a paged store without emit_guest_access_done");
+        const int32_t eip_at = (int32_t)offsetof(GuestContext, cold_store_eip);
+        x64::mov_imm32(e, x64::mem(x64::R13, eip_at), s.fault_eip);
         e.copy(s.store_code.data(), s.store_code.size());
+        x64::mov_imm32(e, x64::mem(x64::R13, eip_at), 0);
         emit_save_flags(e);
         emit_save_all_gp(e);
         emit_ccall_arg0_ctx(e);

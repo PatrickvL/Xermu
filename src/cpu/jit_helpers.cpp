@@ -163,16 +163,17 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
         }
     }
 
-    if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
+    if (size > GuestContext::BOUNCE_MAX) size = GuestContext::BOUNCE_MAX;
     ctx->bounce_split   = false;
     ctx->bounce_pa      = pa;
     ctx->bounce_size    = size;
     ctx->bounce_pending = (access & MEM_ACCESS_WRITE) != 0;
+    uint8_t* const buf  = ctx->bounce_for(pa);
     if (access & MEM_ACCESS_READ)
-        mmio_copy_in(ctx, pa, ctx->bounce, size);
+        mmio_copy_in(ctx, pa, buf, size);
     // [R12 + R14] must land on the bounce buffer: R14 is the 64-bit
     // (wrapping) distance from fastmem_base.
-    return (uint64_t)(uintptr_t)ctx->bounce - ctx->fastmem_base;
+    return (uint64_t)(uintptr_t)buf - ctx->fastmem_base;
 }
 
 uint64_t mem_resolve_mmio(GuestContext* ctx, uint32_t pa, uint32_t access) {
@@ -194,17 +195,18 @@ void mem_commit(GuestContext* ctx) {
     if (ctx->bounce_split) {
         ctx->bounce_split = false;
         const uint32_t first = ctx->bounce_split_at;
-        phys_copy_out(ctx, ctx->bounce_pa,  ctx->bounce,         first);
-        phys_copy_out(ctx, ctx->bounce_pa2, ctx->bounce + first, ctx->bounce_size - first);
+        const uint8_t* buf = ctx->bounce + ctx->bounce_off;
+        phys_copy_out(ctx, ctx->bounce_pa,  buf,         first);
+        phys_copy_out(ctx, ctx->bounce_pa2, buf + first, ctx->bounce_size - first);
         return;
     }
-    mmio_copy_out(ctx, ctx->bounce_pa, ctx->bounce, ctx->bounce_size);
+    mmio_copy_out(ctx, ctx->bounce_pa, ctx->bounce + ctx->bounce_off, ctx->bounce_size);
 }
 
 uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
     const bool write = (access & MEM_ACCESS_WRITE) != 0;
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
-    if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
+    if (size > GuestContext::BOUNCE_MAX) size = GuestContext::BOUNCE_MAX;
     const uint32_t first = GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1));
     if (ctx->stats) ctx->stats->add(CpuStats::SPLIT_ACCESS);
 
@@ -223,11 +225,12 @@ uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
     ctx->bounce_split_at = first;
     ctx->bounce_size     = size;
     ctx->bounce_pending  = write;
+    uint8_t* const buf   = ctx->bounce_for(va);
     if (access & MEM_ACCESS_READ) {
-        phys_copy_in(ctx, pa1, ctx->bounce,         first);
-        phys_copy_in(ctx, pa2, ctx->bounce + first, size - first);
+        phys_copy_in(ctx, pa1, buf,         first);
+        phys_copy_in(ctx, pa2, buf + first, size - first);
     }
-    return (uint64_t)(uintptr_t)ctx->bounce - ctx->fastmem_base;
+    return (uint64_t)(uintptr_t)buf - ctx->fastmem_base;
 }
 
 // VA→PA page-table walk called from JIT code when paging is enabled.
