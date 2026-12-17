@@ -1363,6 +1363,10 @@ float frag_rw() {
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
+// The polygon offset's resolution in Z16 units: one 24-bit depth unit
+// (fitted to W_buffering ZBuf16D_FloorQuad_V0_ZB*_ZS1, see fragment_depth()).
+const float ZOFFSET_STEPS_PER_Z16 = 256.0;
+
 uint fragment_depth(uint kind, uint control0) {
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float z = (control0 & 0x10000u) != 0u ? 1.0 / frag_rw()
@@ -1374,8 +1378,18 @@ uint fragment_depth(uint kind, uint control0) {
     float limit = kind == 1u ? 65535.0 : 16777215.0;
     // Exact depth: the reference's integer part plus the floored small
     // remainder (see the vertex shader), unless clamped or w-buffered.
+    // The polygon offset is floored to a whole 24-bit depth unit before it
+    // is added, not carried into the depth's fraction (W_buffering
+    // ZBuf24D_FloorQuad / RoofQuad / WallQuad _V1_ZB0_ZS1: slope 486.497 x
+    // 16 = 7783.96 adds 7783 to every sample, where floor(z + offset) gave
+    // 7784 on every other one; ZBuf24D_FloorQuad_V0_ZS1 adds 8559 to every
+    // sample).  Z16 keeps 8 fraction bits of it, 1/256 of a Z16 unit
+    // (ZBuf16D_FloorQuad_V0_ZB*_ZS1: 33 and 34 alternate).  (With
+    // w-buffering the offset is not one whole number per triangle: there it
+    // stays as it was.)
     if (v_zok != 0.0 && !g_zclamped && (control0 & 0x10000u) == 0u) {
-        int zi = int(v_zhi) + int(floor(v_zlo + g_zoffset));
+        float q = kind == 1u ? ZOFFSET_STEPS_PER_Z16 : 1.0;
+        int zi = int(v_zhi) + int(floor(v_zlo + floor(g_zoffset * q) / q));
         return uint(clamp(zi, 0, int(limit)));
     }
     return uint(clamp(z, 0.0, limit));
