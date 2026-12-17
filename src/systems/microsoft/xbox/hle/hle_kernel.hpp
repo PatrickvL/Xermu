@@ -1145,7 +1145,9 @@ struct XbeHeap {
     // waits, so a thread that waited on it with another lost every vblank
     // the first one woke for (Kabuki Warriors).  Mutants, queues and waits
     // for all objects still complete on their next pass.
-    void satisfy_waiters(uint8_t* ram, uint32_t ram_size, uint32_t key) {
+    // `increment`: the signal's priority increment, the waiter's boost
+    // (unwait_increment).
+    void satisfy_waiters(uint8_t* ram, uint32_t ram_size, uint32_t key, int32_t increment = 0) {
         if (waiting_on.empty() || !key || key + 8 > ram_size) return;
         const uint8_t type = ram[key];
         using namespace xboxkrnl::object_type;
@@ -1158,6 +1160,7 @@ struct XbeHeap {
             if (state <= 0) break;
             if (waiting_all.count(fs) || pulsed.count(fs)) continue;
             pulsed[fs] = key;
+            set_unwait_increment(fs, increment);
             readied.push_back(fs);
             sync_progress = true;
             if (type == EVENT_SYNCHRONIZATION || type == TIMER_SYNCHRONIZATION) state = 0;
@@ -1200,6 +1203,15 @@ struct XbeHeap {
     // looked: a thread that readies one of higher priority than its own
     // loses the processor at once, as NT's KiReadyThread preempts.
     std::vector<uint32_t> readied;
+    // Per thread (FS base) a signal satisfied the wait of: the priority
+    // increment it passed (KeSetEvent's, NtSetEvent's +1), which boosts the
+    // thread to base + increment when its wait completes (KiUnwaitThread;
+    // see bootstrap.hpp, hle_charge_quantum).  None for a timer.
+    std::unordered_map<uint32_t, int32_t> unwait_increment;
+    void set_unwait_increment(uint32_t fs, int32_t increment) {
+        if (increment > 0) unwait_increment[fs] = increment;
+        else if (!unwait_increment.empty()) unwait_increment.erase(fs);
+    }
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
     // The DVD tray as HalReadSMCTrayState reports it (nboxkrnl's
     // HalpTrayState / HalpTrayStateChangeCount): TRAY_UNKNOWN until read
@@ -2175,6 +2187,7 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
+        unwait_increment.clear();
         av_saved_data = 0;
         tray_state = TRAY_UNKNOWN;
         tray_changes = 0;
@@ -3313,9 +3326,9 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // A thread (not a DPC) below DISPATCH_LEVEL that readies a waiting
     // thread stops after this call: run_step lets the scheduler choose
     // (it keeps the processor unless that thread's priority is higher).
-    auto wake = [&](uint32_t obj) {
+    auto wake = [&](uint32_t obj, int32_t increment = 0) {
         const size_t before = heap->readied.size();
-        heap->satisfy_waiters(exec.phys, exec.ram_size, obj_key(obj));
+        heap->satisfy_waiters(exec.phys, exec.ram_size, obj_key(obj), increment);
         if (heap->readied.size() > before && !heap->in_dispatch && hle_irql(exec, exec.ctx.fs_base) < 2)
             exec.ctx.halted = true;
     };
@@ -3407,16 +3420,22 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // KePulseEvent / NtPulseEvent: release the threads waiting on the event
     // now (one for a synchronization event), then leave it not signaled.
     // Returns the previous state.
-    auto pulse_event = [&](uint32_t obj) {
+    // The threads it releases are readied as by a set (wake).
+    auto pulse_event = [&](uint32_t obj, int32_t increment) {
         const int32_t prev = signal(obj);
         if (prev <= 0) {
             const uint32_t key = obj_key(obj);
             const bool one = type_of(obj) == EVENT_SYNCHRONIZATION;
+            const size_t before = heap->readied.size();
             for (uint32_t fs : heap->waiters_of(key)) {   // the oldest wait first
                 heap->pulsed[fs] = key;
+                heap->set_unwait_increment(fs, increment);
+                heap->readied.push_back(fs);
                 heap->sync_progress = true;
                 if (one) break;
             }
+            if (heap->readied.size() > before && !heap->in_dispatch && hle_irql(exec, exec.ctx.fs_base) < 2)
+                exec.ctx.halted = true;
         }
         set_sig(obj, 0);
         return prev;
@@ -3589,11 +3608,11 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         int32_t prev = signal(arg(0));
         set_sig(arg(0), 1);
         heap->sync_progress = true;
-        wake(arg(0));
+        wake(arg(0), (int32_t)arg(1));
         return finish((uint32_t)prev, 3);
     }
     case ORD_KePulseEvent:          // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
-        return finish((uint32_t)pulse_event(arg(0)), 3);
+        return finish((uint32_t)pulse_event(arg(0), (int32_t)arg(1)), 3);
     case ORD_KeResetEvent: {        // LONG (PRKEVENT)
         int32_t prev = signal(arg(0));
         set_sig(arg(0), 0);
@@ -3607,7 +3626,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if ((int64_t)prev + adj > limit || (int64_t)prev + adj < prev) return raise_status(X_STATUS_SEMAPHORE_LIMIT_EXCEEDED, 4);
         set_sig(arg(0), prev + (int32_t)arg(2));
         heap->sync_progress = true;
-        wake(arg(0));
+        wake(arg(0), (int32_t)arg(1));
         return finish((uint32_t)prev, 4);
     }
     case ORD_KeReleaseMutant: {     // LONG (PRKMUTANT, KPRIORITY, BOOLEAN Abandoned, BOOLEAN Wait)
@@ -3681,13 +3700,13 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t obj = object_of(arg(0));
         if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
         if (ordinal == ORD_NtPulseEvent) {
-            mem.wr32(arg(1), (uint32_t)pulse_event(obj));
+            mem.wr32(arg(1), (uint32_t)pulse_event(obj, 1));   // NT's EVENT_INCREMENT (not measured)
             return finish(0, 2);
         }
         mem.wr32(arg(1), (uint32_t)signal(obj));
         set_sig(obj, 1);
         heap->sync_progress = true;
-        wake(obj);
+        wake(obj, 1);   // EVENT_INCREMENT: measured +1 on the Complex 4627 kernel under Xermu
         return finish(0, 2);
     }
     case ORD_NtClearEvent: {        // (HANDLE)
@@ -3704,7 +3723,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         set_sig(obj, prev + (int32_t)arg(1));
         mem.wr32(arg(2), (uint32_t)prev);
         heap->sync_progress = true;
-        wake(obj);
+        wake(obj, 1);   // NT's SEMAPHORE_INCREMENT (not measured)
         return finish(0, 3);
     }
     case ORD_NtReleaseMutant: {     // (HANDLE, PLONG PreviousCount)
