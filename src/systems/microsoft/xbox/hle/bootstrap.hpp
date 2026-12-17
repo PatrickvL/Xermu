@@ -1654,6 +1654,19 @@ inline int hle_thread_priority(const XboxSystem& sys, int i) {
     return xbe::hle_priority_of(sys.hle_heap, hle_priority_key(sys, i)).priority;
 }
 
+// Thread `i`'s current priority (`key`: hle_priority_key's) set to `prio`,
+// as KeSetPriorityThread sets it (at the base: no entry, the priority then
+// moves with the base), and its KTHREADs' priority fields.
+inline void hle_set_thread_priority(XboxSystem& sys, int i, uint32_t key, int prio) {
+    auto& heap = sys.hle_heap;
+    if (prio == xbe::hle_priority_of(heap, key).base) heap.thread_abs_priority.erase(key);
+    else heap.thread_abs_priority[key] = (uint32_t)prio;
+    const uint32_t fs = sys.threads[i].fs_base, fs_pa = xbe::hle_ram_pa(sys.exec->ctx, fs + xboxkrnl::kpcr::CURRENT_THREAD);
+    uint32_t kthread = 0;
+    if (fs && fs_pa + 4 <= sys.exec->ram_size) memcpy(&kthread, sys.exec->phys + fs_pa, 4);
+    if (kthread) xbe::hle_store_thread_priority(*sys.exec, heap, kthread, key);
+}
+
 // Thread `i`'s quantum after a step that ran `ran` device ticks and
 // completed `waits` waits, as NT's: 20 ms of running (ThreadQuantum 60,
 // three per 1 ms clock tick), less 3 ms per wait (KiUnwaitThread,
@@ -1661,16 +1674,22 @@ inline int hle_thread_priority(const XboxSystem& sys, int i) {
 // priority or a time-critical base.  Returns whether it ended (a fresh one
 // then starts).  Measured on the Complex 4627 kernel under Xermu: 20 ms
 // slices in turn among equal priorities.
+// At its end a priority above the base, below the real-time ones,
+// decays one level (NT's KiQuantumEnd): measured on the Complex 4627
+// kernel, a KeSetPriorityThread raise from 8 to 12 went 12, 11, 10, 9, 8,
+// a level per quantum.
 inline bool hle_charge_quantum(XboxSystem& sys, int i, uint64_t ran, uint32_t waits) {
     ThreadSlot& t = sys.threads[i];
+    const uint32_t key = hle_priority_key(sys, i);
+    const xbe::HlePriority p = xbe::hle_priority_of(sys.hle_heap, key);
     if (waits) {
-        const xbe::HlePriority p = xbe::hle_priority_of(sys.hle_heap, hle_priority_key(sys, i));
         if (p.priority >= 16 || p.base >= 14) t.quantum = HLE_QUANTUM_TICKS;
         else t.quantum -= (int64_t)waits * HLE_WAIT_QUANTUM_TICKS;
     }
     t.quantum -= (int64_t)ran;
     if (t.quantum > 0) return false;
     t.quantum = HLE_QUANTUM_TICKS;
+    if (key && p.priority < 16 && p.priority > p.base) hle_set_thread_priority(sys, i, key, p.priority - 1);
     return true;
 }
 
