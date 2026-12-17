@@ -4014,6 +4014,9 @@ constexpr uint32_t ALERTED = 0x2D, SATURATION = 0x31, PRIORITY = 0x32, APC_STATE
 // it; XAPI's GetCurrentThreadId reads it from KPCR.PrcbData.CurrentThread.
 constexpr uint32_t UNIQUE_THREAD = 0x12C;
 }
+// The KTHREAD a thread's KPCR names (KPCR.PrcbData.CurrentThread), in the
+// KPCR's second page (setup_kpcr).
+constexpr uint32_t HLE_KPCR_KTHREAD = 0x1000;
 inline void init_kthread_fields(Executor& exec, uint32_t kthread);   // below
 
 // Run the thread notify routines (PsSetCreateThreadNotifyRoutine) with
@@ -4068,6 +4071,16 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
         ke_initialize_dispatcher_header(exec, obj, xboxkrnl::object_type::THREAD,
                                         xboxkrnl::dispatcher_header::BYTES / 4, 0);
         init_kthread_fields(exec, obj);
+        // A new thread starts at its process's priority: entries an ended
+        // thread left at the address of this object or of the KTHREAD in
+        // this KPCR go (the scheduler and KeSetPriorityThread /
+        // KeSetBasePriorityThread / KeQueryBasePriorityThread read them).
+        for (const uint32_t k : {obj, t.fs + HLE_KPCR_KTHREAD}) {
+            const uint32_t pa = hle_ram_pa(exec.ctx, k);
+            heap.thread_priority.erase(pa);
+            heap.thread_abs_priority.erase(pa);
+            heap.thread_disable_boost.erase(pa);
+        }
         heap.ref_object(obj);
         t.handle = heap.add_object_handle(obj);
         heap.thread_objects[t.handle] = obj;
@@ -4109,7 +4122,7 @@ inline void init_kthread_fields(Executor& exec, uint32_t kthread) {
 // setup_kpcr — initialise a minimal KPCR + KTHREAD at the given FS base.
 // ---------------------------------------------------------------------------
 inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
-    uint32_t kthread_base = fs_base + 0x1000;
+    uint32_t kthread_base = fs_base + HLE_KPCR_KTHREAD;
     memset(gptr(exec, fs_base), 0, 0x2000);
 
     namespace kpcr = xboxkrnl::kpcr;
@@ -4164,7 +4177,7 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
     setup_kpcr(exec, fs_base, tib_stack_base);
     memset(gptr(exec, tls_data), 0, stack_top - tls_data);
 
-    uint32_t kthread = fs_base + 0x1000;
+    uint32_t kthread = fs_base + HLE_KPCR_KTHREAD;
     uint32_t stack_limit = stack_top - stack_size;
     memcpy(gptr(exec, fs_base) + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
     memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
@@ -4201,7 +4214,7 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     // ids CreateThread gave it to choose its render thread's memory arena.
     // With every id 0 it fell back to malloc for 4.9 MB, which failed, and
     // it stayed on its LOADING screen.
-    guest_mem(exec).wr32(fs + 0x1000 + kth::UNIQUE_THREAD, t.handle);
+    guest_mem(exec).wr32(fs + HLE_KPCR_KTHREAD + kth::UNIQUE_THREAD, t.handle);
     auto push = [&](uint32_t v) {
         esp -= 4;
         gwrite(exec, esp, &v, 4);
