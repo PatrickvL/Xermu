@@ -1455,6 +1455,12 @@ struct Nv2aState {
         return pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
     }
 
+    // RAMFC's offset in instance memory: NV_PFIFO_RAMFC bits 8:2 are
+    // address bits 16:10 (envytools nv4_pfifo.xml, NV10 and later).  The
+    // 4627 kernel's value gives 0x11000, past the first 64 KB of PRAMIN,
+    // which the top-down layout puts on the kernel's PFN database.
+    uint32_t ramfc_base() const { return (pfifo_regs[pfifo::RAMFC / 4] & 0x1FCu) << 8; }
+
     // Publish the pusher's GET position: CACHE1_DMA_GET, the RAMFC copy in
     // instance memory (the hardware pusher writes it back too) and the
     // CACHE1 idle status.
@@ -1463,10 +1469,8 @@ struct Nv2aState {
         fifo_get_valid = true;
         pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = get;
         if (pramin_ram) {
-            uint32_t ramfc_reg = pfifo_regs[pfifo::RAMFC / 4];
-            uint32_t ramfc_base = ((ramfc_reg >> 12) & 0x1FFF) << 4;
             uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
-            uint32_t ctx_off = ramfc_base + channel * 64;
+            uint32_t ctx_off = ramfc_base() + channel * 64;
             if (uint8_t* p = pramin_ptr(ctx_off + 4)) memcpy(p, &get, 4);   // +4 = GET in the RAMFC entry
         }
         pfifo_regs[pfifo::CACHE1_STATUS / 4] =
@@ -1789,10 +1793,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
                                   !nv->cache1_pointers_written;
         if (r == pfifo::CACHE1_PUSH1) nv->cache1_pointers_written = false;
         if (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1) && cache1_empty)) {
-            // Read RAMFC base from NV_PFIFO_RAMFC register.
-            // bits[24:12] = PRAMIN base address >> 4 (in 16-byte units on NV2A)
-            uint32_t ramfc_reg = nv->pfifo_regs[0x0214 / 4]; // PFIFO offset 0x0214
-            uint32_t ramfc_base = ((ramfc_reg >> 12) & 0x1FFF) << 4;  // byte offset in PRAMIN
+            uint32_t ramfc_reg = nv->pfifo_regs[pfifo::RAMFC / 4];
+            uint32_t ramfc_base = nv->ramfc_base();
             uint32_t channel = nv->pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
             // NV2A: 64 bytes per channel context in RAMFC
             uint32_t ctx_off = ramfc_base + channel * 64;
