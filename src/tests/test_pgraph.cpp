@@ -445,7 +445,7 @@ int main() {
     {
         auto nv_owner = std::make_unique<Nv2aState>();
         Nv2aState& nv = *nv_owner;
-        const uint32_t ramfc_reg = 0x00890110, ctx = 0x8900;   // channel 0's RAMFC entry
+        const uint32_t ramfc_reg = 0x00890110, ctx = 0x11000;   // channel 0's RAMFC entry (bits 8:2)
         const uint32_t stale_put = 0x037EC7C8, stale_get = 0x037EC000;
         memcpy(nv.pramin + ctx + 0, &stale_put, 4);
         memcpy(nv.pramin + ctx + 4, &stale_get, 4);
