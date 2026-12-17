@@ -50,6 +50,7 @@ using chip::ChipInfo;
 using chip::Cx25871;
 // chip/storage/ata/drive_mechanics.hpp
 using chip::DvdMechanics;
+using chip::HddMechanics;
 using chip::ExtentCache;
 // chip/video/tv_encoder/tv_encoder_traits.hpp
 using chip::Fs454;

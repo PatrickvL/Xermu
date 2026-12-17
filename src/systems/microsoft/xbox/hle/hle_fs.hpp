@@ -1134,6 +1134,23 @@ public:
     // as for the same folder in an archive or in the DVD drive: an
     // estimate, the original disc's layout is not known.  False: not a
     // read of the title media, or nothing to read.
+    // A synchronous unbuffered read of a hard disk file (drive timing): its
+    // sectors, at a stand-in position on the disk (the host folder keeps no
+    // sector layout: each file gets a fixed place from its path's hash, its
+    // data contiguous from there).
+    struct HddExtent { uint32_t lba = 0, count = 0; };
+    static constexpr uint32_t HDD_STAND_IN_SECTORS = 15'633'072;   // an 8 GB disk
+    bool hdd_extent(uint32_t handle, int64_t offset, uint32_t length, HddExtent& e) {
+        Handle* h = get(handle);
+        if (!h || h->device < 0 || devices_[h->device].partition < 1 || h->dir || h->volume || !length) return false;
+        if (!h->unbuffered || !h->synchronous) return false;
+        const uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
+        uint32_t hash = 2166136261u;   // FNV-1a
+        for (const char c : h->host) hash = (hash ^ (uint8_t)c) * 16777619u;
+        e.lba = (uint32_t)((hash % (HDD_STAND_IN_SECTORS / 2) + pos / 512) % HDD_STAND_IN_SECTORS);
+        e.count = (uint32_t)((pos % 512 + length + 511) / 512);
+        return true;
+    }
     struct DvdExtent { uint64_t disc_offset = 0; uint32_t length = 0; bool unbuffered = false, synchronous = true; };
     bool dvd_extent(uint32_t handle, int64_t offset, uint32_t length, DvdExtent& e) {
         Handle* h = get(handle);

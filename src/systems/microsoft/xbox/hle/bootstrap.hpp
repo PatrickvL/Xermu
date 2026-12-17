@@ -1122,6 +1122,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Accurate IDE timing: the title media's reads take the DVD drive's
     // time, on the IDE device's model of the drive (drive_mechanics.hpp).
     sys.hle_heap.dvd_mech = nullptr;
+    sys.hle_heap.hdd_mech = sys.hw->ide.hdd.mech_model ? &sys.hw->ide.hdd.hdd_mech : nullptr;   // the hard disk's likewise
     if (sys.hw->ide.dvd.mech_model) {
         sys.hw->ide.dvd.dvd_mech.xbox_disc = true;   // the title media: an Xbox disc's game partition
         sys.hle_heap.dvd_mech = &sys.hw->ide.dvd.dvd_mech;
@@ -2160,7 +2161,10 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     const uint64_t step_start_time = sys.hw->device_time;
     const bool was_blocked = sys.waiting.count(sys.exec->ctx.fs_base) != 0;
     if (was_blocked) hle_apply_unwait_boost(sys, cur);
-    sys.run_end_at = sys.threads.size() > 1 ? step_start_time + (uint64_t)std::max<int64_t>(sys.threads[cur].quantum, 1) : ~0ull;
+    // (or a read of a drive completes: its reader may preempt)
+    sys.run_end_at = sys.threads.size() > 1 ? std::min(step_start_time + (uint64_t)std::max<int64_t>(sys.threads[cur].quantum, 1),
+                                                       sys.hle_heap.next_read_ready(step_start_time))
+                                            : ~0ull;
     const RunExit ran_to = sys.exec->run(sys.exec->ctx.eip, max_steps);
     sys.run_end_at = ~0ull;
     // A thread that yielded in a kernel call (a zero sleep, NtYieldExecution)

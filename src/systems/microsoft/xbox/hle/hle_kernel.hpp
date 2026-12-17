@@ -1421,6 +1421,7 @@ struct XbeHeap {
     // The DVD drive's model: the IDE device's own (one drive for both
     // kernels); null with instant IDE timing, when reads take no time.
     systems::xbox::DvdMechanics* dvd_mech = nullptr;
+    systems::xbox::HddMechanics* hdd_mech = nullptr;   // the hard disk's (hle_fs.hpp, hdd_extent)
     // The file system cache's pages of the title media (4 KB page numbers
     // from the XDVDFS partition's start), the most recently used last; at
     // most fsc_cache_pages of them.
@@ -2521,18 +2522,38 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             set_iosb(iosb, io::ST_PENDING, 0);
             return finish(io::ST_PENDING, 8);
         };
-        if (is_read && heap->dvd_mech && heap->device_clock && (!len || gok(exec, buf, len))) {
+        if (is_read && (heap->dvd_mech || heap->hdd_mech) && heap->device_clock && (!len || gok(exec, buf, len))) {
             // Drive timing: a synchronous read of the title media waits for
             // the drive (the call retries, as a wait does, until the data is
-            // in); an asynchronous one pends until it is.
+            // in); an asynchronous one pends until it is.  A synchronous
+            // unbuffered read of the hard disk waits for the disk; its
+            // completion boosts the thread by 1 (IO_DISK_INCREMENT).
+            // Measured on the Complex 4627 kernel under Xermu: 16 such reads
+            // of 64 KB took about 2 ms each, an equal-priority thread ran
+            // meanwhile, and the reader read priority 9 (base 8) after most.
             const uint64_t now = *heap->device_clock;
             auto pend = heap->io_ready_at.find(fsb);
             if (pend == heap->io_ready_at.end()) {
                 HleFs::DvdExtent ext;
-                if (fs.dvd_extent(handle, off, len, ext)) {
+                HleFs::HddExtent hx;
+                if (heap->dvd_mech && fs.dvd_extent(handle, off, len, ext)) {
                     const uint64_t ready = hle_dvd_drive_ready(*heap, ext, now);
                     if (!ext.synchronous) return pend_read(ready);
                     if (ready > now) pend = heap->io_ready_at.emplace(fsb, ready).first;
+                } else if (heap->hdd_mech && fs.hdd_extent(handle, off, len, hx)) {
+                    // The bus time, or the media's pace when slower, as the
+                    // IDE device times a DMA read (ata_device.hpp): Ultra
+                    // DMA mode 2, 60 ns a word (io_timing.hpp; the Complex
+                    // 4627 kernel's reads took that, 1984 us per 64 KB).
+                    constexpr uint64_t UDMA2_WORD_NS = 60;
+                    const uint64_t bus = ((uint64_t)hx.count * 256 * UDMA2_WORD_NS * systems::xbox::DEVICE_TICKS_PER_SECOND +
+                                          999'999'999) / 1'000'000'000;
+                    const uint64_t ready =
+                        now + std::max(bus, heap->hdd_mech->read_ticks(hx.lba, hx.count, HleFs::HDD_STAND_IN_SECTORS));
+                    if (ready > now) {
+                        pend = heap->io_ready_at.emplace(fsb, ready).first;
+                        heap->set_unwait_increment(fsb, 1);
+                    }
                 }
             }
             if (pend != heap->io_ready_at.end()) {
@@ -2543,6 +2564,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                     return true;
                 }
                 heap->io_ready_at.erase(pend);
+                ++heap->waits_done;   // (the thread waited for the drive)
             }
         }
         // An asynchronous unbuffered read of any other file (the hard disk):
