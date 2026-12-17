@@ -20,6 +20,7 @@ namespace fault {
 enum class Kind {
     divide_error,         // #DE from a native DIV/IDIV
     illegal_instruction,  // #UD
+    general_protection,   // #GP from a guest SSE instruction (a misaligned 16-byte operand)
     access_violation,     // page fault (MMIO, SMC write-protect, …)
     single_step,          // trap after an MMIO instruction run on the bounce buffer
 };

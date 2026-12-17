@@ -41,7 +41,7 @@
 #  endif
 #  include <unistd.h>
 #  ifdef __FreeBSD__
-#    include <machine/trap.h>   // T_PAGEFLT
+#    include <machine/trap.h>   // T_PAGEFLT, T_PROTFLT
 #  endif
 #endif
 
@@ -375,6 +375,34 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
                 (void*)rip);
         return Result::not_handled;
+    }
+
+    // -----------------------------------------------------------------------
+    // #GP from a guest SSE instruction in a trace: a 16-byte memory operand
+    // that is not 16-byte aligned (MOVAPS, or a legacy-SSE operand).  Guest
+    // addresses keep their alignment in the host windows (4 GB-aligned base,
+    // page-granular mappings), so the host faults exactly where the guest
+    // CPU would: the guest gets #GP(0) at that instruction.
+    // -----------------------------------------------------------------------
+    if (info.kind == Kind::general_protection) {
+        auto rip = (uint8_t*)(uintptr_t)regs.rip;
+        if (!exec->cc.contains(rip)) return Result::not_handled;
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        const Trace* t = find_trace(*exec, rip);
+        const uint32_t guest_eip = t ? t->guest_eip_at(rip) : ~0u;
+        if (guest_eip == ~0u || !decode_host(rip, insn, ops) || insn.meta.exception_class == ZYDIS_EXCEPTION_CLASS_NONE) {
+            xlog::print(xlog::Level::error, "[fault] #GP in JIT code at RIP=%p - aborting\n", (void*)rip);
+            xlog::flush();
+            return Result::fatal;
+        }
+        count(CpuStats::FAULT_OTHER);
+        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
+        gctx->next_eip    = guest_eip;
+        gctx->fault_code  = 13u << 16;   // #GP, error code 0
+        gctx->stop_reason = StopReason::protection;
+        regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
+        return Result::resume;
     }
 
     // Only access violations remain.
@@ -1209,7 +1237,12 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
         info.kind = Kind::single_step;
         break;
     case EXCEPTION_ACCESS_VIOLATION:
-        // ExceptionInformation[0]: 0 = read, 1 = write, 8 = DEP
+        // ExceptionInformation[0]: 0 = read, 1 = write, 8 = DEP; a #GP
+        // (no faulting address) reports address ~0.
+        if (rec->ExceptionInformation[1] == ~(ULONG_PTR)0) {
+            info.kind = Kind::general_protection;
+            break;
+        }
         info.address  = (uintptr_t)rec->ExceptionInformation[1];
         info.is_write = rec->ExceptionInformation[0] == 1;
         break;
@@ -1267,6 +1300,13 @@ constexpr int k_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP };
 constexpr int k_signal_count = sizeof(k_signals) / sizeof(k_signals[0]);
 struct sigaction g_previous[k_signal_count];
 bool g_installed = false;
+
+// The trap number of a #GP in the signal context.
+#  ifdef __FreeBSD__
+constexpr int k_trap_gp = T_PROTFLT;
+#  else
+constexpr int k_trap_gp = 13;
+#  endif
 
 // The interrupted thread's registers in the signal context, by x86-64
 // register number, plus RIP, RFLAGS and the exception's vector and error
@@ -1371,6 +1411,10 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
         info.kind = Kind::single_step;
         break;
     default:  // SIGSEGV, SIGBUS (FreeBSD reports some protection faults as SIGBUS)
+        if (ctx.trapno == k_trap_gp) {
+            info.kind = Kind::general_protection;
+            break;
+        }
         info.address  = (uintptr_t)si->si_addr;
         info.is_write = (ctx.err & 2) != 0;  // page-fault error code W bit
         break;
