@@ -1276,7 +1276,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // Polling loops (see poll_fast_forward): the state at the last poll of
     // a candidate loop, and what the dispatches since then were.
     struct PollState {
-        uint32_t gp[8], eflags, epoch;
+        uint32_t gp[8], eflags, epoch, tick_epoch;
         bool     vif;
         uint64_t steps;
         uint32_t ticks;
@@ -1291,11 +1291,22 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool      have_prev = false;  // the previous iteration's shape
         uint64_t  prev_seq = 0, prev_dsteps = 0;
         uint32_t  prev_dticks = 0;
+        // The last skip: where it left the loop, and the proven iteration's
+        // steps, ticks and instructions (poll_path_).
+        bool      skip_valid = false;
+        PollState skip_at{};
+        uint64_t  skip_dsteps = 0, skip_path = 0;
+        uint32_t  skip_dticks = 0;
     } poll;
     // Anchors: an IN of a pure port (add_pure_io_read), or a CLI / STI,
     // the latter only under a guest kernel (an HLE kernel has no idle loop
     // of its own, and its titles keep the stops free of the check).
     const bool poll_ff = spin_fast_forward && poll_fast_forward && (!pure_io_.empty() || !hle_handler);
+    // The registers, flags, IF and the spin heuristics' state.
+    auto same_poll_state = [](const PollState& a, const PollState& b) {
+        return a.eflags == b.eflags && a.vif == b.vif && std::memcmp(a.gp, b.gp, sizeof a.gp) == 0 &&
+               std::memcmp(a.spin, b.spin, sizeof a.spin) == 0;
+    };
     auto poll_mix = [&](uint64_t v) { poll.seq = (poll.seq ^ v) * 0x100000001B3ull; ++poll.seq_n; };
     // At a privileged stop that did not halt.  A loop iteration (poll to
     // poll at the same IN) is skipped when the last one came back to the
@@ -1328,6 +1339,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         now.eflags = ctx.eflags;
         now.vif    = ctx.virtual_if;
         now.epoch  = ff_epoch_;
+        now.tick_epoch = ff_tick_epoch_;
         now.steps  = steps;
         now.ticks  = tick_counter;
         const uint32_t spin_now[7] = { spin_eip, spin_count, spin_iters, stale_eip, stale_count,
@@ -1337,26 +1349,44 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             const PollState& at = poll.at;
             const uint64_t dsteps = steps - at.steps;
             const uint32_t dticks = tick_counter - at.ticks;
-            const bool same = now.epoch == at.epoch && now.eflags == at.eflags && now.vif == at.vif &&
-                              std::memcmp(now.gp, at.gp, sizeof now.gp) == 0 &&
-                              std::memcmp(now.spin, at.spin, sizeof now.spin) == 0;
-            if (same && poll.have_prev && poll.prev_seq == poll.seq && poll.prev_dsteps == dsteps &&
-                poll.prev_dticks == dticks && dticks && tick_period && tick_counter < tick_period &&
+            const bool repeats = now.epoch == at.epoch && same_poll_state(now, at) && poll.have_prev &&
+                                 poll.prev_seq == poll.seq && poll.prev_dsteps == dsteps &&
+                                 poll.prev_dticks == dticks && dticks;
+            // Or back at the state the last skip left, with regular device
+            // ticks all that happened since (the iterations they crossed ran
+            // for real, as may others after them): a proof that runs the
+            // skipped iterations' instructions (poll_path_) from what memory
+            // holds now (a tick may have changed it) skips again at once,
+            // with their steps and ticks, instead of waiting for two
+            // iterations that repeat.  The traces and links are those of
+            // the skipped iterations: anything new bumps ff_epoch_ itself.
+            const PollState& sk = poll.skip_at;
+            const bool after_tick = !repeats && poll.skip_valid && same_poll_state(now, sk) &&
+                                    now.epoch - sk.epoch == now.tick_epoch - sk.tick_epoch;
+            const uint64_t per_steps = after_tick ? poll.skip_dsteps : dsteps;
+            const uint32_t per_ticks = after_tick ? poll.skip_dticks : dticks;
+            if ((repeats || after_tick) && tick_period && tick_counter < tick_period &&
                 (poll.at_in || !device_events_pending_.load(std::memory_order_acquire)) &&
                 !(irq_check ? irq_check(irq_user) : pending_irq != 0)) {
                 // The iterations that fit before the next tick (and the step
                 // limit), worked out first: with none, the proof is skipped.
-                uint64_t n = (tick_period - 1 - tick_counter) / dticks;
+                uint64_t n = (tick_period - 1 - tick_counter) / per_ticks;
                 if (max_steps)
-                    n = steps + 1 < max_steps && dsteps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / dsteps) : 0;
+                    n = steps + 1 < max_steps && per_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per_steps)
+                                                           : 0;
                 if (!n) {
                     if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
-                } else if (poll_iteration_repeats(pe)) {
-                    steps        += n * dsteps;
-                    tick_counter += uint32_t(n * dticks);
+                } else if (poll_iteration_repeats(pe) && (!after_tick || poll_path_ == poll.skip_path)) {
+                    steps        += n * per_steps;
+                    tick_counter += uint32_t(n * per_ticks);
                     poll_skipped += n;
                     now.steps = steps;
                     now.ticks = tick_counter;
+                    poll.skip_valid  = true;
+                    poll.skip_at     = now;
+                    poll.skip_dsteps = per_steps;
+                    poll.skip_dticks = per_ticks;
+                    poll.skip_path   = poll_path_;
                 }
             }
             poll.have_prev   = tick_counter >= at.ticks;   // no tick in between
@@ -2100,6 +2130,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 for (; tc >= tick_period; tc -= tick_period) {
                     fire_tick();
                     ++ff_epoch_;
+                    ++ff_tick_epoch_;
                 }
                 tick_counter = uint32_t(tc);
             }
@@ -2107,6 +2138,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             tick_counter = 0;
             fire_tick();
             ++ff_epoch_;
+            ++ff_tick_epoch_;
         }
 
         // Privileged instruction stop: decode and handle in the run loop.

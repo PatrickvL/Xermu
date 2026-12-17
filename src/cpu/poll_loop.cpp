@@ -278,7 +278,9 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         return true;
     };
 
+    poll_path_ = 0;
     for (int n = 0; n < 256; ++n) {
+        poll_path_ = (poll_path_ ^ eip) * 0x100000001B3ull;
         // Fetch within the page (an instruction straddling one: no skip).
         uint32_t pa;
         if (!map(eip, 1, false, pa)) return false;

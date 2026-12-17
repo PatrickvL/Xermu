@@ -383,6 +383,12 @@ struct Executor {
     // last one (interrupts, device ticks, new traces or links, the spin
     // heuristics acting); a polling loop is skipped only across none.
     uint32_t ff_epoch_ = 0;
+    // The bumps of ff_epoch_ by the run loop's regular device tick: a
+    // polling loop whose iteration a tick crossed may skip again at once
+    // when ticks were all that changed (executor.cpp, poll_point).
+    uint32_t ff_tick_epoch_ = 0;
+    // The instructions (EIPs, hashed) of the last poll_iteration_repeats().
+    uint64_t poll_path_ = 0;
     // What the last handle_privileged() ran (for the polling-loop skip).
     enum class PrivKind : uint8_t { other, if_flag, pure_in };
     PrivKind last_priv_ = PrivKind::other;
