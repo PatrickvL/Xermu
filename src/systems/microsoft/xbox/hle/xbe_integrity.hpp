@@ -107,7 +107,7 @@ inline XbeIntegrity check_xbe_integrity(const std::string& host_path) {
 inline XbeIntegrity check_xbe_integrity(const uint8_t* data, size_t size) {
     return check_xbe_integrity_with(size, [data, size](uint64_t off, uint8_t* buf, size_t len) {
         if (off > size || len > size - off) return false;
-        memcpy(buf, data + off, len);
+        if (len) memcpy(buf, data + off, len);   // (data may be null when empty)
         return true;
     });
 }
