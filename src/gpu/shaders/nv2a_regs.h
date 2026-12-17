@@ -39,10 +39,17 @@
 // --- Methods every class has -----------------------------------------------
 #define NV_SET_OBJECT                                0x0000u
 
-// --- Object classes (NV_PGRAPH_CTX_SWITCH1_GRCLASS of the object's word 0) --
+// --- Object classes (NV_PGRAPH_CTX_SWITCH1_GRCLASS of the object's word 0;
+// NVIDIA's class names) ------------------------------------------------------
 #define NV_PGRAPH_CTX_SWITCH1_GRCLASS                7:0
+#define NV01_CONTEXT_BETA                            0x12u
+#define NV01_CONTEXT_CLIP_RECTANGLE                  0x19u
+#define NV03_MEMORY_TO_MEMORY_FORMAT                 0x39u
 #define NV04_CONTEXT_SURFACES_2D                     0x42u
+#define NV04_CONTEXT_PATTERN                         0x44u
+#define NV04_RENDER_SOLID_LIN                        0x5Cu
 #define NV10_CONTEXT_SURFACES_2D                     0x62u
+#define NV04_CONTEXT_BETA                            0x72u
 #define NV20_KELVIN_PRIMITIVE                        0x97u
 #define NV15_IMAGE_BLIT                              0x9Fu
 
@@ -74,10 +81,41 @@
 #define CTL_PGRAPH_SURFACE_WRITE_3D                  6:4
 #define CTL_PGRAPH_SURFACE_MODULO_3D                 10:8
 
-// --- NV062 / NV09F (2D) methods (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
+// --- 2D class methods, by class (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
+#define NV012_SET_BETA                               0x0300u
+#define NV019_SET_POINT                              0x0300u
+#define NV019_SET_SIZE                               0x0304u
+#define NV039_SET_CONTEXT_DMA_BUFFER_IN              0x0184u
+#define NV039_SET_CONTEXT_DMA_BUFFER_OUT             0x0188u
+#define NV039_OFFSET_IN                              0x030Cu
+#define NV039_OFFSET_OUT                             0x0310u
+#define NV039_PITCH_IN                               0x0314u
+#define NV039_PITCH_OUT                              0x0318u
+#define NV039_LINE_LENGTH_IN                         0x031Cu
+#define NV039_LINE_COUNT                             0x0320u
+#define NV039_FORMAT                                 0x0324u
+#define NV039_BUFFER_NOTIFY                          0x0328u
+#define NV044_SET_MONOCHROME_COLOR0                  0x0310u
+#define NV05C_SET_CONTEXT_CLIP_RECTANGLE             0x0184u
+#define NV05C_SET_OPERATION                          0x02FCu
+#define NV05C_SET_COLOR_FORMAT                       0x0300u
+#define NV05C_COLOR                                  0x0304u
+#define NV05C_LIN                                    0x0400u   // [16]: start, end
+#define NV05C_LIN32                                  0x0480u   // [16]: x0, y0, x1, y1
+#define NV05C_LIN32_END                              0x0500u
+#define NV062_SET_CONTEXT_DMA_IMAGE_SOURCE           0x0184u
+#define NV062_SET_CONTEXT_DMA_IMAGE_DESTIN           0x0188u
 #define NV062_SET_COLOR_FORMAT                       0x0300u
 #define NV062_SET_COLOR_FORMAT_VALUE                 7:0
+#define NV062_SET_PITCH                              0x0304u
+#define NV062_SET_OFFSET_SOURCE                      0x0308u
+#define NV062_SET_OFFSET_DESTIN                      0x030Cu
+#define NV072_SET_BETA_FACTOR                        0x0300u
+#define NV09F_SET_CONTEXT_CLIP_RECTANGLE             0x0188u
+#define NV09F_SET_CONTEXT_BETA1                      0x0194u
 #define NV09F_SET_OPERATION                          0x02FCu
+#define NV09F_CONTROL_POINT_IN                       0x0300u
+#define NV09F_CONTROL_POINT_OUT                      0x0304u
 #define NV09F_SIZE                                   0x0308u
 
 // --- NV097 (Kelvin) methods by offset, each with its fields (by bit) -----
@@ -182,6 +220,7 @@
 #define NV097_SET_TEXGEN_S                             0x03C0u
 #define NV097_SET_TEXTURE_MATRIX_ENABLE                0x0420u
 #define NV097_SET_POINT_SIZE                           0x043Cu
+#define NV097_SET_PROJECTION_MATRIX                    0x0440u
 #define NV097_SET_MODEL_VIEW_MATRIX0                   0x0480u
 #define NV097_SET_INVERSE_MODEL_VIEW_MATRIX0           0x0580u
 #define NV097_SET_COMPOSITE_MATRIX                     0x0680u
@@ -206,8 +245,42 @@
 #define NV097_SET_TRANSFORM_CONSTANT                   0x0B80u   // 32-dword upload window
 #define NV097_SET_BACK_LIGHT                           0x0C00u
 #define NV097_SET_LIGHT                                0x1000u
+#define NV097_SET_LIGHT_SPOT_DIRECTION                 0x104Cu   // + NV097_LIGHT_STRIDE * light
+#define NV097_SET_LIGHT_LOCAL_POSITION                 0x105Cu   // + NV097_LIGHT_STRIDE * light
 #define NV097_SET_STIPPLE_CONTROL                      0x147Cu
 #define NV097_SET_STIPPLE_PATTERN                      0x1480u   // [32]
+#define NV097_SET_VERTEX3F                             0x1500u
+#define NV097_SET_VERTEX4F                             0x1518u
+#define NV097_SET_VERTEX4S                             0x1528u
+#define NV097_SET_NORMAL3F                             0x1530u
+#define NV097_SET_NORMAL3S                             0x1540u
+#define NV097_SET_DIFFUSE_COLOR4F                      0x1550u
+#define NV097_SET_DIFFUSE_COLOR3F                      0x1560u
+#define NV097_SET_DIFFUSE_COLOR4UB                     0x156Cu
+#define NV097_SET_SPECULAR_COLOR4F                     0x1570u
+#define NV097_SET_SPECULAR_COLOR3F                     0x1580u
+#define NV097_SET_SPECULAR_COLOR4UB                    0x158Cu
+#define NV097_SET_TEXCOORD0_2F                         0x1590u
+#define NV097_SET_TEXCOORD0_2S                         0x1598u
+#define NV097_SET_TEXCOORD0_4F                         0x15A0u
+#define NV097_SET_TEXCOORD0_4S                         0x15B0u
+#define NV097_SET_TEXCOORD1_2F                         0x15B8u
+#define NV097_SET_TEXCOORD1_2S                         0x15C0u
+#define NV097_SET_TEXCOORD1_4F                         0x15C8u
+#define NV097_SET_TEXCOORD1_4S                         0x15D8u
+#define NV097_SET_TEXCOORD2_2F                         0x15E0u
+#define NV097_SET_TEXCOORD2_2S                         0x15E8u
+#define NV097_SET_TEXCOORD2_4F                         0x15F0u
+#define NV097_SET_TEXCOORD2_4S                         0x1600u
+#define NV097_SET_TEXCOORD3_2F                         0x1608u
+#define NV097_SET_TEXCOORD3_2S                         0x1610u
+#define NV097_SET_TEXCOORD3_4F                         0x1620u
+#define NV097_SET_TEXCOORD3_4S                         0x1630u
+#define NV097_SET_FOG_COORD                            0x1698u
+#define NV097_SET_WEIGHT1F                             0x169Cu
+#define NV097_SET_WEIGHT2F                             0x16A0u
+#define NV097_SET_WEIGHT3F                             0x16B0u
+#define NV097_SET_WEIGHT4F                             0x16C0u
 #define NV097_SET_VERTEX_DATA_ARRAY_OFFSET             0x1720u
 #define NV097_SET_VERTEX_DATA_ARRAY_OFFSET_ADDRESS     27:0
 #define NV097_SET_VERTEX_DATA_ARRAY_FORMAT             0x1760u
@@ -292,6 +365,7 @@
 #define NV097_TEXTURE_STAGES                         4u
 #define NV097_TEXTURE_STRIDE                         0x40u
 #define NV097_TEX(m, t)                              ((m) + NV097_TEXTURE_STRIDE * (t))   // method m of stage t
+#define NV097_LIGHTS                                 8u
 #define NV097_LIGHT_STRIDE                           0x80u
 #define NV097_LIGHT_N(m, n)                          ((m) + NV097_LIGHT_STRIDE * (n))     // method m of light n
 #define NV097_VERTEX_ATTRIBUTES                      16u

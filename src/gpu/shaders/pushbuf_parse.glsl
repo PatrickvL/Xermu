@@ -787,16 +787,17 @@ uint s2d(uint f) { return gpu.data[CTL_2D + f]; }
 void s2d_set(uint f, uint v) { gpu.data[CTL_2D + f] = v; }
 
 bool two_d_class(uint cls) {
-    return cls == 0x42u || cls == 0x62u || cls == 0x9Fu || cls == 0x19u || cls == 0x12u ||
-           cls == 0x72u || cls == 0x5Cu || cls == 0x39u;
+    return cls == NV04_CONTEXT_SURFACES_2D || cls == NV10_CONTEXT_SURFACES_2D || cls == NV15_IMAGE_BLIT ||
+           cls == NV01_CONTEXT_CLIP_RECTANGLE || cls == NV01_CONTEXT_BETA || cls == NV04_CONTEXT_BETA ||
+           cls == NV04_RENDER_SOLID_LIN || cls == NV03_MEMORY_TO_MEMORY_FORMAT;
 }
 // Methods that read or write RAM: image blit SIZE, solid line END (LIN)
 // and the last coordinate of LIN32, M2MF BUFFER_NOTIFY.
 bool two_d_operation(uint cls, uint method) {
-    return (cls == 0x9Fu && method == 0x0308u) ||
-           (cls == 0x5Cu && method >= 0x0400u && method < 0x0480u && (method & 4u) != 0u) ||
-           (cls == 0x5Cu && method >= 0x0480u && method < 0x0500u && (method & 0xCu) == 0xCu) ||
-           (cls == 0x39u && method == 0x0328u);
+    return (cls == NV15_IMAGE_BLIT && method == NV09F_SIZE) ||
+           (cls == NV04_RENDER_SOLID_LIN && method >= NV05C_LIN && method < NV05C_LIN32 && (method & 4u) != 0u) ||
+           (cls == NV04_RENDER_SOLID_LIN && method >= NV05C_LIN32 && method < NV05C_LIN32_END && (method & 0xCu) == 0xCu) ||
+           (cls == NV03_MEMORY_TO_MEMORY_FORMAT && method == NV039_BUFFER_NOTIFY);
 }
 
 // Bytes per pixel of a surfaces 2D colour format (Y8 1; X1R5G5B5, R5G6B5,
@@ -807,7 +808,7 @@ uint s2d_bpp(uint fmt) { return fmt == 1u ? 1u : fmt <= 5u ? 2u : 4u; }
 // class 0x30, unbinds a clip rectangle or a beta.)
 bool object_is(uint handle, uint cls) {
     uint inst = ramht_lookup(handle);
-    return inst != 0xFFFFFFFFu && (pramin_read(inst) & 0xFFu) == cls;
+    return inst != 0xFFFFFFFFu && NV_GET(pramin_read(inst), NV_PGRAPH_CTX_SWITCH1_GRCLASS) == cls;
 }
 
 // A pixel of 1, 2 or 4 bytes.  Narrow writes are two atomics on disjoint
@@ -951,7 +952,7 @@ void image_blit(uint size) {
     int sx = int(pin & 0xFFFFu), sy = int(pin >> 16);
     int dx0 = int(pout & 0xFFFFu), dy0 = int(pout >> 16);
     int dx1 = dx0 + int(size & 0xFFFFu), dy1 = dy0 + int(size >> 16);
-    if (object_is(s2d(BLT_CLIP), 0x19u)) {
+    if (object_is(s2d(BLT_CLIP), NV01_CONTEXT_CLIP_RECTANGLE)) {
         uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
         int cx = int(cp & 0xFFFFu), cy = int(cp >> 16);
         int nx0 = max(dx0, cx), ny0 = max(dy0, cy);
@@ -1051,7 +1052,7 @@ void solid_line(int x0, int y0, int x1, int y1) {
     uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt), dp = s2d(S2D_PITCH) >> 16;
     uint base = dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST);
     uint v = pack_s2d(line_color_argb(), fmt);
-    bool clip = object_is(s2d(LIN_CLIP), 0x19u);
+    bool clip = object_is(s2d(LIN_CLIP), NV01_CONTEXT_CLIP_RECTANGLE);
     uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
     int cx0 = int(cp & 0xFFFFu), cy0 = int(cp >> 16);
     int cx1 = cx0 + int(cs & 0xFFFFu), cy1 = cy0 + int(cs >> 16);
@@ -1075,56 +1076,56 @@ void solid_line(int x0, int y0, int x1, int y1) {
 
 // A method of a 2D class (from process_method_tail()).
 void two_d_method(uint subch, uint cls, uint method, uint d) { PROF_ZONE(PC_2D);
-    if (cls == 0x42u || cls == 0x62u) {
-        if (method == 0x0184u) s2d_set(S2D_SRC_DMA, d);
-        else if (method == 0x0188u) s2d_set(S2D_DST_DMA, d);
-        else if (method == 0x0300u) s2d_set(S2D_FORMAT, d & 0xFFu);
-        else if (method == 0x0304u) s2d_set(S2D_PITCH, d);
-        else if (method == 0x0308u) s2d_set(S2D_OFF_SRC, d);
-        else if (method == 0x030Cu) s2d_set(S2D_OFF_DST, d);
-    } else if (cls == 0x9Fu) {
-        if (method == 0x0188u) s2d_set(BLT_CLIP, d);
-        else if (method == 0x0194u) s2d_set(BLT_BETA, d);
-        else if (method == 0x02FCu) s2d_set(BLT_OP, d);
-        else if (method == 0x0300u) s2d_set(BLT_IN, d);
-        else if (method == 0x0304u) s2d_set(BLT_OUT, d);
-        else if (method == 0x0308u) image_blit(d);
-    } else if (cls == 0x19u) {
-        if (method == 0x0300u) s2d_set(CLIP_POINT, d);
-        else if (method == 0x0304u) s2d_set(CLIP_SIZE, d);
-    } else if (cls == 0x12u) {
-        if (method == 0x0300u) s2d_set(BETA1, d);
-    } else if (cls == 0x72u) {
-        if (method == 0x0300u) s2d_set(BETA4, d);
-    } else if (cls == 0x5Cu) {
-        if (method == 0x0184u) s2d_set(LIN_CLIP, d);
-        else if (method == 0x02FCu) s2d_set(LIN_OP, d);
-        else if (method == 0x0300u) s2d_set(LIN_FORMAT, d);
-        else if (method == 0x0304u) s2d_set(LIN_COLOR, d);
-        else if (method >= 0x0400u && method < 0x0480u) {        // LIN[16]: start, end (16-bit x, y)
+    if (cls == NV04_CONTEXT_SURFACES_2D || cls == NV10_CONTEXT_SURFACES_2D) {
+        if (method == NV062_SET_CONTEXT_DMA_IMAGE_SOURCE) s2d_set(S2D_SRC_DMA, d);
+        else if (method == NV062_SET_CONTEXT_DMA_IMAGE_DESTIN) s2d_set(S2D_DST_DMA, d);
+        else if (method == NV062_SET_COLOR_FORMAT) s2d_set(S2D_FORMAT, NV_GET(d, NV062_SET_COLOR_FORMAT_VALUE));
+        else if (method == NV062_SET_PITCH) s2d_set(S2D_PITCH, d);
+        else if (method == NV062_SET_OFFSET_SOURCE) s2d_set(S2D_OFF_SRC, d);
+        else if (method == NV062_SET_OFFSET_DESTIN) s2d_set(S2D_OFF_DST, d);
+    } else if (cls == NV15_IMAGE_BLIT) {
+        if (method == NV09F_SET_CONTEXT_CLIP_RECTANGLE) s2d_set(BLT_CLIP, d);
+        else if (method == NV09F_SET_CONTEXT_BETA1) s2d_set(BLT_BETA, d);
+        else if (method == NV09F_SET_OPERATION) s2d_set(BLT_OP, d);
+        else if (method == NV09F_CONTROL_POINT_IN) s2d_set(BLT_IN, d);
+        else if (method == NV09F_CONTROL_POINT_OUT) s2d_set(BLT_OUT, d);
+        else if (method == NV09F_SIZE) image_blit(d);
+    } else if (cls == NV01_CONTEXT_CLIP_RECTANGLE) {
+        if (method == NV019_SET_POINT) s2d_set(CLIP_POINT, d);
+        else if (method == NV019_SET_SIZE) s2d_set(CLIP_SIZE, d);
+    } else if (cls == NV01_CONTEXT_BETA) {
+        if (method == NV012_SET_BETA) s2d_set(BETA1, d);
+    } else if (cls == NV04_CONTEXT_BETA) {
+        if (method == NV072_SET_BETA_FACTOR) s2d_set(BETA4, d);
+    } else if (cls == NV04_RENDER_SOLID_LIN) {
+        if (method == NV05C_SET_CONTEXT_CLIP_RECTANGLE) s2d_set(LIN_CLIP, d);
+        else if (method == NV05C_SET_OPERATION) s2d_set(LIN_OP, d);
+        else if (method == NV05C_SET_COLOR_FORMAT) s2d_set(LIN_FORMAT, d);
+        else if (method == NV05C_COLOR) s2d_set(LIN_COLOR, d);
+        else if (method >= NV05C_LIN && method < NV05C_LIN32) {        // LIN[16]: start, end (16-bit x, y)
             if ((method & 4u) == 0u) s2d_set(LIN_START, d);
             else {
                 uint s = s2d(LIN_START);
                 solid_line(int(s << 16) >> 16, int(s) >> 16, int(d << 16) >> 16, int(d) >> 16);
             }
-        } else if (method >= 0x0480u && method < 0x0500u) {      // LIN32[16]: x0, y0, x1, y1
+        } else if (method >= NV05C_LIN32 && method < NV05C_LIN32_END) {      // LIN32[16]: x0, y0, x1, y1
             uint f = (method >> 2) & 3u;
             if (f == 0u) s2d_set(LIN32_X0, d);
             else if (f == 1u) s2d_set(LIN32_Y0, d);
             else if (f == 2u) s2d_set(LIN32_X1, d);
             else solid_line(int(s2d(LIN32_X0)), int(s2d(LIN32_Y0)), int(s2d(LIN32_X1)), int(d));
         }
-    } else if (cls == 0x39u) {
-        if (method == 0x0184u) s2d_set(M2M_IN_DMA, d);
-        else if (method == 0x0188u) s2d_set(M2M_OUT_DMA, d);
-        else if (method == 0x030Cu) s2d_set(M2M_OFF_IN, d);
-        else if (method == 0x0310u) s2d_set(M2M_OFF_OUT, d);
-        else if (method == 0x0314u) s2d_set(M2M_PITCH_IN, d);
-        else if (method == 0x0318u) s2d_set(M2M_PITCH_OUT, d);
-        else if (method == 0x031Cu) s2d_set(M2M_LEN, d);
-        else if (method == 0x0320u) s2d_set(M2M_COUNT, d);
-        else if (method == 0x0324u) s2d_set(M2M_FORMAT, d);
-        else if (method == 0x0328u) m2m_copy(subch);
+    } else if (cls == NV03_MEMORY_TO_MEMORY_FORMAT) {
+        if (method == NV039_SET_CONTEXT_DMA_BUFFER_IN) s2d_set(M2M_IN_DMA, d);
+        else if (method == NV039_SET_CONTEXT_DMA_BUFFER_OUT) s2d_set(M2M_OUT_DMA, d);
+        else if (method == NV039_OFFSET_IN) s2d_set(M2M_OFF_IN, d);
+        else if (method == NV039_OFFSET_OUT) s2d_set(M2M_OFF_OUT, d);
+        else if (method == NV039_PITCH_IN) s2d_set(M2M_PITCH_IN, d);
+        else if (method == NV039_PITCH_OUT) s2d_set(M2M_PITCH_OUT, d);
+        else if (method == NV039_LINE_LENGTH_IN) s2d_set(M2M_LEN, d);
+        else if (method == NV039_LINE_COUNT) s2d_set(M2M_COUNT, d);
+        else if (method == NV039_FORMAT) s2d_set(M2M_FORMAT, d);
+        else if (method == NV039_BUFFER_NOTIFY) m2m_copy(subch);
     }
 }
 
@@ -1930,7 +1931,7 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
         break;
     }
     uint cls = g_cls[subch];
-    bool kelvin = (cls == 0u || cls == 0x97u) && method >= 0x0100u;
+    bool kelvin = (cls == 0u || cls == NV20_KELVIN_PRIMITIVE) && method >= NV097_NO_OPERATION;
 #ifdef NV2A_CPP
     if (kelvin) cpp_note_unhandled(method);   // (a warning, once per method and run)
 #endif
@@ -1962,7 +1963,7 @@ void process_method_tail(uint subch, uint method, uint d) {
     if (two_d_class(g_cls[subch])) two_d_method(subch, g_cls[subch], method, d);
     // NV044 (pattern) SET_MONOCHROME_COLOR0 is NV_PGRAPH_PATT_COLOR0
     // (0xB10), verbatim; D3D's fences after a software method poll it.
-    if (g_cls[subch] == 0x44u && method == 0x0310u) {
+    if (g_cls[subch] == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0) {
         gpu.data[CTL_PGRAPH_REF] = d;
         gpu.data[CTL_REF_SEEN] |= 2u;
     }
@@ -2143,7 +2144,7 @@ void pgraph_trap(uint subch, uint method, uint d, uint nsource) {
 // image blit the surface format refuses traps instead of running
 // (nv2a_method_error.glsl).
 void method_done(bool tail, bool kelvin, uint subch, uint method, uint d) {
-    if (!kelvin && method == 0x0308u && g_cls[subch] == 0x9Fu) {
+    if (!kelvin && method == NV09F_SIZE && g_cls[subch] == NV15_IMAGE_BLIT) {
         uint ns = nv_blit_format_error(s2d(BLT_OP), s2d(S2D_FORMAT));
         if (ns != 0u) { pgraph_trap(subch, method, d, ns); return; }
     }
@@ -2154,7 +2155,7 @@ void method_done(bool tail, bool kelvin, uint subch, uint method, uint d) {
 void parse_begin() {
     for (uint i = 0u; i < 8u; i++) {
         g_cls[i] = gpu.data[CTL_SUBCHAN_CLASS + i];
-        if (g_cls[i] == 0u || g_cls[i] == 0x97u) g_kelvin |= 1u << i;
+        if (g_cls[i] == 0u || g_cls[i] == NV20_KELVIN_PRIMITIVE) g_kelvin |= 1u << i;
     }
     g_dma_limit = gpu.data[CTL_DMA_LIMIT];
     g_dirty_floor = gpu.data[CTL_DIRTY_COUNT];

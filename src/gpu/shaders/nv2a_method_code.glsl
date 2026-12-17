@@ -35,16 +35,16 @@
 // 0, 1); completing attribute 0 emits an immediate-mode vertex
 // (pushbuf_parse.glsl set_attribute_dword()).
 CONST_ARRAY(uvec4, NAMED_ATTRIBUTE, 32)
-    uvec4(0x1500u, 0u, 0u, 3u), uvec4(0x1518u, 0u, 0u, 4u), uvec4(0x1528u, 0u, 1u, 4u),   // VERTEX
-    uvec4(0x1530u, 2u, 0u, 3u), uvec4(0x1540u, 2u, 3u, 3u),                             // NORMAL
-    uvec4(0x1550u, 3u, 0u, 4u), uvec4(0x1560u, 3u, 0u, 3u), uvec4(0x156Cu, 3u, 2u, 4u),   // DIFFUSE
-    uvec4(0x1570u, 4u, 0u, 4u), uvec4(0x1580u, 4u, 0u, 3u), uvec4(0x158Cu, 4u, 2u, 4u),   // SPECULAR
-    uvec4(0x1590u, 9u, 0u, 2u), uvec4(0x1598u, 9u, 1u, 2u), uvec4(0x15A0u, 9u, 0u, 4u), uvec4(0x15B0u, 9u, 1u, 4u),
-    uvec4(0x15B8u, 10u, 0u, 2u), uvec4(0x15C0u, 10u, 1u, 2u), uvec4(0x15C8u, 10u, 0u, 4u), uvec4(0x15D8u, 10u, 1u, 4u),
-    uvec4(0x15E0u, 11u, 0u, 2u), uvec4(0x15E8u, 11u, 1u, 2u), uvec4(0x15F0u, 11u, 0u, 4u), uvec4(0x1600u, 11u, 1u, 4u),
-    uvec4(0x1608u, 12u, 0u, 2u), uvec4(0x1610u, 12u, 1u, 2u), uvec4(0x1620u, 12u, 0u, 4u), uvec4(0x1630u, 12u, 1u, 4u),
-    uvec4(0x1698u, 5u, 0u, 1u),                                                                          // FOG
-    uvec4(0x169Cu, 1u, 0u, 1u), uvec4(0x16A0u, 1u, 0u, 2u), uvec4(0x16B0u, 1u, 0u, 3u), uvec4(0x16C0u, 1u, 0u, 4u) CONST_ARRAY_END;   // WEIGHT
+    uvec4(NV097_SET_VERTEX3F, 0u, 0u, 3u), uvec4(NV097_SET_VERTEX4F, 0u, 0u, 4u), uvec4(NV097_SET_VERTEX4S, 0u, 1u, 4u),   // VERTEX
+    uvec4(NV097_SET_NORMAL3F, 2u, 0u, 3u), uvec4(NV097_SET_NORMAL3S, 2u, 3u, 3u),                             // NORMAL
+    uvec4(NV097_SET_DIFFUSE_COLOR4F, 3u, 0u, 4u), uvec4(NV097_SET_DIFFUSE_COLOR3F, 3u, 0u, 3u), uvec4(NV097_SET_DIFFUSE_COLOR4UB, 3u, 2u, 4u),   // DIFFUSE
+    uvec4(NV097_SET_SPECULAR_COLOR4F, 4u, 0u, 4u), uvec4(NV097_SET_SPECULAR_COLOR3F, 4u, 0u, 3u), uvec4(NV097_SET_SPECULAR_COLOR4UB, 4u, 2u, 4u),   // SPECULAR
+    uvec4(NV097_SET_TEXCOORD0_2F, 9u, 0u, 2u), uvec4(NV097_SET_TEXCOORD0_2S, 9u, 1u, 2u), uvec4(NV097_SET_TEXCOORD0_4F, 9u, 0u, 4u), uvec4(NV097_SET_TEXCOORD0_4S, 9u, 1u, 4u),
+    uvec4(NV097_SET_TEXCOORD1_2F, 10u, 0u, 2u), uvec4(NV097_SET_TEXCOORD1_2S, 10u, 1u, 2u), uvec4(NV097_SET_TEXCOORD1_4F, 10u, 0u, 4u), uvec4(NV097_SET_TEXCOORD1_4S, 10u, 1u, 4u),
+    uvec4(NV097_SET_TEXCOORD2_2F, 11u, 0u, 2u), uvec4(NV097_SET_TEXCOORD2_2S, 11u, 1u, 2u), uvec4(NV097_SET_TEXCOORD2_4F, 11u, 0u, 4u), uvec4(NV097_SET_TEXCOORD2_4S, 11u, 1u, 4u),
+    uvec4(NV097_SET_TEXCOORD3_2F, 12u, 0u, 2u), uvec4(NV097_SET_TEXCOORD3_2S, 12u, 1u, 2u), uvec4(NV097_SET_TEXCOORD3_4F, 12u, 0u, 4u), uvec4(NV097_SET_TEXCOORD3_4S, 12u, 1u, 4u),
+    uvec4(NV097_SET_FOG_COORD, 5u, 0u, 1u),                                                                          // FOG
+    uvec4(NV097_SET_WEIGHT1F, 1u, 0u, 1u), uvec4(NV097_SET_WEIGHT2F, 1u, 0u, 2u), uvec4(NV097_SET_WEIGHT3F, 1u, 0u, 3u), uvec4(NV097_SET_WEIGHT4F, 1u, 0u, 4u) CONST_ARRAY_END;   // WEIGHT
 
 CONST uint MC_ATTRS = 32u;   // codes 0..31: NAMED_ATTRIBUTE entries
 CONST uint MC_GENERAL = 32u, MC_GENERAL_VERSIONED = 33u;
@@ -63,13 +63,13 @@ CONST uint MC_FAST = 34u, MC_PLAIN = 34u, MC_CHECKED = 35u, MC_DRAW_ARRAYS = 36u
 // the eye direction write none.
 uint xf_row_dword(uint m) {
     uint k = (m >> 2) & 15u, row;
-    if (m >= 0x0440u && m < 0x0940u) {   // 16-dword blocks: matrices, texgen planes
-        uint i = (m - 0x0440u) >> 6;
+    if (m >= NV097_SET_PROJECTION_MATRIX && m < NV097_TEX(NV097_SET_TEXGEN_PLANE_S, NV097_TEXTURE_STAGES)) {   // 16-dword blocks: matrices, texgen planes
+        uint i = (m - NV097_SET_PROJECTION_MATRIX) >> 6;
         if (i == 14u || i == 15u) return 0u;
         row = i == 0u ? 4u : i <= 4u ? 8u * i : i <= 8u ? 8u * i - 28u : i == 9u ? 0u : i <= 13u ? 8u * i - 12u : 8u * i - 64u;
         return row * 4u + k + 1u;
     }
-    if (m >= NV097_SET_LIGHT && m < NV097_SET_LIGHT + 0x400u) {
+    if (m >= NV097_SET_LIGHT && m < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS)) {
         uint n = (m - NV097_SET_LIGHT) >> 7, w = (m >> 2) & 31u;
         if (w >= 19u && w <= 22u) return (48u + n) * 4u + w - 19u + 1u;   // SPOT_DIRECTION
         if (w >= 23u && w <= 25u) return (40u + n) * 4u + w - 23u + 1u;   // LOCAL_POSITION
@@ -81,7 +81,7 @@ uint xf_row_dword(uint m) {
     return row != 0u ? row * 4u + k + 1u : 0u;
 }
 // Light n's LOCAL_POSITION z, which also writes the row's w.
-bool xf_light_w(uint m) { return m >= NV097_SET_LIGHT && m < NV097_SET_LIGHT + 0x400u && ((m >> 2) & 31u) == 25u; }
+bool xf_light_w(uint m) { return m >= NV097_SET_LIGHT && m < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS) && ((m >> 2) & 31u) == 25u; }
 
 // Generated: test_nv2a_method_code --print.
 CONST_ARRAY(uint, NV_METHOD_CODE, 512)
