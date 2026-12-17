@@ -1381,6 +1381,9 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     // and the pushers read it from RAM.
     sys.hw->nv2a.pramin_reversed = true;
     sys.hw->nv2a.pramin_top = sys.exec->ram_size;
+    // The RTC at the host's time, or at XERMU_BOOT_TIME for reproducible
+    // runs (as HLE boots).
+    sys.hw->cmos.set_boot_time(xbe::xbox_boot_system_time_from_host());
     if (!attach_dvd_image(sys, cfg, say)) return false;
     sys.hw->smbus.eeprom_before_read = lle_eeprom_before_read;
     sys.hw->smbus.eeprom_user        = &sys;
