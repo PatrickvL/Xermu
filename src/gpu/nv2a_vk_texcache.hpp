@@ -37,8 +37,8 @@
 //     R8G8B8A8_UNORM uniform texel buffer).
 //   - Host images (when the device has non-uniform sampled image array
 //     indexing and passed the filter self-test): a 2D or cube map colour
-//     texture without in-image border, of power-of-two sizes up to 4096, is
-//     kept as RGBA8 (kind 1 / 4) and also as an RGBA8 image of its levels
+//     texture without in-image border, of sizes up to 4096 (powers of two
+//     unless linear: the draw shader filters those itself), is kept as RGBA8 (kind 1 / 4) and also as an RGBA8 image of its levels
 //     (an array image: a cube map's six faces are its layers), copied from the
 //     arena after its decode in the same submit (binding 10, an array of
 //     sampled images; binding 11 the 9 samplers by U / V address mode).  The

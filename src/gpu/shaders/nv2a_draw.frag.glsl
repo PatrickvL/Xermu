@@ -370,8 +370,8 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
 // mode, power-of-two sizes: exact in float), which the device filters to
 // S / (255 * 65536) closely enough for nv_unorm_sum() (the renderer's filter
 // self-test found this device exact, or no stage has bit 9).
-// address() for a host image (a power-of-two size, no border, modes 1 to
-// 3): wrap is a mask, no integer remainder; mirror stays address()'s.
+// address() for a host image of a power-of-two size (no border, modes 1
+// to 3): wrap is a mask, no integer remainder; mirror stays address()'s.
 int address_pow2(int c, int size, uint mode) {
     if (mode == 1u) return c & (size - 1);
     if (mode == 2u) return address(c, size, mode);
@@ -400,13 +400,28 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
     if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
     q = clamp(q, vec2(-1073741824.0), vec2(1073741824.0));
     ivec2 i0 = ivec2(floor(q));
+    // (A linear texture's size need not be a power of two: address().)
+    bool npot = any(notEqual(is & (is - 1), ivec2(0)));
     if (!linear) {
-        ivec2 a = ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
+        ivec2 a = npot ? ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y))
+                       : ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
         vec4 tx = host_texel(t, a, face, int(level));
         uvec4 b = uvec4(round(tx * 255.0));
         return nv_rgba8(b.x, b.y, b.z, b.w);
     }
     uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
+    if (npot) {
+        // (The device's filter reads such a size's coordinates inexactly:
+        // the integer filter's S from four texels.)
+        uvec4 sum = uvec4(0u);
+        [[dont_unroll]] for (uint c = 0u; c < 4u; c++) {
+            ivec2 o = ivec2(c & 1u, c >> 1), i = i0 + o;
+            ivec2 a = ivec2(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y));
+            uvec4 b = uvec4(round(host_texel(t, a, face, int(level)) * 255.0));
+            sum += (o.x != 0 ? w.x : 256u - w.x) * (o.y != 0 ? w.y : 256u - w.y) * b;
+        }
+        return vec4(sum);
+    }
     // One period: wrap [0, size), mirror [0, 2 size), clamp [-1, size - 1].
     ivec2 per = mix(is, 2 * is, equal(modes.xy, uvec2(2u)));
     ivec2 r = mix(i0 & (per - 1), clamp(i0, ivec2(-1), is - 1), equal(modes.xy, uvec2(3u)));

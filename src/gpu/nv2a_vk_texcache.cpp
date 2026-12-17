@@ -1181,7 +1181,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     uint32_t full_chain = 1;
     while ((std::max(t.sx, t.sy) >> full_chain) != 0) ++full_chain;
     const bool host_ok = host_images && t.dims == 2 && !t.border && g_layout.nv_fmt_depth(t.cf) == 0 &&
-                         !wide16 && pow2(t.sx) && pow2(t.sy) && t.sx <= 4096 && t.sy <= 4096 &&
+                         !wide16 && (t.lin || (pow2(t.sx) && pow2(t.sy))) && t.sx <= 4096 && t.sy <= 4096 &&
                          t.levels <= full_chain && t.levels <= 16;
     const uint32_t kind = t.dxt || yuv || host_ok ? 1 : 3;
     const uint64_t total = chain_texels * faces;
