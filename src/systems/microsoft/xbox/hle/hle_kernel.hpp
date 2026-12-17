@@ -885,14 +885,23 @@ struct XbeHeap {
     // run_step to let pass after the thread's run.
     std::unordered_map<uint32_t, uint64_t> stall_until;
     uint64_t stall_ticks = 0;
-    // Whether a timer is due at interrupt time `now` (hle_irq_check, once per
-    // device tick): the earliest due time is cached (timers_min) and looked
-    // up again only once it passed.
+    // Timers expire on clock ticks (1 ms of interrupt time): in a pass on
+    // the tick after the one a timer fell due on, which takes every timer
+    // due by that tick.  Measured on the Complex 4627 kernel under Xermu: a
+    // timer set just after a tick for 1, 2, 20 or 21 ms fires 2, 3, 21 or
+    // 22 ticks later, and one due at 21 ms fires with one due at 20 ms on
+    // tick 21.
+    static constexpr uint64_t CLOCK_TICK = 10'000;   // 100 ns units
+    static uint64_t tick_floor(uint64_t t) { return t - t % CLOCK_TICK; }
+    static uint64_t timer_pass_at(uint64_t due) { return (due + CLOCK_TICK - 1) / CLOCK_TICK * CLOCK_TICK + CLOCK_TICK; }
+    // Whether a timer pass is due at interrupt time `now` (hle_irq_check,
+    // once per device tick): the earliest pass time is cached (timers_min)
+    // and looked up again only once it passed.
     uint64_t timers_min = 0;
     bool timer_due(uint64_t now) {
         if (timers.empty() || now < timers_min) return false;
         uint64_t m = UINT64_MAX;
-        for (const auto& [a, t] : timers) m = std::min(m, t.due);
+        for (const auto& [a, t] : timers) m = std::min(m, timer_pass_at(t.due));
         timers_min = m;
         return now >= m;
     }
@@ -2909,12 +2918,12 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     const uint64_t now = heap.interrupt_time();
     uint64_t due;
-    if (due_in < 0) due = now + (uint64_t)(-due_in);
+    if (due_in < 0) due = XbeHeap::tick_floor(now) + (uint64_t)(-due_in);   // from the last tick, as the kernel's interrupt time
     else due = (uint64_t)due_in > heap.boot_system_time ? (uint64_t)due_in - heap.boot_system_time : 0;
     const bool was = heap.timers.erase(timer) > 0;
     heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
                                         apc ? exec.ctx.fs_base : 0};
-    heap.timers_min = std::min(heap.timers_min, due);
+    heap.timers_min = std::min(heap.timers_min, XbeHeap::timer_pass_at(due));
     if (timer && gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) {
         const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
         (*pptr(exec, timer + 3)) = 1;                            // Inserted
@@ -3197,8 +3206,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 // deadline wrapped and the wait timed out at once.
             } else {
                 auto it = heap->wait_deadline.find(exec.ctx.fs_base);
+                // As a timer (XbeHeap::timer_pass_at): due a whole number
+                // of ticks after this one, rounded up, it ends one tick later.
                 if (it == heap->wait_deadline.end())
-                    heap->wait_deadline[exec.ctx.fs_base] = now + (uint32_t)std::max<int64_t>(1, -t / 10000);
+                    heap->wait_deadline[exec.ctx.fs_base] = now + (uint32_t)((-t + 9'999) / 10'000) + 1;
                 else if ((int32_t)(now - it->second) >= 0) timed_out = true;
             }
         }
@@ -3965,12 +3976,13 @@ inline uint64_t XbeHeap::interrupt_time() const {
 // kernel passes), and set a periodic one again (or take a one-shot off).
 inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint64_t boot_system_time,
                             const GuestContext& ctx = GuestContext{}) {
-    if (heap.timers.empty()) return;
     const uint64_t now = heap.interrupt_time();
+    if (!heap.timer_due(now)) return;
+    const uint64_t pass = XbeHeap::tick_floor(now);   // the timers due by this tick
     for (auto it = heap.timers.begin(); it != heap.timers.end();) {
         const uint32_t timer = it->first;
         XbeHeap::Timer& t = it->second;
-        if (t.due > now) { ++it; continue; }
+        if (t.due > pass) { ++it; continue; }
         const int32_t one = 1;
         if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
         heap.sync_progress = true;
@@ -3994,7 +4006,7 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
         }
         if (t.period) {
             t.due += t.period;
-            if (t.due <= now) t.due = now + t.period;
+            if (t.due <= pass) t.due = pass + t.period;
             ++it;
         } else {
             if (timer + 4 <= ram_size) ram[timer + 3] = 0;              // Inserted
