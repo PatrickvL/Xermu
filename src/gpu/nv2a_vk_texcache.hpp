@@ -36,9 +36,10 @@
 //   - Bindings 6 (table, host-visible), 7 (arena) and 8 (the arena as an
 //     R8G8B8A8_UNORM uniform texel buffer).
 //   - Host images (when the device has non-uniform sampled image array
-//     indexing and passed the filter self-test): a 2D colour texture without
-//     in-image border, of power-of-two sizes up to 4096, is kept as RGBA8
-//     (kind 1 / 4) and also as an RGBA8 image of its levels, copied from the
+//     indexing and passed the filter self-test): a 2D or cube map colour
+//     texture without in-image border, of power-of-two sizes up to 4096, is
+//     kept as RGBA8 (kind 1 / 4) and also as an RGBA8 image of its levels
+//     (an array image: a cube map's six faces are its layers), copied from the
 //     arena after its decode in the same submit (binding 10, an array of
 //     sampled images; binding 11 the 9 samplers by U / V address mode).  The
 //     draws whose stage state allows it then sample it with the device's
@@ -286,6 +287,7 @@ private:
         uint32_t img = NONE;                    // its host image slot
         uint64_t copy_batch = 0;                // batch of its last image fill
         uint32_t sx = 0, sy = 0, levels = 0;    // (host_ok: the image's size)
+        uint32_t faces = 1;                     // 6: a cube map (its image's layers)
         bool rgba_spare = false;                // RGBA8 only because the arena had room (rgba_spare below)
     };
     struct HostImage {

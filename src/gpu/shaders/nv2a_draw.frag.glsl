@@ -377,20 +377,23 @@ int address_pow2(int c, int size, uint mode) {
     if (mode == 2u) return address(c, size, mode);
     return clamp(c, 0, size - 1);
 }
-// Stage t's host image: one texel of a level / the device's filter at uv.
-vec4 host_texel(uint t, ivec2 a, int level) {
-    if (t == 0u) return texelFetch(tc_stage0, a, level);
-    if (t == 1u) return texelFetch(tc_stage1, a, level);
-    if (t == 2u) return texelFetch(tc_stage2, a, level);
-    return texelFetch(tc_stage3, a, level);
+// Stage t's host image: one texel of a level / the device's filter at uv,
+// in layer `face` (a cube map's face, else 0).
+vec4 host_texel(uint t, ivec2 a, uint face, int level) {
+    ivec3 c = ivec3(a, int(face));
+    if (t == 0u) return texelFetch(tc_stage0, c, level);
+    if (t == 1u) return texelFetch(tc_stage1, c, level);
+    if (t == 2u) return texelFetch(tc_stage2, c, level);
+    return texelFetch(tc_stage3, c, level);
 }
-vec4 host_filter(uint t, vec2 uv, float level) {
-    if (t == 0u) return textureLod(tc_stage0, uv, level);
-    if (t == 1u) return textureLod(tc_stage1, uv, level);
-    if (t == 2u) return textureLod(tc_stage2, uv, level);
-    return textureLod(tc_stage3, uv, level);
+vec4 host_filter(uint t, vec2 uv, uint face, float level) {
+    vec3 c = vec3(uv, float(face));
+    if (t == 0u) return textureLod(tc_stage0, c, level);
+    if (t == 1u) return textureLod(tc_stage1, c, level);
+    if (t == 2u) return textureLod(tc_stage2, c, level);
+    return textureLod(tc_stage3, c, level);
 }
-vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
+vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     ivec2 is = ivec2(max(g_tex.size.xy >> level, uvec2(1u)));
     vec2 q = linear ? p.xy - 0.5 : p.xy;
     // (As sample_level(): the point-sampling y tie rule.)
@@ -399,7 +402,7 @@ vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     ivec2 i0 = ivec2(floor(q));
     if (!linear) {
         ivec2 a = ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
-        vec4 tx = host_texel(t, a, int(level));
+        vec4 tx = host_texel(t, a, face, int(level));
         uvec4 b = uvec4(round(tx * 255.0));
         return nv_rgba8(b.x, b.y, b.z, b.w);
     }
@@ -408,7 +411,7 @@ vec4 sample_host_level(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
     ivec2 per = mix(is, 2 * is, equal(modes.xy, uvec2(2u)));
     ivec2 r = mix(i0 & (per - 1), clamp(i0, ivec2(-1), is - 1), equal(modes.xy, uvec2(3u)));
     vec2 uv = (vec2(r) + vec2(w) / 256.0 + 0.5) / vec2(is);
-    vec4 v = host_filter(t, uv, float(level));
+    vec4 v = host_filter(t, uv, face, float(level));
     return vec4(uvec4(nv_unorm_sum(v.x), nv_unorm_sum(v.y), nv_unorm_sum(v.z), nv_unorm_sum(v.w)));
 }
 #endif
@@ -719,14 +722,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
             vec4 s = vec4(0.0);
             [[dont_unroll]] for (uint j = 0u; j < ntap; j++) {
                 vec3 p = p0 + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
-                s += sample_host_level(t, l, p / float(1u << l), linear, modes);
+                s += sample_host_level(t, face, l, p / float(1u << l), linear, modes);
             }
             float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
             r += wl / float(ntap) * s;
         }
     } else if (host) {
-        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, l0, p0 / float(1u << l0), linear, modes);
-        if (nlev == 2u) r += lf * sample_host_level(t, l1, p0 / float(1u << l1), linear, modes);
+        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, face, l0, p0 / float(1u << l0), linear, modes);
+        if (nlev == 2u) r += lf * sample_host_level(t, face, l1, p0 / float(1u << l1), linear, modes);
     } else
 #endif
     // (Not [[dont_unroll]]: a single level's loop goes away.)

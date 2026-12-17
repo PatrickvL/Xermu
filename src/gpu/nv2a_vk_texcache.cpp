@@ -1180,7 +1180,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     auto pow2 = [](uint32_t v) { return v != 0 && (v & (v - 1)) == 0; };
     uint32_t full_chain = 1;
     while ((std::max(t.sx, t.sy) >> full_chain) != 0) ++full_chain;
-    const bool host_ok = host_images && t.dims == 2 && !t.cube && !t.border && g_layout.nv_fmt_depth(t.cf) == 0 &&
+    const bool host_ok = host_images && t.dims == 2 && !t.border && g_layout.nv_fmt_depth(t.cf) == 0 &&
                          !wide16 && pow2(t.sx) && pow2(t.sy) && t.sx <= 4096 && t.sy <= 4096 &&
                          t.levels <= full_chain && t.levels <= 16;
     const uint32_t kind = t.dxt || yuv || host_ok ? 1 : 3;
@@ -1245,6 +1245,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     e.sx = t.sx;
     e.sy = t.sy;
     e.levels = t.levels;
+    e.faces = faces;
     e.total = uint32_t(total);
     e.src_lo = lo;
     e.src_hi = uint32_t(lo + src);
@@ -1549,7 +1550,7 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
     VkImageViewCreateInfo vc = {};
     vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vc.image = dummy_image;
-    vc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vc.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vc.format = VK_FORMAT_R8G8B8A8_UNORM;
     vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (vkCreateImageView(dev, &vc, nullptr, &dummy_view) != VK_SUCCESS) { dummy_view = VK_NULL_HANDLE; return false; }
@@ -1668,7 +1669,7 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     ic.format = VK_FORMAT_R8G8B8A8_UNORM;
     ic.extent = { e.sx, e.sy, 1 };
     ic.mipLevels = e.levels;
-    ic.arrayLayers = 1;
+    ic.arrayLayers = e.faces;
     ic.samples = VK_SAMPLE_COUNT_1_BIT;
     ic.tiling = VK_IMAGE_TILING_OPTIMAL;
     ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -1703,9 +1704,9 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     VkImageViewCreateInfo vc = {};
     vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vc.image = h.image;
-    vc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vc.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;   // (a cube map's faces as layers: the shader picks the face)
     vc.format = VK_FORMAT_R8G8B8A8_UNORM;
-    vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, e.levels, 0, 1 };
+    vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, e.levels, 0, e.faces };
     if (vkCreateImageView(dev_, &vc, nullptr, &h.view) != VK_SUCCESS) {
         vkDestroyImage(dev_, h.image, nullptr);
         vkFreeMemory(dev_, h.mem, nullptr);
@@ -1773,25 +1774,27 @@ void Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) 
         b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = images[entries[id].img].image;
-        b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, entries[id].levels, 0, 1 };
+        b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, entries[id].levels, 0, entries[id].faces };
         ib.push_back(b);
     }
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
                          nullptr, uint32_t(ib.size()), ib.data());
     if (!copies.empty()) {
-        VkBufferImageCopy r[16];
+        VkBufferImageCopy r[16 * 6];
         for (uint32_t id : copies) {
             const Entry& e = entries[id];
             const uint32_t* rec = this->rec(id);
-            for (uint32_t l = 0; l < e.levels; ++l) {
-                r[l] = {};
-                r[l].bufferOffset = (VkDeviceSize(e.arena_dw) + rec[4 + l]) * 4;
-                r[l].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 };
-                r[l].imageExtent = { std::max(e.sx >> l, 1u), std::max(e.sy >> l, 1u), 1 };
-            }
-            vkCmdCopyBufferToImage(cmd, arena_buf, images[e.img].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, e.levels,
-                                   r);
+            uint32_t n = 0;
+            // (A cube map's faces follow each other, a chain apart: rec[2].)
+            for (uint32_t f = 0; f < e.faces; ++f)
+                for (uint32_t l = 0; l < e.levels; ++l, ++n) {
+                    r[n] = {};
+                    r[n].bufferOffset = (VkDeviceSize(e.arena_dw) + rec[4 + l] + VkDeviceSize(f) * rec[2]) * 4;
+                    r[n].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1 };
+                    r[n].imageExtent = { std::max(e.sx >> l, 1u), std::max(e.sy >> l, 1u), 1 };
+                }
+            vkCmdCopyBufferToImage(cmd, arena_buf, images[e.img].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, r);
         }
         for (VkImageMemoryBarrier& b : ib) {
             b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

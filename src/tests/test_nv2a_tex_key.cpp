@@ -111,6 +111,9 @@ void cases() {
     expect("host P8", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 4, 2) | L | H);
     expect("host mirror U, clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x302u), word(2, 1, 3) | L | H);
     expect("host PROJECT3D", key(2, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | L | H);
+    expect("host cube map", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2) | L | H);
+    expect("host cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2), 0, true),
+           word(0, 1, 2) | L);
     expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3) | L);
     expect("host OGL clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x501u), word(2, 1, 3) | L);
     expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3) | L);
@@ -125,7 +128,6 @@ void cases() {
         std::printf("FAIL lean: anisotropy\n"); ++g_bad;
     }
     expect("host convolution", key(1, a8, EN, filt_word(7, 2), 0, true), word(2, 1, 0));
-    expect("host cube mode", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2) | L);
     expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L);
     expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2) | L);
     expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2) | L);

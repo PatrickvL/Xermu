@@ -49,10 +49,11 @@ layout(set = 0, binding = 8) uniform samplerBuffer tcb;
 // Mesa 22.3.6 ANV on an Intel Xe counts that one-register scalar as two in
 // a SIMD16 shader's bank-conflict pass and, when it is allocated r127,
 // writes out of bounds: fs_visitor::opt_bank_conflicts() segfaults.)
-layout(set = 1, binding = 0) uniform sampler2D tc_stage0;
-layout(set = 1, binding = 1) uniform sampler2D tc_stage1;
-layout(set = 1, binding = 2) uniform sampler2D tc_stage2;
-layout(set = 1, binding = 3) uniform sampler2D tc_stage3;
+// (Array images: layer 0, or a cube map's face.)
+layout(set = 1, binding = 0) uniform sampler2DArray tc_stage0;
+layout(set = 1, binding = 1) uniform sampler2DArray tc_stage1;
+layout(set = 1, binding = 2) uniform sampler2DArray tc_stage2;
+layout(set = 1, binding = 3) uniform sampler2DArray tc_stage3;
 #endif
 #endif
 

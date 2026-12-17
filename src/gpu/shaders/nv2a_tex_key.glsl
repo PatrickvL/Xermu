@@ -126,15 +126,16 @@ bool nv_tex_lean_ok(uint w) {
 
 // Whether a stage of class word `w` (without bit 9) and SET_TEXTURE_ADDRESS
 // `am` may sample its texture's host image (bit 9), given the texture has
-// one (the texture cache's: 2D, colour, no in-image border, power-of-two
-// sizes): 2D / 3D projective, a colour format, unsigned, no colour key,
+// one (the texture cache's: 2D or cube map, colour, no in-image border,
+// power-of-two sizes): 2D / 3D projective or cube map (the face picked by
+// the shader, its wrap modes within the face), a colour format, unsigned, no colour key,
 // point or up to 4 texels per level (anisotropy: that per tap) (no convolution), and U and V wrap,
 // mirror or clamp to edge (the device's samplers; border and the OpenGL
 // clamp stay generic).
 bool nv_tex_host_ok(uint w, uint am) {
     uint f = (w >> TK_FMT_SHIFT) & 15u, k = (w >> TK_FILT_SHIFT) & 3u;
     uint u = am & 15u, v = (am >> 8) & 15u;
-    return (w & 7u) == TK_MODE_PROJ &&
+    return ((w & 7u) == TK_MODE_PROJ || (w & 7u) == TK_MODE_CUBE) &&
            (f == TK_FMT_BYTES || f == TK_FMT_DXT || f == TK_FMT_P8 || f == TK_FMT_YUV) &&
            k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED)) == 0u &&
            u >= 1u && u <= 3u && v >= 1u && v <= 3u;
