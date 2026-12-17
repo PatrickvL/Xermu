@@ -441,6 +441,34 @@ inline uint64_t render_lag_ticks() {
 // (no watch yet) or writes (2D results, surface stores) races with a guest
 // that touches it before the job's effects are committed, i.e. without
 // waiting for the GPU through any register or fence.
+// The pages a kick's methods will read (Nv2aKickReads), watched: a CPU
+// store there before the draws are parsed runs them first.  `parse_ok`:
+// what the parse copies (vertex arrays into the vertex arena; textures
+// while it may snapshot them, Nv2aTexCache::Snapshots; one it does not is
+// watched in full then) is watched for the parse only (watch_gpu_vertex_
+// reads); else everything in full.  Returns the ranges watched.
+template <class R>
+uint64_t watch_kick_reads(R* r, const Nv2aKickReads& k, bool parse_ok) {
+    uint64_t n = 0;
+    if constexpr (requires { r->texcache.ram_watch; }) {
+        const auto& w = r->texcache.ram_watch;
+        bool snaps = false;
+        if constexpr (requires { r->snapshots_on; r->ram_mirror; })
+            snaps = r->vertex_arena_on && r->snapshots_on && r->texcache.enabled && !r->ram_mirror;
+        auto vtx = parse_ok && r->vertex_arena_on && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
+        auto tex = parse_ok && snaps && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
+        for (const auto& v : k.vertex) { vtx(w.user, v.lo, v.hi - v.lo); ++n; }
+        for (const auto& v : k.surfaces) { w.watch_gpu(w.user, v.lo, v.hi - v.lo); ++n; }
+        for (const auto& t : k.textures) {
+            uint32_t lo, size, pal_lo;
+            if (!Nv2aTexCache::texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, lo, size, pal_lo)) continue;
+            if (size) { tex(w.user, lo, size); ++n; }
+            if (pal_lo != ~0u) { tex(w.user, pal_lo, 1024); ++n; }
+        }
+    }
+    return n;
+}
+
 template <class R>
 struct Nv2aLagModelT {
     R*                r = nullptr;
@@ -649,34 +677,14 @@ struct Nv2aLagModelT {
         }
     }
     // The fetch's pages (Nv2aKickReads), watched now, on the CPU thread at
-    // the kick: a store there before the render thread has parsed the
-    // draws runs them first.  Vertex arrays the vertex arena copies at the
-    // parse: watched for the parse only (watch_gpu_vertex_reads).
+    // the kick (watch_kick_reads).
     void watch_kicked() {
-        if constexpr (requires { r->texcache.ram_watch; }) {
-        const auto& w = r->texcache.ram_watch;
         const auto t0 = std::chrono::steady_clock::now();
-        uint64_t n = 0;
-        auto vtx = r->vertex_arena_on && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
-        for (const auto& v : kick_reads.vertex) { vtx(w.user, v.lo, v.hi - v.lo); ++n; }
-        for (const auto& v : kick_reads.surfaces) { w.watch_gpu(w.user, v.lo, v.hi - v.lo); ++n; }
-        // Textures: for the parse only while it may snapshot them
-        // (Nv2aTexCache::Snapshots); one it does not is watched in full then.
-        bool snaps = false;
-        if constexpr (requires { r->snapshots_on; r->ram_mirror; })
-            snaps = r->vertex_arena_on && r->snapshots_on && r->texcache.enabled && !r->ram_mirror;
-        auto tex = snaps && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
-        for (const auto& t : kick_reads.textures) {
-            uint32_t lo, size, pal_lo;
-            if (!Nv2aTexCache::texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, lo, size, pal_lo)) continue;
-            if (size) { tex(w.user, lo, size); ++n; }
-            if (pal_lo != ~0u) { tex(w.user, pal_lo, 1024); ++n; }
-        }
+        const uint64_t n = watch_kick_reads(r, kick_reads, true);
         if (!n) return;
         nv->s0.lag_kick_watches.add(n);
         nv->s0.lag_kick_watch_ns.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t0).count()));
-        }
     }
     bool kick_watch_ready() {
         if constexpr (requires { r->texcache.ram_watch; }) return r->texcache.ram_watch.watch_gpu != nullptr;
@@ -1191,6 +1199,52 @@ struct PusherSync {
             if (trapped && s->end_slice && !s->nv->pusher_sync_in_release) s->end_slice(s->end_slice_user);
         };
     }
+    // The sync model's kick watch: the pusher runs at polls and syncs, not
+    // at kicks, so the CPU could rewrite a texture (or array, or surface)
+    // the queued draws read before they are parsed, unwatched when no
+    // earlier batch read it.  At each kick the push buffer from the last
+    // walk's end (or, the pusher having moved, from GET with the parser's
+    // state) to PUT is walked as the lag model's fetch walks it, through
+    // traps and flip stalls (note_all), and the pages its methods read are
+    // watched in full: a store there runs the pusher first (write_flush).
+    Nv2aStallScanner kick_scan;
+    Nv2aKickReads kick_notes;
+    uint32_t kick_walk_get = ~0u;   // GET when the walk state was loaded (~0u: not loaded)
+    void sync_kick_watch() {
+        if constexpr (requires { renderer->texcache.ram_watch; renderer->cpu_parser.host_state(); }) {
+            Nv2aVkRenderer& r = *renderer;
+            if (!r.texcache.ram_watch.watch_gpu || !r.state_ptr || !r.guest_ram || !r.ram_bytes) return;
+            const Nv2aVkRenderer::PusherRegs p = pusher_regs(*nv);
+            if (p.dma_get != kick_walk_get) {
+                const PfifoControlBlock* c = r.ctl();
+                kick_scan.get = p.dma_get;
+                kick_scan.subr = p.subroutine;
+                kick_scan.pm = c->partial_method;
+                kick_scan.pc = c->partial_count;
+                for (int i = 0; i < 8; ++i) kick_scan.cls[i] = c->subchan_class[i];
+                kick_scan.qcount = 0;
+                kick_scan.note_all = true;
+                const uint32_t* pg = r.cpu_parser.host_state() ? r.cpu_parser.host_state()
+                                                                : static_cast<const uint32_t*>(r.state_ptr);
+                kick_notes.init(pg + GpuBufferLayout::PGRAPH_STATE_OFFSET / 4);
+                kick_walk_get = p.dma_get;
+            }
+            Nv2aStallScanner::Env env;
+            env.ram = r.guest_ram;
+            env.ram_mask = r.ram_bytes - 1;
+            env.base = p.dma_base & (r.ram_bytes - 1);
+            env.put = p.dma_put;
+            env.dma_limit = p.dma_limit;
+            env.ramht = p.ramht;
+            env.pramin_base = p.pramin_base;
+            kick_notes.begin_walk(env.ram_mask);
+            kick_scan.reads = &kick_notes;
+            kick_scan.run(env, nullptr, false, uint64_t(1) << 22);
+            kick_scan.reads = nullptr;
+            kick_notes.end_walk();
+            watch_kick_reads(&r, kick_notes, false);
+        }
+    }
     // CPU stores into pages the renderer's draws read run the pending push
     // buffer first (Nv2aState::write_flush).  XERMU_GPU_WRITE_FLUSH=0: off.
     template <class Exec> void install_write_flush(Exec& e) {
@@ -1230,8 +1284,12 @@ struct PusherSync {
         e.gpu_flush_wanted = Nv2aState::write_flush_wanted;
         e.gpu_flush        = Nv2aState::write_flush;
         e.gpu_flush_user   = nv;
-        nv->on_kick_user   = &e;
-        nv->on_kick        = [](void* u) { static_cast<Exec*>(u)->rearm_gpu_reads(); };
+        nv->on_kick_user   = this;
+        nv->on_kick        = [](void* u) {
+            auto* s = static_cast<PusherSync*>(u);
+            static_cast<Exec*>(const_cast<void*>(s->exec_ptr))->rearm_gpu_reads();
+            if (!Nv2aState::gpu_model_lag()) s->sync_kick_watch();
+        };
         if (renderer) renderer->watch_draw_reads = true;
     }
 };

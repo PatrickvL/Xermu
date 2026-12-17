@@ -292,6 +292,9 @@ struct Nv2aStallScanner {
     Nv2aKickReads* reads = nullptr;
     // Fill CACHE1 at a flip stall as at a trap (off: stop in front of it).
     bool flip_fill = false;
+    // Walk on through traps and flip stalls to PUT (the sync model's kick
+    // notes: every method queued will read its RAM once it runs).
+    bool note_all = false;
     static bool flip_fill_from_env() {
         const char* e = std::getenv("XERMU_FETCH_FLIP_FILL");
         return e && e[0] == '1';
@@ -381,7 +384,7 @@ struct Nv2aStallScanner {
                 d = pb(get);
             }
             const bool kelvin = cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE;
-            if (!prefetch && kelvin && method == NV097_FLIP_STALL && flip_stalled(surface)) {   // FLIP_STALL waits
+            if (!prefetch && !note_all && kelvin && method == NV097_FLIP_STALL && flip_stalled(surface)) {   // FLIP_STALL waits
                 stall = FLIP;
                 if (flip_fill) { prefetch = true; continue; }
                 break;
@@ -413,7 +416,7 @@ struct Nv2aStallScanner {
                 if ((c == NV04_CONTEXT_SURFACES_2D || c == NV10_CONTEXT_SURFACES_2D) && method == NV062_SET_COLOR_FORMAT)
                     fmt2d = NV_GET(d, NV062_SET_COLOR_FORMAT_VALUE);
                 else if (c == NV15_IMAGE_BLIT && method == NV09F_SET_OPERATION) op2d = d;
-                else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE && nv2a_merr::nv_blit_format_error(op2d, fmt2d)) {
+                else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE && nv2a_merr::nv_blit_format_error(op2d, fmt2d) && !note_all) {
                     stall = TRAP; prefetch = true;   // a method error (nv2a_method_error.glsl)
                 }
                 continue;
@@ -430,10 +433,10 @@ struct Nv2aStallScanner {
                 break;
             }
             case NV097_NO_OPERATION:   // with a parameter: a software method trap
-                if (d != 0u) { stall = TRAP; prefetch = true; }
+                if (d != 0u && !note_all) { stall = TRAP; prefetch = true; }
                 break;
             default:
-                if (nv2a_merr::nv_method_value_error(method, d)) { stall = TRAP; prefetch = true; }
+                if (nv2a_merr::nv_method_value_error(method, d) && !note_all) { stall = TRAP; prefetch = true; }
                 break;
             }
         }
