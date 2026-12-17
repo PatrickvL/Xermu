@@ -517,9 +517,11 @@ void main() {
         g_fill_back = !front;
     }
     if (point) {
-        // POINTS: a screen-aligned square of the point size (in pixels,
-        // whatever the anti-aliasing), the corner as sprite coordinate.
-        screen.xy += (corner - 0.5) * POINT_SIZE(program) / aa;
+        // POINTS: a screen-aligned square of the point size in pixels,
+        // whatever the anti-aliasing (Point_sprite AntiAliasedSurface: the
+        // same sprites on CENTER_1, CENTER_CORNER_2 and SQUARE_OFFSET_4),
+        // the corner as sprite coordinate.
+        screen.xy += (corner - 0.5) * POINT_SIZE(program);
         v_point = corner;
     } else if (line) {
         // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
