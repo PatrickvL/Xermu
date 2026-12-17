@@ -1870,6 +1870,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.exec->ctx.gp[GP_ESP] = esp;
         sys.exec->ctx.halted = false;
         sys.exec->ctx.stop_reason = StopReason::none;
+        xbe::hle_clear_direction_flag(*sys.exec);
         sys.exec->run(it->second.routine, max_steps);
         xbe::hle_set_irql(ex, irql_fs, thread_irql);
         return true;
@@ -1954,6 +1955,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             sys.exec->ctx.halted = false;
             sys.exec->ctx.stop_reason = StopReason::none;
             xbe::hle_set_irql(ex, irql_fs, 2);
+            xbe::hle_clear_direction_flag(*sys.exec);
             sys.exec->run(dpc.routine, max_steps);
             xbe::hle_set_irql(ex, irql_fs, thread_irql);
             if (mark) { const uint32_t zero = 0; memcpy(sys.exec->phys + active_pa, &zero, 4); }

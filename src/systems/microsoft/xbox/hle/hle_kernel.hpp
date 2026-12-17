@@ -594,6 +594,14 @@ inline void write_guest_ansi_string(uint8_t* ram, uint32_t str_va,
     memcpy(ram + buf_va, text, len + 1);
 }
 
+// A routine the kernel calls at whatever point a thread was interrupted (an
+// ISR, a DPC, an APC) starts with the direction flag clear, as compiled code
+// expects (its REP MOVS/STOS run upwards); the thread's own flags come back
+// when it goes on.  (Halo 2: a DirectSound DPC taken during a backward copy
+// cleared its packet downwards, and its stale status pointer then pointed
+// into the map path's format string.)
+inline void hle_clear_direction_flag(Executor& exec) { exec.ctx.eflags &= ~0x400u; }
+
 // The current IRQL: the KPCR's Irql byte (fs:[0x24]) of the thread `fs_base`
 // (each thread has a KPCR here), and the interrupts pending at an IRQL that
 // masked them (KDATA HleIrqlPending, one bit per IRQL; see write_hle_stubs).
@@ -4810,6 +4818,7 @@ inline bool hle_deliver_kernel_apc(Executor& exec, XbeHeap& heap) {
                           hle_irql(exec, exec.ctx.fs_base), exec.ctx.gp[GP_EAX], exec.ctx.gp[GP_ECX],
                           exec.ctx.gp[GP_EDX], exec.ctx.eflags};
     for (uint32_t i = 0; i < BYTES / 4; ++i) mem.wr32(b + 4 * i, v[i]);
+    hle_clear_direction_flag(exec);
     uint32_t esp = b;
     const uint32_t kernel = mem.rd32(apc + 0x10);
     if (!kernel) {                                    // no kernel routine: straight to the normal one
