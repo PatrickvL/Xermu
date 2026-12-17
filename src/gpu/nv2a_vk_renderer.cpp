@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <semaphore>
 #include "cpu/log.hpp"
 #include "gpu/gpu_fault.hpp"
 #ifdef _WIN32
@@ -22,11 +23,24 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <unistd.h>
 #endif
 
 namespace systems::inline microsoft::xbox {
 
 namespace {
+
+// The host's physical RAM in bytes, 0 when unknown.
+uint64_t host_ram_bytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX m = {};
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? m.ullTotalPhys : 0;
+#else
+    const long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    return pages > 0 && page > 0 ? uint64_t(pages) * uint64_t(page) : 0;
+#endif
+}
 
 void vk_check(VkResult r, const char* msg) {
     if (r != VK_SUCCESS)
@@ -1536,8 +1550,17 @@ void Nv2aVkRenderer::start_pipeline_build(const char* what, uint64_t weight, VkP
         pipeline_builds_pending.fetch_add(1, std::memory_order_acq_rel);
     }
     pipeline_threads.emplace_back([this, what, weight, out, required, state, build = std::move(build)] {
+        // A driver's compile holds its own host memory: at most two compiles
+        // at a time, one on a host with under 8 GB (which reports somewhat
+        // less than 8 GiB), which bounds what pipeline builds take.
+        static std::counting_semaphore<2> slots([] {
+            const uint64_t ram = host_ram_bytes();
+            return ram && ram < (7ull << 30) ? 1 : 2;
+        }());
+        slots.acquire();
         const auto t0 = std::chrono::steady_clock::now();
         *out = build();
+        slots.release();
         if (!*out && (required || state)) pipeline_build_failed.store(true, std::memory_order_relaxed);
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         xlog::print(xlog::Level::debug, "[nv2a_vk] %s pipeline: %.1f s (%.1f s after the first build's start)\n", what,
