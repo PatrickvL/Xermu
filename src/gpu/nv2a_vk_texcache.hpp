@@ -72,7 +72,7 @@ struct Nv2aTexCache {
     static constexpr uint32_t REC_IMAGE   = 20;   // the record's host image (NONE: none)
     static constexpr uint32_t MAX_RECORDS = 4096;
     static constexpr uint32_t JOB_DW      = REC_DW + MAX_RECORDS * REC_DWORDS;
-    static constexpr uint32_t JOB_DWORDS  = 8;
+    static constexpr uint32_t JOB_DWORDS  = 12;
     static constexpr uint32_t MAX_JOBS    = 1024;
     static constexpr uint32_t TABLE_DWORDS = JOB_DW + MAX_JOBS * JOB_DWORDS;
     static constexpr uint32_t DECODE_GROUPS = 4096;   // texdecode.comp.glsl TC_DECODE_GROUPS
@@ -224,6 +224,22 @@ struct Nv2aTexCache {
     // queue the decodes.  `state`: the state buffer contents to read (the
     // CPU pusher's host copy when there is one).  Enables the slots.
     void prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes);
+    // Source snapshots (set before each prepare_batch(); data = nullptr:
+    // none): a decode job's texture and palette bytes, copied from guest RAM
+    // at the parse into the vertex arena's data area (`data`, dwords
+    // [used, cap): after the batch's vertex arrays), where its decode reads
+    // them (texdecode.comp.glsl): a CPU store there after the parse needs
+    // the parse only (watched as the vertex arena's pages are), as the GPU
+    // would have read the texture by then.  A job whose source GPU passes
+    // queued or of this batch may write (gpu_writes), or that does not fit
+    // (the renderer then grows the arena for the next batches), reads guest
+    // RAM as before: whole jobs only.
+    struct Snapshots {
+        uint32_t* data = nullptr;
+        uint32_t used = 0, cap = 0;
+        bool (*gpu_writes)(void* user, uint32_t lo, uint32_t hi) = nullptr;
+        void* user = nullptr;
+    } snap;
     // The RAM pages draw [0, draws) read: the textures it samples (and their
     // palettes), the ranges its vertex arrays fetch, and the batch's colour
     // and zeta surfaces ([color_pa, +color_bytes), [zeta_pa, +zeta_bytes)),
@@ -234,7 +250,8 @@ struct Nv2aTexCache {
     // fetch from the vertex arena (nv2a_vertex_arena.hpp).  The GPU does not
     // read their RAM: no hooks.gpu_read; watched as vertex-only pages
     // (ram_watch.watch_vtx), since the parse that copies them must still run
-    // before a store there.
+    // before a store there.  So are the textures the batch's GPU work reads
+    // only from the arena (cached, or decoded from a snapshot: parse_masks).
     // The guest RAM a texture's draws read: [lo, lo + size) (its levels and
     // faces) and, for P8, the 1 KB palette at pal_lo (else ~0u).  From the
     // stage's TEXTURE_FORMAT, OFFSET, CONTROL1, PALETTE and IMAGE_RECT.
@@ -283,6 +300,7 @@ private:
         uint32_t epoch = 0;                     // render of the last validation
         uint64_t last_use = 0;                  // batch serial
         uint64_t job_batch = 0;
+        uint64_t ram_job_batch = 0;             // batch of its last decode from guest RAM (no snapshot)
         bool host_ok = false;                   // may have a host image
         uint32_t img = NONE;                    // its host image slot
         uint64_t copy_batch = 0;                // batch of its last image fill
@@ -334,6 +352,8 @@ private:
     VkSampler samplers[9] = {};
     std::vector<uint32_t> copies;               // entry ids whose image is (re)filled this batch
     uint8_t host_masks[MAX_DRAWS] = {};
+    uint8_t parse_masks[MAX_DRAWS] = {};        // stages whose GPU reads are the arena's only (bit t)
+    bool snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes);
     uint16_t host_slots[MAX_DRAWS][4] = {};     // (0xFFFF: none)
     std::vector<uint32_t> slot_gens;            // by slot
     bool make_image(uint32_t id);
@@ -359,6 +379,9 @@ public:
         uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0, hash_skips = 0;
         uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
         uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
+        uint64_t snapshots = 0, snapshot_bytes = 0, snapshot_ns = 0;
+        uint64_t snapshot_full = 0, snapshot_hazards = 0;   // jobs left on guest RAM: no room; GPU writes pending
+        uint32_t snapshot_max_batch_bytes = 0;
     } stats;
 private:
     bool log_stats = false;

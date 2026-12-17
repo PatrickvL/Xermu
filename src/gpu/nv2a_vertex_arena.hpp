@@ -20,9 +20,11 @@
 // Layout, per state slot, right after the state buffer (GpuBufferLayout::
 // TOTAL_SIZE; mirrored in nv2a_common.glsl as VARENA_*), in dwords:
 //   MASK_DW + d           draw d's attributes taken from the arena (bit i)
-//   BASE_DW + d * 16 + i  attribute i's base: arena byte address of vertex 0
+//   BASE_DW + d * 16 + i  attribute i's base: data byte address of vertex 0
 //                         (fetch address = base + vertex * stride, mod 2^32)
-//   DATA_DW ...           the copied bytes, DATA_DWORDS dwords
+// The copied bytes: the slot's data buffer (binding 9), a power of two
+// dwords (the fetch masks with its length), MIN_DATA_DWORDS at first and
+// grown by the renderer when a batch's copies did not fit.
 // Vulkan-free (test_nv2a_vertex_arena).
 // ---------------------------------------------------------------------------
 #include <algorithm>
@@ -36,10 +38,8 @@ struct Nv2aVertexArena {
     static constexpr uint32_t MAX_DRAWS   = 1024;
     static constexpr uint32_t MASK_DW     = 0;
     static constexpr uint32_t BASE_DW     = MAX_DRAWS;
-    static constexpr uint32_t DATA_DW     = MAX_DRAWS * 17;
-    static constexpr uint32_t DATA_DWORDS = 1u << 22;   // 16 MB (a power of two: the shader masks with it)
-    static constexpr uint32_t MAP_BYTES   = DATA_DW * 4;
-    static constexpr uint32_t BYTES       = MAP_BYTES + DATA_DWORDS * 4;
+    static constexpr uint32_t MAP_BYTES   = MAX_DRAWS * 17 * 4;
+    static constexpr uint32_t MIN_DATA_DWORDS = 1u << 22;   // 16 MB
 
     // The draw state record fields read (nv2a_common.glsl).
     static constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
@@ -93,20 +93,20 @@ struct Nv2aVertexArena {
         return true;
     }
 
-    // Fills `out` (the slot's arena: BYTES / 4 dwords) for draws [0, draws) of
+    // Fills `out` (the slot's map: MAP_BYTES) and `data` (data_dwords dwords)
+    // for draws [0, draws) of
     // the parsed state `state` (the parser's host copy: draw records and the
     // vertex scratch), from guest RAM `ram` (ram_bytes, a power of two).
     // `gpu_writes(lo, hi)`: true if GPU passes queued or about to run may
     // write guest RAM [lo, hi) (those attributes stay on RAM).
     // Every draw's mask is written (0: all on RAM), also to `masks_out`
-    // (draws dwords) when given.  `data_dwords`: the data area's size
-    // (<= DATA_DWORDS; tests use less).
+    // (draws dwords) when given.  Returns the data dwords used (the texture
+    // cache's snapshots follow them: Nv2aTexCache::Snapshots).
     template <class GpuWrites>
-    static void fill(uint32_t* out, const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes,
-                     GpuWrites&& gpu_writes, Stats& st, uint32_t* masks_out = nullptr,
-                     uint32_t data_dwords = DATA_DWORDS) {
+    static uint32_t fill(uint32_t* out, uint32_t* data, uint32_t data_dwords, const uint32_t* state, uint32_t draws,
+                         const uint8_t* ram, uint32_t ram_bytes, GpuWrites&& gpu_writes, Stats& st,
+                         uint32_t* masks_out = nullptr) {
         draws = std::min(draws, MAX_DRAWS);
-        data_dwords = std::min(data_dwords, DATA_DWORDS);
         ++st.batches;
         uint32_t used = 0;   // data dwords
         // The spans copied so far in this batch, most recent first (a draw
@@ -149,7 +149,7 @@ struct Nv2aVertexArena {
                 const uint64_t n = (uhi - ulo) >> 2, start = ulo & mask;
                 if (!have && n <= data_dwords - used && start + (uhi - ulo) <= ram_bytes &&
                     !gpu_writes(uint32_t(start), uint32_t(start + (uhi - ulo)))) {
-                    std::memcpy(out + DATA_DW + used, ram + start, size_t(n) * 4u);
+                    std::memcpy(data + used, ram + start, size_t(n) * 4u);
                     recent[next] = Span{ulo, uhi, used};
                     next = (next + 1) % RECENT;
                     nrecent = std::min(nrecent + 1, RECENT);
@@ -185,7 +185,7 @@ struct Nv2aVertexArena {
                     if (start + (hi4 - lo4) > ram_bytes) { ++st.attrs_odd; continue; }
                     if (gpu_writes(uint32_t(start), uint32_t(start + (hi4 - lo4)))) { ++st.attrs_hazard; continue; }
                     off = used;
-                    std::memcpy(out + DATA_DW + off, ram + start, size_t(n) * 4u);
+                    std::memcpy(data + off, ram + start, size_t(n) * 4u);
                     used += uint32_t(n);
                     st.bytes += n * 4u;
                     ++st.spans;
@@ -202,6 +202,7 @@ struct Nv2aVertexArena {
             if (masks_out) masks_out[d] = m;
         }
         st.max_batch_bytes = std::max(st.max_batch_bytes, used * 4u);
+        return used;
     }
 
     // No draw takes the arena (the GPU parser's batches).

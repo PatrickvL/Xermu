@@ -17,6 +17,7 @@
 // the arena of decoded texels, each level's stored size
 // (borders included) in x, y, z order.
 const uint TC_NONE        = 0xFFFFFFFFu;
+const uint TC_PALETTE_BYTES = 1024u;   // a P8 palette: 256 A8R8G8B8 entries
 // Specialization constant 7: the cache is on (the renderer sets it).  Off,
 // the driver drops the cached paths and the shader is the one without the
 // cache.
@@ -28,7 +29,7 @@ const uint TC_REC_DWORDS  = 24u;
 const uint TC_REC_IMAGE    = 20u;   // the record's host image index
 const uint TC_MAX_RECORDS = 4096u;
 const uint TC_JOB_DW      = TC_REC_DW + TC_MAX_RECORDS * TC_REC_DWORDS;
-const uint TC_JOB_DWORDS  = 8u;
+const uint TC_JOB_DWORDS  = 12u;
 layout(set = 0, binding = 6) readonly buffer TexCacheTable { uint d[]; } tct;
 #ifdef NV2A_TEXCACHE_DECODE
 layout(set = 0, binding = 7) writeonly buffer TexCacheArena { uint d[]; } tca;

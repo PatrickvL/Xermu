@@ -70,6 +70,12 @@ struct Xform {
         uint& operator[](uint i) const { return d[i & mask]; }
     };
     struct Ram { RamData d; } ram;
+    struct VarenaData {   // (binding 9: the arena's data, a power of two dwords)
+        uint* s = nullptr; uint n = 0;
+        uint& operator[](uint i) const { return s[i]; }
+        int length() const { return int(n); }
+    };
+    struct Varena { VarenaData d; } varena;
 
 #include "gpu/shaders/nv2a_common.glsl"
 

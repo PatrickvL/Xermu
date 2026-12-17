@@ -26,10 +26,11 @@ uint attr_bytes(uint fmt) {
 bool g_from_scratch;
 #ifdef NV2A_VERTEX_ARENA
 bool g_from_arena = false;
+uint varena_mask() { return uint(varena.d.length()) - 1u; }   // (a power of two)
 #endif
 uint src_read32_aligned(uint addr) {
 #ifdef NV2A_VERTEX_ARENA
-    if (g_from_arena) return gpu.data[VARENA_DATA_DW + ((addr >> 2) & (VARENA_DATA_DWORDS - 1u))];
+    if (g_from_arena) return varena.d[(addr >> 2) & varena_mask()];
 #endif
     return g_from_scratch ? gpu.data[SCRATCH_DW + ((addr >> 2) & (MAX_SCRATCH - 1u))] : ram_read32(addr);
 }

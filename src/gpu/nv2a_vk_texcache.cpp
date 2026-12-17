@@ -1320,8 +1320,10 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             last_valid[t] = true; last_off[t] = off; last_fmt[t] = fmt; last_rect[t] = rect;
             uint32_t lo, size, pal_lo;
             if (texture_source(fmt, off, ext[EXT_TEX_CONTROL1 + t], ext[EXT_TEX_PALETTE + t], rect, ram_bytes, lo, size, pal_lo)) {
-                if (size) emit(lo, size, 2);
-                if (pal_lo != ~0u) emit(pal_lo, 1024, 2);
+                // (Read from the arena only: as an arena attribute.)
+                const bool parsed = enabled && ((parse_masks[d] >> t) & 1u);
+                if (size) parsed ? emit_vtx(lo, size) : emit(lo, size, 2);
+                if (pal_lo != ~0u) parsed ? emit_vtx(pal_lo, 1024) : emit(pal_lo, 1024, 2);
             }
         }
         // Vertex arrays: the vertices the draw fetches from guest RAM.  Inline
@@ -1402,7 +1404,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
     jobs_recorded = false;
     draws = std::min(draws, MAX_DRAWS);
     std::memset(host_masks, 0, sizeof host_masks);
+    std::memset(parse_masks, 0, sizeof parse_masks);
     std::memset(host_slots, 0xFF, sizeof host_slots);
+    const uint32_t snap_used0 = snap.used;
     Key last[4] = {};
     uint32_t last_id[4] = { NONE, NONE, NONE, NONE };
     bool last_valid[4] = {};
@@ -1455,7 +1459,8 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
                                 j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
                                 j[3] = ext[EXT_TEX_PALETTE + t]; j[4] = ds[DS_TEX_IMAGE_RECT + t];
-                                j[5] = REC_DW + id * REC_DWORDS; j[6] = e.total; j[7] = 0;
+                                j[5] = REC_DW + id * REC_DWORDS; j[6] = e.total;
+                                if (!snapshot(j, e, ram, ram_bytes)) e.ram_job_batch = batch_serial;
                                 jobs.push_back(id);
                                 e.needs_decode = false;
                                 e.job_batch = batch_serial;
@@ -1485,6 +1490,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     last_valid[t] = true;
                 }
                 if (id != NONE) slot = REC_DW + id * REC_DWORDS;
+                // (Read from the arena only: no decode from guest RAM queued
+                // in this batch.)
+                if (id != NONE && entries[id].ram_job_batch != batch_serial) parse_masks[d] |= uint8_t(1u << t);
                 if (id != NONE && entries[id].img != NONE) {
                     mask |= 1u << t;
                     host_slots[d][t] = uint16_t(entries[id].img);
@@ -1495,7 +1503,39 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
         }
         host_masks[d] = uint8_t(mask);
     }
+    stats.snapshot_max_batch_bytes = std::max(stats.snapshot_max_batch_bytes, (snap.used - snap_used0) * 4u);
     table[0] = 1;
+}
+
+// Job j's source snapshot (Snapshots; dwords 7-11: texture dwords' arena
+// index, byte address, byte count; palette's arena index, byte address or
+// NONE), or false (count 0: the decode reads guest RAM).
+bool Nv2aTexCache::snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes) {
+    j[7] = 0; j[8] = 0; j[9] = 0; j[10] = 0; j[11] = NONE;
+    if (!snap.data || !ram) return false;
+    const uint32_t lo = e.src_lo & ~3u, n = ((e.src_hi + 3u) & ~3u) - lo;
+    const uint32_t need = n / 4 + (e.pal_hi ? 256u : 0u);
+    if (uint64_t(lo) + n > ram_bytes || (e.pal_hi && uint64_t(e.pal_lo) + 1024u > ram_bytes) ||
+        (snap.gpu_writes && (snap.gpu_writes(snap.user, lo, lo + n) ||
+                             (e.pal_hi && snap.gpu_writes(snap.user, e.pal_lo, e.pal_hi))))) {
+        ++stats.snapshot_hazards;
+        return false;
+    }
+    if (need > snap.cap - snap.used) { ++stats.snapshot_full; return false; }
+    const auto t0 = std::chrono::steady_clock::now();
+    std::memcpy(snap.data + snap.used, ram + lo, n);
+    j[7] = snap.used; j[8] = lo; j[9] = n;
+    snap.used += n / 4;
+    if (e.pal_hi) {
+        std::memcpy(snap.data + snap.used, ram + e.pal_lo, 1024);
+        j[10] = snap.used; j[11] = e.pal_lo;
+        snap.used += 256;
+    }
+    ++stats.snapshots;
+    stats.snapshot_bytes += uint64_t(need) * 4;
+    stats.snapshot_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now() - t0).count());
+    return true;
 }
 
 // ---- Host images ----

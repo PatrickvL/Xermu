@@ -889,6 +889,20 @@ int capture_main(int argc, char** argv) {
                (unsigned long long)ts.decodes_written, (unsigned long long)(ts.texels_written >> 20),
                (unsigned long long)ts.decodes_linear, (unsigned long long)(ts.texels_linear >> 20),
                (unsigned long long)ts.image_copies, (unsigned long long)ts.direct_written);
+    if (const auto& ts = renderer.texcache.stats; ts.snapshots || ts.snapshot_full || ts.snapshot_hazards)
+        printf("[capture] texture source snapshots: %llu (%llu MB, %.1f ms copying, at most %u KB per batch); "
+               "decodes from guest RAM: %llu no room, %llu GPU writes pending\n",
+               (unsigned long long)ts.snapshots, (unsigned long long)(ts.snapshot_bytes >> 20), double(ts.snapshot_ns) * 1e-6,
+               ts.snapshot_max_batch_bytes >> 10, (unsigned long long)ts.snapshot_full,
+               (unsigned long long)ts.snapshot_hazards);
+    if (renderer.arena_data[0].dwords) {
+        std::string sizes;
+        for (uint32_t s = 0; s < renderer.state_slots; ++s)
+            sizes += (s ? "/" : "") + std::to_string(renderer.arena_data[s].dwords >> 18);
+        printf("[capture] vertex arena: %s MB per state slot (%s), %llu grows, %llu batches did not fit "
+               "(their overflow read guest RAM)\n", sizes.c_str(), renderer.arena_device_local ? "device-local" : "system memory",
+               (unsigned long long)renderer.arena_grows, (unsigned long long)renderer.arena_full_batches);
+    }
     if (sys.exec->gpu_guard_pages_set.load())
         printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
                (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());

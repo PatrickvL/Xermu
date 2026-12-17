@@ -236,35 +236,33 @@ bool Nv2aVkRenderer::create_state_buffer() {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
     const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4096);
-    // (Each slot: the state, then the vertex arena.  Without the memory for
-    // the arena: the state alone, the arena off.)
-    for (;;) {
-        state_stride = (VkDeviceSize(slot_size()) + align - 1) / align * align;
-        state_slots = 1;
-        VkBufferCreateInfo ci = {};
-        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        ci.size  = slot_size();
-        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                   VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
-        if (!state_buffer) return false;
-
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(device, state_buffer, &req);
-        uint32_t mt = find_memory_type(req.memoryTypeBits,
-                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (mt == UINT32_MAX) return false;
-        VkMemoryAllocateInfo ai = {};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = mt;
-        if (vkAllocateMemory(device, &ai, nullptr, &state_memory) == VK_SUCCESS && state_memory) break;
+    state_stride = (VkDeviceSize(slot_size()) + align - 1) / align * align;
+    state_slots = 1;
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size  = slot_size();
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
+    if (!state_buffer) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, state_buffer, &req);
+    const uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mt == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    if (vkAllocateMemory(device, &ai, nullptr, &state_memory) != VK_SUCCESS || !state_memory) {
         state_memory = VK_NULL_HANDLE;
-        vkDestroyBuffer(device, state_buffer, nullptr);
-        state_buffer = VK_NULL_HANDLE;
-        if (!vertex_arena_on) { xlog::print(xlog::Level::error, "[nv2a_vk] no memory for the state buffer\n"); return false; }
+        xlog::print(xlog::Level::error, "[nv2a_vk] no memory for the state buffer\n");
+        return false;
+    }
+    // The arena data of slot 0 (without the memory: the arena off).
+    if (!arena_alloc(arena_dummy, 1024)) return false;
+    if (vertex_arena_on && !arena_alloc(arena_data[0], arena_want)) {
         xlog::print(xlog::Level::warning, "[nv2a_vk] no memory for the vertex arena: off\n");
         vertex_arena_on = false;
     }
@@ -289,6 +287,92 @@ bool Nv2aVkRenderer::create_state_buffer() {
     xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u wanted, 1 until the CPU pusher is chosen\n", state_slots_max);
     reset_state();
     return true;
+}
+
+// An arena data buffer of `dwords` (a power of two; see arena_data),
+// mapped.  Device-local and host-visible where such memory's heap is large
+// (1 GB or more: resizable BAR, unified memory; not a 256 MB BAR window),
+// else host-visible system memory; each detected, with the second as the
+// fallback when the first allocation fails.
+bool Nv2aVkRenderer::arena_alloc(ArenaData& a, uint32_t dwords) {
+    a = {};
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size = VkDeviceSize(dwords) * 4;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device, &ci, nullptr, &a.buf) != VK_SUCCESS) { a.buf = VK_NULL_HANDLE; return false; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, a.buf, &req);
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(physical, &mp);
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags local = host | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    uint32_t types[2] = { UINT32_MAX, find_memory_type(req.memoryTypeBits, host) };
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if (((req.memoryTypeBits >> i) & 1u) && (mp.memoryTypes[i].propertyFlags & local) == local &&
+            mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size >= (VkDeviceSize(1) << 30)) { types[0] = i; break; }
+    for (uint32_t k = 0; k < 2 && !a.mem; ++k) {
+        if (types[k] == UINT32_MAX || (k == 1 && types[1] == types[0])) continue;
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = types[k];
+        if (vkAllocateMemory(device, &ai, nullptr, &a.mem) != VK_SUCCESS) a.mem = VK_NULL_HANDLE;
+        else arena_device_local = (mp.memoryTypes[types[k]].propertyFlags & local) == local;
+    }
+    void* p = nullptr;
+    if (!a.mem || vkBindBufferMemory(device, a.buf, a.mem, 0) != VK_SUCCESS ||
+        vkMapMemory(device, a.mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p) {
+        arena_free(a);
+        return false;
+    }
+    a.ptr = static_cast<uint32_t*>(p);
+    a.dwords = dwords;
+    return true;
+}
+
+void Nv2aVkRenderer::arena_free(ArenaData& a) {
+    if (a.ptr) vkUnmapMemory(device, a.mem);
+    if (a.buf) vkDestroyBuffer(device, a.buf, nullptr);
+    if (a.mem) vkFreeMemory(device, a.mem, nullptr);
+    a = {};
+}
+
+// Slot s's arena data at arena_want dwords, before its batch's fill (the
+// slot's last batch is done: switch_slot; descriptor writes as the texture
+// cache's, before the batch's commands are recorded).  The old buffer is
+// freed when the device is idle.  False: the slot has none.
+bool Nv2aVkRenderer::arena_ensure(uint32_t s) {
+    ArenaData& a = arena_data[s];
+    if (a.dwords >= arena_want || arena_grow_failed) return a.ptr != nullptr;
+    ArenaData grown;
+    if (!arena_alloc(grown, arena_want)) {
+        xlog::print(xlog::Level::warning, "[nv2a_vk] vertex arena: no memory for %u MB, staying at %u MB\n",
+                    arena_want >> 18, a.dwords >> 18);
+        arena_grow_failed = true;
+        return a.ptr != nullptr;
+    }
+    if (a.buf) arena_retired.push_back(a);
+    a = grown;
+    ++arena_grows;
+    arena_write_set(s);
+    return true;
+}
+
+// Binding 9 of slot s's set: its arena data, else the placeholder.
+void Nv2aVkRenderer::arena_write_set(uint32_t s) {
+    if (!desc_sets[s]) return;
+    const ArenaData& a = arena_data[s].buf ? arena_data[s] : arena_dummy;
+    VkDescriptorBufferInfo bi = { a.buf, 0, VkDeviceSize(a.dwords) * 4 };
+    VkWriteDescriptorSet wr = {};
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr.dstSet = desc_sets[s];
+    wr.dstBinding = 9;
+    wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    wr.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
 }
 
 // The CPU pusher is chosen: the state slots 1.. (see state_slots).  Between
@@ -340,7 +424,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
     // The descriptor sets, then the texture cache's tables.
     const uint32_t nsets = n - 1;
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * nsets },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
         { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
@@ -367,6 +451,8 @@ bool Nv2aVkRenderer::arm_state_slots() {
         Nv2aVertexArena::clear_masks(arena_of(s));
     }
     state_slots = n;
+    // (Their arena data; a slot without one fills no arena.)
+    for (uint32_t s = 1; s < n && vertex_arena_on; ++s) arena_alloc(arena_data[s], arena_want);
     for (uint32_t s = 0; s < n; ++s) write_slot_set(s);   // (slot 0: the grown texture cache table)
     for (uint32_t s = 1; s < n; ++s) {
         // The bindings others write per set: RAM mirror, render targets.
@@ -709,7 +795,8 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // ---------------------------------------------------------------------------
 
 // State slot s's set: binding 0 its state buffer copy, 5 the vertex records,
-// 6 its texture cache table (whole buffers with one slot), 7, 8 the arena.
+// 6 its texture cache table (whole buffers with one slot), 7, 8 the arena,
+// 9 its vertex arena data.
 void Nv2aVkRenderer::write_slot_set(uint32_t s) {
     VkDescriptorBufferInfo bi[4] = {
         { slot_buffer(s), slot_buf_offset(s), s ? VkDeviceSize(slot_size()) : VK_WHOLE_SIZE },
@@ -733,14 +820,16 @@ void Nv2aVkRenderer::write_slot_set(uint32_t s) {
     wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     wr[4].pTexelBufferView = &texcache.arena_view;
     vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
+    arena_write_set(s);
 }
 
 bool Nv2aVkRenderer::create_descriptors() {
     // 6, 7: the decoded-texture cache's table and arena, 8: the arena as an
     // R8G8B8A8_UNORM texel buffer (nv2a_vk_texcache.hpp).
+    // 9: the state slot's vertex arena data (arena_data).
     // 10: the texture cache's host images (sampled images), 11: their 9
     // samplers (nv2a_vk_texcache.hpp).
-    VkDescriptorSetLayoutBinding b[11] = {};
+    VkDescriptorSetLayoutBinding b[12] = {};
     for (uint32_t i : { 0u, 1u, 6u, 7u }) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -771,10 +860,14 @@ bool Nv2aVkRenderer::create_descriptors() {
     b[10].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
     b[10].descriptorCount = 9;
     b[10].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    b[11].binding = 9;
+    b[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[11].descriptorCount = 1;
+    b[11].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 11;
+    dci.bindingCount = 12;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -838,7 +931,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     // scanout's display_set.
     const uint32_t nsets = state_slots + 1;
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * nsets },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
         { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
@@ -2107,6 +2200,10 @@ void Nv2aVkRenderer::destroy() {
     if (state_buffer2)    vkDestroyBuffer(device, state_buffer2, nullptr);
     if (state_memory2)    vkFreeMemory(device, state_memory2, nullptr);
     state_base2 = nullptr; state_buffer2 = VK_NULL_HANDLE; state_memory2 = VK_NULL_HANDLE;
+    for (ArenaData& a : arena_data) arena_free(a);
+    for (ArenaData& a : arena_retired) arena_free(a);
+    arena_retired.clear();
+    arena_free(arena_dummy);
     device = VK_NULL_HANDLE;
 }
 
@@ -2728,6 +2825,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     const bool defer = defer_drain && cpu_pusher && timeline.sem && state_slots >= 3 && !ram_mirror &&
                        submit_depth >= 2 && raster && guard_writes;
     if (!defer) wait_gpu_idle_mt();
+    if (!defer) { for (ArenaData& a : arena_retired) arena_free(a); arena_retired.clear(); }   // (the device idle)
     // The GPU parser's batches take no vertex arena: none of a CPU parser
     // batch's masks may stay.  (The device is idle between renders.)
     if (!cpu_pusher && arena_masks_set) {
@@ -3184,9 +3282,21 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // except where GPU passes queued (hz_pages) or of this batch (its clears,
     // its surfaces) may write them.  Returns whether the batch has an arena
     // (arena_masks: its masks); else its masks are all 0.
+    // (Whether GPU passes queued, or the batch's own clears and surfaces,
+    // may write guest RAM [lo, hi): arena_fill's marks.)
+    bool arena_own = false;
+    auto arena_writes = [&](uint32_t lo, uint32_t hi) {
+        if (hz_overlaps(lo, hi)) return true;
+        if (!arena_own || hi <= lo) return false;
+        const uint32_t pages = ram_bytes >> 12;
+        for (uint32_t p = lo >> 12; p <= (hi - 1) >> 12 && p < pages; ++p)
+            if ((arena_wr_pages[p >> 3] >> (p & 7)) & 1u) return true;
+        return false;
+    };
     auto arena_fill = [&](const uint32_t* host_state, uint32_t draws) -> bool {
         uint32_t* arena = arena_of(state_slot);
-        if (!vertex_arena_on || ram_mirror || !guest_ram || !ram_bytes) {
+        arena_want = std::min(arena_want, std::max(ram_bytes / 4, Nv2aVertexArena::MIN_DATA_DWORDS));
+        if (!vertex_arena_on || ram_mirror || !guest_ram || !ram_bytes || !arena_ensure(state_slot)) {
             if (arena_masks_set) Nv2aVertexArena::clear_masks(arena);
             return false;
         }
@@ -3194,7 +3304,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint32_t pages = ram_bytes >> 12;
         if (arena_wr_pages.size() != size_t(pages) / 8 + 1) arena_wr_pages.assign(size_t(pages) / 8 + 1, 0);
         else std::fill(arena_wr_pages.begin(), arena_wr_pages.end(), uint8_t(0));
-        bool own = false;
+        bool& own = arena_own;
+        own = false;
         // (As hz_mark_batch: the batch's clears and surfaces, upper bounds.)
         auto mark = [&](uint32_t pa, uint64_t bytes) {
             if (!bytes) return;
@@ -3222,15 +3333,20 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             surface(bs[0], bs[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
             if (hc->batch_zeta[3]) surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
         }
-        auto gpu_writes = [&](uint32_t lo, uint32_t hi) {
-            if (hz_overlaps(lo, hi)) return true;
-            if (!own || hi <= lo) return false;
-            for (uint32_t p = lo >> 12; p <= (hi - 1) >> 12 && p < pages; ++p)
-                if ((arena_wr_pages[p >> 3] >> (p & 7)) & 1u) return true;
-            return false;
-        };
-        Nv2aVertexArena::fill(arena, host_state, draws, guest_ram, ram_bytes, gpu_writes, arena_stats, arena_masks);
+        const ArenaData& data = arena_data[state_slot];
+        const uint32_t used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords, host_state, draws, guest_ram, ram_bytes,
+                                                    arena_writes, arena_stats, arena_masks);
         arena_masks_set = true;
+        // The texture decodes' source snapshots after the vertex data.
+        if (snapshots_on) {
+            texcache.snap.data = data.ptr;
+            texcache.snap.used = used;
+            texcache.snap.cap = data.dwords;
+            texcache.snap.user = &arena_writes;
+            texcache.snap.gpu_writes = [](void* u, uint32_t lo, uint32_t hi) {
+                return (*static_cast<decltype(arena_writes)*>(u))(lo, hi);
+            };
+        }
         return true;
     };
     // The raster passes of the batch just parsed (`draws` draws, CPU-known),
@@ -3250,9 +3366,17 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             surf_dirty_seen = c->dirty_count;
         }
         const uint32_t* host_state = reinterpret_cast<const uint32_t*>(rs);
+        texcache.snap = {};   // (arena_fill() sets it)
+        const uint64_t full0 = arena_stats.attrs_full, snap_full0 = texcache.stats.snapshot_full;
         const bool arena = cpu_pusher && arena_fill(host_state, draws);
         const uint32_t* masks = arena ? arena_masks : nullptr;
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
+        texcache.snap = {};
+        // Copies that did not fit: the next batches get twice the arena.
+        if (arena && (arena_stats.attrs_full != full0 || texcache.stats.snapshot_full != snap_full0)) {
+            ++arena_full_batches;
+            if (arena_data[state_slot].dwords == arena_want && arena_want < ram_bytes / 4) arena_want *= 2;
+        }
         stage_sets_trim();
         hz_reads.clear();
         if (slotted && !watch_draw_reads)   // (the read ranges only: hooks.gpu_read)
@@ -3641,12 +3765,14 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
     }
     // The scanout's set: binding 0 the state buffer, binding 1 (the RAM
     // binding of the other passes) the display slots.
-    VkDescriptorBufferInfo bi[2] = { { state_buffer, 0, VK_WHOLE_SIZE }, { display_buffer, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet wr[2] = {};
-    for (uint32_t i = 0; i < 2; ++i) {
+    // (Binding 9: the arena placeholder.)
+    VkDescriptorBufferInfo bi[3] = { { state_buffer, 0, VK_WHOLE_SIZE }, { display_buffer, 0, VK_WHOLE_SIZE },
+                                     { arena_dummy.buf, 0, VkDeviceSize(arena_dummy.dwords) * 4 } };
+    VkWriteDescriptorSet wr[3] = {};
+    for (uint32_t i = 0; i < 3; ++i) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[i].dstSet = display_set;
-        wr[i].dstBinding = i;
+        wr[i].dstBinding = i < 2 ? i : 9;
         wr[i].descriptorCount = 1;
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         wr[i].pBufferInfo = &bi[i];
@@ -3664,7 +3790,7 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
         cp[i].dstSet = display_set;
         cp[i].descriptorCount = 1;
     }
-    vkUpdateDescriptorSets(device, 2, wr, 7, cp);
+    vkUpdateDescriptorSets(device, 3, wr, 7, cp);
     texcache.fill_host_bindings(display_set);
     return true;
 }

@@ -660,11 +660,17 @@ struct Nv2aLagModelT {
         auto vtx = r->vertex_arena_on && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
         for (const auto& v : kick_reads.vertex) { vtx(w.user, v.lo, v.hi - v.lo); ++n; }
         for (const auto& v : kick_reads.surfaces) { w.watch_gpu(w.user, v.lo, v.hi - v.lo); ++n; }
+        // Textures: for the parse only while it may snapshot them
+        // (Nv2aTexCache::Snapshots); one it does not is watched in full then.
+        bool snaps = false;
+        if constexpr (requires { r->snapshots_on; r->ram_mirror; })
+            snaps = r->vertex_arena_on && r->snapshots_on && r->texcache.enabled && !r->ram_mirror;
+        auto tex = snaps && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
         for (const auto& t : kick_reads.textures) {
             uint32_t lo, size, pal_lo;
             if (!Nv2aTexCache::texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, lo, size, pal_lo)) continue;
-            if (size) { w.watch_gpu(w.user, lo, size); ++n; }
-            if (pal_lo != ~0u) { w.watch_gpu(w.user, pal_lo, 1024); ++n; }
+            if (size) { tex(w.user, lo, size); ++n; }
+            if (pal_lo != ~0u) { tex(w.user, pal_lo, 1024); ++n; }
         }
         if (!n) return;
         nv->s0.lag_kick_watches.add(n);

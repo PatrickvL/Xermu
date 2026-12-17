@@ -143,9 +143,9 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
               GpuBufferLayout::TEXREC_OFFSET == 0x880000 &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
-// The vertex arena follows each slot's state (nv2a_common.glsl VARENA_*).
+// The vertex arena's map follows each slot's state (nv2a_common.glsl VARENA_*).
 static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
-              Nv2aVertexArena::DATA_DW == GpuBufferLayout::MAX_DRAWS * 17 && Nv2aVertexArena::DATA_DWORDS == (1u << 22),
+              Nv2aVertexArena::MAP_BYTES == GpuBufferLayout::MAX_DRAWS * 17 * 4,
               "the vertex arena's layout is mirrored in the shaders");
 
 static_assert(Nv2aXfLayout::DRAW_EXT_DW == GpuBufferLayout::DRAW_EXT_OFFSET / 4 &&
@@ -1007,12 +1007,37 @@ struct Nv2aVkRenderer {
     // The vertex arena (nv2a_vertex_arena.hpp; XERMU_VK_VERTEX_ARENA=0: off):
     // with the CPU parser on imported RAM, each batch's vertex arrays are
     // copied when it has been parsed and its draws fetch from the copy.  The
-    // arena follows each state slot's state (slot_size); with it off only
-    // its per-draw masks (all 0) exist.
+    // arena's map follows each state slot's state (slot_size), its data is
+    // the slot's arena_data (binding 9); with it off the masks are all 0.
     bool vertex_arena_on = Nv2aVertexArena::on_from_env();
-    uint32_t slot_size() const {
-        return GpuBufferLayout::TOTAL_SIZE + (vertex_arena_on ? Nv2aVertexArena::BYTES : Nv2aVertexArena::MAP_BYTES);
-    }
+    // Texture source snapshots in the arena (Nv2aTexCache::Snapshots;
+    // XERMU_TEXCACHE_SNAPSHOT=0: off).
+    bool snapshots_on = [] { const char* e = std::getenv("XERMU_TEXCACHE_SNAPSHOT"); return !e || *e != '0'; }();
+    uint32_t slot_size() const { return GpuBufferLayout::TOTAL_SIZE + Nv2aVertexArena::MAP_BYTES; }
+    // Each slot's arena data: MIN_DATA_DWORDS at first, doubled (up to the
+    // guest RAM size: a batch cannot read more distinct bytes) for the next
+    // batches when one's copies did not fit (that one reads guest RAM for
+    // what did not fit).  Host-visible: device-local where the heap is large
+    // (resizable BAR, unified memory), else system memory.  Replaced buffers
+    // are freed when the device is idle.  arena_dummy: the binding of sets
+    // without an arena (the scanout's; all with the arena off).
+    struct ArenaData {
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        uint32_t* ptr = nullptr;
+        uint32_t dwords = 0;
+    };
+    ArenaData arena_data[MAX_STATE_SLOTS];
+    ArenaData arena_dummy;
+    std::vector<ArenaData> arena_retired;
+    uint32_t arena_want = Nv2aVertexArena::MIN_DATA_DWORDS;   // the size slots grow to at their next batch
+    bool arena_grow_failed = false;
+    bool arena_device_local = false;                         // the last allocation's placement
+    uint64_t arena_grows = 0, arena_full_batches = 0;
+    bool arena_alloc(ArenaData& a, uint32_t dwords);
+    void arena_free(ArenaData& a);
+    bool arena_ensure(uint32_t s);
+    void arena_write_set(uint32_t s);
     uint32_t* arena_of(uint32_t s) const {
         return reinterpret_cast<uint32_t*>(slot_base(s) + GpuBufferLayout::TOTAL_SIZE);
     }

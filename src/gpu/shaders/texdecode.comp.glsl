@@ -25,6 +25,9 @@ const uint TC_DECODE_GROUPS = 4096u;
 
 void main() {
     uint j = TC_JOB_DW + job * TC_JOB_DWORDS;
+    // (Its source snapshot, if any: dwords 7-11, Nv2aTexCache::snapshot().)
+    g_snap_dw = tct.d[j + 7u]; g_snap_lo = tct.d[j + 8u]; g_snap_n = tct.d[j + 9u];
+    g_pal_dw = tct.d[j + 10u]; g_pal_lo = tct.d[j + 11u]; g_pal_n = g_snap_n != 0u && g_pal_lo != TC_NONE ? TC_PALETTE_BYTES : 0u;
     tex_setup(tct.d[j], tct.d[j + 1u], tct.d[j + 2u], tct.d[j + 3u], tct.d[j + 4u]);
     uint rec = tct.d[j + 5u], total = tct.d[j + 6u];
     uint base = tct.d[rec], kind = tct.d[rec + 1u], stride = tct.d[rec + 2u], levels = tct.d[rec + 3u];

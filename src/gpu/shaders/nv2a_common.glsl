@@ -50,6 +50,10 @@ layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu
 #define NV2A_RAM_QUALIFIER
 #endif
 layout(set = 0, binding = 1) NV2A_ACCESS NV2A_RAM_QUALIFIER buffer RamBuffer { uint d[]; } ram;
+// Binding 9: the state slot's vertex arena data (nv2a_vertex_arena.hpp): the
+// batch's vertex array copies, then its texture decodes' source snapshots.
+// Its length, a power of two, grows on demand.
+layout(set = 0, binding = 9) readonly buffer VarenaBuffer { uint d[]; } varena;
 #endif
 
 // NV2A method offsets, classes and fields (C++ and every shader).
@@ -235,13 +239,12 @@ CONST uint TEXREC_STRIDE      = 4u;    // a cube face's stride
 CONST uint TEXREC_LEVEL       = 5u;    // + level: its address (face 0)
 // The vertex arena (nv2a_vertex_arena.hpp), after the state (byte 0x8D0000
 // of a slot): per draw a mask of the attributes taken from it and their
-// bases, then the copied vertex array bytes.  Only the draws' fetch reads it
-// (NV2A_VERTEX_ARENA), never the parser.
+// bases; the copied vertex array bytes are binding 9's (varena).  Only the
+// draws' fetch reads it (NV2A_VERTEX_ARENA), never the parser, and the
+// texture decodes (NV2A_TEXCACHE_DECODE) their snapshots.
 CONST uint VARENA_DW          = TEXREC_DW + MAX_DRAWS * 4u * TEXREC_DWORDS;   // (byte 0x8D0000)
 CONST uint VARENA_MASK_DW     = VARENA_DW;
 CONST uint VARENA_BASE_DW     = VARENA_DW + MAX_DRAWS;
-CONST uint VARENA_DATA_DW     = VARENA_DW + MAX_DRAWS * 17u;
-CONST uint VARENA_DATA_DWORDS = 1u << 22;
 // Dword of constant i (0..191) of the version whose page table is at `tab`.
 uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;
@@ -409,7 +412,19 @@ uint ram_mask() { return g_ram_mask; }
 uint ram_mask() { return gpu.data[CTL_RAM_SIZE] - 1u; }
 #endif
 
+#ifdef NV2A_TEXCACHE_DECODE
+// The decode job's source snapshot (Nv2aTexCache::Snapshots): its texture
+// bytes [g_snap_lo, + g_snap_n) and palette [g_pal_lo, + g_pal_n) (dword
+// aligned) as copied at the parse, at dwords g_snap_dw / g_pal_dw of the
+// vertex arena's data (varena); n = 0: guest RAM.
+uint g_snap_lo = 0u, g_snap_n = 0u, g_snap_dw = 0u, g_pal_lo = 0u, g_pal_n = 0u, g_pal_dw = 0u;
+#endif
 uint ram_read32(uint addr) {
+#ifdef NV2A_TEXCACHE_DECODE
+    uint a = addr & ram_mask();
+    if (a - g_snap_lo < g_snap_n) return varena.d[g_snap_dw + ((a - g_snap_lo) >> 2)];
+    if (a - g_pal_lo < g_pal_n) return varena.d[g_pal_dw + ((a - g_pal_lo) >> 2)];
+#endif
     return ram.d[(addr & ram_mask()) >> 2];
 }
 uint ram_read16(uint addr) {

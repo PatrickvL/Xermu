@@ -74,6 +74,12 @@ struct Xform {
         uint& operator[](uint i) const { return d[i & mask]; }
     };
     struct Ram { RamData d; } ram;
+    struct VarenaData {   // (binding 9: the arena's data, a power of two dwords)
+        uint* s = nullptr; uint n = 0;
+        uint& operator[](uint i) const { return s[i]; }
+        int length() const { return int(n); }
+    };
+    struct Varena { VarenaData d; } varena;
 
 #include "gpu/shaders/nv2a_common.glsl"
 
@@ -83,8 +89,6 @@ struct Xform {
 static_assert(Xform::VARENA_DW * 4u == 0x8D0000u, "the arena follows the state");
 static_assert(Xform::VARENA_MASK_DW - Xform::VARENA_DW == Nv2aVertexArena::MASK_DW &&
               Xform::VARENA_BASE_DW - Xform::VARENA_DW == Nv2aVertexArena::BASE_DW &&
-              Xform::VARENA_DATA_DW - Xform::VARENA_DW == Nv2aVertexArena::DATA_DW &&
-              Xform::VARENA_DATA_DWORDS == Nv2aVertexArena::DATA_DWORDS &&
               Xform::DS_ATTR_FORMAT == Nv2aVertexArena::DS_ATTR_FORMAT &&
               Xform::DS_STREAM_COUNT == Nv2aVertexArena::DS_STREAM_COUNT &&
               Xform::DS_ATTR_OFFSET == Nv2aVertexArena::DS_ATTR_OFFSET &&
@@ -95,12 +99,14 @@ static_assert(Xform::VARENA_MASK_DW - Xform::VARENA_DW == Nv2aVertexArena::MASK_
               "nv2a_vertex_arena.hpp mirrors the shaders' layout");
 
 constexpr uint RAM_BYTES = 1u << 20;
-std::vector<uint> g_state(Xform::VARENA_DATA_DW + Xform::VARENA_DATA_DWORDS);
+std::vector<uint> g_state(Xform::VARENA_DW + Nv2aVertexArena::MAP_BYTES / 4);
+std::vector<uint> g_data;   // (the data binding: data_dwords)
 std::vector<uint> g_ram(RAM_BYTES / 4);
 
 Xform make() {
     Xform x;
     x.gpu.data.s = g_state.data();
+    x.varena.d = {g_data.data(), uint(g_data.size())};
     x.ram.d = {g_ram.data(), uint(g_ram.size()) - 1u};
     return x;
 }
@@ -187,6 +193,7 @@ void run(uint trials, uint data_dwords, bool hazard) {
     Rng r{0x9E3779B97F4A7C15ull ^ (uint64_t(data_dwords) << 8) ^ (hazard ? 1u : 0u)};
     g_state[Xform::CTL_RAM_SIZE] = RAM_BYTES;
     uint* arena = g_state.data() + Xform::VARENA_DW;
+    g_data.assign(data_dwords, 0);
     Nv2aVertexArena::Stats total;
     uint64_t enabled = 0;
     for (uint trial = 0; trial < trials; ++trial) {
@@ -206,8 +213,8 @@ void run(uint trials, uint data_dwords, bool hazard) {
         auto writes = [&](uint32_t lo, uint32_t hi) { return hazard && lo < whi && hi > wlo; };
         Nv2aVertexArena::Stats st;
         uint32_t masks[Nv2aVertexArena::MAX_DRAWS];
-        Nv2aVertexArena::fill(arena, g_state.data(), draws, reinterpret_cast<const uint8_t*>(g_ram.data()), RAM_BYTES,
-                              writes, st, masks, data_dwords);
+        Nv2aVertexArena::fill(arena, g_data.data(), data_dwords, g_state.data(), draws,
+                              reinterpret_cast<const uint8_t*>(g_ram.data()), RAM_BYTES, writes, st, masks);
         // The RAM changes after the fill: the arena keeps what was read.
         for (uint& w : g_ram) w = ~w * 2654435761u;
         x = make();
@@ -252,9 +259,9 @@ void run(uint trials, uint data_dwords, bool hazard) {
 
 int main() {
     using namespace systems::xbox;
-    run(60, Nv2aVertexArena::DATA_DWORDS, false);
+    run(60, Nv2aVertexArena::MIN_DATA_DWORDS, false);
     run(60, 2048, false);   // a small arena: some attributes stay on RAM
-    run(60, Nv2aVertexArena::DATA_DWORDS, true);
+    run(60, Nv2aVertexArena::MIN_DATA_DWORDS, true);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("vertex arena: all passed\n");
     return 0;
