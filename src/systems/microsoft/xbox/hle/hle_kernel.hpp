@@ -698,10 +698,10 @@ inline void init_kernel_data(uint8_t* ram) {
     uint32_t tick = 1;
     memcpy(ram + KDATA_KeTickCount(), &tick, 4);
 
-    // XboxHardwareInfo: Flags=0x20 (INTERNAL_USB_HUB), GpuRevision=0xA1, McpRevision=0xD4
+    // XboxHardwareInfo: Flags=0x20 (INTERNAL_USB_HUB), GpuRevision=0xA3, McpRevision=0xD4
     uint32_t hw_flags = 0x00000020u;
     memcpy(ram + KDATA_XboxHardwareInfo(), &hw_flags, 4);
-    ram[KDATA_XboxHardwareInfo() + 4] = 0xA1; // GPU revision (NV2A A1)
+    ram[KDATA_XboxHardwareInfo() + 4] = 0xA3; // GPU revision: NV2A A3, as PMC_BOOT_0 reads (nv2a.hpp)
     ram[KDATA_XboxHardwareInfo() + 5] = 0xD4; // MCP revision (X3)
 
     // XboxKrnlVersion
