@@ -1980,36 +1980,28 @@ bool flip_stalled() {
 // Does a texture stage of the next draw read RAM that the batch has drawn
 // to (render to texture, then sample it without changing the surface)?
 // Then the batch ends first, so that its surfaces are in RAM.  The texture's
-// extent: tex_extent() (an over-estimate only splits a batch needlessly).
+// extent: tex_extent().
 bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
-// A stage's texture RAM, from its offset: an upper bound of what its levels
-// and faces cover (nv2a_texdecode.glsl's layout).  Linear formats: pitch ×
-// height (IMAGE_RECT, CONTROL1).  Swizzled and compressed: level 0 at 4
-// bytes per texel (each dimension doubled, at least 16, with a border), the
-// mipmap chain below twice that plus, with a border, a 16-texel level per
-// level and a DXT block's worth per level; a cube map's six 128-byte
-// aligned faces below eight chains.
+// A stage's texture RAM, from its offset: the bytes its decode reads
+// (nv2a_vk_texcache.cpp source_bytes(), nv2a_texlayout.glsl's layout).
+// Linear formats: the rows up to the last texel (4:2:2 YUV: up to its last
+// pixel pair).  Swizzled and compressed: the mipmap chain; a cube map's six
+// faces, each but the last 128-byte aligned.
 // TEX_EXTENT_BY_FORMAT false (XERMU_TEX_EXTENT=0): the larger of level 0 at
 // 4 bytes per texel and pitch × height for every format -- also for a
 // swizzled texture, whose CONTROL1 pitch and IMAGE_RECT are left from an
 // earlier linear one (Zapper in-game: a 640x480 linear rectangle over the
 // colour surface ended the batch at nearly every textured draw).
-uint tex_extent(uint fmt, uint rect, uint pitch) {
-    uint lu = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U), lv = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V), lp = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P);
-    uint h = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
-    if (!TEX_EXTENT_BY_FORMAT) return max(4u << min(lu + lv + lp, 24u), pitch * h);
-    if (nv_fmt_linear(NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR))) return max(pitch, NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH) * 4u) * max(h, 1u);
-    uint levels = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS);
-    bool three_d = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY) == 3u;
-    uint extra = levels * 16u + 256u;   // (DXT: at least a block per level)
-    if (!NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE)) {   // bordered: a level of s texels is stored as the power of two >= s + 8
-        lu = max(lu + 1u, 4u);
-        lv = max(lv + 1u, 4u);
-        if (three_d) lp = max(lp + 1u, 4u);
-        extra += levels * (three_d ? 16384u : 1024u);
-    }
-    uint chain = (1u << min(2u + lu + lv + lp + 1u, 27u)) + extra;
-    return NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE) ? chain * 8u : chain;
+uint tex_extent(uint fmt, uint rect, uint ctl1) {
+    uint pitch = NV_GET(ctl1, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH);
+    if (!TEX_EXTENT_BY_FORMAT)
+        return max(4u << min(NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U) + NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V) +
+                             NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P), 24u),
+                   pitch * NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT));
+    NvTex t = nv_tex_setup(fmt, 0u, ctl1, 0u, rect);
+    if (t.lin) return (t.sy - 1u) * t.pitch + (nv_fmt_yuv(t.cf) ? (t.sx + 1u) & ~1u : t.sx) * t.bpp;
+    uint chain = nv_chain_bytes(t);
+    return t.cube ? 5u * ((chain + 127u) & ~127u) + chain : chain;
 }
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
@@ -2020,7 +2012,7 @@ bool samples_batch_surface() {
             continue;
         uint lo = pg_read(NV097_SET_TEXTURE_OFFSET + stage) & ram_mask();
         uint bytes = tex_extent(pg_read(NV097_SET_TEXTURE_FORMAT + stage), pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage),
-                                NV_GET(pg_read(NV097_SET_TEXTURE_CONTROL1 + stage), NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH));
+                                pg_read(NV097_SET_TEXTURE_CONTROL1 + stage));
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
             return true;
