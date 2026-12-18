@@ -8,7 +8,7 @@ device time whether threads are on or off.
 
 ## Switch
 
-`XERMU_DEVICE_THREADS` (and **Settings → General → Device threads**) is
+`XERMU_DEVICE_THREADS` (and **Settings → Emulation → Device threads**) is
 **on by default**; `0`, `off`, `false` or `no` turns it off
 (`src/systems/microsoft/xbox/device_events.hpp`). With it off, the same jobs run inline when
 they are submitted, and their results are still committed at their due

@@ -47,7 +47,7 @@ Vulkan driver and devices Xermu finds and whether each can run its renderer.
 ## First start
 
 `xermu` opens the **title library**. On the first start it suggests folders
-to scan for titles; add your own under **Settings (F2) → General → Library
+to scan for titles; add your own under **Settings (F2) → Library
 folders**. The library lists the XBEs, disc images and archived games it
 finds, scans in the background, and has a search box: type to filter, Enter
 starts the selected title. The last title you played is one key press away.
@@ -75,7 +75,7 @@ The `XERMU_HDD_DIR` environment variable moves the hard disk, `XERMU_VFS_CACHE`
 the archive cache (`XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default; it also leaves 2 GB of its disk free).
 A `data` folder next to the program, or in the settings folder, holds the
 optional files for the other boot modes (kernels, BIOS images, a dashboard).
-More dashboards can be added in **Settings > General > Dashboards**.
+More dashboards can be added in **Settings > Dashboard & BIOS**.
 
 ## macOS
 

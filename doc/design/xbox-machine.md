@@ -357,7 +357,7 @@ key in error bits 7:4, the details for REQUEST SENSE.
 
 The disc is read only: `IdeChannel::attach_disc` (memory) or `open_disc`
 (a file, read on demand).  The BIOS and guest-kernel boots open
-`BootConfig::dvd_path` (`--dvd <image>`, or Settings → General → DVD drive);
+`BootConfig::dvd_path` (`--dvd <image>`, or Settings → Drives → DVD drive);
 HLE boots keep their host-folder D: and leave the drive empty.  An XISO has the XDVDFS volume descriptor at
 sector 32; a full disc dump has its game partition at 0x18300000, which then
 becomes LBA 0, as the drive presents it after authentication.  The Xbox
@@ -565,7 +565,7 @@ faster than real time is the same problem.  Rules while the network is on
 - A modified XBE on disk is warned about, not blocked: `xbe_integrity.hpp`
   checks each section against the SHA-1 digest in its header (over the
   32-bit raw size and the data).  The frontend logs and toasts it when such
-  a title starts with the network on, and the Network tab says so.  Retail
+  a title starts with the network on, and the Network section says so.  Retail
   dumps pass, except a patched one whose `.text` does not match its digest.  A patcher that rewrites the digests too
   breaks the header's RSA signature instead, which Xermu cannot check.
 

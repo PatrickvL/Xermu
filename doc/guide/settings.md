@@ -9,6 +9,32 @@ fills the window. It pauses a running title while open (not during
 [network play](controls.md#network-play)). Esc or B closes it, back to what
 was behind.
 
+The panel lists its sections on the left and shows one at a time:
+
+| Section | What is in it |
+|---|---|
+| **Library** | the folders the library scans |
+| **Display** | how the picture is shown on your screen |
+| **Audio** | output device, volume, background sound, speakers, console audio mode |
+| **Input** | controller ports, mouse and stick tuning, bindings |
+| **Hotkeys** | Xermu's keyboard shortcuts |
+| **Interface** | UI scale, text size, pausing in the background, FPS overlay, log window, logging |
+| **Console** | what the emulated console tells games: AV pack, video standard and modes, language, game region |
+| **Drives** | DVD drive, fast disc loading, hard disk, hard disk folder |
+| **Dashboard & BIOS** | the dashboard a hard disk gets, your dashboard sources, the BIOS files |
+| **Network** | online play, title updates, your console's EEPROM, Insignia |
+| **Patches** | community game patches |
+| **Emulation** | RAM, render scale, push buffer parser, device threads, input recording |
+
+Each setting is a row: its name on the left, its control on the right. The
+line at the bottom of the panel explains the setting under the mouse, or
+the one the keyboard or controller focus is on, and the section whose name
+is pointed at. The panel works without a mouse: the arrow keys or the
+D-pad move the focus (shown by an amber frame) between the section list and
+the settings, Enter or A picks, and Ctrl+PageUp / Ctrl+PageDown or the
+shoulder buttons step through the sections. `--settings-tab <section>` opens
+the panel at a section (`--settings-tab dashboard`).
+
 ## When a setting takes effect
 
 Every setting belongs to one of these classes:
@@ -16,7 +42,7 @@ Every setting belongs to one of these classes:
 | Class | Settings | Takes effect |
 |---|---|---|
 | **At once** | library folders, AV pack, presentation, audio output, volume, mute, speakers, audio in the background, UI scale, FPS overlay, pause in the background, log window and level, controller ports, input bindings and tuning, hotkeys | immediately, also while a title runs |
-| **After a title restart** | RAM, push buffer parser, device threads, DVD drive, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region follows the title, console audio mode, online (NAT), title updates, EEPROM, EEPROM key | when a title starts; such a setting changed while a title runs is marked "applies after restart", and a banner lists the pending ones with **Restart now** |
+| **After a title restart** | RAM, push buffer parser, device threads, record controller input, DVD drive, hard disk, hard disk folder, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region, console audio mode, online (NAT), title updates, EEPROM, EEPROM key | when a title starts; while a title runs such a setting is marked "applies after restart" (and "changed: applies after restart" once changed), and a banner lists the pending ones with **Restart now** |
 | **When Xermu starts** | render scale | at the next start of Xermu |
 
 Fast disc loading is also **held fair**: during network play it keeps the
@@ -27,65 +53,13 @@ and is back once network play ends.
 Changing the AV pack while a title runs is a cable swap: the title keeps its
 video mode until it restarts.
 
-## General
+## Library
 
-**Library folders**: the folders the library scans for titles.
+**Library folders**: the folders the library scans for titles. A folder
+that is no longer there is marked "(not found)"; a long path is shortened in
+the middle, and the whole path shows when you point at it.
 
-**System**
-
-- **RAM**: 64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as
-  an upgraded unit (titles flagged for 64 MB still see 64 MB).
-- **Render scale**: internal resolution of the render targets. Not visible
-  yet: the picture is shown at the console's resolution (upscaling is
-  planned).
-- **Push buffer parser**: where the GPU's command stream is parsed. Auto
-  (the default) measures the CPU and the GPU on the running title and keeps
-  the faster; both give the same picture.
-- **Device threads**: emulate the sound hardware on its own thread (the
-  default). Off is slower and fully deterministic, for debugging.
-- **Record controller input**: write controller 1's input to a script the
-  headless capture tool replays (device threads are then off); see
-  [Recording controller input](controls.md#recording-controller-input).
-- **DVD drive**: a disc image kept in the emulated drive for the guest-kernel
-  and BIOS boot modes. HLE boots use the title's own folder or image.
-- **Hard disk** (BIOS boot mode): *Persistent disk (qcow2)* (the default)
-  keeps `retail_disk.qcow2` in the hard disk folder, made and formatted on
-  first boot; the file grows only as the guest writes. *Persistent disk
-  (raw)* keeps `retail_disk.img` instead. *In memory* gives a fresh disk each
-  run; *Image file* uses a raw or qcow2 image you choose, written in place
-  (also in the guest-kernel boot mode). A `retail_disk.img` from an older Xermu stays in use while
-  there is no `retail_disk.qcow2`; nothing is converted or removed.
-- **Hard disk folder**: where the HLE's partition folders and the persistent
-  disks are kept (empty: the per-user default below).
-- **Dashboards**: folders or archives that hold console dashboards; the list
-  shows the versions found in each. **Dashboard** picks the one a hard disk
-  without a dashboard gets (default: the highest version found). Titles that
-  restart the console into the dashboard need one. No dashboard comes with
-  Xermu.
-
-**Console** (what the emulated console reports to games)
-
-- **AV pack**: the cable in the console's AV port (HDTV component,
-  composite, S-Video, RF, SCART, VGA, none). The kernel offers video modes by
-  it: 480p, 720p and 1080i only with HDTV (480p also with VGA).
-- **Video standard**: NTSC-M (North America), NTSC-J (Japan), PAL-I
-  (Europe), PAL-M (Brazil). Auto takes the imported EEPROM's, else NTSC-M.
-  This is not the game region. **PAL 60 Hz** lets PAL games that offer it
-  run at 60 Hz. (50 Hz PAL timing is unit-tested; a 576-line title has not
-  been tried yet.)
-- **Video modes**: the dashboard's 480p / 720p / 1080i / widescreen choices.
-  A choice saved in the EEPROM by a dashboard wins, unless **Override
-  EEPROM** is on.
-- **Language**: the console language; titles that offer it show their text
-  in it.
-- **Game region follows the title** (off by default, HLE mode only): a
-  console has one region and never switches; with this on, a title that
-  does not allow the console's region is told one it allows.
-- **Fast disc loading (inaccurate)**: skips the disc and hard-disk transfer
-  time, so games load faster than on a console; timing-sensitive behaviour
-  may differ. Never used while the network is connected.
-
-**Display**
+## Display
 
 - **Presentation**: how the console's picture is shown on your screen; the
   game never sees it, so it is allowed in online play.
@@ -93,14 +67,14 @@ video mode until it restarts.
     cropping, sharp scaling.
   - *Authentic*: Faithful plus the look of the AV pack's cable and a CRT
     television.
-  - *Custom*: the knobs under Advanced (monitor, aspect, overscan, scaling,
+  - *Custom*: the settings below it (monitor, aspect, overscan, scaling,
     cable, flicker, interlace, colour, gamma, scanlines, mask, bloom,
     curvature, vignette).
 
   The Authentic and Custom effects, and the game's own flicker filter, are
   **not applied yet**: for now every preset shows the picture without them.
 
-**Audio**
+## Audio
 
 - **Output device**, **Volume**, **Mute**.
 - **In the background**: the sound while Xermu's window has no focus or is
@@ -114,16 +88,85 @@ video mode until it restarts.
   Xermu does not have, so with Surround or Dolby Digital Xermu plays the
   title's own 5.1 mix instead.
 
-**Interface**: **UI scale** (Auto follows the display, at least 150 % on a
-Steam Deck). **Pause in the background** (on by default): the title pauses
-while Xermu's window has no focus or is minimised, never during network
-play.
-
-**Logging**: see [Logging](faq.md#logging).
-
 ## Input and Hotkeys
 
 See [Controls](controls.md).
+
+## Interface
+
+- **UI scale** (Auto follows the display, at least 150 % on a Steam Deck)
+  and **Text size**.
+- **Pause in the background** (on by default): the title pauses while
+  Xermu's window has no focus or is minimised, never during network play.
+- **FPS overlay** and **Log window** (also in the View menu).
+- **Log level** and **Log file**: see [Logging](faq.md#logging).
+
+## Console
+
+What the emulated console reports to games.
+
+- **AV pack**: the cable in the console's AV port (HDTV component,
+  composite, S-Video, RF, SCART, VGA, none). The kernel offers video modes by
+  it: 480p, 720p and 1080i only with HDTV (480p also with VGA).
+- **Video standard**: NTSC-M (North America), NTSC-J (Japan), PAL-I
+  (Europe), PAL-M (Brazil). Auto takes the imported EEPROM's, else NTSC-M.
+  This is not the game region. **PAL 60 Hz** (shown with PAL-I) lets PAL
+  games that offer it run at 60 Hz. (50 Hz PAL timing is unit-tested; a
+  576-line title has not been tried yet.)
+- **Video modes**: the dashboard's 480p / 720p / 1080i / widescreen choices.
+  A choice saved in the EEPROM by a dashboard wins, unless **Override
+  EEPROM** is on.
+- **Language**: the console language; titles that offer it show their text
+  in it.
+- **Game region: follows the title** (off by default, HLE boots only): a
+  console has one region and never switches; with this on, a title that
+  does not allow the console's region is told one it allows.
+
+## Drives
+
+- **DVD drive**: a disc image kept in the emulated drive for the guest-kernel
+  and BIOS boot modes. HLE boots use the title's own folder or image.
+- **Fast disc loading (inaccurate)**: skips the disc and hard-disk transfer
+  time, so games load faster than on a console; timing-sensitive behaviour
+  may differ. Never used while the network is connected.
+- **Hard disk** (BIOS boot mode): *Persistent disk (qcow2)* (the default)
+  keeps `retail_disk.qcow2` in the hard disk folder, made and formatted on
+  first boot; the file grows only as the guest writes. *Persistent disk
+  (raw)* keeps `retail_disk.img` instead. *In memory* gives a fresh disk each
+  run; *Image file* uses a raw or qcow2 image you choose, written in place
+  (also in the guest-kernel boot mode). A `retail_disk.img` from an older
+  Xermu stays in use while there is no `retail_disk.qcow2`; nothing is
+  converted or removed.
+- **Hard disk folder**: where the HLE's partition folders and the persistent
+  disks are kept (empty: the per-user default shown in the field).
+
+## Dashboard & BIOS
+
+- **Dashboard**: the one a hard disk without a dashboard gets (default: the
+  highest version found). Titles that restart the console into the dashboard
+  need one. No dashboard comes with Xermu.
+- **Dashboard sources**: folders or archives that hold console dashboards;
+  the list shows the versions found in each.
+- **BIOS files**: **Set up BIOS files...** opens the guided dialog for the
+  BIOS image, MCPX boot ROM and 2BL key a BIOS start uses. **Use found
+  files without asking**: a BIOS start uses copies it finds in your folders
+  and other emulators' folders without asking first.
+
+## Emulation
+
+- **RAM**: 64 MB as a retail console, 128 MB as a development kit, 256 MB as
+  an upgraded unit (titles flagged for 64 MB still see 64 MB).
+- **Render scale**: internal resolution of the render targets. Not visible
+  yet: the picture is shown at the console's resolution (upscaling is
+  planned).
+- **Push buffer parser**: where the GPU's command stream is parsed. Auto
+  (the default) measures the CPU and the GPU on the running title and keeps
+  the faster; both give the same picture.
+- **Device threads**: emulate the sound hardware on its own thread (the
+  default). Off is slower and fully deterministic, for debugging.
+- **Record controller input**: write controller 1's input to a script the
+  headless capture tool replays (device threads are then off); see
+  [Recording controller input](controls.md#recording-controller-input).
 
 ## Game patches
 
@@ -152,7 +195,7 @@ DHCP, looks names up through your computer's resolver, and reaches the
 internet over UDP and TCP (connections it opens). Xbox Live, and so
 [Insignia](https://insignia.live/), which revives it, runs over UDP.
 Connections into the console and system link to other consoles are not
-supported yet. While a title runs, the Network tab shows the link, the
+supported yet. While a title runs, the Network section shows the link, the
 DHCP lease, DNS answers and the last network error.
 
 Online services identify a console by the serial number, MAC address and
@@ -207,4 +250,5 @@ sign-in to titles that need an update.
 
 Most settings can also be set for one run: see the options and environment
 variables in [building.md](../design/building.md#environment-variables).
-An environment variable wins over the setting, and the panel says so.
+An environment variable wins over the setting, and the panel says so
+("set by XERMU_..." beside the setting).

@@ -69,7 +69,7 @@ The parser is one GLSL source, `shaders/pushbuf_parse.glsl`, built two ways:
 - **On the GPU** (`shaders/pushbuf_parse.comp.glsl`): one invocation parses,
   and the workgroup copies each draw's state.
 
-`XERMU_PUSHER=auto|cpu|gpu`, or **Settings → General → Push buffer parser**,
+`XERMU_PUSHER=auto|cpu|gpu`, or **Settings → Emulation → Push buffer parser**,
 chooses. **Auto** (the default) starts on the CPU while the GPU parser's
 pipeline builds in the background, then measures the parse cost per method
 in about one-second windows (CPU, GPU, CPU) and keeps the cheaper parser for
@@ -213,7 +213,7 @@ own filter.
 ### Render scale
 
 Render targets can be allocated at up to 4× the guest resolution
-(**Settings → General → Render scale**, read when Xermu starts). The store
+(**Settings → Emulation → Render scale**, read when Xermu starts). The store
 pass writes one sample per guest pixel back to RAM and scanout reads RAM,
 so a higher scale does not yet give a sharper picture: upscaling is
 planned.

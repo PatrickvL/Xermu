@@ -21,7 +21,7 @@ yet; see [Compatibility](compatibility.md).
 **A title stopped by itself.**
 Xermu's dialog says how it stopped (a crash or halt, or under HLE a reboot
 to the dashboard, which titles use for their disc and system error screens,
-when no dashboard is set up in **Settings > General > Dashboards**),
+when no dashboard is set up in **Settings > Dashboard & BIOS**),
 and names only causes Xermu detected: files it could not open on its disc,
 an XBE that fails its own digests (a patched game), or a relaunch into an
 XBE that is not there. Without any of these it says it does not know why.
@@ -49,7 +49,7 @@ replacement will be off online.
 ## Logging
 
 For now the log goes to the console at debug level, as during development.
-**Settings → General → Logging → Log level** (or `--log-level`) changes the
+**Settings → Interface → Log level** (or `--log-level`) changes the
 level and also writes `xermu.log` next to `xermu.ini` (8 MB, the previous
 one kept as `xermu.log.1`); the setting shows the file's path and opens its
 folder.

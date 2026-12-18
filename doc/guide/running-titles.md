@@ -57,7 +57,7 @@ xermu --bios bios.bin [--mcpx mcpx.bin]               # a full boot from a BIOS 
   as Cromwell, which boots to its menu without an MCPX ROM.
 
 With these modes the DVD drive reads a disc image: `--dvd game.iso`, or
-**Settings → General → DVD drive** to keep one there. A game folder or an
+**Settings → Drives → DVD drive** to keep one there. A game folder or an
 archive works there too (untested with a guest kernel).
 
 ## Console controls

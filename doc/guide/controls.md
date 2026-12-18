@@ -127,7 +127,7 @@ Xermu can write what you play on controller 1 to a script that the headless
 capture tool replays, for example to get an automated run to a game's
 menu or a scene:
 
-- Turn on **Settings > General > Record controller input**, or start Xermu
+- Turn on **Settings > Emulation > Record controller input**, or start Xermu
   with `XERMU_INPUT_RECORD=1` (or `XERMU_INPUT_RECORD=<file>` for a file of
   your choice; `0` turns it off).
 - Each title start writes a new file,
