@@ -52,7 +52,7 @@ struct XISO_FILE_INFO {
 	// Directory enumeration (IRP_MJ_DIRECTORY_CONTROL).
 	BOOLEAN DirMaskSet;
 	UCHAR DirMaskLength;
-	ULONG DirScanOffset;      // byte offset of the next entry to examine
+	ULONG DirScanOffset;      // enumeration: 0, the last entry returned + 1, or 0xFFFFFFFF at the end
 	CHAR DirMask[XDVDFS_DIR_MASK_MAX];
 };
 using PXISO_FILE_INFO = XISO_FILE_INFO *;
