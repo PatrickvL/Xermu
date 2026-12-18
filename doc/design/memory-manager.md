@@ -1,8 +1,9 @@
 # Physical memory manager: behaviour of the stock kernel
 
 This is a behaviour spec of how the retail kernel (version 1.0.4627) hands out and
-takes back physical pages. Both of Xermu's kernels follow it: the HLE kernel and
-oxkrnl. Each implements it in its own style, with its own kernel APIs.
+takes back physical pages. The HLE kernel follows it (`hle_phys_pages.hpp` and
+`XbeHeap`); oxkrnl is planned to follow it too. Each kernel implements it in its
+own style, with its own kernel APIs.
 
 The facts come from a clean-room study of a 4627 kernel image that a user supplied:
 
@@ -220,3 +221,22 @@ page at the **head** of its list.
   15 MB free.
 
 - A fixed-range claim over paged pages must move them, not fail or fall back.
+
+- Known HLE deviation: a system allocation of more than one page (kernel stacks, the
+  KPCR block, pool chunks, MmAllocateSystemMemory), and the XBE image's pages loaded
+  at once (at boot, XeLoadSection), take one physically contiguous
+  run, not one page at a time: the run page-by-page taking would give when there is
+  one, else the lowest free run. The HLE's own code writes such
+  blocks through one host pointer, which assumes their RAM is contiguous.
+  Relocation moves the run as a whole (an image run with no free run that long: only
+  its granules in the claimed window). While free memory is not fragmented, the
+  placement matches stock. Once memory is fragmented, it can differ from stock, or
+  the allocation can fail where stock would succeed.
+
+- Known HLE deviation: the HLE loads the XBE image at other RAM than its virtual
+  range, while the stock kernel has the image in the RAM at the same addresses. The
+  free pages there are held in reserve: contiguous memory takes them like any free
+  page, paged memory only once no other page is free. Titles that claim contiguous
+  memory over their own image's range (Halo) thus find it free, as on stock. Without
+  the reserve, the paged pages there are moved for that claim, and Halo stops with a
+  divide error 3.7 guest seconds in (cause not found).

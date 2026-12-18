@@ -10,6 +10,7 @@
 #include "xbe_loader.hpp"
 #include "cpu/log.hpp"
 #include "hle_fs.hpp"
+#include "hle_phys_pages.hpp"
 #include "hle_des.hpp"
 #include "systems/microsoft/xbox/nvnet.hpp"
 #include "systems/microsoft/xbox/smbus.hpp"
@@ -1235,6 +1236,16 @@ struct XbeHeap {
     // directly then.  For that the VA is aligned like pa to the host's
     // granule (`align`, a power of two).
     uint32_t sys_map(Executor& exec, uint32_t pa, uint32_t size, uint32_t guard, bool owns_ram, uint32_t align = 0x1000) {
+        const uint32_t va = sys_va_take(size, guard, align);
+        if (!va) return 0;
+        for (uint32_t off = 0; off < size; off += 0x1000) exec.map_system_page(va + off, pa + off);
+        sys_maps[va] = {pa, size, guard, owns_ram};
+        if (owns_ram) exec.host_map_user(va, pa, size);
+        return va;
+    }
+    // The lowest free system VA range for `size` bytes with `guard` bytes
+    // below it, aligned; 0 if none.
+    uint32_t sys_va_take(uint32_t size, uint32_t guard, uint32_t align) {
         for (auto it = sys_free.begin(); it != sys_free.end(); ++it) {
             const uint32_t fa = it->first, fend = it->first + it->second;
             const uint32_t va = (fa + guard + align - 1) & ~(align - 1);
@@ -1242,39 +1253,55 @@ struct XbeHeap {
             sys_free.erase(it);
             if (va - guard > fa) sys_free[fa] = va - guard - fa;
             if (va + size < fend) sys_free[va + size] = fend - (va + size);
-            for (uint32_t off = 0; off < size; off += 0x1000) exec.map_system_page(va + off, pa + off);
-            sys_maps[va] = {pa, size, guard, owns_ram};
-            if (owns_ram) exec.host_map_user(va, pa, size);
             return va;
         }
         return 0;
     }
-    // The kernel's own memory (thread stacks with an unmapped guard page
-    // below, KPCRs): RAM from anywhere, the physical pages under the XBE
-    // image too (only the contiguous view reaches them at their physical
-    // address), mapped in the system region as the kernel's system PTEs
-    // do.  Memory at VA = PA stays free for the title's contiguous
-    // allocations (Need for Speed Underground 2 took all of it but the
-    // image's pages with one, and had no RAM left for its threads).  On a
-    // host whose window granule is above a page (Windows: 64 KB) the RAM
-    // is granule-aligned while that is possible, so that the window maps
-    // it; else it is reached through the table path.  Zeroed; returns the
-    // VA, 0 without RAM or VA.
-    uint32_t sys_alloc(Executor& exec, uint32_t size, uint32_t guard, uint32_t va_align = 0x1000) {
-        size = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
-        const uint32_t g = uint32_t(std::max<size_t>(exec.user_host_granule(), va_align));
-        const uint32_t whole = (size + g - 1) & ~(g - 1);
-        uint32_t align = g, pa = g > 0x1000 ? alloc(whole, g, false, 0xFFFFFFFFu, 0, true) : 0;
-        if (pa) {
-            size = whole;
-        } else {
-            align = va_align;
-            if (!(pa = alloc(size, 0x1000, false, 0xFFFFFFFFu, 0, true))) return 0;
+    void sys_va_give(uint32_t base, uint32_t size, uint32_t guard) {
+        uint32_t a = base - guard, n = size + guard;
+        auto next = sys_free.find(a + n);
+        if (next != sys_free.end()) { n += next->second; sys_free.erase(next); }
+        auto prev = sys_free.lower_bound(a);
+        if (prev != sys_free.begin() && (--prev, prev->first + prev->second == a)) {
+            a = prev->first; n += prev->second; sys_free.erase(prev);
         }
-        memset(exec.phys + pa, 0, size);
-        const uint32_t va = sys_map(exec, pa, size, guard, true, align);
-        if (!va) free(pa);
+        sys_free[a] = n;
+    }
+    // The kernel's own memory (thread stacks with an unmapped guard page
+    // below, KPCRs, pool, system memory): paged pages (PhysPages, `type`
+    // their busy type) mapped in the system region as the kernel's system
+    // PTEs do; never the pages under the XBE image, which only the
+    // contiguous view reaches.  Zeroed; returns the VA, 0 without RAM or VA.
+    uint32_t sys_alloc(Executor& exec, uint32_t size, uint32_t guard, uint32_t va_align = 0x1000,
+                       PhysPages::Busy type = PhysPages::SYSTEM) {
+        size = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
+        // One page as the kernel's system PTEs get them (O(1)); more as one
+        // run of RAM: the HLE's own code reaches a block through one pointer
+        // (gptr), and relocation moves the run whole.  Where the host maps
+        // only larger units, whole aligned units.
+        const uint32_t host = uint32_t(exec.user_host_granule());
+        const bool big = host > 0x1000;
+        if (big) size = (size + host - 1) & ~(host - 1);
+        const uint32_t run = size > 0x1000 ? pages.take_run(size >> 12, big ? host >> 12 : 1, PhysPages::SYS, type, 0)
+                                           : pages.take(PhysPages::SYS, type, 0);
+        if (run == PhysPages::NONE) return 0;
+        const uint32_t va = sys_va_take(size, guard, big ? std::max(host, va_align) : va_align);
+        if (!va) {
+            for (uint32_t i = 0; i < size >> 12; ++i) pages.make_free(run + i, true, in_reserve(run + i));
+            return 0;
+        }
+        for (uint32_t i = 0; i < size >> 12; ++i) {
+            pages.va[run + i] = va + (i << 12);
+            exec.map_system_page(va + (i << 12), (run + i) << 12);
+        }
+        memset(exec.phys + (run << 12), 0, size);
+        exec.host_map_user(va, run << 12, size);
+        sys_maps[va] = {run << 12, size, guard, true};
         return va;
+    }
+    // The RAM page under a mapped system region page.
+    static uint32_t sys_page_pa(const Executor& exec, uint32_t va) {
+        return exec.system_map_[(va - SYSTEM_VA_BASE) >> 12] & ~0xFFFu;
     }
     // The kernel's pool (ExAllocatePool, kernel objects, IRPs, strings) in
     // the system region as well, out of the VA = PA memory the title's
@@ -1293,13 +1320,13 @@ struct XbeHeap {
         const uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
         uint32_t va = 0;
         if (block > SYS_POOL_CHUNK / 4) {
-            if (!(va = sys_alloc(exec, size, 0))) return 0;
+            if (!(va = sys_alloc(exec, size, 0, 0x1000, PhysPages::POOL))) return 0;
             alloc_sizes[va] = size;
             return va;
         }
         auto it = std::find_if(sys_pool_free.begin(), sys_pool_free.end(), [&](const auto& f) { return f.second >= block; });
         if (it == sys_pool_free.end()) {
-            const uint32_t chunk = sys_alloc(exec, SYS_POOL_CHUNK, 0, SYS_POOL_CHUNK);
+            const uint32_t chunk = sys_alloc(exec, SYS_POOL_CHUNK, 0, SYS_POOL_CHUNK, PhysPages::POOL);
             if (!chunk) return 0;
             it = sys_pool_free.emplace(chunk, SYS_POOL_CHUNK).first;
         }
@@ -1338,9 +1365,7 @@ struct XbeHeap {
     // Give back what sys_alloc returned (its VA and RAM); false if `va` is not one.
     bool sys_release(Executor& exec, uint32_t va) {
         SysMapping m{};
-        if (!sys_unmap(exec, va, &m)) return false;
-        if (m.owns_ram) free(m.pa);
-        return true;
+        return sys_unmap(exec, va, &m);
     }
     // The mapping whose first page is `va`'s page, or null.
     const SysMapping* sys_mapping(uint32_t va) const {
@@ -1355,15 +1380,16 @@ struct XbeHeap {
         const SysMapping m = it->second;
         sys_maps.erase(it);
         if (m.owns_ram) exec.host_unmap_user(base, m.size);
-        for (uint32_t off = 0; off < m.size; off += 0x1000) exec.unmap_system_page(base + off);
-        uint32_t a = base - m.guard, n = m.size + m.guard;
-        auto next = sys_free.find(a + n);
-        if (next != sys_free.end()) { n += next->second; sys_free.erase(next); }
-        auto prev = sys_free.lower_bound(a);
-        if (prev != sys_free.begin() && (--prev, prev->first + prev->second == a)) {
-            a = prev->first; n += prev->second; sys_free.erase(prev);
+        for (uint32_t off = 0; off < m.size; off += 0x1000) {
+            // Its own pages go back at the heads of their lists.
+            if (m.owns_ram) {
+                const uint32_t p = sys_page_pa(exec, base + off) >> 12;
+                page_protect.erase(p);
+                pages.make_free(p, true, in_reserve(p));
+            }
+            exec.unmap_system_page(base + off);
         }
-        sys_free[a] = n;
+        sys_va_give(base, m.size, m.guard);
         if (out) *out = m;
         return true;
     }
@@ -1371,11 +1397,7 @@ struct XbeHeap {
     // 64 KB (never mapped), not a page that lies wholly in the allocator's
     // free memory (freed pages are unmapped).
     bool page_mapped(uint32_t pa) const {
-        const uint32_t page = pa & ~0xFFFu;
-        auto it = free_blocks.upper_bound(page);
-        if (it == free_blocks.begin()) return true;
-        --it;
-        return !(it->first <= page && uint64_t(it->first) + it->second >= uint64_t(page) + 0x1000);
+        return !pages.is_free(pa >> 12);
     }
     uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
     // Threads (FS base) waiting to enter a critical section (its address):
@@ -1610,12 +1632,30 @@ struct XbeHeap {
     uint64_t vm_cluster_pages = 0, vm_scattered_pages = 0;   // pages committed each way (statistics)
     // RAM taken from the allocator as no allocation of its own (the XBE
     // image's pages, VM clusters), given back in pieces of any page size.
-    uint32_t take_ram(uint32_t size, uint32_t align) {
-        const uint32_t pa = alloc(size, align, false, 0xFFFFFFFFu, 0, true);
-        if (pa) { alloc_sizes.erase(pa); block_sizes.erase(pa); }
-        return pa;
+    // RAM for the XBE image from `at` (paged; one page, or one run of
+    // pages aligned to `align`); 0 if none.
+    uint32_t take_ram(uint32_t size, uint32_t align, uint32_t at) {
+        const uint32_t p = size <= 0x1000 ? pages.take(PhysPages::IMAGE, PhysPages::EXEC, at)
+                                          : pages.take_run(size >> 12, std::max<uint32_t>(align >> 12, 1),
+                                                           PhysPages::IMAGE, PhysPages::EXEC, at);
+        return p == PhysPages::NONE ? 0 : p << 12;
     }
-    void give_ram(uint32_t pa, uint32_t size) { block_sizes[pa] = size; free(pa); }
+    // Paged RAM back, at the heads of the free lists.  The rest of a run
+    // it takes pages from stays where it is, as runs of single pages.
+    void give_ram(uint32_t pa, uint32_t size) {
+        const uint32_t p0 = pa >> 12;
+        if (pages.state[p0] == PhysPages::PAGED && pages.prev[p0] > 1) {
+            const uint32_t first = pages.next[p0], len = pages.prev[p0];
+            for (uint32_t q = first; q < first + len; ++q)
+                if (pages.state[q] == PhysPages::PAGED) split_run(q, 1);
+        }
+        for (uint32_t o = 0; o < size; o += 0x1000) pages.make_free((pa + o) >> 12, true, in_reserve((pa + o) >> 12));
+    }
+    // Free pages under the XBE image's virtual range go to the reserve.
+    bool in_reserve(uint32_t p) const { return p - (image_pa_lo >> 12) < ((image_pa_hi - image_pa_lo) >> 12); }
+    // Committed executable, a page counts as image (the kernel's XBE
+    // loader commits the image that way).
+    static PhysPages::Busy vm_busy(uint32_t protect) { return protect & 0xF0u ? PhysPages::EXEC : PhysPages::VIRTUAL; }
     // Commit the uncommitted pages of [base, base + size) of paged region
     // `r`: zeroed and mapped.  False (and nothing changed) without RAM.
     bool vm_commit(Executor& exec, VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
@@ -1635,16 +1675,19 @@ struct XbeHeap {
             if (c == vm_clusters.end() && !scattered)
                 for (uint32_t q = std::max(chunk, r.base); q - chunk < 0x10000u && q - r.base < r.size; q += 0x1000)
                     if (r.pa[(q - r.base) >> 12]) { scattered = true; break; }
-            if (c == vm_clusters.end() && !scattered)
-                if (const uint32_t cl = alloc(0x10000, 0x10000, false, 0xFFFFFFFFu, 0, true)) {
-                    c = vm_clusters.emplace(chunk, VmCluster{cl, 0}).first;
-                    fresh.push_back({chunk, cl, 0x10000});
+            // Clusters only where the host maps nothing smaller (Windows);
+            // elsewhere page by page, as the kernel commits.
+            if (c == vm_clusters.end() && !scattered && exec.user_host_granule() > 0x1000)
+                if (const uint32_t cl = pages.take_run(16, 16, PhysPages::USER, vm_busy(protect), chunk); cl != PhysPages::NONE) {
+                    c = vm_clusters.emplace(chunk, VmCluster{cl << 12, 0}).first;
+                    fresh.push_back({chunk, cl << 12, 0x10000});
                 }
             if (c != vm_clusters.end()) {
                 pa = c->second.pa + (a & 0xF000u);
                 ++c->second.used;
                 ++vm_cluster_pages;
-            } else if ((pa = alloc(0x1000, 0x1000, false, 0xFFFFFFFFu, 0, true)) != 0) {
+            } else if (const uint32_t p = pages.take(PhysPages::USER, vm_busy(protect), a); p != PhysPages::NONE) {
+                pa = p << 12;
                 ++vm_scattered_pages;
                 fresh.push_back({a, pa, 0x1000});
             } else {
@@ -1658,6 +1701,102 @@ struct XbeHeap {
         }
         vm_set_pages(r, base, size, protect);
         vm_host_map(exec, fresh);
+        return true;
+    }
+    // ---- Relocation (doc/design/memory-manager.md) ----
+    // MmLockUnlockBufferPages / MmLockUnlockPhysicalPage: a locked page is
+    // never moved.  Counted in steps of 2, as the kernel does.
+    void lock_page(uint32_t pa, bool unlock) {
+        const uint32_t p = pa >> 12;
+        if (p >= pages.size() || pages.state[p] == PhysPages::CONTIG) return;
+        pages.locks[p] = uint16_t(pages.locks[p] + (unlock ? -2 : 2));
+    }
+    // Pages [s, s + len) as a run of their own (PhysPages::next/prev).
+    void split_run(uint32_t s, uint32_t len) {
+        for (uint32_t q = s; q < s + len; ++q) { pages.next[q] = uint16_t(s); pages.prev[q] = uint16_t(len); }
+    }
+    // Kernel state keyed by an object's physical address follows the
+    // object when its RAM [old, old + len) moves to `now`.
+    void rekey_pa(uint32_t old, uint32_t now, uint32_t len) {
+        auto moved = [&](uint32_t k) { return k - old < len ? now + (k - old) : k; };
+        std::vector<std::pair<uint32_t, Timer>> t;
+        for (auto it = timers.lower_bound(old); it != timers.end() && it->first - old < len;) {
+            t.emplace_back(moved(it->first), it->second);
+            it = timers.erase(it);
+        }
+        for (auto& [k, v] : t) timers[k] = v;
+        for (auto& [fs, objs] : waiting_on)
+            for (uint32_t& o : objs) o = moved(o);
+        for (auto& [fs, o] : pulsed) o = moved(o);
+        auto rekey_map = [&](auto& m) {
+            using M = std::remove_reference_t<decltype(m)>;
+            std::vector<typename M::value_type> kept;
+            for (auto it = m.begin(); it != m.end();) {
+                if (it->first - old < len) { kept.emplace_back(moved(it->first), it->second); it = m.erase(it); }
+                else ++it;
+            }
+            for (auto& kv : kept) m.insert(kv);
+        };
+        rekey_map(thread_priority);
+        rekey_map(thread_disable_boost);
+        rekey_map(io_completion_packets);
+    }
+    // Move the run of paged page `p` (PhysPages::next/prev; one page for
+    // the most) to free RAM: one page to a page of its colour (the next
+    // colour with one, as the kernel takes it), a longer run to the lowest
+    // free run.  Copied and mapped again at its virtual addresses; the old
+    // pages stay as they were, for the caller.  False without free RAM.
+    Executor* ram_exec = nullptr;   // the machine's executor (boot_hle)
+    bool relocate(uint32_t p) {
+        const uint32_t first = pages.next[p], len = pages.prev[p];
+        const auto k = PhysPages::Kind(pages.kind[first]);
+        const auto b = PhysPages::Busy(pages.busy[first]);
+        const uint32_t at = pages.va[first], bytes = len << 12;
+        uint32_t n;
+        if (len == 1) {
+            pages.cursor = first & 31;
+            n = pages.take(k, b, at);
+        } else {
+            const size_t host = ram_exec ? ram_exec->user_host_granule() : 0;
+            n = pages.take_run(len, host > 0x1000 ? uint32_t(host >> 12) : 1, k, b, at);
+        }
+        if (n == PhysPages::NONE) return false;
+        const uint32_t from = first << 12, to = n << 12;
+        if (Executor* e = ram_exec) {
+            for (uint32_t o = 0; o < bytes; o += 0x1000)
+                if (e->is_code_page(from + o)) e->code_page_written(from + o);
+            memcpy(e->phys + to, e->phys + from, bytes);
+            if (k == PhysPages::IMAGE) {   // granule by granule: a run's granules need not be adjacent in VA
+                for (uint32_t o = 0; o < bytes; o += image.granule) {
+                    const uint32_t v = pages.va[first + (o >> 12)];
+                    e->unmap_image_pages(v, image.granule);
+                    e->map_image_pages(v, to + o, image.granule);
+                    image.chunk_pa[(v - image.va) / image.granule] = to + o;
+                }
+            } else if (k == PhysPages::USER) {
+                VmRegion* r = const_cast<VmRegion*>(vm_find(at));
+                if (len > 1)
+                    if (auto c = vm_clusters.find(at); c != vm_clusters.end()) c->second.pa = to;
+                e->host_unmap_user(at, bytes);
+                for (uint32_t o = 0; o < bytes; o += 0x1000)
+                    if (r && r->paged() && r->pa[(at + o - r->base) >> 12]) {
+                        r->pa[(at + o - r->base) >> 12] = to + o;
+                        e->map_user_page(at + o, to + o);
+                    }
+                e->host_map_user(at, to, bytes);
+            } else {
+                e->host_unmap_user(at, bytes);
+                for (uint32_t o = 0; o < bytes; o += 0x1000) e->map_system_page(at + o, to + o);
+                e->host_map_user(at, to, bytes);
+                if (auto it = sys_maps.find(at); it != sys_maps.end()) it->second.pa = to;
+            }
+        }
+        for (uint32_t i = 0; i < len; ++i)
+            if (auto pp = page_protect.find(first + i); pp != page_protect.end()) {
+                page_protect[n + i] = pp->second;
+                page_protect.erase(pp);
+            }
+        rekey_pa(from, to, bytes);
         return true;
     }
     // The fast path (Executor::host_map_user) for new clusters (64 KB) and
@@ -1692,12 +1831,12 @@ struct XbeHeap {
         if (c != vm_clusters.end() && slot - c->second.pa < 0x10000u) {
             if (--c->second.used == 0) {
                 exec.host_unmap_user(a & ~0xFFFFu, 0x10000);
-                free(c->second.pa);
+                give_ram(c->second.pa, 0x10000);
                 vm_clusters.erase(c);
             }
         } else {
             exec.host_unmap_user(a, 0x1000);
-            free(slot);
+            give_ram(slot, 0x1000);
         }
         slot = 0;
     }
@@ -1743,7 +1882,19 @@ struct XbeHeap {
     XbeHeap() : next_alloc(0x01000000u), next_high(RETAIL_RAM_SIZE),
                 contiguous_limit(RETAIL_RAM_SIZE), title_ram_limit(RETAIL_RAM_SIZE),
                 next_handle(0x100) {
-        free_blocks[next_alloc] = RETAIL_RAM_SIZE - next_alloc;   // until set_ram()
+        set_free_pages();   // until set_ram()
+    }
+
+    // NV2A instance memory: the 16 pages below the top 64 KB of the first
+    // 64 MB, never handed out (MmClaimGpuInstanceMemory gives them to D3D).
+    static constexpr uint32_t INSTANCE_PA = 0x03FE0000u, INSTANCE_SIZE = 0x10000u;
+    // Free lists as the kernel builds them at a title's start: every page
+    // from the base given to reset() up to the title's limit, ascending,
+    // each at the tail of its colour's list.
+    void set_free_pages() {
+        pages.init(title_ram_limit >> 12);
+        for (uint32_t p = next_alloc >> 12; p < pages.size(); ++p) pages.make_free(p, false, false);
+        reserve_range(INSTANCE_PA, INSTANCE_SIZE);
     }
 
     // Size the allocator for `ram_size` bytes of guest RAM and the XBE's
@@ -1752,9 +1903,8 @@ struct XbeHeap {
     void set_ram(uint32_t ram_size, uint32_t init_flags) {
         contiguous_limit = std::min(ram_size, RETAIL_RAM_SIZE);
         title_ram_limit  = title_ram_limit_for(ram_size, init_flags);
-        free_blocks.clear();
-        if (title_ram_limit > next_alloc) free_blocks[next_alloc] = title_ram_limit - next_alloc;
         next_high = title_ram_limit;
+        set_free_pages();
     }
 
     // Keep [from, RAM end) for the system (the HLE kernel image, the XBE
@@ -1763,30 +1913,25 @@ struct XbeHeap {
         contiguous_limit = std::min(contiguous_limit, from);
         title_ram_limit  = std::min(title_ram_limit, from);
         next_high        = std::min(next_high, title_ram_limit);
-        for (auto it = free_blocks.begin(); it != free_blocks.end();) {
-            if (it->first >= from) { it = free_blocks.erase(it); continue; }
-            if (it->first + it->second > from) it->second = from - it->first;
-            ++it;
-        }
+        reserve_range(from, pages.size() * 0x1000u - std::min(from, pages.size() * 0x1000u));
     }
 
     // Keep [pa, pa + size) out of the free memory, as reserve_top, in the
     // middle of RAM.  After set_ram().
     void reserve_range(uint32_t pa, uint32_t size) {
-        const uint32_t end = pa + size;
-        for (auto it = free_blocks.begin(); it != free_blocks.end();) {
-            const uint32_t fa = it->first, fend = it->first + it->second;
-            if (fend <= pa || fa >= end) { ++it; continue; }
-            it = free_blocks.erase(it);
-            if (fa < pa) free_blocks[fa] = pa - fa;
-            if (fend > end) free_blocks[end] = fend - end;
-        }
+        for (uint32_t p = pa >> 12; p < pages.size() && p < (uint64_t(pa) + size + 0xFFFu) >> 12; ++p)
+            if (pages.is_free(p)) pages.take_free(p, PhysPages::FIXED);
     }
 
     // The physical pages under the XBE image's virtual range (the image is
-    // remapped, see boot_hle): free memory the CPU reaches only through the
-    // contiguous view, so only contiguous allocations that may be returned
-    // as 0x80000000 + PA use it (contiguous_va).
+    // remapped, see boot_hle), where the stock kernel has the image itself:
+    // their free pages are the reserve (PhysPages), used for paged memory
+    // last, so a title's contiguous claims there find them free.  alloc
+    // keeps out of them unless the block is reached at 0x80000000 + PA
+    // (`image_pa_ok`, contiguous_va), as an identity mapping would collide.
+    void set_reserve() {
+        for (uint32_t p = image_pa_lo >> 12; p < (image_pa_hi >> 12) && p < pages.size(); ++p) pages.to_reserve(p);
+    }
     uint32_t image_pa_lo = 0, image_pa_hi = 0;
     // The image's own pages, as the kernel's loader gives them RAM: the
     // headers and the preloaded sections from boot, any other section while
@@ -1815,48 +1960,65 @@ struct XbeHeap {
         return base ? base | 0x80000000u : base;
     }
 
-    // Top-down, as the kernel's allocators: the highest free placement
-    // below the limit (contiguous_limit and `max_end` for contiguous memory,
-    // title_ram_limit otherwise) and at or above `min_start`.  Low physical
-    // memory stays free for as long as possible: titles claim fixed regions
-    // of it (MmAllocateContiguousMemoryEx with a narrow range).  The image's
-    // physical pages are used only with `image_pa_ok` (see contiguous_va).
-    // Blocks are kept in 16-byte units; `align` must be a power of two.
-    // One top-down search over all free RAM, the image's pages included
-    // with image_pa_ok, as nboxkrnl's MmAllocateContiguousMemoryEx and
-    // Cxbx-R's PhysicalMemory::RemoveFree search.
+    // Contiguous memory, as the kernel's MmAllocateContiguousMemoryEx
+    // (doc/design/memory-manager.md): whole pages in [min_start, max_end),
+    // below the instance memory, found top-down; paged pages in the way are
+    // moved (relocate), free ones leave their lists.  The image's physical
+    // range only with `image_pa_ok` (see contiguous_va).  `contiguous` is
+    // kept for the callers' sake: all of this memory is contiguous.
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000, bool contiguous = false,
                    uint32_t max_end = 0xFFFFFFFFu, uint32_t min_start = 0, bool image_pa_ok = false) {
-        if (align < 16) align = 16;
-        const uint32_t cap = contiguous ? std::min(contiguous_limit, max_end) : title_ram_limit;
-        const uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
-        // The highest aligned base of a block in [lo, hi), 0 if none.
-        auto place = [&](uint32_t lo, uint32_t hi) -> uint32_t {
-            if (hi <= lo || hi - lo < block) return 0;
-            const uint32_t b = (hi - block) & ~(align - 1);
-            return b >= lo ? b : 0;
-        };
-        for (auto it = free_blocks.rbegin(); it != free_blocks.rend(); ++it) {
-            const uint32_t a = std::max(it->first, min_start);
-            const uint32_t end = uint32_t(std::min<uint64_t>(uint64_t(it->first) + it->second, uint64_t(cap)));
-            if (end <= a) continue;
-            uint32_t b = 0;
-            if (image_pa_ok || image_pa_hi <= a || end <= image_pa_lo) {
-                b = place(a, end);
-            } else {                                         // around the image's pages
-                if (end > image_pa_hi) b = place(std::max(a, image_pa_hi), end);
-                if (!b && a < image_pa_lo) b = place(a, std::min(end, image_pa_lo));
+        (void)contiguous;
+        if (!image_pa_ok && image_pa_hi) min_start = std::max(min_start, image_pa_hi);
+        const uint32_t n = (std::max<uint32_t>(size, 1) + 0xFFFu) >> 12;
+        const uint32_t align_pages = std::max<uint32_t>(align >> 12, 1);
+        const uint32_t end = std::min({max_end, contiguous_limit, INSTANCE_PA, pages.size() << 12});
+        if (end < 0x1000 || n > pages.free_count + pages.reserve_count) return 0;   // the kernel's available pages
+        const uint32_t w = pages.find_window(n, align_pages, (min_start + 0xFFFu) >> 12, (end >> 12) - 1);
+        if (w == PhysPages::NONE) return 0;
+        for (uint32_t p = w; p < w + n; ++p)
+            if (pages.is_free(p)) pages.take_free(p, PhysPages::CONTIG);
+        for (uint32_t p = w; p < w + n; ++p) {
+            if (pages.state[p] != PhysPages::PAGED) continue;
+            // The page moves with its run; a locked page anywhere in the run,
+            // or no free RAM to move it to, fails the request.  An image run
+            // too long to move whole moves its granules in the window only.
+            uint32_t first = pages.next[p], len = pages.prev[p];
+            auto locked = [&] {
+                for (uint32_t q = first; q < first + len; ++q)
+                    if (pages.locks[q]) return true;
+                return false;
+            };
+            bool moved = !locked() && relocate(p);
+            if (!moved && pages.kind[first] == PhysPages::IMAGE && len > 1) {
+                const uint32_t g = image.granule >> 12;
+                const uint32_t a = first + (std::max(first, w) - first) / g * g;
+                const uint32_t b = first + std::min(len, (std::min(first + len, w + n) - first + g - 1) / g * g);
+                split_run(first, a - first);
+                split_run(a, b - a);
+                split_run(b, first + len - b);
+                first = a;
+                len = b - a;
+                moved = !locked() && relocate(a);
             }
-            if (!b) continue;
-            const uint32_t fa = it->first, fend = it->first + it->second;
-            free_blocks.erase(fa);
-            if (b > fa) free_blocks[fa] = b - fa;                              // below
-            if (b + block < fend) free_blocks[b + block] = fend - (b + block); // above
-            alloc_sizes[b] = size;
-            block_sizes[b] = block;
-            return b;
+            if (!moved) {
+                for (uint32_t q = w; q < w + n; ++q)
+                    if (pages.state[q] == PhysPages::CONTIG) pages.make_free(q, false, in_reserve(q));
+                return 0;
+            }
+            for (uint32_t q = first; q < first + len; ++q) {
+                if (q - w < n) {
+                    --pages.used_by_busy[pages.busy[q]];
+                    pages.state[q] = PhysPages::CONTIG;
+                } else {
+                    pages.make_free(q, true, in_reserve(q));
+                }
+            }
         }
-        return 0;
+        const uint32_t b = w << 12;
+        alloc_sizes[b] = size;
+        block_sizes[b] = n << 12;
+        return b;
     }
 
     // ---- Page protection of system memory (MmQueryAddressProtect) ----
@@ -1894,43 +2056,39 @@ struct XbeHeap {
         return it != page_protect.end() ? it->second : X_PAGE_READWRITE;
     }
 
-    // Hand a free range to the allocator.
-    void add_free(uint32_t begin, uint32_t end) {
-        begin = (begin + 15u) & ~15u;
-        if (end > begin) free_blocks[begin] = end - begin;
-    }
-
-    // Return an allocation to the free blocks (merging neighbours; the top
-    // block lowers the bump pointer).  Unknown addresses are ignored.
-    // Returns the size of the block freed, 0 if none.
+    // Give back contiguous memory (pages at the tails of their lists, as
+    // MmFreeContiguousMemory) or a system region allocation.  Unknown
+    // addresses are ignored.  Returns the size of the block freed, 0 if none.
     uint32_t free(uint32_t addr) {
         if (addr - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) return sys_pool_release(addr);
         if (addr >= 0xF0000000u) addr -= 0xF0000000u;
         else if (addr >= 0x80000000u) addr -= 0x80000000u;
         auto it = block_sizes.find(addr);
         if (it == block_sizes.end()) return 0;
-        uint32_t a = addr, size = it->second, freed = size;
-        // Freed pages forget their protection (the pages that start inside
-        // the block: a pool block never resets its page neighbour's).
+        const uint32_t size = it->second;
+        // Freed pages forget their protection.
         if (!page_protect.empty())
-            for (uint32_t p = (a + 0xFFFu) >> 12; (p << 12) < a + size; ++p) page_protect.erase(p);
+            for (uint32_t p = addr >> 12; (p << 12) < addr + size; ++p) page_protect.erase(p);
         block_sizes.erase(it);
         alloc_sizes.erase(addr);
-        auto next = free_blocks.find(a + size);
-        if (next != free_blocks.end()) { size += next->second; free_blocks.erase(next); }
-        auto prev = free_blocks.lower_bound(a);
-        if (prev != free_blocks.begin()) {
-            --prev;
-            if (prev->first + prev->second == a) { a = prev->first; size += prev->second; free_blocks.erase(prev); }
+        for (uint32_t p = addr >> 12; (p << 12) < addr + size; ++p) pages.make_free(p, false, in_reserve(p));
+        return size;
+    }
+    // Free memory: its size and its largest run of whole pages (diagnostics).
+    uint64_t free_bytes() const { return uint64_t(pages.free_count + pages.reserve_count) << 12; }
+    std::pair<uint32_t, uint32_t> largest_free_run() const {
+        uint32_t best = 0, at = 0;
+        for (uint32_t p = 0, run = 0; p < pages.size(); ++p) {
+            run = pages.is_free(p) ? run + 1 : 0;
+            if (run > best) { best = run; at = p + 1 - run; }
         }
-        free_blocks[a] = size;
-        return freed;
+        return {at << 12, best << 12};
     }
     // Requested sizes of the allocations above, for MmQueryAllocationSize
     // and ExQueryPoolBlockSize, and their block sizes.
     std::unordered_map<uint32_t, uint32_t> alloc_sizes;
     std::unordered_map<uint32_t, uint32_t> block_sizes;
-    std::map<uint32_t, uint32_t> free_blocks;           // address -> size
+    PhysPages pages;                                    // the physical pages (hle_phys_pages.hpp)
     // Size of the allocation (or NtAllocateVirtualMemory region) at `base`,
     // which may be given through the 0x80000000 / 0xF0000000 RAM aliases; 0
     // if unknown.
@@ -2046,9 +2204,8 @@ struct XbeHeap {
         image = ImagePages{};
         alloc_sizes.clear();
         block_sizes.clear();
-        free_blocks.clear();
         page_protect.clear();
-        if (heap_base < RETAIL_RAM_SIZE) free_blocks[heap_base] = RETAIL_RAM_SIZE - heap_base;   // until set_ram()
+        set_free_pages();   // until set_ram()
         next_handle = 0x100;
     }
 };
@@ -4064,7 +4221,7 @@ inline uint32_t ps_kernel_stack_size(const PendingThread& t) {
 
 inline bool ps_alloc_thread(XbeHeap& heap, Executor& exec, PendingThread& t) {
     t.stack_total = (ps_kernel_stack_size(t) + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
-    t.stack = heap.sys_alloc(exec, t.stack_total, 0x1000);
+    t.stack = heap.sys_alloc(exec, t.stack_total, 0x1000, 0x1000, PhysPages::STACK);
     t.fs = t.stack ? heap.sys_alloc(exec, 0x2000, 0) : 0;
     if (!t.fs && t.stack) heap.sys_release(exec, t.stack);
     return t.fs != 0;
@@ -4325,26 +4482,31 @@ inline bool image_load(Executor& exec, XbeHeap& heap, const std::vector<ImageRan
     std::sort(need.begin(), need.end());
     need.erase(std::unique(need.begin(), need.end()), need.end());
     if (need.empty()) return true;
+    // One run for all (the HLE reaches the image's blocks through one host
+    // pointer: gptr), its pages taking the granules' addresses; else
+    // granule by granule.  Runs adjacent in VA and in RAM map as one.
     const uint32_t g = im.granule;
-    if (const uint32_t pa = heap.take_ram(uint32_t(need.size()) * g, g)) {
-        for (size_t i = 0; i < need.size();) {
-            size_t j = i + 1;
-            while (j < need.size() && need[j] == need[j - 1] + 1) ++j;
-            image_map_chunks(exec, im, need[i], uint32_t(j - i), pa + uint32_t(i) * g);
-            i = j;
-        }
-        return true;
-    }
     std::vector<uint32_t> pas;
-    for (size_t i = 0; i < need.size(); ++i) {
-        const uint32_t pa = heap.take_ram(g, g);
+    if (const uint32_t pa = heap.take_ram(uint32_t(need.size()) * g, g, im.va + need[0] * g)) {
+        for (size_t i = 0; i < need.size(); ++i) {
+            pas.push_back(pa + uint32_t(i) * g);
+            for (uint32_t o = 0; o < g; o += 0x1000) heap.pages.va[(pa + uint32_t(i) * g + o) >> 12] = im.va + need[i] * g + o;
+        }
+    }
+    for (size_t i = pas.size(); i < need.size(); ++i) {
+        const uint32_t pa = heap.take_ram(g, g, im.va + need[i] * g);
         if (!pa) {
             for (uint32_t p : pas) heap.give_ram(p, g);
             return false;
         }
         pas.push_back(pa);
     }
-    for (size_t i = 0; i < need.size(); ++i) image_map_chunks(exec, im, need[i], 1, pas[i]);
+    for (size_t i = 0; i < need.size();) {
+        size_t j = i + 1;
+        while (j < need.size() && need[j] == need[j - 1] + 1 && pas[j] == pas[j - 1] + g) ++j;
+        image_map_chunks(exec, im, need[i], uint32_t(j - i), pas[i]);
+        i = j;
+    }
     return true;
 }
 
@@ -5215,11 +5377,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // [LowestAcceptable, HighestAcceptable] physical, highest first as
         // the kernel does.  Titles claim fixed regions this way (Halo:
         // 0x345000 bytes at 0x61000 and its map data's 0x1600000 at
-        // 0x3A6000); the allocator keeps low memory free for them.  A range
-        // that still cannot be met falls back to any contiguous memory.
-        uint32_t addr = heap->alloc(size, align, true,
-                                    highest == 0xFFFFFFFFu ? highest : highest + 1, lowest, true);
-        if (!addr) addr = heap->alloc(size, align, true, 0xFFFFFFFFu, 0, true);
+        // 0x3A6000): paged memory there moves (XbeHeap::alloc).
+        const uint32_t addr = heap->alloc(size, align, true,
+                                          highest == 0xFFFFFFFFu ? highest : highest + 1, lowest, true);
         if (addr) {
             memset(pptr(exec, addr), 0, size);
             heap->set_page_protect(addr, size, protect);
@@ -5228,13 +5388,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X range=%08X-%08X align=%08X protect=%08X -> addr=%08X\n",
                 size, lowest, highest, align, protect, va);
         if (!va && xlog::enabled(xlog::Level::debug)) {
-            uint64_t total = 0;
-            uint32_t run = 0, at = 0;
-            for (const auto& [a, n] : heap->free_blocks) {
-                total += n;
-                if (n > run) { run = n; at = a; }
-            }
-            xlog::print(xlog::Level::debug, "[hle]   free: %llu KB, largest run %08X+%X\n", (unsigned long long)(total >> 10), at, run);
+            const auto [at, run] = heap->largest_free_run();
+            xlog::print(xlog::Level::debug, "[hle]   free: %llu KB, largest run %08X+%X\n",
+                        (unsigned long long)(heap->free_bytes() >> 10), at, run);
         }
         exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 5);
@@ -6363,10 +6519,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         hle_irql_lowered(exec, *heap);
         return true;
 
-    case ORD_MmLockUnlockBufferPages:
-        // void MmLockUnlockBufferPages(PVOID, ULONG, BOOLEAN)
+    case ORD_MmLockUnlockBufferPages: {
+        // void MmLockUnlockBufferPages(PVOID, ULONG, BOOLEAN): the pages
+        // under the buffer are pinned against relocation (XbeHeap::relocate).
+        const uint32_t va = stack_arg(exec, 0), size = stack_arg(exec, 1);
+        const bool unlock = (stack_arg(exec, 2) & 0xFF) != 0;
+        if (size)
+            for (uint32_t a = va & ~0xFFFu; a - (va & ~0xFFFu) < (va & 0xFFFu) + size; a += 0x1000)
+                heap->lock_page(hle_ram_pa(exec.ctx, a), unlock);
         stdcall_cleanup(exec, 3);
         return true;
+    }
 
     case ORD_KeBugCheck:
         // VOID KeBugCheck(ULONG BugCheckCode)
@@ -6431,7 +6594,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t want = (num_bytes == 0 || num_bytes > NV2A_INSTANCE_SIZE) ? NV2A_INSTANCE_SIZE : num_bytes;
         uint32_t addr = heap->gpu_instance_base;
         if (!addr || want > heap->gpu_instance_size) {
-            addr = heap->alloc(want, 0x1000, true);
+            // The instance pages the kernel keeps at the top of the first
+            // 64 MB, never handed out (XbeHeap::INSTANCE_PA).
+            addr = XbeHeap::INSTANCE_PA + XbeHeap::INSTANCE_SIZE - ((want + 0xFFFu) & ~0xFFFu);
             if (addr) memset(pptr(exec, addr), 0, want);
         } else {
             want = heap->gpu_instance_size;
@@ -6460,13 +6625,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // an unmapped guard page below it (the RAM comes from the allocator).
         uint32_t size = (stack_arg(exec, 0) + 0xFFFu) & ~0xFFFu;
         if (size == 0) size = 0x10000;
-        const uint32_t pa = heap->alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true);
-        uint32_t va = 0;
-        if (pa) {
-            memset(pptr(exec, pa), 0, size);
-            va = heap->sys_map(exec, pa, size, 0x1000, true);
-            if (!va) heap->free(pa);
-        }
+        const uint32_t va = heap->sys_alloc(exec, size, 0x1000, 0x1000, PhysPages::STACK);
         exec.ctx.gp[GP_EAX] = va ? va + size : 0;
         stdcall_cleanup(exec, 2);
         return true;
@@ -6475,9 +6634,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_MmDeleteKernelStack: {
         // void MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit): frees
         // what MmCreateKernelStack made (StackLimit is its bottom).
-        XbeHeap::SysMapping m{};
-        if (heap->sys_unmap(exec, stack_arg(exec, 1), &m)) heap->free(m.pa);
-        else heap->free(stack_arg(exec, 1));
+        if (!heap->sys_unmap(exec, stack_arg(exec, 1))) heap->free(stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
     }
@@ -6489,14 +6646,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // The memory is mapped in the system region (0xD0000000 up), as
         // the kernel's system PTEs do.
         const uint32_t size = stack_arg(exec, 0), pages = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
-        const uint32_t pa = XbeHeap::valid_system_protect(stack_arg(exec, 1)) ? heap->alloc(pages, 0x1000, true, 0xFFFFFFFFu, 0, true) : 0;
-        uint32_t va = 0;
-        if (pa) {
-            memset(pptr(exec, pa), 0, pages);
-            heap->set_page_protect(pa, pages, stack_arg(exec, 1));
-            va = heap->sys_map(exec, pa, pages, 0, true);
-            if (!va) heap->free(pa);
-        }
+        const uint32_t va = XbeHeap::valid_system_protect(stack_arg(exec, 1)) ? heap->sys_alloc(exec, pages, 0) : 0;
+        for (uint32_t off = 0; va && off < pages; off += 0x1000)
+            heap->set_page_protect(XbeHeap::sys_page_pa(exec, va + off), 0x1000, stack_arg(exec, 1));
         exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 2);
         return true;
@@ -6506,7 +6658,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // ULONG MmFreeSystemMemory(PVOID, SIZE_T): pages freed (a block of
         // 0x1001 bytes is two: Xbox kernel test suite)
         if (XbeHeap::SysMapping m{}; heap->sys_unmap(exec, stack_arg(exec, 0), &m))
-            exec.ctx.gp[GP_EAX] = (m.owns_ram ? heap->free(m.pa) : m.size) / 0x1000;
+            exec.ctx.gp[GP_EAX] = m.size / 0x1000;
         else
             exec.ctx.gp[GP_EAX] = (heap->free(stack_arg(exec, 0)) + 0xFFFu) / 0x1000;
         stdcall_cleanup(exec, 2);
@@ -6542,7 +6694,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t status = 0xC000000Du;
         if (mem.ok(ptr, 0x24) && mem.rd32(ptr) == 0x24) {
             uint64_t free_bytes = 0, committed = 0, reserved = 0;
-            for (const auto& [a, n] : heap->free_blocks) free_bytes += n;
+            free_bytes = heap->free_bytes();
             for (const auto& r : heap->vm_regions) {
                 reserved += r.size;
                 for (uint32_t p : r.page) if (p) committed += 0x1000;
@@ -7072,6 +7224,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- Memory manager stubs ----
     case ORD_MmLockUnlockPhysicalPage:
+        // VOID MmLockUnlockPhysicalPage(ULONG_PTR PhysicalAddress, BOOLEAN UnlockPage)
+        heap->lock_page(stack_arg(exec, 0), (stack_arg(exec, 1) & 0xFF) != 0);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
         return true;
@@ -7185,10 +7339,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 alloc_base = alloc_protect = type = 0;
                 state = 0x10000;                                    // MEM_FREE
                 protect = 0x01;                                     // PAGE_NOACCESS
-            } else if (auto fb = heap->free_blocks.upper_bound(base);
-                       fb != heap->free_blocks.begin() && std::prev(fb)->first + std::prev(fb)->second >= base + 0x1000) {
-                --fb;
-                region = ((fb->first + fb->second) & ~0xFFFu) - base;
+            } else if (heap->pages.is_free(base >> 12)) {
+                uint32_t p = base >> 12;
+                while (heap->pages.is_free(p)) ++p;
+                region = (p << 12) - base;
                 alloc_base = alloc_protect = type = 0;
                 state = 0x10000;                                    // MEM_FREE
                 protect = 0x01;                                     // PAGE_NOACCESS

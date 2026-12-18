@@ -662,14 +662,8 @@ inline uint32_t place_image_pages(uint32_t top, uint32_t size, uint32_t floor,
 // Take [pa, pa + size) out of the allocator's free memory and record it as
 // one allocation (MmFreeContiguousMemory / MmQueryAllocationSize know it).
 inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
-    const uint32_t end = pa + size;
-    for (auto it = heap.free_blocks.begin(); it != heap.free_blocks.end();) {
-        const uint32_t fa = it->first, fend = it->first + it->second;
-        if (fend <= pa || fa >= end) { ++it; continue; }
-        it = heap.free_blocks.erase(it);
-        if (fa < pa) heap.free_blocks[fa] = pa - fa;
-        if (fend > end) heap.free_blocks[end] = fend - end;
-    }
+    for (uint32_t p = pa >> 12; p < (uint64_t(pa) + size + 0xFFFu) >> 12 && p < heap.pages.size(); ++p)
+        if (heap.pages.is_free(p)) heap.pages.take_free(p, xbe::PhysPages::CONTIG);
     heap.alloc_sizes[pa] = size;
     heap.block_sizes[pa] = size;
 }
@@ -974,7 +968,9 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     if (image_size) {
         sys.hle_heap.image_pa_lo = image_lo;
         sys.hle_heap.image_pa_hi = image_lo + image_size;
+        sys.hle_heap.set_reserve();
     }
+    sys.hle_heap.ram_exec = sys.exec.get();
     sys.hle_heap.reserve_top(image_size && !image_paged ? image_ram : kimage_pa);
     // The contiguous view shows the HLE kernel image over the RAM at
     // KIMAGE_VA's physical address (the retail kernel's own frames, never

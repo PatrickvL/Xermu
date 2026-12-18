@@ -21,7 +21,7 @@ using namespace xbe;
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
-constexpr uint32_t RAM_SIZE = 0x02000000u, STACK = 0x00080000u, SCRATCH = 0x00090000u;
+constexpr uint32_t RAM_SIZE = 0x04000000u, STACK = 0x00080000u, SCRATCH = 0x00090000u;
 constexpr uint32_t RET_ADDR = 0x00012345u, FS_BASE = 0x00070000u, CALL_EIP = 0x00011007u;
 
 struct Kernel {

@@ -103,12 +103,7 @@ inline void carry_persisted_memory(const xbe::XbeHeap& heap, const Executor& exe
         if (size && in_ram(exec.ctx, fb, size))
             for (uint32_t p = fb >> 12; p <= (fb + size - 1) >> 12; ++p) pages.insert(p);
     }
-    auto is_free = [&](uint32_t pa) {
-        auto it = heap.free_blocks.upper_bound(pa);
-        if (it == heap.free_blocks.begin()) return false;
-        --it;
-        return pa < it->first + it->second;
-    };
+    auto is_free = [&](uint32_t pa) { return heap.pages.is_free(pa >> 12); };
     PersistedRange* run = nullptr;
     uint32_t run_end = 0;
     for (uint32_t p : pages) {

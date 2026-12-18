@@ -47,6 +47,7 @@ struct Kernel {
         exec.ctx.fs_base = FS_BASE;
         heap.reset(0x00100000u);
         heap.set_ram(RAM_SIZE, 0);
+        heap.ram_exec = &exec;
     }
     ~Kernel() { exec.ram = exec.phys = nullptr; }
 
@@ -98,6 +99,14 @@ static uint32_t open_media_file(Kernel& k) {
     uint32_t st = k.call(ORD_NtCreateFile, {handle_out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0});
     CHECK(st == X_STATUS_SUCCESS && k.pops == 9);
     return k.rd32(handle_out);
+}
+
+// Only the pages at `pas` stay free (to run the allocator out of RAM).
+static void only_free(Kernel& k, std::initializer_list<uint32_t> pas) {
+    xbe::PhysPages& pg = k.heap.pages;
+    for (uint32_t p = 0; p < pg.size(); ++p)
+        if (pg.is_free(p)) pg.take_free(p, xbe::PhysPages::FIXED);
+    for (uint32_t pa : pas) pg.make_free(pa >> 12, false, false);
 }
 
 static void test_io_create_file(Kernel& k) {
@@ -240,12 +249,12 @@ static void test_thread_handles(Kernel& k) {
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
     // Without memory for its stack, a thread is not created (nboxkrnl:
     // MmCreateKernelStack fails, STATUS_INSUFFICIENT_RESOURCES).
-    const auto free_blocks = k.heap.free_blocks;
+    const auto saved_pages = k.heap.pages;
     const size_t queued = k.heap.pending_threads.size();
-    k.heap.free_blocks.clear();
+    only_free(k, {});
     CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, tid, 0x11000, 0, 0, 0, 0}) == 0xC000009Au);
     CHECK(k.heap.pending_threads.size() == queued);
-    k.heap.free_blocks = free_blocks;
+    k.heap.pages = saved_pages;
 }
 
 static void test_mutants_and_signal_and_wait(Kernel& k) {
@@ -1109,12 +1118,43 @@ static void test_saved_data_dbgprint_stacks(Kernel& k) {
     CHECK(top >= 0xD0000000u && top < 0xF0000000u && (top & 0xFFF) == 0);
     CHECK(k.heap.allocation_size(top - 0x4000) == 0x4000);
     CHECK(valid(top - 4) == 1 && valid(top - 0x4000) == 1 && valid(top - 0x4004) == 0);
-    k.wr32(k.heap.sys_mapping(top - 0x4000)->pa + 0x3FFC, 0x1234ABCDu);
+    k.wr32(k.heap.sys_page_pa(k.exec, top - 4) + 0xFFC, 0x1234ABCDu);   // its pages are taken one by one
     CHECK(memcmp(gptr(k.exec, top - 4), "\xCD\xAB\x34\x12", 4) == 0);   // the RAM behind it
     k.call(ORD_MmDeleteKernelStack, {top, top - 0x4000});
     CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x4000) == 0);
     CHECK(valid(top - 4) == 0 && valid(top - 0x4000) == 0);
     CHECK(valid(0) == 0 && valid(0xFFFF) == 0 && valid(0xFD000000u) == 1);
+    // A contiguous request over a stack's RAM moves the stack, its pages as
+    // one run, unless a page of the run is locked; the stack keeps its data.
+    {
+        const uint32_t t2 = k.call(ORD_MmCreateKernelStack, {0x2000, 0});
+        k.wr32(t2 - 4, 0x5A5A1234u);
+        const uint32_t pa = k.heap.sys_page_pa(k.exec, t2 - 0x2000);
+        CHECK(k.heap.sys_page_pa(k.exec, t2 - 0x1000) == pa + 0x1000);
+        k.call(ORD_MmLockUnlockBufferPages, {t2 - 4, 4, 0});
+        CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {0x1000, pa, pa + 0xFFF, 0, 0x04}) == 0);
+        k.call(ORD_MmLockUnlockBufferPages, {t2 - 4, 4, 1});
+        CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {0x1000, pa, pa + 0xFFF, 0, 0x04}) == (0x80000000u | pa));
+        const uint32_t now = k.heap.sys_page_pa(k.exec, t2 - 0x2000);
+        CHECK(now != pa && k.heap.sys_page_pa(k.exec, t2 - 0x1000) == now + 0x1000 && k.rd32(t2 - 4) == 0x5A5A1234u);
+        CHECK(k.heap.pages.is_free((pa >> 12) + 1));   // the run's other page is free again
+        k.call(ORD_MmFreeContiguousMemory, {0x80000000u | pa});
+        k.call(ORD_MmDeleteKernelStack, {t2, t2 - 0x2000});
+    }
+    // Reserve pages (under the image's range) serve paged memory only once
+    // no other page is free; contiguous memory takes them at once.
+    {
+        xbe::PhysPages& pg = k.heap.pages;
+        const auto saved = pg;
+        only_free(k, {0x100000u});
+        pg.make_free(0x101, false, true);
+        const uint32_t a = pg.take(xbe::PhysPages::SYS, xbe::PhysPages::POOL, 0);
+        const uint32_t b = pg.take(xbe::PhysPages::SYS, xbe::PhysPages::POOL, 0);
+        CHECK(a == 0x100 && b == 0x101 && pg.free_count == 0 && pg.reserve_count == 0);
+        pg.make_free(0x101, false, true);
+        CHECK(pg.find_window(1, 1, 0x101, 0x101) == 0x101 && pg.is_free(0x101));
+        pg = saved;
+    }
     const uint32_t sys = k.call(ORD_MmAllocateSystemMemory, {0x1001, 0x04});
     CHECK(sys >= 0xD0000000u && sys < 0xF0000000u && valid(sys) == 1 && valid(sys + 0x1FFF) == 1 && valid(sys + 0x2000) == 0);
     CHECK(k.call(ORD_MmQueryAddressProtect, {sys + 0x1000}) == 0x04);
@@ -1295,17 +1335,18 @@ static void test_paged_virtual_memory(Kernel& k) {
         CHECK(k.call(ORD_NtQueryVirtualMemory, {va, mbi}) == X_STATUS_SUCCESS);
         return k.rd32(mbi + 16);
     };
-    const auto saved_free = k.heap.free_blocks;
-    // An identity reservation that finds no 64 KB-aligned block switches
-    // page mapping on: the reservation gets a VA in the paged range.
-    k.heap.free_blocks = {{0x00201000u, 0x1000u}};
+    const auto saved_free = k.heap.pages;
+    // An identity reservation that finds no 64 KB-aligned block (no free
+    // page to move a paged one to) switches page mapping on: the
+    // reservation gets a VA in the paged range.
+    only_free(k, {});
     CHECK(!k.heap.vm_paged);
     CHECK(alloc_vm(0, 0x1000, RESERVE) == X_STATUS_SUCCESS);
     const uint32_t r0 = k.rd32(pb);
     CHECK(k.heap.vm_paged && r0 - USER_PAGED_BASE < USER_PAGED_SIZE && (r0 & 0xFFFF) == 0);
-    CHECK(k.heap.free_blocks.size() == 1 && k.heap.free_blocks.begin()->second == 0x1000);   // no RAM taken
+    CHECK(k.heap.pages.free_count == 0);   // no RAM taken
     CHECK(free_vm(r0, 0, RELEASE) == X_STATUS_SUCCESS);
-    k.heap.free_blocks = saved_free;
+    k.heap.pages = saved_free;
     // A region smaller than 64 KB takes scattered pages: nothing could use
     // the rest of a cluster.
     CHECK(alloc_vm(0, 0x3000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
@@ -1316,15 +1357,18 @@ static void test_paged_virtual_memory(Kernel& k) {
         CHECK(k.heap.vm_clusters.empty() && k.heap.vm_scattered_pages == sc0 + 1);
         CHECK(free_vm(small, 0, RELEASE) == X_STATUS_SUCCESS);
     }
-    // Reserve 64 KB, commit the second page: a 64 KB cluster backs it.
+    // Reserve 64 KB, commit the second page: where the host maps only 64 KB
+    // units, a 64 KB cluster backs it; elsewhere a page, as the kernel commits.
+    const bool clusters = k.exec.user_host_granule() > 0x1000;
     CHECK(alloc_vm(0, 0x10000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
     const uint32_t v = k.rd32(pb);
     CHECK(v - USER_PAGED_BASE < USER_PAGED_SIZE && query(v) == RESERVE);
     CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 0);
     CHECK(alloc_vm(v + 0x1000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
     const uint32_t pa1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1234});
-    CHECK(pa1 < RAM_SIZE && (pa1 & 0xFFF) == 0x234 && ((pa1 - 0x1000) & 0xFFFF) == 0x234);
-    CHECK(k.heap.vm_clusters.size() == 1 && k.heap.vm_cluster_pages == 1 && k.heap.vm_scattered_pages == 1);
+    CHECK(pa1 < RAM_SIZE && (pa1 & 0xFFF) == 0x234 && (!clusters || ((pa1 - 0x1000) & 0xFFFF) == 0x234));
+    CHECK(clusters ? k.heap.vm_clusters.size() == 1 && k.heap.vm_cluster_pages == 1 && k.heap.vm_scattered_pages == 1
+                   : k.heap.vm_clusters.empty() && k.heap.vm_scattered_pages == 2);
     CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 1 && k.call(ORD_MmIsAddressValid, {v}) == 0);
     CHECK(query(v + 0x1000) == COMMIT && k.rd32(mbi + 12) == 0x1000 && k.rd32(mbi + 4) == v);
     CHECK(query(v) == RESERVE);
@@ -1337,10 +1381,10 @@ static void test_paged_virtual_memory(Kernel& k) {
     CHECK(k.call(ORD_MmGetPhysicalAddress, {v + 0x1000}) == v + 0x1000);    // unmapped: not RAM
     // Without a free 64 KB cluster: scattered pages, not adjacent in RAM; a
     // block copy across them lands in both.
-    k.heap.free_blocks = {{0x00201000u, 0x1000u}, {0x00203000u, 0x1000u}};
+    only_free(k, {0x00201000u, 0x00203000u});
     CHECK(alloc_vm(v, 0x2000, COMMIT) == X_STATUS_SUCCESS);
     const uint32_t p0 = k.call(ORD_MmGetPhysicalAddress, {v}), p1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1000});
-    CHECK(k.heap.vm_scattered_pages == 3 && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
+    CHECK(k.heap.vm_scattered_pages == (clusters ? 3u : 4u) && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
     const uint32_t word = 0x44332211u;
     CHECK(k.exec.write_guest_block(v + 0xFFE, 4, &word));
     CHECK(k.mem[p0 + 0xFFE] == 0x11 && k.mem[p0 + 0xFFF] == 0x22 && k.mem[p1] == 0x33 && k.mem[p1 + 1] == 0x44);
@@ -1367,8 +1411,8 @@ static void test_paged_virtual_memory(Kernel& k) {
     CHECK(alloc_vm(v + 0x2000, 0x1000, COMMIT) == 0xC0000017u && query(v + 0x2000) == RESERVE);
     // Release: the pages go back to the allocator, the VA is free.
     CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
-    CHECK(k.heap.free_blocks.size() == 2 && query(v) == 0x10000u);
-    k.heap.free_blocks = saved_free;
+    CHECK(k.heap.pages.free_count == 2 && query(v) == 0x10000u);
+    k.heap.pages = saved_free;
     // MEM_TOP_DOWN takes the highest free VA.
     CHECK(alloc_vm(0, 0x10000, RESERVE | 0x100000) == X_STATUS_SUCCESS);
     CHECK(k.rd32(pb) == USER_PAGED_BASE + USER_PAGED_SIZE - 0x10000);
@@ -1378,16 +1422,16 @@ static void test_paged_virtual_memory(Kernel& k) {
     // would cover the scattered page).
     CHECK(alloc_vm(0, 0x10000, RESERVE) == X_STATUS_SUCCESS);
     const uint32_t sc = k.rd32(pb);
-    k.heap.free_blocks = {{0x00205000u, 0x1000u}};
+    only_free(k, {0x00205000u});
     CHECK(alloc_vm(sc, 0x1000, COMMIT) == X_STATUS_SUCCESS);
-    k.heap.free_blocks = saved_free;
+    k.heap.pages = saved_free;
     const uint64_t sc_scattered = k.heap.vm_scattered_pages;
     const size_t sc_clusters = k.heap.vm_clusters.size();
     CHECK(alloc_vm(sc + 0x1000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
     CHECK(k.heap.vm_clusters.size() == sc_clusters && k.heap.vm_scattered_pages == sc_scattered + 1);
     CHECK(k.call(ORD_MmGetPhysicalAddress, {sc}) == 0x00205000u);
     CHECK(free_vm(sc, 0, RELEASE) == X_STATUS_SUCCESS);
-    k.heap.free_blocks = saved_free;
+    k.heap.pages = saved_free;
     // One reservation larger than RAM (a 128 MB heap, Half-Life 2) switches
     // page mapping on by itself; sparse commits take RAM page by page.
     k.heap.vm_paged = false;

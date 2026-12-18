@@ -261,13 +261,7 @@ struct HleMachine {
             if (p[i] == fill) return false;
         return true;
     }
-    bool is_free(uint32_t pa) const {
-        const auto& fb = sys.hle_heap.free_blocks;
-        auto it = fb.upper_bound(pa);
-        if (it == fb.begin()) return false;
-        --it;
-        return pa < it->first + it->second;
-    }
+    bool is_free(uint32_t pa) const { return sys.hle_heap.pages.is_free(pa >> 12); }
 };
 
 void test_quick_reboot_persistence() {
