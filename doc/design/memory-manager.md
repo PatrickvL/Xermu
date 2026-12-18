@@ -1,8 +1,8 @@
 # Physical memory manager: behaviour of the stock kernel
 
 This is a behaviour spec of how the retail kernel (version 1.0.4627) hands out and
-takes back physical pages. The HLE kernel follows it (`hle_phys_pages.hpp` and
-`XbeHeap`); oxkrnl is planned to follow it too. Each kernel implements it in its
+takes back physical pages. The HLE kernel (`hle_phys_pages.hpp` and `XbeHeap`)
+and oxkrnl (`oxkrnl/src/mm.cpp`) follow it. Each kernel implements it in its
 own style, with its own kernel APIs.
 
 The facts come from a clean-room study of a 4627 kernel image that a user supplied:
@@ -240,3 +240,13 @@ page at the **head** of its list.
   memory over their own image's range (Halo) thus find it free, as on stock. Without
   the reserve, the paged pages there are moved for that claim, and Halo stops with a
   divide error 3.7 guest seconds in (cause not found).
+
+- Known oxkrnl deviations:
+  - Database entries are 8 bytes, not 4.
+  - The database sits in the highest free pages below the NV2A instance memory,
+    not in pages 0x3FF0-0x3FFF.
+  - The first 64 KB stay reserved.
+  - Pool regions and the kernel's own tables are contiguous runs that never move,
+    because the kernel reaches them through the contiguous view.
+  - The IDE driver locks a DMA buffer's pages for the transfer. How the stock
+    kernel guards them was not studied.

@@ -358,13 +358,14 @@ extern "C" VOID XBOXAPI MmDeleteKernelStack(PVOID /*stack_base*/, PVOID stack_li
 }
 XK_EXPORT(MmDeleteKernelStack);
 
-// Pages never move or get paged out here (contiguous memory stays where it
-// was allocated, nothing is swapped), so locking them for DMA, as XAPI's
-// USB and the title's drivers do, has nothing to do (as in nboxkrnl).
-extern "C" VOID XBOXAPI MmLockUnlockBufferPages(PVOID, SIZE_T, BOOLEAN) {}
+// Paged pages move when contiguous memory claims them; a locked one (for
+// DMA, as XAPI's USB and the title's drivers lock buffers) stays.
+extern "C" VOID XBOXAPI MmLockUnlockBufferPages(PVOID base_address, SIZE_T bytes, BOOLEAN unlock) {
+    xk_lock_buffer_pages(reinterpret_cast<ULONG>(base_address), bytes, unlock != 0);
+}
 XK_EXPORT(MmLockUnlockBufferPages);
 
-extern "C" VOID XBOXAPI MmLockUnlockPhysicalPage(ULONG_PTR, BOOLEAN) {}
+extern "C" VOID XBOXAPI MmLockUnlockPhysicalPage(ULONG_PTR pa, BOOLEAN unlock) { xk_lock_physical_page(pa, unlock != 0); }
 XK_EXPORT(MmLockUnlockPhysicalPage);
 
 struct MM_STATISTICS {

@@ -262,9 +262,29 @@ UCHAR* IdexBounceBuffer()
 	return g_bounce;
 }
 
+// The buffer of the transfer the PRDT describes stays locked until its
+// IdexDmaWait (or the next PRDT): the bus master writes its pages by
+// physical address, and contiguous memory moves unlocked pages.
+static ULONG g_locked_va, g_locked_len;
+static void UnlockDmaBuffer()
+{
+	if (g_locked_len) {
+		xk_lock_buffer_pages(g_locked_va, g_locked_len, true);
+		g_locked_len = 0;
+	}
+}
+
 ULONG IdexBuildPrdt(const void* Buffer, ULONG Length)
 {
-	if (Length > IDEX_MAX_DMA_BYTES || !BuildPrdt(Buffer, Length)) {
+	UnlockDmaBuffer();
+	if (Length > IDEX_MAX_DMA_BYTES) {
+		return 0;
+	}
+	xk_lock_buffer_pages((ULONG)Buffer, Length, false);
+	g_locked_va = (ULONG)Buffer;
+	g_locked_len = Length;
+	if (!BuildPrdt(Buffer, Length)) {
+		UnlockDmaBuffer();
 		return 0;
 	}
 	return MmGetPhysicalAddress(g_prdt);
@@ -295,7 +315,9 @@ UCHAR IdexDmaWait(bool Armed, UCHAR (*Poll)())
 		done = status == 0xFF || !(status & IDE_STAT_BSY);
 	}
 	if (!done && !Armed) {
-		return Poll();
+		status = Poll();
+		UnlockDmaBuffer();
+		return status;
 	}
 	for (ULONG i = 0; i < DMA_WAITS && !done; ++i) {
 		LARGE_INTEGER timeout;
@@ -307,5 +329,6 @@ UCHAR IdexDmaWait(bool Armed, UCHAR (*Poll)())
 	if (Armed) {
 		outb(IDE_CTL, IDE_CTL_NIEN);
 	}
+	UnlockDmaBuffer();
 	return done ? status : 0xFF;
 }

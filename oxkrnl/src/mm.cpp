@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Minimal memory manager: a physical page bitmap, the kernel's own page
+// Memory manager: a page frame database with colour free lists (the stock
+// kernel's scheme, doc/design/memory-manager.md), the kernel's own page
 // tables and a first-fit pool.
 //
 // Address space (as the original kernel lays it out where titles can see):
@@ -14,8 +15,6 @@
 
 namespace {
 
-constexpr ULONG MAX_RAM = 128u << 20;
-constexpr ULONG MAX_PAGES = MAX_RAM / XK_PAGE_SIZE;
 constexpr ULONG PTE_PRESENT = 0x001, PTE_WRITE = 0x002, PTE_USER = 0x004, PTE_PWT = 0x008, PTE_PCD = 0x010,
                 PTE_LARGE = 0x080,
                 PTE_NOACCESS = 0x200;   // software bit: a committed page made PAGE_NOACCESS (not present, PFN kept)
@@ -25,21 +24,43 @@ constexpr ULONG POOL_MAX_REGIONS = 128;
 
 ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
-ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
-ULONG g_persist[MAX_PAGES / 32];     // set = kept by a quick reboot (MmPersistContiguousMemory)
-// Set = still the bare instance-memory reservation of xk_mm_init.  A page
-// leaves it when it becomes an allocation (or is freed): MmClaimGpuInstanceMemory
-// may only release pages that are still reserved, or it would free memory
-// drivers and titles have allocated since boot.
-ULONG g_instance_reserved[MAX_PAGES / 32];
-// In pages of their own (xk_mm_init), not in the image, which has to end
-// by physical 0x60000: Halo asks for contiguous memory from 0x61000 up
-// (and failed when the kernel's image covered that), and crashes at about
-// 100M instructions when the image covers the page at 0x60000 as well
-// (measured with an image one page larger; why is not known).
-USHORT* g_run;                       // allocation length in pages, at its first page
-USHORT* g_protect;                   // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
 ULONG g_page_dir_pa;
+
+// The page frame database (doc/design/memory-manager.md, in this kernel's
+// own form): one entry per physical page, in pages of its own at the top of
+// RAM (xk_mm_init).  Free pages are linked into 32 lists, one per colour
+// (page & 31); a page in use is
+//   RUN:   contiguous memory, or the kernel's own pages (its image, boot
+//          reservations, pool regions, these tables): never moves;
+//   PAGED: one page mapped at one virtual address by its PTE (virtual
+//          memory, the XBE image, system memory and kernel stacks);
+//   TABLE: a page table, for one page directory entry.
+// PAGED and TABLE pages with no locks move when contiguous memory claims
+// them (relocate).
+enum : UCHAR { PF_FREE, PF_RUN, PF_PAGED, PF_TABLE };
+enum : UCHAR {
+    PFF_PERSIST = 1,    // kept by a quick reboot (MmPersistContiguousMemory)
+    // Still the bare instance-memory reservation of xk_mm_init.  A page
+    // leaves it when it becomes an allocation (or is freed):
+    // MmClaimGpuInstanceMemory may only release pages that are still
+    // reserved, or it would free memory drivers and titles have allocated
+    // since boot.
+    PFF_INSTANCE = 2,
+};
+constexpr USHORT NIL = 0xFFFF;
+struct Pfn {
+    // FREE: next and previous page in its list (NIL at the ends).  RUN: the
+    // run's length at its first page (0 elsewhere) and the page protection
+    // titles set (0 = PAGE_READWRITE).  PAGED: the virtual page number
+    // (low 16 bits, high 4 bits).  TABLE: the page directory index.
+    USHORT a, b;
+    USHORT locks;       // PAGED, TABLE: lock count, in steps of 2 (MmLockUnlockBufferPages)
+    UCHAR state, flags;
+};
+Pfn* g_pfn;
+USHORT g_head[32], g_tail[32];
+ULONG g_cursor;          // the colour the next page is taken from first
+ULONG g_free_count;
 
 // The page tables of the contiguous window (0x80000000 + PA), one PTE per
 // physical page, in consecutive physical pages.  A page is mapped there
@@ -50,46 +71,85 @@ ULONG g_contig_pt_pa;
 
 void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
 
-// Every page from g_free_top up is in use (xk_alloc_pages searches below it):
-// freeing a page above raises it, an allocation ending at it lowers it.
-ULONG g_free_top = MAX_PAGES;
-
-// Free pages below g_pages, kept by set_used once xk_free_page_count has
-// counted them (g_free_count_valid; xk_mm_init's new g_pages recounts).
-ULONG g_free_count;
-bool g_free_count_valid;
-
-bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
-void set_used(ULONG pfn, bool used) {
-    if (g_free_count_valid && pfn < g_pages && page_used(pfn) != used) {
-        if (used) --g_free_count;
-        else ++g_free_count;
-    }
-    if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
-    else {
-        g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
-        if (pfn >= g_free_top) g_free_top = pfn + 1;
-    }
-    if (g_contig_pt_pa) {
-        ULONG& pte = xk_pa_ptr<ULONG>(g_contig_pt_pa)[pfn];
-        if (used) {
-            pte = (pfn << 12) | PTE_PRESENT | PTE_WRITE;
-        } else {
-            pte = 0;
-            invlpg(XK_CONTIGUOUS_VA + (pfn << 12));
-        }
+bool page_used(ULONG pfn) { return g_pfn[pfn].state != PF_FREE; }
+void contig_map(ULONG pfn, bool used) {
+    if (!g_contig_pt_pa) return;
+    ULONG& pte = xk_pa_ptr<ULONG>(g_contig_pt_pa)[pfn];
+    if (used) {
+        pte = (pfn << 12) | PTE_PRESENT | PTE_WRITE;
+    } else {
+        pte = 0;
+        invlpg(XK_CONTIGUOUS_VA + (pfn << 12));
     }
 }
+
+void list_unlink(ULONG pfn) {
+    Pfn& e = g_pfn[pfn];
+    const ULONG c = pfn & 31;
+    if (e.b == NIL) g_head[c] = e.a; else g_pfn[e.b].a = e.a;
+    if (e.a == NIL) g_tail[c] = e.b; else g_pfn[e.a].b = e.b;
+    --g_free_count;
+}
+// Gives page `pfn` back: to the head of its list (reused next) or the tail.
+void free_page(ULONG pfn, bool at_head) {
+    const ULONG flags = xk_save_flags_cli();
+    contig_map(pfn, false);
+    Pfn& e = g_pfn[pfn];
+    const ULONG c = pfn & 31;
+    e = {NIL, NIL, 0, PF_FREE, 0};
+    if (g_head[c] == NIL) {
+        g_head[c] = g_tail[c] = (USHORT)pfn;
+    } else if (at_head) {
+        e.a = g_head[c];
+        g_pfn[g_head[c]].b = (USHORT)pfn;
+        g_head[c] = (USHORT)pfn;
+    } else {
+        e.b = g_tail[c];
+        g_pfn[g_tail[c]].a = (USHORT)pfn;
+        g_tail[c] = (USHORT)pfn;
+    }
+    ++g_free_count;
+    xk_restore_flags(flags);
+}
+// Takes one page: the head of the first non-empty list from the colour
+// cursor on; the cursor moves past it.  Mapped in the contiguous window,
+// state `state` with fields a and b.  ~0 when none is free.
+ULONG take_page(UCHAR state, USHORT a, USHORT b) {
+    const ULONG flags = xk_save_flags_cli();
+    if (!g_free_count) {
+        xk_restore_flags(flags);
+        return ~0u;
+    }
+    ULONG c = g_cursor;
+    while (g_head[c & 31] == NIL) ++c;
+    c &= 31;
+    const ULONG pfn = g_head[c];
+    list_unlink(pfn);
+    g_cursor = (c + 1) & 31;
+    g_pfn[pfn] = {a, b, 0, state, 0};
+    contig_map(pfn, true);
+    xk_restore_flags(flags);
+    return pfn;
+}
+// A page for the PTE of virtual address `va`, zeroed; 0 when none is free.
+ULONG take_mapped_page(ULONG va) {
+    const ULONG pfn = take_page(PF_PAGED, (USHORT)(va >> 12), (USHORT)(va >> 28));
+    if (pfn == ~0u) return 0;
+    memset(xk_pa_ptr<void>(pfn << 12), 0, XK_PAGE_SIZE);
+    return pfn << 12;
+}
+void set_run(ULONG pfn, ULONG count) {
+    for (ULONG i = 0; i < count; ++i) {
+        g_pfn[pfn + i] = {0, 0, 0, PF_RUN, 0};
+        contig_map(pfn + i, true);
+    }
+    g_pfn[pfn].a = (USHORT)count;
+}
+bool persisted(ULONG pfn) { return g_pfn[pfn].flags & PFF_PERSIST; }
 void set_persist(ULONG pfn, bool persist) {
-    if (persist) g_persist[pfn >> 5] |= 1u << (pfn & 31);
-    else g_persist[pfn >> 5] &= ~(1u << (pfn & 31));
+    if (persist) g_pfn[pfn].flags |= PFF_PERSIST;
+    else g_pfn[pfn].flags &= (UCHAR)~PFF_PERSIST;
 }
-bool persisted(ULONG pfn) { return g_persist[pfn >> 5] & (1u << (pfn & 31)); }
-void set_instance_reserved(ULONG pfn, bool reserved) {
-    if (reserved) g_instance_reserved[pfn >> 5] |= 1u << (pfn & 31);
-    else g_instance_reserved[pfn >> 5] &= ~(1u << (pfn & 31));
-}
-bool instance_reserved(ULONG pfn) { return g_instance_reserved[pfn >> 5] & (1u << (pfn & 31)); }
 
 // System memory VA: a bitmap of the range's pages (set = taken), in pages of
 // its own.  Each allocation has an unmapped guard page below it whose PTE
@@ -104,18 +164,6 @@ void set_system_used(ULONG i, bool used) {
     if (used) g_system_bitmap[i >> 5] |= 1u << (i & 31);
     else g_system_bitmap[i >> 5] &= ~(1u << (i & 31));
 }
-void reserve(ULONG pa, ULONG size) {
-    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
-        set_used(p, true);
-}
-
-// The NV2A instance memory: reserved, and tracked as still reserved until it
-// is allocated (see g_instance_reserved).
-void reserve_instance(ULONG pa, ULONG size) {
-    reserve(pa, size);
-    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
-        set_instance_reserved(p, true);
-}
 
 ULONG* page_dir() { return xk_pa_ptr<ULONG>(g_page_dir_pa); }
 
@@ -126,14 +174,47 @@ bool contiguous_mapped(ULONG pa) { return pa < g_ram_size && page_used(pa / XK_P
 ULONG* page_table(ULONG va) {
     ULONG& pde = page_dir()[va >> 22];
     if (!(pde & PTE_PRESENT)) {
-        ULONG pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
-        if (!pa) return nullptr;
-        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
-        pde = pa | PTE_PRESENT | PTE_WRITE | PTE_USER;
+        const ULONG pfn = take_page(PF_TABLE, (USHORT)(va >> 22), 0);
+        if (pfn == ~0u) return nullptr;
+        memset(xk_pa_ptr<void>(pfn << 12), 0, XK_PAGE_SIZE);
+        pde = (pfn << 12) | PTE_PRESENT | PTE_WRITE | PTE_USER;
     }
     return xk_pa_ptr<ULONG>(pde & ~0xFFFu);
 }
+// The PTE mapping virtual address `va` (its page table exists).
+ULONG& pte_of(ULONG va) { return xk_pa_ptr<ULONG>(page_dir()[va >> 22] & ~0xFFFu)[(va >> 12) & 0x3FF]; }
 
+// Whether contiguous memory may take page `pfn`: free, or a PAGED or TABLE
+// page with no locks.
+bool acceptable(ULONG pfn) {
+    const Pfn& e = g_pfn[pfn];
+    return e.state == PF_FREE || (!e.locks && (e.state == PF_PAGED || e.state == PF_TABLE));
+}
+// Moves PAGED or TABLE page `pfn` to a free page, taken with the cursor at
+// its colour; whoever maps it keeps the virtual address.  A PAGED page is
+// copied and remapped in one block that writes no memory but the copy and
+// the PTE, so the page may be the running thread's stack.
+void relocate(ULONG pfn) {
+    const Pfn e = g_pfn[pfn];
+    g_cursor = pfn & 31;
+    const ULONG to = take_page(e.state, e.a, e.b);
+    g_pfn[to] = e;
+    if (e.state == PF_TABLE) {
+        memcpy(xk_pa_ptr<void>(to << 12), xk_pa_ptr<void>(pfn << 12), XK_PAGE_SIZE);
+        ULONG& pde = page_dir()[e.a];
+        pde = (pde & 0xFFFu) | (to << 12);
+        __asm__ volatile("movl %%cr3, %%eax\n\tmovl %%eax, %%cr3" ::: "eax", "memory");
+    } else {
+        const ULONG va = ((ULONG)e.b << 28) | ((ULONG)e.a << 12);
+        ULONG* pte = &pte_of(va);
+        const ULONG value = (*pte & 0xFFFu) | (to << 12);
+        ULONG src = xk_pa_to_va(pfn << 12), dst = xk_pa_to_va(to << 12), n = XK_PAGE_SIZE / 4;
+        __asm__ volatile("cld\n\trep movsl\n\tmovl %3, (%4)\n\tinvlpg (%5)"
+                         : "+S"(src), "+D"(dst), "+c"(n)
+                         : "r"(value), "r"(pte), "r"(va)
+                         : "memory");
+    }
+}
 
 // Pool: regions of contiguous pages, each a first-fit list of blocks with a
 // header.  It starts with one region and takes more pages when an
@@ -177,25 +258,90 @@ bool xk_contiguous_mapped(ULONG pa) { return contiguous_mapped(pa); }
 void xk_mm_init(const XkBootInfo* bi) {
     if (bi && (bi->ram_size == (64u << 20) || bi->ram_size == (128u << 20))) g_ram_size = bi->ram_size;
     g_pages = g_ram_size / XK_PAGE_SIZE;
-    g_free_count_valid = false;
 
-    // In use: the first 64 KB (real mode area, the 2BL's page directory),
-    // the kernel image, the boot information and the XBE it points to.
-    reserve(0, 0x10000);
-    reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
+    // Never free: the first 64 KB (real mode area, the 2BL's page
+    // directory), the kernel image, the NV2A instance memory and the page
+    // above it at the top of the first 64 MB (MmClaimGpuInstanceMemory; with
+    // 128 MB its second copy at the top of RAM too, as on a development
+    // kit), the boot information and the XBE it points to, and after a quick
+    // reboot the memory the last image persisted, where it was.
+    struct Range {
+        ULONG pa, size;
+        bool has(ULONG pfn) const { return pfn * XK_PAGE_SIZE + XK_PAGE_SIZE > pa && pfn * XK_PAGE_SIZE < pa + size; }
+    };
+    Range fixed[6], holes[8];
+    ULONG n_fixed = 0, n_holes = 0;
+    fixed[n_fixed++] = {0, 0x10000};
+    fixed[n_fixed++] = {XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size()};
+    const Range instance[2] = {{0x03FE0000, 0x20000}, {g_ram_size - 0x20000, g_ram_size > (64u << 20) ? 0x20000u : 0u}};
+    fixed[n_fixed++] = instance[0];
+    fixed[n_fixed++] = instance[1];
+    if (bi) {
+        fixed[n_fixed++] = {(ULONG)bi - XK_CONTIGUOUS_VA, sizeof(XkBootInfo)};
+        if (bi->xbe_pa && bi->xbe_size) fixed[n_fixed++] = {bi->xbe_pa, bi->xbe_size};
+    }
     // The self-test's sections (.xkt_*) go back unless it runs.
     if (!(bi && (bi->flags & XK_BOOT_SELFTEST))) {
         auto* base = reinterpret_cast<const UCHAR*>(XK_KERNEL_BASE);
         const ULONG pe = *reinterpret_cast<const ULONG*>(base + 0x3C);
         const ULONG count = *reinterpret_cast<const USHORT*>(base + pe + 6);
         const UCHAR* sec = base + pe + 24 + *reinterpret_cast<const USHORT*>(base + pe + 20);
-        for (ULONG i = 0; i < count; ++i, sec += 40) {
+        for (ULONG i = 0; i < count && n_holes < 8; ++i, sec += 40) {
             if (memcmp(sec, ".xkt_", 5) != 0) continue;
             const ULONG va = *reinterpret_cast<const ULONG*>(sec + 12), size = *reinterpret_cast<const ULONG*>(sec + 8);
-            const ULONG first = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va) / XK_PAGE_SIZE;
-            const ULONG last = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
-            for (ULONG p = first; p < last; ++p) set_used(p, false);
+            // Whole pages only (the pages it shares with other sections stay).
+            const ULONG first = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
+            const ULONG end = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va + size) & ~(XK_PAGE_SIZE - 1);
+            if (end > first) holes[n_holes++] = {first, end - first};
         }
+    }
+    const XkKeptRange* kept;
+    const ULONG kept_count = xk_kept_ranges(&kept);
+    auto kept_ok = [&](ULONG i) {
+        return kept[i].pa < g_ram_size && kept[i].pages && kept[i].pages <= (g_ram_size - kept[i].pa) / XK_PAGE_SIZE;
+    };
+    auto reserved = [&](ULONG pfn) {
+        for (ULONG i = 0; i < n_holes; ++i)
+            if (holes[i].has(pfn)) return false;
+        for (ULONG i = 0; i < n_fixed; ++i)
+            if (fixed[i].has(pfn)) return true;
+        for (ULONG i = 0; i < kept_count; ++i)
+            if (kept_ok(i) && Range{kept[i].pa, kept[i].pages * XK_PAGE_SIZE}.has(pfn)) return true;
+        return false;
+    };
+
+    // The page frame database, in the highest pages not reserved.
+    const ULONG db_pages = (g_pages * sizeof(Pfn) + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
+    ULONG db = g_pages - db_pages;
+    for (;; --db) {
+        ULONG n = 0;
+        while (n < db_pages && !reserved(db + n)) ++n;
+        if (n == db_pages) break;
+        if (!db) xk_panic("no memory for the page frame database");
+    }
+    g_pfn = xk_pa_ptr<Pfn>(db * XK_PAGE_SIZE);
+    // The free lists: every other page in ascending order, each at the tail
+    // of its list.
+    for (ULONG c = 0; c < 32; ++c) g_head[c] = g_tail[c] = NIL;
+    g_free_count = 0;
+    g_cursor = 0;
+    for (ULONG p = 0; p < g_pages; ++p) {
+        if (reserved(p) || p - db < db_pages) g_pfn[p] = {0, 0, 0, PF_RUN, 0};
+        else free_page(p, false);
+    }
+    g_pfn[db].a = (USHORT)db_pages;
+    for (const Range& r : instance)
+        for (ULONG p = 0; p < g_pages; ++p)
+            if (r.has(p) && g_pfn[p].state == PF_RUN) g_pfn[p].flags |= PFF_INSTANCE;
+    // The kept ranges stay allocations of their own (each can be freed) and
+    // stay persisted.  Not the bare instance reservation either:
+    // MmClaimGpuInstanceMemory must leave them (the title frees them with
+    // MmFreeContiguousMemory).
+    for (ULONG i = 0; i < kept_count; ++i) {
+        if (!kept_ok(i)) continue;
+        const ULONG pfn = kept[i].pa / XK_PAGE_SIZE;
+        g_pfn[pfn].a = (USHORT)kept[i].pages;
+        for (ULONG p = 0; p < kept[i].pages; ++p) g_pfn[pfn + p].flags = PFF_PERSIST;
     }
     // Halo takes all of [0x61000, 0x19A6000) at fixed addresses, then wants
     // one more page below 16 MB: the kernel has to leave pages free below
@@ -203,56 +349,6 @@ void xk_mm_init(const XkBootInfo* bi) {
     ULONG low_free = 0;
     for (ULONG p = 0x10000 / XK_PAGE_SIZE; p < 0x61000 / XK_PAGE_SIZE; ++p) low_free += !page_used(p);
     if (low_free < 4) xk_printf("[mm] warning: only %u pages free below physical 0x61000\n", low_free);
-    // The NV2A instance memory and the page above it, at the top of the
-    // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
-    // at the top of RAM too, as on a development kit.
-    reserve_instance(0x03FE0000, 0x20000);
-    if (g_ram_size > (64u << 20)) reserve_instance(g_ram_size - 0x20000, 0x20000);
-    if (bi) {
-        ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
-        reserve(bi_pa, sizeof(XkBootInfo));
-        if (bi->xbe_pa && bi->xbe_size) reserve(bi->xbe_pa, bi->xbe_size);
-    }
-    // After a quick reboot: the memory the last image persisted, where it was.
-    const XkKeptRange* kept;
-    const ULONG kept_count = xk_kept_ranges(&kept);
-    for (ULONG i = 0; i < kept_count; ++i)
-        if (kept[i].pa < g_ram_size && kept[i].pages <= (g_ram_size - kept[i].pa) / XK_PAGE_SIZE)
-            reserve(kept[i].pa, kept[i].pages * XK_PAGE_SIZE);
-
-    // The per-page tables, top down from the highest free pages (the
-    // allocator records runs in one of them, so it cannot place them).
-    {
-        const ULONG bytes = 2 * g_pages * sizeof(USHORT);
-        const ULONG count = (bytes + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
-        ULONG start = g_pages - count;
-        for (;; --start) {
-            ULONG n = 0;
-            while (n < count && !page_used(start + n)) ++n;
-            if (n == count) break;
-            if (!start) xk_panic("no memory for the page tables");
-        }
-        for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
-        auto* tables = xk_pa_ptr<USHORT>(start * XK_PAGE_SIZE);
-        memset(tables, 0, count * XK_PAGE_SIZE);
-        g_run = tables;
-        g_protect = tables + g_pages;
-        g_run[start] = (USHORT)count;
-    }
-    // The kept ranges stay allocations of their own (each can be freed) and
-    // stay persisted.
-    for (ULONG i = 0; i < kept_count; ++i) {
-        const ULONG pfn = kept[i].pa / XK_PAGE_SIZE;
-        if (kept[i].pa >= g_ram_size || kept[i].pages > g_pages - pfn || !kept[i].pages) continue;
-        g_run[pfn] = (USHORT)kept[i].pages;
-        for (ULONG p = 0; p < kept[i].pages; ++p) {
-            set_persist(pfn + p, true);
-            // A range kept across the reboot is an allocation of its own
-            // (the title frees it with MmFreeContiguousMemory), not the bare
-            // instance reservation: MmClaimGpuInstanceMemory must leave it.
-            set_instance_reserved(pfn + p, false);
-        }
-    }
 
     // Our page directory: RAM at 0x80000000 (the pages in use), devices
     // identity mapped.  The contiguous window's page tables are allocated
@@ -298,63 +394,52 @@ void xk_mm_init(const XkBootInfo* bi) {
     g_system_bitmap = xk_pa_ptr<ULONG>(bitmap_pa);
     memset(g_system_bitmap, 0, SYSTEM_PAGES / 8);
 
-    ULONG free_pages = 0;
-    for (ULONG p = 0; p < g_pages; ++p) free_pages += !page_used(p);
-    xk_printf("[mm] %u MB RAM, %u pages free, page directory at %08x, pool %u KB\n", g_ram_size >> 20, free_pages,
-              g_page_dir_pa, POOL_INITIAL >> 10);
+    const ULONG free_pages = g_free_count;
+    xk_printf("[mm] %u MB RAM, %u pages free, page frame database at %08x (%u pages), page directory at %08x, "
+              "pool %u KB\n", g_ram_size >> 20, free_pages, (ULONG)g_pfn - XK_CONTIGUOUS_VA,
+              (g_pages * (ULONG)sizeof(Pfn) + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE, g_page_dir_pa, POOL_INITIAL >> 10);
 }
 
-// The lowest page of the used run that page `pfn` (in use) belongs to.
-static ULONG used_run_bottom(ULONG pfn) {
-    while (pfn) {
-        if ((pfn & 31) == 0 && g_bitmap[(pfn >> 5) - 1] == 0xFFFFFFFFu) pfn -= 32;
-        else if (page_used(pfn - 1)) --pfn;
-        else break;
-    }
-    return pfn;
-}
-
-// Highest free run first, as the original kernel hands out contiguous memory.
+// Contiguous memory: the highest aligned window of acceptable pages in the
+// range, as the stock kernel searches.  A page that is not acceptable moves
+// the window below it, so each page is looked at once.  The window's free
+// pages leave their lists first, then its paged pages move out.
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages) {
     if (!count || count > 0xFFFF) return 0;
     if (!align_pages) align_pages = 1;
-    ULONG lo = lowest_pa / XK_PAGE_SIZE;
-    ULONG hi = highest_pa >= g_ram_size ? g_pages : (highest_pa + 1) / XK_PAGE_SIZE;   // exclusive
+    const ULONG lo = lowest_pa / XK_PAGE_SIZE;
+    const ULONG hi = highest_pa >= g_ram_size ? g_pages : (highest_pa + 1) / XK_PAGE_SIZE;   // exclusive
     if (hi < count) return 0;
     ULONG flags = xk_save_flags_cli();
-    // The same choice as trying every aligned start from the top down, without
-    // the quadratic cost: no window fits above g_free_top, and a window that
-    // holds a used page moves to the first start below that page's used run
-    // (fully used bitmap words are skipped 32 pages at a time).
-    const ULONG top = hi < g_free_top ? hi : g_free_top;
-    if (top >= count) {
-        ULONG start = (top - count) / align_pages * align_pages;
+    ULONG found = ~0u;
+    if (count <= g_free_count) {
+        ULONG start = (hi - count) / align_pages * align_pages;
         while (start >= lo) {
-            ULONG n = count;   // the highest used page in the window, from the top
-            while (n) {        // free bitmap words 32 pages at a time
-                if (n >= 32 && ((start + n) & 31) == 0 && g_bitmap[(start + n - 32) >> 5] == 0) n -= 32;
-                else if (!page_used(start + n - 1)) --n;
-                else break;
-            }
+            ULONG n = count;   // from the top
+            while (n && acceptable(start + n - 1)) --n;
             if (!n) {
-                for (ULONG i = 0; i < count; ++i) {
-                    set_used(start + i, true);
-                    set_instance_reserved(start + i, false);   // now an allocation, not the reservation
-                }
-                g_run[start] = (USHORT)count;
-                if (start + count == g_free_top) g_free_top = used_run_bottom(start);
-                xk_restore_flags(flags);
-                return start * XK_PAGE_SIZE;
+                found = start;
+                break;
             }
-            const ULONG bottom = used_run_bottom(start + n - 1);   // the window must end at or below it
-            if (bottom < count) break;
-            const ULONG next = (bottom - count) / align_pages * align_pages;
+            const ULONG block = start + n - 1;   // the window must end at or below it
+            if (block < count) break;
+            const ULONG next = (block - count) / align_pages * align_pages;
             if (next >= start) break;   // cannot happen; guards the loop
             start = next;
         }
     }
+    if (found != ~0u) {
+        for (ULONG i = 0; i < count; ++i)
+            if (g_pfn[found + i].state == PF_FREE) {
+                list_unlink(found + i);
+                g_pfn[found + i].state = PF_RUN;
+            }
+        for (ULONG i = 0; i < count; ++i)
+            if (g_pfn[found + i].state != PF_RUN) relocate(found + i);
+        set_run(found, count);
+    }
     xk_restore_flags(flags);
-    return 0;
+    return found == ~0u ? 0 : found * XK_PAGE_SIZE;
 }
 
 void xk_release_reserved_pages(ULONG pa, ULONG size) {
@@ -363,30 +448,44 @@ void xk_release_reserved_pages(ULONG pa, ULONG size) {
         // Release only what is still the boot reservation.  A page that was
         // allocated since (the launch data page freed and reused, a driver's
         // contiguous memory) belongs to that allocation and stays.
-        if (!instance_reserved(p)) continue;
-        set_used(p, false);
-        set_persist(p, false);
-        set_instance_reserved(p, false);
-        g_run[p] = 0;
-        g_protect[p] = 0;
+        if (g_pfn[p].state == PF_RUN && (g_pfn[p].flags & PFF_INSTANCE)) free_page(p, true);
     }
     xk_restore_flags(flags);
 }
 
 ULONG xk_free_pages(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
-    if (pfn >= g_pages) return 0;
+    if (pfn >= g_pages || g_pfn[pfn].state != PF_RUN) return 0;
     ULONG flags = xk_save_flags_cli();
-    const ULONG pages = g_run[pfn];
-    for (ULONG i = 0; i < pages; ++i) {
-        set_used(pfn + i, false);
-        set_persist(pfn + i, false);
-        set_instance_reserved(pfn + i, false);
-        g_protect[pfn + i] = 0;
-    }
-    g_run[pfn] = 0;
+    const ULONG pages = g_pfn[pfn].a;
+    for (ULONG i = 0; i < pages; ++i) free_page(pfn + i, false);
     xk_restore_flags(flags);
     return pages;
+}
+
+// Locks: MmLockUnlockBufferPages and MmLockUnlockPhysicalPage add or take 2
+// per page; a locked page does not move.  Contiguous memory and large pages
+// have none.
+static void lock_page(ULONG pfn, bool unlock) {
+    if (pfn >= g_pages) return;
+    Pfn& e = g_pfn[pfn];
+    if (e.state == PF_PAGED || e.state == PF_TABLE) e.locks = (USHORT)(e.locks + (unlock ? -2 : 2));
+}
+void xk_lock_buffer_pages(ULONG va, ULONG size, bool unlock) {
+    if (!size || (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + 0x10000000u)) return;
+    ULONG flags = xk_save_flags_cli();
+    const ULONG last = (va + size - 1) & ~(XK_PAGE_SIZE - 1);
+    for (ULONG v = va & ~(XK_PAGE_SIZE - 1);; v += XK_PAGE_SIZE) {
+        const ULONG pde = page_dir()[v >> 22];
+        if ((pde & PTE_PRESENT) && !(pde & PTE_LARGE)) lock_page(pte_of(v) >> 12, unlock);
+        if (v == last) break;
+    }
+    xk_restore_flags(flags);
+}
+void xk_lock_physical_page(ULONG pa, bool unlock) {
+    ULONG flags = xk_save_flags_cli();
+    lock_page(pa / XK_PAGE_SIZE, unlock);
+    xk_restore_flags(flags);
 }
 
 // Selftest (selftest.cpp): a page that became an allocation since boot — the
@@ -399,12 +498,12 @@ bool xk_selftest_claim_keeps_allocations() {
     constexpr ULONG page = 0x03FEB000;
     const ULONG pfn = page / XK_PAGE_SIZE;
     const ULONG copies = xk_ram_size() > (64u << 20) ? 2 : 1;
-    set_instance_reserved(pfn, false);   // as the kept-range loop marks such a page at boot
-    set_used(pfn, true);
+    if (g_pfn[pfn].state == PF_FREE) list_unlink(pfn);   // as the kept-range loop marks such a page at boot
+    set_run(pfn, 1);
     const ULONG before = xk_free_page_count();
     MmClaimGpuInstanceMemory(0x4000, nullptr);
     // The second instance copy (128 MB) still has its bare reservation page.
-    return page_used(pfn) && !instance_reserved(pfn) && xk_free_page_count() == before + copies - 1;
+    return page_used(pfn) && !(g_pfn[pfn].flags & PFF_INSTANCE) && xk_free_page_count() == before + copies - 1;
 }
 
 // Committed user pages (virtual memory and XBE image), for MmQueryStatistics.
@@ -418,9 +517,8 @@ bool xk_map_user_range(ULONG va, ULONG size) {
         if (!pt) return false;
         ULONG& pte = pt[(v >> 12) & 0x3FF];
         if (pte & (PTE_PRESENT | PTE_NOACCESS)) continue;   // committed already
-        ULONG pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+        const ULONG pa = take_mapped_page(v);
         if (!pa) return false;
-        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
         pte = pa | PTE_PRESENT | PTE_WRITE | PTE_USER;
         invlpg(v);
         ++g_user_pages_committed;
@@ -439,11 +537,7 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
         pte = 0;
         invlpg(v);
         --g_user_pages_committed;
-        if (pfn < g_pages) {
-            set_used(pfn, false);
-            set_persist(pfn, false);
-            g_run[pfn] = 0;
-        }
+        if (pfn < g_pages) free_page(pfn, true);
     }
 }
 
@@ -498,12 +592,11 @@ static ULONG system_pages(ULONG pages, ULONG protect, ULONG map_pa, const PVOID*
         ULONG pa = !pt                  ? 0
                    : page_vas           ? MmGetPhysicalAddress(page_vas[mapped]) & ~(XK_PAGE_SIZE - 1)
                    : map_pa != ~0u      ? map_pa + mapped * XK_PAGE_SIZE
-                                        : xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+                                        : take_mapped_page(va);
         if (!pt || (map_pa == ~0u && !pa) || (page_vas && !MmGetPhysicalAddress(page_vas[mapped]))) {
             ok = false;
             break;
         }
-        if (map_pa == ~0u) memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
         pt[(va >> 12) & 0x3FF] = pa | bits;
     }
     ULONG* gpt = ok ? page_table(guard) : nullptr;
@@ -514,10 +607,7 @@ static ULONG system_pages(ULONG pages, ULONG protect, ULONG map_pa, const PVOID*
             const ULONG pfn = pte >> 12;
             pte = 0;
             invlpg(va);
-            if (map_pa == ~0u) {
-                set_used(pfn, false);
-                g_run[pfn] = 0;
-            }
+            if (map_pa == ~0u) free_page(pfn, true);
         }
         for (ULONG n = 0; n < total; ++n) set_system_used(start + n, false);
         xk_restore_flags(flags);
@@ -592,11 +682,7 @@ ULONG xk_free_system_pages(ULONG va) {
         const bool owned = !(pte & PTE_SYSTEM_IO);
         pte = 0;
         invlpg(v);
-        if (owned && pfn < g_pages) {
-            set_used(pfn, false);
-            set_persist(pfn, false);
-            g_run[pfn] = 0;
-        }
+        if (owned && pfn < g_pages) free_page(pfn, true);
     }
     const ULONG first = (guard - SYSTEM_VA) / XK_PAGE_SIZE;
     for (ULONG n = 0; n <= pages; ++n) set_system_used(first + n, false);
@@ -644,7 +730,7 @@ void xk_protect_user_range(ULONG va, ULONG size, ULONG protect) {
 
 ULONG xk_contiguous_allocation_size(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
-    return pfn < g_pages ? (ULONG)g_run[pfn] * XK_PAGE_SIZE : 0;
+    return pfn < g_pages && g_pfn[pfn].state == PF_RUN ? (ULONG)g_pfn[pfn].a * XK_PAGE_SIZE : 0;
 }
 
 void xk_persist_pages(ULONG pa, ULONG size, bool persist) {
@@ -656,9 +742,8 @@ void xk_persist_pages(ULONG pa, ULONG size, bool persist) {
 
 ULONG xk_allocation_start(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
-    if (pfn >= g_pages || !page_used(pfn)) return ~0u;
-    for (ULONG p = pfn + 1; p-- > 0;)
-        if (g_run[p]) return p + g_run[p] > pfn ? p * XK_PAGE_SIZE : ~0u;
+    for (ULONG p = pfn + 1; p-- > 0 && pfn < g_pages && g_pfn[p].state == PF_RUN;)
+        if (g_pfn[p].a) return p + g_pfn[p].a > pfn ? p * XK_PAGE_SIZE : ~0u;
     return ~0u;
 }
 
@@ -673,7 +758,7 @@ ULONG xk_collect_persisted(XkKeptRange* out, ULONG max) {
             open = false;
             continue;
         }
-        if (open && !g_run[p]) {
+        if (open && g_pfn[p].state == PF_RUN && !g_pfn[p].a) {
             ++out[n - 1].pages;
             continue;
         }
@@ -685,18 +770,7 @@ ULONG xk_collect_persisted(XkKeptRange* out, ULONG max) {
     return n;
 }
 
-ULONG xk_free_page_count() {
-    ULONG flags = xk_save_flags_cli();
-    if (!g_free_count_valid) {
-        ULONG n = 0;
-        for (ULONG p = 0; p < g_pages; ++p) n += !page_used(p);
-        g_free_count = n;
-        g_free_count_valid = true;
-    }
-    const ULONG n = g_free_count;
-    xk_restore_flags(flags);
-    return n;
-}
+ULONG xk_free_page_count() { return g_free_count; }
 
 namespace {
 
@@ -774,13 +848,13 @@ void xk_set_contiguous_protect(ULONG pa, ULONG size, ULONG protect) {
     const USHORT value = protect == 0x04 ? 0 : (USHORT)protect;
     ULONG flags = xk_save_flags_cli();
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
-        g_protect[p] = value;
+        if (g_pfn[p].state == PF_RUN) g_pfn[p].b = value;
     xk_restore_flags(flags);
 }
 
 ULONG xk_contiguous_protect(ULONG pa) {
     const ULONG pfn = pa / XK_PAGE_SIZE;
-    return pfn < g_pages && g_protect[pfn] ? g_protect[pfn] : 0x04;   // PAGE_READWRITE
+    return pfn < g_pages && g_pfn[pfn].state == PF_RUN && g_pfn[pfn].b ? g_pfn[pfn].b : 0x04;   // PAGE_READWRITE
 }
 
 extern "C" PVOID XBOXAPI MmAllocateContiguousMemoryEx(SIZE_T bytes, ULONG_PTR lowest, ULONG_PTR highest,
