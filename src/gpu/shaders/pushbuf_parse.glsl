@@ -1175,8 +1175,8 @@ void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
 // texture records).
 #include "nv2a_texlayout.glsl"
 
-void emit_draw(uint kind, uint first, uint stream_count) { PROF_ZONE(PC_SNAPSHOT); PROF_COUNT(draws++);
-    uint prim = pg_read(NV097_SET_BEGIN_END);
+void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_ZONE(PC_SNAPSHOT); PROF_COUNT(draws++);
+    uint prim = loop_part ? NV097_SET_BEGIN_END_OP_LINE_STRIP : pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
     if (list_count == 0u) return;
     uint draw_idx = gpu.data[CTL_DRAW_COUNT];
@@ -1270,8 +1270,19 @@ void flush_pending() {
         }
         stream = stride != 0u ? count / stride : 0u;
     }
+    // A line loop drawn in parts (immediate_vertex_now()): each part is a
+    // line strip; the last one (no carry pending) ends at the loop's first
+    // vertex, record 0.
+    bool loop_part = kind == KIND_IMMEDIATE && gpu.data[CTL_IMM_LOOP] != 0u;
+    if (loop_part && gpu.data[CTL_IMM_CARRY] == 0u) {
+        uint n = gpu.data[CTL_IMM_COUNT];
+        for (uint w = 0u; w < 64u; w++) gpu.data[IMMEDIATE_DW + n * 64u + w] = gpu.data[IMMEDIATE_DW + w];
+        gpu.data[CTL_IMM_COUNT] = n + 1u;
+        stream += 1u;
+        gpu.data[CTL_IMM_LOOP] = 0u;
+    }
     uint before = gpu.data[CTL_DRAW_COUNT];
-    emit_draw(kind, first, stream);
+    emit_draw(kind, first, stream, loop_part);
     // Indexed: its extension record keeps the index range it reads (the
     // pending state's, which the next append overwrites), for the RAM page
     // watch (Nv2aTexCache::watch_sources).
@@ -1367,19 +1378,24 @@ void immediate_vertex_now() {
         // batch ends (batch_end_reason()); the next one starts the records
         // over.  A strip goes on from its last two vertices (one for a line
         // strip), split after an even count so that the winding stays; a fan
-        // or polygon from its first and last.  (A line loop still stops at
-        // the end of the records: its parts would need to be drawn open.)
+        // or polygon from its first and last.  A line loop is drawn in open
+        // parts (line strips) that go on from the last vertex; the loop's
+        // first vertex stays in record 0 and closes the last part
+        // (flush_pending()).
         uint prim = pg_read(NV097_SET_BEGIN_END);
         bool fan = prim == NV097_SET_BEGIN_END_OP_TRIANGLE_FAN || prim == NV097_SET_BEGIN_END_OP_POLYGON;
         bool strip = prim == NV097_SET_BEGIN_END_OP_TRIANGLE_STRIP || prim == NV097_SET_BEGIN_END_OP_QUAD_STRIP;
+        bool loop = prim == NV097_SET_BEGIN_END_OP_LINE_LOOP;
         uint per = prim == NV097_SET_BEGIN_END_OP_POINTS ? 1u : prim == NV097_SET_BEGIN_END_OP_LINES ? 2u
                  : prim == NV097_SET_BEGIN_END_OP_TRIANGLES ? 3u : prim == NV097_SET_BEGIN_END_OP_QUADS ? 4u
-                 : strip ? 2u : fan || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP ? 1u : 0u;
+                 : strip ? 2u : fan || loop || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP ? 1u : 0u;
         if (per != 0u && n + 1u + max(per, 2u) > MAX_IMMEDIATE && c % per == 0u && (c >= 4u || !(strip || fan))) {
             g_flush_req = true;
-            uint first = strip ? n - 1u : fan ? gpu.data[CTL_PENDING_FIRST] : n;
-            if (strip || fan || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP)
-                gpu.data[CTL_IMM_CARRY] = (first + 1u) | (strip || fan ? (n + 1u) << 16 : 0u);
+            uint first = strip ? n - 1u : fan ? gpu.data[CTL_PENDING_FIRST]
+                       : loop && gpu.data[CTL_IMM_LOOP] == 0u ? gpu.data[CTL_PENDING_FIRST] : loop ? 0u : n;
+            if (strip || fan || loop || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP)
+                gpu.data[CTL_IMM_CARRY] = (first + 1u) | (strip || fan || loop ? (n + 1u) << 16 : 0u);
+            if (loop) gpu.data[CTL_IMM_LOOP] = 1u;
         }
     } else
         start_pending(KIND_IMMEDIATE, n, 1u);
@@ -2202,10 +2218,12 @@ void parse_begin() {
                 uint src = ((imm_carry >> (16u * i)) & 0xFFFFu) - 1u;
                 for (uint w = 0u; w < 64u; w++) gpu.data[IMMEDIATE_DW + i * 64u + w] = gpu.data[IMMEDIATE_DW + src * 64u + w];
             }
+            // (A line loop's first vertex, record 0, is not part of the draw.)
+            uint loop = gpu.data[CTL_IMM_LOOP];
             gpu.data[CTL_IMM_COUNT] = k;
             gpu.data[CTL_PENDING_KIND] = KIND_IMMEDIATE;
-            gpu.data[CTL_PENDING_FIRST] = 0u;
-            gpu.data[CTL_PENDING_COUNT] = k;
+            gpu.data[CTL_PENDING_FIRST] = loop;
+            gpu.data[CTL_PENDING_COUNT] = k - loop;
         }
     }
     gpu.data[CTL_VSTATE_COUNT] = 0u;

@@ -274,10 +274,12 @@ struct PfifoControlBlock {
     // initialised, 8 = the pusher ran idle (slot restarts at 0); prog:
     // cached program start and the outputs it writes;
     // owner: the batch's last vertex per buffer (draw | stream vertex << 10).
-    // An immediate strip, fan or polygon drawn in parts: the records the next
-    // part starts with, (first + 1) | (second + 1) << 16 (0: none), see parser.
+    // An immediate strip, fan, polygon or line loop drawn in parts: the
+    // records the next part starts with, (first + 1) | (second + 1) << 16
+    // (0: none); imm_loop: 1 while a line loop is drawn in parts.  See parser.
     uint32_t imm_carry;                 // 2795
-    uint32_t carry_pad[4];              // 2796..2799
+    uint32_t imm_loop;                  // 2796
+    uint32_t carry_pad[3];              // 2797..2799
     uint32_t carry_slot;                // 2800
     uint32_t carry_parity;              // 2801
     uint32_t carry_flags;               // 2802
