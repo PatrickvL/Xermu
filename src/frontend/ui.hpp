@@ -38,29 +38,31 @@ ScriptClick& script_click();
 
 // The settings panel's sections, in the order of its section list.
 enum class SettingsSection : int {
-    Library, Display, Audio, Input, Hotkeys, Interface, Console, Drives, DashboardBios, Network, Patches, Emulation,
+    Library, Patches, Display, Audio, Input, Hotkeys, Console, Drives, DashboardBios, Network, Interface, Emulation,
 };
+// group: the heading of the group the section starts (nullptr: none).
 // summary: what the section holds (the footer, while its name is pointed
-// at or focused).  group_start: a separator before it.
-struct SettingsSectionName { SettingsSection section; const char* name; bool group_start; const char* summary; };
+// at or focused).
+struct SettingsSectionName { SettingsSection section; const char* name; const char* group; const char* summary; };
 inline constexpr SettingsSectionName kSettingsSections[] = {
-    {SettingsSection::Library, "Library", false, "The folders the library looks in for your titles."},
-    {SettingsSection::Display, "Display", true, "How the picture is shown on this screen: presets and custom CRT looks."},
-    {SettingsSection::Audio, "Audio", false,
+    {SettingsSection::Library, "Library", "Games", "The folders the library looks in for your titles."},
+    {SettingsSection::Patches, "Patches", nullptr,
+     "Title updates, and community game patches: sources, import, and the ones enabled."},
+    {SettingsSection::Display, "Display", "Play", "How the picture is shown on this screen: presets and custom CRT looks."},
+    {SettingsSection::Audio, "Audio", nullptr,
      "Output device, volume, the sound in the background, speakers and the console's audio mode."},
-    {SettingsSection::Input, "Input", false, "Controller ports, mouse and stick tuning, and the button bindings."},
-    {SettingsSection::Hotkeys, "Hotkeys", false, "Xermu's keyboard shortcuts."},
-    {SettingsSection::Interface, "Interface", false,
-     "UI scale, text size, pausing in the background, the FPS overlay, the log window and logging."},
-    {SettingsSection::Console, "Console", true,
+    {SettingsSection::Input, "Input", nullptr, "Controller ports, mouse and stick tuning, and the button bindings."},
+    {SettingsSection::Hotkeys, "Hotkeys", nullptr, "Xermu's keyboard shortcuts."},
+    {SettingsSection::Console, "Console", "Console",
      "What the emulated console tells games: AV pack, video standard and modes, language, game region."},
-    {SettingsSection::Drives, "Drives", false,
+    {SettingsSection::Drives, "Drives", nullptr,
      "The DVD drive's disc, fast disc loading, the hard disk and the hard disk folder."},
-    {SettingsSection::DashboardBios, "Dashboard & BIOS", false,
+    {SettingsSection::DashboardBios, "Dashboard & BIOS", nullptr,
      "The dashboard a hard disk gets and where your dashboards are; the BIOS files for BIOS starts."},
-    {SettingsSection::Network, "Network", false, "Going online, title updates, your console's EEPROM, and Insignia."},
-    {SettingsSection::Patches, "Patches", true, "Community game patches: sources, import, and the ones enabled."},
-    {SettingsSection::Emulation, "Emulation", false,
+    {SettingsSection::Network, "Network", nullptr, "Going online, your console's EEPROM, and Insignia."},
+    {SettingsSection::Interface, "Interface", "Xermu",
+     "UI scale, text size, pausing in the background, the FPS overlay, the log window and logging."},
+    {SettingsSection::Emulation, "Emulation", nullptr,
      "RAM size, render scale, the push buffer parser, device threads and input recording."},
 };
 inline constexpr int kSettingsSectionCount = int(sizeof kSettingsSections / sizeof kSettingsSections[0]);
@@ -326,11 +328,14 @@ void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts ho
 // window, full height, translucent; else the whole window, opaque.
 struct SettingsLayout { float x, y, w, h, bg_alpha; };
 // min_w: the narrowest it gets (a small window at a large UI scale).
+inline constexpr float kSettingsSideShare = 0.65f;   // of the window's width, over a title
+inline constexpr float kSettingsSideAlpha = 0.85f;   // its background's opacity there
 inline SettingsLayout settings_layout(float work_x, float work_y, float work_w, float work_h, bool title_visible,
                                       float min_w) {
     if (!title_visible) return {work_x, work_y, work_w, work_h, 1.0f};
-    const float w = work_w < min_w ? work_w : (work_w * 0.65f > min_w ? work_w * 0.65f : min_w);
-    return {work_x + work_w - w, work_y, w, work_h, 0.65f};
+    const float side = work_w * kSettingsSideShare;
+    const float w = work_w < min_w ? work_w : (side > min_w ? side : min_w);
+    return {work_x + work_w - w, work_y, w, work_h, kSettingsSideAlpha};
 }
 
 } // namespace frontend

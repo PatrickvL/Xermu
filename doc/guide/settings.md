@@ -4,32 +4,37 @@ Press **Ctrl+Comma** (Cmd+Comma on macOS) or **F2**, or use the controller
 menu, for the settings. They are saved in `xermu.ini` (see
 [where files are kept](getting-started.md#where-xermu-keeps-its-files)).
 Over a running title the panel takes the right 65 % of the window, full
-height and translucent, so the picture stays in view; over the library it
+height and slightly translucent (85 % opaque), so the picture stays in view; over the library it
 fills the window. It pauses a running title while open (not during
 [network play](controls.md#network-play)). Esc or B closes it, back to what
 was behind.
 
-The panel lists its sections on the left and shows one at a time:
+The panel lists its sections on the left, in four groups, and shows one at
+a time:
 
-| Section | What is in it |
-|---|---|
-| **Library** | the folders the library scans |
-| **Display** | how the picture is shown on your screen |
-| **Audio** | output device, volume, background sound, speakers, console audio mode |
-| **Input** | controller ports, mouse and stick tuning, bindings |
-| **Hotkeys** | Xermu's keyboard shortcuts |
-| **Interface** | UI scale, text size, pausing in the background, FPS overlay, log window, logging |
-| **Console** | what the emulated console tells games: AV pack, video standard and modes, language, game region |
-| **Drives** | DVD drive, fast disc loading, hard disk, hard disk folder |
-| **Dashboard & BIOS** | the dashboard a hard disk gets, your dashboard sources, the BIOS files |
-| **Network** | online play, title updates, your console's EEPROM, Insignia |
-| **Patches** | community game patches |
-| **Emulation** | RAM, render scale, push buffer parser, device threads, input recording |
+| Group | Section | What is in it |
+|---|---|---|
+| Games | **Library** | the folders the library scans |
+| | **Patches** | title updates, community game patches |
+| Play | **Display** | how the picture is shown on your screen |
+| | **Audio** | output device, volume, background sound, speakers, console audio mode |
+| | **Input** | controller ports, mouse and stick tuning, bindings |
+| | **Hotkeys** | Xermu's keyboard shortcuts |
+| Console | **Console** | what the emulated console tells games: AV pack, video standard and modes, language, game region |
+| | **Drives** | DVD drive, fast disc loading, hard disk, hard disk folder |
+| | **Dashboard & BIOS** | the dashboard a hard disk gets, your dashboard sources, the BIOS files |
+| | **Network** | online play, your console's EEPROM, Insignia |
+| Xermu | **Interface** | UI scale, text size, pausing in the background, FPS overlay, log window, logging |
+| | **Emulation** | RAM, render scale, push buffer parser, device threads, input recording |
 
-Each setting is a row: its name on the left, its control on the right. The
-line at the bottom of the panel explains the setting under the mouse, or
-the one the keyboard or controller focus is on, and the section whose name
-is pointed at. The panel works without a mouse: the arrow keys or the
+Each setting is a row: its name on the left, its control on the right; a
+list (library folders, dashboard sources) spans the width under its
+heading. The line at the bottom of the panel explains the setting under the
+mouse, or the one the keyboard or controller focus is on, and the section
+whose name is pointed at; a long explanation is cut to two lines there
+and shown whole when you point at it (with the keyboard or a controller it
+is shown whole). A narrow panel (a large UI scale over a running title)
+offers the sections in a dropdown above the settings instead of the list. The panel works without a mouse: the arrow keys or the
 D-pad move the focus (shown by an amber frame) between the section list and
 the settings, Enter or A picks, and Ctrl+PageUp / Ctrl+PageDown or the
 shoulder buttons step through the sections. `--settings-tab <section>` opens
@@ -42,7 +47,7 @@ Every setting belongs to one of these classes:
 | Class | Settings | Takes effect |
 |---|---|---|
 | **At once** | library folders, AV pack, presentation, audio output, volume, mute, speakers, audio in the background, UI scale, FPS overlay, pause in the background, log window and level, controller ports, input bindings and tuning, hotkeys | immediately, also while a title runs |
-| **After a title restart** | RAM, push buffer parser, device threads, record controller input, DVD drive, hard disk, hard disk folder, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region, console audio mode, online (NAT), title updates, EEPROM, EEPROM key | when a title starts; while a title runs such a setting is marked "applies after restart" (and "changed: applies after restart" once changed), and a banner lists the pending ones with **Restart now** |
+| **After a title restart** | RAM, push buffer parser, device threads, record controller input, DVD drive, hard disk, hard disk folder, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region, console audio mode, online (NAT), title updates, EEPROM, EEPROM key | when a title starts; while a title runs such a setting's name ends in \* ("\* applies after the title restarts" under the section), one changed since the title started reads "changed: applies after restart", and a banner lists the pending ones with **Restart now** |
 | **When Xermu starts** | render scale | at the next start of Xermu |
 
 Fast disc loading is also **held fair**: during network play it keeps the
@@ -67,9 +72,11 @@ the middle, and the whole path shows when you point at it.
     cropping, sharp scaling.
   - *Authentic*: Faithful plus the look of the AV pack's cable and a CRT
     television.
-  - *Custom*: the settings below it (monitor, aspect, overscan, scaling,
-    cable, flicker, interlace, colour, gamma, scanlines, mask, bloom,
-    curvature, vignette).
+  - *Custom*: the settings on three pages below it: **Picture** (monitor,
+    aspect, pixel aspect, overscan, scaling), **Signal** (cable, softness,
+    luma, chroma, flicker, interlace, video levels) and **CRT** (colour
+    space, gamma, scanlines, mask, bloom, curvature, vignette); **Reset to
+    Faithful** beside the preset sets them back.
 
   The Authentic and Custom effects, and the game's own flicker filter, are
   **not applied yet**: for now every preset shows the picture without them.
@@ -90,7 +97,9 @@ the middle, and the whole path shows when you point at it.
 
 ## Input and Hotkeys
 
-See [Controls](controls.md).
+Input has two pages: **Ports** (what feeds each controller port, and the
+mouse and stick tuning) and **Bindings** (with what controller 1 sends
+right now). See [Controls](controls.md).
 
 ## Interface
 
@@ -173,12 +182,13 @@ What the emulated console reports to games.
 Community patches (widescreen, 720p, 480p and others, in the .JMP, IPS and
 BPS formats) can be applied to a title's XBE as it loads; the file on disk
 is never changed. Xermu ships no patch data, because no source states a
-licence. **Settings → Patches** fetches a known source (with git, when it is
+licence. **Settings → Patches → Sources** fetches a known source (with git, when it is
 installed) or imports a folder or archive you downloaded, and lists each
 source with its licence status. To turn patches on for one title,
 right-click it in the library and choose **Game patches...** (gamepad: X):
 the window checks each patch against the title's XBE and shows its notes,
-author, source and licence.
+author, source and licence. **Settings → Patches → Enabled** lists the
+patches enabled, per title, to remove one.
 
 Nothing is applied unless you enable it, and only to the XBE the patch was
 made for. Patches are off while the network is on (see
@@ -195,11 +205,12 @@ DHCP, looks names up through your computer's resolver, and reaches the
 internet over UDP and TCP (connections it opens). Xbox Live, and so
 [Insignia](https://insignia.live/), which revives it, runs over UDP.
 Connections into the console and system link to other consoles are not
-supported yet. While a title runs, the Network section shows the link, the
-DHCP lease, DNS answers and the last network error.
+supported yet. While a title runs, the Network section's **Connection** page
+shows the link, the DHCP lease, DNS answers and the last network error.
 
 Online services identify a console by the serial number, MAC address and
-online key in its EEPROM. To use Insignia:
+online key in its EEPROM, set on the Network section's **EEPROM** page. To
+use Insignia:
 
 1. Import **your own console's** EEPROM dump (256 bytes) under **EEPROM**:
    browse, or drop the file on the window. Xermu recognises a dump by its
@@ -242,7 +253,8 @@ When a title signs in and is told to update, it downloads the update to the
 hard disk and from then on runs it instead of the disc. **By default Xermu
 keeps updates out**: the title finds no update on the disk, an installer
 finds no room for it, and a relaunch into an update starts the disc version
-instead, with a notice. Nothing on the disk is deleted. **Title updates:
+instead, with a notice. Nothing on the disk is deleted. **Settings →
+Patches → Title updates:
 Allow** lets titles update as on a console; online services may refuse
 sign-in to titles that need an update.
 

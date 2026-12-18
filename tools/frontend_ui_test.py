@@ -166,7 +166,7 @@ def script(other, xkernel, work):
         'expect paused no',
         # The settings' sections by the shoulder buttons (Hotkeys, as left above).
         'settings', 'expect section Hotkeys', 'pad button rightshoulder down', 'wait 0.3', 'pad button rightshoulder up',
-        'expect section Interface', 'pad button leftshoulder down', 'wait 0.3', 'pad button leftshoulder up',
+        'expect section Console', 'pad button leftshoulder down', 'wait 0.3', 'pad button leftshoulder up',
         'expect section Hotkeys', 'settings', 'expect paused no',
         # Networked play (forced here): the menus don't pause, Pause is off.
         'netplay on', 'expect netplay yes', 'key F6', 'expect notice Pause is off', 'expect paused no',

@@ -1327,7 +1327,7 @@ static void test_setting_classes() {
 // The settings window: the right 65 % over a visible title, else the whole window.
 static void test_settings_layout() {
     SettingsLayout l = settings_layout(0, 19, 1280, 701, true, 420);
-    CHECK(l.x == 1280 - 832 && l.y == 19 && l.w == 832 && l.h == 701 && l.bg_alpha == 0.65f);
+    CHECK(l.x == 1280 - 832 && l.y == 19 && l.w == 832 && l.h == 701 && l.bg_alpha == kSettingsSideAlpha);
     l = settings_layout(0, 0, 1280, 720, false, 420);
     CHECK(l.x == 0 && l.y == 0 && l.w == 1280 && l.h == 720 && l.bg_alpha == 1.0f);
     l = settings_layout(0, 0, 500, 400, true, 420);     // narrow window: not below min_w

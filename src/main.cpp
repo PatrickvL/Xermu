@@ -1982,7 +1982,7 @@ struct App {
                 capture_mouse(false);
                 ui.error("The title could not restart",
                          "It keeps relaunching into a title update, which is blocked "
-                         "(Settings > Network > Title updates).");
+                         "(Settings > Patches > Title updates).");
                 return;
             }
             ui.notify("Title update blocked: started the disc version");
@@ -2893,8 +2893,8 @@ struct ScriptHost : frontend::UiScriptHost {
             const char* now = !app.ui.show_settings ? "closed"
                             : r[0] <= vp->WorkPos.x + 1 && r[2] >= vp->WorkSize.x - 1 && app.ui.settings_alpha >= 1.0f ? "full"
                             : std::abs(r[0] + r[2] - (vp->WorkPos.x + vp->WorkSize.x)) <= 1 &&
-                                      std::abs(r[2] - vp->WorkSize.x * 0.65f) <= 1 && std::abs(r[3] - vp->WorkSize.y) <= 1 &&
-                                      std::abs(app.ui.settings_alpha - 0.65f) < 0.01f ? "side" : "other";
+                                      std::abs(r[2] - vp->WorkSize.x * frontend::kSettingsSideShare) <= 1 && std::abs(r[3] - vp->WorkSize.y) <= 1 &&
+                                      std::abs(app.ui.settings_alpha - frontend::kSettingsSideAlpha) < 0.01f ? "side" : "other";
             char d[128];
             snprintf(d, sizeof d, "settings %s (%.0f,%.0f %.0fx%.0f alpha %.2f in %dx%d)", now, r[0], r[1], r[2], r[3],
                      app.ui.settings_alpha, ww, wh);
@@ -3601,8 +3601,8 @@ int main(int argc, char** argv) {
             const uint32_t blocks = app.sys.hle_heap.fs.title_update_blocks();
             if (blocks > app.title_update_blocks_seen) {
                 if (app.title_update_blocks_seen == 0) {
-                    app.log("[ui] Title update blocked (Settings > Network > Title updates)");
-                    app.ui.notify("Title update blocked (Settings > Network)");
+                    app.log("[ui] Title update blocked (Settings > Patches > Title updates)");
+                    app.ui.notify("Title update blocked (Settings > Patches)");
                 }
                 app.title_update_blocks_seen = blocks;
             }
