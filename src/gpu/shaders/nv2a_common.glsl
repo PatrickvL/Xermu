@@ -120,17 +120,10 @@ CONST uint CTL_REF_SEEN       = CTL_DW + 56;
 CONST uint CTL_RAM_SIZE       = CTL_DW + 57;
 CONST uint CTL_PENDING_KIND   = CTL_DW + 58;
 CONST uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
+CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 CONST uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
 CONST uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
 CONST uint CTL_CLEAR_SLOTS    = CTL_DW + 63; // see PfifoControlBlock::clear_slots
-// The pending indexed draw's smallest / largest stream vertex index so far
-// (carry_reserved[0..1]): the RAM pages its vertex arrays read
-// (Nv2aTexCache::watch_sources, from the draw's extension record).  Empty:
-// MIN > MAX.
-CONST uint CTL_PENDING_MIN_INDEX = CTL_DW + 2812;
-CONST uint CTL_PENDING_MAX_INDEX = CTL_DW + 2813;
-CONST uint CTL_JMP_SHADOW    = CTL_DW + 2814; // see PfifoControlBlock::jmp_shadow
-CONST uint CTL_DATA_SHADOW   = CTL_DW + 2815;
 CONST uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 CONST uint MAX_DIRTY          = 1024;
 CONST uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
@@ -150,6 +143,7 @@ CONST uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_att
 CONST uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
 CONST uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_enable
 CONST uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
+CONST uint CTL_IMM_CARRY      = CTL_DW + 2795; // see PfifoControlBlock::imm_carry
 // Vertex output carryover (see PfifoControlBlock::carry_slot and the
 // parser's carry_* functions).
 CONST uint CTL_CARRY_SLOT     = CTL_DW + 2800;
@@ -157,9 +151,16 @@ CONST uint CTL_CARRY_PARITY   = CTL_DW + 2801;
 CONST uint CTL_CARRY_FLAGS    = CTL_DW + 2802;
 CONST uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its written outputs
 CONST uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
-CONST uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
 CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
-CONST uint CTL_IMM_CARRY      = CTL_DW + 2795; // see PfifoControlBlock::imm_carry
+// The pending indexed draw's smallest / largest stream vertex index so far
+// (carry_reserved[0..1]): the RAM pages its vertex arrays read
+// (Nv2aTexCache::watch_sources, from the draw's extension record).  Empty:
+// MIN > MAX.
+CONST uint CTL_PENDING_MIN_INDEX = CTL_DW + 2812;
+CONST uint CTL_PENDING_MAX_INDEX = CTL_DW + 2813;
+CONST uint CTL_JMP_SHADOW    = CTL_DW + 2814; // see PfifoControlBlock::jmp_shadow
+CONST uint CTL_DATA_SHADOW   = CTL_DW + 2815;
+CONST uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
 CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
 CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
 CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
@@ -196,7 +197,6 @@ CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
 // 256 into it.)
 CONST uint MAX_IMMEDIATE      = (SCRATCH_DW - IMMEDIATE_DW) / 64u;
 CONST uint MAX_SCRATCH        = 1u << 20;
-CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 
 // Vertex state versions.  A register version holds the method registers
 // 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256), the
