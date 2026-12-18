@@ -38,6 +38,8 @@ AvEncoder xk_av_encoder();
 // AV_QUERY_AV_CAPABILITIES (pack, standard, refresh, the user's AV_FLAGS).
 ULONG AvpSMCVideoModeToAVPack(ULONG VideoMode);
 ULONG AvpQueryAvCapabilities();
+// AV_OPTION_QUERY_MODE: the mode AvSetDisplayMode set last, else the boot's (xboxkrnl/av_mode.hpp).
+ULONG xk_av_mode();
 // Programs the encoder for `mode` (nothing for the Xcalibur or none).
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode);
 void xk_av_encoder_set_widescreen(AvEncoder encoder, bool wide);   // WSS 16:9 on SD outputs (Conexant)

@@ -13,9 +13,11 @@
 #include "hle_phys_pages.hpp"
 #include "hle_des.hpp"
 #include "../../../../../oxkrnl/include/xboxkrnl/status_dos.hpp"
+#include "../../../../../oxkrnl/include/xboxkrnl/av_mode.hpp"
 #include "systems/microsoft/xbox/nvnet.hpp"
 #include "systems/microsoft/xbox/smbus.hpp"
 #include "systems/microsoft/xbox/chips.hpp"
+#include "systems/microsoft/xbox/xbox_constants.hpp"
 #include "systems/microsoft/xbox/device_clock.hpp"
 #include "chip/storage/ata/drive_mechanics.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
@@ -526,12 +528,13 @@ inline uint32_t kernel_data_addr(uint32_t ordinal) {
 // `str_va` is the VA of the ANSI_STRING struct (8 bytes), `buf_va` is where
 // the character data lives.  Mirrors RtlInitAnsiString but runs on the host.
 inline void write_guest_ansi_string(uint8_t* ram, uint32_t str_va,
-                                    uint32_t buf_va, const char* text) {
+                                    uint32_t buf_va, const char* text, uint16_t max_len = 0) {
     uint16_t len = (uint16_t)strlen(text);
-    uint16_t max_len = len + 1;
+    if (!max_len) max_len = len + 1;
+    const uint32_t buf = hle_guest_addr(buf_va);
     memcpy(ram + str_va + 0, &len, 2);
     memcpy(ram + str_va + 2, &max_len, 2);
-    memcpy(ram + str_va + 4, &buf_va, 4);
+    memcpy(ram + str_va + 4, &buf, 4);
     memcpy(ram + buf_va, text, len + 1);
 }
 
@@ -671,11 +674,13 @@ inline void init_kernel_data(uint8_t* ram) {
     uint32_t cache_parts = 3;
     memcpy(ram + KDATA_HalDiskCachePartCount(), &cache_parts, 4);
 
-    // HalDiskModelNumber / HalDiskSerialNumber: ANSI_STRINGs
+    // HalDiskModelNumber / HalDiskSerialNumber: the hard disk's IDENTIFY
+    // strings without their padding, in buffers of the IDENTIFY field sizes
+    // that follow the ANSI_STRINGs (as on the retail kernel).
     write_guest_ansi_string(ram, KDATA_HalDiskModelNumber(),
-        KDATA_HalDiskModelNumberBuf(), "XXXXXX");
+        KDATA_HalDiskModelNumberBuf(), systems::microsoft::xbox::HDD_MODEL, 40);
     write_guest_ansi_string(ram, KDATA_HalDiskSerialNumber(),
-        KDATA_HalDiskSerialNumberBuf(), "123456");
+        KDATA_HalDiskSerialNumberBuf(), systems::microsoft::xbox::HDD_SERIAL, 20);
 
     // KdDebuggerEnabled: FALSE (0)
     ram[KDATA_KdDebuggerEnabled()] = 0;
@@ -7120,15 +7125,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t value = 0;
         bool answer = true;
         hle_av_encoder_option(heap->smbus_ptr, option, stack_arg(exec, 2));   // filters (11, 14)
+        uint32_t smc_mode = 0;
+        memcpy(&smc_mode, pptr(exec, KDATA_HalBootSMCVideoMode()), 4);
         switch (option) {
-        case 6: {
-            uint32_t smc_mode = 0;
-            memcpy(&smc_mode, pptr(exec, KDATA_HalBootSMCVideoMode()), 4);
-            value = hle_av_capabilities(*heap, smc_mode);
+        case 6: value = hle_av_capabilities(*heap, smc_mode); break;
+        case 13: {                                          // AV_OPTION_QUERY_MODE: the mode set last, else the boot's
+            auto* nv = static_cast<systems::xbox::Nv2aState*>(heap->nv2a_ptr);
+            value = nv && nv->av_mode ? nv->av_mode : xboxkrnl::av_boot_mode(hle_av_capabilities(*heap, smc_mode));
             break;
         }
-        case 16: value = 0; break;                          // AV_QUERY_ENCODER_TYPE: Conexant
-        case 17: value = 1; break;                          // AV_QUERY_MODE_TABLE_VERSION
+        case 5:                                             // AV_QUERY_CC_STATUS
+        case 16:                                            // AV_QUERY_ENCODER_TYPE: Conexant
+        case 17: value = 0; break;                          // AV_QUERY_MODE_TABLE_VERSION (as the retail kernel)
         default: answer = false; break;
         }
         if (answer && result && gin(exec, result, 4))

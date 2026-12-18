@@ -120,10 +120,12 @@ struct AtaController {
         dvd.set_signature();
     }
 
-    // The drives' model strings (IDENTIFY words 27-46): the machine's
-    // choice, set before the guest reads them; blank until then.
-    void set_models(const char* hdd_model, const char* dvd_model) {
+    // The drives' model strings (IDENTIFY words 27-46) and the hard disk's
+    // serial number (words 10-19): the machine's choice, set before the guest
+    // reads them; blank until then.
+    void set_models(const char* hdd_model, const char* hdd_serial, const char* dvd_model) {
         set_ata_string(reinterpret_cast<uint16_t*>(hdd.identify) + 27, hdd_model, 40);
+        set_ata_string(reinterpret_cast<uint16_t*>(hdd.identify) + 10, hdd_serial, 20);
         set_ata_string(reinterpret_cast<uint16_t*>(dvd.identify) + 27, dvd_model, 40);
     }
 
@@ -172,7 +174,7 @@ struct AtaController {
         w[3]  = 16;
         w[6]  = 63;
         set_ata_string(w + 27, "", 40);   // model: set_models
-        set_ata_string(w + 10, "0123456789", 20);
+        set_ata_string(w + 10, "0123456789", 20);   // serial (set_models sets the machine's)
         set_ata_string(w + 23, "1.00", 8);
         w[47] = 0x8000 | AtaDevice::MAX_MULTIPLE;
         w[49] = 0x0300;   // LBA, DMA

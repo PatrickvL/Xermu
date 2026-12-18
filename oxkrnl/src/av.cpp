@@ -37,6 +37,7 @@
 // Not done: the NV2A's interlaced scan-out for 1080i (the raster is
 // programmed per frame) and the encoders' widescreen signalling.
 #include "av.h"
+#include <xboxkrnl/av_mode.hpp>
 
 extern "C" ULONG HalBootSMCVideoMode;
 
@@ -238,8 +239,11 @@ struct ModeKey {
 };
 ModeKey g_mode;
 bool g_mode_set;
+ULONG g_mode_word;   // the mode set last (AV_OPTION_QUERY_MODE)
 
 }  // namespace
+
+ULONG xk_av_mode() { return g_mode_word ? g_mode_word : xboxkrnl::av_boot_mode(AvpQueryAvCapabilities()); }
 
 extern "C" PVOID XBOXAPI AvGetSavedDataAddress() { return reinterpret_cast<PVOID>(g_av_saved_data); }
 XK_EXPORT(AvGetSavedDataAddress);
@@ -286,6 +290,7 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
             g_mode = key;
             g_mode_set = true;
         }
+        g_mode_word = mode;
     }
     nv.r32(NV_PCRTC_START_OFF) = frame_buffer;
     return 0;

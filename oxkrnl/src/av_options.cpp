@@ -210,8 +210,13 @@ extern "C" VOID XBOXAPI AvSendTVEncoderOption
 		*Result = 0; // the Conexant's tables: D3D asks this to pick its mode table
 		break;
 
+	case AV_OPTION_QUERY_MODE:
+		*Result = xk_av_mode();
+		break;
+
+	case AV_QUERY_CC_STATUS:
 	case AV_QUERY_MODE_TABLE_VERSION:
-		*Result = 1;
+		*Result = 0; // as the retail kernel
 		break;
 
 	case AV_OPTION_WIDESCREEN:

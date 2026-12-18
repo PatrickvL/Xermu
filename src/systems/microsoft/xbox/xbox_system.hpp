@@ -651,7 +651,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // secondary (no devices) on IRQ 15.
     hw->ide.set_irq(hw->pic.irq_line(14), hw->pic.irq_line(15));
     // The drives' IDENTIFY model strings.
-    hw->ide.set_models("XBOX HDD", "XBOX DVD");
+    hw->ide.set_models(HDD_MODEL, HDD_SERIAL, DVD_MODEL);
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {

@@ -31,15 +31,16 @@ XK_EXPORT_DATA(HalBootSMCVideoMode);
 
 namespace {
 // Filled from the drive's IDENTIFY data at boot (xk_set_disk_identity);
-// these stand in when it does not answer.
+// these stand in when it does not answer.  MaximumLength is the IDENTIFY
+// field size (40, 20), as on the retail kernel; the extra byte is the NUL.
 char g_model[41] = "XBOX HDD";
 char g_serial[21] = "0123456789";
 }  // namespace
 // The exports are the strings themselves (the Xbox kernel test suite reads
 // Length and MaximumLength at the export's address).
-extern "C" ANSI_STRING HalDiskModelNumber = {8, sizeof g_model, g_model};
+extern "C" ANSI_STRING HalDiskModelNumber = {8, sizeof g_model - 1, g_model};
 XK_EXPORT_DATA(HalDiskModelNumber);
-extern "C" ANSI_STRING HalDiskSerialNumber = {10, sizeof g_serial, g_serial};
+extern "C" ANSI_STRING HalDiskSerialNumber = {10, sizeof g_serial - 1, g_serial};
 XK_EXPORT_DATA(HalDiskSerialNumber);
 namespace {
 

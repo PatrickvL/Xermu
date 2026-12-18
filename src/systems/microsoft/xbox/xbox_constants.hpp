@@ -7,6 +7,12 @@ namespace systems::inline microsoft::xbox {
 static constexpr uint32_t RAM_SIZE_RETAIL   = 64u * 1024u * 1024u;   // 64 MB
 static constexpr uint32_t RAM_SIZE_DEVKIT   = 128u * 1024u * 1024u;  // 128 MB
 
+// The drives' IDENTIFY strings; the HLE kernel's HalDiskModelNumber and
+// HalDiskSerialNumber hold the hard disk's, as the retail kernel reads them.
+static constexpr char HDD_MODEL[]  = "XBOX HDD";
+static constexpr char HDD_SERIAL[] = "0123456789";
+static constexpr char DVD_MODEL[]  = "XBOX DVD";
+
 static constexpr uint32_t RAM_MIRROR_BASE   = 0x0C000000u;
 static constexpr uint32_t RAM_MIRROR_SIZE   = 0x08000000u;  // 128 MB
 
