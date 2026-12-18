@@ -626,8 +626,21 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 
     // ---- threads ----
-    case 94:    // VOID KeBoostPriorityThread(PKTHREAD, KPRIORITY Increment)
+    case 94: {  // VOID KeBoostPriorityThread(PKTHREAD, KPRIORITY Increment)
+        // A thread below the real-time priorities rises to base + increment (at
+        // most 15) when that is higher (kernel test suite on the retail kernel).
+        // No quantum or decay is modelled here.
+        const uint32_t t = hle_thread_key(exec, *heap, arg(0));
+        const HlePriority p = hle_priority_of(*heap, t);
+        const int base = mem.ok(arg(0) + kth::BASE_PRIORITY, 1) ? (int8_t)mem.ptr(arg(0) + kth::BASE_PRIORITY)[0] : p.base;
+        const int boosted = std::min(base + (int32_t)arg(1), 15);
+        if (p.priority < 16 && boosted > p.priority) {
+            hle_priority_changed(exec, *heap);
+            heap->thread_abs_priority[t] = (uint32_t)boosted;
+            hle_store_thread_priority(exec, *heap, arg(0), t);
+        }
         return finish(0, 2);
+    }
     case 121:   // BOOLEAN KeIsExecutingDpc(): the KPRCB's DpcRoutineActive (KPCR + 0x58)
         return finish(exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE) : 0, 0);
     case 130: { // KIRQL KeRaiseIrqlToSynchLevel(): to 28, the old IRQL returned (native code)

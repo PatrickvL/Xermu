@@ -161,6 +161,7 @@ extern "C" void* memmove(void* d, const void* s, size_t n);
 extern "C" int memcmp(const void* a, const void* b, size_t n);
 extern "C" size_t strlen(const char* s);
 int xk_vsnprintf(char* buf, size_t size, const char* fmt, va_list ap);
+int xk_vsnprintf_truncating(char* buf, size_t size, const char* fmt, va_list ap);
 int xk_snprintf(char* buf, size_t size, const char* fmt, ...);
 
 // ---- Debug output (debug.cpp) ----------------------------------------------

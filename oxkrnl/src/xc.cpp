@@ -7,12 +7,15 @@
 
 namespace {
 
+// The layout of the retail kernel's 0x74-byte context (kernel test suite): 24
+// bytes it never writes, the state, the byte count (high, low), the block buffer.
 struct ShaContext {
+    UCHAR unused[24];
     ULONG state[5];
-    ULONG count_lo, count_hi;   // bytes
+    ULONG count_hi, count_lo;   // bytes
     UCHAR buffer[64];
 };
-static_assert(sizeof(ShaContext) <= 0x74, "titles allocate an A_SHA_CTX of 0x74 bytes");
+static_assert(sizeof(ShaContext) == 0x74, "titles allocate an A_SHA_CTX of 0x74 bytes");
 
 ULONG rol(ULONG v, int n) { return (v << n) | (v >> (32 - n)); }
 
@@ -84,6 +87,7 @@ void sha_final(ShaContext* c, UCHAR digest[20]) {
         digest[4 * i + 2] = (UCHAR)(c->state[i] >> 8);
         digest[4 * i + 3] = (UCHAR)c->state[i];
     }
+    sha_init(c);   // the retail kernel leaves the context initialized again
 }
 
 }  // namespace

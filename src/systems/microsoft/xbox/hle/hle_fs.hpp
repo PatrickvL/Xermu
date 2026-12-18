@@ -74,6 +74,7 @@ constexpr uint32_t NOT_IMPLEMENTED        = xboxkrnl::status::X_STATUS_NOT_IMPLE
 // The title media's drive without a disc (tray open, or closed and empty),
 // and a file opened on a disc taken out since (set_dvd_tray, set_dvd_image).
 constexpr uint32_t NO_MEDIA_IN_DEVICE     = 0xC0000013u;
+constexpr uint32_t SHARING_VIOLATION      = 0xC0000043u;
 constexpr uint32_t FILE_INVALID           = 0xC0000098u;
 } // namespace fs_status
 
@@ -456,6 +457,10 @@ public:
         bool        writable = false;
         bool        delete_on_close = false;
         uint32_t    access   = 0;     // the access the open asked for
+        // Share access (IoCheckShareAccess): the data access this open holds
+        // (read, write, delete) and what it lets others have, under share_key.
+        std::string share_key;
+        uint8_t     share_held = 0, share_allows = 0;
         uint64_t    pos      = 0;
         // directory enumeration
         std::vector<std::string> entries;
@@ -472,7 +477,7 @@ public:
     // NtCreateFile / NtOpenFile.  `disposition`: FILE_SUPERSEDE(0), OPEN(1),
     // CREATE(2), OPEN_IF(3), OVERWRITE(4), OVERWRITE_IF(5).
     OpenResult create(const std::string& name, uint32_t root_handle, uint32_t access,
-                      uint32_t disposition, uint32_t options, uint32_t& out_handle) {
+                      uint32_t disposition, uint32_t options, uint32_t& out_handle, uint32_t share = 7) {
         using namespace fs_status;
         constexpr uint32_t X_FILE_DIRECTORY_FILE     = 0x00000001;
         constexpr uint32_t X_FILE_NON_DIRECTORY_FILE = 0x00000040;
@@ -552,11 +557,12 @@ public:
             if (!exists) return { parent_ok ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
             info = OVERWRITTEN;
             break;
-        case 0: case 5: // FILE_SUPERSEDE, FILE_OVERWRITE_IF
-            info = exists ? (disposition == 0 ? SUPERSEDED : OVERWRITTEN) : CREATED;
+        case 0: case 5: // FILE_SUPERSEDE, FILE_OVERWRITE_IF: FILE_OVERWRITTEN for both
+            info = exists ? OVERWRITTEN : CREATED;   // (the retail kernel, kernel test suite)
             break;
-        default:
-            return { INVALID_PARAMETER, 0 };
+        default:        // not refused: an existing file opens (the retail kernel, kernel test suite)
+            info = exists ? OPENED : CREATED;
+            break;
         }
         if (exists && is_dir && (options & X_FILE_NON_DIRECTORY_FILE)) return { FILE_IS_A_DIRECTORY, 0 };
         if (exists && !is_dir && want_dir) return { NOT_A_DIRECTORY, 0 };
@@ -565,6 +571,12 @@ public:
         if (!exists && !parent_ok) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
 
         h.writable = !dev.read_only && (access & WRITE_ACCESS) != 0;
+        if (!in_image(r.host)) {
+            h.share_key = lower(r.host);
+            h.share_held = share_access_of(access);
+            h.share_allows = (uint8_t)(share & 7);
+            if (!share_check(h.share_key, h.share_held, h.share_allows)) return { SHARING_VIOLATION, 0 };
+        }
         if (in_image(r.host)) {             // read-only media: opened as it is
             h.dir = is_dir;
             h.image = !is_dir;
@@ -584,8 +596,46 @@ public:
             if (info != OPENED) { h.writable = true; stamp(r.host); }
         }
         h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
+        share_add(h.share_key, h.share_held, h.share_allows, +1);
         out_handle = add_handle(std::move(h));
         return { SUCCESS, info };
+    }
+
+    // ---- Share access, as IoCheckShareAccess keeps it per file ----------
+    // Bits: 1 read (FILE_READ_DATA, FILE_EXECUTE), 2 write (FILE_WRITE_DATA,
+    // FILE_APPEND_DATA), 4 delete (DELETE), the generic rights mapped; an open
+    // for none of them (attributes only) neither checks nor counts.  Share
+    // flags: FILE_SHARE_READ 1, _WRITE 2, _DELETE 4.
+    struct ShareCount { uint32_t open = 0, held[3] = {}, allows[3] = {}; };
+    std::unordered_map<std::string, ShareCount> shares_;
+    static uint8_t share_access_of(uint32_t access) {
+        if (access & 0x12000000u) return 7;   // GENERIC_ALL, MAXIMUM_ALLOWED
+        uint8_t a = 0;
+        if (access & (0x80000000u | 0x20000000u | 0x0001u | 0x0020u)) a |= 1;   // GENERIC_READ/EXECUTE, READ_DATA, EXECUTE
+        if (access & (0x40000000u | 0x0002u | 0x0004u)) a |= 2;                 // GENERIC_WRITE, WRITE_DATA, APPEND_DATA
+        if (access & 0x00010000u) a |= 4;                                        // DELETE
+        return a;
+    }
+    bool share_check(const std::string& key, uint8_t held, uint8_t allows) const {
+        if (!held) return true;
+        auto it = shares_.find(key);
+        if (it == shares_.end() || !it->second.open) return true;
+        const ShareCount& c = it->second;
+        for (int i = 0; i < 3; ++i) {
+            if ((held >> i & 1) && c.allows[i] < c.open) return false;   // someone does not share it
+            if (!(allows >> i & 1) && c.held[i]) return false;          // someone holds what this refuses
+        }
+        return true;
+    }
+    void share_add(const std::string& key, uint8_t held, uint8_t allows, int d) {
+        if (key.empty() || !held) return;
+        ShareCount& c = shares_[key];
+        c.open += d;
+        for (int i = 0; i < 3; ++i) {
+            if (held >> i & 1) c.held[i] += d;
+            if (allows >> i & 1) c.allows[i] += d;
+        }
+        if (!c.open) shares_.erase(key);
     }
 
     // A handle's file as a path on its volume: "\dir\file", "\" for the
@@ -601,6 +651,8 @@ public:
     }
 
     bool is_file_handle(uint32_t handle) const { return handles_.count(handle) != 0; }
+    // The hard disk partition a handle's file is on; -1 for other media.
+    int partition_of(const Handle& h) const { return h.device >= 0 ? devices_[h.device].partition : -1; }
     size_t handle_count() const { return handles_.size(); }
     Handle* get(uint32_t handle) {
         auto it = handles_.find(handle);
@@ -627,6 +679,7 @@ public:
         handles_.erase(it);
         if (hp.use_count() > 1) return true;   // other handles to the file remain
         Handle& h = *hp;
+        share_add(h.share_key, h.share_held, h.share_allows, -1);
         if (h.fp) fclose(h.fp);
         if (h.delete_on_close && !h.volume) {
             std::error_code ec;

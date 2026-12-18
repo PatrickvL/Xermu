@@ -389,7 +389,7 @@ int __cdecl RtlVsnprintf(char* Buffer, size_t Count, const char* Format, ...) {
     va_start(ap, Format);
     va_list args = va_arg(ap, va_list);
     va_end(ap);
-    return xk_vsnprintf(Buffer, Count, Format, args);
+    return xk_vsnprintf_truncating(Buffer, Count, Format, args);
 }
 XK_EXPORT(RtlVsnprintf);
 
@@ -405,7 +405,7 @@ XK_EXPORT(RtlVsprintf);
 int __cdecl RtlSnprintf(char* Buffer, size_t Count, const char* Format, ...) {
     va_list ap;
     va_start(ap, Format);
-    const int n = xk_vsnprintf(Buffer, Count, Format, ap);
+    const int n = xk_vsnprintf_truncating(Buffer, Count, Format, ap);
     va_end(ap);
     return n;
 }

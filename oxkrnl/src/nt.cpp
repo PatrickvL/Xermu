@@ -126,10 +126,11 @@ extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(PHANDLE handle, OBJECT_ATTRIBUTES*
 XK_EXPORT(NtCreateSemaphore);
 
 extern "C" NTSTATUS XBOXAPI NtReleaseSemaphore(HANDLE handle, LONG count, LONG* previous) {
+    if (count <= 0) return X_STATUS_INVALID_PARAMETER;
     KSEMAPHORE* sem;
     NTSTATUS s = reference(handle, &ExSemaphoreObjectType, &sem);
     if (!XK_NT_SUCCESS(s)) return s;
-    if (count <= 0 || sem->Header.SignalState + count > sem->Limit) {
+    if (sem->Header.SignalState + count > sem->Limit) {
         xk_ob_dereference(sem);
         return X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
     }

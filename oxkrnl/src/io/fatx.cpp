@@ -1132,7 +1132,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		if (target.Attributes & FILE_ATTRIBUTE_READONLY) {
 			return FatxCompleteRequest(Irp, STATUS_ACCESS_DENIED, Vol);
 		}
-		openedInformation = (Disposition == FILE_SUPERSEDE) ? FILE_SUPERSEDED : FILE_OVERWRITTEN;
+		openedInformation = FILE_OVERWRITTEN;   // also for FILE_SUPERSEDE (the retail kernel, kernel test suite)
 	}
 
 	// Create a new file or directory for a missing last component.
@@ -1264,6 +1264,17 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
 
+// An unbuffered transfer needs a sector-multiple offset and length and a buffer at an
+// even address (the retail kernel, kernel test suite).
+static BOOLEAN FatxUnbufferedOk(PDEVICE_OBJECT DeviceObject, PFILE_OBJECT FileObject, LARGE_INTEGER FileOffset,
+	ULONG Length, const void* Buffer)
+{
+	if (!(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING)) return TRUE;
+	const ULONG mask = DeviceObject->SectorSize - 1;
+	if (FileOffset.QuadPart != -1 && (FileOffset.u.LowPart & mask)) return FALSE;
+	return !(Length & mask) && !((ULONG_PTR)Buffer & 1);
+}
+
 static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
@@ -1287,6 +1298,9 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	}
 	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
+	}
+	if (!FatxUnbufferedOk(DeviceObject, FileObject, FileOffset, Length, Irp->UserBuffer)) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
 	}
 	if (Length == 0) {
 		Irp->IoStatus.Information = 0;
@@ -1383,6 +1397,9 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	}
 	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
+	}
+	if (!FatxUnbufferedOk(DeviceObject, FileObject, FileOffset, Length, Irp->UserBuffer)) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
 	}
 	if (Length == 0) {
 		Irp->IoStatus.Information = 0;

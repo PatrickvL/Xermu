@@ -126,7 +126,8 @@ HANDLE ObpCreateHandleForObject(PVOID Object)
 
 PVOID ObpDestroyObjectHandle(HANDLE Handle)
 {
-	if (HandleToUlong(Handle) < HandleToUlong(ObpObjectHandleTable.NextHandleNeedingPool)) {
+	// (A handle that is not a multiple of 4 is invalid, as on the retail kernel: kernel test suite.)
+	if (!(HandleToUlong(Handle) & 3) && HandleToUlong(Handle) < HandleToUlong(ObpObjectHandleTable.NextHandleNeedingPool)) {
 		PVOID *HandlePtr = GetHandleContentsPointer(Handle);
 		PVOID Object = *HandlePtr;
 
@@ -145,7 +146,8 @@ PVOID ObpDestroyObjectHandle(HANDLE Handle)
 template<bool ShouldReference>
 PVOID ObpGetObjectFromHandle(HANDLE Handle)
 {
-	if (HandleToUlong(Handle) < HandleToUlong(ObpObjectHandleTable.NextHandleNeedingPool)) {
+	// (A handle that is not a multiple of 4 is invalid, as on the retail kernel: kernel test suite.)
+	if (!(HandleToUlong(Handle) & 3) && HandleToUlong(Handle) < HandleToUlong(ObpObjectHandleTable.NextHandleNeedingPool)) {
 		PVOID *HandlePtr = GetHandleContentsPointer(Handle);
 		PVOID Object = *HandlePtr;
 

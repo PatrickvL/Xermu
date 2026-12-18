@@ -320,7 +320,7 @@ XK_EXPORT(MmClaimGpuInstanceMemory);
 extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID address) {
     const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
     if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_mapped(va - XK_CONTIGUOUS_VA);
-    if (va >= 0xFD000000u) return 1;
+    if (va >= 0xFD000000u) return va < 0xFFF00000u;   // devices and flash; not the top megabyte (kernel test suite)
     return xk_user_page_present(va & ~(XK_PAGE_SIZE - 1));
 }
 XK_EXPORT(MmIsAddressValid);

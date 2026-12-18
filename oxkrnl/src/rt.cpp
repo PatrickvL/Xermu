@@ -73,10 +73,10 @@ namespace {
 
 struct Out {
     char* buf;
-    size_t size;
+    size_t limit;   // characters that may be stored
     size_t pos;
     void put(char c) {
-        if (pos + 1 < size) buf[pos] = c;
+        if (pos < limit) buf[pos] = c;
         ++pos;
     }
 };
@@ -118,10 +118,7 @@ void put_number(Out& o, ULONGLONG v, unsigned base, bool upper, bool neg, int wi
         for (; len < width; ++len) o.put(' ');
 }
 
-}  // namespace
-
-int xk_vsnprintf(char* buf, size_t size, const char* fmt, va_list ap) {
-    Out o{buf, size, 0};
+void format(Out& o, const char* fmt, va_list ap) {
     for (const char* p = fmt; *p; ++p) {
         if (*p != '%') {
             o.put(*p);
@@ -188,8 +185,24 @@ int xk_vsnprintf(char* buf, size_t size, const char* fmt, va_list ap) {
             break;
         }
     }
+}
+
+}  // namespace
+
+int xk_vsnprintf(char* buf, size_t size, const char* fmt, va_list ap) {
+    Out o{buf, size ? size - 1 : 0, 0};
+    format(o, fmt, ap);
     if (size) buf[o.pos < size ? o.pos : size - 1] = 0;
     return (int)o.pos;
+}
+
+// The kernel's RtlSnprintf family: a result that does not fit fills the buffer
+// without a terminator and returns -1 (the Complex 4627 kernel, kernel test suite).
+int xk_vsnprintf_truncating(char* buf, size_t size, const char* fmt, va_list ap) {
+    Out o{buf, size, 0};
+    format(o, fmt, ap);
+    if (o.pos < size) buf[o.pos] = 0;
+    return o.pos <= size ? (int)o.pos : -1;
 }
 
 int xk_snprintf(char* buf, size_t size, const char* fmt, ...) {

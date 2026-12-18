@@ -407,8 +407,10 @@ void xk_mm_init(const XkBootInfo* bi) {
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages) {
     if (!count || count > 0xFFFF) return 0;
     if (!align_pages) align_pages = 1;
-    const ULONG lo = lowest_pa / XK_PAGE_SIZE;
-    const ULONG hi = highest_pa >= g_ram_size ? g_pages : (highest_pa + 1) / XK_PAGE_SIZE;   // exclusive
+    // The page holding highest_pa is acceptable; a lowest above it is taken
+    // down to it (the retail kernel, kernel test suite).
+    const ULONG hi = highest_pa >= g_ram_size ? g_pages : highest_pa / XK_PAGE_SIZE + 1;   // exclusive
+    const ULONG lo = lowest_pa / XK_PAGE_SIZE < hi ? lowest_pa / XK_PAGE_SIZE : hi - 1;
     if (hi < count) return 0;
     ULONG flags = xk_save_flags_cli();
     ULONG found = ~0u;
@@ -794,9 +796,19 @@ void* pool_alloc_in(PoolRegion& r, ULONG need, ULONG tag) {
 
 }  // namespace
 
+// The retail kernel's pool (kernel test suite, ExQueryPoolBlockSize): blocks of
+// 32-byte steps with an 8-byte header up to 0xFD8 bytes, whole pages above. A
+// page-sized request is kept as its pages plus one 32-byte step here, so the
+// blocks stay 32-byte aligned and ExQueryPoolBlockSize can give the pages.
+constexpr ULONG POOL_SMALL_MAX = 0xFD8;
+static ULONG pool_block_bytes(ULONG size) {
+    if (size > POOL_SMALL_MAX) return ((size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1)) + 32;
+    return (size + sizeof(PoolBlock) + 31) & ~31u;
+}
+
 void* xk_pool_alloc(ULONG size, ULONG tag) {
     if (size > 0x7FFF0000u) return nullptr;
-    ULONG need = (size + sizeof(PoolBlock) + 15) & ~15u;
+    ULONG need = pool_block_bytes(size);
     ULONG flags = xk_save_flags_cli();
     void* p = nullptr;
     for (ULONG i = 0; i < g_pool_regions && !p; ++i) p = pool_alloc_in(g_pool[i], need, tag);
@@ -930,6 +942,8 @@ extern "C" VOID XBOXAPI ExFreePool(PVOID p) { xk_pool_free(p); }
 XK_EXPORT(ExFreePool);
 
 extern "C" ULONG XBOXAPI ExQueryPoolBlockSize(PVOID p) {
-    return p ? (reinterpret_cast<PoolBlock*>(p) - 1)->size - sizeof(PoolBlock) : 0;
+    if (!p) return 0;
+    const ULONG block = (reinterpret_cast<PoolBlock*>(p) - 1)->size & ~1u;
+    return block > POOL_SMALL_MAX + sizeof(PoolBlock) ? block - 32 : block - sizeof(PoolBlock);
 }
 XK_EXPORT(ExQueryPoolBlockSize);

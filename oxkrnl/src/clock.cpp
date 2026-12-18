@@ -319,8 +319,7 @@ extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type) {
     timer->Header.Size = sizeof(KTIMER) / 4;
     timer->Header.SignalState = 0;
     list_init(&timer->Header.WaitListHead);
-    list_init(&timer->TimerListEntry);
-    timer->DueTime.QuadPart = 0;
+    timer->DueTime.QuadPart = 0;   // Absolute, TimerListEntry, Dpc stay (the retail kernel, kernel test suite)
     timer->Period = 0;
 }
 XK_EXPORT(KeInitializeTimerEx);

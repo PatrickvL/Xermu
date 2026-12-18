@@ -3,6 +3,7 @@
 // Run-time library: interlocked operations, critical sections, memory and
 // string helpers, status to Win32 error mapping.
 #include "ke.h"
+#include <xboxkrnl/status_dos.hpp>
 
 // ---- Interlocked (fastcall) --------------------------------------------------------
 
@@ -204,8 +205,7 @@ struct UNICODE_STRING {
 extern "C" VOID XBOXAPI RtlInitAnsiString(ANSI_STRING* s, const CHAR* source) {
     s->Buffer = const_cast<CHAR*>(source);
     if (source) {
-        ULONG n = strlen(source);
-        if (n > 0xFFFE) n = 0xFFFE;
+        const ULONG n = strlen(source);   // cut to 16 bits, as the retail kernel (kernel test suite)
         s->Length = (USHORT)n;
         s->MaximumLength = (USHORT)(n + 1);
     } else {
@@ -266,24 +266,8 @@ XK_EXPORT(RtlUpperChar);
 
 // ---- Status to Win32 error ---------------------------------------------------------------
 
+// The retail kernel's mapping (include/xboxkrnl/status_dos.hpp).
 extern "C" ULONG XBOXAPI RtlNtStatusToDosError(NTSTATUS status) {
-    struct Map {
-        ULONG status, error;
-    };
-    static const Map map[] = {
-        {0x00000000, 0},    {0x00000102, 258},  {0x00000103, 997},  {0x80000005, 234},  {0x80000006, 18},
-        {0x8000001A, 259},  {0xC0000001, 31},   {0xC0000002, 1},    {0xC0000003, 87},   {0xC0000004, 24},
-        {0xC0000005, 998},  {0xC0000008, 6},    {0xC000000D, 87},   {0xC000000E, 55},   {0xC000000F, 2},
-        {0xC0000010, 1},    {0xC0000011, 38},   {0xC0000017, 8},    {0xC0000018, 487},  {0xC0000022, 5},
-        {0xC0000023, 122},  {0xC0000024, 6},    {0xC0000033, 123},  {0xC0000034, 2},    {0xC0000035, 183},
-        {0xC000003A, 3},    {0xC0000046, 288},  {0xC0000047, 298},  {0xC000007F, 112},  {0xC000009A, 1450},
-        {0xC000009F, 487},  {0xC00000A2, 19},   {0xC00000BA, 5},    {0xC00000BB, 50},   {0xC0000101, 145},
-        {0xC0000103, 267},  {0xC0000185, 1117},
-    };
-    if (((ULONG)status & 0xFFFF0000) == 0xC0070000 || ((ULONG)status & 0xFFFF0000) == 0x80070000)
-        return (ULONG)status & 0xFFFF;   // a Win32 error in an NTSTATUS
-    for (const Map& m : map)
-        if (m.status == (ULONG)status) return m.error;
-    return 317;   // ERROR_MR_MID_NOT_FOUND
+    return xboxkrnl::nt_status_to_dos_error((ULONG)status);
 }
 XK_EXPORT(RtlNtStatusToDosError);

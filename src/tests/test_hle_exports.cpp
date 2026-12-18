@@ -419,7 +419,9 @@ static void test_dos_errors() {
     CHECK(k.call(301, {0xC000007Fu}) == 112);   // DISK_FULL
     CHECK(k.call(301, {0xC0000103u}) == 267);   // NOT_A_DIRECTORY -> ERROR_DIRECTORY
     CHECK(k.call(301, {0x00000103u}) == 997);   // PENDING -> ERROR_IO_PENDING
-    CHECK(k.call(301, {0xC0070057u}) == 0x57);  // FACILITY_WIN32
+    CHECK(k.call(301, {0x80070057u}) == 0x57);  // 0x8007xxxx: the low word (retail kernel)
+    CHECK(k.call(301, {0xC0070057u}) == 317);   // 0xC007xxxx: no entry (retail kernel)
+    CHECK(k.call(301, {0xE0001234u}) == 0xE0001234u);   // customer code: itself
     CHECK(k.call(301, {0xC0001234u}) == 317);   // unknown
 }
 

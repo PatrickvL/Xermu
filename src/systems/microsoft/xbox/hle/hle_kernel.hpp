@@ -12,6 +12,7 @@
 #include "hle_fs.hpp"
 #include "hle_phys_pages.hpp"
 #include "hle_des.hpp"
+#include "../../../../../oxkrnl/include/xboxkrnl/status_dos.hpp"
 #include "systems/microsoft/xbox/nvnet.hpp"
 #include "systems/microsoft/xbox/smbus.hpp"
 #include "systems/microsoft/xbox/chips.hpp"
@@ -256,69 +257,8 @@ inline uint64_t xbox_boot_system_time_from_host() {
 }
 
 // RtlNtStatusToDosError: the Win32 error XAPI's GetLastError gives for an
-// NTSTATUS (the codes the kernel's file system, object and memory calls
-// return).  An NTSTATUS of the Win32 facility (0xC007xxxx) carries its error
-// in the low word; other unknown codes give ERROR_MR_MID_NOT_FOUND (317).
-inline uint32_t hle_nt_status_to_dos_error(uint32_t status) {
-    struct Map { uint32_t status, error; };
-    static constexpr Map kMap[] = {
-        {0x00000000u, 0},    // SUCCESS
-        {0x00000102u, 258},  // TIMEOUT -> WAIT_TIMEOUT
-        {0x00000103u, 997},  // PENDING -> ERROR_IO_PENDING
-        {0x40000000u, 183},  // OBJECT_NAME_EXISTS -> ERROR_ALREADY_EXISTS
-        {0x80000005u, 234},  // BUFFER_OVERFLOW -> ERROR_MORE_DATA
-        {0x80000006u, 18},   // NO_MORE_FILES -> ERROR_NO_MORE_FILES
-        {0x8000001Au, 259},  // NO_MORE_ENTRIES -> ERROR_NO_MORE_ITEMS
-        {0x80000016u, 1784}, // VERIFY_REQUIRED -> ERROR_INVALID_USER_BUFFER
-        {0xC0000001u, 31},   // UNSUCCESSFUL -> ERROR_GEN_FAILURE
-        {0xC0000002u, 1},    // NOT_IMPLEMENTED -> ERROR_INVALID_FUNCTION
-        {0xC0000003u, 87},   // INVALID_INFO_CLASS -> ERROR_INVALID_PARAMETER
-        {0xC0000004u, 24},   // INFO_LENGTH_MISMATCH -> ERROR_BAD_LENGTH
-        {0xC0000005u, 998},  // ACCESS_VIOLATION -> ERROR_NOACCESS
-        {0xC0000008u, 6},    // INVALID_HANDLE
-        {0xC000000Du, 87},   // INVALID_PARAMETER
-        {0xC000000Eu, 2},    // NO_SUCH_DEVICE -> ERROR_FILE_NOT_FOUND
-        {0xC000000Fu, 2},    // NO_SUCH_FILE -> ERROR_FILE_NOT_FOUND
-        {0xC0000010u, 1},    // INVALID_DEVICE_REQUEST -> ERROR_INVALID_FUNCTION
-        {0xC0000011u, 38},   // END_OF_FILE -> ERROR_HANDLE_EOF
-        {0xC0000013u, 21},   // NO_MEDIA_IN_DEVICE -> ERROR_NOT_READY
-        {0xC0000014u, 1785}, // UNRECOGNIZED_MEDIA -> ERROR_UNRECOGNIZED_MEDIA
-        {0xC0000015u, 27},   // NONEXISTENT_SECTOR -> ERROR_SECTOR_NOT_FOUND
-        {0xC0000017u, 8},    // NO_MEMORY -> ERROR_NOT_ENOUGH_MEMORY
-        {0xC0000018u, 487},  // CONFLICTING_ADDRESSES -> ERROR_INVALID_ADDRESS
-        {0xC0000022u, 5},    // ACCESS_DENIED
-        {0xC0000023u, 122},  // BUFFER_TOO_SMALL -> ERROR_INSUFFICIENT_BUFFER
-        {0xC0000024u, 6},    // OBJECT_TYPE_MISMATCH -> ERROR_INVALID_HANDLE
-        {0xC0000032u, 1393}, // DISK_CORRUPT_ERROR -> ERROR_DISK_CORRUPT
-        {0xC0000033u, 123},  // OBJECT_NAME_INVALID -> ERROR_INVALID_NAME
-        {0xC0000034u, 2},    // OBJECT_NAME_NOT_FOUND -> ERROR_FILE_NOT_FOUND
-        {0xC0000035u, 183},  // OBJECT_NAME_COLLISION -> ERROR_ALREADY_EXISTS
-        {0xC000003Au, 3},    // OBJECT_PATH_NOT_FOUND -> ERROR_PATH_NOT_FOUND
-        {0xC0000043u, 32},   // SHARING_VIOLATION
-        {0xC0000046u, 288},  // MUTANT_NOT_OWNED -> ERROR_NOT_OWNER
-        {0xC0000047u, 298},  // SEMAPHORE_LIMIT_EXCEEDED -> ERROR_TOO_MANY_POSTS
-        {0xC0000056u, 5},    // DELETE_PENDING -> ERROR_ACCESS_DENIED
-        {0xC000007Fu, 112},  // DISK_FULL
-        {0xC000009Au, 1450}, // INSUFFICIENT_RESOURCES -> ERROR_NO_SYSTEM_RESOURCES
-        {0xC000009Cu, 23},   // DEVICE_DATA_ERROR -> ERROR_CRC
-        {0xC000009Fu, 487},  // FREE_VM_NOT_AT_BASE -> ERROR_INVALID_ADDRESS
-        {0xC00000A2u, 19},   // MEDIA_WRITE_PROTECTED -> ERROR_WRITE_PROTECT
-        {0xC00000A3u, 21},   // DEVICE_NOT_READY -> ERROR_NOT_READY
-        {0xC00000BAu, 5},    // FILE_IS_A_DIRECTORY -> ERROR_ACCESS_DENIED
-        {0xC00000BBu, 50},   // NOT_SUPPORTED
-        {0xC00000D4u, 17},   // NOT_SAME_DEVICE
-        {0xC0000101u, 145},  // DIRECTORY_NOT_EMPTY -> ERROR_DIR_NOT_EMPTY
-        {0xC0000103u, 267},  // NOT_A_DIRECTORY -> ERROR_DIRECTORY
-        {0xC0000121u, 5},    // CANNOT_DELETE -> ERROR_ACCESS_DENIED
-        {0xC0000128u, 6},    // FILE_CLOSED -> ERROR_INVALID_HANDLE
-        {0xC000014Fu, 1005}, // UNRECOGNIZED_VOLUME
-        {0xC0000185u, 1117}, // IO_DEVICE_ERROR
-        {0xC000026Eu, 21},   // VOLUME_DISMOUNTED -> ERROR_NOT_READY
-    };
-    for (const Map& m : kMap) if (m.status == status) return m.error;
-    if ((status & 0xFFFF0000u) == 0xC0070000u) return status & 0xFFFFu;   // FACILITY_WIN32
-    return 317;                                                          // ERROR_MR_MID_NOT_FOUND
-}
+// NTSTATUS, as the retail kernel maps them (oxkrnl/include/xboxkrnl/status_dos.hpp).
+inline uint32_t hle_nt_status_to_dos_error(uint32_t status) { return xboxkrnl::nt_status_to_dos_error(status); }
 
 // Named kernel ordinals used in the handler below
 // Reference: https://xboxdevwiki.net/Kernel#Kernel_exports
@@ -2358,6 +2298,10 @@ inline bool hle_dvd_wait(Executor& exec, XbeHeap& heap, Issue&& issue) {
 // Read into (or write from) title buffer [buf, buf + len) of open file
 // `handle` at `off` (< 0: its position), one physical run at a time
 // (for_each_span); `done` the bytes moved.  A short run ends it.
+// The buffer alignment the retail kernel asks of unbuffered hard disk
+// transfers (kernel test suite: an odd address is refused).
+constexpr uint32_t HDD_BUFFER_ALIGN = 1;
+
 inline uint32_t hle_file_span_io(Executor& exec, HleFs& fs, bool is_read, uint32_t handle, uint32_t buf,
                                  uint32_t len, int64_t off, uint32_t& done) {
     uint32_t status = fs_status::SUCCESS;
@@ -2432,8 +2376,8 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // XAPI's NtUserIoApcDispatcher with the completion routine as context)
     // queued for the thread's next alertable wait, unless the call failed.
     // Args 1-3 are Event, ApcRoutine, ApcContext in all of these calls.
-    auto complete_io = [&](uint32_t iosb, uint32_t status, uint32_t info) {
-        set_iosb(iosb, status, info);
+    auto complete_io = [&](uint32_t iosb, uint32_t status, uint32_t info, bool write_iosb = true) {
+        if (write_iosb) set_iosb(iosb, status, info);
         if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end()) {
             mem.wr32(it->second + 4, 1);
             heap->satisfy_waiters(exec.phys, exec.ram_size, hle_ram_pa(exec.ctx, it->second));
@@ -2479,7 +2423,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             }))
             return true;
         uint32_t h = 0;
-        auto r = fs.create(name, obj_root(oa), access, disposition, options, h);
+        auto r = fs.create(name, obj_root(oa), access, disposition, options, h, is_open ? arg(4) : arg(6));
         mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
         set_iosb(iosb, r.status, r.information);
         if (r.status != SUCCESS) fs.note_failed_open(name, r.status);
@@ -2507,6 +2451,19 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (hle_fault_in(exec, buf, len, is_read)) return true;
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
+        // The retail kernel's checks (kernel test suite, hard disk files): a
+        // read needs read access; an unbuffered transfer, a sector-multiple
+        // offset and length and an aligned buffer; a read of 0 bytes succeeds
+        // without moving the position.
+        if (const HleFs::Handle* f = fs.get(handle); f && !f->dir && !f->volume && fs.partition_of(*f) >= 0) {
+            if (is_read && !(HleFs::share_access_of(f->access) & 1)) return finish(ACCESS_DENIED, 8);
+            const uint64_t at = off >= 0 ? (uint64_t)off : f->pos;
+            if (f->unbuffered && ((len | at) & 0x1FFu || (buf & HDD_BUFFER_ALIGN))) return finish(INVALID_PARAMETER, 8);
+            if (is_read && !len) {
+                complete_io(iosb, SUCCESS, 0);
+                return finish(SUCCESS, 8);
+            }
+        }
         const uint32_t fsb = exec.ctx.fs_base;
         // An asynchronous read returns STATUS_PENDING and completes (data,
         // status block, event, APC) at `ready` (hle_complete_dvd_reads).
@@ -2574,7 +2531,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 return pend_read(*heap->device_clock);
         if (len && (!buf || !gok(exec, buf, len))) status = INVALID_PARAMETER;
         else status = hle_file_span_io(exec, fs, is_read, handle, buf, len, off, done);
-        complete_io(iosb, status, done);
+        // A read at or past the end fails without writing the status block
+        // (the retail kernel, kernel test suite).
+        complete_io(iosb, status, done, !(is_read && status == END_OF_FILE));
         return finish(status, 8);
     }
 
@@ -3059,6 +3018,7 @@ using namespace xboxkrnl::object_type;   // EVENT_NOTIFICATION, MUTANT, ...
 using xboxkrnl::status::X_STATUS_TIMEOUT;
 using xboxkrnl::status::X_STATUS_INVALID_HANDLE;
 using xboxkrnl::status::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+using xboxkrnl::status::X_STATUS_INVALID_PARAMETER;
 using xboxkrnl::status::X_STATUS_MUTANT_NOT_OWNED;
 // Directory objects (NtCreateDirectoryObject): no dispatcher type.
 constexpr uint8_t OB_DIRECTORY = 0x7F;
@@ -3072,7 +3032,7 @@ inline void ke_initialize_dispatcher_header(Executor& exec, uint32_t obj, uint8_
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(obj, dh::BYTES)) return;
     uint8_t* p = gptr(exec, obj);
-    p[dh::TYPE] = type; p[dh::ABSOLUTE_TIME] = 0; p[dh::SIZE] = size_dw; p[dh::INSERTED] = 0;
+    p[dh::TYPE] = type; p[dh::SIZE] = size_dw;   // Absolute, Inserted stay (the retail kernel, kernel test suite)
     mem.wr32(obj + dh::SIGNAL_STATE, (uint32_t)state);
     mem.wr32(obj + dh::WAIT_LIST_HEAD, obj + dh::WAIT_LIST_HEAD);
     mem.wr32(obj + dh::WAIT_LIST_HEAD + 4, obj + dh::WAIT_LIST_HEAD);
@@ -3104,13 +3064,18 @@ inline void ke_initialize_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     heap.timers.erase(timer);
     if (!timer || !gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) return;
-    memset(pptr(exec, timer), 0, xboxkrnl::ktimer::BYTES);
-    (*pptr(exec, timer)) = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
-    (*pptr(exec, timer + 2)) = xboxkrnl::ktimer::BYTES / 4;
-    const uint32_t wl = timer_va + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD,
-                   le = timer_va + xboxkrnl::ktimer::TIMER_LIST_ENTRY;
-    memcpy(pptr(exec, timer) + 8, &wl, 4);  memcpy(pptr(exec, timer) + 12, &wl, 4);
-    memcpy(pptr(exec, timer) + 0x18, &le, 4); memcpy(pptr(exec, timer) + 0x1C, &le, 4);
+    // Type, Size, Inserted = 0, SignalState 0, the wait list, DueTime and Period
+    // 0; Absolute, TimerListEntry and Dpc stay as they were (the retail
+    // kernel, kernel test suite).
+    uint8_t* t = pptr(exec, timer);
+    t[0] = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
+    t[2] = xboxkrnl::ktimer::BYTES / 4;
+    t[3] = 0;
+    const uint32_t wl = timer_va + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD, zero = 0;
+    memcpy(t + 4, &zero, 4);
+    memcpy(t + 8, &wl, 4);  memcpy(t + 12, &wl, 4);
+    memcpy(t + 0x10, &zero, 4); memcpy(t + 0x14, &zero, 4);   // DueTime
+    memcpy(t + 0x24, &zero, 4);                                // Period
 }
 
 // KeSetTimerEx's work: DueTime < 0 is relative (100 ns), else an absolute
@@ -3684,6 +3649,8 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     case ORD_NtCreateSemaphore: {   // (PHANDLE, POBJECT_ATTRIBUTES, LONG InitialCount, LONG MaximumCount)
         const uint32_t count = arg(2), limit = arg(3);
+        if ((int32_t)limit <= 0 || (int32_t)count < 0 || (int32_t)count > (int32_t)limit)
+            return finish(X_STATUS_INVALID_PARAMETER, 4);
         return create_object(arg(0), arg(1), 20, SEMAPHORE, 4, [&](uint32_t obj) {
             init_header(obj, SEMAPHORE, 5, (int32_t)count);
             mem.wr32(obj + 16, limit);
@@ -3746,11 +3713,12 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         set_sig(obj, 0);
         return finish(0, 1);
     }
-    case ORD_NtReleaseSemaphore: {  // (HANDLE, ULONG ReleaseCount, PULONG PreviousCount)
+    case ORD_NtReleaseSemaphore: {  // (HANDLE, LONG ReleaseCount, PLONG PreviousCount)
+        if ((int32_t)arg(1) <= 0) return finish(X_STATUS_INVALID_PARAMETER, 3);
         uint32_t obj = object_of(arg(0));
         if (!obj) return finish(X_STATUS_INVALID_HANDLE, 3);
         int32_t prev = signal(obj), limit = (int32_t)mem.rd32(obj + 16);
-        if (limit > 0 && prev + (int32_t)arg(1) > limit) return finish(X_STATUS_SEMAPHORE_LIMIT_EXCEEDED, 3);
+        if (prev + (int32_t)arg(1) > limit) return finish(X_STATUS_SEMAPHORE_LIMIT_EXCEEDED, 3);
         set_sig(obj, prev + (int32_t)arg(1));
         mem.wr32(arg(2), (uint32_t)prev);
         heap->sync_progress = true;
@@ -5434,8 +5402,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // the kernel does.  Titles claim fixed regions this way (Halo:
         // 0x345000 bytes at 0x61000 and its map data's 0x1600000 at
         // 0x3A6000): paged memory there moves (XbeHeap::alloc).
-        const uint32_t addr = heap->alloc(size, align, true,
-                                          highest == 0xFFFFFFFFu ? highest : highest + 1, lowest, true);
+        // The page holding HighestAcceptable is acceptable; a Lowest above it
+        // is taken down to it (kernel test suite on the retail kernel).
+        const uint32_t end = highest >= 0xFFFFF000u ? 0xFFFFFFFFu : (highest & ~0xFFFu) + 0x1000u;
+        if (lowest >= end) lowest = end - 0x1000u;
+        const uint32_t addr = heap->alloc(size, align, true, end, lowest, true);
         if (addr) {
             memset(pptr(exec, addr), 0, size);
             heap->set_page_protect(addr, size, protect);
@@ -6124,12 +6095,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // ANSI_STRING: { USHORT Length, USHORT MaxLength, PCHAR Buffer }
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
-        uint16_t len = 0;
+        // The lengths are the string's, cut to 16 bits (the retail kernel,
+        // kernel test suite: 0xFFFF characters give MaximumLength 0).
+        uint32_t n = 0;
         if (src) {
-            while (gin(exec, src + len, 1) && (*gptr(exec, src + len))) ++len;
+            while (gin(exec, src + n, 1) && (*gptr(exec, src + n))) ++n;
         }
         if (gin(exec, dest, 8)) {
-            uint16_t max_len = src ? len + 1 : 0;                  // NULL: an empty string
+            const uint16_t len = (uint16_t)n;
+            const uint16_t max_len = src ? (uint16_t)(n + 1) : 0;   // NULL: an empty string
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
             memcpy(gptr(exec, dest) + 4, &src, 4);
@@ -6174,8 +6148,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ExQueryPoolBlockSize:
         // ULONG ExQueryPoolBlockSize(PVOID)
-        if (const uint32_t size = heap->allocation_size(stack_arg(exec, 0))) exec.ctx.gp[GP_EAX] = size;
-        else exec.ctx.gp[GP_EAX] = 0x1000;  // unknown: a page
+        // The retail kernel's pool block (kernel test suite): 32-byte steps less
+        // the 8-byte header up to 0xFD8 bytes, whole pages above.
+        {
+            const uint32_t p = stack_arg(exec, 0);
+            const auto known = heap->alloc_sizes.find(p);
+            const uint32_t size = known != heap->alloc_sizes.end() ? known->second : heap->allocation_size(p);
+            if (size || known != heap->alloc_sizes.end())
+                exec.ctx.gp[GP_EAX] = size > 0xFD8u ? (size + 0xFFFu) & ~0xFFFu : ((size + 8 + 31) & ~31u) - 8;
+            else exec.ctx.gp[GP_EAX] = 0x1000;  // unknown: a page
+        }
         stdcall_cleanup(exec, 1);
         return true;
 
@@ -6726,11 +6708,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN MmIsAddressValid(PVOID VirtualAddress): RAM, also through
         // the kernel's views of it (0x80000000 and up: the contiguous map,
         // the kernel image), that is mapped (XbeHeap::page_mapped; nothing
-        // below 64 KB), and the devices (0xFD000000 up, mapped 1:1).
+        // below 64 KB), and the devices (0xFD000000 up to the flash's top
+        // megabyte, mapped 1:1; 0xFFF00000 up is not: kernel test suite).
         {
             const uint32_t va = stack_arg(exec, 0);
             const uint32_t pa = hle_ram_pa(exec.ctx, hle_ram_addr(va));
-            exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? 1u
+            exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? (va < 0xFFF00000u ? 1u : 0u)
                                   : va < 0x10000u   ? 0u
                                   : va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE ? (exec.system_page_mapped(va) ? 1u : 0u)
                                   : xe_image_page_mapped(exec, va) == 0 ? 0u
@@ -7685,56 +7668,45 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_XcSHAInit: {
-        // VOID XcSHAInit(PUCHAR SHAContext)  -- 116-byte context
-        uint32_t ctx_ptr = stack_arg(exec, 0);
-        if (gin(exec, ctx_ptr, 116)) {
-            sha1_detail::SHA1_CTX ctx;
-            sha1_detail::sha1_init(&ctx);
-            memset(gptr(exec, ctx_ptr), 0, 116);
-            memcpy(gptr(exec, ctx_ptr), ctx.state, 20);
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
-
-    case ORD_XcSHAUpdate: {
-        // VOID XcSHAUpdate(PUCHAR SHAContext, PUCHAR Data, ULONG DataLen)
-        uint32_t ctx_ptr  = stack_arg(exec, 0);
-        uint32_t data_ptr = stack_arg(exec, 1);
-        uint32_t data_len = stack_arg(exec, 2);
-        if (gin(exec, ctx_ptr, 116)) {
-            sha1_detail::SHA1_CTX ctx;
-            memcpy(ctx.state, gptr(exec, ctx_ptr), 20);
-            memcpy(&ctx.count, gptr(exec, ctx_ptr) + 20, 8);
-            memcpy(ctx.buffer, gptr(exec, ctx_ptr) + 28, 64);
-            if (data_len > 0 && gok(exec, data_ptr, data_len))
-                for_each_span(exec, data_ptr, data_len, [&](uint8_t* p, uint32_t n) {
-                    sha1_detail::sha1_update(&ctx, p, n);
-                    return true;
-                });
-            memcpy(gptr(exec, ctx_ptr), ctx.state, 20);
-            memcpy(gptr(exec, ctx_ptr) + 20, &ctx.count, 8);
-            memcpy(gptr(exec, ctx_ptr) + 28, ctx.buffer, 64);
-        }
-        stdcall_cleanup(exec, 3);
-        return true;
-    }
-
+    // The retail kernel's 0x74-byte SHA context (kernel test suite): 24 bytes it
+    // never writes, the state at 0x18, the byte count (high, low) at 0x2C, the
+    // block buffer at 0x34; XcSHAFinal leaves it initialized again.
+    case ORD_XcSHAInit:
+    case ORD_XcSHAUpdate:
     case ORD_XcSHAFinal: {
-        // VOID XcSHAFinal(PUCHAR SHAContext, PUCHAR Digest)
-        uint32_t ctx_ptr    = stack_arg(exec, 0);
-        uint32_t digest_ptr = stack_arg(exec, 1);
-        if (gin(exec, ctx_ptr, 116) && gin(exec, digest_ptr, 20)) {
+        const uint32_t ctx_ptr = stack_arg(exec, 0);
+        const uint32_t nargs = ordinal == ORD_XcSHAInit ? 1 : ordinal == ORD_XcSHAUpdate ? 3 : 2;
+        if (gin(exec, ctx_ptr, 116)) {
+            uint8_t* g = gptr(exec, ctx_ptr);
             sha1_detail::SHA1_CTX ctx;
-            memcpy(ctx.state, gptr(exec, ctx_ptr), 20);
-            memcpy(&ctx.count, gptr(exec, ctx_ptr) + 20, 8);
-            memcpy(ctx.buffer, gptr(exec, ctx_ptr) + 28, 64);
-            uint8_t digest[20];
-            sha1_detail::sha1_final(&ctx, digest);
-            memcpy(gptr(exec, digest_ptr), digest, 20);
+            uint32_t hi, lo;
+            memcpy(ctx.state, g + 0x18, 20);
+            memcpy(&hi, g + 0x2C, 4);
+            memcpy(&lo, g + 0x30, 4);
+            ctx.count = (uint64_t)hi << 32 | lo;
+            memcpy(ctx.buffer, g + 0x34, 64);
+            if (ordinal == ORD_XcSHAUpdate) {
+                const uint32_t data_ptr = stack_arg(exec, 1), data_len = stack_arg(exec, 2);
+                if (data_len > 0 && gok(exec, data_ptr, data_len))
+                    for_each_span(exec, data_ptr, data_len, [&](uint8_t* p, uint32_t n) {
+                        sha1_detail::sha1_update(&ctx, p, n);
+                        return true;
+                    });
+            } else if (ordinal == ORD_XcSHAFinal) {
+                const uint32_t digest_ptr = stack_arg(exec, 1);
+                uint8_t digest[20];
+                sha1_detail::sha1_final(&ctx, digest);
+                if (gin(exec, digest_ptr, 20)) memcpy(gptr(exec, digest_ptr), digest, 20);
+            }
+            if (ordinal != ORD_XcSHAUpdate) sha1_detail::sha1_init(&ctx);
+            hi = (uint32_t)(ctx.count >> 32);
+            lo = (uint32_t)ctx.count;
+            memcpy(g + 0x18, ctx.state, 20);
+            memcpy(g + 0x2C, &hi, 4);
+            memcpy(g + 0x30, &lo, 4);
+            if (ordinal != ORD_XcSHAInit) memcpy(g + 0x34, ctx.buffer, 64);
         }
-        stdcall_cleanup(exec, 2);
+        stdcall_cleanup(exec, nargs);
         return true;
     }
 
