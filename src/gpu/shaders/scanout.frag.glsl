@@ -95,7 +95,7 @@ uvec3 composite_overlay(uint px, uint py, uvec3 c) {
     // An input larger than the output is cut to it (not scaled).
     vec2 in_dim = min(vec2(in_size & 0xFFFFu, in_size >> 16), floor(vec2(out_size) * scale + 0.5));
     if (in_dim.x < 1.0 || in_dim.y < 1.0 || pitch == 0u) return fb;
-    vec2 in_pos = vec2(float(point_in & 0x7FFFu) / 16.0, float(point_in >> 17) / 8.0);
+    vec2 in_pos = vec2(float(NV_GET(point_in, NV_PVIDEO_POINT_IN_S)) / 16.0, float(NV_GET(point_in, NV_PVIDEO_POINT_IN_T)) / 8.0);
     // Bilinear between the input pixel centres.
     vec2 src = in_pos + (vec2(px, py) + 0.5 - vec2(out_pos)) * scale - 0.5;
     vec2 i0 = floor(src), f = src - i0;

@@ -46,9 +46,9 @@ uint clear_base() { return clear_slot == 0u ? CTL_CLEAR : CTL_CLEAR_LIST + (clea
 // Byte address of surface pixel (x, y): pitch-linear, or swizzled (bits of
 // x and y interleaved, x first, over the log2 dimensions in the format).
 uint pixel_address(uint base, uint pitch, uint format, uint x, uint y, uint bpp) {
-    if (((format >> 8) & 0xFu) != 2u)
+    if (!NV_IS(format, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE))
         return base + y * pitch + x * bpp;
-    uint lw = (format >> 16) & 0xFFu, lh = (format >> 24) & 0xFFu;
+    uint lw = NV_GET(format, NV097_SET_SURFACE_FORMAT_WIDTH), lh = NV_GET(format, NV097_SET_SURFACE_FORMAT_HEIGHT);
     uint off = 0u, bit = 0u;
     for (uint i = 0u; i < 12u; i++) {
         if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }

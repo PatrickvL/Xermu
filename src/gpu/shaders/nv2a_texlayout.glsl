@@ -10,6 +10,7 @@
 // ===================== Formats =============================================
 // NV097_SET_TEXTURE_FORMAT's fields and the linear formats: nv2a_texfmt.glsl
 // (shared with the push buffer parser).
+#include "nv2a_regs.h"
 #include "nv2a_texfmt.glsl"
 bool nv_fmt_dxt(uint cf) { return cf < 16u && ((0xD000u >> cf) & 1u) != 0u; }   // 0x0C 0x0E 0x0F
 bool nv_fmt_yuv(uint cf) { return (cf | 1u) == 0x25u; }                         // 0x24 0x25
@@ -145,24 +146,26 @@ NvTex nv_tex_format(uint cf) {
     return t;
 }
 NvTex nv_tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
-    NvTex t = nv_tex_format((fmt >> 8) & 0xFFu);
+    NvTex t = nv_tex_format(NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR));
     t.base = offset;
-    t.dims = (fmt >> 4) & 0xFu;
-    t.cube = (fmt & 4u) != 0u;
-    t.levels = t.lin ? 1u : ((fmt >> 16) & 0xFu) > 1u ? (fmt >> 16) & 0xFu : 1u;
-    t.pitch = ctl1 >> 16;
+    t.dims = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY);
+    t.cube = NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE);
+    uint levels = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS);
+    t.levels = t.lin ? 1u : levels > 1u ? levels : 1u;
+    t.pitch = NV_GET(ctl1, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH);
     t.palette = palette & ~63u;
     // (Cube maps too: each face is stored bordered, its image at texel
     // offset 4; golden: Texture_border Cube_BorderTex_SZ_*.)
-    t.border = (fmt & 8u) == 0u && !t.lin;
+    t.border = (fmt & NV_PLACE(NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE)) == 0u && !t.lin;
     if (t.lin) {
-        t.sx = (rect >> 16) > 1u ? rect >> 16 : 1u;
-        t.sy = (rect & 0xFFFFu) > 1u ? rect & 0xFFFFu : 1u;
+        uint w = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH), h = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
+        t.sx = w > 1u ? w : 1u;
+        t.sy = h > 1u ? h : 1u;
         t.sz = 1u;
     } else {
-        t.sx = 1u << ((fmt >> 20) & 0xFu);
-        t.sy = 1u << ((fmt >> 24) & 0xFu);
-        t.sz = t.dims == 3u ? 1u << (fmt >> 28) : 1u;
+        t.sx = 1u << NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U);
+        t.sy = 1u << NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V);
+        t.sz = t.dims == 3u ? 1u << NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P) : 1u;
     }
     return t;
 }

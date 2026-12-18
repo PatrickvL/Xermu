@@ -88,6 +88,10 @@
 #define NV_PGRAPH_SURFACE_WRITE_3D                  6:4
 #define NV_PGRAPH_SURFACE_MODULO_3D                 10:8
 
+// --- PVIDEO registers' fields ------------------------------------------------
+#define NV_PVIDEO_POINT_IN_S                         14:0   // 12.4 fixed point
+#define NV_PVIDEO_POINT_IN_T                         31:17   // 12.3 fixed point
+
 // --- 2D class methods, by class (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
 #define NV012_SET_BETA                               0x0300u
 #define NV012_SET_BETA_VALUE                         30:23   // 1.31 fixed point, top 8 bits
@@ -169,6 +173,9 @@
 #define NV097_SET_SURFACE_FORMAT_TYPE_PITCH            1u
 #define NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE          2u
 #define NV097_SET_SURFACE_FORMAT_ANTI_ALIASING         15:12
+#define NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_1 0u
+#define NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2 1u
+#define NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 2u
 #define NV097_SET_SURFACE_FORMAT_WIDTH                 23:16
 #define NV097_SET_SURFACE_FORMAT_HEIGHT                31:24
 #define NV097_SET_SURFACE_PITCH                        0x020Cu

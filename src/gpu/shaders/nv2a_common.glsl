@@ -329,8 +329,8 @@ CONST uint EXT_INDEX_MAX      = 65;   // vertex index (MIN > MAX: none)
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
-    uint z = (surface_format >> 4) & 0xFu;
-    return z == 1u || z == 2u ? z : 0u;
+    uint z = NV_GET(surface_format, NV097_SET_SURFACE_FORMAT_ZETA);
+    return z == NV097_SET_SURFACE_FORMAT_ZETA_Z16 || z == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8 ? z : 0u;
 }
 
 // Bytes per pixel of a colour surface format (SET_SURFACE_FORMAT [3:0]):
@@ -354,8 +354,8 @@ bool surface_drawn_flag(uint fmt) {
 // samples per pixel; the clip / clear rectangles and the rasterized
 // positions scale by these factors.
 uvec2 aa_factor(uint surface_format) {
-    uint aa = (surface_format >> 12) & 0xFu;
-    return aa == 1u ? uvec2(2u, 1u) : aa == 2u ? uvec2(2u, 2u) : uvec2(1u);
+    uint aa = NV_GET(surface_format, NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+    return aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2 ? uvec2(2u, 1u) : aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? uvec2(2u, 2u) : uvec2(1u);
 }
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
