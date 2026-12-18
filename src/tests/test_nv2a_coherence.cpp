@@ -9,7 +9,9 @@
 #include <cstring>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -205,6 +207,104 @@ void test_gpu_write_guards() {
           "a code page among them: refused");
 }
 
+// Owned guards (Executor::GPU_OWNED): pages whose newer data the GPU keeps.
+// An access from any thread asks the owner (a service thread here, as the
+// render thread) for the write-back, which guards the page with its
+// serial; the access waits for that serial, then runs.  Lifts keep owned
+// pages; a page owned again after its write-back asks again.
+void test_gpu_owned_guards() {
+    std::printf("Executor: owned pages are written back before any access\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct Owner {
+        Executor* exec = nullptr;
+        std::vector<uint8_t>* bits = nullptr;
+        std::atomic<uint64_t> done{0}, next{10};
+        std::atomic<int> waits{0}, writebacks{0};
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<uint32_t> asked;   // (under m)
+        uint64_t served = 0, epoch = 0;
+        bool stop = false;
+        static void wait(void* u, uint64_t serial) {
+            auto* o = static_cast<Owner*>(u);
+            o->waits.fetch_add(1);
+            if (o->done.load() < serial) o->done.store(serial);
+        }
+        // Any thread: queue the page, wake the service thread, wait for it.
+        static void writeback(void* u, uint32_t pa) {
+            auto* o = static_cast<Owner*>(u);
+            std::unique_lock<std::mutex> lock(o->m);
+            o->asked.push_back(pa);
+            const uint64_t mine = ++o->epoch;
+            o->cv.notify_all();
+            o->cv.wait(lock, [&] { return o->served >= mine; });
+        }
+        // The service thread: the "write-back" of the asked pages = their
+        // guard with a new serial (the GPU's copy is RAM's already here).
+        void service() {
+            std::unique_lock<std::mutex> lock(m);
+            for (;;) {
+                cv.wait(lock, [&] { return stop || served < epoch; });
+                if (stop && served == epoch) return;
+                const uint64_t upto = epoch;
+                std::fill(bits->begin(), bits->end(), 0);
+                for (uint32_t pa : asked) (*bits)[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7));
+                asked.clear();
+                writebacks.fetch_add(1);
+                exec->guard_gpu_writes(bits->data(), exec->ram_size >> 12, next.fetch_add(1));
+                served = upto;
+                cv.notify_all();
+            }
+        }
+    } own;
+    std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0), sbits = bits;
+    own.exec = exec.get();
+    own.bits = &sbits;
+    exec->gpu_guard_wait = &Owner::wait;
+    exec->gpu_guard_user = &own;
+    auto guard = [&](std::initializer_list<uint32_t> pas, uint64_t serial) {
+        std::fill(bits.begin(), bits.end(), 0);
+        for (uint32_t pa : pas) bits[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7));
+        return exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, serial);
+    };
+    check(!guard({0x500000u}, Executor::GPU_OWNED) && !exec->gpu_write_guarded(0x500000u),
+          "no write-back hook: owning refused");
+    exec->gpu_owned_writeback = &Owner::writeback;
+    std::thread service([&] { own.service(); });
+    std::memcpy(exec->phys + 0x500010u, "\x77\x77\x77\x77", 4);
+    std::memcpy(exec->phys + 0x502010u, "\x88\x88\x88\x88", 4);
+    check(guard({0x500000u, 0x501000u, 0x502000u}, Executor::GPU_OWNED) && guard({0x504000u}, 3), "owned and guarded");
+    uint32_t v = 0;
+    std::memcpy(&v, exec->phys + 0x504000u, 4);   // (lifts every guard done by serial 3)
+    check(own.writebacks == 0 && exec->gpu_write_guarded(0x500000u) && exec->gpu_write_guarded(0x502000u),
+          "a lift keeps the owned pages");
+    std::memcpy(&v, exec->phys + 0x500010u, 4);
+    check(v == 0x77777777u && own.writebacks == 1 && !exec->gpu_write_guarded(0x500000u) &&
+          exec->gpu_write_guarded(0x501000u), "a read asks for the write-back of its page, waits, reads");
+    uint32_t a = 0, b = 0;
+    std::thread t1([&] { uint32_t w; std::memcpy(&w, exec->phys + 0x502010u, 4); a = w; });
+    std::thread t2([&] { std::memcpy(exec->phys + 0x501010u, "\x99\x99\x99\x99", 4); b = 1; });
+    t1.join(); t2.join();
+    std::memcpy(&v, exec->phys + 0x501010u, 4);
+    check(a == 0x88888888u && b == 1 && v == 0x99999999u && exec->gpu_guards_.load() == 0,
+          "two threads (a read, a write) at once: both written back, both run");
+    // Owned again after the write-back: asks again.
+    const int wb = own.writebacks;
+    check(guard({0x500000u}, Executor::GPU_OWNED), "owned again");
+    exec->prepare_host_read(0x500000u, 4);
+    check(own.writebacks == wb + 1 && !exec->gpu_write_guarded(0x500000u), "a host read (prepare_host_read) asks too");
+    {
+        std::lock_guard<std::mutex> lock(own.m);
+        own.stop = true;
+    }
+    own.cv.notify_all();
+    service.join();
+}
+
 // The pages a deferred render reads (Executor::note_gpu_reads): a store
 // there, after the flush, waits for that render's serial only; a store into
 // another watched page waits for no GPU work; an unknown page for all.
@@ -316,6 +416,7 @@ int main() {
     test_watch_sources();
     test_executor_flush();
     test_gpu_write_guards();
+    test_gpu_owned_guards();
     test_gpu_read_serials();
     test_ram_copy_changed();
     test_write_back_changed();

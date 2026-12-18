@@ -1124,6 +1124,18 @@ struct Executor {
             if (gpu_write_guarded(p)) gpu_guard_fault(p);
     }
     void (*gpu_guard_wait)(void* user, uint64_t serial) = nullptr;   // any thread
+    // A guard with no GPU work yet: GPU_OWNED (guard_gpu_writes with it).
+    // The pages hold an older copy of data the GPU keeps (a render target
+    // not written back yet).  An access asks the owner for the write-back
+    // (gpu_owned_writeback, any thread), which returns once the owner has
+    // guarded the page with that work's serial (or lifted it); the access
+    // then waits for that serial as for any guard.  The owner must never
+    // access such a page itself.  A lift (lift_gpu_guards) keeps them.
+    static constexpr uint64_t GPU_OWNED = ~uint64_t(0);
+    void (*gpu_owned_writeback)(void* user, uint32_t pa) = nullptr;   // (gpu_guard_user)
+    // Guest RAM [pa, pa + size) is about to be read through something that
+    // cannot take the fault (a host system call): guarded pages first.
+    void prepare_host_read(uint32_t pa, uint32_t size) { gpu_guard_range(pa, size); }
     void* gpu_guard_user = nullptr;
     std::atomic<uint64_t> ram_gpu_guard_[MAX_GUEST_RAM_SIZE / 4096] = {};
     // The pages a render left in flight reads (the NV2A renderer's

@@ -314,7 +314,7 @@ template <class F> static bool each_page_bit(const uint8_t* bits, uint32_t pages
 }
 
 bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t serial) {
-    if (vwin_on() || !gpu_guard_wait || !serial) return false;
+    if (vwin_on() || !gpu_guard_wait || !serial || (serial == GPU_OWNED && !gpu_owned_writeback)) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     if (!each_page_bit(bits, pages, [&](uint32_t n) { return !is_code_page(n << 12); })) return false;
@@ -366,11 +366,17 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
     if (!s) return false;
     gpu_guard_faults.fetch_add(1, std::memory_order_relaxed);
     for (;;) {
+        if (s == GPU_OWNED) {                  // (the owner writes it back first)
+            gpu_owned_writeback(gpu_guard_user, n << 12);
+            s = ram_gpu_guard_[n].load(std::memory_order_acquire);
+            if (!s) return true;
+            continue;
+        }
         gpu_guard_wait(gpu_guard_user, s);
         std::lock_guard<std::mutex> lock(ram_watch_mutex_);
         const uint64_t now = ram_gpu_guard_[n].load(std::memory_order_acquire);
         if (!now) return true;                 // (lifted by another thread meanwhile)
-        if (now > s) { s = now; continue; }    // guarded again for later work
+        if (now != s) { s = now; continue; }   // guarded again (later work, or owned)
         lift_gpu_guards(s);
         return true;
     }
