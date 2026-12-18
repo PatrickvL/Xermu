@@ -75,21 +75,6 @@ int main() {
         check("colour8 k/4096", c.nv_colour8(static_cast<float>(k) / 4096.0f), want);
     }
     for (int k = 0; k < 256; ++k) check("colour8 k/255", c.nv_colour8(static_cast<float>(k) / 255.0f), static_cast<float>(k));
-    // nv_rcp_rz: 1 / q rounded toward zero, against the double quotient.
-    {
-        uint32_t seed = 12345u, wrong = 0;
-        for (int k = 0; k < 200000; ++k) {
-            seed = seed * 1664525u + 1013904223u;
-            const float q = (k < 1000) ? static_cast<float>(k + 1) : std::ldexp(1.0f + static_cast<float>(seed >> 9) / 8388608.0f, static_cast<int>(seed % 40u) - 20) * ((seed & 1u) ? -1.0f : 1.0f);
-            const double exact = 1.0 / static_cast<double>(q);
-            float want = static_cast<float>(exact);                       // nearest
-            if (std::fabs(static_cast<double>(want)) > std::fabs(exact)) want = std::nextafter(want, 0.0f);
-            if (c.nv_rcp_rz(q) != want) ++wrong;
-        }
-        check("rcp_rz mismatches", static_cast<float>(wrong), 0.0f);
-        // tx_shadow: r = 3000, q = 3 -> 999.99994 (floored 999)
-        check("3000 * rcp_rz(3) < 1000", 3000.0f * c.nv_rcp_rz(3.0f) < 1000.0f ? 1.0f : 0.0f, 1.0f);
-    }
     // nv_mul_rz: a b rounded toward zero, against the double product (exact for fp32 inputs).
     {
         uint32_t seed = 777u, wrong = 0;
@@ -104,9 +89,6 @@ int main() {
             if (c.nv_mul_rz(a, b) != want) ++wrong;
         }
         check("mul_rz mismatches", static_cast<float>(wrong), 0.0f);
-        // Texgen_normal_map ShiftHMinus: t = q / q reads just below 1.
-        static const float qs[4] = {0.3f, 0.37f, 0.4999f, 3.0f};
-        for (float q : qs) check("q * rcp_rz(q) < 1", c.nv_mul_rz(q, c.nv_rcp_rz(q)) < 1.0f ? 1.0f : 0.0f, 1.0f);
     }
     // Logic ops (probe px_r16): source 33CCCCCC over 0FAAAAAA on A8R8G8B8,
     // CE79 over A514 on R5G6B5, ops 1500-150F.

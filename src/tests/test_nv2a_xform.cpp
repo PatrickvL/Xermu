@@ -464,6 +464,28 @@ int main() {
             if (got != c.want) { std::printf("FAIL rsq %08X: %08X, want %08X\n", c.in, got, c.want); g_fail++; }
         }
     }
+    // The texture unit's s / q (nv2a_draw.frag.glsl): s times hw_rcp1(q), the product rounded toward zero.
+    // Hardware, Texture_projective_2D ExplicitQ_UnitRatio (256 texels, wrap): coordinates around a whole ratio
+    // read texel 0 or the last texel.
+    {
+        Xform x = make();
+        struct Case { uint s, q; bool texel0; };
+        const Case div[] = {
+            {0x3E800000u, 0x3E800000u, true},  {0x3E800001u, 0x3E800001u, false}, {0x3E800002u, 0x3E800001u, true},
+            {0x3EEDB6DCu, 0x3EEDB6DBu, false}, {0x3EEDB6DDu, 0x3EEDB6DBu, true},  {0xBEAAAAABu, 0xBEAAAAABu, false},
+            {0x3ECEFF22u, 0xBD89FF6Bu, true},  {0x3ECEFF25u, 0xBD89FF6Bu, false},  // N -6: +1.39, +4.17 ulps past
+            {0xBEC80A14u, 0x3D649DCCu, true},  {0xBEC80A16u, 0x3D649DCCu, false},  // N -7: +1.68, +3.92
+            {0x3EAB2303u, 0xBC981F1Eu, true},  {0x3EAB2307u, 0xBC981F1Eu, false},  // N -18: +1.05, +4.42
+            {0xBEDD4CBAu, 0x3C64703Du, true},                                      // N -31: 1.23 before
+        };
+        for (const Case& c : div) {
+            const double p = static_cast<double>(uintBitsToFloat(c.s)) * static_cast<double>(x.hw_rcp1(uintBitsToFloat(c.q)));
+            float r = static_cast<float>(p);
+            if (std::fabs(static_cast<double>(r)) > std::fabs(p)) r = std::nextafter(r, 0.0f);
+            const double u = std::floor(static_cast<double>(r) * 256.0);
+            if ((u - 256.0 * std::floor(u / 256.0) == 0.0) != c.texel0) { std::printf("FAIL s/q %08X / %08X\n", c.s, c.q); g_fail++; }
+        }
+    }
     // The composites the fixed function shares with the programs' units: a / b is a times RCP(b) (a
     // quotient below 2^-126 is 0: Lighting_spotlight AttenSpotScale_Finite), a b + c, and a vector
     // times a factor (0 times infinity is 0).

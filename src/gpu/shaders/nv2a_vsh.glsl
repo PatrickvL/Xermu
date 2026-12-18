@@ -19,47 +19,8 @@ int a0;
 float canon_nan(float v) { return (floatBitsToUint(v) & 0x7FFFFFFFu) > 0x7F800000u ? uintBitsToFloat(0x7FFFFFFFu) : v; }
 vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v.z), canon_nan(v.w)); }
 
-// The reciprocal and reciprocal square root as the NV2A computes them, with
-// the cases spelt out rather than left to the host's or the GPU's division
-// (the RCP / RSQ records of abaire/nv2a_vsh_cpu's exceptional-value tests):
-// a denormal operand counts as zero of its sign, 1/±0 is ±inf, 1/±inf is ±0
-// and a denormal result flushes to zero of its sign.  NaN operands reach the
-// NaN canonicalisation after the switch.
-//
-// A power of two gives the exact result.  Otherwise the result is two
-// Newton-Raphson steps from a 7-bit estimate, each computed exactly and then
-// truncated: y0 (2 - x y0) for RCP and y0 (3 - x y0^2) / 2 for RSQ, the first
-// step kept to 13 bits and the second to 24.  The estimate is picked by the
-// top 6 fraction bits (and for RSQ the exponent's parity): the reciprocal
-// (square root) of that interval's midpoint, rounded to 7 bits and at most
-// 127/128.  Both steps land below the exact value, so the results are mostly
-// one ulp below the exact value truncated (RCP(1 + 2^-23) = 0x3F7FFFFD).
-//
-// This structure is fitted, not a documented design: it reproduces every
-// RCP, RCC and RSQ value of nxdk_low_level_nv2a_tests' vsh rounding probes
-// and of the ILU tables of the Emusyne hardware research (raddad772).
-//
-// The mantissa m (24 bits, x = m 2^-23 in [1, 2)), the estimate q 2^-7:
-// t = floor(q (2^31 - m q) / 2^24) is the first step's 2^13 y, e = 2^36 - m t
-// (>= 0, < 2^26), and the second step's 2^24 y = t 2^11 + floor(t e / 2^25).
-uint hw_rcp_mant(uint m) {
-    uint q = (32768u / (129u + ((m >> 16) & 0x7Eu)) + 1u) >> 1;   // 128 / the midpoint, to nearest
-    uint d = 0x80000000u - m * q;
-    uint t = (q * (d >> 7) + ((q * (d & 0x7Fu)) >> 7)) >> 17;
-    uint e = 0u - m * t;                            // 2^36 - m t (mod 2^32)
-    // t e / 2^25 as (t eh 2^12 + t el) / 2^25, eh and el e's halves.
-    return (t << 11) + ((t * (e >> 12) + ((t * (e & 0xFFFu)) >> 12)) >> 13);
-}
-float hw_rcp1(float x) {
-    uint b = floatBitsToUint(x), ab = b & 0x7FFFFFFFu, s = b & 0x80000000u;
-    if (ab < 0x00800000u) return uintBitsToFloat(s | 0x7F800000u);                 // ±0, denormal
-    if (ab == 0x7F800000u) return uintBitsToFloat(s);                               // ±inf
-    if (ab > 0x7F800000u) return x;                                                 // NaN (canonicalised later)
-    uint e = ab >> 23, f = ab & 0x7FFFFFu;
-    int re = (f == 0u ? 254 : 253) - int(e);                                        // the result's biased exponent
-    if (re <= 0) return uintBitsToFloat(s);                                         // denormal result
-    return uintBitsToFloat(s | (uint(re) << 23) | (f == 0u ? 0u : hw_rcp_mant(f | 0x800000u) & 0x7FFFFFu));
-}
+// RCP: hw_rcp1() (nv2a_common.glsl, shared with the texture unit); RSQ
+// follows the same structure.
 // m 2^-23 in [1, 4) (an odd exponent's mantissa doubled), c / 128 its
 // interval's midpoint.  The estimate q 2^-7 is 1 / sqrt(c / 128) to nearest:
 // the largest q with (2 q - 1)^2 c <= 2^23, which stays within 64..127.

@@ -85,30 +85,6 @@ uint nv_logic_op(uint n, uint s, uint d, uint bits) {
     return (r << sh) | (r >> (bits - sh));
 }
 
-// 1 / q rounded toward zero (fp32): the largest |x| with |x q| <= 1.  The
-// shadow reference is r times it, so r = 3000, q = 3 gives 999.99994,
-// floored 999, not 1000 (Emusyne hardware research, raddad772: probe
-// tx_shadow "1000 by 1/16 q 3": EQUAL passes from 1000 + 1/16 to 1001).
-// In integers: |q| = m 2^(e - 150) (m its 24-bit significand, e its biased
-// exponent), so 1 / |q| = (2^47 / m) 2^(103 - e), and floor(2^47 / m) is
-// the result's significand (24 bits; 2^24 for m = 2^23, the carry going
-// into the exponent).  (The division is only within a few ulps on Vulkan:
-// it only estimates the quotient, 8 below, and the remainder 2^47 - n m,
-// under 2^28 and so exact modulo 2^32, gives the rest: any estimate from 7
-// under to 8 over gives the same result.)
-float nv_rcp_rz(float q) {
-    float aq = abs(q);
-    if (!(aq >= 1.0e-30f && aq <= 1.0e30f)) return 1.0f / q;       // (0, NaN too)
-    uint  b = floatBitsToUint(aq), m = (b & 0x7FFFFFu) | 0x800000u;
-    uint  n = uint(140737488355328.0f / float(m)) - 8u;            // 2^47 / m
-    uint  rem = 0u - n * m;                                        // 2^47 - n m
-    if (rem >= 8u * m) { rem -= 8u * m; n += 8u; }
-    if (rem >= 4u * m) { rem -= 4u * m; n += 4u; }
-    if (rem >= 2u * m) { rem -= 2u * m; n += 2u; }
-    if (rem >= m) n += 1u;
-    return uintBitsToFloat((floatBitsToUint(q) & 0x80000000u) | (((253u - (b >> 23)) << 23) + (n - 0x800000u)));
-}
-
 // a times b rounded toward zero (fp32).  The product rounded to nearest, p,
 // is stepped one ulp toward zero when that rounding went up: when p's
 // significand, shifted to the exact product's scale (k = 23..25 bits),

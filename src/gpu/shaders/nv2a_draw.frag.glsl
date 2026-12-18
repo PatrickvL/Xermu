@@ -590,9 +590,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         zero_dir = all(equal(tc.xyz, vec3(0.0)));
     } else {
         uvw = tc.xyz;
-        // The divide is a multiply by 1 / q, both rounded toward zero: s = q
-        // reads just below 1, the texture's last row or column under wrap
-        // (Texgen_normal_map ShiftHMinus / ShiftVMinus: t = 0.5 ny / 0.5 ny).
+        // The divide is s times RCP(q), the vertex unit's reciprocal
+        // (hw_rcp1), the product rounded toward zero: s = q reads just below
+        // 1, the texture's last row or column under wrap, except for a power
+        // of two q (hardware, Texture_projective_2D ExplicitQ_UnitRatio; the
+        // exactly rounded 1 / q misses its q BD89FF6B and 3D649DCC rows).
         // q = 0: s / q is a huge value of s's sign, 0 for s = 0. Clamped it
         // reads an edge (Texgen_with_texture_matrix ObjectLinear_Arbitrary:
         // four quadrants by the signs of s and t); wrapped, a huge float is
@@ -600,7 +602,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         if (tc.w != 1.0) {
             if (tc.w == 0.0) uvw = sign(tc.xyz) * 1.2676506e30; // 2^100
             else {
-                float rq = nv_rcp_rz(tc.w);
+                float rq = hw_rcp1(tc.w);
                 uvw = vec3(nv_mul_rz(tc.x, rq), nv_mul_rz(tc.y, rq), nv_mul_rz(tc.z, rq));
             }
         }
@@ -615,12 +617,12 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
-    // r / q is r times 1 / q rounded toward zero (nv_rcp_rz): computed for
+    // r / q is r times RCP(q) (hw_rcp1, as s / q above): computed for
     // PROJECT3D only, the one mode that takes it (and not in a shader without
     // depth textures, where nothing reads the reference).
     g_tex.shadow_r = 0.0;
     if (TK_HAS_DEPTH && mode == 2u) {
-        float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * nv_rcp_rz(tc.w) : tc.z;
+        float rq = tc.w != 0.0 && tc.w != 1.0 ? tc.z * hw_rcp1(tc.w) : tc.z;
         g_tex.shadow_r = clamp(rq, 0.0, dmax);
     }
     // Outside a depth map the border colour's low 24 (Z24) or 16 (Z16) bits
