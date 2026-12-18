@@ -271,6 +271,31 @@ static Trace* find_trace(Executor& exec, const uint8_t* rip) {
     return exec.trace_at(rip);
 }
 
+// A write watch's report of the store at `rip` into `pa` (cold: armed
+// watched pages only).  A store from a C helper called by JIT code is
+// attributed to the JIT code's instruction, with ctx.gp for its registers.
+static Executor::WatchSite watch_site(Executor& exec, const HostRegs& regs, uint32_t pa) {
+    Executor::WatchSite site;
+    const uint8_t* rip = (const uint8_t*)(uintptr_t)regs.rip;
+    if (exec.cc.contains(rip)) {
+        const uint8_t* at = trace_site(exec, rip);
+        if (const Trace* t = at ? find_trace(exec, at) : nullptr) site.eip = t->guest_eip_at(at);
+        site.size = store_bytes(regs.rip, pa);
+        for (int i = 0; i < 8; ++i) site.gp[i] = uint32_t(regs.gpr[i]);
+        site.gp[GP_ESP] = exec.ctx.gp[GP_ESP];
+        return site;
+    }
+    if (const uint64_t rsp = exec.ctx.jit_call_rsp) {
+        const uint8_t* ret;
+        std::memcpy(&ret, reinterpret_cast<const void*>(rsp - 8), sizeof ret);
+        if (exec.cc.contains(ret))
+            if (const Trace* t = find_trace(exec, ret)) site.eip = t->guest_eip_at(ret - 1);
+        std::memcpy(site.gp, exec.ctx.gp, sizeof site.gp);
+        site.helper = true;
+    }
+    return site;
+}
+
 static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs);
 
 // XERMU_CPU_STATS: the time spent here (the causes are counted inside).
@@ -577,7 +602,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         if (store_probe && ram_watch && !flush_rerun) exec->ram_store_probe(exec->ram_store_probe_user, ram_pa);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
-        if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa)) {
+        if (ram_pa != ~0u && exec->watch_armed(ram_pa) &&
+            exec->watched_page_written(ram_pa, watch_site(*exec, regs, ram_pa)) && !exec->is_code_page(ram_pa)) {
             count(CpuStats::FAULT_WATCH);
             return Result::resume;
         }

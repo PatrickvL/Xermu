@@ -19,7 +19,7 @@ constexpr uint32_t OVERLAY_RAM = 0x00200000u;
 
 std::vector<uint32_t> g_watched;  // physical addresses of the stores reported
 
-void on_watch(Executor&, uint32_t pa, void*) { g_watched.push_back(pa); }
+void on_watch(Executor&, uint32_t pa, const Executor::WatchSite&, void*) { g_watched.push_back(pa); }
 
 bool check(bool ok, const char* what) {
     if (!ok) std::printf("    FAIL: %s\n", what);

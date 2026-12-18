@@ -130,7 +130,7 @@ struct KernelPatchLog {
 };
 inline KernelPatchLog g_kernel_patch_log;
 
-inline void on_kernel_patch(Executor&, uint32_t pa, void*) {
+inline void on_kernel_patch(Executor&, uint32_t pa, const Executor::WatchSite&, void*) {
     if (!KIMAGE_PA || pa - KIMAGE_PA >= KIMAGE_USED) return;
     const uint32_t off = pa - KIMAGE_PA, va = KIMAGE_VA + off;
     KernelPatchLog& seen = g_kernel_patch_log;

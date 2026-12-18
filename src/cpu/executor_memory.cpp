@@ -170,9 +170,12 @@ bool Executor::process_pending_code_writes() {
     for (uint32_t page : rearm)
         for (int i = 0; i < watch_count_.load(std::memory_order_acquire); ++i)
             if (watches_[i].page == page) {
-                std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-                watches_[i].armed.store(true, std::memory_order_release);
-                protect_views(page, false);
+                {
+                    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+                    watches_[i].armed.store(true, std::memory_order_release);
+                    protect_views(page, false);
+                }
+                if (on_watch_rearmed) on_watch_rearmed(*this, page, watch_user);
             }
     if (!translation_reset_requested_) return false;
     translation_reset_requested_ = false;
@@ -687,7 +690,7 @@ bool Executor::watch_armed(uint32_t page) const {
     return false;
 }
 
-bool Executor::watched_page_written(uint32_t pa) {
+bool Executor::watched_page_written(uint32_t pa, const WatchSite& site) {
     const uint32_t page = pa & GUEST_PAGE_MASK;
     const int n = watch_count_.load(std::memory_order_acquire);
     int i = 0;
@@ -700,7 +703,7 @@ bool Executor::watched_page_written(uint32_t pa) {
         pending_rearm_.push_back(page);
         pending_code_writes_.store(true, std::memory_order_release);
     }
-    if (on_watched_write) on_watched_write(*this, pa, watch_user);
+    if (on_watched_write) on_watched_write(*this, pa, site, watch_user);
     return true;
 }
 

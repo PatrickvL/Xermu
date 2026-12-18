@@ -56,7 +56,7 @@ struct TraceBuilder {
     bool     end_after_store = false;
 
     // Hooked guest addresses (Executor::hooks_): a trace never continues
-    // into one.
+    // into one, by a followed jump or by falling through.
     const std::unordered_set<uint32_t>* hooks = nullptr;
 
     // Paged fastmem: guest instructions whose accesses go through the soft

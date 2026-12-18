@@ -717,7 +717,8 @@ struct Executor {
 
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the
-    // guest state (typically emulating the function, including its return).
+    // guest state (typically emulating the function, including its return),
+    // or sets hook_bypass_ to run the guest code there (a breakpoint).
     // Traces are never linked, cached or continued into a hooked address.
     using HookFn = void(*)(Executor& exec, uint32_t eip, void* user);
     HookFn   on_hook   = nullptr;
@@ -914,15 +915,30 @@ struct Executor {
     // the watch is armed again at the next trace boundary, so later stores
     // are reported too.  A watched page may also hold code: SMC detection
     // works as before.  At most MAX_WATCHED_PAGES pages.
-    using WatchFn = void(*)(Executor& exec, uint32_t pa, void* user);
+    // The store, as far as the fault shows it: the guest EIP of the storing
+    // instruction (~0u: not from translated code, e.g. a device thread), its
+    // size in bytes (0: unknown), and the guest GP registers (host registers
+    // in translated code; ctx.gp, possibly stale, for a store a C helper
+    // made, `helper`).  The store has not happened yet.
+    struct WatchSite {
+        uint32_t eip  = ~0u;
+        uint32_t size = 0;
+        uint32_t gp[8] = {};
+        bool     helper = false;
+    };
+    using WatchFn = void(*)(Executor& exec, uint32_t pa, const WatchSite& site, void* user);
     WatchFn on_watched_write = nullptr;
     void*   watch_user       = nullptr;
+    // Called when a reported page's watch is armed again (at the trace
+    // boundary after the store, which has happened by then).  Optional.
+    using RearmFn = void(*)(Executor& exec, uint32_t page, void* user);
+    RearmFn on_watch_rearmed = nullptr;
     bool watch_page(uint32_t pa);         // false: not RAM, or no room left
     void unwatch_all();
     // Fault handler: a store hit page `pa`.  Returns false if the page is
     // not watched (or the watch is not armed); otherwise reports the store
     // and lifts the watch's write protection (not a code page's).
-    bool watched_page_written(uint32_t pa);
+    bool watched_page_written(uint32_t pa, const WatchSite& site);
     bool watch_armed(uint32_t page) const;
     static constexpr int MAX_WATCHED_PAGES = 16;
     struct Watch {

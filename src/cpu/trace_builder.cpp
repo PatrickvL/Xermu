@@ -189,6 +189,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     // the emit pass reuses; decoded_[MAX_INSN_COUNT]: the emit pass's own.
     if (!decoded_) decoded_.reset(new DecodedInsn[MAX_INSN_COUNT + 1]);
 
+    // A trace ends before a hooked address (the run loop's hook check sees
+    // it at the trace boundary); without hooks, the code is unchanged.
+    const bool split_at_hooks = hooks && !hooks->empty();
     {
         const uint8_t* scan_pc       = code;
         uint32_t       scan_off      = 0;  // offset into code buffer
@@ -198,6 +201,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         for (size_t i = 0; i < MAX_INSN_COUNT && i < max_insns; ++i) {
             if (scan_off >= code_len) break;
+            if (split_at_hooks && scan_guest_pc != guest_eip && hooks->count(scan_guest_pc)) break;
 
             DecodedInsn&             d    = decoded_[n_insns];   // n_insns == i
             ZydisDecodedInstruction& insn = d.insn;
@@ -367,7 +371,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             break;
         }
 
-        if (emit_off >= code_len) {
+        if (emit_off >= code_len ||
+            (split_at_hooks && guest_pc != guest_eip && hooks->count(guest_pc))) {
             emit_epilog_static(e, guest_pc);
             break;
         }

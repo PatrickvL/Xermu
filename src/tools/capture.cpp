@@ -109,6 +109,7 @@
 #include <string>
 #include <vector>
 #include "temp_hdd.hpp"
+#include "guest_debug.hpp"
 
 namespace {
 
@@ -535,7 +536,13 @@ int capture_main(int argc, char** argv) {
             "  (removed at exit), so runs are reproducible; set XERMU_HDD_DIR to use a\n"
             "  persistent one.  (xermu --headless uses the console's persistent disk.)\n"
             "  A BIOS boot without --hdd uses retail_disk.img in that directory, made\n"
-            "  on first boot; --hdd :memory: holds the disk in RAM.\n");
+            "  on first boot; --hdd :memory: holds the disk in RAM.\n"
+            "  Guest debugging (hex values; logged to stderr):\n"
+            "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
+            "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
+            "      XERMU_BREAK_MEM=A:L,.. memory too (A: VA or REG+O, e.g. esi+10:40)\n"
+            "    XERMU_WATCH=A:L,..  log stores into these ranges (A: VA, or pA for a PA),\n"
+            "      with the storing EIP, registers, stack, old and new bytes; XERMU_WATCH_LIMIT=N (64)\n");
         return 2;
     }
     // XERMU_LOG=error|warning|info|debug|trace sets the core's log verbosity
@@ -627,8 +634,11 @@ int capture_main(int argc, char** argv) {
     // The machine's RAM to the renderer, whose pusher becomes the push
     // buffer's only consumer; again for the machine a relaunch boots.
     systems::xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
+    GuestDebug guest_debug;   // XERMU_BREAK*, XERMU_WATCH* (see guest_debug.hpp)
+    guest_debug.configure_from_env();
     auto attach_machine = [&]() {
         sys.hw->nv2a.gpu_pusher = true;
+        guest_debug.attach(*sys.exec);
 #ifdef _WIN32
         const int ram_fd = -1;
         void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
@@ -781,6 +791,7 @@ int capture_main(int argc, char** argv) {
         }
         if (!opt.input.empty())                 // controller 1 as the script says
             opt.input.apply(guest_ticks() * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, step, sys.hw->pads[0]);
+        if (guest_debug.active()) guest_debug.poll();
         bool alive;
         if (xkernel) {   // a kernel of its own: plain execution, real interrupts
             sys.exec->ctx.halted = false;

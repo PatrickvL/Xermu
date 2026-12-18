@@ -1099,6 +1099,10 @@ add_executable(test_unpaged_overlay src/tests/test_unpaged_overlay.cpp)
 xermu_warnings(test_unpaged_overlay)
 target_include_directories(test_unpaged_overlay PRIVATE src/cpu)
 target_link_libraries(test_unpaged_overlay PRIVATE xermu_cpu)
+add_executable(test_guest_debug src/tests/test_guest_debug.cpp)
+xermu_warnings(test_guest_debug)
+target_include_directories(test_guest_debug PRIVATE src/cpu)
+target_link_libraries(test_guest_debug PRIVATE xermu_cpu)
 
 add_executable(test_lib86cpu_compat src/tests/test_lib86cpu_compat.cpp)
 
@@ -1135,7 +1139,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
+foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs)
