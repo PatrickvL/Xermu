@@ -160,7 +160,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec4 ep = eye_position(position);
     vec3 p = XYZ(ep) / ep.w;
     vec3 n = back ? -eye_normal(normal) : eye_normal(normal);
-    bool local_eye = (vs_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
+    bool local_eye = NV_TEST(vs_read(NV097_SET_LIGHT_CONTROL), NV097_SET_LIGHT_CONTROL_LOCALEYE);
     vec3 vp_eye = vec3(0.0);
     if (local_eye) {
         vec4 eye = pg_vec4(NV097_SET_EYE_POSITION);
@@ -485,7 +485,7 @@ vec4 transform_vertex(uint draw, uint s) {
 float point_size(bool program) {
     float size;
     if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
-        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0f;
+        size = float(NV_GET(vs_read(NV097_SET_POINT_SIZE), NV097_SET_POINT_SIZE_V)) / 8.0f;
         // A vertex program's 63.0 and up draw 64 pixels wide (ZPass_pixel_count
         // ZPassPointSizeVS-0x01F8: 64 x 64, where every other whole size n
         // draws n x n; 0x01FF 63.875 also 64).

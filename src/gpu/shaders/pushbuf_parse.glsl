@@ -188,7 +188,7 @@ uint array_attributes() {
     if (!g_array_mask_ok) {
         uint m = 0u;
         for (uint i = 0u; i < 16u; i++)
-            if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) != 0u) m |= 1u << i;
+            if (NV_GET(pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u), NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE) != 0u) m |= 1u << i;
         g_array_mask = m;
         g_array_mask_ok = true;
     }
@@ -2119,7 +2119,7 @@ bool ends_batch(uint subch, uint method, uint d) {
     return true;
 }
 
-uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
+uint pitch_reg_zeta() { return NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_ZETA); }
 
 
 // Parser state (invocation 0), kept across the yields.

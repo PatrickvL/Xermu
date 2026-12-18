@@ -320,14 +320,14 @@ void main() {
     // outputs are those of the last one.
     // Polygons in LINE / POINT fill mode are drawn as their edges / corners
     // (lines / points of the polygon's vertices).
-    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_line = fill == 0x1B01u, fill_point = fill == 0x1B00u;
     bool line = (prim >= 2u && prim <= 4u) || fill_line;
     bool point = prim == 1u || fill_point;
     vec2 corner = quad_corner(lv % 6u);
     // Flat shading: the colours of the provoking vertex, transformed first
     // (lines: whichever end it is).
-    bool flat_shade = !point && vs_read(NV097_SET_SHADE_MODE) == 0x1D00u;
+    bool flat_shade = !point && vs_read(NV097_SET_SHADE_MODE) == NV097_SET_SHADE_MODE_V_FLAT;
     bool provoking_first = (vs_read(NV097_SET_PROVOKING_VERTEX) & 1u) != 0u;
     uint provoking = 0xFFFFFFFFu;
     uint first, last;
@@ -374,20 +374,20 @@ void main() {
     // quad one unit under CLIP_MIN with an offset of +5 is culled under
     // both ZCLAMP_EN settings.)
     uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
-    bool near_far = (zmm & 1u) != 0u && depth_unclipped != 0u &&
-                    (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u ||
+    bool near_far = NV_TEST(zmm, NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN) && depth_unclipped != 0u &&
+                    (NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) || NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ||
                      (prim >= 5u && (vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) | vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
                                      vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE)) != 0u));
     // W-buffer polygon offset: the triangle's slope needs all three vertices.
     bool wslope = prim >= 5u && !fill_line && !fill_point &&
-                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
+                  NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
                   vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
     // Z-buffer polygon offset: the slope from the triangle's plane, exact
     // where derivatives of the interpolated depth are not (a ramp of 100
     // units a pixel under factor -1 stores 150 - 100 = 50, not 49: Emusyne
     // hardware research, raddad772, probe off_ends).
     bool zslope = prim >= 5u && !fill_line && !fill_point &&
-                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) == 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
+                  !NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
                   vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;
     // Exact depth with a fixed-point z-buffer: fp32 interpolation of a
     // zeta-unit z near 2^24 cannot keep the fraction that the floor needs
@@ -400,7 +400,7 @@ void main() {
     // word per unit up to FFFFFF, identical pages; FF_composite_rounding
     // PrimitiveDepth: z = 2^24 - 2 stores FFFFFE for points, quads and
     // triangles).  Points: their own z (one for the whole point).
-    bool zfixed = (vs_read(NV097_SET_CONTROL0) & 0x11000u) == 0u;   // not w-buffered, not float zeta
+    bool zfixed = (vs_read(NV097_SET_CONTROL0) & (NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) | NV_PLACE(NV097_SET_CONTROL0_Z_FORMAT))) == 0u;   // not w-buffered, not float zeta
     bool zexact = prim >= 5u && !fill_line && !fill_point && zfixed;
     bool zpoint = prim == 1u && zfixed;
     // Polygon smoothing: the triangle's coverage in the fragment shader
@@ -608,7 +608,7 @@ void main() {
             float l0 = (dq.x * (p1.y - c0.y) - (p1.x - c0.x) * dq.y) / den;
             float l1 = ((p0.x - c0.x) * dq.y - dq.x * (p0.y - c0.y)) / den;
             vec3 lam = vec3(1.0 - l0 - l1, l0, l1);
-            bool ps_persp = (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u;
+            bool ps_persp = NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE);
             vec3 ws = vec3(screen.w, tri_s0.w, tri_s1.w);
             bool wok = all(greaterThan(ws, vec3(0.0))) && all(lessThan(ws, vec3(1e30)));
             if (den != 0.0 && wok && abs(l0) < 1e4 && abs(l1) < 1e4) {
@@ -668,7 +668,7 @@ void main() {
     // colours too, is interpolated linearly in screen space (W_param
     // w_pos_strip / w_gaps: smooth gradients across w = 0 / Inf corners);
     // the fragment shader takes 1 / w from v_rw for the w-buffer.
-    bool persp = (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u;
+    bool persp = NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE);
     gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0)   // (culled: off screen)
                 : persp ? vec4(ndc * w, w) : vec4(ndc, 1.0);
     v_rw = 1.0 / w;
@@ -683,7 +683,7 @@ void main() {
     // below CLIP_MAX (2^-33 against 3.4e38) underflows to 0 (Depth_buffer
     // DepthFmt_z24_*_FZy: only the quads with a denormal z, read as 0, pass
     // LESS against a cleared 0x2F).
-    if ((vs_read(NV097_SET_CONTROL0) & 0x1000u) != 0u && !isinf(screen.z) && !isnan(screen.z)) {
+    if (NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_Z_FORMAT) && !isinf(screen.z) && !isnan(screen.z)) {
         v_zok = 2.0; v_zhi = 0.0; v_zlo = screen.z;
     }
     if (wslope) {

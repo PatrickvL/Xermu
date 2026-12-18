@@ -1359,7 +1359,7 @@ float g_zoffset = 0.0;
 // TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
 // w = 1 and passes 1 / w linearly).
 float frag_rw() {
-    return (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u ? gl_FragCoord.w : v_rw;
+    return NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
@@ -1369,11 +1369,11 @@ const float ZOFFSET_STEPS_PER_Z16 = 256.0;
 
 uint fragment_depth(uint kind, uint control0) {
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
-    float z = (control0 & 0x10000u) != 0u ? 1.0 / frag_rw()
+    float z = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw()
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
-    if (v_zok == 2.0 && (control0 & 0x10000u) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
+    if (v_zok == 2.0 && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
     z = g_zclamped ? g_zclamp_value : z + g_zoffset;
-    if ((control0 & 0x1000u) != 0u)
+    if (NV_TEST(control0, NV097_SET_CONTROL0_Z_FORMAT))
         return zeta_float_encode(min(z, kind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), kind);
     float limit = kind == 1u ? 65535.0 : 16777215.0;
     // Exact depth: the reference's integer part plus the floored small
@@ -1387,7 +1387,7 @@ uint fragment_depth(uint kind, uint control0) {
     // (ZBuf16D_FloorQuad_V0_ZB*_ZS1: 33 and 34 alternate).  (With
     // w-buffering the offset is not one whole number per triangle: there it
     // stays as it was.)
-    if (v_zok != 0.0 && !g_zclamped && (control0 & 0x10000u) == 0u) {
+    if (v_zok != 0.0 && !g_zclamped && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) {
         float q = kind == 1u ? ZOFFSET_STEPS_PER_Z16 : 1.0;
         int zi = int(v_zhi) + int(floor(v_zlo + floor(g_zoffset * q) / q));
         return uint(clamp(zi, 0, int(limit)));
@@ -1414,7 +1414,7 @@ vec4 logic_op(vec4 s, vec4 d, uint fmt) {
 // interlock: it does not depend on the targets).
 uint test_depth(uint zkind, uint control0) {
     return !g_depth_replace ? fragment_depth(zkind, control0)
-         : (control0 & 0x1000u) != 0u
+         : NV_TEST(control0, NV097_SET_CONTROL0_Z_FORMAT)
              ? zeta_float_encode(clamp(g_depth_value, 0.0, zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
              : uint(clamp(g_depth_value, 0.0, zkind == 1u ? 65535.0 : 16777215.0));
 }
@@ -1438,7 +1438,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             uint op = !spass ? gpu.data[x + EXT_STENCIL_FUNC + 3u]
                     : !zpass ? gpu.data[x + EXT_STENCIL_FUNC + 4u]
                              : gpu.data[x + EXT_STENCIL_FUNC + 5u];
-            if ((control0 & 1u) != 0u) {            // STENCIL_WRITE_ENABLE
+            if (NV_TEST(control0, NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE)) {
                 uint wmask = gpu.data[x + EXT_STENCIL_MASK] & 0xFFu;
                 snew = (sbuf & ~wmask) | (stencil_op(op, sbuf, ref) & wmask);
             }
@@ -1501,8 +1501,8 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
     uint pmode = front ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : vs_read(NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
-    uint en = pmode == 0x1B00u ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == 0x1B01u ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
-    bool wbuf = (control0 & 0x10000u) != 0u;
+    uint en = pmode == NV097_SET_FRONT_POLYGON_MODE_V_POINT ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == NV097_SET_FRONT_POLYGON_MODE_V_LINE ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
+    bool wbuf = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE);
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float v = wbuf ? frag_rw() : gl_FragCoord.z * (zmax - zmin);
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
@@ -1523,10 +1523,10 @@ float polygon_offset(uint prim, uint control0) {
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
-    float z = ((control0 & 0x10000u) != 0u ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
     uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
     if (z >= zmin && z <= zmax) return true;
-    if (((zmm >> 4) & 0xFu) != 1u && (ds(g_draw, DS_SURFACE_FORMAT) & 0xFu) != 9u) return false;   // ZCLAMP_EN CULL, not B8
+    if (!NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) && !NV_IS(ds(g_draw, DS_SURFACE_FORMAT), NV097_SET_SURFACE_FORMAT_COLOR, LE_B8)) return false;   // ZCLAMP_EN CULL, not B8
     g_zclamped = true;
     g_zclamp_value = clamp(z, zmin, zmax);
     return true;
@@ -1687,7 +1687,7 @@ float fog_factor8(float fog) {
 // fill mode, with SET_POINT_SMOOTH_ENABLE.
 bool point_sprite() {
     uint prim = ds(g_draw, DS_PRIMITIVE);
-    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     return (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
 }
 
@@ -1733,7 +1733,7 @@ void main() {
     uint prim = ds(g_draw, DS_PRIMITIVE);
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
-    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
     for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];

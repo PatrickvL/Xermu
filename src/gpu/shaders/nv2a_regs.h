@@ -161,6 +161,7 @@
 #define NV097_SET_SURFACE_FORMAT                       0x0208u
 #define NV097_SET_SURFACE_FORMAT_COLOR                 3:0
 #define NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8     8u
+#define NV097_SET_SURFACE_FORMAT_COLOR_LE_B8          9u
 #define NV097_SET_SURFACE_FORMAT_ZETA                  7:4
 #define NV097_SET_SURFACE_FORMAT_ZETA_Z16              1u
 #define NV097_SET_SURFACE_FORMAT_ZETA_Z24S8            2u
@@ -179,7 +180,15 @@
 #define NV097_SET_COMBINER_SPECULAR_FOG_CW0            0x0288u
 #define NV097_SET_COMBINER_SPECULAR_FOG_CW1            0x028Cu
 #define NV097_SET_CONTROL0                             0x0290u
+#define NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE        0:0
+#define NV097_SET_CONTROL0_Z_FORMAT                    12:12   // 1: float zeta
+#define NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE        16:16   // w-buffering
+#define NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE  20:20
+#define NV097_SET_CONTROL0_COLOR_SPACE_CONVERT         31:28
 #define NV097_SET_LIGHT_CONTROL                        0x0294u
+#define NV097_SET_LIGHT_CONTROL_SEPARATE_SPECULAR      0:0
+#define NV097_SET_LIGHT_CONTROL_LOCALEYE               16:16
+#define NV097_SET_LIGHT_CONTROL_ALPHA_FROM_MATERIAL_SPECULAR 17:17
 #define NV097_SET_COLOR_MATERIAL                       0x0298u
 #define NV097_SET_FOG_MODE                             0x029Cu
 #define NV097_SET_FOG_GEN_MODE                         0x02A0u
@@ -233,6 +242,8 @@
 #define NV097_SET_STENCIL_OP_ZFAIL                     0x0374u
 #define NV097_SET_STENCIL_OP_ZPASS                     0x0378u
 #define NV097_SET_SHADE_MODE                           0x037Cu
+#define NV097_SET_SHADE_MODE_V_FLAT                    0x1D00u
+#define NV097_SET_SHADE_MODE_V_SMOOTH                  0x1D01u
 #define NV097_SET_LINE_WIDTH                           0x0380u
 #define NV097_SET_POLYGON_OFFSET_SCALE_FACTOR          0x0384u
 #define NV097_SET_POLYGON_OFFSET_BIAS                  0x0388u
@@ -253,6 +264,7 @@
 #define NV097_SET_TEXGEN_S                             0x03C0u
 #define NV097_SET_TEXTURE_MATRIX_ENABLE                0x0420u
 #define NV097_SET_POINT_SIZE                           0x043Cu
+#define NV097_SET_POINT_SIZE_V                         8:0   // 6.3 fixed point
 #define NV097_SET_PROJECTION_MATRIX                    0x0440u
 #define NV097_SET_MODEL_VIEW_MATRIX0                   0x0480u
 #define NV097_SET_INVERSE_MODEL_VIEW_MATRIX0           0x0580u
@@ -379,6 +391,10 @@
 #define NV097_SET_SEMAPHORE_OFFSET                     0x1D6Cu
 #define NV097_BACK_END_WRITE_SEMAPHORE_RELEASE         0x1D70u
 #define NV097_SET_ZMIN_MAX_CONTROL                     0x1D78u
+#define NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN    0:0
+#define NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN           7:4
+#define NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN_CULL      0u
+#define NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN_CLAMP     1u
 #define NV097_SET_SMOOTHING_CONTROL                    0x1D7Cu
 #define NV097_SET_ZSTENCIL_CLEAR_VALUE                 0x1D8Cu
 #define NV097_SET_COLOR_CLEAR_VALUE                    0x1D90u

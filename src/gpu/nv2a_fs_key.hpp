@@ -106,7 +106,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (clip) k |= 0x20u;
     if (reg(NV097_SET_STIPPLE_CONTROL)) k |= 0x40u;
     if (reg(NV097_SET_LOGIC_OP_ENABLE)) k |= 0x80u;
-    if (ext[30] >> 28) k |= 0x100u;                                 // CONTROL0 COLOR_SPACE_CONVERT
+    if (NV_GET(ext[30], NV097_SET_CONTROL0_COLOR_SPACE_CONVERT)) k |= 0x100u;   // ext[30]: CONTROL0
     if (ext[18] && ext[31] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
     if (reg(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) | reg(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
         reg(NV097_SET_POLYGON_OFFSET_FILL_ENABLE)) k |= 0x400u;
