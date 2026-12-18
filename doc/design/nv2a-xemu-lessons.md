@@ -473,10 +473,11 @@ disc against the published goldens.
 
 ### Rounds 3-5 (nxdk_pgraph_tests #427-#443, hardware results 2026-12-17)
 
-Round 3 has goldens (nxdk_pgraph_tests_golden_results e656559). Rounds 4/5
-are recorded in the pages' merged `@tc` notes and PR comments; their
-goldens are pending. "Xermu" is main 40648c55, CPU and GPU parser (the
-round 4/5 pages are byte-identical on both).
+Round 3 has goldens (nxdk_pgraph_tests_golden_results e656559), rounds 4/5
+since 5624015f (FactorCurves, ExplicitQ_UnitRatio, VertexSide,
+tiny_w_readout, OffsetSetup_*, huge_z_vertex). "Xermu" is main 40648c55, CPU
+and GPU parser (the round 4/5 pages are byte-identical on both); the later
+entries give main fc1dee17 and the change.
 
 - **Projective divide s / q.** *Hardware* (Texture_projective_2D
   ExplicitQ_UnitRatio): c = q reads just below 1 except for a power-of-two
@@ -487,12 +488,27 @@ round 4/5 pages are byte-identical on both).
   The rows N ±31 at +1.02 ulps are still wrong: the model reads them before
   N. The q-gradient row (hardware MM up to k = 3, Xermu up to k = 1) is
   also still wrong.
+  With the product truncated to 24 bits, each cell bounds the error of
+  1 / q (in ulps of its magnitude): q 3C64703D needs [0, +0.625], above the
+  exact value, while the vertex unit's RCP gives -0.908. q 3D649DCC, almost
+  the same significand, needs [-1.75, -0.5]. No reciprocal built from a
+  5- to 8-bit seed and two Newton-Raphson steps of any tried width fits
+  every row (best: 2 rows off). So either the texture unit's reciprocal is
+  not the vertex unit's, or c and q reach the divide already changed by the
+  interpolator (the q-gradient row points to the interpolator). Open.
 - **Two-sided lighting side.** *Hardware* (Lighting_Two_Sided VertexSide):
   the side comes from the triangle's winding, not per vertex. Back lighting
   uses -N and -N.H. A side gets specular only where its own N.L and N.H
   are both > 0. *Xermu:* matches every readout except the specular at
   N.H 0.6: 0x5E against the hardware's 0x5D. That value is 93.5 / 255,
-  exactly on the rounding tie.
+  exactly on the rounding tie. The exact specular is
+  (0.6 - 0.170208) / (1.68563 - 0.855843 · 0.6) = 93.5027 / 255. The
+  fixed-function colours take 0.002 of a step off (ColorPrecision-HalfStep,
+  which allows up to 0.0625). 0.004 makes VertexSide match (1204 → 0 px)
+  but was not adopted: on the CPU golden sweep it moves Material_alpha
+  MatA_SVSpec_* (+42 px each) and Specular_back ControlFlags_FF (+211) away
+  from their goldens while SpecParams_FF_* move closer (net -86 exactly
+  matching pixels). A constant offset is not the mechanism (open).
 - **Huge z vertex.** *Hardware* (Depth_Clamp huge_z_vertex): a clamped depth
   is reproduced exactly by a second clamped pass (equal# 1024 in every cell;
   equalZ 040094 800000 x5). *Xermu:* matches every readout.
@@ -504,8 +520,27 @@ round 4/5 pages are byte-identical on both).
     1505, 1569, 1697, and 1 from k 1889.
 
   *Xermu:* LINEAR first at k 9 and 0 from k 2032. EXP2 first at k 39 and 1
-  from k 1971. EXP reads 0 at k 2047. Not changed: the full per-k lists
-  come with the golden image.
+  from k 1971. EXP reads 0 at k 2047.
+
+  The golden image gives every k. LINEAR fits f truncated to 12 fraction
+  bits, plus one of them, times 255, truncated: 0.0625 reads 15, not 16.
+  The same rule fits Fog_param's FogParam*-lin quads (0.01 steps, off the
+  1/4096 grid) in all but 2 of 2560 quads; f + 2^-12 without the
+  truncation does not (it fits FactorCurves but misses 3 to 4 quads per
+  page, and moves Fog_gen further away, as the Emusyne probe's
+  floor(255 f + 63/1024) did). *Xermu (this change):* LINEAR 123 → 0 of
+  2048 cells. On the golden sweep of the Fog suites (both parsers) the
+  exactly matching pixels grow by 119084: Fog_gen's FogGen_VS-linear*,
+  -fog_x and Fog_eye_space_W's MVScale / MVZeroW / VertexW planar pages and
+  FogZeroBias-lin(_abs) now match exactly; the radial and Fog_param
+  -0.25 / -0.50 pages keep a few quads (no page changes status).
+  EXP (516 cells off by 1) and EXP2 (399) are not changed: both are within
+  1.5 of the reference curve, with an error that drifts in smooth segments
+  and jumps between them. For small factors the steps lie on a grid of k:
+  EXP2 every 16 k from 1369 to 1529, every 32 to 1713 and every 64 from 1761
+  (offsets 9, 17, 33); EXP every 32 from 1105 and every 64 from 1249 (1313,
+  1377, ..., 1889). The step positions point to a coarse input to a table
+  with interpolation; no tried quantization of the exponent fits.
 - **Tiny w interpolation.** *Hardware* (W_param tiny_w_readout):
   - The texture rows c and -16u match Xermu.
   - +1u reads 2048 from k 28 (Xermu from k 32).
@@ -513,7 +548,11 @@ round 4/5 pages are byte-identical on both).
   - rgb reads 08CF 01FB 01FE x4 00FF x3 (Xermu 07CF 01FB 00FF x7).
   - ramp reads 90CF 81FB 80FE x4 80FF x3 (Xermu 91CF 81FB 80FF x7).
 
-  Not changed.
+  Not changed. The golden image shows the rgb k = 16 cell (0, 1, 254)
+  everywhere, even at the tiny-w tip, where exact interpolation gives
+  (0, 0, 255): the hardware's perspective weights do not reach 0 and 1 there,
+  while they do for k >= 32. Xermu takes these weights from the host GPU's
+  interpolation; matching needs a model of the hardware's (open).
 - **W-buffer polygon offset.** *Hardware* (W_buffering OffsetSetup_*):
   - The offset depends on the vertex order.
   - The X-plane rows read 65536 · w² · d(1/w)/dx at an absolute x.
@@ -550,13 +589,21 @@ round 4/5 pages are byte-identical on both).
   *Xermu (this change):* OffsetSetup_Shape matches every value (B +1).
   The Subpixel values are within 3. RoofSplit reads 6510 / 31936, and T2c
   44201. Still open: ZS0 0x144 below S in Subpixel k 0, 3, 5 (Xermu: none)
-  and B's ZS0 0x144 (hardware 0x145).
+  and B's ZS0 0x144 (hardware 0x145). Both are the interpolated w at a
+  pixel centre that lies on an edge of constant w = 325 (Xermu: the host
+  GPU's 1 / gl_FragCoord.w). RoofSplit's T2 and T4 at row 326 give 31935.98
+  in exact arithmetic (Xermu 31936), the hardware 31938: 6 · 10^-5 more,
+  about 2^-14. The VertexSide specular (above) also lands about 2^-15 below
+  the exact value, so the setup may compute with fewer bits than fp32.
 - **Long immediate primitives.** *Hardware* (High_vertex_count
   LongPrimitives-*): a strip, fan or line loop of more than 65536 vertices
   is drawn whole. *Xermu:* inlinearrays and inlineelements are ok.
   inlinebuffers goes BAD (143413) → ok: an immediate strip or fan now goes
   on from its last vertices when the records run out. The line loop is
   still cut at the end of the records: thin lines, under the BAD rule.
+  *Xermu (this change):* a line loop is drawn in open parts (line strips)
+  that go on from the last vertex, and the last part ends at the loop's
+  first vertex: inlinebuffers 2607 → 0 px.
 - **VS point size with point params.** *Hardware* (Point_size
   VSPointSize_Clamp): oPts 3, 31, 33 and 63 draw 4, 32, 34 and 64 wide
   centred on a pixel corner, and 3, 31, 33 and 63 wide centred on a pixel
@@ -582,7 +629,20 @@ round 4/5 pages are byte-identical on both).
   byte to the destination times 1 - beta4's alpha, saturating at FF.
   *Xermu:* 194 → 0 px. The 16-bit formats take the same weight; that path
   is untested with unequal beta4 bytes.
-- **Not yet compared in detail** (BAD on main): AlphaRampPlacement (68).
+- **Alpha ramp placement.** *Hardware* (Alpha_func AlphaRampPlacement): the
+  N band's 0.495 → 0.505 gives 170 px of 0x7F, not 200: the vertex alphas
+  act as if rounded to 8 bits (126 → 129) before they are interpolated. A
+  rising ramp reads one step higher than the rounded exact value (0x7F two
+  pixels left) in the triangles TL TR BR and TR BR BL, the falling ramp
+  there reads the rounded value; TR BL TL is the other way round. The quad's
+  second triangle TL BR BL moves the 0x7F columns by 0, 1 or 2 pixels from
+  row to row, in the same direction for both ramps (a position, not a
+  value, error), and the falling ramp skips 0x7F in row 12, at x 318 - 321,
+  next to x 320. *Xermu:* colours are the host GPU's interpolation, rounded:
+  68 px (both ramps on the rounded value, no row jitter). Matching needs a
+  model of the rasteriser's attribute setup and stepping (open; it is the
+  same question as tiny w and the w-buffer ZS0 rows above).
+- **Not yet compared in detail** (BAD on main): none of rounds 3-5.
   Color_zeta_overlap ZetaIntoColor / ColorIntoZeta_ZB print
   "Nondeterministic". AnisoTaps-1/2/4/8, DXT1_GreenTopEnd,
   QuantizationPoint and PerspectiveOff_W are ok.
@@ -608,7 +668,9 @@ compares section by section (differing lines main -> this change).
 - **Linear fog factor.** The notes give floor(255 f + 63/1024) (tx_fog). Not
   adopted: the probe's linear rows then match, but Fog_gen and Fog_param move
   further from their goldens (one step low where main is one step high), so
-  the per-pixel fog distance or the mix is not exact yet. Open.
+  the per-pixel fog distance or the mix is not exact yet. Resolved by
+  FactorCurves (Rounds 3-5): f is truncated to 12 fraction bits before the
+  1/4096 is added, which keeps Fog_gen's off-grid factors one step lower.
 - **Open from the probe:** X1A7 X bit on draws that leave the colour unchanged
   (px_r3, px_r9: the surface store skips pixels equal to RAM's decoded colour);
   point-sprite coordinate blue channel (px_r15); interpolated vertex colour
@@ -675,3 +737,30 @@ Cases the existing golden images can't settle. Each entry gives the question,
 why no `nxdk_pgraph_tests` page answers it, and what a new test would have to
 render. The list is meant to become new tests for abaire's repository.
 
+
+- **Attribute interpolation precision** (round 6 candidate). AlphaRampPlacement,
+  tiny_w_readout and the OffsetSetup ZS0 rows show the rasteriser's colour,
+  texture and w interpolation departing from exact values in ways no page
+  separates: a per-triangle value error that depends on the ramp's direction
+  and the vertex order, a per-row position error in one triangle of a quad,
+  and perspective weights that stop short of 0 and 1. A page that reads the
+  interpolated alpha (alpha test EQUAL at each reference value, or the
+  colour readback) of single triangles with one non-zero vertex, each vertex
+  in turn, at several triangle sizes and positions (including across
+  x = 320 and other multiples of 32), would show the reference point and the
+  step precision.
+- **Lighting arithmetic precision** (round 6 candidate). VertexSide's
+  specular (93.5027 / 255 exactly) reads 0x5D; ColorPrecision-HalfStep
+  allows any offset below 1/16 of a step. A sweep of N.H that puts the
+  specular factor at k + 0.5 + j / 4096 for several k (and the same through
+  diffuse N.L) would show whether the error is absolute, relative (about
+  2^-15) or a truncation of the factor.
+- **Texture unit reciprocal** (round 6 candidate). ExplicitQ_UnitRatio's
+  q 3C64703D needs 1 / q at or above the exact value, unlike the vertex
+  unit's RCP. A page of explicit-q quads at c = N q for many significands of
+  q (constant across the quad, so that interpolation plays no part, e.g. with
+  texture perspective off and w = 1) would map the divide's error per q.
+- **Fog EXP / EXP2 tables** (round 6 candidate). FactorCurves gives every
+  k for one parameter set. The same curves with the fog coordinate scaled by
+  1/2 and 2 (multiplier -1/8192, -1/2048) would show whether the step grid
+  belongs to the input or to the output level.
