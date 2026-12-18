@@ -134,9 +134,10 @@ extern "C" BOOLEAN XBOXAPI KeConnectInterrupt(KINTERRUPT* obj) {
 }
 XK_EXPORT(KeConnectInterrupt);
 
-extern "C" VOID XBOXAPI KeDisconnectInterrupt(KINTERRUPT* obj) {
+// FALSE for an object not connected (kernel test suite on the retail kernel).
+extern "C" BOOLEAN XBOXAPI KeDisconnectInterrupt(KINTERRUPT* obj) {
     ULONG irq = obj->BusInterruptLevel;
-    if (irq > 15 || !obj->Connected) return;
+    if (irq > 15 || !obj->Connected) return 0;
     KIRQL old = xk_raise_irql(HIGH_LEVEL);
     if (g_lines[irq].object == obj) {
         set_mask(irq, true);
@@ -145,6 +146,7 @@ extern "C" VOID XBOXAPI KeDisconnectInterrupt(KINTERRUPT* obj) {
     }
     obj->Connected = 0;
     xk_lower_irql(old);
+    return 1;
 }
 XK_EXPORT(KeDisconnectInterrupt);
 

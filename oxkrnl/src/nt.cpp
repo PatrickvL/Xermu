@@ -335,11 +335,21 @@ extern "C" VOID XBOXAPI DbgBreakPointWithStatus(ULONG) { __asm__ volatile("int3"
 XK_EXPORT(DbgBreakPointWithStatus);
 
 
-// The FPU belongs to the thread already (saved on every switch).
-extern "C" NTSTATUS XBOXAPI KeSaveFloatingPointState(void*) { return X_STATUS_SUCCESS; }
+// The FPU belongs to the thread already (saved on every switch).  The x87
+// environment (28 bytes) goes to the caller's 32-byte block and the FPU is
+// left in its initial state, control word 0x27F; the restore loads it back
+// (kernel test suite on the retail kernel: the control word).
+extern "C" NTSTATUS XBOXAPI KeSaveFloatingPointState(void* save) {
+    static const USHORT initial_cw = 0x27F;
+    __asm__ volatile("fnstenv %0; fninit; fldcw %1" : "=m"(*static_cast<UCHAR(*)[28]>(save)) : "m"(initial_cw));
+    return X_STATUS_SUCCESS;
+}
 XK_EXPORT(KeSaveFloatingPointState);
 
-extern "C" NTSTATUS XBOXAPI KeRestoreFloatingPointState(void*) { return X_STATUS_SUCCESS; }
+extern "C" NTSTATUS XBOXAPI KeRestoreFloatingPointState(void* save) {
+    __asm__ volatile("fldenv %0" : : "m"(*static_cast<const UCHAR(*)[28]>(save)));
+    return X_STATUS_SUCCESS;
+}
 XK_EXPORT(KeRestoreFloatingPointState);
 
 extern "C" NTSTATUS XBOXAPI NtQueryTimer(HANDLE handle, TIMER_BASIC_INFORMATION* info) {

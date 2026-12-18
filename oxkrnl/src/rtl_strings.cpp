@@ -112,7 +112,9 @@ NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString
 		}
 	}
 	else {
-		if (Total > DestinationString->MaximumLength) {
+		// The text and its NUL are written where the text alone fits (kernel
+		// test suite on the retail kernel: MaximumLength 7 for 3 characters).
+		if (DestinationString->Length >= DestinationString->MaximumLength) {
 			return STATUS_BUFFER_OVERFLOW;
 		}
 	}

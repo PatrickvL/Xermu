@@ -6498,7 +6498,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(&context, gptr(exec, obj) + 4, 4);
             memcpy(&level, gptr(exec, obj) + 8, 4);
         }
-        bool ok = valid && routine && level <= 26 && !*gptr(exec, obj + 0x10);
+        // FALSE also for a level another object holds, and for the IDE
+        // line (14), which the kernel connects itself (kernel test suite on
+        // the retail kernel).
+        bool ok = valid && routine && level <= 26 && level != 14 && !heap->isrs.count(level) && !*gptr(exec, obj + 0x10);
         if (ok) {
             heap->isrs[level] = {obj, routine, context};
             *gptr(exec, obj + 0x10) = 1;
@@ -6850,8 +6853,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint16_t out_max = 0;
         // With the terminator, as the console counts (Xbox kernel test
         // suite): over 0xFFFF bytes is STATUS_INVALID_PARAMETER_2; a
-        // destination too small fails for the Unicode result, while the ANSI
-        // result gets what fits, with STATUS_BUFFER_OVERFLOW.
+        // destination with no room past the text fails for the Unicode
+        // result, while the ANSI result gets what fits, with
+        // STATUS_BUFFER_OVERFLOW.
         if (out_len + out_unit > 0xFFFF) {
             exec.ctx.gp[GP_EAX] = 0xC00000F0u;
             stdcall_cleanup(exec, 3);
@@ -6864,8 +6868,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else if (gin(exec, dest, 8)) {
             memcpy(&out_max, gptr(exec, dest) + 2, 2);
             memcpy(&out_buf, gptr(exec, dest) + 4, 4);
-            if (out_len + out_unit > out_max) {
-                if (to_unicode || !out_max) {
+            if (to_unicode && out_len >= out_max) {
+                // Length is set; the text and its NUL only fit where the
+                // text alone fits (the NUL may then pass MaximumLength).
+                const uint16_t l = (uint16_t)out_len;
+                memcpy(gptr(exec, dest), &l, 2);
+                exec.ctx.gp[GP_EAX] = 0x80000005u;         // STATUS_BUFFER_OVERFLOW
+                stdcall_cleanup(exec, 3);
+                return true;
+            }
+            if (!to_unicode && out_len + out_unit > out_max) {
+                if (!out_max) {
                     exec.ctx.gp[GP_EAX] = 0x80000005u;     // STATUS_BUFFER_OVERFLOW
                     stdcall_cleanup(exec, 3);
                     return true;
@@ -6875,7 +6888,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             }
         }
         if ((status == 0 || status == 0x80000005u) && out_buf && gin(exec, src_buf, src_len) &&
-            gin(exec, out_buf, std::min<uint32_t>(out_max, out_len + out_unit))) {
+            gin(exec, out_buf, to_unicode ? out_len + out_unit : std::min<uint32_t>(out_max, out_len + out_unit))) {
             for (uint32_t i = 0; i < chars; i++) {
                 if (to_unicode) {
                     uint16_t ch = (*gptr(exec, src_buf + i));
@@ -6886,7 +6899,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                     (*gptr(exec, out_buf + i)) = ch < 0x100 ? (uint8_t)ch : (uint8_t)'?';
                 }
             }
-            if (out_len + out_unit <= out_max) memset(gptr(exec, out_buf) + out_len, 0, out_unit);
+            if (to_unicode || out_len + out_unit <= out_max) memset(gptr(exec, out_buf) + out_len, 0, out_unit);
             uint16_t l = (uint16_t)out_len;
             memcpy(gptr(exec, dest) + 0, &l, 2);
             if (allocate) {
@@ -7243,14 +7256,30 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
     }
-    case ORD_KeRestoreFloatingPointState:
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
+    case ORD_KeSaveFloatingPointState:     // NTSTATUS (PKFLOATING_SAVE): 32 bytes
+    case ORD_KeRestoreFloatingPointState: {
+        // The x87 control, status and tag words and the last instruction
+        // and operand pointers (the FXSAVE image's first 24 bytes) go to the
+        // caller's block and the FPU is left in its initial state, control
+        // word 0x27F; the restore loads them back (kernel test suite on the
+        // retail kernel: the control word).
+        alignas(16) uint8_t img[512];
+        exec.save_fpu_state(img);
+        if (gin(exec, stack_arg(exec, 0), 24)) {
+            uint8_t* save = gptr(exec, stack_arg(exec, 0));
+            if (ordinal == ORD_KeSaveFloatingPointState) {
+                memcpy(save, img, 24);
+                memset(img, 0, 24);
+                img[0] = 0x7F; img[1] = 0x02;
+            } else {
+                memcpy(img, save, 24);
+            }
+            exec.load_fpu_state(img);
+        }
+        exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 1);
         return true;
-    case ORD_KeSaveFloatingPointState:
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 1);
-        return true;
+    }
     case ORD_KeSynchronizeExecution: {
         // BOOLEAN KeSynchronizeExecution(PKINTERRUPT, PKSYNC_ROUTINE Routine,
         //                                PVOID Context)
