@@ -1401,6 +1401,7 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
     if (!enabled) return;
     ++batch_serial;
     jobs.clear();
+    job_sets.clear();
     copies.clear();
     jobs_recorded = false;
     draws = std::min(draws, MAX_DRAWS);
@@ -1461,7 +1462,11 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
                                 j[3] = ext[EXT_TEX_PALETTE + t]; j[4] = ds[DS_TEX_IMAGE_RECT + t];
                                 j[5] = REC_DW + id * REC_DWORDS; j[6] = e.total;
+                                // (A resident target's decode keeps the RAM job's page watches.)
                                 if (!snapshot(j, e, ram, ram_bytes)) e.ram_job_batch = batch_serial;
+                                j[12] = NONE;
+                                job_sets.push_back(e.ram_job_batch == batch_serial && surf.source
+                                                   ? surf.source(surf.user, e.src_lo, e.src_hi, j) : VK_NULL_HANDLE);
                                 jobs.push_back(id);
                                 e.needs_decode = false;
                                 e.job_batch = batch_serial;
@@ -1788,10 +1793,23 @@ void Nv2aTexCache::free_images() {
         if (entries[id].img != NONE) drop_image(id);
 }
 
-void Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) {
-    if (!enabled || (jobs.empty() && copies.empty()) || jobs_recorded || !decode_pipeline) return;
-    if (!jobs.empty()) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, decode_pipeline);
+void Nv2aTexCache::surface_reloaded(uint32_t entry) {
     for (uint32_t i = 0; i < jobs.size(); ++i) {
+        uint32_t* j = table + JOB_DW + i * JOB_DWORDS;
+        if (job_sets[i] && j[12] == entry) { j[12] = NONE; job_sets[i] = VK_NULL_HANDLE; ++stats.surface_reloaded; }
+    }
+}
+
+bool Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) {
+    if (!enabled || (jobs.empty() && copies.empty()) || jobs_recorded || !decode_pipeline) return false;
+    if (!jobs.empty()) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, decode_pipeline);
+    bool rebound = false;
+    for (uint32_t i = 0; i < jobs.size(); ++i) {
+        if (job_sets[i]) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &job_sets[i], 0, nullptr);
+            rebound = true;
+            ++stats.surface_decodes;
+        }
         const uint32_t pc[4] = { i, 0, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, pc);
         const Entry& e = entries[jobs[i]];
@@ -1847,6 +1865,7 @@ void Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) 
                              0, nullptr, uint32_t(ib.size()), ib.data());
     }
     jobs_recorded = true;
+    return rebound;
 }
 
 void Nv2aTexCache::end_batch() {

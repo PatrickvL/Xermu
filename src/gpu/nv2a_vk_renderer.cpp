@@ -2412,6 +2412,33 @@ bool Nv2aVkRenderer::batch_may_write_color(const PfifoControlBlock* c, const uin
     return false;
 }
 
+bool Nv2aVkRenderer::pool_pages_unchanged(const Nv2aSurfacePool::Entry& x, int part) const {
+    const auto& w = texcache.ram_watch;
+    size_t g = 0;
+    for (int s = 0; s < 2; ++s)
+        for (uint32_t p = x.lo[s] & ~0xFFFu; p < x.hi[s]; p += 0x1000u, ++g)
+            if ((part < 0 || part == s) && (g >= x.gens.size() || w.gen(w.user, p) != x.gens[g])) return false;
+    return true;
+}
+
+VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t hi, uint32_t* j) {
+    const auto& r = *static_cast<const Nv2aVkRenderer*>(user);
+    int s = 0;
+    const int i = r.surf_pool.part_holding(lo, hi, &s);
+    if (i < 0) return VK_NULL_HANDLE;
+    const auto& x = r.surf_pool.e[i];
+    // (Key: colour offset, pitch, format, clip x, y, w, h; zeta offset, pitch, kind, enable.)
+    const uint32_t fmt = NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR), pitch = x.key[s == 0 ? 1 : 8];
+    const bool exact = s == 1 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5 ||
+                       fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_B8 ||
+                       fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_G8B8;   // (nv2a_surface_word.glsl surface_color_exact)
+    if (!exact || ((x.lo[s] | pitch) & 3u) || !r.pool_pages_unchanged(x, s)) return VK_NULL_HANDLE;
+    j[12] = uint32_t(i); j[13] = x.lo[s]; j[14] = x.hi[s] - x.lo[s]; j[15] = pitch;
+    j[16] = s == 0 ? fmt : 0x10u | (x.key[9] == 1u ? 2u : 4u);
+    j[17] = x.key[3] + x.key[5]; j[18] = x.key[4] + x.key[6];
+    return r.pool_rt[i].set;
+}
+
 bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // (XERMU_CLIP_SCISSOR=0: draws may change the targets outside the clip
     // rectangle, where the store writes nothing back.)
@@ -2426,20 +2453,13 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     int i = surf_pool.find(key);
     if (!usable) {
         // The full-size target; no entry keeps this key.
-        if (i >= 0) surf_pool.e[i].valid = false;
-        surf_pool.e[0].valid = false;
+        if (i >= 0) surf_pool.e[i].set_valid(false);
+        surf_pool.e[0].set_valid(false);
         surf_cur = 0;
         ++surf_pool.loaded;
         return false;
     }
-    bool resident = i >= 0 && surf_pool.e[i].valid;
-    if (resident) {
-        const auto& x = surf_pool.e[i];
-        size_t g = 0;
-        for (int s = 0; s < 2 && resident; ++s)
-            for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s] && resident; p += 0x1000u)
-                resident = w.gen(w.user, p) == x.gens[g++];
-    }
+    const bool resident = i >= 0 && surf_pool.e[i].valid() && pool_pages_unchanged(surf_pool.e[i], -1);
     if (resident) {
         ++surf_pool.skipped;
         if (i > 0) ++surf_pool.pool_hits;
@@ -2457,13 +2477,13 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // while a store to their RAM bumps its pages' generations: every page
     // watched now (the batch's surfaces are, watch_sources), else none.
     auto& x = surf_pool.e[i];
-    x.valid = true;
+    x.set_valid(true);
     x.gens.clear();
     for (int s = 0; s < 2; ++s) {
         x.lo[s] = lo[s];
         x.hi[s] = hi[s];
         for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s]; p += 0x1000u) {
-            if (!w.watched(w.user, p)) { x.valid = false; return resident; }
+            if (!w.watched(w.user, p)) { x.set_valid(false); return resident; }
             x.gens.push_back(w.gen(w.user, p));
         }
     }
@@ -2574,7 +2594,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     profiler.mark(cmd, iteration, P::LOAD + 1);
     // The batch's texture decodes (CPU-known draws), after the clear and
     // load passes as the draws see RAM, before the draws.
-    if (range && surface_load) texcache.record_decodes(cmd, layout);
+    if (range && surface_load && texcache.record_decodes(cmd, layout)) bind_surface_set(cmd);
     profiler.mark(cmd, iteration, P::DECODE + 1);
     if (draw_stamp_query != ~0u) {   // (see draw_stamp_query)
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, draw_stamp_query);
@@ -3370,6 +3390,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint64_t full0 = arena_stats.attrs_full, snap_full0 = texcache.stats.snapshot_full;
         const bool arena = cpu_pusher && arena_fill(host_state, draws);
         const uint32_t* masks = arena ? arena_masks : nullptr;
+        texcache.surf = { &Nv2aVkRenderer::surface_source, this };
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
         texcache.snap = {};
         // Copies that did not fit: the next batches get twice the arena.
@@ -3426,6 +3447,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
             load_resident = load && surface_resident(c);
+            if (load && !load_resident) texcache.surface_reloaded(surf_cur);
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;

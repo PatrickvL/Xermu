@@ -29,7 +29,7 @@ const uint TC_REC_DWORDS  = 24u;
 const uint TC_REC_IMAGE    = 20u;   // the record's host image index
 const uint TC_MAX_RECORDS = 4096u;
 const uint TC_JOB_DW      = TC_REC_DW + TC_MAX_RECORDS * TC_REC_DWORDS;
-const uint TC_JOB_DWORDS  = 12u;
+const uint TC_JOB_DWORDS  = 20u;
 layout(set = 0, binding = 6) readonly buffer TexCacheTable { uint d[]; } tct;
 #ifdef NV2A_TEXCACHE_DECODE
 layout(set = 0, binding = 7) writeonly buffer TexCacheArena { uint d[]; } tca;

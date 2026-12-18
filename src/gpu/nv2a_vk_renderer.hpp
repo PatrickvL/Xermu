@@ -1288,6 +1288,12 @@ private:
     void surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own = true);
     // The batch's key and surface extent (colour, zeta RAM [lo, hi)).
     static void surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2], uint32_t hi[2]);
+    // Whether no RAM write reached part `part` (-1: both) of entry x since
+    // its page generations were taken.
+    bool pool_pages_unchanged(const Nv2aSurfacePool::Entry& x, int part) const;
+    // Nv2aTexCache::SurfaceSources::source: the valid part holding a
+    // texture's RAM [lo, hi), on a format that rebuilds its RAM exactly.
+    static VkDescriptorSet surface_source(void* user, uint32_t lo, uint32_t hi, uint32_t* j);
     // A pool entry's targets (w x h), its set 2, made now; false: none.
     bool make_pool_entry(uint32_t w, uint32_t h);
     void bind_surface_set(VkCommandBuffer cmd);

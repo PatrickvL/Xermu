@@ -28,6 +28,7 @@
 #define NV2A_WRITABLE
 #include "nv2a_common.glsl"
 #include "nv2a_surface_a7.glsl"
+#include "nv2a_surface_word.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 2, binding = 0, rgba8) uniform image2D rt;
@@ -172,18 +173,8 @@ void clear_pixel() {
 // RGBA): what the load writes, and what the store skips when no draw has
 // changed it.
 uvec4 load_color(uint addr, uint fmt, uint bpp) {
-    if (bpp == 1u) return uvec4(0u, 0u, ram_read8(addr), 255u);             // B8
-    if (bpp == 2u) {
-        uint v = ram_read16(addr);
-        if (fmt == 0xAu) return uvec4(0u, v >> 8, v & 0xFFu, 255u);      // G8B8
-        if (fmt == 3u) return uvec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u);
-        return uvec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u);
-    }
-    uint v = ram_read32(addr);
-    uint a = v >> 24;
-    if (fmt == 4u || fmt == 5u) a = 255u;                    // X8: reads as one
-    else if (fmt == 6u || fmt == 7u) a = nv_a7_load(a);   // A7
-    return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
+    uint v = bpp == 1u ? ram_read8(addr) : bpp == 2u ? ram_read16(addr) : ram_read32(addr);
+    return surface_color_decode(v, fmt, bpp);
 }
 
 // The zeta target's value at p as the store writes it; a 16-bit zeta keeps
@@ -227,21 +218,7 @@ bool color_store_value(uint addr, uint fmt, uint bpp, ivec2 p, out uint v) {
     v = 0u;
     if (surface_drawn_flag(fmt) ? c.a == 0u : (fmt == 6u || fmt == 7u) ? !nv_a7_marked(c.a)
                                                                      : c == load_color(addr, fmt, bpp)) return false;
-    if (bpp == 1u) {                                 // B8: blue
-        v = c.b;
-    } else if (bpp == 2u) {
-        v = fmt == 0xAu ? (c.g << 8) | c.b           // G8B8: green high, blue low
-          : fmt == 3u
-            ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
-            : ((fmt == 2u ? 1u : 0u) << 15) | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
-    } else {
-        uint a = c.a;
-        if (fmt == 4u) a = 0u;                       // X8 written as zero
-        else if (fmt == 5u) a = 255u;                // X8 written as one
-        else if (fmt == 6u) a = nv_a7_store(c.a);            // X1A7: X = 0
-        else if (fmt == 7u) a = 0x80u | nv_a7_store(c.a);    // X1A7: X = 1
-        v = (a << 24) | (c.r << 16) | (c.g << 8) | c.b;
-    }
+    v = surface_color_encode(c, fmt, bpp);
     return true;
 }
 

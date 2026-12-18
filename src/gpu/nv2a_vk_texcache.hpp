@@ -72,7 +72,7 @@ struct Nv2aTexCache {
     static constexpr uint32_t REC_IMAGE   = 20;   // the record's host image (NONE: none)
     static constexpr uint32_t MAX_RECORDS = 4096;
     static constexpr uint32_t JOB_DW      = REC_DW + MAX_RECORDS * REC_DWORDS;
-    static constexpr uint32_t JOB_DWORDS  = 12;
+    static constexpr uint32_t JOB_DWORDS  = 20;
     static constexpr uint32_t MAX_JOBS    = 1024;
     static constexpr uint32_t TABLE_DWORDS = JOB_DW + MAX_JOBS * JOB_DWORDS;
     static constexpr uint32_t DECODE_GROUPS = 4096;   // texdecode.comp.glsl TC_DECODE_GROUPS
@@ -240,6 +240,18 @@ struct Nv2aTexCache {
         bool (*gpu_writes)(void* user, uint32_t lo, uint32_t hi) = nullptr;
         void* user = nullptr;
     } snap;
+    // Resident render targets (the renderer's surface pool): a job that
+    // reads guest RAM (no snapshot) whose source a valid colour or zeta
+    // target holds reads that target instead (texdecode.comp.glsl; dwords
+    // 12-18: entry, RAM base, bytes, pitch, format, x1, y1), through the
+    // descriptor set `source` returns (VK_NULL_HANDLE: none).
+    struct SurfaceSources {
+        VkDescriptorSet (*source)(void* user, uint32_t lo, uint32_t hi, uint32_t* j) = nullptr;
+        void* user = nullptr;
+    } surf;
+    // The batch loads pool entry `entry` (its target no longer holds what
+    // the jobs found): their decodes read guest RAM.
+    void surface_reloaded(uint32_t entry);
     // The RAM pages draw [0, draws) read: the textures it samples (and their
     // palettes), the ranges its vertex arrays fetch, and the batch's colour
     // and zeta surfaces ([color_pa, +color_bytes), [zeta_pa, +zeta_bytes)),
@@ -262,7 +274,9 @@ struct Nv2aTexCache {
                        uint32_t zeta_pa, uint32_t zeta_bytes, bool watch = true,
                        const uint32_t* arena_masks = nullptr);
     // Record the queued decodes (after the surface load, before the draws).
-    void record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout);
+    // A job reading a resident target binds its set 2; returns whether one
+    // did (the caller then rebinds its own).
+    bool record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout);
     // After the batch's last raster part: the store's ranges invalidate
     // again; the slots are disabled.
     void end_batch();
@@ -328,6 +342,7 @@ private:
     std::vector<uint32_t> batch_ranges;        // { lo, hi } since the last end_batch
     bool batch_overflow = false;
     std::vector<uint32_t> jobs;                // record ids queued for this batch
+    std::vector<VkDescriptorSet> job_sets;     // their resident target's set (VK_NULL_HANDLE: none)
     bool jobs_recorded = false;
 
     VkDevice dev_ = VK_NULL_HANDLE;
@@ -381,6 +396,7 @@ public:
         uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
         uint64_t snapshots = 0, snapshot_bytes = 0, snapshot_ns = 0;
         uint64_t snapshot_full = 0, snapshot_hazards = 0;   // jobs left on guest RAM: no room; GPU writes pending
+        uint64_t surface_decodes = 0, surface_reloaded = 0;  // of those: read from a resident target; sent back to RAM
         uint32_t snapshot_max_batch_bytes = 0;
     } stats;
 private:

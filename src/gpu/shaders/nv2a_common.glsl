@@ -418,12 +418,21 @@ uint ram_mask() { return gpu.data[CTL_RAM_SIZE] - 1u; }
 // aligned) as copied at the parse, at dwords g_snap_dw / g_pal_dw of the
 // vertex arena's data (varena); n = 0: guest RAM.
 uint g_snap_lo = 0u, g_snap_n = 0u, g_snap_dw = 0u, g_pal_lo = 0u, g_pal_n = 0u, g_pal_dw = 0u;
+#ifdef NV2A_TEXCACHE_SURFACE
+// Else a resident render target's RAM [g_surf_lo, + g_surf_n) (n = 0:
+// none), rebuilt from the target (texdecode.comp.glsl).
+uint g_surf_lo = 0u, g_surf_n = 0u;
+uint tc_surface_read32(uint a);
+#endif
 #endif
 uint ram_read32(uint addr) {
 #ifdef NV2A_TEXCACHE_DECODE
     uint a = addr & ram_mask();
     if (a - g_snap_lo < g_snap_n) return varena.d[g_snap_dw + ((a - g_snap_lo) >> 2)];
     if (a - g_pal_lo < g_pal_n) return varena.d[g_pal_dw + ((a - g_pal_lo) >> 2)];
+#ifdef NV2A_TEXCACHE_SURFACE
+    if (a - g_surf_lo < g_surf_n) return tc_surface_read32(a & ~3u);
+#endif
 #endif
     return ram.d[(addr & ram_mask()) >> 2];
 }
