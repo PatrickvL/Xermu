@@ -1559,10 +1559,12 @@ bool window_clip_pass(uvec2 sp) {
     bool inside = false;
     for (uint i = 0u; i < 8u; i++) {
         uint h = vs_reg(NV097_SET_WINDOW_CLIP_HORIZONTAL, i), v = vs_reg(NV097_SET_WINDOW_CLIP_VERTICAL, i);
-        uvec2 a = uvec2(h, v) & 0xFFFu, b = (uvec2(h, v) >> 16) & 0xFFFu;
+        // (both axes at once: VERTICAL's YMIN / YMAX are HORIZONTAL's XMIN / XMAX bits)
+        uvec2 a = NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN);
+        uvec2 b = NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
         inside = inside || all(greaterThanEqual(q, min(a, b))) && all(lessThanEqual(q, max(a, b)));
     }
-    return (vs_read(NV097_SET_WINDOW_CLIP_TYPE) & 1u) != 0u ? !inside : inside;
+    return NV_TEST(vs_read(NV097_SET_WINDOW_CLIP_TYPE), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE) ? !inside : inside;
 }
 
 // Polygon smoothing (SET_POLY_SMOOTH_ENABLE, multisample off): the number

@@ -78,11 +78,15 @@
 #define NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE         0x1u
 #define NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET 0x1FFFFFFCu
 
-// --- Xermu's NV_PGRAPH_SURFACE copy (CTL_PGRAPH_SURFACE, the stall scanner's
-// `surface`): the three 3D flip counters, packed low.
-#define CTL_PGRAPH_SURFACE_READ_3D                   2:0
-#define CTL_PGRAPH_SURFACE_WRITE_3D                  6:4
-#define CTL_PGRAPH_SURFACE_MODULO_3D                 10:8
+// --- PGRAPH registers' fields ------------------------------------------------
+#define NV_PGRAPH_TRAPPED_ADDR_MTHD                  12:2
+#define NV_PGRAPH_TRAPPED_ADDR_SUBCH                 18:16
+#define NV_PGRAPH_TRAPPED_ADDR_CHID                  24:20
+// NV_PGRAPH_SURFACE's 3D flip counters (also Xermu's copy CTL_PGRAPH_SURFACE,
+// the stall scanner's `surface`).
+#define NV_PGRAPH_SURFACE_READ_3D                   2:0
+#define NV_PGRAPH_SURFACE_WRITE_3D                  6:4
+#define NV_PGRAPH_SURFACE_MODULO_3D                 10:8
 
 // --- 2D class methods, by class (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
 #define NV012_SET_BETA                               0x0300u
@@ -184,8 +188,13 @@
 #define NV097_SET_FOG_ENABLE_P                         0x02A4u
 #define NV097_SET_FOG_COLOR                            0x02A8u
 #define NV097_SET_WINDOW_CLIP_TYPE                     0x02B4u
-#define NV097_SET_WINDOW_CLIP_HORIZONTAL               0x02C0u
-#define NV097_SET_WINDOW_CLIP_VERTICAL                 0x02E0u
+#define NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE           0:0   // 1: outside all rectangles
+#define NV097_SET_WINDOW_CLIP_HORIZONTAL               0x02C0u   // [8], inclusive bounds in either order
+#define NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN          11:0
+#define NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX          27:16
+#define NV097_SET_WINDOW_CLIP_VERTICAL                 0x02E0u   // [8]
+#define NV097_SET_WINDOW_CLIP_VERTICAL_YMIN            11:0
+#define NV097_SET_WINDOW_CLIP_VERTICAL_YMAX            27:16
 #define NV097_SET_ALPHA_TEST_ENABLE                    0x0300u
 #define NV097_SET_BLEND_ENABLE                         0x0304u
 #define NV097_SET_CULL_FACE_ENABLE                     0x0308u

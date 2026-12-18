@@ -311,11 +311,11 @@ struct Nv2aStallScanner {
 
     // NV_PGRAPH_SURFACE: READ_3D advanced (the guest's INCREMENT).
     static uint32_t increment_read(uint32_t s) {
-        const uint32_t modulo = NV_GET(s, CTL_PGRAPH_SURFACE_MODULO_3D);
-        const uint32_t read = modulo ? (NV_GET(s, CTL_PGRAPH_SURFACE_READ_3D) + 1u) % modulo : 0u;
-        return NV_SET(s, CTL_PGRAPH_SURFACE_READ_3D, read);
+        const uint32_t modulo = NV_GET(s, NV_PGRAPH_SURFACE_MODULO_3D);
+        const uint32_t read = modulo ? (NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) + 1u) % modulo : 0u;
+        return NV_SET(s, NV_PGRAPH_SURFACE_READ_3D, read);
     }
-    static bool flip_stalled(uint32_t s) { return NV_GET(s, CTL_PGRAPH_SURFACE_READ_3D) == NV_GET(s, CTL_PGRAPH_SURFACE_WRITE_3D); }
+    static bool flip_stalled(uint32_t s) { return NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(s, NV_PGRAPH_SURFACE_WRITE_3D); }
 
     // One render: the walk from GET until the parser's render loop would
     // end, the dwords read going to `out` (if any).  Returns the status the
@@ -423,13 +423,13 @@ struct Nv2aStallScanner {
             }
             if (reads) note_reads(e, method, d);
             switch (method) {
-            case NV097_SET_FLIP_READ: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_READ_3D, d); break;
-            case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_WRITE_3D, d); break;
-            case NV097_SET_FLIP_MODULO: surface = NV_SET(surface, CTL_PGRAPH_SURFACE_MODULO_3D, d); break;
+            case NV097_SET_FLIP_READ: surface = NV_SET(surface, NV_PGRAPH_SURFACE_READ_3D, d); break;
+            case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, d); break;
+            case NV097_SET_FLIP_MODULO: surface = NV_SET(surface, NV_PGRAPH_SURFACE_MODULO_3D, d); break;
             case NV097_FLIP_INCREMENT_WRITE: {
-                const uint32_t modulo = NV_GET(surface, CTL_PGRAPH_SURFACE_MODULO_3D);
-                const uint32_t w = modulo ? (NV_GET(surface, CTL_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
-                surface = NV_SET(surface, CTL_PGRAPH_SURFACE_WRITE_3D, w);
+                const uint32_t modulo = NV_GET(surface, NV_PGRAPH_SURFACE_MODULO_3D);
+                const uint32_t w = modulo ? (NV_GET(surface, NV_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
+                surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, w);
                 break;
             }
             case NV097_NO_OPERATION:   // with a parameter: a software method trap

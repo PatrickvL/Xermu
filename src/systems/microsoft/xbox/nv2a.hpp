@@ -11,6 +11,7 @@
 #include "nv2a_s0_stats.hpp"
 #include "cpu/log.hpp"
 #include "gpu/nv2a_ramht.hpp"
+#include "gpu/shaders/nv2a_regs.h"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -193,10 +194,10 @@ static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
 // NV_PGRAPH_ZSTENCILCLEARVALUE and writes PCRTC_START from it.
 struct MethodMirror { uint32_t method, reg; };
 inline constexpr MethodMirror METHOD_MIRRORS[] = {
-    { 0x1D8C, 0x1A88 },   // SET_ZSTENCIL_CLEAR_VALUE   → ZSTENCILCLEARVALUE
-    { 0x1D90, 0x186C },   // SET_COLOR_CLEAR_VALUE      → COLORCLEARVALUE (pbkit's PARAMETER_B)
-    { 0x1D98, 0x1864 },   // SET_CLEAR_RECT_HORIZONTAL  → CLEARRECTX
-    { 0x1D9C, 0x1868 },   // SET_CLEAR_RECT_VERTICAL    → CLEARRECTY
+    { NV097_SET_ZSTENCIL_CLEAR_VALUE,  0x1A88 },   // → ZSTENCILCLEARVALUE
+    { NV097_SET_COLOR_CLEAR_VALUE,     0x186C },   // → COLORCLEARVALUE (pbkit's PARAMETER_B)
+    { NV097_SET_CLEAR_RECT_HORIZONTAL, 0x1864 },   // → CLEARRECTX
+    { NV097_SET_CLEAR_RECT_VERTICAL,   0x1868 },   // → CLEARRECTY
 };
 } // namespace pgraph_ctl
 
@@ -910,18 +911,18 @@ struct Nv2aState {
                 memcpy(const_cast<uint8_t*>(ram) + addr, &v, 4);
         };
         switch (method) {
-        case 0x000: {  // SET_OBJECT: remember the class bound to the subchannel
+        case NV_SET_OBJECT / 4: {  // remember the class bound to the subchannel
             uint32_t inst = ramht_lookup(param);
-            subchan_class[subchan] = inst != ~0u ? (pramin_read32(inst) & 0xFFu) : 0u;
+            subchan_class[subchan] = inst != ~0u ? NV_GET(pramin_read32(inst), NV_PGRAPH_CTX_SWITCH1_GRCLASS) : 0u;
             return false;
         }
-        case 0x014:  // SET_REFERENCE (0x0050): CACHE1_REF, polled by CPU fences
+        case NV_SET_REFERENCE / 4:  // CACHE1_REF, polled by CPU fences
             pfifo_regs[pfifo::CACHE1_REF / 4] = param;
             return false;
-        case 0x060:  // SET_CONTEXT_DMA_NOTIFIES (0x0180)
+        case NV_SET_CONTEXT_DMA_NOTIFIES / 4:
             notifier_ctx[subchan] = param;
             return false;
-        case 0x041:  // NOTIFY (0x0104): mark the notifier entry completed
+        case NV_NOTIFY / 4:  // mark the notifier entry completed
             if (notifier_ctx[subchan] != 0) {
                 uint32_t entry = dma_handle_base(notifier_ctx[subchan]) + param * 16;
                 write_ram32(entry + 12, 0);  // DW3 = status, 0 = completed
@@ -935,13 +936,13 @@ struct Nv2aState {
         // NV_PGRAPH_PATT_COLOR0 (0xB10), verbatim; D3D's fences after a
         // software method poll it.
         uint32_t cls = subchan_class[subchan];
-        if (cls == 0x44 && method == 0x0C4) {
+        if (cls == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0 / 4) {
             pgraph_regs[0xB10 / 4] = param;
             return false;
         }
         // Kelvin (NV097) methods; also applied while the subchannel's class
         // is unknown (RAMHT unreadable), as before SET_OBJECT was tracked.
-        if (cls != 0 && cls != 0x97) {
+        if (cls != 0 && cls != NV20_KELVIN_PRIMITIVE) {
             if (inert) *inert = true;
             return false;
         }
@@ -949,33 +950,33 @@ struct Nv2aState {
         // Flip counters: NV_PGRAPH_SURFACE READ_3D [2:0], WRITE_3D [6:4],
         // MODULO_3D [10:8] (the CPU's vblank handler advances READ_3D;
         // FLIP_STALL is tick_fifo's).
-        case 0x048:  // SET_FLIP_READ (0x0120)
-        case 0x049:  // SET_FLIP_WRITE (0x0124)
-        case 0x04A: {  // SET_FLIP_MODULO (0x0128)
-            const uint32_t shift = (method - 0x048) * 4;
+        case NV097_SET_FLIP_READ / 4:
+        case NV097_SET_FLIP_WRITE / 4:
+        case NV097_SET_FLIP_MODULO / 4: {
+            const uint32_t shift = (method - NV097_SET_FLIP_READ / 4) * 4;
             uint32_t& surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
             surf = (surf & ~(7u << shift)) | ((param & 7u) << shift);
             return false;
         }
-        case 0x04B: {  // FLIP_INCREMENT_WRITE (0x012C)
+        case NV097_FLIP_INCREMENT_WRITE / 4: {
             uint32_t& surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
-            const uint32_t modulo = (surf >> 8) & 7u;
-            const uint32_t w = modulo ? (((surf >> 4) & 7u) + 1u) % modulo : 0u;
-            surf = (surf & ~0x70u) | (w << 4);
+            const uint32_t modulo = NV_GET(surf, NV_PGRAPH_SURFACE_MODULO_3D);
+            const uint32_t w = modulo ? (NV_GET(surf, NV_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
+            surf = NV_SET(surf, NV_PGRAPH_SURFACE_WRITE_3D, w);
             return false;
         }
-        case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
+        case NV097_SET_CONTEXT_DMA_SEMAPHORE / 4:
             semaphore_ctx = param;
             return false;
-        case 0x06A:  // SET_CONTEXT_DMA_REPORT (0x01A8)
+        case NV097_SET_CONTEXT_DMA_REPORT / 4:
             report_ctx = param;
             return false;
-        case 0x5F4:  // GET_REPORT (0x17D0)
+        case NV097_GET_REPORT / 4:
             // A report, as the GPU pusher writes it (pushbuf_parse): D3D's
             // visibility tests poll its status (Halo waits for them).
             // Pixels are not counted: the ZPASS count is 0.
             if (report_ctx != 0) {
-                const uint32_t a = (dma_handle_base(report_ctx) + (param & 0x00FFFFFFu)) & 0x0FFFFFFCu;
+                const uint32_t a = (dma_handle_base(report_ctx) + NV_GET(param, NV097_GET_REPORT_OFFSET)) & 0x0FFFFFFCu;
                 const uint64_t ns = ptimer_read_ns();   // PTIMER, as TIME_0 / TIME_1 read it
                 write_ram32(a + 0, uint32_t(ns & 0xFFFFFFE0u));
                 write_ram32(a + 4, uint32_t(ns >> 32) & 0x1FFFFFFFu);
@@ -983,25 +984,25 @@ struct Nv2aState {
                 write_ram32(a + 12, 0);            // status: done
             }
             return false;
-        case 0x080:  // SET_SURFACE_CLIP_HORIZONTAL (0x0200)
-        case 0x081:  // SET_SURFACE_CLIP_VERTICAL (0x0204)
-        case 0x082:  // SET_SURFACE_FORMAT (0x0208)
-        case 0x083:  // SET_SURFACE_PITCH (0x020C)
-        case 0x084:  // SET_SURFACE_COLOR_OFFSET (0x0210)
-        case 0x085:  // SET_SURFACE_ZETA_OFFSET (0x0214)
+        case NV097_SET_SURFACE_CLIP_HORIZONTAL / 4:
+        case NV097_SET_SURFACE_CLIP_VERTICAL / 4:
+        case NV097_SET_SURFACE_FORMAT / 4:
+        case NV097_SET_SURFACE_PITCH / 4:
+        case NV097_SET_SURFACE_COLOR_OFFSET / 4:
+        case NV097_SET_SURFACE_ZETA_OFFSET / 4:
             pgraph_regs[method] = param;
             return false;
-        case 0x75B:  // SET_SEMAPHORE_OFFSET (0x1D6C)
+        case NV097_SET_SEMAPHORE_OFFSET / 4:
             semaphore_offset = param;
             return false;
-        case 0x763:  // SET_ZSTENCIL_CLEAR_VALUE (0x1D8C)
-        case 0x764:  // SET_COLOR_CLEAR_VALUE (0x1D90)
-        case 0x766:  // SET_CLEAR_RECT_HORIZONTAL (0x1D98)
-        case 0x767:  // SET_CLEAR_RECT_VERTICAL (0x1D9C)
+        case NV097_SET_ZSTENCIL_CLEAR_VALUE / 4:
+        case NV097_SET_COLOR_CLEAR_VALUE / 4:
+        case NV097_SET_CLEAR_RECT_HORIZONTAL / 4:
+        case NV097_SET_CLEAR_RECT_VERTICAL / 4:
             for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
                 if (m.method == method * 4) pgraph_regs[m.reg / 4] = param;
             return false;
-        case 0x75C:  // BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70)
+        case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE / 4:
             // D3D's fences poll the semaphore in memory.
             if (semaphore_ctx != 0)
                 write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x0FFFFFFFu, param);
@@ -1107,12 +1108,12 @@ struct Nv2aState {
                 memcpy(&param, ram + dma_base + get + i * 4, 4);
                 const uint32_t m = increasing ? method + i : method;
                 const uint32_t cls = subchan_class[subchan];
-                const bool kelvin = cls == 0 || cls == 0x97;
-                // FLIP_STALL (0x0130) waits, before it runs, until the
-                // vblank handler has advanced READ_3D past WRITE_3D.
-                if (kelvin && m == 0x130 / 4) {
+                const bool kelvin = cls == 0 || cls == NV20_KELVIN_PRIMITIVE;
+                // FLIP_STALL waits, before it runs, until the vblank
+                // handler has advanced READ_3D past WRITE_3D.
+                if (kelvin && m == NV097_FLIP_STALL / 4) {
                     const uint32_t surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
-                    if ((surf & 7u) == ((surf >> 4) & 7u)) {
+                    if (NV_GET(surf, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(surf, NV_PGRAPH_SURFACE_WRITE_3D)) {
                         get += i * 4;
                         consumed += i;
                         diag_methods += i;
@@ -1125,12 +1126,13 @@ struct Nv2aState {
                     stop = true;
                 if (inert && !increasing) {
                     // (NO_OPERATION and FLIP_STALL still act per dword.)
-                    if (!(kelvin && (m == 0x100 / 4 || m == 0x130 / 4))) break;
+                    if (!(kelvin && (m == NV097_NO_OPERATION / 4 || m == NV097_FLIP_STALL / 4))) break;
                     skipping = true;
                 }
-                if (kelvin && m == 0x100 / 4 && param != 0) {
+                if (kelvin && m == NV097_NO_OPERATION / 4 && param != 0) {
                     const uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
-                    pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = ((m * 4) & 0x1FFC) | (subchan << 16) | (channel << 20);
+                    pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = NV_FIELD(NV_PGRAPH_TRAPPED_ADDR_MTHD, m) |
+                        NV_FIELD(NV_PGRAPH_TRAPPED_ADDR_SUBCH, subchan) | NV_FIELD(NV_PGRAPH_TRAPPED_ADDR_CHID, channel);
                     pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = param;
                     pgraph_regs[pgraph_ctl::NSOURCE / 4] = 1;
                     pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
@@ -1171,16 +1173,16 @@ struct Nv2aState {
             if (hdr == 0) continue;  // NOP
 
             // OLD_JUMP: bits[31:29]=001, bits[1:0]=00
-            if ((hdr & 0xE0000003u) == 0x20000000u) {
-                uint32_t target = hdr & 0x1FFFFFFFu;
+            if ((hdr & NV_DMA_CMD_OLD_JUMP_MASK) == NV_DMA_CMD_OLD_JUMP) {
+                uint32_t target = hdr & NV_DMA_CMD_OLD_JUMP_ADDRESS;
                 get = target;
                 diag_jumps++;
                 continue;
             }
 
             // JUMP (new style): bits[1:0]=01
-            if ((hdr & 3) == 1) {
-                uint32_t target = hdr & 0xFFFFFFFCu;
+            if (NV_IS(hdr, NV_DMA_CMD_TYPE, JUMP)) {
+                uint32_t target = hdr & NV_DMA_CMD_JUMP_ADDRESS;
                 get = target;
                 diag_jumps++;
                 continue;
@@ -1189,32 +1191,30 @@ struct Nv2aState {
             // CALL: bits[1:0]=10.  Its error and RETURN's as in nv2a_fetch.hpp:
             // a CALL while one is active stores the return address and stops
             // past it, a RETURN without one stops one word past it.
-            if ((hdr & 3) == 2) {
-                const bool in_call = (subr & 1) != 0;
-                subr = (get & 0x1FFFFFFC) | 1;
+            if (NV_IS(hdr, NV_DMA_CMD_TYPE, CALL)) {
+                const bool in_call = (subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) != 0;
+                subr = (get & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET) | NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE;
                 if (in_call) { raise_pusher_error(1); goto fifo_done; }   // CALL_SUBR_ACTIVE
-                get = hdr & 0xFFFFFFFCu;
+                get = hdr & NV_DMA_CMD_JUMP_ADDRESS;
                 diag_calls++;
                 continue;
             }
 
-            if (hdr == 0x00020000u) {
+            if (hdr == NV_DMA_CMD_RETURN) {
                 // RETURN: restore GET from saved address.
-                if (!(subr & 1)) { get += 4; raise_pusher_error(3); goto fifo_done; }   // RET_SUBR_INACTIVE
-                get = subr & 0x1FFFFFFC;
+                if (!(subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE)) { get += 4; raise_pusher_error(3); goto fifo_done; }   // RET_SUBR_INACTIVE
+                get = subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET;
                 subr = 0;
                 continue;
             }
 
             // Method commands — advance GET past data dwords.
             // Intercept key methods (SET_REFERENCE) for synchronization.
-            // Increasing: (hdr & 0xE0030003) == 0
-            // Non-increasing: (hdr & 0xE0030003) == 0x40000000
-            uint32_t masked = hdr & 0xE0030003u;
-            if (masked == 0 || masked == 0x40000000u) {
-                uint32_t count  = (hdr >> 18) & 0x7FF;
-                uint32_t method = (hdr >> 2) & 0x7FF;  // method offset / 4
-                uint32_t subchan = (hdr >> 13) & 0x7;
+            uint32_t masked = hdr & NV_DMA_CMD_METHODS_MASK;
+            if (masked == 0 || masked == NV_DMA_CMD_NON_INCREASING) {
+                uint32_t count  = NV_GET(hdr, NV_DMA_CMD_COUNT);
+                uint32_t method = (hdr & NV_DMA_CMD_METHOD_OFFSET) / 4;  // method offset / 4
+                uint32_t subchan = NV_GET(hdr, NV_DMA_CMD_SUBCHANNEL);
                 uint32_t skip   = count * 4;
                 if (dma_base + get + skip > ram_size_bytes) break;
 

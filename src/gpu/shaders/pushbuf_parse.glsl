@@ -1808,19 +1808,19 @@ void kelvin_method(uint method, uint d, uint addr) {
     // Flip counters: NV_PGRAPH_SURFACE's READ_3D, WRITE_3D and MODULO_3D,
     // packed (CTL_PGRAPH_SURFACE_*; the CPU's vblank handler advances READ_3D).
     case NV097_SET_FLIP_READ:
-        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], CTL_PGRAPH_SURFACE_READ_3D, d);
+        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], NV_PGRAPH_SURFACE_READ_3D, d);
         break;
     case NV097_SET_FLIP_WRITE:
-        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], CTL_PGRAPH_SURFACE_WRITE_3D, d);
+        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], NV_PGRAPH_SURFACE_WRITE_3D, d);
         break;
     case NV097_SET_FLIP_MODULO:
-        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], CTL_PGRAPH_SURFACE_MODULO_3D, d);
+        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(gpu.data[CTL_PGRAPH_SURFACE], NV_PGRAPH_SURFACE_MODULO_3D, d);
         break;
     case NV097_FLIP_INCREMENT_WRITE: {
         uint s = gpu.data[CTL_PGRAPH_SURFACE];
-        uint modulo = NV_GET(s, CTL_PGRAPH_SURFACE_MODULO_3D);
-        uint w = modulo != 0u ? (NV_GET(s, CTL_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
-        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(s, CTL_PGRAPH_SURFACE_WRITE_3D, w);
+        uint modulo = NV_GET(s, NV_PGRAPH_SURFACE_MODULO_3D);
+        uint w = modulo != 0u ? (NV_GET(s, NV_PGRAPH_SURFACE_WRITE_3D) + 1u) % modulo : 0u;
+        gpu.data[CTL_PGRAPH_SURFACE] = NV_SET(s, NV_PGRAPH_SURFACE_WRITE_3D, w);
         break;
     }
     case NV097_SET_SEMAPHORE_OFFSET:

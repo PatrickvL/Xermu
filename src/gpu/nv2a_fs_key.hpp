@@ -28,6 +28,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+
+#include "shaders/nv2a_regs.h"
 // The texture stage's class word for key index TEX_STAGE + stage (texcache,
 // nv2a_fs_key_tex.hpp): nv2a_tex_stage_key(ds, ext, stage, host_image), 0 = generic.
 #if __has_include("nv2a_fs_key_tex.hpp")
@@ -86,31 +88,33 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     const auto reg = [regs](uint32_t method) { return regs[(method - 0x0280u) / 4u]; };
     uint32_t k = 1;
     if (ext[38] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
-    if (reg(0x0320)) k |= 0x4u;                                     // SET_LINE_SMOOTH_ENABLE
-    if (reg(0x0324)) k |= 0x8u;                                     // SET_POLY_SMOOTH_ENABLE
-    if (reg(0x1D7C)) k |= 0x10u;                                    // SET_SMOOTHING_CONTROL
+    if (reg(NV097_SET_LINE_SMOOTH_ENABLE)) k |= 0x4u;
+    if (reg(NV097_SET_POLY_SMOOTH_ENABLE)) k |= 0x8u;
+    if (reg(NV097_SET_SMOOTHING_CONTROL)) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
     // rectangle spans all 12 bits of both axes.
-    bool clip = (reg(0x02B4) & 1u) != 0;                            // SET_WINDOW_CLIP_TYPE
+    bool clip = NV_TEST(reg(NV097_SET_WINDOW_CLIP_TYPE), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE);
     if (!clip) {
         clip = true;
         for (uint32_t i = 0; i < 8 && clip; ++i) {
-            const uint32_t h = reg(0x02C0 + 4 * i), v = reg(0x02E0 + 4 * i);
-            const uint32_t h0 = h & 0xFFFu, h1 = (h >> 16) & 0xFFFu, v0 = v & 0xFFFu, v1 = (v >> 16) & 0xFFFu;
+            const uint32_t h = reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * i), v = reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * i);
+            const uint32_t h0 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN), h1 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
+            const uint32_t v0 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMIN), v1 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMAX);
             if ((h0 ^ h1) == 0xFFFu && (h0 == 0 || h1 == 0) && (v0 ^ v1) == 0xFFFu && (v0 == 0 || v1 == 0)) clip = false;
         }
     }
     if (clip) k |= 0x20u;
-    if (reg(0x147C)) k |= 0x40u;                                    // SET_STIPPLE_CONTROL
-    if (reg(0x17BC)) k |= 0x80u;                                    // SET_LOGIC_OP_ENABLE
+    if (reg(NV097_SET_STIPPLE_CONTROL)) k |= 0x40u;
+    if (reg(NV097_SET_LOGIC_OP_ENABLE)) k |= 0x80u;
     if (ext[30] >> 28) k |= 0x100u;                                 // CONTROL0 COLOR_SPACE_CONVERT
     if (ext[18] && ext[31] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
-    if (reg(0x0330) | reg(0x0334) | reg(0x0338)) k |= 0x400u;       // SET_POLY_OFFSET_POINT / LINE / FILL_ENABLE
+    if (reg(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) | reg(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
+        reg(NV097_SET_POLYGON_OFFSET_FILL_ENABLE)) k |= 0x400u;
     if (ext[38] & 2u) k |= 0x800u;                                  // SET_ZPASS_PIXEL_COUNT_ENABLE
     if (ext[15]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
     if (ds[16] && ext[31]) k |= 0x2000u;                            // depth test, a zeta
     if (ds[12]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
-    if (reg(0x0310) && (ds[0] & 0xFu) <= 3u) k |= 0x8000u;          // SET_DITHER_ENABLE, a 16-bit colour surface
+    if (reg(NV097_SET_DITHER_ENABLE) && NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
     return k;
 }
 
