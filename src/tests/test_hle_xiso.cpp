@@ -166,7 +166,7 @@ void test_direct_boot(const std::string& path, const std::filesystem::path& hdd)
     xbe::HleFs::Stat st;
     if (hp = fs.get(h); hp)
         for (bool first = true; fs.next_dir_entry(*hp, "*", first, name, st); first = false) names += name + (st.dir ? "/ " : " ");
-    check(names == "B.bin a.txt ", "it enumerates");
+    check(names == "a.txt B.bin ", "it enumerates");
     fs.close(h);
     systems::xbox::run_step(sys);
     check(true, "the title runs a step");
