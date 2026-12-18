@@ -48,6 +48,20 @@ video mode until it restarts.
   [Recording controller input](controls.md#recording-controller-input).
 - **DVD drive**: a disc image kept in the emulated drive for the guest-kernel
   and BIOS boot modes. HLE boots use the title's own folder or image.
+- **Hard disk** (BIOS boot mode): *Persistent disk (qcow2)* (the default)
+  keeps `retail_disk.qcow2` in the hard disk folder, made and formatted on
+  first boot; the file grows only as the guest writes. *Persistent disk
+  (raw)* keeps `retail_disk.img` instead. *In memory* gives a fresh disk each
+  run; *Image file* uses a raw or qcow2 image you choose, written in place
+  (also in the guest-kernel boot mode). A `retail_disk.img` from an older Xermu stays in use while
+  there is no `retail_disk.qcow2`; nothing is converted or removed.
+- **Hard disk folder**: where the HLE's partition folders and the persistent
+  disks are kept (empty: the per-user default below).
+- **Dashboards**: folders or archives that hold console dashboards; the list
+  shows the versions found in each. **Dashboard** picks the one a hard disk
+  without a dashboard gets (default: the highest version found). Titles that
+  restart the console into the dashboard need one. No dashboard comes with
+  Xermu.
 
 **Console** (what the emulated console reports to games)
 

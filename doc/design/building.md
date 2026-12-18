@@ -137,6 +137,11 @@ The headless tools always log to the console.
 |---|---|
 | `<title>` | an XBE, a game folder, a disc image or an archive, or a path inside an archive (`set.zip!/Disc 2.iso`) |
 | `--xkernel`, `--nboxkrnl`, `--kernel`, `--bios`, `--mcpx`, `--dvd` | boot modes ([kernels.md](kernels.md)) |
+| `--hdd <image>` | (BIOS and guest-kernel boots) a raw or qcow2 hard-disk image, written in place; `:memory:` a disk in RAM, dropped at exit |
+| `--hdd-format qcow2\|raw` | the persistent disk's format: `retail_disk.qcow2` (default) or `retail_disk.img` |
+| `--hdd-dir <dir>` | the hard disk folder (the HLE's partition folders, the persistent disks) |
+| `--dashboard <path>` | (repeatable) a folder or archive with dashboards; a hard disk without one gets the chosen version |
+| `--import-hdd <disk.qcow2> [<disk.img>]` | convert a qcow2 image into a sparse raw image, then quit |
 | `--fullscreen`, `--windowed` | how the window starts |
 | `--log-level`, `--log-file`, `--debug` | logging |
 | `--config <file>` | another settings file |

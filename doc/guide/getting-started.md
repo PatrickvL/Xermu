@@ -68,13 +68,14 @@ The first start, and the first start after a graphics driver update, shows
 | What | Linux, SteamOS, FreeBSD | Windows | macOS |
 |---|---|---|---|
 | Settings (`xermu.ini`), log (`xermu.log`, when logging is on), `screenshots/` | `~/.local/share/Xermu/Xermu/` | `%APPDATA%\Xermu\Xermu\` | `~/Library/Application Support/Xermu/Xermu/` |
-| Emulated hard disk (game saves, HLE mode) | `~/.local/share/xermu/hdd/` | `%LOCALAPPDATA%\xermu\hdd` | `~/Library/Application Support/xermu/hdd/` |
+| Emulated hard disk (game saves; the persistent `retail_disk.qcow2` of BIOS boots) | `~/.local/share/xermu/hdd/` | `%LOCALAPPDATA%\xermu\hdd` | `~/Library/Application Support/xermu/hdd/` |
 | Cache of games read from archives | `~/.cache/xermu/vfs` | `%LOCALAPPDATA%\Xermu\cache\vfs` | `~/Library/Caches/Xermu/vfs` |
 
 The `XERMU_HDD_DIR` environment variable moves the hard disk, `XERMU_VFS_CACHE`
 the archive cache (`XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default; it also leaves 2 GB of its disk free).
 A `data` folder next to the program, or in the settings folder, holds the
 optional files for the other boot modes (kernels, BIOS images, a dashboard).
+More dashboards can be added in **Settings > General > Dashboards**.
 
 ## macOS
 

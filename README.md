@@ -59,6 +59,32 @@ kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
 Releases for end users wait until Xermu runs faster than the real console,
 is fully accurate, and runs every title out of the box.
 
+## Background
+
+Xermu is written by Patrick van Logchem ([PatrickvL](https://github.com/PatrickvL)),
+who has worked on Xbox emulators since 2008, on Dxbx and Cxbx-Reloaded; the
+[about page](https://patrickvl.github.io/Xermu/about.html) has the history,
+and how AI assistance is used.
+
+- **Written for Xermu.** The code is Xermu's own, not taken from other
+  emulators. The exceptions are listed: the nboxkrnl files ported into the
+  open guest kernel, and the tables derived from other projects, are in
+  [oxkrnl/NOTICE](oxkrnl/NOTICE); libraries such as SDL3, Dear ImGui and
+  glslang are build dependencies under their own licences. Leaked Microsoft
+  source code and debug symbols are not used.
+- **Learned from open sources.** Other emulators, open kernels and NV2A
+  documentation were studied for how the hardware behaves, within their
+  licences; each is named under [Credits](#credits), and commit messages
+  name the source of a fact where one was used.
+- **Checked against consoles.** The reference is results measured on real
+  hardware: abaire's NV2A test suites, the Xbox kernel test suite and the
+  Emusyne hardware probe. Where a question had no answer yet, Xermu wrote
+  new tests and sent them upstream: as of 2026-12-18, 39 merged pull requests
+  to [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests), more
+  to abaire's other test suites, kernel API tests proposed to the
+  [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite),
+  and fixes merged into [nboxkrnl](https://github.com/ergo720/nboxkrnl).
+
 ## Quick start
 
 ```bash

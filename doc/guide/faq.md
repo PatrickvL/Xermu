@@ -20,7 +20,8 @@ yet; see [Compatibility](compatibility.md).
 
 **A title stopped by itself.**
 Xermu's dialog says how it stopped (a crash or halt, or under HLE a reboot
-to the dashboard, which titles use for their disc and system error screens),
+to the dashboard, which titles use for their disc and system error screens,
+when no dashboard is set up in **Settings > General > Dashboards**),
 and names only causes Xermu detected: files it could not open on its disc,
 an XBE that fails its own digests (a patched game), or a relaunch into an
 XBE that is not there. Without any of these it says it does not know why.
