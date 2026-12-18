@@ -834,28 +834,32 @@ shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
 
 // One blit pixel.  SRCCOPY copies; BLEND_AND is source × beta +
 // destination × (1 − beta) with the 8-bit beta, SRCCOPY_PREMULT source ×
-// beta4 and BLEND_AND_PREMULT source × beta4 + destination × (1 − beta4),
-// beta4 per channel (ARGB): (s·b + d·(255 − b) + 127) / 255 on 8-bit
-// channels (golden Image_blit ImgBlt_BLENDAND_*, Op_SRCCOPYPRE,
-// Op_BLENDANDPRE match all pixels; the source's alpha does not scale them).
+// beta4 and BLEND_AND_PREMULT source × beta4 + destination × (1 − beta4's
+// alpha), beta4 per channel (ARGB): (s·b + d·(255 − b) + 127) / 255 on
+// 8-bit channels, at most 255 (golden Image_blit ImgBlt_BLENDAND_*,
+// Op_SRCCOPYPRE, Op_BLENDANDPRE, PremultBeta4Channels match all pixels;
+// the source's alpha does not scale them; the 16-bit formats' destination
+// weight with unequal beta4 channels is untested).
 // The 16-bit formats work on their 5 / 6-bit fields and dither the
 // fraction, see blit_field().  The X8R8G8B8 formats write alpha 0 (Z8) or
 // 255 (O8: X8R8G8B8_X8R8G8B8) (ImgBlt_*_ZRGB / _XRGB), X1R5G5B5 bit 15 0
 // (Z1) or 1 (X1) (Op_SRCCOPY).  (The 32-bit alpha byte with the PREMULT
 // operations and the beta4 channel weighting the destination are untested:
 // the pages use 0x80808080.)
-uint blit_mix8(uint s, uint d, uint b) { return (s * b + d * (255u - b) + 127u) / 255u; }
+uint blit_mix8(uint s, uint d, uint b, uint db) { return min((s * b + d * (255u - db) + 127u) / 255u, 255u); }
 
 // A 16-bit field of `bits` (5, or 6 for R5G6B5's green) blended in its own
 // precision, rounded to eighths (quarters for 6 bits) and the fraction
-// dithered with the 3D surface dither's table read one row down (fitted,
-// not derived: Op_BLENDAND, Op_SRCCOPYPRE and Op_BLENDANDPRE Z1R5G5B5,
-// X1R5G5B5 and R5G6B5 match all pixels with rows y + 1 or y + 3, at x of
-// the 16-bit pixels).
-uint blit_field(uint s, uint d, uint b, uint bits, uint set, uint x, uint y) {
+// dithered with the 3D surface dither's table read one row down, three
+// rows down for 1 and 5 eighths (fitted, not derived: Op_BLENDAND,
+// Op_SRCCOPYPRE and Op_BLENDANDPRE Z1R5G5B5, X1R5G5B5 and R5G6B5 match all
+// pixels with rows y + 1 or y + 3, Blend_16bit_Dither_R5G6B5 and
+// _X1R5G5B5 only with this rule, at x of the 16-bit pixels).
+uint blit_field(uint s, uint d, uint b, uint db, uint bits, uint set, uint x, uint y) {
     uint steps = bits == 5u ? 8u : 4u;
-    uint t = ((s * b + d * (255u - b)) * steps + 127u) / 255u;
-    uint inc = nv_dither_inc(set, (t % steps) * (8u / steps), x, y + 1u) ? 1u : 0u;
+    uint t = ((s * b + d * (255u - db)) * steps + 127u) / 255u;
+    uint n = (t % steps) * (8u / steps);
+    uint inc = nv_dither_inc(set, n, x, y + ((n & 3u) == 1u ? 3u : 1u)) ? 1u : 0u;
     return min(t / steps + inc, (1u << bits) - 1u);
 }
 
@@ -865,15 +869,16 @@ uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta, uint
     if (op == 2u || pre) {
         uint d = op == 4u ? 0u : ram_read_px(daddr, bpp);
         uint bb = pre ? beta : beta * 0x01010101u;
+        uint db = pre ? beta >> 24 : beta;   // the destination's weight: 1 - beta4's alpha
         if (bpp == 4u) {
             v = pre ? 0u : d & 0xFF000000u;
             for (uint c = 0u; c < (pre ? 32u : 24u); c += 8u)
-                v |= blit_mix8((s >> c) & 0xFFu, (d >> c) & 0xFFu, (bb >> c) & 0xFFu) << c;
+                v |= blit_mix8((s >> c) & 0xFFu, (d >> c) & 0xFFu, (bb >> c) & 0xFFu, db) << c;
         } else if (bpp == 2u) {
             uint gb = fmt == 4u ? 6u : 5u, rs = gb + 5u;
-            v = blit_field(s & 31u, d & 31u, bb & 0xFFu, 5u, 0u, x, y)
-              | blit_field((s >> 5) & ((1u << gb) - 1u), (d >> 5) & ((1u << gb) - 1u), (bb >> 8) & 0xFFu, gb, 1u, x, y) << 5
-              | blit_field((s >> rs) & 31u, (d >> rs) & 31u, (bb >> 16) & 0xFFu, 5u, 0u, x, y) << rs;
+            v = blit_field(s & 31u, d & 31u, bb & 0xFFu, db, 5u, 0u, x, y)
+              | blit_field((s >> 5) & ((1u << gb) - 1u), (d >> 5) & ((1u << gb) - 1u), (bb >> 8) & 0xFFu, db, gb, 1u, x, y) << 5
+              | blit_field((s >> rs) & 31u, (d >> rs) & 31u, (bb >> 16) & 0xFFu, db, 5u, 0u, x, y) << rs;
         }
     }
     if (fmt == 2u) v &= 0x7FFFu;
