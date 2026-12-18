@@ -1,6 +1,7 @@
 // media/dashboard.cpp — dashboards in the user's sources and their versions
 // (dashboard.hpp).
 #include "systems/microsoft/xbox/media/dashboard.hpp"
+#include "systems/microsoft/xbox/fatx_volume.hpp"
 #include "systems/microsoft/xbox/hdd_layout.hpp"
 #include "vfs/qcow2_image.hpp"
 #include "vfs/vfs.hpp"
@@ -239,7 +240,154 @@ void scan_archive(std::vector<FoundDashboard>& out, std::string dir, size_t sour
         else if (!t.dir && disk_image_name(t.rel)) scan_image(out, member_path(root, t.rel), source);
 }
 
+// Files a dashboard folder may hold that it does not run with: program
+// databases and disassembler databases.
+bool runtime_file(const std::string& rel) {
+    static const char* const skip[] = {".pdb", ".idb", ".i64", ".id0", ".id1", ".id2", ".nam", ".til"};
+    const std::string ext = vfs::extension(rel);
+    for (const char* e : skip)
+        if (ext == e) return false;
+    return true;
+}
+
+// The dashboard's folder and its tree ('/'-separated, folders included),
+// runtime files only, the XBE last.
+bool dashboard_tree(const std::string& xbe, std::string& folder, std::vector<vfs::TreeEntry>& tree, std::string& err) {
+    namespace fs = std::filesystem;
+    folder = vfs::parent_path(xbe);
+    tree.clear();
+    if (const size_t at = xbe.find(IMAGE_C); at != std::string::npos) {   // the image's C:
+        folder = xbe.substr(0, at + strlen(IMAGE_C));
+        const auto v = image_volume(xbe.substr(0, at), err);
+        if (v)
+            for (const auto& [path, n] : v->nodes) tree.push_back({path, n.dir, n.size});
+    } else if (vfs::is_archive_path(xbe)) {
+        if (vfs::is_archive_extension(vfs::extension(folder))) folder += vfs::ARCHIVE_DELIMITER;   // an archive's root
+        tree = vfs::archive_tree(folder, err);
+    } else {
+        std::error_code ec;
+        const fs::path root = vfs::u8path(folder);
+        for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+            vfs::TreeEntry t;
+            const std::u8string rel = it->path().lexically_relative(root).generic_u8string();
+            t.rel.assign(rel.begin(), rel.end());
+            t.dir = it->is_directory(ec);
+            t.size = t.dir ? 0 : uint64_t(it->file_size(ec));
+            tree.push_back(std::move(t));
+        }
+    }
+    const std::string name = xbe.find(IMAGE_C) != std::string::npos ? xbe.substr(xbe.find(IMAGE_C) + strlen(IMAGE_C)) : vfs::filename(xbe);
+    std::erase_if(tree, [](const vfs::TreeEntry& t) { return !t.dir && !runtime_file(t.rel); });
+    std::stable_partition(tree.begin(), tree.end(), [&](const vfs::TreeEntry& t) { return t.rel != name; });
+    if (tree.empty() || tree.back().rel != name) {
+        if (err.empty()) err = xbe + ": no dashboard there";
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+bool install_dashboard(const std::string& xbe, uint8_t* part, uint64_t bytes, std::string& err) {
+    std::string folder;
+    std::vector<vfs::TreeEntry> tree;
+    FatxVolume v;
+    if (!v.open(part, bytes)) { err = "the system partition is not formatted"; return false; }
+    if (!dashboard_tree(xbe, folder, tree, err)) return false;
+    std::map<std::string, uint32_t> dirs{{"", FatxVolume::ROOT}};
+    // The folder of `rel` (made with its parents); 0 when it cannot be.
+    auto dir_of = [&](const std::string& rel, bool self) {
+        const size_t end = self ? rel.size() : rel.find_last_of('/') == std::string::npos ? 0 : rel.find_last_of('/');
+        uint32_t c = FatxVolume::ROOT;
+        for (size_t at = 0; at < end && c;) {
+            size_t slash = rel.find('/', at);
+            if (slash == std::string::npos || slash > end) slash = end;
+            const std::string path = rel.substr(0, slash);
+            auto it = dirs.find(path);
+            c = it != dirs.end() ? it->second : (dirs[path] = v.make_dir(c, rel.substr(at, slash - at)));
+            at = slash + 1;
+        }
+        return c;
+    };
+    for (const vfs::TreeEntry& t : tree) {
+        const uint32_t dir = dir_of(t.rel, t.dir);
+        if (!dir) { err = t.rel + ": cannot make its folder"; return false; }
+        if (t.dir) continue;
+        const std::string name = leaf(t.rel);
+        if (v.find(dir, name)) continue;
+        const vfs::FilePtr src = open_file(member_path(folder, t.rel), err);
+        if (!src) return false;
+        if (!v.add_file(dir, name, src->size(), [&](uint8_t* dst, uint64_t off, size_t n) { return src->read_exact(off, dst, n); })) {
+            err = t.rel + ": does not fit or cannot be read";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool install_dashboard(const std::string& xbe, const std::string& dir, std::string& err) {
+    std::string folder;
+    std::vector<vfs::TreeEntry> tree;
+    if (!dashboard_tree(xbe, folder, tree, err)) return false;
+    std::error_code ec;
+    std::vector<char> buf(1u << 20);
+    for (const vfs::TreeEntry& t : tree) {
+        const std::filesystem::path dst = vfs::u8path(dir) / vfs::u8path(t.rel);
+        if (t.dir) { std::filesystem::create_directories(dst, ec); continue; }
+        if (std::filesystem::exists(dst, ec) && std::filesystem::file_size(dst, ec) == t.size) continue;
+        std::filesystem::create_directories(dst.parent_path(), ec);
+        const vfs::FilePtr src = open_file(member_path(folder, t.rel), err);
+        if (!src) return false;
+        FILE* out = vfs::detail::fopen_utf8(vfs::u8str(dst), "wb");
+        if (!out) { err = vfs::u8str(dst) + ": cannot be written"; return false; }
+        bool ok = true;
+        size_t n = 0;
+        for (uint64_t off = 0; ok && (n = src->read(off, buf.data(), buf.size())) != 0; off += n) ok = fwrite(buf.data(), 1, n, out) == n;
+        ok = fclose(out) == 0 && ok;
+        if (!ok) { err = vfs::u8str(dst) + ": write failed"; return false; }
+    }
+    return true;
+}
+
+namespace {
+
+// The log line of a provide_dashboard: none to pick, or the installed one.
+template <typename Install>
+std::string provide(const std::vector<std::string>& sources, const std::string& choice, uint32_t title_id,
+                    Install&& install) {
+    if (sources.empty())
+        return "[dashboard] none on the system partition; Settings > System > Dashboards (or --dashboard) adds one";
+    const std::vector<FoundDashboard> found = find_dashboards(sources);
+    const int i = pick_dashboard(found, choice, title_id);
+    if (i < 0) return "[dashboard] none on the system partition, and none found in the dashboard sources";
+    const FoundDashboard& d = found[size_t(i)];
+    std::string err;
+    if (!install(d.xbe, err)) return "[dashboard] cannot install " + d.xbe + ": " + err;
+    return "[dashboard] installed version " + dashboard_label(d.version) + " from " + d.xbe;
+}
+
+} // namespace
+
+std::string provide_dashboard(const std::vector<std::string>& sources, const std::string& choice, uint32_t title_id,
+                              uint8_t* disk, uint64_t size) {
+    const HddPartition g = disk ? disk_partition(disk, size, 2) : HddPartition{0, 0};
+    FatxVolume v;
+    if (!g.length || !v.open(disk + g.start, g.length)) return "";
+    if (v.find(FatxVolume::ROOT, DASHBOARD_XBE)) return "";
+    return provide(sources, choice, title_id, [&](const std::string& xbe, std::string& err) {
+        return install_dashboard(xbe, disk + g.start, g.length, err);
+    });
+}
+
+std::string provide_dashboard(const std::vector<std::string>& sources, const std::string& choice, uint32_t title_id,
+                              const std::string& dir) {
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(vfs::u8path(dir), ec))
+        if (iequal(vfs::u8str(e.path().filename()), DASHBOARD_XBE)) return "";
+    return provide(sources, choice, title_id, [&](const std::string& xbe, std::string& err) {
+        return install_dashboard(xbe, dir, err);
+    });
+}
 
 bool dashboard_version(const vfs::File& f, DashboardVersion& out) {
     uint8_t h[0x170];

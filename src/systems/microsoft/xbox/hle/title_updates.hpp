@@ -146,6 +146,11 @@ struct RelaunchRequest {
     // which titles do for their disc and system error screens.
     int32_t  firmware_return = -1;
     std::array<uint8_t, LAUNCH_DATA_PAGE_SIZE> page{};
+    // A reboot without a launch path starts the dashboard (C:\xboxdash.xbe)
+    // when one is there or can be installed (boot_hle sets
+    // dashboard_available; plan_relaunch installs it).
+    bool dashboard = false;
+    bool dashboard_available = false;
 
     std::string raw_launch_path() const {
         const char* p = reinterpret_cast<const char*>(page.data() + LDP_OFF_LAUNCH_PATH);
@@ -160,6 +165,8 @@ struct RelaunchRequest {
         memcpy(p, path.data(), std::min<size_t>(path.size(), LDP_LAUNCH_PATH_SIZE - 1));
     }
 };
+
+inline constexpr const char* DASHBOARD_NT_PATH = "\\Device\\Harddisk0\\Partition2\\xboxdash.xbe";
 
 // szLaunchPath as an Xbox object name: "<directory>;<file>" (XAPI's form
 // for D:\ images) becomes "<directory>\<file>"; a full path stays.

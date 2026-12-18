@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/hle/title_updates.hpp"
+#include "systems/microsoft/xbox/media/dashboard.hpp"
 
 #include <filesystem>
 #include <set>
@@ -36,9 +37,13 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     if (!rq.pending) return plan;
     const std::string raw = rq.raw_launch_path();
     xbe::RelaunchTarget t;
-    t.nt_path = xbe::launch_path_to_nt(raw);
+    t.nt_path = rq.dashboard ? std::string(xbe::DASHBOARD_NT_PATH) : xbe::launch_path_to_nt(raw);
     const xbe::HleFs::Resolved r = fs.resolve(t.nt_path);
     std::error_code ec;
+    std::string installed;   // the dashboard, put on C: first when it has none
+    if (rq.dashboard && r.device >= 0 && !r.host.empty())
+        installed = media::provide_dashboard(session.dashboards, session.dashboard_choice, rq.title_id(),
+                                             std::filesystem::path(r.host).parent_path().string());
     // (On an XISO's D: the host path names a file in the image, HleFs::XISO_ROOT.)
     const bool found = r.device >= 0 && !r.host.empty() &&
                        (xbe::HleFs::in_image(r.host) ? fs.stat_host(r.host, true).exists && !fs.stat_host(r.host, true).dir
@@ -68,9 +73,11 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
         return plan;
     }
     if (!found) {
-        plan.message = "[hle] The title relaunched into " + t.nt_path + ", which is not there";
+        plan.message = "[hle] The title relaunched into " + t.nt_path + ", which is not there" +
+                       (installed.empty() ? "" : " (" + installed + ")");
         return plan;
     }
+    if (!installed.empty()) xlog::print(xlog::Level::info, "%s\n", installed.c_str());
     plan.cfg.xbe_path = r.host;
     plan.cfg.image_nt_path = t.nt_path;
     plan.ok = true;

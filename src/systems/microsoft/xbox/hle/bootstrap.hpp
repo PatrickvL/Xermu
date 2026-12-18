@@ -28,6 +28,7 @@
 #include "systems/microsoft/xbox/cert_keys.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
 #include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
+#include "systems/microsoft/xbox/media/dashboard.hpp"
 #include "systems/microsoft/xbox/online_session.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -408,29 +409,6 @@ inline std::string archive_xbe_folder(const std::string& path) {
     return dir;
 }
 
-// Copy the archive folder `dir` to the host folder `to` (the files not
-// there yet, or of another size), streamed: a dashboard in an archive is
-// installed on the system partition, as on a console.
-inline bool install_from_archive(const std::string& dir, const std::string& to) {
-    std::string err;
-    const std::vector<vfs::TreeEntry> tree = vfs::archive_tree(dir, err);
-    std::error_code ec;
-    std::vector<char> buf(1u << 20);
-    for (const vfs::TreeEntry& t : tree) {
-        const std::filesystem::path dst = vfs::u8path(to) / vfs::u8path(t.rel);
-        if (t.dir) { std::filesystem::create_directories(dst, ec); continue; }
-        if (std::filesystem::exists(dst, ec) && std::filesystem::file_size(dst, ec) == t.size) continue;
-        std::filesystem::create_directories(dst.parent_path(), ec);
-        const vfs::FilePtr src = vfs::open(vfs::join_path(dir, t.rel), err);
-        FILE* out = src ? vfs::detail::fopen_utf8(vfs::u8str(dst), "wb") : nullptr;
-        if (!out) return false;
-        size_t n = 0;
-        for (uint64_t off = 0; (n = src->read(off, buf.data(), buf.size())) != 0; off += n) fwrite(buf.data(), 1, n, out);
-        fclose(out);
-    }
-    return !tree.empty();
-}
-
 inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
     std::string media_dir = !cfg.media_dir.empty() ? cfg.media_dir : xbe_dir;
     if (!cfg.xiso_path.empty()) media_dir = vfs::host_directory(cfg.xiso_path);   // (also for a disc in an archive)
@@ -458,7 +436,7 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
         const std::string archive_dir = archive_xbe_folder(cfg.xiso_path);
         bool host_folder = cfg.xiso_path.empty() && std::filesystem::is_directory(xbe_dir, ec);
         if (host_folder) fs.set_partition_dir(2, xbe_dir);
-        else if (!archive_dir.empty() && install_from_archive(archive_dir, hdd + "/Partition2")) {
+        else if (std::string err; !archive_dir.empty() && media::install_dashboard(cfg.xiso_path, hdd + "/Partition2", err)) {
             host_folder = true;   // XeLoadSection reads the installed XBE
             sys.hle_heap.set_xbe_path(hdd + "/Partition2/" + vfs::filename(cfg.xiso_path));
         }
@@ -1041,6 +1019,14 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // hard disk partitions live under cfg.hdd_dir.  XAPI links T:, U: and
     // Z: itself (IoCreateSymbolicLink) when the title starts.
     const bool dashboard = setup_hle_fs(sys, cfg, xbe_dir);
+    // A reboot without a launch path starts C:\xboxdash.xbe: there, or
+    // installed from the dashboard sources then (plan_relaunch).
+    {
+        std::error_code ec;
+        const xbe::HleFs::Resolved r = sys.hle_heap.fs.resolve(xbe::DASHBOARD_NT_PATH);
+        sys.hle_heap.relaunch.dashboard_available =
+            !cfg.dashboards.empty() || (!r.host.empty() && std::filesystem::is_regular_file(r.host, ec));
+    }
     // (A dashboard from an archive was installed on C:; the drive stays empty.)
     if (xiso && !(dashboard && !xbe::HleFs::in_image(sys.hle_heap.xbe_path))) sys.hle_heap.fs.set_dvd_image(xiso);
     // The SMC's tray is the title media's drive: the HLE kernel reads its

@@ -5842,23 +5842,27 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // Reboot / QuickReboot with a launch path (XLaunchNewImage,
         // XOnlineTitleUpdate): the frontend boots that image next with the
         // page as its LaunchDataPage.  An empty path means the dashboard.
+        // Without a path (or a page) it starts the dashboard, when there is one.
         if (reason == 1 || reason == 2) {
             uint32_t ldp = 0;
             memcpy(&ldp, pptr(exec, KDATA_LaunchDataPage()), 4);
             const uint32_t ldp_pa = ldp ? unpaged_alias(exec.ctx, ldp) : 0;
-            if (ldp_pa && ldp_pa <= exec.ram_size - LAUNCH_DATA_PAGE_SIZE) {
-                RelaunchRequest& rq = heap->relaunch;
+            RelaunchRequest& rq = heap->relaunch;
+            if (ldp_pa && ldp_pa <= exec.ram_size - LAUNCH_DATA_PAGE_SIZE)
                 memcpy(rq.page.data(), pptr(exec, ldp_pa), LAUNCH_DATA_PAGE_SIZE);
-                rq.routine = reason;
-                rq.pending = !rq.raw_launch_path().empty();
-                xlog::print(xlog::Level::info, "[hle] HalReturnToFirmware(%u): launch '%s' (title %08X)\n",
-                            reason, rq.raw_launch_path().c_str(), rq.title_id());
-                if (rq.pending) {
-                    stdcall_cleanup(exec, 1);
-                    exec.ctx.eip = 0xFFFFFFFF;
-                    exec.ctx.halted = true;
-                    return true;
-                }
+            else
+                rq.page.fill(0);
+            rq.routine = reason;
+            rq.dashboard = rq.raw_launch_path().empty();
+            rq.pending = !rq.dashboard || rq.dashboard_available;
+            xlog::print(xlog::Level::info, "[hle] HalReturnToFirmware(%u): launch '%s' (title %08X)%s\n", reason,
+                        rq.dashboard ? DASHBOARD_NT_PATH : rq.raw_launch_path().c_str(), rq.title_id(),
+                        rq.pending ? "" : ": no dashboard (Settings > System > Dashboards, or --dashboard, adds one)");
+            if (rq.pending) {
+                stdcall_cleanup(exec, 1);
+                exec.ctx.eip = 0xFFFFFFFF;
+                exec.ctx.halted = true;
+                return true;
             }
         }
         xlog::print(xlog::Level::warning, "[hle] HalReturnToFirmware(%u) at EIP=0x%08X\n", reason, exec.ctx.eip);

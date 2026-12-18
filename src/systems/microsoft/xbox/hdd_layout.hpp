@@ -3,6 +3,7 @@
 // offsets, no partition table on the disk.  1: data (E:), 2: system (C:),
 // 3-5: the caches (X:, Y:, Z:); 0: the whole 8 GB disk.
 #include <cstdint>
+#include <cstring>
 
 namespace systems::inline microsoft::xbox {
 
@@ -17,6 +18,21 @@ constexpr HddPartition retail_hdd_partition(int n) {
     case 5: return { 0x5DC80000ull, 0x2EE00000ull };
     default: return { 0, 0x1DD156000ull };
     }
+}
+
+// Partition `n` of the disk image `disk`: from the partition table a
+// generated disk starts with ("****PARTINFO****", 32-byte entries from
+// byte 48: name, flags, first LBA, sectors), else the retail layout.
+// {0, 0} when it is not inside the image.
+inline HddPartition disk_partition(const uint8_t* disk, uint64_t size, int n) {
+    HddPartition g = retail_hdd_partition(n);
+    if (size >= 512 && n >= 1 && n <= 5 && memcmp(disk, "****PARTINFO****", 16) == 0) {
+        uint32_t lba, sectors;
+        memcpy(&lba, disk + 48 + (n - 1) * 32 + 20, 4);
+        memcpy(&sectors, disk + 48 + (n - 1) * 32 + 24, 4);
+        g = {uint64_t(lba) * 512, uint64_t(sectors) * 512};
+    }
+    return g.start + g.length <= size ? g : HddPartition{0, 0};
 }
 
 } // namespace systems::xbox

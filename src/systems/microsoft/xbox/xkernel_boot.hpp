@@ -18,6 +18,8 @@
 #include "systems/microsoft/xbox/pe_loader.hpp"
 #include "systems/microsoft/xbox/hdd_image.hpp"
 #include "systems/microsoft/xbox/hdd_layout.hpp"
+#include "systems/microsoft/xbox/fatx_volume.hpp"
+#include "systems/microsoft/xbox/media/dashboard.hpp"
 #include "vfs/qcow2_image.hpp"
 #include "vfs/vfs.hpp"
 #include "../../../../oxkrnl/include/xboxkrnl/bootinfo.h"
@@ -70,7 +72,8 @@ inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
 // formatted FATX with 16 KiB clusters, as retail disks have (XAPI checks
 // the cluster size), and empty roots.  The data partition has 512 MiB
 // (32 K blocks; titles refuse to save, or ask to free blocks, when it has
-// fewer than they need: Halo asks for 2600), the shell partition 16 MiB,
+// fewer than they need: Halo asks for 2600), the shell partition a retail
+// disk's 500 MiB (room for a dashboard: install_dashboard),
 // and the three cache partitions a retail disk's 750 MiB each (titles
 // copy their data to the utility drive: Halo's maps, Galleon's resources,
 // Blowout's 83 MB sound archive).  The image is held in RAM, zero pages
@@ -129,11 +132,12 @@ inline void fatx_format(uint8_t* disk, uint64_t off, uint64_t bytes, uint32_t vo
 }
 
 inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
-    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, SMALL_SECTORS = 32768, DATA_SECTORS = 512 * 2048;
+    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, DATA_SECTORS = 512 * 2048;
+    constexpr uint32_t SHELL_SECTORS = uint32_t(retail_hdd_partition(2).length / 512);
     if (cache_mb < 16) cache_mb = 16;
     if (cache_mb > 750) cache_mb = 750;
     const uint32_t cache = cache_mb * 2048;
-    uint32_t sectors[PARTS] = {DATA_SECTORS, SMALL_SECTORS, cache, cache, cache};
+    uint32_t sectors[PARTS] = {DATA_SECTORS, SHELL_SECTORS, cache, cache, cache};
     auto put32 = [](XkernelDisk& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
     uint64_t total = FIRST_LBA;
     for (uint32_t s : sectors) total += s;
@@ -253,42 +257,29 @@ inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_
     return true;
 }
 
+// The attached hard disk's system partition gets a dashboard when it has
+// none (media::provide_dashboard, cfg.dashboards): what a retail kernel,
+// or oxkrnl, reboots into.  Returns the log line ("" nothing to say).
+inline std::string provide_hdd_dashboard(XboxSystem& sys, const BootConfig& cfg) {
+    uint32_t title_id = 0;
+    if (!cfg.xbe_path.empty()) xbe::xbe_file_title_id(cfg.xbe_path, title_id);
+    return media::provide_dashboard(cfg.dashboards, cfg.dashboard_choice, title_id, sys.hw->ide.hdd.image_data,
+                                    sys.hw->ide.hdd.image_size);
+}
+
 // Puts a file in the root directory of partition `part` (1-5) of a disk
-// from xkernel_title_disk: contiguous clusters after the last used one, a
-// FAT16 chain and a directory entry (name up to 42 characters, archive
-// attribute, zero timestamps).  False if it does not fit.
+// from xkernel_title_disk (FatxVolume: contiguous clusters after the last
+// used one).  False if it does not fit or is there already.
 inline bool xkernel_disk_put_file(XkernelDisk& disk, uint32_t part, const std::string& name,
                                   const std::vector<uint8_t>& data) {
-    constexpr uint32_t CLUSTER = 16384;
-    if (!disk.data() || part < 1 || part > 5 || name.empty() || name.size() > 42) return false;
-    uint32_t lba, sectors;
-    memcpy(&lba, &disk[48 + (part - 1) * 32 + 20], 4);
-    memcpy(&sectors, &disk[48 + (part - 1) * 32 + 24], 4);
-    const size_t off = (size_t)lba * 512;
-    const uint32_t clusters = (sectors * 512 - 0x1000) / CLUSTER;
-    const uint32_t fat_bytes = (clusters * 2 + 0xFFF) & ~0xFFFu;
-    auto* fat = reinterpret_cast<uint16_t*>(&disk[off + 0x1000]);
-    const size_t data_off = off + 0x1000 + fat_bytes;   // cluster 1 (the root) and up
-    uint8_t* root = &disk[data_off];
-    size_t slot = 0;
-    while (slot < CLUSTER && root[slot] != 0xFF && root[slot] != 0x00) slot += 64;
-    uint32_t first = 2;
-    for (uint32_t c = 2; c <= clusters; ++c)
-        if (fat[c]) first = c + 1;
-    const uint32_t count = (uint32_t)((data.size() + CLUSTER - 1) / CLUSTER);
-    if (slot >= CLUSTER || first + count > clusters + 1) return false;
-    for (uint32_t i = 0; i < count; ++i) fat[first + i] = i + 1 < count ? (uint16_t)(first + i + 1) : 0xFFFF;
-    if (!data.empty()) memcpy(&disk[data_off + (size_t)(first - 1) * CLUSTER], data.data(), data.size());
-    uint8_t* e = root + slot;
-    memset(e, 0, 64);
-    e[0] = (uint8_t)name.size();
-    e[1] = 0x20;   // archive
-    memset(e + 2, 0xFF, 42);
-    memcpy(e + 2, name.data(), name.size());
-    const uint32_t start = count ? first : 0, size = (uint32_t)data.size();
-    memcpy(e + 44, &start, 4);
-    memcpy(e + 48, &size, 4);
-    return true;
+    if (!disk.data() || part < 1 || part > 5) return false;
+    const HddPartition g = disk_partition(disk.data(), disk.size(), int(part));
+    FatxVolume v;
+    return g.length && v.open(disk.data() + g.start, g.length) &&
+           v.add_file(FatxVolume::ROOT, name, data.size(), [&](uint8_t* dst, uint64_t off, size_t n) {
+               memcpy(dst, data.data() + off, n);
+               return true;
+           });
 }
 
 // For an XBE booted as if from the hard disk (XERMU_XKERNEL_LAUNCH_PATH =

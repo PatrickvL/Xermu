@@ -1262,7 +1262,10 @@ struct App {
     template <typename Log>
     bool attach_hdd(const systems::xbox::BootConfig& cfg, bool retail, Log&& log_fn) {
         std::string err;
-        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, retail, err)) return true;
+        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, retail, err)) {
+            if (const std::string m = systems::xbox::provide_hdd_dashboard(sys, cfg); !m.empty()) log_fn(m.c_str());
+            return true;
+        }
         log_fn(("[boot] hard disk image: " + err).c_str());
         return false;
     }

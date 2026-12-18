@@ -636,6 +636,8 @@ int capture_main(int argc, char** argv) {
         printf("[capture] hard disk image: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", err.c_str());
         return 2;
     }
+    if (xkernel)
+        if (const std::string m = systems::xbox::provide_hdd_dashboard(sys, cfg); !m.empty()) printf("[capture] %s\n", m.c_str());
     // The machine's RAM to the renderer, whose pusher becomes the push
     // buffer's only consumer; again for the machine a relaunch boots.
     systems::xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
