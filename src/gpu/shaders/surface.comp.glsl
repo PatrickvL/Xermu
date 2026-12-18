@@ -236,6 +236,21 @@ void color_read_back(uint addr, uint fmt, uint bpp, ivec2 p) {
     imageStore(rt, p, f);
 }
 
+// A zeta surface on the colour's RAM (same address, pitch and pixel size:
+// Color zeta overlap): RAM keeps whichever of the two the store wrote last,
+// so both targets are left as a load reads that back (surface residency:
+// a second store of the pixel then writes nothing new).
+bool zeta_on_color(uint color, uint pitch, uint bpp) {
+    return gpu.data[CTL_BATCH_ZETA + 3u] != 0u && gpu.data[CTL_BATCH_ZETA + 0u] == color &&
+           gpu.data[CTL_BATCH_ZETA + 1u] == pitch && (gpu.data[CTL_BATCH_ZETA + 2u] == 1u ? 2u : 4u) == bpp;
+}
+
+// The targets after the store of pixel p (written: its colour was).
+void store_read_back(bool overlap, bool written, uint addr, uint fmt, uint bpp, ivec2 p) {
+    if (overlap) imageStore(zt, p, uvec4(bpp == 2u ? ram_read16(addr) : ram_read32(addr)));
+    if (overlap || written) color_read_back(addr, fmt, bpp, p);
+}
+
 // Load / store surface pixel (x, y).
 void surface_pixel(uint mode, uint x, uint y) {
     uint color  = gpu.data[CTL_BATCH_SURFACE + 0u];
@@ -280,9 +295,8 @@ void surface_pixel(uint mode, uint x, uint y) {
     uint v;
     bool cw = color_store_value(addr, fmt, bpp, p, v);
     zeta_pixel(false, format, x, y, p, s);
-    if (!cw) return;
-    color_write(addr, bpp, v);
-    if (s == 1u) color_read_back(addr, fmt, bpp, p);
+    if (cw) color_write(addr, bpp, v);
+    if (s == 1u) store_read_back(zeta_on_color(color, pitch, bpp), cw, addr, fmt, bpp, p);
 }
 
 // Store by rows, the 16-bit pixel pair x, x + 1 of a pitch-linear surface at
@@ -326,8 +340,9 @@ void store_pair(uint x, uint y) {
         if (w0) color_write(c0, cbpp, cv0);
         if (w1) color_write(c1, cbpp, cv1);
     }
-    if (w0) color_read_back(c0, fmt, cbpp, p0);
-    if (w1) color_read_back(c1, fmt, cbpp, p1);
+    bool overlap = zeta_on_color(gpu.data[CTL_BATCH_SURFACE + 0u], gpu.data[CTL_BATCH_SURFACE + 1u], cbpp);
+    if (in0) store_read_back(overlap, w0, c0, fmt, cbpp, p0);
+    if (in1) store_read_back(overlap, w1, c1, fmt, cbpp, p1);
 }
 
 void main() {
