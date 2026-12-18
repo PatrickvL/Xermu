@@ -240,6 +240,13 @@ static constexpr uint32_t VPLL      = 0x508;   // video PLL
 static constexpr uint32_t PLL_TEST  = 0x514;   // PLL test register
 static constexpr uint32_t GENERAL_CTRL = 0x600; // general control (reads 0x101 until written)
 static constexpr uint32_t GENERAL_CTRL_ALT_MODE_SEL = 1u << 12;   // 16 bpp: R5G6B5, not X1R5G5B5
+// A display-mode handshake: the kernel's mode set toggles bit 0 after it
+// programs the CRTC and, before the next mode set, waits for bit 4 to
+// equal bit 0 (the hardware's acknowledgement).  The acknowledgement's
+// timing is not known: it is given at once.
+static constexpr uint32_t MODE_HANDSHAKE     = 0x6A0;
+static constexpr uint32_t MODE_HANDSHAKE_REQ = 1u << 0;
+static constexpr uint32_t MODE_HANDSHAKE_ACK = 1u << 4;
 static constexpr uint32_t FP_TMDS   = 0x8C0;   // TMDS control
 static constexpr uint32_t TV_SETUP  = 0x700;   // TV encoder setup
 static constexpr uint32_t TV_VTOTAL = 0x720;   // TV vertical total lines
@@ -1966,6 +1973,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
     // --- PRAMDAC (0x680000) ---
     if (off >= 0x680000 && off < 0x681000) {
         uint32_t r = off - 0x680000;
+        if (r == pramdac::MODE_HANDSHAKE)
+            val = (val & ~pramdac::MODE_HANDSHAKE_ACK) | (val & pramdac::MODE_HANDSHAKE_REQ ? pramdac::MODE_HANDSHAKE_ACK : 0);
         if (r / 4 < Nv2aState::PRAMDAC_COUNT) nv->pramdac_regs[r / 4] = val;
         return;
     }
