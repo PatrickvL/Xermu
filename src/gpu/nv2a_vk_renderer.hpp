@@ -487,6 +487,7 @@ struct Nv2aVkRenderer {
         uint64_t drain_ram_write = 0, drain_ram_read = 0, drain_zpass = 0, texcache_hash_skips = 0,
                  drain_texcache_images = 0, drain_slot_reuse = 0;
         uint64_t stores_postponed = 0, stores_chained = 0;   // PendingStore: postponed, then merged into the next
+        uint64_t stores_owned = 0, owned_chained = 0, owned_asked = 0;   // kept across a render end; merged then; written back on request
     } slot_stats;
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
@@ -1247,6 +1248,7 @@ public:
     // slots, or when guard_writes refuses: render() drains as before.
     bool defer_drain = false;
     bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
+    static constexpr uint64_t GUARD_OWNED = ~uint64_t(0);   // its serial for owned pages (Executor::GPU_OWNED)
     // And the pages that work reads (hz_read_pages), with the same serial:
     // a CPU store there waits for it (Executor::note_gpu_reads).
     void (*note_reads)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
@@ -1318,9 +1320,16 @@ private:
     // guarded Executor::GPU_OWNED, its data only in the targets; owned_mt:
     // the same for other threads).  Written back when the store is
     // recorded: own_release then guards those pages with that serial.
+    // own_take: the pending entry made owned at a deferred render end
+    // (false: its pages cannot be guarded).  scanout_overlaps: entry k
+    // holds RAM the next scanout reads (latch_display's ranges).
     bool owned = false;
     std::vector<uint8_t> own_bits;
+    void own_mark();
+    bool own_take();
     void own_release(uint64_t serial);
+    void scanout_extent(uint32_t& fb_bytes, uint32_t& ov_bytes);
+    bool scanout_overlaps(uint32_t k);
     bool wb_only = false;   // render(): no parse, the owned entry's write-back only (write_back_owned)
 public:
     std::atomic<bool> owned_mt{false};

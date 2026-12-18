@@ -1350,6 +1350,7 @@ struct PusherSync {
             ex->gpu_read_wait = read_wait;
             ex->gpu_owned_writeback = owned;
         };
+        static_assert(Exec::GPU_OWNED == Nv2aVkRenderer::GUARD_OWNED);
         guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
             return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);
         };

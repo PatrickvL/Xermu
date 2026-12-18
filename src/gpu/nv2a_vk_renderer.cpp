@@ -2099,14 +2099,16 @@ void Nv2aVkRenderer::destroy() {
         xlog::print(xlog::Level::info, "[nv2a_vk] state slots %u: batches %llu (parsed while the GPU rastered "
                     "the previous one: %llu); waits for the GPU by cause: RAM write %llu, RAM read %llu, zpass %llu, "
                     "host images %llu, slot reuse %llu; texture hashes skipped (queued stores) %llu; synced %llu MB; "
-                    "RAM mirror copied %llu MB; stores postponed %llu (merged into the next batch's %llu)\n", state_slots,
+                    "RAM mirror copied %llu MB; stores postponed %llu (merged into the next batch's %llu); owned across a render end %llu (merged then %llu, "
+                    "written back on request %llu)\n", state_slots,
                     (unsigned long long)t.batches, (unsigned long long)t.overlapped,
                     (unsigned long long)t.drain_ram_write, (unsigned long long)t.drain_ram_read,
                     (unsigned long long)t.drain_zpass,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
                     (unsigned long long)t.texcache_hash_skips, (unsigned long long)(slot_sync.synced_bytes >> 20),
                     (unsigned long long)(mirror_pages_copied >> 8), (unsigned long long)t.stores_postponed,
-                    (unsigned long long)t.stores_chained);
+                    (unsigned long long)t.stores_chained, (unsigned long long)t.stores_owned,
+                    (unsigned long long)t.owned_chained, (unsigned long long)t.owned_asked);
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
@@ -2793,16 +2795,31 @@ void Nv2aVkRenderer::record_pending_store(VkCommandBuffer cmd) {
     record_store_rows(cmd, desc_sets[p.slot], p.rows);
 }
 
-void Nv2aVkRenderer::own_release(uint64_t serial) {
-    if (!owned) return;
-    owned = false;
+// own_bits: the pending entry's colour and zeta pages.
+void Nv2aVkRenderer::own_mark() {
     const uint32_t pages = ram_bytes >> 12;
     own_bits.assign((pages + 7) / 8, 0);
     const Nv2aSurfacePool::Entry& x = surf_pool.e[pend_store.entry];
     for (int k = 0; k < 2; ++k)
         for (uint32_t p = x.lo[k] >> 12; x.hi[k] > x.lo[k] && p < pages && p <= (x.hi[k] - 1) >> 12; ++p)
             own_bits[p >> 3] |= uint8_t(1u << (p & 7));
-    guard_writes(guard_user, own_bits.data(), pages, serial);
+}
+
+bool Nv2aVkRenderer::own_take() {
+    if (!owned) {
+        own_mark();
+        if (!guard_writes(guard_user, own_bits.data(), ram_bytes >> 12, GUARD_OWNED)) return false;
+        owned = true;
+        owned_mt.store(true, std::memory_order_release);
+    }
+    ++slot_stats.stores_owned;
+    return true;
+}
+
+void Nv2aVkRenderer::own_release(uint64_t serial) {
+    if (!owned) return;
+    owned = false;
+    guard_writes(guard_user, own_bits.data(), ram_bytes >> 12, serial);
     owned_mt.store(false, std::memory_order_release);
 }
 
@@ -2811,6 +2828,7 @@ void Nv2aVkRenderer::own_release(uint64_t serial) {
 void Nv2aVkRenderer::write_back_owned() {
     wb_wanted.store(false, std::memory_order_relaxed);
     if (owned) {
+        ++slot_stats.owned_asked;
         const PfifoControlBlock* c = ctl();   // (the inputs render() writes back as they are)
         PusherRegs p;
         p.dma_put = c->dma_put; p.dma_get = c->dma_get; p.dma_base = c->dma_base; p.subroutine = c->subroutine;
@@ -2898,8 +2916,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (!c->status && !wb_only) { if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    choose_pusher();
-    ++defer_stats.renders;
+    // (A write-back only (write_back_owned): the parser the owned entry's
+    // store needs, and no render for the parser and the texture cache.)
+    if (!wb_only) { choose_pusher(); ++defer_stats.renders; }
     // Deferred GPU work (defer_drain) while this render is not one that
     // keeps it in flight: done first (the arena masks below, the GPU
     // parser's state).  (Its flights complete at the drain further down.)
@@ -2921,12 +2940,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
 
     profiler.begin_render();
-    texcache.begin_render();
+    if (!wb_only) texcache.begin_render();
     const uint32_t methods_before = c->stat_methods;
     auto t_sync = profiler.now();
     sync_ram_to_gpu();
     profiler.add_cpu(Nv2aVkProfiler::RAM_SYNC, t_sync);
-    ++frame_id;
+    frame_id += !wb_only;
     static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9'; }();
 
     // A lost device (gpu_fault.hpp) ends all submits; the wait runs in 2 s
@@ -3559,10 +3578,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (chain || flush) slot_serial_[pend.slot] = timeline.submitted;
             if (flush) own_release(timeline.submitted);
             slot_stats.stores_chained += chain;
+            slot_stats.owned_chained += chain && owned;
             if (postpone) {
                 pend_store = { true, state_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
                 ++slot_stats.stores_postponed;
             }
+            if (store && !pend_store.active) own_release(timeline.submitted);   // (chained, then stored)
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
         if (gpu_fault::device_lost()) { surf_pool.invalidate_all(); pend_store.active = false; own_release(timeline.submitted); }
@@ -3593,7 +3614,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 
     // (What the last render left in flight, when this one does not keep it
     // so: its bookkeeping; the GPU is done with it, see wait_gpu_idle_mt.)
-    if (leftover && !(slotted && defer)) { s0_cause = NW_RENDER_END; drain(); }
+    if ((leftover || pend_store.active) && !(slotted && defer)) { s0_cause = NW_RENDER_END; drain(); }
     if (cpu_pusher) {
         // The CPU parses one batch (one dispatch's worth: the loop budget
         // is off), then the GPU runs its raster passes, if any.  With one
@@ -3654,7 +3675,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         };
         while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
             if (wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed)) {   // (another thread waits for it)
-                if (owned) flush_store();
+                if (owned) { ++slot_stats.owned_asked; flush_store(); }
                 if (wb_served) wb_served(wb_user);
             }
             if (slotted && parses > 0 && cpu_parser.host_state()) {
@@ -3707,11 +3728,28 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // current one, as between two batches of a render: switch_slot
             // waits for that slot's last batch (and a pending occlusion
             // count), so the current slot is never in flight between renders.
+            // The pending store stays pending across the deferred end, its
+            // entry owned (own_take), unless a thread asked for it, its slot
+            // is the next one, the render ends at a flip, or the next
+            // scanout reads it.  The owned pages first, then the others
+            // with the serial (a window between would let an access wait
+            // for the serial and read RAM without the store).
             bool deferred = false;
-            if (pend_store.active) flush_store();
-            if (wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed) && wb_served) wb_served(wb_user);
-            if (defer && any_busy() && !gpu_fault::device_lost() && cpu_parser.host_state()) {
-                if (!hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted)) {
+            const bool asked = wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed);
+            const bool can_defer = defer && !gpu_fault::device_lost() && cpu_parser.host_state();
+            const bool own = can_defer && pend_store.active && !wb_only && !asked &&
+                             pend_store.slot != (state_slot + 1) % state_slots &&
+                             nv2a_batch_end_of(c->status, c->stat_s0[7]) != NB_FLIP_STALL &&
+                             !scanout_overlaps(pend_store.entry) && own_take();
+            if (pend_store.active && !own) flush_store();
+            if (asked && wb_served) wb_served(wb_user);
+            if (can_defer && (any_busy() || own)) {
+                const size_t ob = own ? std::min(own_bits.size(), hz_pages.size()) : 0;
+                for (size_t i = 0; i < ob; ++i) hz_pages[i] &= uint8_t(~own_bits[i]);
+                const bool guarded = !hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted);
+                for (size_t i = 0; i < ob; ++i) { hz_pages[i] |= own_bits[i]; hz_read_pages[i] |= own_bits[i]; }
+                hz_marked = hz_marked || own;
+                if (guarded) {
                     if (hz_marked && note_reads)
                         note_reads(guard_user, hz_read_pages.data(), ram_bytes >> 12, timeline.submitted);
                     gpu_deferred_serial.store(timeline.submitted, std::memory_order_release);
@@ -3930,23 +3968,56 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
     return true;
 }
 
-void Nv2aVkRenderer::latch_display() {
-    if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
-    host_perf.add_frame();
-    s0_frames.add();
+// Bytes the scanout reads: the framebuffer (at pcrtc_start), and the
+// overlay's input lines (at overlay[1]; scanout.frag.glsl
+// composite_overlay).  RAM addresses wrap.
+void Nv2aVkRenderer::scanout_extent(uint32_t& fb_bytes, uint32_t& ov_bytes) {
     const PfifoControlBlock* c = ctl();
     // The display mode with the scanout's defaults.
     const uint32_t width  = c->display_width ? c->display_width : 640;
     const uint32_t height = c->display_height ? c->display_height : 480;
     const uint32_t bpp    = c->display_bpp ? c->display_bpp : 4;
     const uint32_t pitch  = c->display_pitch ? c->display_pitch : width * bpp;
-    // Bytes the scanout reads: the framebuffer, and the overlay's input
-    // lines (scanout.frag.glsl composite_overlay).  RAM addresses wrap.
     const uint32_t* ov = c->overlay;
     auto bytes = [&](uint64_t n) { return uint32_t(std::min<uint64_t>((n + 3) & ~uint64_t(3), ram_bytes)); };
     const uint32_t shift = display_line_shift;
-    const uint32_t fb_bytes = bytes(uint64_t(pitch) * ((height + (1u << shift) - 1) >> shift));
-    const uint32_t ov_bytes = (ov[0] & 1u) ? bytes(uint64_t(ov[2]) * (ov[3] >> 16)) : 0;
+    fb_bytes = bytes(uint64_t(pitch) * ((height + (1u << shift) - 1) >> shift));
+    ov_bytes = (ov[0] & 1u) ? bytes(uint64_t(ov[2]) * (ov[3] >> 16)) : 0;
+}
+
+bool Nv2aVkRenderer::scanout_overlaps(uint32_t k) {
+    uint32_t fb_bytes, ov_bytes;
+    scanout_extent(fb_bytes, ov_bytes);
+    const PfifoControlBlock* c = ctl();
+    const Nv2aSurfacePool::Entry& x = surf_pool.e[k];
+    auto hits = [&](uint32_t addr, uint32_t n) {   // (a wrapping range: two pieces)
+        addr &= ram_bytes - 1;
+        const uint64_t lo[2] = { addr, 0 }, hi[2] = { uint64_t(addr) + n, uint64_t(addr) + n > ram_bytes ? uint64_t(addr) + n - ram_bytes : 0 };
+        for (int i = 0; i < 2; ++i)
+            for (int part = 0; part < 2; ++part)
+                if (lo[i] < x.hi[part] && x.lo[part] < hi[i]) return true;
+        return false;
+    };
+    return (!display_blank && hits(c->pcrtc_start, fb_bytes)) || (ov_bytes && hits(c->overlay[1], ov_bytes));
+}
+
+void Nv2aVkRenderer::latch_display() {
+    if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
+    host_perf.add_frame();
+    s0_frames.add();
+    // (The renderer lock held: the render thread is between jobs.  The
+    // owned entry holding scanned-out RAM is written back now, as the
+    // copies below may not wait for that thread.)
+    if (owned && scanout_overlaps(pend_store.entry)) write_back_owned();
+    const PfifoControlBlock* c = ctl();
+    const uint32_t width  = c->display_width ? c->display_width : 640;
+    const uint32_t height = c->display_height ? c->display_height : 480;
+    const uint32_t bpp    = c->display_bpp ? c->display_bpp : 4;
+    const uint32_t pitch  = c->display_pitch ? c->display_pitch : width * bpp;
+    const uint32_t* ov = c->overlay;
+    const uint32_t shift = display_line_shift;
+    uint32_t fb_bytes, ov_bytes;
+    scanout_extent(fb_bytes, ov_bytes);
     if (!ensure_display_buffer(VkDeviceSize(DISPLAY_HEADER_BYTES) + fb_bytes + ov_bytes)) return;
     display_slot = (display_slot + 1) % DISPLAY_SLOTS;
     const uint32_t base = uint32_t(display_slot * display_slot_bytes);
