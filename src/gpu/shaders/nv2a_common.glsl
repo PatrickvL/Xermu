@@ -215,8 +215,9 @@ CONST uint MAX_SCRATCH        = 1u << 20;
 // 0x0B00..0x0C00.  The block's other dwords (760 of 1776) are not written.
 CONST uint VSTATE_DW          = 0x600000 / 4;
 CONST uint MAX_VSTATE         = 256;
-CONST uint VSTATE_FIRST       = 0x0280u / 4u;                  // the block's first dword: method 0x0280
-CONST uint VSTATE_REG_DWORDS  = 0x1E40u / 4u - VSTATE_FIRST;   // 1776
+CONST uint VSTATE_FIRST_METHOD = NV097_SET_COMBINER_ALPHA_ICW + 4u * NV097_COMBINER_STAGES;   // 0x0280
+CONST uint VSTATE_FIRST       = VSTATE_FIRST_METHOD / 4u;      // the block's first dword
+CONST uint VSTATE_REG_DWORDS  = NV097_SET_COMBINER_COLOR_OCW / 4u - VSTATE_FIRST;   // 1776
 // Dword of method 0 in register version v's block (its first dword is at
 // VSTATE_FIRST from here).
 uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS - VSTATE_FIRST; }
@@ -253,16 +254,20 @@ uint vconst_dword(uint tab, uint i) {
 
 // Whether a method register is versioned (in the vertex state).
 bool vstate_has(uint method) {
-    return (method >= 0x0280u && method < 0x0B00u) || (method >= 0x1000u && method < 0x1400u) ||
-           (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u) ||   // BORDER_COLOR[4]
-           method == 0x1D78u || method == 0x1D7Cu ||                                 // ZMIN_MAX / AA_CONTROL
-           (method >= 0x0C00u && method < 0x0E00u) || (method >= 0x17A0u && method < 0x17C4u) ||
-           (method >= 0x1E20u && method < 0x1E40u) ||
-           (method >= 0x147Cu && method < 0x1500u);                                  // STIPPLE_CONTROL, PATTERN[32]
+    return (method >= VSTATE_FIRST_METHOD && method < NV097_SET_TRANSFORM_PROGRAM) ||
+           (method >= NV097_SET_LIGHT && method < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS)) ||
+           (method >= NV097_SET_TEXTURE_BORDER_COLOR &&
+            method < NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, NV097_TEXTURE_STAGES) &&
+            ((method - NV097_SET_TEXTURE_BORDER_COLOR) & (NV097_TEXTURE_STRIDE - 1u)) == 0u) ||
+           method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL ||
+           (method >= NV097_SET_BACK_LIGHT && method < NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS)) ||
+           (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_TWO_SIDE_LIGHT_EN) ||
+           (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW) ||
+           (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F);
 }
 // A versioned method register's dword from its version's vstate_base().
 uint vstate_index(uint method) { return method >> 2; }
-CONST uint VSTATE_CUR_ATTR    = 0x0B00u / 4u;   // (as a vstate_index(): 16 x vec4)
+CONST uint VSTATE_CUR_ATTR    = NV097_SET_TRANSFORM_PROGRAM / 4u;   // (as a vstate_index(): 16 x vec4)
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
 CONST uint DS_SURFACE_FORMAT  = 0;
@@ -395,11 +400,11 @@ float fog_curve(float t) {
     float bias = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)), scale = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS + 4u));
     uint mode = vs_read(NV097_SET_FOG_MODE);
     float x = t + bias - 1.5f;
-    if (mode == 0x0800u) return exp2(16.0f * x);                        // EXP
-    if (mode == 0x0802u) return exp2(-16.0f * abs(x));                  // EXP_ABS
-    if (mode == 0x0801u || mode == 0x0803u) return exp2(-32.0f * x * x); // EXP2(_ABS)
-    if (mode == 0x0804u) t = scale < 0.0f ? -abs(t) : abs(t);            // LINEAR_ABS
-    return bias + t - 1.0f;                                              // LINEAR 0x2601
+    if (mode == NV097_SET_FOG_MODE_V_EXP) return exp2(16.0f * x);
+    if (mode == NV097_SET_FOG_MODE_V_EXP_ABS) return exp2(-16.0f * abs(x));
+    if (mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP2_ABS) return exp2(-32.0f * x * x);
+    if (mode == NV097_SET_FOG_MODE_V_LINEAR_ABS) t = scale < 0.0f ? -abs(t) : abs(t);
+    return bias + t - 1.0f;                                              // LINEAR
 }
 #endif
 

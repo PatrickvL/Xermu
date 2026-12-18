@@ -64,19 +64,20 @@ struct Codes {
     // is also a transform constant row.
     bool general(uint m) {
         if (m == NV097_DRAW_ARRAYS) return false;
-        if (m < 0x0140u || m == 0x0180u || m == 0x0194u || m == 0x0198u || m == 0x01A4u) return true;
+        if (m < 0x0140u || m == NV_SET_CONTEXT_DMA_NOTIFIES || m == NV097_SET_CONTEXT_DMA_COLOR ||   // (0x0140: no method; below it object, notify, flip)
+            m == NV097_SET_CONTEXT_DMA_ZETA || m == NV097_SET_CONTEXT_DMA_SEMAPHORE) return true;
         return (m >= NV097_SET_SURFACE_CLIP_HORIZONTAL && m <= NV097_SET_SURFACE_ZETA_OFFSET) ||
-               (m >= 0x02C0u && m < 0x0300u) ||                                      // window clip
+               (m >= NV097_SET_WINDOW_CLIP_HORIZONTAL && m < NV097_SET_ALPHA_TEST_ENABLE) ||   // window clip
                m == NV097_SET_POINT_SIZE ||
                xf_row_dword(m) != 0u ||                                              // transform constant rows
                (m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
-               (m >= 0x1500u && m < 0x16A0u) || named_attribute(m) < MC_ATTRS ||       // named attributes
+               (m >= NV097_SET_VERTEX3F && m < NV097_SET_WEIGHT2F) || named_attribute(m) < MC_ATTRS ||   // named attributes
                (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET) ||       // vertices, attributes
                m == NV097_SET_BEGIN_END || m == NV097_GET_REPORT || m == NV097_CLEAR_REPORT_VALUE ||
                m == NV097_SET_SEMAPHORE_OFFSET || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE ||
                m == NV097_CLEAR_SURFACE || m == NV097_LAUNCH_TRANSFORM_PROGRAM ||
                m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD ||
-               (m >= 0x1DE0u && m < 0x1E20u);                                        // the evaluator
+               (m >= NV097_SET_BEGIN_PATCH0 && m < NV097_SET_SPECULAR_FOG_FACTOR);       // the evaluator
     }
     // The NAMED_ATTRIBUTE entry whose dwords hold method m, or MC_ATTRS.
     static uint named_attribute(uint m) {
@@ -95,7 +96,8 @@ struct Codes {
         if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
         if (m == NV097_SET_DEPTH_FUNC) return MC_DEPTH_FUNC;
         if ((m >= NV097_SET_VERTEX_DATA_ARRAY_FORMAT && m < NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 64u) ||
-            (m & ~0x1Fu) == 0x0260u || (m & ~0x1Fu) == 0x0AC0u || m == 0x0288u || m == 0x028Cu) return versioned ? MC_CHECKED_VERSIONED : MC_CHECKED;
+            (m & ~0x1Fu) == NV097_SET_COMBINER_ALPHA_ICW || (m & ~0x1Fu) == NV097_SET_COMBINER_COLOR_ICW ||
+            m == NV097_SET_COMBINER_SPECULAR_FOG_CW0 || m == NV097_SET_COMBINER_SPECULAR_FOG_CW1) return versioned ? MC_CHECKED_VERSIONED : MC_CHECKED;
         return versioned ? MC_VERSIONED : MC_PLAIN;
     }
     uint table_code(uint m) { return (NV_METHOD_CODE[m >> 4] >> ((m & 0xCu) << 1)) & 0xFFu; }

@@ -285,11 +285,11 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
         for (uint c = 0u; c < 4u; c++) {
             vec4 plane = pg_vec4(NV097_SET_TEXGEN_PLANE_S + t * 64u + c * 16u);
             switch (gen[c]) {
-            case 0x2400u: tc[c] = dot(ep, plane); break;
-            case 0x2401u: tc[c] = dot(position, plane); break;
-            case 0x2402u: tc[c] = c < 2u ? sphere[c] : tc[c]; break;
-            case 0x8511u: tc[c] = c < 3u ? n[c] : tc[c]; break;
-            case 0x8512u: tc[c] = c < 3u ? r[c] : tc[c]; break;
+            case NV097_SET_TEXGEN_S_V_EYE_LINEAR: tc[c] = dot(ep, plane); break;
+            case NV097_SET_TEXGEN_S_V_OBJECT_LINEAR: tc[c] = dot(position, plane); break;
+            case NV097_SET_TEXGEN_S_V_SPHERE_MAP: tc[c] = c < 2u ? sphere[c] : tc[c]; break;
+            case NV097_SET_TEXGEN_S_V_NORMAL_MAP: tc[c] = c < 3u ? n[c] : tc[c]; break;
+            case NV097_SET_TEXGEN_S_V_REFLECTION_MAP: tc[c] = c < 3u ? r[c] : tc[c]; break;
             default: break;
             }
         }

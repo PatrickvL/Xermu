@@ -49,11 +49,12 @@ NV2A_MERR_FN uint nv_vertex_format_error(uint d) {
 // their measured neighbour (not measured): a general stage's B-D as A, the
 // final combiner's A-C, E and F as D.
 NV2A_MERR_FN uint nv_combiner_input_error(uint m, uint d) {
-    bool general = (m & ~0x1Fu) == 0x0260u || (m & ~0x1Fu) == 0x0AC0u;   // ALPHA_ICW, COLOR_ICW
-    if (!general && m != 0x0288u && m != 0x028Cu) return 0u;            // SPECULAR_FOG_CW0, CW1
+    bool general = (m & ~0x1Fu) == NV097_SET_COMBINER_ALPHA_ICW || (m & ~0x1Fu) == NV097_SET_COMBINER_COLOR_ICW;
+    bool cw0 = m == NV097_SET_COMBINER_SPECULAR_FOG_CW0;
+    if (!general && !cw0 && m != NV097_SET_COMBINER_SPECULAR_FOG_CW1) return 0u;
     for (uint f = 0u; f < 4u; f++) {   // the byte fields, from D (CW0) / the flags (CW1) up
         uint b = (d >> (f * 8u)) & 0xFFu;
-        uint bad = general ? 0xC0C0u : m == 0x0288u ? 0x00C0u : f == 0u ? 0u :
+        uint bad = general ? 0xC0C0u : cw0 ? 0x00C0u : f == 0u ? 0u :
                    f == 1u ? ((b & 0x10u) != 0u ? 0xC0C0u : 0x0040u) : 0x00C0u;
         if (((bad >> (b & 15u)) & 1u) != 0u) return nv_nsource_data_error();
     }

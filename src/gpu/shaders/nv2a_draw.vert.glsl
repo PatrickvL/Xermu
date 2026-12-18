@@ -169,7 +169,8 @@ vec4 vxf_transform(uint draw, uint s) { return vxf_load(vxf.data[draw] + s, g_vx
 vec4 fog_output(float d) {
     if (vs_read(NV097_SET_FOG_ENABLE) == 0u) return vec4(0.0, 1.0, 1.0, 0.0);
     uint mode = vs_read(NV097_SET_FOG_MODE);
-    float special = mode == 0x0801u || mode == 0x0802u || mode == 0x0803u ? 0.0 : 1.0;
+    float special = mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP_ABS ||
+                    mode == NV097_SET_FOG_MODE_V_EXP2_ABS ? 0.0 : 1.0;
     float scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
     // A NaN distance stays NaN, also times 0; an infinite one times 0 is 0
     // for the exponential modes but NaN for LINEAR / LINEAR_ABS
@@ -178,7 +179,7 @@ vec4 fog_output(float d) {
     // 0x7F800001 x 0 gives the +inf x 0 factors in every mode).
     if (bits_isnan(d) && (floatBitsToUint(d) & 0x00400000u) == 0u)
         d = uintBitsToFloat((floatBitsToUint(d) & 0x80000000u) | 0x7F800000u);
-    bool linear = mode == 0x2601u || mode == 0x0804u;
+    bool linear = mode == NV097_SET_FOG_MODE_V_LINEAR || mode == NV097_SET_FOG_MODE_V_LINEAR_ABS;
     float t = bits_isnan(d) ? d
             : d == 0.0 || scale == 0.0 ? (bits_isinf(d) && linear ? uintBitsToFloat(0x7FC00000u) : 0.0)
             : d * scale;
@@ -321,7 +322,7 @@ void main() {
     // Polygons in LINE / POINT fill mode are drawn as their edges / corners
     // (lines / points of the polygon's vertices).
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
-    bool fill_line = fill == 0x1B01u, fill_point = fill == 0x1B00u;
+    bool fill_line = fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE, fill_point = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT;
     bool line = (prim >= 2u && prim <= 4u) || fill_line;
     bool point = prim == 1u || fill_point;
     vec2 corner = quad_corner(lv % 6u);

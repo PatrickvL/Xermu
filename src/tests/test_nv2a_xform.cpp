@@ -257,15 +257,24 @@ int main() {
     {
         Xform x = make();
         auto old_index = [](uint method) -> uint {
-            if (method >= 0x0280u && method < 0x0B00u) return (method - 0x0280u) / 4u;
-            if (method >= 0x1000u && method < 0x1400u) return 544u + (method - 0x1000u) / 4u;
-            if (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u) return 864u + (method - 0x1B24u) / 64u;
-            if (method == 0x1D78u || method == 0x1D7Cu) return 864u + 4u + (method - 0x1D78u) / 4u;
-            if (method >= 0x0C00u && method < 0x0E00u) return 872u + (method - 0x0C00u) / 4u;
-            if (method >= 0x17A0u && method < 0x17C0u) return 1000u + (method - 0x17A0u) / 4u;
-            if (method >= 0x1E20u && method < 0x1E40u) return 1008u + (method - 0x1E20u) / 4u;
-            if (method >= 0x17C0u && method < 0x17C4u) return 1016u;                      // (added: SET_LOGIC_OP)
-            if (method >= 0x147Cu && method < 0x1500u) return 1017u + (method - 0x147Cu) / 4u;   // (added: stipple)
+            const uint first = Xform::VSTATE_FIRST_METHOD, border = NV097_SET_TEXTURE_BORDER_COLOR;
+            const uint lights_end = NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS);
+            const uint back_end = NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS);
+            const uint border_end = NV097_TEX(border, NV097_TEXTURE_STAGES);
+            if (method >= first && method < NV097_SET_TRANSFORM_PROGRAM) return (method - first) / 4u;
+            if (method >= NV097_SET_LIGHT && method < lights_end) return 544u + (method - NV097_SET_LIGHT) / 4u;
+            if (method >= border && method < border_end && ((method - border) & (NV097_TEXTURE_STRIDE - 1u)) == 0u)
+                return 864u + (method - border) / NV097_TEXTURE_STRIDE;
+            if (method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL)
+                return 864u + 4u + (method - NV097_SET_ZMIN_MAX_CONTROL) / 4u;
+            if (method >= NV097_SET_BACK_LIGHT && method < back_end) return 872u + (method - NV097_SET_BACK_LIGHT) / 4u;
+            if (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_LOGIC_OP)
+                return 1000u + (method - NV097_SET_BACK_SCENE_AMBIENT_COLOR) / 4u;
+            if (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW)
+                return 1008u + (method - NV097_SET_SPECULAR_FOG_FACTOR) / 4u;
+            if (method >= NV097_SET_LOGIC_OP && method < NV097_SET_TWO_SIDE_LIGHT_EN) return 1016u;   // (added: SET_LOGIC_OP)
+            if (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F)
+                return 1017u + (method - NV097_SET_STIPPLE_CONTROL) / 4u;                          // (added: stipple)
             return 0xFFFFFFFFu;
         };
         const uint first = Xform::VSTATE_FIRST, n = Xform::VSTATE_REG_DWORDS, attr = Xform::VSTATE_CUR_ATTR;

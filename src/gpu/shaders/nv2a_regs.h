@@ -323,7 +323,12 @@
 #define NV097_SET_MATERIAL_ALPHA                       0x03B4u
 #define NV097_SET_SPECULAR_ENABLE                      0x03B8u
 #define NV097_SET_LIGHT_ENABLE_MASK                    0x03BCu
-#define NV097_SET_TEXGEN_S                             0x03C0u
+#define NV097_SET_TEXGEN_S                             0x03C0u   // [4 stages][S T R Q]
+#define NV097_SET_TEXGEN_S_V_EYE_LINEAR                0x2400u
+#define NV097_SET_TEXGEN_S_V_OBJECT_LINEAR             0x2401u
+#define NV097_SET_TEXGEN_S_V_SPHERE_MAP                0x2402u
+#define NV097_SET_TEXGEN_S_V_NORMAL_MAP                0x8511u
+#define NV097_SET_TEXGEN_S_V_REFLECTION_MAP            0x8512u
 #define NV097_SET_TEXTURE_MATRIX_ENABLE                0x0420u
 #define NV097_SET_POINT_SIZE                           0x043Cu
 #define NV097_SET_POINT_SIZE_V                         8:0   // 6.3 fixed point
@@ -547,9 +552,12 @@
 #define NV097_TEXTURE_STAGES                         4u
 #define NV097_TEXTURE_STRIDE                         0x40u
 #define NV097_TEX(m, t)                              ((m) + NV097_TEXTURE_STRIDE * (t))   // method m of stage t
+#define NV097_COMBINER_STAGES                        8u
 #define NV097_LIGHTS                                 8u
 #define NV097_LIGHT_STRIDE                           0x80u
 #define NV097_LIGHT_N(m, n)                          ((m) + NV097_LIGHT_STRIDE * (n))     // method m of light n
+#define NV097_BACK_LIGHT_STRIDE                      0x40u
+#define NV097_BACK_LIGHT_N(m, n)                     ((m) + NV097_BACK_LIGHT_STRIDE * (n))   // back light n's colours
 #define NV097_VERTEX_ATTRIBUTES                      16u
 #define NV097_ATTR(m, i)                             ((m) + 4u * (i))                     // method m of attribute i
 

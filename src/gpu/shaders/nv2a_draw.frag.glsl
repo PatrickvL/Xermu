@@ -1510,7 +1510,7 @@ float polygon_offset(uint prim, uint control0) {
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
     if (wbuf) slope /= frag_rw() * frag_rw();
     if (prim <= 4u || en == 0u) return 0.0;
-    if (pmode == 0x1B02u && (wbuf || v_wslope >= 0.0)) slope = max(v_wslope, 0.0);   // (the triangle's, vertex shader)
+    if (pmode == NV097_SET_FRONT_POLYGON_MODE_V_FILL && (wbuf || v_wslope >= 0.0)) slope = max(v_wslope, 0.0);   // (the triangle's, vertex shader)
     return uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_BIAS)) + uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR)) * slope;
 }
 
@@ -1736,7 +1736,7 @@ void main() {
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
-    bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
+    bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
     for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
     regs[9]  = tex[1];

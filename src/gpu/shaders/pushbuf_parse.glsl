@@ -410,7 +410,7 @@ uint snapshot_vstate() {
     if (vstate_regs_dirty || nr == 0u) {
         // (Each register at its method's dword: vstate_index().)
         uint dst = vstate_base(nr);
-        copy4(dst + 0x0280u / 4u, 0x0280u / 4u, 544u / 4u);
+        copy4(dst + VSTATE_FIRST, VSTATE_FIRST, (NV097_SET_TRANSFORM_PROGRAM - VSTATE_FIRST_METHOD) / 16u);
         copy4(dst + NV097_SET_LIGHT / 4u, NV097_SET_LIGHT / 4u, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
         for (uint t = 0u; t < 4u; t++)

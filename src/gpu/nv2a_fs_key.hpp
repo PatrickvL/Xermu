@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "nv2a_xf_class.hpp"
 #include "shaders/nv2a_regs.h"
 // The texture stage's class word for key index TEX_STAGE + stage (texcache,
 // nv2a_fs_key_tex.hpp): nv2a_tex_stage_key(ds, ext, stage, host_image), 0 = generic.
@@ -85,7 +86,7 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // method from 0x0280 (nv2a_common.glsl vstate_base()), or null (generic).
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs) {
     if (!regs) return 0;
-    const auto reg = [regs](uint32_t method) { return regs[(method - 0x0280u) / 4u]; };
+    const auto reg = [regs](uint32_t method) { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
     uint32_t k = 1;
     if (ext[38] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
     if (reg(NV097_SET_LINE_SMOOTH_ENABLE)) k |= 0x4u;
