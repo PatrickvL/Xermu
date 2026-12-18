@@ -2321,16 +2321,22 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // its priority is higher, as NT readies a thread: otherwise the caller
     // keeps the processor (Xbox kernel test suite, KeSuspendThread and
     // KeResumeThread; Kabuki Warriors' worker has the higher priority).
+    // A thread not started yet (created suspended in this step) is at its
+    // object's priority.
     bool resumer_keeps = false;
-    if (const uint32_t h = sys.hle_heap.resume_handle)
-        for (int i = 0; i < (int)sys.threads.size(); ++i)
-            if (sys.threads[i].alive && sys.threads[i].handle == h) {
-                if (hle_thread_priority(sys, i) <= hle_thread_priority(sys, cur)) {
-                    sys.hle_heap.resume_handle = 0;
-                    resumer_keeps = true;
-                }
-                break;
-            }
+    if (const uint32_t h = sys.hle_heap.resume_handle) {
+        int prio = -1;
+        for (int i = 0; i < (int)sys.threads.size() && prio < 0; ++i)
+            if (sys.threads[i].alive && sys.threads[i].handle == h) prio = hle_thread_priority(sys, i);
+        if (auto o = sys.hle_heap.thread_objects.find(h); prio < 0 && o != sys.hle_heap.thread_objects.end() &&
+            std::any_of(sys.hle_heap.pending_threads.begin(), sys.hle_heap.pending_threads.end(),
+                        [&](const xbe::PendingThread& t) { return t.handle == h; }))
+            prio = xbe::hle_priority_of(sys.hle_heap, xbe::hle_ram_pa(sys.exec->ctx, o->second)).priority;
+        if (prio >= 0 && prio <= hle_thread_priority(sys, cur)) {
+            sys.hle_heap.resume_handle = 0;
+            resumer_keeps = true;
+        }
+    }
     // A thread at DISPATCH_LEVEL or above runs on (no thread preempts it),
     // unless it waits.
     sys.last_ran_raised = !sys.hle_heap.wait_retry && xbe::hle_irql(*sys.exec, sys.exec->ctx.fs_base) >= 2;
