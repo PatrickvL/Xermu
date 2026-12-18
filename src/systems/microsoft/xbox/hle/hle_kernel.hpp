@@ -1137,6 +1137,7 @@ struct XbeHeap {
     uint32_t waits_done    = 0;      // waits the current step completed (its quantum is charged)
     uint32_t boosted_key   = 0;      // KeBoostPriorityThread's thread: its quantum starts afresh
     bool     yield_step    = false;  // the last kernel call yielded (a polling thread)
+    uint32_t nt_yield_fs   = 0;      // the thread in NtYieldExecution (its status: see run_step)
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
@@ -2132,7 +2133,7 @@ struct XbeHeap {
         kernel_apcs.clear();
         file_object_of.clear();
         wait_retry = wait_alertable = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
-        waits_done = boosted_key = 0;
+        waits_done = boosted_key = nt_yield_fs = 0;
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
@@ -2365,6 +2366,75 @@ inline void hle_complete_dvd_reads(Executor& exec, XbeHeap& heap, uint64_t now) 
             heap.apcs[r.fs].push_back({r.apc, r.apc_context, r.iosb, 0});
         heap.sync_progress = true;
     }
+}
+
+// The hard disk driver's IOCTL_DISK_GET_DRIVE_GEOMETRY and
+// IOCTL_DISK_GET_PARTITION_INFO for partition `part` (0: the whole disk), as
+// the retail kernel answers them (kernel test suite: one sector a track and a
+// track a cylinder, STATUS_BUFFER_TOO_SMALL for a short buffer, the whole disk
+// not a recognized partition).  False for other codes.
+inline bool hle_disk_ioctl(GuestMem& mem, int part, uint32_t code, uint32_t out, uint32_t out_len,
+                           uint32_t& status, uint32_t& written) {
+    const uint32_t need = code == 0x00070000u ? 24 : code == 0x00074004u ? 32 : 0;
+    if (!need) return false;
+    written = 0;
+    status = out_len < need ? 0xC0000023u : !mem.ok(out, need) ? fs_status::INVALID_PARAMETER : fs_status::SUCCESS;
+    if (status) return true;
+    const auto g = HleFs::partition_geometry(part);
+    mem.zero(out, need);
+    if (need == 24) {
+        mem.wr64(out, g.length / 512);              // cylinders
+        mem.wr32(out + 8, 12);                      // FixedMedia
+        mem.wr32(out + 12, 1);                      // tracks per cylinder
+        mem.wr32(out + 16, 1);                      // sectors per track
+        mem.wr32(out + 20, 512);                    // bytes per sector
+    } else {
+        mem.wr64(out, g.start);
+        mem.wr64(out + 8, g.length);
+        mem.wr32(out + 16, (uint32_t)(g.start / 512));   // hidden sectors
+        mem.wr32(out + 20, part > 0 ? (uint32_t)part : 0);
+        *mem.ptr(out + 24) = 0x0C;                  // type
+        *mem.ptr(out + 26) = part > 0;              // recognized
+    }
+    written = need;
+    return true;
+}
+
+// IoSynchronousFsdRequest / IoSynchronousDeviceIoControlRequest to the raw
+// disk (\Device\Harddisk0\Partition0, a device object with no driver of
+// the guest's behind it): served as the disk driver answers (kernel test
+// suite): sector-multiple reads and writes, a flush, the disk IOCTLs;
+// STATUS_INVALID_DEVICE_REQUEST otherwise.
+inline void hle_raw_disk_request(Executor& exec, XbeHeap& heap, bool ioctl) {
+    GuestMem mem = guest_mem(exec);
+    uint32_t status = 0xC0000010u, written = 0;
+    if (ioctl) {
+        hle_disk_ioctl(mem, 0, stack_arg(exec, 0), stack_arg(exec, 4), stack_arg(exec, 5), status, written);
+        if (stack_arg(exec, 6)) mem.wr32(stack_arg(exec, 6), written);
+    } else {
+        const uint32_t major = stack_arg(exec, 0), buf = stack_arg(exec, 2), len = stack_arg(exec, 3);
+        const uint32_t offp = stack_arg(exec, 4);
+        const uint64_t off = offp ? (uint64_t)mem.rd32(offp) | (uint64_t)mem.rd32(offp + 4) << 32 : 0;
+        if (major == io::X_IRP_MJ_READ || major == io::X_IRP_MJ_WRITE) {
+            const int dev = heap.fs.resolve("\\device\\harddisk0\\partition0").device;
+            status = ((off | len) & 0x1FFu) || (len && !gok(exec, buf, len)) ? fs_status::INVALID_PARAMETER : fs_status::SUCCESS;
+            uint64_t at = off;
+            if (!status && len) for_each_span(exec, buf, len, [&](uint8_t* p, uint32_t n) {
+                if (major == io::X_IRP_MJ_READ) {
+                    exec.prepare_host_write(uint32_t(p - exec.phys), n);
+                    heap.fs.raw_read(dev, at, p, n);
+                } else {
+                    heap.fs.raw_write(dev, at, p, n);
+                }
+                at += n;
+                return true;
+            });
+        } else if (major == io::X_IRP_MJ_FLUSH_BUFFERS) {
+            status = fs_status::SUCCESS;
+        }
+    }
+    exec.ctx.gp[GP_EAX] = status;
+    stdcall_cleanup(exec, ioctl ? 8 : 5);
 }
 
 inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
@@ -2927,35 +2997,10 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             return finish(0xC0000010u, 10);   // an error completion: no status block, no event (NT)
         int part = h ? fs.device_partition(h->device) : -1;
         uint32_t status = SUCCESS, written = 0;
-        if (ordinal == ORD_NtDeviceIoControlFile && code == 0x00070000u) {        // IOCTL_DISK_GET_DRIVE_GEOMETRY
-            if (out_len < 24 || !mem.ok(out, 24)) status = INVALID_PARAMETER;
-            else {
-                mem.zero(out, 24);
-                mem.wr64(out, HleFs::partition_geometry(part).length / 512); // cylinders
-                mem.wr32(out + 8, 12);                                      // FixedMedia
-                mem.wr32(out + 12, 1);                                      // tracks per cylinder
-                mem.wr32(out + 16, 1);                                      // sectors per track
-                mem.wr32(out + 20, 512);                                    // bytes per sector
-                written = 24;
-            }
-        } else if (ordinal == ORD_NtDeviceIoControlFile && code == 0x00074004u) { // IOCTL_DISK_GET_PARTITION_INFO
-            if (out_len < 32 || !mem.ok(out, 32)) status = INVALID_PARAMETER;
-            else {
-                auto g = HleFs::partition_geometry(part);
-                mem.zero(out, 32);
-                mem.wr64(out, g.start);
-                mem.wr64(out + 8, g.length);
-                mem.wr32(out + 16, (uint32_t)(g.start / 512));              // hidden sectors
-                mem.wr32(out + 20, part > 0 ? (uint32_t)part : 0);          // partition number
-                (*gptr(exec, out + 24)) = 0x0C;                                  // type
-                (*gptr(exec, out + 26)) = 1;                                     // recognized
-                written = 32;
-            }
-        } else {
+        if (ordinal != ORD_NtDeviceIoControlFile || !hle_disk_ioctl(mem, part, code, out, out_len, status, written))
             xlog::print(xlog::Level::info, "[hle] %s: code 0x%08X on handle 0x%X (partition %d) -> success\n",
                     ordinal == ORD_NtFsControlFile ? "NtFsControlFile" : "NtDeviceIoControlFile",
                     code, handle, part);
-        }
         complete_io(iosb, status, written);
         return finish(status, 10);
     }
@@ -6789,10 +6834,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
 
     case ORD_NtYieldExecution:
-        // NTSTATUS NtYieldExecution(void)
+        // NTSTATUS NtYieldExecution(void): STATUS_SUCCESS once another
+        // thread ran, STATUS_NO_YIELD_PERFORMED when the scheduler picks the
+        // caller again (no ready thread of its priority or above; run_step).
         exec.ctx.gp[GP_EAX] = 0;
         exec.ctx.halted = true;
         heap->yield_step = true;
+        heap->nt_yield_fs = exec.ctx.fs_base;
         return true;
 
     case ORD_NtDuplicateObject: {
@@ -7214,8 +7262,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_IoInvalidDeviceRequest:                io_invalid_device_request(exec, *heap); return true;
     case ORD_IoStartNextPacket:                     io_start_next_packet(exec); return true;
     case ORD_IoStartPacket:                         io_start_packet(exec); return true;
-    case ORD_IoSynchronousDeviceIoControlRequest:   io_synchronous_request(exec, *heap, true); return true;
-    case ORD_IoSynchronousFsdRequest:               io_synchronous_request(exec, *heap, false); return true;
+    case ORD_IoSynchronousDeviceIoControlRequest:
+    case ORD_IoSynchronousFsdRequest: {
+        const bool ioctl = ordinal == ORD_IoSynchronousDeviceIoControlRequest;
+        if (io_rd32(exec, stack_arg(exec, 1) + io::X_DEV_DRIVER)) io_synchronous_request(exec, *heap, ioctl);
+        else hle_raw_disk_request(exec, *heap, ioctl);
+        return true;
+    }
     case ORD_IofCallDriver:                         io_call_driver(exec); return true;   // FASTCALL (ECX, EDX)
     case ORD_IofCompleteRequest:                    io_complete_request(exec, *heap); return true;  // FASTCALL
     case ORD_IoMarkIrpMustComplete:                 io_mark_irp_must_complete(exec, *heap); return true;

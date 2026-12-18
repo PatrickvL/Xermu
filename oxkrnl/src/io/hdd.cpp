@@ -204,7 +204,7 @@ BOOLEAN HddInitDriver()
 		HddDeviceObject->AlignmentRequirement = HDD_ALIGNMENT_REQUIREMENT;
 		HddDeviceObject->SectorSize = HDD_SECTOR_SIZE;
 		HddExtension->DeviceObject = HddDeviceObject;
-		HddExtension->PartitionInformation.RecognizedPartition = TRUE;
+		HddExtension->PartitionInformation.RecognizedPartition = i != 0;   // the whole disk is none (retail kernel)
 		HddExtension->PartitionInformation.PartitionNumber = i;
 		HddDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 

@@ -2142,6 +2142,10 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.restore_thread(cur);
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = StopReason::none;
+    if (const uint32_t y = sys.hle_heap.nt_yield_fs) {   // NtYieldExecution's status
+        if (y == sys.exec->ctx.fs_base) sys.exec->ctx.gp[GP_EAX] = 0x40000024u;   // STATUS_NO_YIELD_PERFORMED
+        sys.hle_heap.nt_yield_fs = 0;
+    }
     // Kernel APCs queued to it by another thread: delivered first, below
     // APC_LEVEL, as the APC interrupt takes them (it then goes on where it was).
     if (sys.hle_heap.kernel_apcs.count(sys.exec->ctx.fs_base) && xbe::hle_irql(*sys.exec, sys.exec->ctx.fs_base) < 1) {

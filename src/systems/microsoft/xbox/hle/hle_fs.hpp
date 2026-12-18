@@ -1105,6 +1105,7 @@ private:
         handles_.clear();
     }
 
+ public:
     // Raw sectors: partition0 persists in <hdd_dir>/partition0.bin (the
     // cache partition table lives there); the other partitions keep what
     // was written in memory for the session.
@@ -1157,6 +1158,7 @@ private:
         }
     }
 
+ private:
     // File handles use a range of their own, apart from the kernel's other
     // (event, thread) handles.
     uint32_t fallback_handle_ = 0x10000;
