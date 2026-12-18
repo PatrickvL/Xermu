@@ -153,7 +153,7 @@ CONST uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its 
 CONST uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
 CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
 // The pending indexed draw's smallest / largest stream vertex index so far
-// (carry_reserved[0..1]): the RAM pages its vertex arrays read
+// (PfifoControlBlock::pending_index): the RAM pages its vertex arrays read
 // (Nv2aTexCache::watch_sources, from the draw's extension record).  Empty:
 // MIN > MAX.
 CONST uint CTL_PENDING_MIN_INDEX = CTL_DW + 2812;
