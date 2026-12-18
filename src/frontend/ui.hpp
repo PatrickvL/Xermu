@@ -13,6 +13,7 @@
 #include "systems/microsoft/xbox/media/dashboard.hpp"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace frontend {
@@ -34,6 +35,53 @@ struct ScriptClick {
     bool done = false;
 };
 ScriptClick& script_click();
+
+// The settings panel's sections, in the order of its section list.
+enum class SettingsSection : int {
+    Library, Display, Audio, Input, Hotkeys, Interface, Console, Drives, DashboardBios, Network, Patches, Emulation,
+};
+// summary: what the section holds (the footer, while its name is pointed
+// at or focused).  group_start: a separator before it.
+struct SettingsSectionName { SettingsSection section; const char* name; bool group_start; const char* summary; };
+inline constexpr SettingsSectionName kSettingsSections[] = {
+    {SettingsSection::Library, "Library", false, "The folders the library looks in for your titles."},
+    {SettingsSection::Display, "Display", true, "How the picture is shown on this screen: presets and custom CRT looks."},
+    {SettingsSection::Audio, "Audio", false,
+     "Output device, volume, the sound in the background, speakers and the console's audio mode."},
+    {SettingsSection::Input, "Input", false, "Controller ports, mouse and stick tuning, and the button bindings."},
+    {SettingsSection::Hotkeys, "Hotkeys", false, "Xermu's keyboard shortcuts."},
+    {SettingsSection::Interface, "Interface", false,
+     "UI scale, text size, pausing in the background, the FPS overlay, the log window and logging."},
+    {SettingsSection::Console, "Console", true,
+     "What the emulated console tells games: AV pack, video standard and modes, language, game region."},
+    {SettingsSection::Drives, "Drives", false,
+     "The DVD drive's disc, fast disc loading, the hard disk and the hard disk folder."},
+    {SettingsSection::DashboardBios, "Dashboard & BIOS", false,
+     "The dashboard a hard disk gets and where your dashboards are; the BIOS files for BIOS starts."},
+    {SettingsSection::Network, "Network", false, "Going online, title updates, your console's EEPROM, and Insignia."},
+    {SettingsSection::Patches, "Patches", true, "Community game patches: sources, import, and the ones enabled."},
+    {SettingsSection::Emulation, "Emulation", false,
+     "RAM size, render scale, the push buffer parser, device threads and input recording."},
+};
+inline constexpr int kSettingsSectionCount = int(sizeof kSettingsSections / sizeof kSettingsSections[0]);
+static_assert([] {
+    for (int i = 0; i < kSettingsSectionCount; ++i)
+        if (int(kSettingsSections[i].section) != i) return false;
+    return true;
+}(), "kSettingsSections follows SettingsSection's order");
+// The section whose name starts with `name` (any case: "dashboard",
+// "Patches"), -1 if none.
+inline int settings_section_from_name(std::string_view name) {
+    if (name.empty()) return -1;
+    for (int i = 0; i < kSettingsSectionCount; ++i) {
+        const std::string_view n = kSettingsSections[i].name;
+        bool match = name.size() <= n.size();
+        for (size_t k = 0; match && k < name.size(); ++k)
+            match = (name[k] | 0x20) == (n[k] | 0x20);
+        if (match) return i;
+    }
+    return -1;
+}
 
 struct UiState {
     // ---- Model (set by main.cpp every frame) ----
@@ -135,8 +183,9 @@ struct UiState {
     bool  confirm_restart = false;
     float settings_rect[4] = {};                       // the settings window as last drawn: x, y, w, h
     float settings_alpha = 1.0f;                       // and its background's opacity
-    int   settings_tab = -1;                           // tab to select once (0-4), -1 none
-    EepromSummary eeprom;                              // Network tab: the EEPROM chosen
+    int   settings_section = 0;                        // the section shown (SettingsSection)
+    int   settings_section_pick = -1;                  // a section to show once (SettingsSection), -1 none
+    EepromSummary eeprom;                              // Network section: the EEPROM chosen
     std::string   eeprom_checked_for;                  // the paths it describes
     RebindRequest rebind;
     char  folder_input[512] = {};

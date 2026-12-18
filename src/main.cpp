@@ -30,7 +30,8 @@
 //   --config FILE            settings file (default: the platform config dir)
 //   --screenshot-ui PNG      write the window to PNG after N frames and quit
 //   --screenshot-frames N    (default 10)
-//   --settings-tab general|input|hotkeys   open the settings panel there
+//   --settings-tab NAME      open the settings panel at that section (its name
+//                            or the start of it: display, input, dashboard, ...)
 //   --ui-script FILE         test: run a script of UI actions and checks
 //                            (frontend/ui_script.hpp); the exit code: 0
 //                            passed, 1 a check failed, 2 a bad script
@@ -971,7 +972,7 @@ struct App {
     std::vector<int>       extra_boot_ids;   // per ui.extra_boots
     bool                   device_threads_env = false;
     // Input recording (frontend/input_script.hpp): XERMU_INPUT_RECORD (1, 0
-    // or a file) overrides Settings > Record controller input.
+    // or a file) overrides Settings > Emulation > Record controller input.
     bool                   record_env = false;
     std::string            record_env_value;
     frontend::InputRecorder recorder;        // written on the emulation thread
@@ -2900,6 +2901,10 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = d;
             return arg == now;
         }
+        if (what == "section") {  // NAME: the settings section shown
+            detail = std::string("section ") + frontend::kSettingsSections[app.ui.settings_section].name;
+            return app.ui.settings_section == frontend::settings_section_from_name(arg);
+        }
         if (what == "netplay") {  // yes | no (and its badge drawn as well)
             const bool on = app.networked_play() && app.ui.netplay_badge_shown;
             detail = std::string("netplay ") + (app.networked_play() ? "yes" : "no") +
@@ -3192,7 +3197,7 @@ int main(int argc, char** argv) {
     app.ui.title_updates_env = app.title_updates_env;
     if (!cli_tab.empty()) {
         app.ui.show_settings = true;
-        app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : cli_tab == "network" ? 3 : 0;
+        app.ui.settings_section_pick = frontend::settings_section_from_name(cli_tab);
     }
 
     // SDL loads the Vulkan library for the window's surface: the same one as
@@ -3287,6 +3292,9 @@ int main(int argc, char** argv) {
         style = ImGuiStyle();
         ImGui::StyleColorsDark();
         style.FrameRounding = 3.0f;
+        // The keyboard / controller focus ring: amber, apart from the blue
+        // of selected and hovered items.
+        style.Colors[ImGuiCol_NavCursor] = ImVec4(1.0f, 0.75f, 0.2f, 1.0f);
         style.ScaleAllSizes(scale);
         io.Fonts->Clear();
         ImFontConfig font;
@@ -3734,7 +3742,7 @@ int main(int argc, char** argv) {
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;
-        // The Network tab's status line and restart hint (only while it can show).
+        // The Network section's status line and restart hint (only while it can show).
         if (ui.show_settings) {
             ui.net_status = {};
             if (ui.running && app.sys.hw) {

@@ -2,7 +2,7 @@
 // ---------------------------------------------------------------------------
 // input_script.hpp — controller 1 input scripts: what xermu_capture replays
 // (--input-script, --press, --press-ms) and what the frontend records
-// (XERMU_INPUT_RECORD, Settings > Record controller input).  One parser and
+// (XERMU_INPUT_RECORD, Settings > Emulation > Record controller input).  One parser and
 // one writer for both.
 //
 // One event per line; blank lines and '#' comments are skipped:

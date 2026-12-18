@@ -1,6 +1,6 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
 // pad mapper, port routing, the settings file, the title library and the
-// Network tab's helpers, the log configuration, the black-screen notices
+// Network section's helpers, the log configuration, the black-screen notices
 // (title_watch.hpp) with the HLE file system's misses on D:, the
 // lost-device latch (gpu/gpu_fault.hpp), the picture's place in the window
 // (gpu/present_params.hpp present_rect()).
@@ -1334,6 +1334,14 @@ static void test_settings_layout() {
     CHECK(l.w == 420 && l.x == 80);
     l = settings_layout(0, 0, 300, 400, true, 420);     // narrower than min_w: all of it
     CHECK(l.w == 300 && l.x == 0);
+    // The sections by name (--settings-tab, the scripted test's settings:tab=):
+    // the start of a name, any case.
+    CHECK(settings_section_from_name("Console") == int(SettingsSection::Console));
+    CHECK(settings_section_from_name("dashboard") == int(SettingsSection::DashboardBios));
+    CHECK(settings_section_from_name("Dashboard & BIOS") == int(SettingsSection::DashboardBios));
+    CHECK(settings_section_from_name("PATCHES") == int(SettingsSection::Patches));
+    CHECK(settings_section_from_name("") == -1 && settings_section_from_name("general") == -1);
+    CHECK(settings_section_from_name("Libraryx") == -1);
 }
 
 // The game patch database (frontend/patch_db.hpp): scan, matching, import,

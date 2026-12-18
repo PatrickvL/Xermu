@@ -146,7 +146,7 @@ def script(other, xkernel, work):
         'settings', 'click settings:tab=Hotkeys', 'click hotkey:overlay_alt',
         'keys +Left Ctrl,+Left Shift,-Left Shift,-Left Ctrl', 'expect setting overlay_alt Ctrl+Shift',
         'click hotkey:screenshot_alt', 'keys +Right Alt,-Right Alt,+Right Alt,+P,-P,-Right Alt',
-        'expect setting screenshot_alt Alt+P', 'click settings:tab=General', 'settings',
+        'expect setting screenshot_alt Alt+P', 'settings',
         # The controller menu offers what the menu bar and the mouse do:
         # Pause keeps the title paused once it closes, Resume lets it go;
         # the library over the title: back to it, from the menu too.
@@ -164,6 +164,10 @@ def script(other, xkernel, work):
         'pad attach', 'expect notice Controller connected', 'wait 1', 'pad detach',
         'expect notice paused until it is back', 'expect paused yes', 'pad attach', 'expect notice going on',
         'expect paused no',
+        # The settings' sections by the shoulder buttons (Hotkeys, as left above).
+        'settings', 'expect section Hotkeys', 'pad button rightshoulder down', 'wait 0.3', 'pad button rightshoulder up',
+        'expect section Interface', 'pad button leftshoulder down', 'wait 0.3', 'pad button leftshoulder up',
+        'expect section Hotkeys', 'settings', 'expect paused no',
         # Networked play (forced here): the menus don't pause, Pause is off.
         'netplay on', 'expect netplay yes', 'key F6', 'expect notice Pause is off', 'expect paused no',
         'key F1', 'expect library over', 'wait 1', 'expect paused no', 'key F1', 'expect library closed',
@@ -188,15 +192,17 @@ def script(other, xkernel, work):
         'click bar:Close tray', 'expect tray closed within 20',
         # The settings (they pause the title: the machine sees a change once
         # they close): AV pack (a cable swap while running), video modes.
-        'settings',
+        'settings', 'click settings:tab=Console', 'expect section Console',
+        # Ctrl+PageDown / PageUp step through the sections.
+        'key Ctrl+PageDown', 'expect section Drives', 'key Ctrl+PageUp', 'expect section Console',
         'click settings:AV pack=Composite (standard AV)', 'expect notice AV pack: Composite',
         'expect setting av_pack composite',
         'click settings:Video modes=480p', 'click settings:Video modes=Widescreen',
         'expect setting video_modes 480p, widescreen',
         'click settings:Override EEPROM', 'expect setting video_override true',
-        'click settings:Fast disc loading (inaccurate)', 'expect setting fast_disc true',
-        # Display presets and an Advanced knob (host-side, at once).
-        'expect present faithful', 'click settings:Display=Authentic', 'expect present authentic consumer-crt-ntsc',
+        'click settings:tab=Drives', 'click settings:Fast disc loading (inaccurate)', 'expect setting fast_disc true',
+        # Display presets and a Custom knob (host-side, at once).
+        'click settings:tab=Display', 'expect present faithful', 'click settings:Display=Authentic', 'expect present authentic consumer-crt-ntsc',
         'click settings:Display=Custom', 'expect present custom flat-panel',
         'click settings:Monitor=Professional monitor', 'expect present custom professional-monitor',
         'expect setting preset custom', 'expect setting monitor professional-monitor',
@@ -210,13 +216,13 @@ def script(other, xkernel, work):
         # The UI scale, at once (the font rebuilt at it).  Text size Small:
         # Auto is the display's (100 %; the dummy display is smaller than
         # 1280x720); a set scale times the text size.
-        'expect setting text_size normal', 'click settings:Text size=Small', 'expect setting text_size small',
+        'click settings:tab=Interface', 'expect setting text_size normal', 'click settings:Text size=Small', 'expect setting text_size small',
         'expect uiscale 100', 'click settings:UI scale=150%', 'expect uiscale 150', 'expect setting ui_scale 150',
         'click settings:UI scale=200%', 'click settings:Text size=Large', 'expect uiscale 350',
         'click settings:UI scale=Auto', 'click settings:Text size=Small', 'expect uiscale 100',
         'expect setting ui_scale 0', 'click settings:Text size=Normal', 'expect setting text_size normal',
         # Video standard: PAL-I offers PAL 60 Hz.
-        'click settings:Video standard=PAL-I', 'expect setting video_standard pal-i',
+        'click settings:tab=Console', 'click settings:Video standard=PAL-I', 'expect setting video_standard pal-i',
         'click settings:PAL 60 Hz', 'expect setting pal60 true',
         'settings', 'expect avpack 06 within 10',
         'settings', 'click settings:AV pack=None', 'expect setting av_pack none', 'settings',

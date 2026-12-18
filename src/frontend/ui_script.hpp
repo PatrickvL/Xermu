@@ -38,8 +38,9 @@
 //                             picture-rect: <w> <h> (the picture in the window),
 //                             shortcuts: open|closed, paused: yes|no, confirm: open|closed (the restart
 //                             confirmation), settings: closed|full|side (side:
-//                             the right 65 %, translucent), netplay: yes|no (with its badge))
-//   click widgets also: settings:tab=Patches, patches:fetch=<source id>,
+//                             the right 65 %, translucent), netplay: yes|no (with its badge),
+//                             section: <name> (the settings section shown))
+//   click widgets also: settings:tab=<section> (its name: Console, Dashboard & BIOS, ...), patches:fetch=<source id>,
 //                             patches:import archive|folder (then a pick),
 //                             library:patches=<title> (its Patches window),
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,

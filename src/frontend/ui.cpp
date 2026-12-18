@@ -11,6 +11,7 @@
 #include "frontend/settings_class.hpp"
 
 #include "imgui.h"
+#include "imgui_internal.h"   // GImGui: the focused row (row_end)
 
 #include <algorithm>
 #include <cstdio>
@@ -91,15 +92,79 @@ int search_callback(ImGuiInputTextCallbackData* d) {
     return 0;
 }
 
-void help_marker(const char* text) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("(?)");
-    ImGui::SetItemTooltip("%s", text);
-}
+// ---- The settings panel's layout --------------------------------------
+// A setting is a row: its name in the label column (one width for the
+// panel), its control(s) in the control column, then a tag when it matters
+// (takes effect after a restart, locked, set by the environment).  What the
+// setting does shows in the panel's footer while the mouse is over the row
+// or the keyboard / controller focus is in it.
 
 constexpr const char* kPauseOffTip = "Pause is off during network play: the other players' games keep running.";
 constexpr const char* kLockedTip = "Locked during network play for fairness: every player runs the console's "
                                    "original timing and speed.";
+constexpr const char* kFooterHint = "Point at a setting, or move to it with the keyboard or a controller, to see "
+                                    "what it does.  Ctrl+PageUp / PageDown or the shoulder buttons change the section.";
+
+std::string g_help;   // the footer's text this frame: the row pointed at or focused
+
+struct RowState {
+    const char* tip = nullptr;
+    bool label_hovered = false;
+    bool nav_seen = false;     // the focused item was drawn before the row
+};
+RowState g_row;
+
+// The width of a row's control (a combo, a slider, a short field).
+float control_width() { return std::min(px(260), ImGui::GetContentRegionAvail().x); }
+
+// A table of rows (end it with ImGui::EndTable when this is true).  Every
+// table of the panel has the same label column, so they line up.
+bool begin_rows(const char* id) {
+    if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit)) return false;
+    ImGui::TableSetupColumn("##name", ImGuiTableColumnFlags_WidthFixed,
+                            std::min(px(170), ImGui::GetContentRegionAvail().x * 0.4f));
+    ImGui::TableSetupColumn("##control", ImGuiTableColumnFlags_WidthStretch);
+    return true;
+}
+
+// Starts a row: the name (and `note` under it, in `note_col`), then the
+// control column (its first control's width set).  `tip` (kept until
+// row_end) says what it does.
+void row(const char* label, const char* tip, const char* note = nullptr, const ImVec4& note_col = kDim) {
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextUnformatted(label);
+    g_row = {tip, ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled), GImGui->NavIdIsAlive};
+    if (note) {
+        ImGui::TextColored(note_col, "%s", note);
+        g_row.label_hovered |= ImGui::IsItemHovered();
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::TableSetColumnIndex(1);
+    ImGui::BeginGroup();
+    ImGui::SetNextItemWidth(control_width());
+}
+
+// Ends the row; its tip goes to the footer when it is pointed at (mouse)
+// or holds the focus (keyboard, controller).
+void row_end() {
+    ImGui::EndGroup();
+    const ImGuiContext& g = *GImGui;
+    const bool here = g.NavCursorVisible ? !g_row.nav_seen && g.NavIdIsAlive
+                                         : g_row.label_hovered || ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+    if (here && g_row.tip) g_help = g_row.tip;
+}
+
+// A short tag after a row's control: on the same line if it fits.  The
+// words carry the meaning; the colour only stresses it.
+void tag(const char* text, const ImVec4& col) {
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(col, "%s", text);
+}
 
 // Around a setting's control (settings_class.hpp): read-only while
 // networked play locks it (with the reason on hover).
@@ -114,44 +179,168 @@ void end_setting(bool locked) {
     if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kLockedTip);
 }
 
-// After a setting's control (and its help marker): when it takes effect,
-// on the same line if it fits.  Restart settings changed since the running
-// title started are marked in the warning colour.
-// The note after a setting's control (setting_note), nullptr if none.
+// The tag of a setting (settings_class.hpp), nullptr if none: locked during
+// network play; a Restart setting while a title runs (offline every
+// setting is read at the next start anyway), in the warning colour once
+// changed since the title started; render scale's Xermu restart.
 const char* setting_note_text(const UiState& ui, const char* id, ImVec4& col) {
     const SettingInfo* info = setting_info(id);
-    if (!info) return nullptr;
-    const char* text = nullptr;
     col = kDim;
+    if (!info) return nullptr;
     if (info->fairness_locked && ui.networked_play) {
-        text = "locked during network play";
         col = kWarn;
-    } else if (info->cls == SettingClass::Restart) {
-        const bool pending = ui.started_with && info->differs(*ui.started_with, *ui.settings);
-        text = pending ? "changed: applies after restart" : "applies after restart";
-        if (pending) col = kWarn;
-    } else if (info->cls == SettingClass::XermuRestart) {
-        text = "applies when Xermu starts";
+        return "locked during network play";
     }
-    return text;
+    if (info->cls == SettingClass::Restart && ui.running) {
+        const bool pending = ui.started_with && info->differs(*ui.started_with, *ui.settings);
+        if (pending) col = kWarn;
+        return pending ? "changed: applies after restart" : "applies after restart";
+    }
+    return info->cls == SettingClass::XermuRestart ? "applies when Xermu starts" : nullptr;
 }
 
-// The width setting_note takes on the line (0 if none).
-float setting_note_width(const UiState& ui, const char* id) {
+
+// A setting's row (settings_class.hpp `id`): its note under the name.
+void row(const UiState& ui, const char* id, const char* label, const char* tip) {
     ImVec4 col;
-    const char* text = setting_note_text(ui, id, col);
-    return text ? ImGui::GetStyle().ItemSpacing.x + ImGui::CalcTextSize(text).x : 0.0f;
+    const char* note = setting_note_text(ui, id, col);
+    row(label, tip, note, col);
 }
 
-void setting_note(const UiState& ui, const char* id) {
-    ImVec4 col;
-    const char* text = setting_note_text(ui, id, col);
-    if (!text) return;
-    const SettingInfo* info = setting_info(id);
+// A control the environment overrides: disabled, with the variable named.
+void env_note(bool env, const char* var) {
+    if (!env) return;
+    char text[64];
+    snprintf(text, sizeof text, "set by %s", var);
+    tag(text, kDim);
+}
+
+// `text` shortened in the middle to fit `width` ("/home/.../Games"), on a
+// UTF-8 character boundary.
+std::string middle_ellipsis(const std::string& text, float width) {
+    if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
+    auto boundary = [&](size_t i) {   // back to a character's first byte
+        while (i > 0 && i < text.size() && (uint8_t(text[i]) & 0xC0) == 0x80) --i;
+        return i;
+    };
+    for (size_t keep = text.size(); keep > 2; --keep) {
+        const size_t head = boundary(keep / 3), tail = boundary(text.size() - (keep - keep / 3));
+        std::string s = text.substr(0, head) + "..." + text.substr(tail);
+        if (ImGui::CalcTextSize(s.c_str()).x <= width) return s;
+    }
+    return "...";
+}
+
+// One entry of a path list: Remove (and Up), the path shortened to fit
+// (the full path on hover), then `status`.  1: Remove pressed, 2: Up.
+int path_entry(int i, const std::string& path, bool with_up, const ImVec4& path_col, const char* status,
+               const ImVec4& status_col) {
+    int act = 0;
+    ImGui::PushID(i);
+    if (ImGui::Button("Remove")) act = 1;
+    if (with_up) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(i == 0);
+        if (ImGui::Button("Up")) act = 2;
+        ImGui::EndDisabled();
+    }
     ImGui::SameLine();
-    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
-    ImGui::TextColored(col, "%s", text);
-    if (info->fairness_locked && ui.networked_play) ImGui::SetItemTooltip("%s", kLockedTip);
+    float status_w = status ? ImGui::CalcTextSize(status).x + ImGui::GetStyle().ItemSpacing.x : 0.0f;
+    if (ImGui::GetContentRegionAvail().x - status_w < px(160)) status_w = 0;   // the status goes below
+    const std::string shown = middle_ellipsis(path, ImGui::GetContentRegionAvail().x - status_w);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(path_col, "%s", shown.c_str());
+    if (shown != path) ImGui::SetItemTooltip("%s", path.c_str());
+    if (status) {
+        if (status_w > 0) ImGui::SameLine();
+        ImGui::TextColored(status_col, "%s", status);
+    }
+    ImGui::PopID();
+    return act;
+}
+
+// The width a row's buttons take after a field (each with its spacing).
+float buttons_width(std::initializer_list<const char*> labels) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float w = 0;
+    for (const char* l : labels) w += ImGui::CalcTextSize(l).x + st.FramePadding.x * 2 + st.ItemSpacing.x;
+    return w;
+}
+
+// The width a field gets beside buttons `rest` wide; negative when that
+// would be narrower than a short path (the buttons then go below it).
+float field_width(float rest) {
+    const float w = ImGui::GetContentRegionAvail().x - rest;
+    return w < px(160) ? -1.0f : w;
+}
+
+// The field under a path list: type a path and Add (or Enter), or the
+// dialog buttons.  True with `out` set when a path is added.
+bool add_path_field(const char* id, char* buf, size_t size, const char* hint,
+                    std::initializer_list<std::pair<const char*, bool*>> dialogs, std::string& out) {
+    float rest = buttons_width({"Add"});
+    for (const auto& d : dialogs) rest += buttons_width({d.first});
+    ImGui::PushID(id);
+    const bool wrap = field_width(rest) < 0;
+    ImGui::SetNextItemWidth(wrap ? -FLT_MIN : field_width(rest));
+    const bool enter = ImGui::InputTextWithHint("##path", hint, buf, size, ImGuiInputTextFlags_EnterReturnsTrue);
+    if (!wrap) ImGui::SameLine();
+    const bool add = (ImGui::Button("Add") || enter) && buf[0];
+    for (const auto& d : dialogs) {
+        ImGui::SameLine();
+        if (ImGui::Button(d.first)) *d.second = true;
+    }
+    ImGui::PopID();
+    if (!add) return false;
+    out = buf;
+    buf[0] = 0;
+    return true;
+}
+
+// A path setting's field with Browse... (and `clear`, e.g. "Eject", when
+// given): the field takes what the buttons leave.  True when typed into.
+bool path_field(const char* id, const char* hint, std::string& value, bool& browse, const char* clear = nullptr) {
+    ImGui::PushID(id);
+    const float rest = buttons_width({"Browse..."}) + (clear ? buttons_width({clear}) : 0.0f);
+    const bool wrap = field_width(rest) < 0;
+    ImGui::SetNextItemWidth(wrap ? -FLT_MIN : field_width(rest));
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s", value.c_str());
+    bool changed = false;
+    if (ImGui::InputTextWithHint("##path", hint, buf, sizeof buf)) { value = buf; changed = true; }
+    if (!wrap) ImGui::SameLine();
+    if (ImGui::Button("Browse...")) browse = true;
+    if (clear) {
+        ImGui::SameLine();
+        ImGui::BeginDisabled(value.empty());
+        if (ImGui::Button(clear)) { value.clear(); changed = true; }
+        ImGui::EndDisabled();
+    }
+    ImGui::PopID();
+    return changed;
+}
+
+// A combo over a table of choices with .label (the scripted test's click
+// "settings:<script_id>=<label>" picks one too).  True when changed.
+template <class Table, class Set>
+bool choice_combo(const char* id, const char* script_id, const Table& table, int count, int cur, const char* preview,
+                  Set set) {
+    bool changed = false;
+    for (int i = 0; i < count; ++i)
+        if (scripted(std::string("settings:") + script_id + "=" + table[i].label) && i != cur) { set(i); changed = true; }
+    if (ImGui::BeginCombo(id, preview)) {
+        for (int i = 0; i < count; ++i)
+            if (ImGui::Selectable(table[i].label, i == cur) && i != cur) { set(i); changed = true; }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+// A checkbox (the scripted test's click "settings:<script_id>" toggles it
+// when enabled).  True when changed.
+bool check(const char* id, const char* script_id, bool& v, bool enabled = true) {
+    if (scripted(std::string("settings:") + script_id, enabled)) { v = !v; return true; }
+    return ImGui::Checkbox(id, &v);
 }
 
 // A binding cell: click to rebind, right-click for more.
@@ -190,761 +379,673 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
     return changed;
 }
 
-// The hard disk of BIOS and guest-kernel boots: the persistent disk
-// (qcow2 or raw), one in RAM, or an image file; and the hard disk folder.
-void hard_disk_settings(UiState& ui) {
-    frontend::Settings& s = *ui.settings;
-    // A path field takes what its button, (?) and the note leave.
-    auto path_width = [&](const char* note) {
-        const ImGuiStyle& st = ImGui::GetStyle();
-        const float rest = ImGui::CalcTextSize("Browse...").x + st.FramePadding.x * 2 + st.ItemSpacing.x * 2 +
-                           ImGui::CalcTextSize("(?)").x + setting_note_width(ui, note);
-        ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - rest, px(160)));
-    };
-    static const char* const kinds[] = {"Persistent disk (qcow2)", "Persistent disk (raw)", "In memory", "Image file"};
-    const int kind = s.hdd_image.empty() ? (s.hdd_raw ? 1 : 0) : s.hdd_image == ":memory:" ? 2 : 3;
-    auto choose = [&](int k) {
-        if (k == 3) { ui.act.browse_hdd = true; return; }   // set when a file is picked
-        s.hdd_image = k == 2 ? ":memory:" : "";
-        if (k < 2) s.hdd_raw = k == 1;
-        ui.act.settings_changed = true;
-    };
-    for (int i = 0; i < 4; ++i)
-        if (scripted(std::string("settings:Hard disk=") + kinds[i]) && i != kind) choose(i);
-    ImGui::SetNextItemWidth(px(240));
-    if (ImGui::BeginCombo("Hard disk", kinds[kind])) {
-        for (int i = 0; i < 4; ++i)
-            if (ImGui::Selectable(kinds[i], i == kind) && (i != kind || i == 3)) choose(i);
-        ImGui::EndCombo();
-    }
-    help_marker("The hard disk of BIOS and guest-kernel boots.  Persistent: retail_disk.qcow2 in the hard disk "
-                "folder (holds only what was written; qemu-img opens it too), or retail_disk.img (raw, sparse "
-                "where the file system allows); made and formatted on first boot.  An older retail_disk.img "
-                "stays in use while there is no retail_disk.qcow2.  In memory: a fresh disk each start, "
-                "dropped at exit.  Image file: a raw or qcow2 image of yours, written in place (a path that "
-                "does not exist gets a new formatted disk).  Applies when a title starts; --hdd and "
-                "--hdd-format on the command line override it.");
-    setting_note(ui, "hdd");
-    if (kind == 3) {
-        char path[1024];
-        snprintf(path, sizeof path, "%s", s.hdd_image.c_str());
-        path_width("hdd");
-        if (ImGui::InputTextWithHint("##hdd", "Hard disk image (.qcow2, .img)", path, sizeof path) && path[0]) {
-            s.hdd_image = path;
-            ui.act.settings_changed = true;
-        }
-        ImGui::SameLine();
-        ImGui::PushID("hdd");
-        if (ImGui::Button("Browse...")) ui.act.browse_hdd = true;
-        ImGui::PopID();
-    }
-    char dir[1024];
-    snprintf(dir, sizeof dir, "%s", s.hdd_dir.c_str());
-    path_width("hdd_dir");
-    const std::string hint = "Hard disk folder: " + ui.hdd_dir_default;
-    if (ImGui::InputTextWithHint("##hdd_dir", hint.c_str(), dir, sizeof dir)) {
-        s.hdd_dir = dir;
-        ui.act.settings_changed = true;
-    }
-    ImGui::SameLine();
-    ImGui::PushID("hdd_dir");
-    if (ImGui::Button("Browse...")) ui.act.browse_hdd_dir = true;
-    ImGui::PopID();
-    help_marker("Where the hard disk lives: the HLE's C:, E: ... folders (Partition1-5) and the persistent "
-                "disks.  Empty: the per-user default shown.  Applies when a title starts; --hdd-dir on the "
-                "command line overrides it.");
-    setting_note(ui, "hdd_dir");
-}
 
-// Dashboard sources (folders, archives) with what each holds, and the
-// dashboard a hard disk without one gets.
-void tab_dashboards(UiState& ui) {
-    namespace media = systems::xbox::media;
+// ---- The settings sections ----------------------------------------------
+
+void section_library(UiState& ui) {
     Settings& s = *ui.settings;
-    const auto& found = ui.dashboards.found;
-    ImGui::SeparatorText("Dashboards");
-    int remove = -1, up = -1;
-    for (size_t i = 0; i < s.dashboards.size(); ++i) {
-        ImGui::PushID(int(i));
-        if (ImGui::SmallButton("Remove")) remove = int(i);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(i == 0);
-        if (ImGui::SmallButton("Up")) up = int(i);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::TextUnformatted(s.dashboards[i].c_str());
-        ImGui::SameLine();
-        std::string versions;
-        for (const media::FoundDashboard& d : found)
-            if (d.source == i) versions += (versions.empty() ? "" : ", ") + media::dashboard_label(d.version);
-        if (ui.dashboards.scanning) ImGui::TextColored(kDim, "(looking...)");
-        else if (versions.empty()) ImGui::TextColored(kWarn, "(no dashboard found)");
-        else ImGui::TextColored(kDim, "(%s)", versions.c_str());
-        ImGui::PopID();
-    }
-    if (s.dashboards.empty()) ImGui::TextColored(kDim, "None: titles that reboot into the dashboard stop there.");
-    if (remove >= 0) s.dashboards.erase(s.dashboards.begin() + remove);
-    if (up > 0) std::swap(s.dashboards[size_t(up)], s.dashboards[size_t(up) - 1]);
-    ImGui::SetNextItemWidth(-px(300));
-    const bool enter = ImGui::InputTextWithHint("##dashboard", "Folder or archive (a.zip!/inner.zip for nested ones)",
-                                                ui.dashboard_input, sizeof ui.dashboard_input,
-                                                ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    ImGui::PushID("dashboards");
-    bool added = false;
-    if ((ImGui::Button("Add") || enter) && ui.dashboard_input[0]) {
-        if (std::find(s.dashboards.begin(), s.dashboards.end(), ui.dashboard_input) == s.dashboards.end())
-            s.dashboards.emplace_back(ui.dashboard_input);
-        ui.dashboard_input[0] = 0;
-        added = true;
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Folder...")) ui.act.browse_dashboard_folder = true;
-    ImGui::SameLine();
-    if (ImGui::Button("Archive...")) ui.act.browse_dashboard_archive = true;
-    ImGui::PopID();
-    if (remove >= 0 || up > 0 || added) ui.act.settings_changed = ui.act.dashboards_changed = true;
-    help_marker("Folders and archives with your dashboards (xboxdash.xbe and the files beside it), "
-                "searched in this order.  An archive inside an archive is not opened: name it as "
-                "outer.zip!/inner.zip.  A hard disk without a dashboard gets the one chosen below "
-                "when a title starts; one already there is never replaced.  --dashboard on the "
-                "command line overrides the list.");
-
-    const int chosen = media::pick_dashboard(found, s.dashboard, 0);
-    const int best = media::pick_dashboard(found, "", 0);
-    auto label = [&](int i) {
-        const media::FoundDashboard& d = found[size_t(i)];
-        return media::dashboard_label(d.version) + "  " + d.xbe;
-    };
-    const std::string highest = best < 0 ? std::string("Highest version") : "Highest version (" + label(best) + ")";
-    const std::string preview = s.dashboard.empty() || chosen < 0 ? highest : label(chosen);
-    ImGui::SetNextItemWidth(-px(160));
-    if (ImGui::BeginCombo("Dashboard", preview.c_str())) {
-        if (ImGui::Selectable(highest.c_str(), s.dashboard.empty())) { s.dashboard.clear(); ui.act.settings_changed = true; }
-        for (int i = 0; i < int(found.size()); ++i)
-            if (ImGui::Selectable(label(i).c_str(), !s.dashboard.empty() && i == chosen)) {
-                s.dashboard = found[size_t(i)].xbe;
-                ui.act.settings_changed = true;
-            }
-        ImGui::EndCombo();
-    }
-    help_marker("The dashboard a new hard disk gets (and any whose system partition has none): the "
-                "versions are those the dashboards show themselves.");
-}
-
-void tab_general(UiState& ui) {
-    Settings& s = *ui.settings;
-
-    ImGui::SeparatorText("Library folders");
+    if (!begin_rows("library")) return;
+    row("Library folders", "The folders the library looks in for your titles.  Remove one, or add one: type its "
+                           "path and press Add (or Enter), or choose it with Browse....  Applies at once.");
     int remove = -1;
+    const ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
     for (size_t i = 0; i < s.library_dirs.size(); ++i) {
-        ImGui::PushID(int(i));
-        if (ImGui::SmallButton("Remove")) remove = int(i);
-        ImGui::SameLine();
         const bool gone = std::find(ui.stale.dirs.begin(), ui.stale.dirs.end(), s.library_dirs[i]) != ui.stale.dirs.end();
-        if (gone) {
-            ImGui::TextColored(kGone, "%s", s.library_dirs[i].c_str());
-            ImGui::SameLine();
-            ImGui::TextColored(kWarn, "(not found)");
-        } else {
-            ImGui::TextUnformatted(s.library_dirs[i].c_str());
-        }
-        ImGui::PopID();
+        if (path_entry(int(i), s.library_dirs[i], false, gone ? kGone : text, gone ? "(not found)" : nullptr, kWarn) == 1)
+            remove = int(i);
     }
-    if (s.library_dirs.empty()) ImGui::TextColored(kDim, "No folders yet: add one that holds your titles.");
+    if (s.library_dirs.empty()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(kDim, "No folders yet: add one that holds your titles.");
+    }
     if (remove >= 0) {
         s.library_dirs.erase(s.library_dirs.begin() + remove);
         ui.act.settings_changed = ui.act.library_changed = true;
     }
-    ImGui::SetNextItemWidth(-px(160));
-    const bool enter = ImGui::InputTextWithHint("##folder", "Folder path", ui.folder_input, sizeof ui.folder_input,
-                                                ImGuiInputTextFlags_EnterReturnsTrue);
-    ImGui::SameLine();
-    if ((ImGui::Button("Add") || enter) && ui.folder_input[0]) {
-        std::string dir = ui.folder_input;
+    std::string dir;
+    if (add_path_field("folder", ui.folder_input, sizeof ui.folder_input, "Folder path",
+                       {{"Browse...", &ui.act.browse_folder}}, dir)) {
         if (std::find(s.library_dirs.begin(), s.library_dirs.end(), dir) == s.library_dirs.end())
             s.library_dirs.push_back(dir);
-        ui.folder_input[0] = 0;
         ui.act.settings_changed = ui.act.library_changed = true;
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Browse...")) ui.act.browse_folder = true;
+    row_end();
+    ImGui::EndTable();
+}
 
-    tab_dashboards(ui);
-
-    ImGui::SeparatorText("System");
-    ImGui::TextUnformatted("RAM");
+void section_emulation(UiState& ui) {
+    Settings& s = *ui.settings;
+    if (!begin_rows("emulation")) return;
+    row(ui, "ram_mb", "RAM", "64 MB as a retail console, 128 MB as a development kit, 256 MB as an upgraded unit (titles "
+               "flagged for 64 MB still see 64 MB).  Applies when a title starts.");
     for (int mb : kRamSizesMb) {
-        ImGui::SameLine();
+        if (mb != kRamSizesMb[0]) ImGui::SameLine();
         char label[16];
         snprintf(label, sizeof label, "%d MB", mb);
         ImGui::BeginDisabled(!ram_size_supported(mb));
         if (ImGui::RadioButton(label, s.ram_mb == mb)) { s.ram_mb = mb; ui.act.settings_changed = true; }
         ImGui::EndDisabled();
     }
-    help_marker("64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as an upgraded "
-                "unit (titles flagged for 64 MB still see 64 MB).  Applies when a title starts.");
-    setting_note(ui, "ram_mb");
+    row_end();
 
-    ImGui::SetNextItemWidth(px(160));
-    const char* scales[] = {"1x (native)", "2x", "3x", "4x"};
+    row(ui, "render_scale", "Render scale", "Internal render-target pixels per console pixel.  Not visible yet: the picture is shown "
+                        "from the frame buffer in RAM, at the console's resolution.  The picture's size in the "
+                        "window is the Display section's.  Applies when Xermu starts.");
+    static const char* const scales[] = {"1x (native)", "2x", "3x", "4x"};
+    static_assert(std::size(scales) == kMaxRenderScale);
     int scale = std::clamp(s.render_scale, 1, kMaxRenderScale) - 1;
-    if (ImGui::Combo("Render scale", &scale, scales, kMaxRenderScale)) {
+    if (ImGui::Combo("##render_scale", &scale, scales, kMaxRenderScale)) {
         s.render_scale = scale + 1;
         ui.act.settings_changed = true;
     }
-    help_marker("Internal render-target pixels per Xbox pixel.  Applies when Xermu starts.  Not visible "
-                "yet: the picture is shown from the frame buffer in RAM, at the console's resolution.  "
-                "The picture's size in the window is the Display settings' (Presentation).");
-    setting_note(ui, "render_scale");
+    row_end();
 
-    ImGui::BeginDisabled(ui.pusher_env);
-    ImGui::SetNextItemWidth(px(160));
+    row(ui, "pusher", "Push buffer parser", "Where the GPU's command stream is parsed: on the CPU, or on the GPU in a compute "
+                              "shader (the same parser either way, the same picture).  Auto measures both on the "
+                              "running title and keeps the faster.  Applies when a title starts.");
     {
-        const char* modes[] = {"Auto (measured)", "CPU", "GPU"};
-        const char* names[] = {"auto", "cpu", "gpu"};
+        static const char* const modes[] = {"Auto (measured)", "CPU", "GPU"};
+        static const char* const names[] = {"auto", "cpu", "gpu"};
         int m = s.pusher == "cpu" ? 1 : s.pusher == "gpu" ? 2 : 0;
-        if (ImGui::Combo("Push buffer parser", &m, modes, 3)) {
+        ImGui::BeginDisabled(ui.pusher_env);
+        if (ImGui::Combo("##pusher", &m, modes, int(std::size(modes)))) {
             s.pusher = names[m];
             ui.act.settings_changed = true;
         }
+        ImGui::EndDisabled();
     }
-    ImGui::EndDisabled();
-    help_marker(ui.pusher_env ? "Set by XERMU_PUSHER in the environment."
-                              : "Where the NV2A's command stream is parsed: on the CPU, or on the GPU in a "
-                                "compute shader (the same parser either way, the same picture).  Auto measures "
-                                "both on the running title and keeps the faster.  Applies when a title starts.");
-    setting_note(ui, "pusher");
+    env_note(ui.pusher_env, "XERMU_PUSHER");
+    row_end();
 
+    row(ui, "device_threads", "Device threads", "Emulate devices (audio, ...) on their own threads.  Off is slower and deterministic, "
+                          "for debugging.  Applies when a title starts.");
     ImGui::BeginDisabled(ui.device_threads_env);
-    if (ImGui::Checkbox("Device threads", &s.device_threads)) ui.act.settings_changed = true;
+    if (ImGui::Checkbox("##device_threads", &s.device_threads)) ui.act.settings_changed = true;
     ImGui::EndDisabled();
-    help_marker(ui.device_threads_env ? "Set by XERMU_DEVICE_THREADS in the environment."
-                                      : "Emulate devices (audio, ...) on their own threads; off is "
-                                        "deterministic.  Applies when a title starts.");
-    setting_note(ui, "device_threads");
+    env_note(ui.device_threads_env, "XERMU_DEVICE_THREADS");
+    row_end();
 
+    row(ui, "record_input", "Record controller input", "Write controller 1's input, stamped with the guest time, to a script that "
+                                   "xermu_capture replays (--input-script): one new file per title start, in "
+                                   "perf/input of Xermu's data folder.  The title then runs with device threads "
+                                   "off (deterministic).  Applies when a title starts.");
     ImGui::BeginDisabled(ui.record_input_env);
-    if (ImGui::Checkbox("Record controller input", &s.record_input)) ui.act.settings_changed = true;
+    if (ImGui::Checkbox("##record_input", &s.record_input)) ui.act.settings_changed = true;
     ImGui::EndDisabled();
-    help_marker(ui.record_input_env ? "Set by XERMU_INPUT_RECORD in the environment."
-                                    : "Write controller 1's input, stamped with the guest time, to a script "
-                                      "xermu_capture replays (--input-script): one new file per title start, "
-                                      "in perf/input of Xermu's data folder.  Runs the title with device "
-                                      "threads off (deterministic).  Applies when a title starts.");
-    setting_note(ui, "record_input");
+    env_note(ui.record_input_env, "XERMU_INPUT_RECORD");
+    row_end();
+    ImGui::EndTable();
+}
 
-    char dvd[1024];
-    snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
-    {   // The path takes what the buttons, (?) and the note leave.
-        const ImGuiStyle& st = ImGui::GetStyle();
-        auto button_w = [&](const char* label) { return ImGui::CalcTextSize(label).x + st.FramePadding.x * 2 + st.ItemSpacing.x; };
-        const float rest = button_w("Browse...") + button_w("Eject") + st.ItemSpacing.x + ImGui::CalcTextSize("(?)").x +
-                           setting_note_width(ui, "dvd");
-        ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - rest, px(160)));
-    }
-    if (ImGui::InputTextWithHint("##dvd", "DVD drive: disc image (.iso), BIOS / kernel boots", dvd, sizeof dvd)) {
-        s.dvd_path = dvd;
+// The DVD drive, the disc timing, the hard disk of BIOS and guest-kernel
+// boots and the hard disk folder.
+void section_drives(UiState& ui) {
+    Settings& s = *ui.settings;
+    if (!begin_rows("drives")) return;
+    row(ui, "dvd", "DVD drive", "BIOS and guest-kernel boots: the disc in the emulated drive, a disc image (XISO or full "
+                     "dump) or other ISO, also a disc or game folder in an archive (zip, 7z, rar, ...).  HLE "
+                     "boots read the title's own folder or image as D: instead.  Applies when a title starts; "
+                     "--dvd on the command line overrides it.");
+    if (path_field("dvd", "Disc image (.iso), BIOS and kernel boots", s.dvd_path, ui.act.browse_dvd, "Eject"))
         ui.act.settings_changed = true;
-    }
-    ImGui::SameLine();
-    ImGui::PushID("dvd");
-    if (ImGui::Button("Browse...")) ui.act.browse_dvd = true;
-    ImGui::SameLine();
-    ImGui::BeginDisabled(s.dvd_path.empty());
-    if (ImGui::Button("Eject")) { s.dvd_path.clear(); ui.act.settings_changed = true; }
-    ImGui::EndDisabled();
-    ImGui::PopID();
-    help_marker("An Xbox disc image (XISO or full dump) or other ISO in the emulated DVD drive, read "
-                "by a BIOS or guest-kernel boot; also a disc or game folder in an archive (zip, 7z, "
-                "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
-                "--dvd on the command line overrides it.");
-    setting_note(ui, "dvd");
-    hard_disk_settings(ui);
-    if (ImGui::Button("Set up BIOS files...") || scripted("settings:Set up BIOS files")) ui.act.setup_bios_files = true;
-    help_marker("The BIOS image, MCPX boot ROM and 2BL key a BIOS start uses: what Xermu has, a search of "
-                "your folders and other emulators' folders, and files to choose.  A BIOS start that lacks "
-                "one opens this by itself.");
-    if (ImGui::Checkbox("Use found BIOS files without asking", &s.use_found_bios_files)) ui.act.settings_changed = true;
-    help_marker("A BIOS start that lacks its BIOS, MCPX boot ROM or 2BL key looks for your copies in your "
-                "folders and other emulators' folders.  Off: it asks before using one it found.");
+    row_end();
 
+    row(ui, "fast_disc", "Fast disc loading", "Skips the real disc and hard-disk transfer time, so games load faster than on a "
+                             "console (inaccurate: timing-sensitive behaviour may differ).  Never used while the "
+                             "network is connected: online and system-link play keep the console's timing for "
+                             "everyone.  Applies when a title starts.");
     {
-        int pack = std::max(av_pack_index(s.av_pack), 0);
-        ImGui::SetNextItemWidth(px(240));
-        for (int i = 0; i < kAvPackCount; ++i)
-            if (scripted(std::string("settings:AV pack=") + kAvPacks[i].label) && i != pack) {
-                s.av_pack = kAvPacks[i].id;
-                ui.act.settings_changed = ui.act.av_pack_changed = true;
-            }
-        if (ImGui::BeginCombo("AV pack", kAvPacks[pack].label)) {
-            for (int i = 0; i < kAvPackCount; ++i)
-                if (ImGui::Selectable(kAvPacks[i].label, i == pack) && i != pack) {
-                    s.av_pack = kAvPacks[i].id;
-                    ui.act.settings_changed = ui.act.av_pack_changed = true;
-                }
+        // Shown at its fair value (off) while the network is on, which keeps
+        // the accurate timing anyway (apply_system_settings).
+        const bool locked = begin_setting(ui, "fast_disc");
+        ImGui::BeginDisabled(ui.network_on);
+        bool fast = s.fast_disc && !ui.network_on && !locked;
+        if (check("Inaccurate##fast_disc", "Fast disc loading (inaccurate)", fast, !ui.network_on && !locked)) {
+            s.fast_disc = fast;
+            ui.act.settings_changed = true;
+        }
+        ImGui::EndDisabled();
+        end_setting(locked);
+        if (ui.network_on && !locked) tag("off while the network is on", kDim);
+        if (ui.fast_disc_effect >= 0) tag(ui.fast_disc_effect ? "(running: fast)" : "(running: accurate)", kDim);
+    }
+    row_end();
+
+    static const char* const kinds[] = {"Persistent disk (qcow2)", "Persistent disk (raw)", "In memory", "Image file"};
+    constexpr int kImageFile = 3, kInMemory = 2;
+    const int kind = s.hdd_image.empty() ? (s.hdd_raw ? 1 : 0) : s.hdd_image == ":memory:" ? kInMemory : kImageFile;
+    row(ui, "hdd", "Hard disk", "BIOS boots: Persistent keeps retail_disk.qcow2 in the hard disk folder (it holds only what "
+                     "was written; qemu-img opens it too), or retail_disk.img (raw, sparse where the file system "
+                     "allows); made and formatted on first boot.  An older retail_disk.img stays in use while "
+                     "there is no retail_disk.qcow2.  In memory: a fresh disk each start, dropped at exit.  Image "
+                     "file (BIOS and guest-kernel boots): a raw or qcow2 image of yours, written in place (a path "
+                     "that does not exist gets a new formatted disk).  Applies when a title starts; --hdd and "
+                     "--hdd-format on the command line override it.");
+    {
+        auto choose = [&](int k) {
+            if (k == kImageFile) { ui.act.browse_hdd = true; return; }   // set when a file is picked
+            s.hdd_image = k == kInMemory ? ":memory:" : "";
+            if (k < kInMemory) s.hdd_raw = k == 1;
+            ui.act.settings_changed = true;
+        };
+        for (int i = 0; i < int(std::size(kinds)); ++i)
+            if (scripted(std::string("settings:Hard disk=") + kinds[i]) && i != kind) choose(i);
+        if (ImGui::BeginCombo("##hdd", kinds[kind])) {
+            for (int i = 0; i < int(std::size(kinds)); ++i)
+                if (ImGui::Selectable(kinds[i], i == kind) && (i != kind || i == kImageFile)) choose(i);
             ImGui::EndCombo();
         }
-        help_marker("The cable in the console's AV port.  The kernel and the dashboard offer video modes by it: "
-                    "480p, 720p and 1080i only with HDTV (480p also with VGA), interlaced SDTV with the others; "
-                    "none shows no picture.  Applies when a title starts; changed while one runs it is a "
-                    "cable swap: the title keeps its video mode until it restarts.");
-        // The video standard (the EEPROM's factory setting) and PAL 60 Hz.
-        {
-            int vs = std::max(video_standard_index(s.video_standard), 0);
-            for (int i = 0; i < kVideoStandardCount; ++i)
-                if (scripted(std::string("settings:Video standard=") + kVideoStandards[i].label) && i != vs) {
-                    s.video_standard = kVideoStandards[i].id;
+    }
+    tag(kind == kImageFile ? "BIOS and kernel boots" : "BIOS boots", kDim);
+    row_end();
+    if (kind == kImageFile) {
+        row("Hard disk image", "The raw or qcow2 image the Image file choice uses, written in place.");
+        std::string path = s.hdd_image;
+        if (path_field("hdd_image", "Hard disk image (.qcow2, .img)", path, ui.act.browse_hdd) && !path.empty()) {
+            s.hdd_image = path;
+            ui.act.settings_changed = true;
+        }
+        row_end();
+    }
+
+    row(ui, "hdd_dir", "Hard disk folder", "Where the hard disk lives: the HLE's C:, E: ... folders (Partition1-5) and the "
+                            "persistent disks.  Empty: the per-user default shown in the field.  Applies when a "
+                            "title starts; --hdd-dir on the command line overrides it.");
+    if (path_field("hdd_dir", ui.hdd_dir_default.c_str(), s.hdd_dir, ui.act.browse_hdd_dir))
+        ui.act.settings_changed = true;
+    row_end();
+    ImGui::EndTable();
+}
+
+// Dashboard sources (folders, archives) with what each holds, the
+// dashboard a hard disk without one gets, and the BIOS files.
+void section_dashboard_bios(UiState& ui) {
+    namespace media = systems::xbox::media;
+    Settings& s = *ui.settings;
+    const auto& found = ui.dashboards.found;
+    ImGui::SeparatorText("Dashboard");
+    if (begin_rows("dashboard")) {
+        const int chosen = media::pick_dashboard(found, s.dashboard, 0);
+        const int best = media::pick_dashboard(found, "", 0);
+        auto label = [&](int i) {
+            const media::FoundDashboard& d = found[size_t(i)];
+            return media::dashboard_label(d.version) + "  " + d.xbe;
+        };
+        row("Dashboard", "The dashboard a new hard disk gets (and any whose system partition has none) when a "
+                         "title starts; one already on the disk is never replaced.  The versions are those the "
+                         "dashboards show themselves.  Titles that restart the console into the dashboard need one.");
+        const std::string highest = best < 0 ? std::string("Highest version") : "Highest version (" + label(best) + ")";
+        const std::string preview = s.dashboard.empty() || chosen < 0 ? highest : label(chosen);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
+        if (ImGui::BeginCombo("##dashboard", preview.c_str())) {
+            if (ImGui::Selectable(highest.c_str(), s.dashboard.empty())) { s.dashboard.clear(); ui.act.settings_changed = true; }
+            for (int i = 0; i < int(found.size()); ++i)
+                if (ImGui::Selectable(label(i).c_str(), !s.dashboard.empty() && i == chosen)) {
+                    s.dashboard = found[size_t(i)].xbe;
                     ui.act.settings_changed = true;
-                    vs = i;
-                }
-            // Auto shows what it resolved to in the running machine ("Auto (NTSC-M)").
-            std::string shown = kVideoStandards[vs].label;
-            if (vs == 0 && !ui.video_standard_now.empty()) shown += " (" + ui.video_standard_now + ")";
-            ImGui::SetNextItemWidth(px(240));
-            if (ImGui::BeginCombo("Video standard", shown.c_str())) {
-                for (int i = 0; i < kVideoStandardCount; ++i)
-                    if (ImGui::Selectable(kVideoStandards[i].label, i == vs) && i != vs) {
-                        s.video_standard = kVideoStandards[i].id;
-                        ui.act.settings_changed = true;
-                    }
-                ImGui::EndCombo();
-            }
-            help_marker("The console's video standard, which games read (NTSC-M North America, NTSC-J Japan, PAL-I "
-                        "Europe, PAL-M Brazil).  Auto: the imported console EEPROM's, else NTSC-M.  It is not the "
-                        "game region.  Applies when a title starts.");
-            setting_note(ui, "video_standard");
-            // PAL 60 Hz: only with PAL-I (chosen, or what Auto resolved to).
-            const bool pal_i = s.video_standard == "pal-i" || (vs == 0 && ui.video_standard_now == "PAL-I");
-            if (pal_i) {
-                if (scripted("settings:PAL 60 Hz")) { s.pal60 = !s.pal60; ui.act.settings_changed = true; }
-                if (ImGui::Checkbox("PAL 60 Hz", &s.pal60)) ui.act.settings_changed = true;
-                help_marker("Lets PAL games that offer it run at 60 Hz (the dashboard's PAL 60 setting).  Off with "
-                            "Auto keeps the EEPROM's own choice.  Applies when a title starts.");
-                setting_note(ui, "pal60");
-            }
-        }
-        // HDTV modes: the EEPROM's VideoFlags, as the dashboard's Video settings set them.
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted("Video modes");
-        for (const VideoModeChoice& m : kVideoModes) {
-            ImGui::SameLine();
-            bool on = (s.video_modes & m.flag) != 0;
-            const bool click = scripted(std::string("settings:Video modes=") + m.label);
-            if (click) on = !on;
-            if (ImGui::Checkbox(m.label, &on) || click) {
-                s.video_modes = on ? (s.video_modes | m.flag) : (s.video_modes & ~m.flag);
-                ui.act.settings_changed = true;
-            }
-        }
-        ImGui::SameLine();
-        if (scripted("settings:Override EEPROM")) { s.video_override = !s.video_override; ui.act.settings_changed = true; }
-        if (ImGui::Checkbox("Override EEPROM", &s.video_override)) ui.act.settings_changed = true;
-        help_marker("The console's video settings (the dashboard's 480p / 720p / 1080i / widescreen), written into "
-                    "the EEPROM when a title starts.  The kernel offers the HD modes only with an HDTV AV pack "
-                    "(480p also with VGA).  A choice the dashboard saved in the EEPROM wins, unless Override "
-                    "EEPROM is on.  Nothing ticked and no override: the EEPROM's own setting.");
-        setting_note(ui, "video_modes");
-        // Fast disc loading: off while the network is connected (online fairness).
-        {
-            // Shown at its fair value (off) while the network is on, which
-            // keeps the accurate timing anyway (apply_system_settings).
-            const bool locked = begin_setting(ui, "fast_disc");
-            ImGui::BeginDisabled(ui.network_on);
-            bool fast = s.fast_disc && !ui.network_on && !locked;
-            const char* label = "Fast disc loading (inaccurate)";
-            const bool click = scripted(std::string("settings:") + label, !ui.network_on && !locked);
-            if (click) fast = !fast;
-            if (ImGui::Checkbox(label, &fast) || click) {
-                s.fast_disc = fast;
-                ui.act.settings_changed = true;
-            }
-            ImGui::EndDisabled();
-            end_setting(locked);
-            if (ui.fast_disc_effect >= 0) {   // what the running title has (set when it started)
-                ImGui::SameLine();
-                ImGui::TextColored(kDim, ui.fast_disc_effect ? "(running: fast)" : "(running: accurate)");
-            }
-            help_marker(ui.network_on
-                            ? "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
-                              "console; timing-sensitive behaviour may differ.  Off while the network is connected "
-                              "(online and system-link play keep the console's timing for everyone)."
-                            : "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
-                              "console; timing-sensitive behaviour may differ.  Never used while the network is "
-                              "connected (online and system-link play).  Applies when a title starts.");
-            setting_note(ui, "fast_disc");
-        }
-        // The console language (the EEPROM's, as the dashboard sets it).
-        {
-            int li = std::max(language_index(s.language), 0);
-            for (int i = 0; i < kLanguageCount; ++i)
-                if (scripted(std::string("settings:Language=") + kLanguages[i].label) && i != li) {
-                    s.language = kLanguages[i].id;
-                    ui.act.settings_changed = true;
-                    li = i;
-                }
-            ImGui::SetNextItemWidth(px(240));
-            if (ImGui::BeginCombo("Language", kLanguages[li].label)) {
-                for (int i = 0; i < kLanguageCount; ++i)
-                    if (ImGui::Selectable(kLanguages[i].label, i == li) && i != li) {
-                        s.language = kLanguages[i].id;
-                        ui.act.settings_changed = true;
-                    }
-                ImGui::EndCombo();
-            }
-            help_marker("The console's language, as the dashboard sets it; titles that offer it show their text in "
-                        "it.  Auto: the imported console EEPROM's, else English.  A language a title saves "
-                        "since wins.  Applies when a title starts.");
-            setting_note(ui, "language");
-        }
-        if (scripted("settings:Game region follows the title")) {
-            s.region_follow_title = !s.region_follow_title;
-            ui.act.settings_changed = true;
-        }
-        if (ImGui::Checkbox("Game region follows the title", &s.region_follow_title)) ui.act.settings_changed = true;
-        help_marker("A console has one game region (North America, Japan or the rest of the world) and never "
-                    "switches.  With this on, a title that does not allow the console's region is told one it "
-                    "allows.  HLE mode only; the guest kernels read the region from the EEPROM.  Applies when "
-                    "a title starts.");
-        setting_note(ui, "region_follow_title");
-    }
-
-    ImGui::SeparatorText("Display");
-    {
-        // Host-side presentation (gpu/present_params.hpp): changes apply at once.
-        auto changed = [&] { ui.act.settings_changed = ui.act.display_changed = true; };
-        const auto* cur = display_choice(kPresentPresets, s.display_preset);
-        for (int i = 0; i < kPresentPresetsInUi; ++i)
-            if (scripted(std::string("settings:Display=") + kPresentPresets[i].label) && kPresentPresets[i].value != s.display_preset) {
-                s.display_preset = kPresentPresets[i].value;
-                changed();
-            }
-        ImGui::SetNextItemWidth(px(240));
-        if (ImGui::BeginCombo("Presentation", cur->label)) {
-            for (int i = 0; i < kPresentPresetsInUi; ++i)
-                if (ImGui::Selectable(kPresentPresets[i].label, kPresentPresets[i].value == s.display_preset) &&
-                    kPresentPresets[i].value != s.display_preset) {
-                    s.display_preset = kPresentPresets[i].value;
-                    changed();
                 }
             ImGui::EndCombo();
         }
-        help_marker("How the console's picture is shown on this screen (never seen by the game).  Faithful: the "
-                    "right display aspect and pixel shape, sharp scaling.  "
-                    "Authentic: Faithful plus the look of the AV pack's cable and a CRT television (approximations).  "
-                    "Custom: the settings under Advanced.");
-        if (s.display_preset == systems::xbox::PresentPreset::Custom) {
-            ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
-            if (ImGui::TreeNode("Advanced")) {
-                systems::xbox::PresentParams& c = s.display_custom;
-                auto combo = [&](const char* label, auto& table, auto& value) {
-                    const std::string id = std::string("settings:") + label + "=";
-                    for (const auto& ch : table)
-                        if (scripted(id + ch.label)) { value = ch.value; changed(); }
-                    ImGui::SetNextItemWidth(px(240));
-                    if (ImGui::BeginCombo(label, display_choice(table, value)->label)) {
-                        for (const auto& ch : table)
-                            if (ImGui::Selectable(ch.label, ch.value == value) && ch.value != value) { value = ch.value; changed(); }
-                        ImGui::EndCombo();
-                    }
-                };
-                auto slider = [&](const char* label, float& v, float lo, float hi) {
-                    ImGui::SetNextItemWidth(px(240));
-                    if (ImGui::SliderFloat(label, &v, lo, hi, "%.2f")) changed();
-                };
-                auto check = [&](const char* label, bool& v) {
-                    if (scripted(std::string("settings:") + label)) { v = !v; changed(); }
-                    if (ImGui::Checkbox(label, &v)) changed();
-                };
-                // The monitor model sets the CRT knobs below at once.
-                systems::xbox::MonitorPreset m = c.monitor;
-                combo("Monitor", kMonitorPresets, m);
-                if (m != c.monitor) c = systems::xbox::apply_monitor(c, m);
-                combo("Aspect", kAspectModes, c.aspect);
-                check("Pixel aspect correction", c.par_correct);
-                slider("Overscan", c.overscan, 0.0f, 0.15f);
-                combo("Scaling", kScaleFilters, c.scaling);
-                combo("Cable", kCableLooks, c.cable);
-                check("Cable softness and bleed", c.cable_effects);
-                slider("Luma bandwidth", c.luma_bandwidth, 0.25f, 1.0f);
-                slider("Chroma bleed", c.chroma_bleed, 0.0f, 1.0f);
-                combo("Flicker filter", kFlickerModes, c.flicker);
-                help_marker("Not applied yet: the picture has no flicker filter, whatever is chosen here.");
-                if (c.flicker == systems::xbox::FlickerMode::Forced) {
-                    int lv = c.flicker_level;
-                    ImGui::SetNextItemWidth(px(240));
-                    if (ImGui::SliderInt("Flicker level", &lv, 0, 5)) { c.flicker_level = uint8_t(lv); changed(); }
-                }
-                combo("Interlace", kInterlaceModes, c.interlace);
-                combo("Colour space", kColorSpaces, c.color_space);
-                slider("Gamma", c.gamma, 2.2f, 2.5f);
-                check("Video levels (16-235)", c.video_levels);
-                slider("Scanlines", c.scanline_strength, 0.0f, 1.0f);
-                slider("Scanline gap", c.scanline_gap, 0.0f, 1.0f);
-                combo("Mask", kMaskTypes, c.mask);
-                slider("Mask strength", c.mask_strength, 0.0f, 1.0f);
-                slider("Bloom", c.bloom, 0.0f, 1.0f);
-                slider("Curvature", c.curvature, 0.0f, 1.0f);
-                slider("Vignette", c.vignette, 0.0f, 1.0f);
-                if (ImGui::Button("Reset to Faithful")) { c = systems::xbox::present_params_for(systems::xbox::PresentPreset::Faithful); changed(); }
-                ImGui::TreePop();
-            }
+        row_end();
+
+        row("Dashboard sources", "Folders and archives with your dashboards (xboxdash.xbe and the files beside "
+                                 "it), searched in this order; the versions found in each are listed.  An archive "
+                                 "inside an archive is not opened: name it as outer.zip!/inner.zip.  No dashboard "
+                                 "comes with Xermu.  --dashboard on the command line overrides the list.");
+        int remove = -1, up = -1;
+        const ImVec4 text = ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        for (size_t i = 0; i < s.dashboards.size(); ++i) {
+            std::string versions;
+            for (const media::FoundDashboard& d : found)
+                if (d.source == i) versions += (versions.empty() ? "" : ", ") + media::dashboard_label(d.version);
+            const std::string status = ui.dashboards.scanning ? "(looking...)"
+                                       : versions.empty()     ? "(no dashboard found)"
+                                                              : "(" + versions + ")";
+            const int act = path_entry(int(i), s.dashboards[i], true, text, status.c_str(),
+                                       versions.empty() && !ui.dashboards.scanning ? kWarn : kDim);
+            if (act == 1) remove = int(i);
+            if (act == 2) up = int(i);
         }
+        if (s.dashboards.empty()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kDim, "None: titles that restart into the dashboard stop there.");
+        }
+        if (remove >= 0) s.dashboards.erase(s.dashboards.begin() + remove);
+        if (up > 0) std::swap(s.dashboards[size_t(up)], s.dashboards[size_t(up) - 1]);
+        std::string added;
+        if (add_path_field("dashboards", ui.dashboard_input, sizeof ui.dashboard_input, "Folder or archive",
+                           {{"Folder...", &ui.act.browse_dashboard_folder}, {"Archive...", &ui.act.browse_dashboard_archive}},
+                           added) &&
+            std::find(s.dashboards.begin(), s.dashboards.end(), added) == s.dashboards.end())
+            s.dashboards.push_back(added);
+        if (remove >= 0 || up > 0 || !added.empty()) ui.act.settings_changed = ui.act.dashboards_changed = true;
+        row_end();
+        ImGui::EndTable();
     }
 
-    ImGui::SeparatorText("Audio");
-    ImGui::SetNextItemWidth(px(240));
-    char dev[128];
-    snprintf(dev, sizeof dev, "%s", s.audio_device.c_str());
-    if (ImGui::InputTextWithHint("Output device", "System default", dev, sizeof dev)) {
-        s.audio_device = dev;
-        ui.act.settings_changed = ui.act.audio_changed = true;
-    }
-    ImGui::SetNextItemWidth(px(240));
-    if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
-    {
-        // The window in the background: keep, lower or mute the volume.
-        const char* ids[] = {"keep", "lower", "mute"};
-        const char* labels[] = {"Keep the volume", "Lower it", "Mute"};
-        int cur = 0;
-        for (int i = 0; i < 3; ++i)
-            if (s.audio_background == ids[i]) cur = i;
-        for (int i = 0; i < 3; ++i)
-            if (scripted(std::string("settings:In the background=") + labels[i]) && i != cur) {
-                s.audio_background = ids[i];
-                ui.act.settings_changed = ui.act.audio_changed = true;
-                cur = i;
-            }
-        ImGui::SetNextItemWidth(px(160));
-        if (ImGui::Combo("In the background", &cur, labels, 3)) {
-            s.audio_background = ids[cur];
-            ui.act.settings_changed = ui.act.audio_changed = true;
-        }
-        help_marker("The volume while Xermu's window has no focus or is minimised: as it is, a quarter of it, "
-                    "or muted.  Applies at once.");
-    }
-    {
-        // Only what the device can service: 5.1 needs six channels.
-        const bool can51 = ui.audio_device_channels >= 6;
-        const bool is51 = s.audio_output_51 && can51;
-        ImGui::SetNextItemWidth(px(160));
-        if (ImGui::BeginCombo("Speakers", is51 ? "5.1" : "Stereo")) {
-            if (ImGui::Selectable("Stereo", !is51) && s.audio_output_51) {
-                s.audio_output_51 = false;
-                ui.act.settings_changed = ui.act.audio_changed = true;
-            }
-            if (ImGui::Selectable("5.1", is51, can51 ? 0 : ImGuiSelectableFlags_Disabled) && !s.audio_output_51) {
-                s.audio_output_51 = true;
-                ui.act.settings_changed = ui.act.audio_changed = true;
-            }
-            if (!can51 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("This output device offers %d channels; 5.1 needs six.",
-                                  ui.audio_device_channels);
-            ImGui::EndCombo();
-        }
-        char tip[400];
-        snprintf(tip, sizeof tip, "%s%s",
-                 "Stereo or 5.1 speakers on the output device; 5.1 is offered only when the device has six "
-                 "channels.  Whatever the console audio mode, the title is heard: stereo titles on the front "
-                 "pair, 5.1 mixes downmixed for stereo speakers.",
-                 s.audio_output_51 && !can51 ? "  (5.1 is kept for when a 5.1 device is back: stereo now.)" : "");
-        help_marker(tip);
-        const char* modes[] = {"Stereo", "Surround", "Dolby Digital"};
-        ImGui::SetNextItemWidth(px(160));
-        if (ImGui::Combo("Console audio mode", &s.audio_mode, modes, 3)) ui.act.settings_changed = true;
-        help_marker("The emulated console's audio setting, which titles read.  Stereo leaves the EEPROM's "
-                    "own setting.  Surround and Dolby Digital: the console's encoder program needs data Xermu "
-                    "doesn't have, so Xermu plays the title's own 5.1 mix instead (DirectSound titles).  Applies when a title starts.");
-        setting_note(ui, "audio_mode");
-    }
-
-    ImGui::SeparatorText("Interface");
-    {
-        static const int kScales[] = {0, 100, 125, 150, 175, 200, 250, 300};
-        const char* names[] = {"Auto", "100%", "125%", "150%", "175%", "200%", "250%", "300%"};
-        static_assert(std::size(names) == std::size(kScales));
-        int cur = 0;
-        for (int i = 0; i < int(std::size(kScales)); ++i)
-            if (s.ui_scale == kScales[i]) cur = i;
-        for (int i = 0; i < int(std::size(kScales)); ++i)
-            if (scripted(std::string("settings:UI scale=") + names[i]) && i != cur) {
-                cur = i;
-                s.ui_scale = kScales[cur];
-                ui.act.settings_changed = true;
-            }
-        ImGui::SetNextItemWidth(px(160));
-        if (ImGui::Combo("UI scale", &cur, names, int(std::size(names)))) {
-            s.ui_scale = kScales[cur];
-            ui.act.settings_changed = true;
-        }
-        char tip[256];
-        snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%, with the text size).  Auto follows "
-                 "the screen's size: the same in a window as in fullscreen, smaller only if the window gets too "
-                 "small.  Applies at once.", ui.ui_scale * 100.0f);
-        help_marker(tip);
-    }
-    {
-        static const char* names[] = {"Small", "Normal", "Large", "Huge"};
-        static_assert(std::size(names) == frontend::kTextSizes);
-        for (int i = 0; i < frontend::kTextSizes; ++i)
-            if (scripted(std::string("settings:Text size=") + names[i]) && i != s.text_size) {
-                s.text_size = i;
-                ui.act.settings_changed = true;
-            }
-        int cur = std::clamp(s.text_size, 0, frontend::kTextSizes - 1);
-        ImGui::SetNextItemWidth(px(160));
-        if (ImGui::Combo("Text size", &cur, names, frontend::kTextSizes)) {
-            s.text_size = cur;
-            ui.act.settings_changed = true;
-        }
-        help_marker("Larger menus and text for a TV or a handheld, or for reading at a distance.  Small is the "
-                    "classic density.  Over the UI scale; applies at once.");
-    }
-
-    {
-        if (scripted("settings:Pause in the background")) { s.pause_in_background = !s.pause_in_background; ui.act.settings_changed = true; }
-        if (ImGui::Checkbox("Pause in the background", &s.pause_in_background)) ui.act.settings_changed = true;
-        help_marker("Pause the title while Xermu's window has no focus or is minimised, and go on when it is back.  "
-                    "Never during network play: the other players' games keep running.");
-    }
-
-    ImGui::SeparatorText("Logging");
-    ImGui::SetNextItemWidth(px(160));
-    const char* levels[] = {"Default", "Off", "Error", "Warning", "Info", "Debug"};
-    static_assert(std::size(levels) == std::size(kLogLevelNames));
-    int level = 0;
-    for (int i = 0; i < int(std::size(kLogLevelNames)); ++i)
-        if (s.log_level == kLogLevelNames[i]) level = i;
-    if (ImGui::Combo("Log level", &level, levels, int(std::size(levels)))) {
-        s.log_level = kLogLevelNames[level];
-        ui.act.settings_changed = ui.act.log_changed = true;
-    }
-    help_marker(kProductionLogging
-                    ? "Default is off.  When on, the log goes to xermu.log next to xermu.ini ([log] file "
-                      "in xermu.ini picks another); --debug also shows it on the console."
-                    : "Default is debug, on the console only.  Any other choice (Debug too) also writes "
-                      "xermu.log next to xermu.ini; [log] file in xermu.ini (or --log-file) picks another file.");
-    if (!ui.log_file_path.empty()) {
-        ImGui::TextColored(kDim, "Log file:");
-        ImGui::SameLine();
-        ImGui::TextWrapped("%s", ui.log_file_path.c_str());
-        if (ImGui::Button("Open its folder")) ui.act.open_log_folder = true;
-    } else {
-        ImGui::TextColored(kDim, "No log file is written%s", ui.log_file_default.empty() ? "." : "; with a level chosen:");
-        if (!ui.log_file_default.empty()) {
-            ImGui::SameLine();
-            ImGui::TextWrapped("%s", ui.log_file_default.c_str());
-        }
+    ImGui::SeparatorText("BIOS");
+    if (begin_rows("bios")) {
+        row("BIOS files", "The BIOS image, MCPX boot ROM and 2BL key a BIOS start uses: what Xermu has, a search of "
+                          "your folders and other emulators' folders, and files to choose.  A BIOS start that lacks "
+                          "one opens this by itself.");
+        if (ImGui::Button("Set up BIOS files...") || scripted("settings:Set up BIOS files")) ui.act.setup_bios_files = true;
+        row_end();
+        row("Use found files", "A BIOS start that lacks its BIOS, MCPX boot ROM or 2BL key looks for your copies in "
+                               "your folders and other emulators' folders.  On: it uses one it finds.  Off: it "
+                               "asks first.");
+        if (ImGui::Checkbox("Without asking##use_found", &s.use_found_bios_files)) ui.act.settings_changed = true;
+        row_end();
+        ImGui::EndTable();
     }
 }
 
-// Network: one toggle for the common case, then what going online needs.
-void tab_network(UiState& ui) {
+// What the emulated console reports to games: the AV pack, the video
+// standard and modes, the language and the game region.
+void section_console(UiState& ui) {
     Settings& s = *ui.settings;
-    const bool online = s.network_nat;
-
-    ImGui::SeparatorText("Connection");
-    ImGui::BeginDisabled(ui.network_env);
-    bool nat = s.network_nat;
-    if (ImGui::Checkbox("Online (NAT)", &nat)) { s.network_nat = nat; ui.act.settings_changed = true; }
-    ImGui::EndDisabled();
-    if (ui.network_env) {
-        ImGui::SameLine();
-        ImGui::TextColored(kDim, "set by the environment (XERMU_NET=%s)", ui.network_env_value.c_str());
+    if (!begin_rows("console")) return;
+    row(ui, "av_pack", "AV pack", "The cable in the console's AV port.  The kernel and the dashboard offer video modes by it: "
+                   "480p, 720p and 1080i only with HDTV (480p also with VGA), interlaced SDTV with the others; "
+                   "none shows no picture.  Changed while a title runs it is a cable swap: the title keeps its "
+                   "video mode until it restarts.");
+    {
+        const int pack = std::max(av_pack_index(s.av_pack), 0);
+        if (choice_combo("##av_pack", "AV pack", kAvPacks, kAvPackCount, pack, kAvPacks[pack].label,
+                         [&](int i) { s.av_pack = kAvPacks[i].id; }))
+            ui.act.settings_changed = ui.act.av_pack_changed = true;
     }
-    help_marker("Off: no network cable.  Online: the console reaches the internet through Xermu "
-                "(DHCP, DNS from this computer, UDP and TCP), as behind a home router; system link to "
-                "other consoles is not bridged.");
-    setting_note(ui, "network_nat");
-    ImGui::TextColored(kDim, "Online, titles run unmodified at real-time speed: patched or sped-up games "
-                             "fall out of step with other players.");
+    row_end();
 
-    // The guest's network right now.
-    if (ui.running) {
-        const std::string line = format_net_status(ui.net_status);
-        const bool bad = ui.net_status.nat && (!ui.net_status.link_up || !ui.net_status.last_error.empty());
-        ImGui::TextColored(bad ? kWarn : (ui.net_status.nat ? kAccent : kDim), "Now: %s", line.c_str());
+    row(ui, "video_standard", "Video standard", "The console's video standard, which games read: NTSC-M North America, NTSC-J Japan, "
+                          "PAL-I Europe, PAL-M Brazil.  Auto: the imported console EEPROM's, else NTSC-M.  It is "
+                          "not the game region.  Applies when a title starts.");
+    const int vs = std::max(video_standard_index(s.video_standard), 0);
+    {
+        // Auto shows what it resolved to in the running machine ("Auto (NTSC-M)").
+        std::string shown = kVideoStandards[vs].label;
+        if (vs == 0 && !ui.video_standard_now.empty()) shown += " (" + ui.video_standard_now + ")";
+        if (choice_combo("##video_standard", "Video standard", kVideoStandards, kVideoStandardCount, vs, shown.c_str(),
+                         [&](int i) { s.video_standard = kVideoStandards[i].id; }))
+            ui.act.settings_changed = true;
+    }
+    row_end();
+    // PAL 60 Hz: only with PAL-I (chosen, or what Auto resolved to).
+    if (s.video_standard == "pal-i" || (vs == 0 && ui.video_standard_now == "PAL-I")) {
+        row(ui, "pal60", "PAL 60 Hz", "Lets PAL games that offer it run at 60 Hz (the dashboard's PAL 60 setting).  Off with "
+                         "Auto keeps the EEPROM's own choice.  Applies when a title starts.");
+        if (check("##pal60", "PAL 60 Hz", s.pal60)) ui.act.settings_changed = true;
+        row_end();
     }
 
-    ImGui::SeparatorText("Title updates");
-    ImGui::BeginDisabled(ui.title_updates_env);
-    if (ImGui::RadioButton("Block", !s.title_updates_allow)) { s.title_updates_allow = false; ui.act.settings_changed = true; }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Allow", s.title_updates_allow)) { s.title_updates_allow = true; ui.act.settings_changed = true; }
-    ImGui::EndDisabled();
-    if (ui.title_updates_env) {
-        ImGui::SameLine();
-        ImGui::TextColored(kDim, "set by the environment (XERMU_TITLE_UPDATES=%s)", ui.title_updates_env_value.c_str());
-    }
-    help_marker("Block: a title cannot install an update it downloads, and an update already on the hard "
-                "disk is not run (nothing is deleted); the disc version runs.  Online services may refuse "
-                "sign-in to titles that need an update.  Allow: as a console.");
-    setting_note(ui, "title_updates");
-
-    ImGui::SeparatorText("EEPROM");
-    auto path_field = [&](const char* label, const char* hint, std::string& value, bool& browse) {
-        char buf[512];
-        snprintf(buf, sizeof buf, "%s", value.c_str());
-        ImGui::SetNextItemWidth(-px(170));
-        if (ImGui::InputTextWithHint(label, hint, buf, sizeof buf)) {
-            value = buf;
+    // HDTV modes: the EEPROM's VideoFlags, as the dashboard's Video settings set them.
+    row(ui, "video_modes", "Video modes", "The console's video settings (the dashboard's 480p / 720p / 1080i / widescreen), written "
+                       "into the EEPROM when a title starts.  The kernel offers the HD modes only with an HDTV AV "
+                       "pack (480p also with VGA).  Nothing ticked: the EEPROM's own setting.");
+    for (const VideoModeChoice& m : kVideoModes) {
+        if (&m != &kVideoModes[0]) ImGui::SameLine();
+        bool on = (s.video_modes & m.flag) != 0;
+        if (check(m.label, (std::string("Video modes=") + m.label).c_str(), on)) {
+            s.video_modes = on ? (s.video_modes | m.flag) : (s.video_modes & ~m.flag);
             ui.act.settings_changed = true;
         }
-        ImGui::SameLine();
-        ImGui::PushID(label);
-        if (ImGui::Button("Browse...")) browse = true;
-        ImGui::SameLine();
-        ImGui::BeginDisabled(value.empty());
-        if (ImGui::Button("Clear")) { value.clear(); ui.act.settings_changed = true; }
-        ImGui::EndDisabled();
-        ImGui::PopID();
-    };
-    path_field("##eeprom", "eeprom.bin: browse or drop it on the window", s.eeprom_path, ui.act.browse_eeprom);
-    path_field("##eeprom_key", "EEPROM key (optional)", s.eeprom_key_path, ui.act.browse_eeprom_key);
-    help_marker("Your own BIOS's 16-byte EEPROM key (or a 32-byte key file) decrypts the EEPROM's HDD "
-                "key and game region.  Nothing ships with Xermu.");
-    setting_note(ui, "eeprom");
-    // What the file is (re-read when a path changes).
-    const std::string key = s.eeprom_path + '\n' + s.eeprom_key_path;
-    if (key != ui.eeprom_checked_for) {
-        ui.eeprom = describe_eeprom(s.eeprom_path, s.eeprom_key_path);
-        ui.eeprom_checked_for = key;
     }
-    const EepromSummary& e = ui.eeprom;
-    if (s.eeprom_path.empty()) {
-        ImGui::TextColored(online ? kWarn : kDim, "No EEPROM: built-in defaults%s.",
-                           online ? " (online services will not know this console)" : "");
-    } else if (!e.loaded) {
-        ImGui::TextColored(kWarn, "%s", e.error.c_str());
+    row_end();
+    row(ui, "video_override", "Override EEPROM", "A video choice the dashboard saved in the EEPROM wins over Video modes, unless this "
+                           "is on.  Applies when a title starts.");
+    if (check("##video_override", "Override EEPROM", s.video_override)) ui.act.settings_changed = true;
+    row_end();
+
+    row(ui, "language", "Language", "The console's language, as the dashboard sets it; titles that offer it show their text in "
+                    "it.  Auto: the imported console EEPROM's, else English.  A language a title saves since "
+                    "wins.  Applies when a title starts.");
+    {
+        const int li = std::max(language_index(s.language), 0);
+        if (choice_combo("##language", "Language", kLanguages, kLanguageCount, li, kLanguages[li].label,
+                         [&](int i) { s.language = kLanguages[i].id; }))
+            ui.act.settings_changed = true;
+    }
+    row_end();
+
+    row(ui, "region_follow_title", "Game region", "A console has one game region (North America, Japan or the rest of the world) and never "
+                       "switches.  Follows the title: a title that does not allow the console's region is told "
+                       "one it allows.  HLE boots only; the guest kernels read the region from the EEPROM.  "
+                       "Applies when a title starts.");
+    if (check("Follows the title (HLE)##region", "Game region follows the title", s.region_follow_title))
+        ui.act.settings_changed = true;
+    row_end();
+    ImGui::EndTable();
+}
+
+// Host-side presentation (gpu/present_params.hpp): changes apply at once.
+void section_display(UiState& ui) {
+    Settings& s = *ui.settings;
+    auto changed = [&] { ui.act.settings_changed = ui.act.display_changed = true; };
+    if (!begin_rows("display")) return;
+    row("Presentation", "How the console's picture is shown on this screen (the game never sees it, so it is "
+                        "allowed online).  Faithful: the right display aspect and pixel shape, sharp scaling.  "
+                        "Authentic: Faithful plus the look of the AV pack's cable and a CRT television "
+                        "(approximations).  Custom: the settings below.  Applies at once.");
+    {
+        int cur = 0;
+        for (int i = 0; i < kPresentPresetsInUi; ++i)
+            if (kPresentPresets[i].value == s.display_preset) cur = i;
+        if (choice_combo("##presentation", "Display", kPresentPresets, kPresentPresetsInUi, cur,
+                         display_choice(kPresentPresets, s.display_preset)->label,
+                         [&](int i) { s.display_preset = kPresentPresets[i].value; }))
+            changed();
+    }
+    row_end();
+    ImGui::EndTable();
+    if (s.display_preset != systems::xbox::PresentPreset::Custom) return;
+
+    ImGui::SeparatorText("Custom");
+    if (!begin_rows("custom")) return;
+    systems::xbox::PresentParams& c = s.display_custom;
+    auto combo = [&](const char* label, const char* tip, auto& table, auto& value) {
+        row(label, tip);
+        int cur = 0, n = int(std::size(table));
+        for (int i = 0; i < n; ++i)
+            if (table[i].value == value) cur = i;
+        if (choice_combo((std::string("##") + label).c_str(), label, table, n, cur, table[cur].label,
+                         [&](int i) { value = table[i].value; }))
+            changed();
+        row_end();
+    };
+    auto slider = [&](const char* label, const char* tip, float& v, float lo, float hi) {
+        row(label, tip);
+        if (ImGui::SliderFloat((std::string("##") + label).c_str(), &v, lo, hi, "%.2f")) changed();
+        row_end();
+    };
+    auto toggle = [&](const char* label, const char* tip, bool& v) {
+        row(label, tip);
+        if (check((std::string("##") + label).c_str(), label, v)) changed();
+        row_end();
+    };
+    // The monitor model sets the CRT knobs below at once.
+    systems::xbox::MonitorPreset m = c.monitor;
+    combo("Monitor", "A screen model; it sets the CRT settings below at once.", kMonitorPresets, m);
+    if (m != c.monitor) c = systems::xbox::apply_monitor(c, m);
+    combo("Aspect", "The picture's shape: as the title's video mode says, or forced.", kAspectModes, c.aspect);
+    toggle("Pixel aspect correction", "Show the console's pixels at their real width (they are not square).",
+           c.par_correct);
+    slider("Overscan", "How much of the picture's edges to crop, as a television hides them.", c.overscan, 0.0f, 0.15f);
+    combo("Scaling", "How the picture is enlarged to the window.", kScaleFilters, c.scaling);
+    combo("Cable", "The look of which AV cable.", kCableLooks, c.cable);
+    toggle("Cable softness and bleed", "Blur and colour bleed as the cable gives them.", c.cable_effects);
+    slider("Luma bandwidth", "Sharpness of brightness detail (lower: softer).", c.luma_bandwidth, 0.25f, 1.0f);
+    slider("Chroma bleed", "How far colours smear sideways.", c.chroma_bleed, 0.0f, 1.0f);
+    combo("Flicker filter", "Not applied yet: the picture has no flicker filter, whatever is chosen here.",
+          kFlickerModes, c.flicker);
+    if (c.flicker == systems::xbox::FlickerMode::Forced) {
+        row("Flicker level", "The forced flicker filter's strength (not applied yet).");
+        int lv = c.flicker_level;
+        if (ImGui::SliderInt("##flicker_level", &lv, 0, 5)) { c.flicker_level = uint8_t(lv); changed(); }
+        row_end();
+    }
+    combo("Interlace", "How interlaced video modes are shown.", kInterlaceModes, c.interlace);
+    combo("Colour space", "The television's colour standard to convert to.", kColorSpaces, c.color_space);
+    slider("Gamma", "The display gamma to match (a CRT is about 2.4).", c.gamma, 2.2f, 2.5f);
+    toggle("Video levels (16-235)", "Treat black as 16 and white as 235, as video signals do.", c.video_levels);
+    slider("Scanlines", "Strength of the dark lines between a CRT's rows.", c.scanline_strength, 0.0f, 1.0f);
+    slider("Scanline gap", "Height of the gap between rows.", c.scanline_gap, 0.0f, 1.0f);
+    combo("Mask", "The CRT's phosphor pattern.", kMaskTypes, c.mask);
+    slider("Mask strength", "How visible the phosphor pattern is.", c.mask_strength, 0.0f, 1.0f);
+    slider("Bloom", "Glow around bright areas.", c.bloom, 0.0f, 1.0f);
+    slider("Curvature", "Bend of the CRT's glass.", c.curvature, 0.0f, 1.0f);
+    slider("Vignette", "Darkening towards the corners.", c.vignette, 0.0f, 1.0f);
+    row("", "Sets every Custom setting back to the Faithful preset's values.");
+    if (ImGui::Button("Reset to Faithful")) {
+        c = systems::xbox::present_params_for(systems::xbox::PresentPreset::Faithful);
+        changed();
+    }
+    row_end();
+    ImGui::EndTable();
+}
+
+void section_audio(UiState& ui) {
+    Settings& s = *ui.settings;
+    auto changed = [&] { ui.act.settings_changed = ui.act.audio_changed = true; };
+    if (!begin_rows("audio")) return;
+    row("Output device", "The sound device's name as the system lists it; empty: the system's default.  "
+                         "Applies at once.");
+    char dev[128];
+    snprintf(dev, sizeof dev, "%s", s.audio_device.c_str());
+    if (ImGui::InputTextWithHint("##audio_device", "System default", dev, sizeof dev)) {
+        s.audio_device = dev;
+        changed();
+    }
+    row_end();
+
+    row("Volume", "Xermu's volume, and Mute to silence it.  Applies at once.");
+    if (ImGui::SliderInt("##volume", &s.audio_volume, 0, 100, "%d%%")) changed();
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &s.audio_muted)) changed();
+    row_end();
+
+    row("In the background", "The volume while Xermu's window has no focus or is minimised: as it is, a quarter "
+                             "of it, or muted.  Applies at once.");
+    {
+        struct Choice { const char* id; const char* label; };
+        static const Choice kBackground[] = {{"keep", "Keep the volume"}, {"lower", "Lower it"}, {"mute", "Mute"}};
+        int cur = 0;
+        for (int i = 0; i < int(std::size(kBackground)); ++i)
+            if (s.audio_background == kBackground[i].id) cur = i;
+        if (choice_combo("##background", "In the background", kBackground, int(std::size(kBackground)), cur,
+                         kBackground[cur].label, [&](int i) { s.audio_background = kBackground[i].id; }))
+            changed();
+    }
+    row_end();
+
+    // Only what the device can service: 5.1 needs six channels.
+    const bool can51 = ui.audio_device_channels >= 6;
+    const bool is51 = s.audio_output_51 && can51;
+    char tip[400];
+    snprintf(tip, sizeof tip, "%s%s",
+             "Stereo or 5.1 speakers on the output device; 5.1 is offered only when the device has six channels.  "
+             "Whatever the console audio mode, the title is heard: stereo titles on the front pair, 5.1 mixes "
+             "downmixed for stereo speakers.  Applies at once.",
+             s.audio_output_51 && !can51 ? "  (5.1 is kept for when a 5.1 device is back: stereo now.)" : "");
+    row("Speakers", tip);
+    if (ImGui::BeginCombo("##speakers", is51 ? "5.1" : "Stereo")) {
+        if (ImGui::Selectable("Stereo", !is51) && s.audio_output_51) { s.audio_output_51 = false; changed(); }
+        if (ImGui::Selectable("5.1", is51, can51 ? 0 : ImGuiSelectableFlags_Disabled) && !s.audio_output_51) {
+            s.audio_output_51 = true;
+            changed();
+        }
+        if (!can51 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("This output device offers %d channels; 5.1 needs six.", ui.audio_device_channels);
+        ImGui::EndCombo();
+    }
+    if (!can51) tag("5.1 needs a six-channel device", kDim);
+    row_end();
+
+    row(ui, "audio_mode", "Console audio mode", "The emulated console's audio setting, which titles read.  Stereo leaves the "
+                              "EEPROM's own setting.  Surround and Dolby Digital: the console's encoder program "
+                              "needs data Xermu does not have, so Xermu plays the title's own 5.1 mix instead "
+                              "(DirectSound titles).  Applies when a title starts.");
+    static const char* const modes[] = {"Stereo", "Surround", "Dolby Digital"};
+    if (ImGui::Combo("##audio_mode", &s.audio_mode, modes, int(std::size(modes)))) ui.act.settings_changed = true;
+    row_end();
+    ImGui::EndTable();
+}
+
+void section_interface(UiState& ui) {
+    Settings& s = *ui.settings;
+    if (begin_rows("interface")) {
+        char tip[256];
+        snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%, with the text size).  Auto follows the "
+                 "screen's size: the same in a window as in fullscreen, smaller only if the window gets too small.  "
+                 "Applies at once.", ui.ui_scale * 100.0f);
+        row("UI scale", tip);
+        {
+            struct Choice { int percent; const char* label; };
+            static const Choice kScales[] = {{0, "Auto"},   {100, "100%"}, {125, "125%"}, {150, "150%"},
+                                             {175, "175%"}, {200, "200%"}, {250, "250%"}, {300, "300%"}};
+            int cur = 0;
+            for (int i = 0; i < int(std::size(kScales)); ++i)
+                if (s.ui_scale == kScales[i].percent) cur = i;
+            if (choice_combo("##ui_scale", "UI scale", kScales, int(std::size(kScales)), cur, kScales[cur].label,
+                             [&](int i) { s.ui_scale = kScales[i].percent; }))
+                ui.act.settings_changed = true;
+        }
+        row_end();
+
+        row("Text size", "Larger menus and text for a TV or a handheld, or for reading at a distance.  Small is the "
+                         "classic density.  On top of the UI scale; applies at once.");
+        {
+            struct Choice { const char* label; };
+            static const Choice kNames[] = {{"Small"}, {"Normal"}, {"Large"}, {"Huge"}};
+            static_assert(std::size(kNames) == frontend::kTextSizes);
+            const int cur = std::clamp(s.text_size, 0, frontend::kTextSizes - 1);
+            if (choice_combo("##text_size", "Text size", kNames, frontend::kTextSizes, cur, kNames[cur].label,
+                             [&](int i) { s.text_size = i; }))
+                ui.act.settings_changed = true;
+        }
+        row_end();
+
+        row("Pause in the background", "Pause the title while Xermu's window has no focus or is minimised, and go "
+                                       "on when it is back.  Never during network play: the other players' games "
+                                       "keep running.");
+        if (check("##pause_bg", "Pause in the background", s.pause_in_background)) ui.act.settings_changed = true;
+        row_end();
+        row("FPS overlay", "Frames per second and emulation speed in a corner (also in the View menu, and its "
+                           "hotkey).");
+        if (ImGui::Checkbox("##overlay", &s.show_overlay)) ui.act.settings_changed = true;
+        row_end();
+        row("Log window", "The log in a window over the picture (also in the View menu).");
+        if (ImGui::Checkbox("##log_window", &s.show_log)) ui.act.settings_changed = true;
+        row_end();
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("Logging");
+    if (!begin_rows("logging")) return;
+    row("Log level", kProductionLogging
+                         ? "Default is off.  When on, the log goes to xermu.log next to xermu.ini ([log] file in "
+                           "xermu.ini picks another); --debug also shows it on the console."
+                         : "Default is debug, on the console only.  Any other choice (Debug too) also writes "
+                           "xermu.log next to xermu.ini; [log] file in xermu.ini (or --log-file) picks another file.");
+    {
+        struct Choice { const char* label; };
+        static const Choice kLevels[] = {{"Default"}, {"Off"}, {"Error"}, {"Warning"}, {"Info"}, {"Debug"}};
+        static_assert(std::size(kLevels) == std::size(kLogLevelNames));
+        int level = 0;
+        for (int i = 0; i < int(std::size(kLogLevelNames)); ++i)
+            if (s.log_level == kLogLevelNames[i]) level = i;
+        if (choice_combo("##log_level", "Log level", kLevels, int(std::size(kLevels)), level, kLevels[level].label,
+                         [&](int i) { s.log_level = kLogLevelNames[i]; }))
+            ui.act.settings_changed = ui.act.log_changed = true;
+    }
+    row_end();
+    row("Log file", "The file the log is written to now, or where it goes once a level is chosen.");
+    const std::string& file = ui.log_file_path.empty() ? ui.log_file_default : ui.log_file_path;
+    if (!ui.log_file_path.empty()) {
+        if (ImGui::Button("Open its folder")) ui.act.open_log_folder = true;
+        ImGui::SameLine();
+    }
+    ImGui::AlignTextToFramePadding();
+    if (file.empty()) {
+        ImGui::TextColored(kDim, "None (no settings folder)");
     } else {
-        const bool ok = e.factory_ok && e.user_ok;
-        ImGui::TextColored(ok ? kAccent : kWarn, "Serial %s  MAC %s  checksums %s, security section %s",
-                           e.serial.c_str(), e.mac.c_str(),
-                           ok ? "ok" : (!e.factory_ok ? "BAD (factory)" : "BAD (user settings)"), e.security.c_str());
+        const std::string shown = middle_ellipsis(file, ImGui::GetContentRegionAvail().x);
+        ImGui::TextColored(ui.log_file_path.empty() ? kDim : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s", shown.c_str());
+        if (shown != file) ImGui::SetItemTooltip("%s", file.c_str());
+        if (ui.log_file_path.empty()) tag("(not written now)", kDim);
+    }
+    row_end();
+    ImGui::EndTable();
+}
+
+// Network: one toggle for the common case, then what going online needs.
+void section_network(UiState& ui) {
+    Settings& s = *ui.settings;
+    const bool online = s.network_nat;
+    if (begin_rows("network")) {
+        row(ui, "network_nat", "Online (NAT)", "Off: no network cable.  Online: the console reaches the internet through Xermu (DHCP, "
+                            "DNS from this computer, UDP and TCP), as behind a home router; system link to other "
+                            "consoles is not bridged.  Online, titles run unmodified at real-time speed: patched or "
+                            "sped-up games fall out of step with other players.  Applies when a title starts.");
+        ImGui::BeginDisabled(ui.network_env);
+        if (ImGui::Checkbox("##nat", &s.network_nat)) ui.act.settings_changed = true;
+        ImGui::EndDisabled();
+        if (ui.network_env) tag(("set by XERMU_NET=" + ui.network_env_value).c_str(), kDim);
+        row_end();
+        if (ui.running) {   // the guest's network right now
+            row("Now", "The running console's network: the link, the DHCP lease, DNS answers and the last error.");
+            const bool bad = ui.net_status.nat && (!ui.net_status.link_up || !ui.net_status.last_error.empty());
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(bad ? kWarn : (ui.net_status.nat ? kAccent : kDim), "%s",
+                               format_net_status(ui.net_status).c_str());
+            row_end();
+        }
+        row(ui, "title_updates", "Title updates", "Block: a title cannot install an update it downloads, and an update already on the "
+                             "hard disk is not run (nothing is deleted); the disc version runs.  Online services may "
+                             "refuse sign-in to titles that need an update.  Allow: as a console.  Applies when a "
+                             "title starts.");
+        ImGui::BeginDisabled(ui.title_updates_env);
+        if (ImGui::RadioButton("Block", !s.title_updates_allow)) { s.title_updates_allow = false; ui.act.settings_changed = true; }
+        ImGui::SameLine();
+        if (ImGui::RadioButton("Allow", s.title_updates_allow)) { s.title_updates_allow = true; ui.act.settings_changed = true; }
+        ImGui::EndDisabled();
+        if (ui.title_updates_env) tag(("set by XERMU_TITLE_UPDATES=" + ui.title_updates_env_value).c_str(), kDim);
+        row_end();
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("EEPROM");
+    if (begin_rows("eeprom")) {
+        row(ui, "eeprom", "EEPROM", "Your own console's EEPROM dump (256 bytes): its serial number, MAC address and online key "
+                      "identify the console to online services.  Browse, or drop the file on the window.  Applies "
+                      "when a title starts.");
+        if (path_field("eeprom", "eeprom.bin", s.eeprom_path, ui.act.browse_eeprom, "Clear")) ui.act.settings_changed = true;
+        row_end();
+        row(ui, "eeprom_key", "EEPROM key", "Optional: your own BIOS's 16-byte EEPROM key (or a 32-byte key file) decrypts the "
+                          "EEPROM's HDD key and game region.  Nothing ships with Xermu.  Applies when a title starts.");
+        if (path_field("eeprom_key", "Optional", s.eeprom_key_path, ui.act.browse_eeprom_key, "Clear"))
+            ui.act.settings_changed = true;
+        row_end();
+        // What the file is (re-read when a path changes).
+        const std::string key = s.eeprom_path + '\n' + s.eeprom_key_path;
+        if (key != ui.eeprom_checked_for) {
+            ui.eeprom = describe_eeprom(s.eeprom_path, s.eeprom_key_path);
+            ui.eeprom_checked_for = key;
+        }
+        const EepromSummary& e = ui.eeprom;
+        row("Contents", "What the EEPROM file holds, and whether its checksums are right.");
+        ImGui::PushTextWrapPos(0.0f);
+        if (s.eeprom_path.empty()) {
+            ImGui::TextColored(online ? kWarn : kDim, "No EEPROM: built-in defaults%s.",
+                               online ? " (online services will not know this console)" : "");
+        } else if (!e.loaded) {
+            ImGui::TextColored(kWarn, "%s", e.error.c_str());
+        } else {
+            const bool ok = e.factory_ok && e.user_ok;
+            ImGui::TextColored(ok ? kAccent : kWarn, "Serial %s  MAC %s  checksums %s, security section %s",
+                               e.serial.c_str(), e.mac.c_str(),
+                               ok ? "ok" : (!e.factory_ok ? "BAD (factory)" : "BAD (user settings)"), e.security.c_str());
+        }
+        ImGui::PopTextWrapPos();
+        row_end();
+        ImGui::EndTable();
     }
 
     ImGui::SeparatorText("Insignia");
-    ImGui::TextWrapped("Insignia revives Xbox Live for the original Xbox.  It needs your own console's "
-                       "EEPROM (above), and its hard disk to sign up; you sign up with Insignia, never in Xermu.");
+    ImGui::TextWrapped("Insignia revives Xbox Live for the original Xbox.  It needs your own console's EEPROM "
+                       "(above), and its hard disk to sign up; you sign up with Insignia, never in Xermu.");
     ImGui::TextLinkOpenURL("insignia.live", "https://insignia.live/");
-
     if (ui.modified_xbe && online) {
         ImGui::Spacing();
         ImGui::TextColored(kWarn, "The running title's XBE is modified (%s): other players may see it misbehave.",
                            ui.modified_xbe_detail.c_str());
     }
-    if (!ui.running) ImGui::TextColored(kDim, "Applies when a title starts.");
 }
 
-void tab_input(UiState& ui) {
+void section_input(UiState& ui) {
     Settings& s = *ui.settings;
-
     ImGui::SeparatorText("Controller ports");
     static const char* kPortLabels[] = {"Auto", "Keyboard & mouse", "Gamepad 1", "Gamepad 2", "Gamepad 3",
                                         "Gamepad 4", "Unplugged"};
-    constexpr int kPortOptions = int(sizeof kPortLabels / sizeof kPortLabels[0]);
+    constexpr int kPortOptions = int(std::size(kPortLabels));
     if (ImGui::BeginTable("ports", device::usb::XBOX_PAD_PORTS, ImGuiTableFlags_SizingStretchSame)) {
         for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
             ImGui::TableNextColumn();
@@ -972,22 +1073,31 @@ void tab_input(UiState& ui) {
         ImGui::Text("Gamepad %d: %s", int(i) + 1, ui.gamepads[i].c_str());
 
     ImGui::SeparatorText("Tuning");
-    ImGui::SetNextItemWidth(px(160));
-    if (ImGui::SliderFloat("Mouse sensitivity", &s.tuning.mouse_sensitivity, 0.1f, 5.0f, "%.2f")) ui.act.settings_changed = true;
-    ImGui::SameLine();
-    if (ImGui::Checkbox("Invert mouse Y", &s.tuning.mouse_invert_y)) ui.act.settings_changed = true;
-    ImGui::SetNextItemWidth(px(160));
-    if (ImGui::SliderFloat("Key smoothing", &s.tuning.stick_smoothing, 0.0f, 0.5f, s.tuning.stick_smoothing > 0 ? "%.2f s" : "off"))
-        ui.act.settings_changed = true;
-    help_marker("Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(px(120));
-    if (ImGui::SliderFloat("Pad deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
-
-    const device::usb::XboxPadInput& p = ui.pad_preview[0];
-    ImGui::TextColored(kDim, "Port 1 now: buttons %04X  A %d B %d X %d Y %d  LT %d RT %d  L %d,%d  R %d,%d",
-                       p.buttons, p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[6], p.analog[7],
-                       p.thumb[0], p.thumb[1], p.thumb[2], p.thumb[3]);
+    if (begin_rows("tuning")) {
+        row("Mouse sensitivity", "How far the stick moves for a mouse movement.");
+        if (ImGui::SliderFloat("##mouse_sens", &s.tuning.mouse_sensitivity, 0.1f, 5.0f, "%.2f")) ui.act.settings_changed = true;
+        row_end();
+        row("Invert mouse Y", "Moving the mouse up moves the stick down, as some players prefer for aiming.");
+        if (ImGui::Checkbox("##invert_y", &s.tuning.mouse_invert_y)) ui.act.settings_changed = true;
+        row_end();
+        row("Key smoothing", "Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
+        if (ImGui::SliderFloat("##smoothing", &s.tuning.stick_smoothing, 0.0f, 0.5f,
+                               s.tuning.stick_smoothing > 0 ? "%.2f s" : "off"))
+            ui.act.settings_changed = true;
+        row_end();
+        row("Pad deadzone", "How far a gamepad's stick must move before it counts (against drift).");
+        if (ImGui::SliderFloat("##deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
+        row_end();
+        row("Port 1 now", "What controller 1 sends right now: to check the bindings.");
+        const device::usb::XboxPadInput& p = ui.pad_preview[0];
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(kDim, "buttons %04X  A %d B %d X %d Y %d  LT %d RT %d  L %d,%d  R %d,%d", p.buttons,
+                           p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[6], p.analog[7],
+                           p.thumb[0], p.thumb[1], p.thumb[2], p.thumb[3]);
+        ImGui::PopTextWrapPos();
+        row_end();
+        ImGui::EndTable();
+    }
 
     ImGui::SeparatorText("Bindings");
     if (ImGui::Button("Reset to defaults")) {
@@ -995,10 +1105,12 @@ void tab_input(UiState& ui) {
         ui.act.settings_changed = true;
     }
     ImGui::SameLine();
-    ImGui::TextColored(kDim, "Click a cell, then press the input.");
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "Click a cell (or press A on it), then press the input.");
+    ImGui::PopTextWrapPos();
     if (ImGui::BeginTable("bindings", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
                                          ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
-                          ImVec2(0, ImGui::GetContentRegionAvail().y))) {
+                          ImVec2(0, std::max(ImGui::GetContentRegionAvail().y, px(200))))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch, 1.2f);
         ImGui::TableSetupColumn("Primary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -1045,9 +1157,16 @@ bool chord_button(UiState& ui, KeyChord& chord, int action, int slot, float widt
     return changed;
 }
 
-void tab_hotkeys(UiState& ui) {
+void section_hotkeys(UiState& ui) {
     Settings& s = *ui.settings;
-    ImGui::TextColored(kDim, "Frontend shortcuts; they never reach the title.  Each has a primary and an alternative.");
+    if (ImGui::Button("Reset hotkeys")) {
+        s.hotkeys = Hotkeys{};
+        ui.act.settings_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "Xermu's shortcuts; they never reach the title.  Click a cell, then press the keys.");
+    ImGui::PopTextWrapPos();
     if (ImGui::BeginTable("hotkeys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.4f);
         ImGui::TableSetupColumn("Primary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
@@ -1067,10 +1186,6 @@ void tab_hotkeys(UiState& ui) {
             }
         }
         ImGui::EndTable();
-    }
-    if (ImGui::Button("Reset hotkeys")) {
-        s.hotkeys = Hotkeys{};
-        ui.act.settings_changed = true;
     }
 }
 
@@ -1485,7 +1600,7 @@ void patch_tooltip(const PatchUi& p, const pdb::PatchEntry& e) {
     ImGui::EndTooltip();
 }
 
-void tab_patches(UiState& ui) {
+void section_patches(UiState& ui) {
     PatchUi& p = pui();
     if (!p.loaded || ui.patches_db_dirty) { patches_reload(p); ui.patches_db_dirty = false; }
     ImGui::PushTextWrapPos(0.0f);
@@ -1494,15 +1609,20 @@ void tab_patches(UiState& ui) {
                              "ships none; fetch or import them for your own use. Off while the network is on. "
                              "Enable them per title: right-click a title in the library (gamepad: X).");
     ImGui::PopTextWrapPos();
-    ImGui::Text("Folder: %s", p.db.dir.c_str());
+    {
+        ImGui::TextUnformatted("Folder:");
+        ImGui::SameLine();
+        const std::string shown = middle_ellipsis(p.db.dir, ImGui::GetContentRegionAvail().x);
+        ImGui::TextUnformatted(shown.c_str());
+        if (shown != p.db.dir) ImGui::SetItemTooltip("%s", p.db.dir.c_str());
+    }
     if (ui.network_on) ImGui::TextColored(kWarn, "The network is on: patches are not applied.");
-    ImGui::Separator();
-    ImGui::TextColored(kAccent, "Sources");
+    ImGui::SeparatorText("Sources");
     if (ImGui::BeginTable("psrc", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthStretch, 2.0f);
         ImGui::TableSetupColumn("License", ImGuiTableColumnFlags_WidthStretch, 0.8f);
         ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthStretch, 1.4f);
-        ImGui::TableSetupColumn("##act", ImGuiTableColumnFlags_WidthFixed, px(150));
+        ImGui::TableSetupColumn("##act", ImGuiTableColumnFlags_WidthFixed, buttons_width({"Update", "Remove"}));
         ImGui::TableHeadersRow();
         std::vector<std::string> shown;
         auto row = [&](const std::string& id, const std::string& name, const std::string& license, const std::string& note,
@@ -1512,7 +1632,7 @@ void tab_patches(UiState& ui) {
             ImGui::PushID(id.c_str());
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
-            ImGui::TextUnformatted(name.c_str());
+            ImGui::TextWrapped("%s", name.c_str());
             if (ImGui::IsItemHovered() && (!url.empty() || !note.empty())) {
                 ImGui::BeginTooltip();
                 ImGui::PushTextWrapPos(px(480));
@@ -1522,16 +1642,16 @@ void tab_patches(UiState& ui) {
                 ImGui::EndTooltip();
             }
             ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(license.c_str());
+            ImGui::TextWrapped("%s", license.c_str());
             ImGui::TableSetColumnIndex(2);
             const bool fetching = p.fetcher.running() && p.fetcher.source_id() == id;
             if (fetching) ImGui::TextColored(kAccent, "fetching...");
-            else if (st) ImGui::Text("%d patches%s%s", st->patches, st->commit.empty() ? "" : ", ", st->commit.substr(0, 10).c_str());
+            else if (st) ImGui::TextWrapped("%d patches%s%s", st->patches, st->commit.empty() ? "" : ", ", st->commit.substr(0, 10).c_str());
             else ImGui::TextColored(kDim, "not fetched");
             ImGui::TableSetColumnIndex(3);
             if (known) {
                 ImGui::BeginDisabled(p.fetcher.running());
-                if (ImGui::SmallButton(st ? "Update" : "Fetch") || scripted("patches:fetch=" + id, !p.fetcher.running())) {
+                if (ImGui::Button(st ? "Update" : "Fetch") || scripted("patches:fetch=" + id, !p.fetcher.running())) {
                     p.fetcher.start(p.db.dir, *known);
                     p.status = std::string("Fetching ") + known->name + " with git...";
                 }
@@ -1541,7 +1661,7 @@ void tab_patches(UiState& ui) {
             if (st) {
                 if (known) ImGui::SameLine();
                 ImGui::BeginDisabled(fetching);
-                if (ImGui::SmallButton("Remove")) {
+                if (ImGui::Button("Remove")) {
                     std::string err;
                     pdb::remove_source(p.db.dir, id, err);
                     ui.patches_db_dirty = true;
@@ -1564,12 +1684,13 @@ void tab_patches(UiState& ui) {
     if (ImGui::Button("Rescan##patches")) ui.patches_db_dirty = true;
     if (!p.status.empty()) ImGui::TextColored(kDim, "%s", p.status.c_str());
 
-    ImGui::Separator();
-    ImGui::TextColored(kAccent, "Enabled (%zu)", p.enabled.size());
+    char enabled_heading[32];
+    snprintf(enabled_heading, sizeof enabled_heading, "Enabled (%zu)", p.enabled.size());
+    ImGui::SeparatorText(enabled_heading);
     int remove = -1;
     for (size_t i = 0; i < p.enabled.size(); ++i) {
         ImGui::PushID(int(i));
-        if (ImGui::SmallButton("Remove")) remove = int(i);
+        if (ImGui::Button("Remove")) remove = int(i);
         ImGui::SameLine();
         const pdb::Enabled& e = p.enabled[i];
         const size_t slash = e.path.find_last_of('/');
@@ -1619,7 +1740,7 @@ void draw_patches(UiState& ui) {
     if (ui.running && ui.title == p.entry.title) ImGui::TextColored(kWarn, "Changes take effect when the title starts again.");
     if (p.db.patches.empty()) {
         ImGui::TextColored(kWarn, "The patch database is empty: fetch or import a source under Settings > Patches.");
-        if (ImGui::Button("Open Settings > Patches")) { ui.show_settings = true; ui.settings_tab = 4; p.open = false; }
+        if (ImGui::Button("Open Settings > Patches")) { ui.show_settings = true; ui.settings_section_pick = int(SettingsSection::Patches); p.open = false; }
     } else if (p.cands.empty()) {
         ImGui::TextColored(kDim, "No patches for this title in the database (%zu patches).", p.db.patches.size());
     }
@@ -1715,6 +1836,91 @@ void draw_patches(UiState& ui) {
     if (!p.open) ui.focus_library = true;
 }
 
+namespace {
+
+using SectionDraw = void (*)(UiState&);
+constexpr SectionDraw kSectionDraw[] = {
+    section_library,   section_display, section_audio,          section_input,   section_hotkeys,  section_interface,
+    section_console,   section_drives,  section_dashboard_bios, section_network, section_patches,  section_emulation,
+};
+static_assert(std::size(kSectionDraw) == kSettingsSectionCount, "one draw function per SettingsSection");
+
+std::string g_help_shown = kFooterHint;   // the footer's text last frame (its height)
+
+// The section shown: a pick (the scripted test's "settings:tab=<name>",
+// Open Settings > Patches, --settings-tab), else Ctrl+PageUp / PageDown or
+// a controller's shoulder buttons step through them.
+void settings_section_choose(UiState& ui) {
+    for (int i = 0; i < kSettingsSectionCount; ++i)
+        if (scripted(std::string("settings:tab=") + kSettingsSections[i].name)) ui.settings_section_pick = i;
+    if (ui.settings_section_pick < 0 && !ui.rebind.active && !ImGui::IsAnyItemActive() &&
+        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+        int step = 0;
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageUp) || ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false)) step = -1;
+        if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_PageDown) || ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false)) step = 1;
+        if (step) ui.settings_section_pick = (ui.settings_section + step + kSettingsSectionCount) % kSettingsSectionCount;
+    }
+    if (ui.settings_section_pick >= 0 && ui.settings_section_pick < kSettingsSectionCount)
+        ui.settings_section = ui.settings_section_pick;
+    ui.settings_section_pick = -1;
+    ui.settings_section = std::clamp(ui.settings_section, 0, kSettingsSectionCount - 1);
+}
+
+// The section list: the chosen one highlighted and marked with a bar (not
+// by colour alone).
+void settings_section_list(UiState& ui) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float w = 0;
+    for (const SettingsSectionName& n : kSettingsSections) w = std::max(w, ImGui::CalcTextSize(n.name).x);
+    w += st.WindowPadding.x * 2 + px(16);
+    ImGui::BeginChild("sections", ImVec2(w, 0), ImGuiChildFlags_NavFlattened);
+    const ImGuiContext& g = *GImGui;
+    for (int i = 0; i < kSettingsSectionCount; ++i) {
+        const SettingsSectionName& n = kSettingsSections[i];
+        if (n.group_start) ImGui::Separator();
+        const bool sel = ui.settings_section == i;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        const float h = ImGui::GetFrameHeight();
+        ImGui::PushID(i);
+        if (ImGui::Selectable("##section", sel, 0, ImVec2(0, h))) ui.settings_section = i;
+        ImGui::PopID();
+        if (g.NavCursorVisible ? ImGui::IsItemFocused() : ImGui::IsItemHovered()) g_help = n.summary;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        if (sel) dl->AddRectFilled(at, ImVec2(at.x + px(3), at.y + h), ImGui::GetColorU32(ImGuiCol_Text));
+        dl->AddText(ImVec2(at.x + px(8), at.y + (h - ImGui::GetFontSize()) * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), n.name);
+    }
+    ImGui::EndChild();
+}
+
+// The chosen section (its own scroll) over the footer: what the setting
+// pointed at or focused does, else how to get that.
+void settings_section_body(UiState& ui) {
+    const ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::BeginGroup();
+    const float text_h = ImGui::CalcTextSize(g_help_shown.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y;
+    const float footer_h = std::max(text_h, ImGui::GetTextLineHeightWithSpacing() * 3) + st.ItemSpacing.y * 2 + st.SeparatorTextBorderSize;
+    ImGui::BeginChild(kSettingsSections[ui.settings_section].name, ImVec2(0, -footer_h), ImGuiChildFlags_NavFlattened);
+    kSectionDraw[ui.settings_section](ui);
+    ImGui::EndChild();
+    ImGui::Separator();
+    ImGui::PushTextWrapPos(0.0f);
+    if (g_help.empty()) ImGui::TextColored(kDim, "%s", kFooterHint);
+    else ImGui::TextUnformatted(g_help.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+    g_help_shown = g_help.empty() ? kFooterHint : g_help;
+}
+
+void settings_sections(UiState& ui) {
+    settings_section_choose(ui);
+    g_help.clear();
+    settings_section_list(ui);
+    ImGui::SameLine();
+    settings_section_body(ui);
+}
+
+} // namespace
+
 void draw_settings(UiState& ui) {
     if (!ui.show_settings) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1753,21 +1959,7 @@ void draw_settings(UiState& ui) {
             ImGui::Separator();
         }
     }
-    if (scripted("settings:tab=General")) ui.settings_tab = 0;
-    if (scripted("settings:tab=Input")) ui.settings_tab = 1;
-    if (scripted("settings:tab=Hotkeys")) ui.settings_tab = 2;
-    if (scripted("settings:tab=Network")) ui.settings_tab = 3;
-    if (scripted("settings:tab=Patches")) ui.settings_tab = 4;
-    if (ImGui::BeginTabBar("tabs")) {
-        auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
-        if (ImGui::BeginTabItem("General", nullptr, flags(0))) { tab_general(ui); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Network", nullptr, flags(3))) { tab_network(ui); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Input", nullptr, flags(1))) { tab_input(ui); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Hotkeys", nullptr, flags(2))) { tab_hotkeys(ui); ImGui::EndTabItem(); }
-        if (ImGui::BeginTabItem("Patches", nullptr, flags(4))) { tab_patches(ui); ImGui::EndTabItem(); }
-        ui.settings_tab = -1;
-        ImGui::EndTabBar();
-    }
+    settings_sections(ui);
     // B (the gamepad's cancel) or Escape closes it (the title bar's X is out
     // of nav's reach); what was behind it shows again: the library if it was
     // up, else the title.
