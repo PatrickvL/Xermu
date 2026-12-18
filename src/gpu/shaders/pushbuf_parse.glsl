@@ -413,7 +413,7 @@ uint snapshot_vstate() {
         copy4(dst + VSTATE_FIRST, VSTATE_FIRST, (NV097_SET_TRANSFORM_PROGRAM - VSTATE_FIRST_METHOD) / 16u);
         copy4(dst + NV097_SET_LIGHT / 4u, NV097_SET_LIGHT / 4u, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
-        for (uint t = 0u; t < 4u; t++)
+        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
             gpu.data[dst + NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t) / 4u] = pg_read(NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t));
         gpu.data[dst + NV097_SET_ZMIN_MAX_CONTROL / 4u] = pg_read(NV097_SET_ZMIN_MAX_CONTROL);
         gpu.data[dst + NV097_SET_SMOOTHING_CONTROL / 4u] = pg_read(NV097_SET_SMOOTHING_CONTROL);
@@ -1215,9 +1215,9 @@ void emit_draw(uint kind, uint first, uint stream_count) { PROF_ZONE(PC_SNAPSHOT
     // registers the draw's snapshot copies.
     if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
         uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
-        for (uint t = 0u; t < 4u; t++) {
+        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
             if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
-            uint m = t * 64u;
+            uint m = t * NV097_TEXTURE_STRIDE;
             NvTexRec r = nv_texrec(nv_tex_setup(pg_read(NV097_SET_TEXTURE_FORMAT + m), pg_read(NV097_SET_TEXTURE_OFFSET + m),
                                                 pg_read(NV097_SET_TEXTURE_CONTROL1 + m), pg_read(NV097_SET_TEXTURE_PALETTE + m),
                                                 pg_read(NV097_SET_TEXTURE_IMAGE_RECT + m)));
@@ -2016,8 +2016,8 @@ uint tex_extent(uint fmt, uint rect, uint ctl1) {
 }
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
-    for (uint t = 0u; t < 4u; t++) {
-        uint stage = t * 64u;
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
+        uint stage = t * NV097_TEXTURE_STRIDE;
         if (((modes >> (t * 5u)) & 0x1Fu) == 0u ||
             !NV_TEST(pg_read(NV097_SET_TEXTURE_CONTROL0 + stage), NV097_SET_TEXTURE_CONTROL0_ENABLE))
             continue;

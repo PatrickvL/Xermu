@@ -872,8 +872,8 @@ bool Nv2aVkRenderer::create_descriptors() {
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
     // Set 1: a combined image sampler per texture stage.
-    VkDescriptorSetLayoutBinding sb[4] = {};
-    for (uint32_t t = 0; t < 4; ++t) {
+    VkDescriptorSetLayoutBinding sb[NV097_TEXTURE_STAGES] = {};
+    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
         sb[t].binding = t;
         sb[t].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sb[t].descriptorCount = 1;
@@ -984,8 +984,8 @@ VkDescriptorSet Nv2aVkRenderer::write_stage_set(const uint32_t slot[4], const ui
     ai.pSetLayouts = &stage_dsl;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-    VkDescriptorImageInfo ii[4];
-    for (uint32_t t = 0; t < 4; ++t)
+    VkDescriptorImageInfo ii[NV097_TEXTURE_STAGES];
+    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)
         ii[t] = { texcache.host_sampler(smp[t]), texcache.slot_view(slot[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkWriteDescriptorSet w = {};
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1008,7 +1008,7 @@ VkDescriptorSet Nv2aVkRenderer::stage_set_for(uint32_t draw) {
                           size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     uint32_t slot[4], smp[4];
     uint64_t key = 0;
-    for (uint32_t t = 0; t < 4; ++t) {
+    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
         const uint32_t am = ext[8 + t], u = am & 15u, v = (am >> 8) & 15u;   // (EXT_TEX_ADDRESS, nv2a_common.glsl)
         const bool ok = u >= 1 && u <= 3 && v >= 1 && v <= 3;
         slot[t] = ok ? texcache.host_slot(draw, t) : Nv2aTexCache::NONE;
@@ -1021,7 +1021,7 @@ VkDescriptorSet Nv2aVkRenderer::stage_set_for(uint32_t draw) {
     for (uint32_t t = 0; t < 4 && fresh; ++t) fresh = s.gen[t] == texcache.slot_gen(slot[t]);
     if (!fresh) {
         s.set = write_stage_set(slot, smp);
-        for (uint32_t t = 0; t < 4; ++t) s.gen[t] = texcache.slot_gen(slot[t]);
+        for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) s.gen[t] = texcache.slot_gen(slot[t]);
         ++stage_sets_used;
         ++fs_stats.stage_sets_made;
     }

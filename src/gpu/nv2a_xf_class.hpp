@@ -19,8 +19,9 @@ namespace systems::inline microsoft::xbox {
 struct Nv2aXfLayout {
     static constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 80;
     static constexpr uint32_t EXT_VSTATE = 0, EXT_TRANSFORM_MODE = 13;
-    static constexpr uint32_t VSTATE_DW = 0x600000 / 4, VSTATE_REG_DWORDS = 1776, MAX_VSTATE = 256;
+    static constexpr uint32_t VSTATE_DW = 0x600000 / 4, MAX_VSTATE = 256;
     static constexpr uint32_t VSTATE_FIRST_METHOD = NV097_SET_COMBINER_ALPHA_ICW + 4 * NV097_COMBINER_STAGES;   // 0x0280
+    static constexpr uint32_t VSTATE_REG_DWORDS = (NV097_SET_COMBINER_COLOR_OCW - VSTATE_FIRST_METHOD) / 4;     // 1776
 };
 
 // `state`: the state buffer's dwords.  3 (every part) for a vertex state

@@ -414,7 +414,7 @@ void main() {
     // needs the other two (see where the texture outputs are written).
     uint cyl_bits = 0u;
     if (prim >= 5u && !fill_line && !fill_point)
-        for (uint t = 0u; t < 4u; t++) cyl_bits |= ((dext(draw, EXT_TEX_ADDRESS + t) >> 4u) & 1u) << t;
+        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) cyl_bits |= ((dext(draw, EXT_TEX_ADDRESS + t) >> 4u) & 1u) << t;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
     if ((near_far || wslope || zslope || psmooth || cyl_bits != 0u) && prim >= 5u && !fill_line && !fill_point) {
@@ -742,7 +742,7 @@ void main() {
     // v's bit (12) changes nothing with v mirrored (CylinderWrapping); v
     // repeated and r, q untested, so not applied.
     if (cyl_bits != 0u && extra == 2u) {
-        [[unroll]] for (uint t = 0u; t < 4u; t++) {
+        [[unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
             float u = o_regs[9u + t].x, m = max(u, max(cyl_u0[t], cyl_u1[t]));
             if ((cyl_bits & (1u << t)) != 0u && u < m - 0.5) o_regs[9u + t].x = u + 1.0;
         }

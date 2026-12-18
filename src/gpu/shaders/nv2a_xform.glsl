@@ -187,7 +187,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     [[dont_unroll]] for (uint i = 0u; i < 8u; i++) {
         uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
         if (kind == 0u) continue;
-        uint l = NV097_SET_LIGHT + i * 0x80u;
+        uint l = NV097_LIGHT_N(NV097_SET_LIGHT, i);
         uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
         float att = 1.0, spot = 1.0, ndl, ndh;
         bool half_built = false;   // the half vector comes from the light unit
@@ -207,7 +207,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         } else {
             vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
-            if (!(d <= uintBitsToFloat(vs_reg(NV097_SET_LIGHT, (i * 0x80u + LIGHT_LOCAL_RANGE) / 4u)))) continue;   // LOCAL_RANGE
+            if (!(d <= uintBitsToFloat(vs_reg(NV097_SET_LIGHT, (i * NV097_LIGHT_STRIDE + LIGHT_LOCAL_RANGE) / 4u)))) continue;   // LOCAL_RANGE
             vp = normalize(vp);
             vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
             att = 1.0f / (a.x + a.y * d + a.z * d * d);
@@ -283,7 +283,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
         float m = 2.0f * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0f) * (r.z + 1.0f));
         vec2 sphere = m > 0.0f ? XY(r) / m + 0.5f : vec2(0.5f);
         for (uint c = 0u; c < 4u; c++) {
-            vec4 plane = pg_vec4(NV097_SET_TEXGEN_PLANE_S + t * 64u + c * 16u);
+            vec4 plane = pg_vec4(NV097_TEX(NV097_SET_TEXGEN_PLANE_S, t) + c * 16u);
             switch (gen[c]) {
             case NV097_SET_TEXGEN_S_V_EYE_LINEAR: tc[c] = dot(ep, plane); break;
             case NV097_SET_TEXGEN_S_V_OBJECT_LINEAR: tc[c] = dot(position, plane); break;
@@ -296,7 +296,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     }
     if (vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) != 0u) {
         vec4 o;
-        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0 + t * 64u, j));
+        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_TEX(NV097_SET_TEXTURE_MATRIX0, t), j));
         tc = o;
     }
     return tc;
@@ -431,7 +431,7 @@ vec4 transform_vertex(uint draw, uint s) {
             o_regs[7] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
         }
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
-        [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
+        [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)   // texture coordinates
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], XYZ(v_regs[2]));
     }
     // Lighting replaces the colour outputs, also of a vertex program: with

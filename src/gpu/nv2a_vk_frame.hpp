@@ -282,28 +282,40 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             auto f = [&](uint32_t m) { float v; memcpy(&v, &pg[m / 4], 4); return v; };
             xlog::print(xlog::Level::trace, "[gpu-pusher]   surf fmt=%08X pitch=%08X color=%08X zeta=%08X clip=%08X/%08X"
                                             " clear=%08X zclear=%08X\n",
-                        pg[0x208 / 4], pg[0x20C / 4], pg[0x210 / 4], pg[0x214 / 4], pg[0x200 / 4], pg[0x204 / 4],
-                        pg[0x1D90 / 4], pg[0x1D8C / 4]);
+                        pg[NV097_SET_SURFACE_FORMAT / 4], pg[NV097_SET_SURFACE_PITCH / 4],
+                        pg[NV097_SET_SURFACE_COLOR_OFFSET / 4], pg[NV097_SET_SURFACE_ZETA_OFFSET / 4],
+                        pg[NV097_SET_SURFACE_CLIP_HORIZONTAL / 4], pg[NV097_SET_SURFACE_CLIP_VERTICAL / 4],
+                        pg[NV097_SET_COLOR_CLEAR_VALUE / 4], pg[NV097_SET_ZSTENCIL_CLEAR_VALUE / 4]);
             xlog::print(xlog::Level::trace, "[gpu-pusher]   depth en=%u func=%X mask=%u stencil en=%u blend en=%u %X/%X eq=%X"
                                             " alphatest en=%u func=%X ref=%u cull en=%u face=%X front=%X light=%u spec=%u"
                                             " fog en=%u xform=%X shaderstages=%08X vp scale %g %g %g off %g %g %g zclip %g..%g\n",
-                        pg[0x30C / 4], pg[0x354 / 4], pg[0x35C / 4], pg[0x32C / 4], pg[0x304 / 4], pg[0x344 / 4],
-                        pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
-                        pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
-                        pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
-            // Texture stages: offset, format, CONTROL0, filter (methods 0x1B00 + 64 · t).
-            for (uint32_t t = 0; t < 4; ++t)
+                        pg[NV097_SET_DEPTH_TEST_ENABLE / 4], pg[NV097_SET_DEPTH_FUNC / 4], pg[NV097_SET_DEPTH_MASK / 4],
+                        pg[NV097_SET_STENCIL_TEST_ENABLE / 4], pg[NV097_SET_BLEND_ENABLE / 4],
+                        pg[NV097_SET_BLEND_FUNC_SFACTOR / 4],
+                        pg[NV097_SET_BLEND_FUNC_DFACTOR / 4], pg[NV097_SET_BLEND_EQUATION / 4],
+                        pg[NV097_SET_ALPHA_TEST_ENABLE / 4], pg[NV097_SET_ALPHA_FUNC / 4], pg[NV097_SET_ALPHA_REF / 4],
+                        pg[NV097_SET_CULL_FACE_ENABLE / 4],
+                        pg[NV097_SET_CULL_FACE / 4], pg[NV097_SET_FRONT_FACE / 4], pg[NV097_SET_LIGHTING_ENABLE / 4],
+                        pg[NV097_SET_SPECULAR_ENABLE / 4], pg[NV097_SET_FOG_ENABLE / 4],
+                        pg[NV097_SET_TRANSFORM_EXECUTION_MODE / 4],
+                        pg[NV097_SET_SHADER_STAGE_PROGRAM / 4], f(NV097_SET_VIEWPORT_SCALE),
+                        f(NV097_SET_VIEWPORT_SCALE + 4), f(NV097_SET_VIEWPORT_SCALE + 8), f(NV097_SET_VIEWPORT_OFFSET),
+                        f(NV097_SET_VIEWPORT_OFFSET + 4), f(NV097_SET_VIEWPORT_OFFSET + 8), f(NV097_SET_CLIP_MIN),
+                        f(NV097_SET_CLIP_MAX));
+            // Texture stages: offset, format, CONTROL0, filter (NV097_TEX()).
+            for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)
                 xlog::print(xlog::Level::trace, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
-                            pg[(0x1B00 + t * 64) / 4], pg[(0x1B04 + t * 64) / 4], pg[(0x1B0C + t * 64) / 4],
-                            pg[(0x1B14 + t * 64) / 4]);
-            // Vertex arrays: format (SET_VERTEX_DATA_ARRAY_FORMAT, 0x1760 + 4 · i) and offset
-            // (0x1720 + 4 · i) of each array with a non-zero size [7:4].
+                            pg[NV097_TEX(NV097_SET_TEXTURE_OFFSET, t) / 4],
+                            pg[NV097_TEX(NV097_SET_TEXTURE_FORMAT, t) / 4],
+                            pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL0, t) / 4],
+                            pg[NV097_TEX(NV097_SET_TEXTURE_FILTER, t) / 4]);
+            // Vertex arrays: format and offset of each array with a non-zero size.
             std::string va = "[gpu-pusher]   arrays";
-            for (uint32_t i = 0; i < 16; ++i) {
-                uint32_t fmt = pg[(0x1760 + i * 4) / 4];
-                if ((fmt >> 4) & 0xF) {
+            for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i) {
+                uint32_t fmt = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i) / 4];
+                if (NV_GET(fmt, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE)) {
                     char w[48];
-                    snprintf(w, sizeof w, " v%u=%08X@%08X", i, fmt, pg[(0x1720 + i * 4) / 4]);
+                    snprintf(w, sizeof w, " v%u=%08X@%08X", i, fmt, pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, i) / 4]);
                     va += w;
                 }
             }

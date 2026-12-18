@@ -122,7 +122,7 @@ struct GpuBufferLayout {
     // 256 versions: registers (1776 dwords: a dword per method of
     // 0x0280..0x1E40), constant pages (768), constant page tables (16), see
     // nv2a_common.glsl.
-    static constexpr uint32_t VSTATE_REG_DWORDS    = 1776;
+    static constexpr uint32_t VSTATE_REG_DWORDS    = Nv2aXfLayout::VSTATE_REG_DWORDS;
     static constexpr uint32_t VSTATE_SIZE          = 256 * (VSTATE_REG_DWORDS + 768 + 16) * 4;
 
     // Per-draw texture records: 4 stages × 20 dwords (nv2a_texlayout.glsl).
@@ -150,8 +150,7 @@ static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DR
 
 static_assert(Nv2aXfLayout::DRAW_EXT_DW == GpuBufferLayout::DRAW_EXT_OFFSET / 4 &&
               Nv2aXfLayout::DRAW_EXT_DWORDS == GpuBufferLayout::DRAW_EXT_DWORDS &&
-              Nv2aXfLayout::VSTATE_DW == GpuBufferLayout::VSTATE_OFFSET / 4 &&
-              Nv2aXfLayout::VSTATE_REG_DWORDS == GpuBufferLayout::VSTATE_REG_DWORDS,
+              Nv2aXfLayout::VSTATE_DW == GpuBufferLayout::VSTATE_OFFSET / 4,
               "nv2a_xf_class() reads the state buffer by this layout");
 
 // ============================= Control Block ===============================

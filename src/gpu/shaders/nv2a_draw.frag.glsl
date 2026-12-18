@@ -1050,7 +1050,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         tk_stage(3u); texture_stage(3u, TK_WORD[3] & 7u, modes, dotmaps, inputs, tc, tex, dots);
         tk_setup();
     } else {
-        [[dont_unroll]] for (uint t = 0u; t < 4u; t++) texture_stage(t, 0u, modes, dotmaps, inputs, tc, tex, dots);
+        [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) texture_stage(t, 0u, modes, dotmaps, inputs, tc, tex, dots);
     }
 }
 
@@ -1737,7 +1737,7 @@ void main() {
     // vertex shader culls them and picks their colours by their facing).
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
-    for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
     regs[9]  = tex[1];
     regs[10] = tex[2];

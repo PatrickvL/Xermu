@@ -40,7 +40,7 @@ void vxf_store(uint rec, vec4 screen, float psize) {
     vxf_put4(b + 8u, o_regs[4]);
     vxf_put4(b + 12u, o_regs[7]);
     vxf_put4(b + 16u, o_regs[8]);
-    for (uint t = 0u; t < 4u; t++) vxf_put4(b + 20u + t * 4u, o_regs[9u + t]);
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) vxf_put4(b + 20u + t * 4u, o_regs[9u + t]);
     vxf_put4(b + 36u, vec4(o_regs[5].x, psize, 0.0f, 0.0f));
 }
 #endif
@@ -53,7 +53,7 @@ vec4 vxf_load(uint rec, OUT(float) psize) {
     o_regs[4] = vxf_get4(b + 8u);
     o_regs[7] = vxf_get4(b + 12u);
     o_regs[8] = vxf_get4(b + 16u);
-    for (uint t = 0u; t < 4u; t++) o_regs[9u + t] = vxf_get4(b + 20u + t * 4u);
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) o_regs[9u + t] = vxf_get4(b + 20u + t * 4u);
     vec4 e = vxf_get4(b + 36u);
     o_regs[5].x = e.x;
     psize = e.y;

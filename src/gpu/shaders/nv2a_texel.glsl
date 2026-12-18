@@ -111,7 +111,7 @@ void tk_set(uint w[4]) {
     TK_WORD = w;
     uint modes = 0u, fmts = 0u, filts = 0u, flags = 0u;
     bool host = false, nonhost = false, point = false;
-    [[unroll]] for (uint t = 0u; t < 4u; t++) {
+    [[unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
 #ifdef NV2A_HOST_IMAGES
         bool h = (w[t] & TK_HOST_IMAGE) != 0u;
 #else

@@ -1314,8 +1314,8 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
     for (uint32_t d = 0; d < draws; ++d) {
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
-        for (uint32_t t = 0; t < 4; ++t) {
-            if (!(ds[DS_TEX_CONTROL0 + t] & 0x40000000u)) continue;
+        for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
+            if (!NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) continue;
             const uint32_t off = ds[DS_TEX_OFFSET + t], fmt = ds[DS_TEX_FORMAT + t], rect = ds[DS_TEX_IMAGE_RECT + t];
             if (last_valid[t] && off == last_off[t] && fmt == last_fmt[t] && rect == last_rect[t]) continue;
             last_valid[t] = true; last_off[t] = off; last_fmt[t] = fmt; last_rect[t] = rect;
@@ -1416,9 +1416,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
         uint32_t mask = 0;
-        for (uint32_t t = 0; t < 4; ++t) {
+        for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
             uint32_t slot = NONE;
-            if (ds[DS_TEX_CONTROL0 + t] & 0x40000000u) {
+            if (NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) {
                 const uint32_t fmt = ds[DS_TEX_FORMAT + t];
                 const uint32_t cf = (fmt >> 8) & 0xFF;
                 const bool lin = fmt_linear(cf);
