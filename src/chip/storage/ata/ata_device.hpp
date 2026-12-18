@@ -25,8 +25,8 @@
 // The DVD drive (ATAPI, 12-byte packets, 2048-byte sectors): PACKET with
 // byte-count-limited PIO data phases or DMA (features bit 0), and TEST UNIT
 // READY, REQUEST SENSE, INQUIRY, START STOP UNIT, PREVENT ALLOW MEDIUM
-// REMOVAL, READ CAPACITY, READ(10), READ(12), SEEK(10), MODE SENSE(10) and
-// MODE SELECT(10).  Errors are CHECK CONDITION with sense data.  The disc is
+// REMOVAL, READ CAPACITY, READ(10), READ(12), SEEK(10), MODE SENSE(10),
+// MODE SELECT(10) and READ DVD STRUCTURE (refused: no per-disc structures).  Errors are CHECK CONDITION with sense data.  The disc is
 // an image in memory (attach_disc) or a vfs::File (insert_disc), read
 // only: an XISO (XDVDFS at sector 32), a full disc dump (its game partition
 // is LBA 0), or any other ISO (systems/.../media/disc.hpp opens one from
@@ -162,6 +162,7 @@ static constexpr uint8_t SEEK_10         = 0x2B;
 static constexpr uint8_t MODE_SELECT_10  = 0x55;
 static constexpr uint8_t MODE_SENSE_10   = 0x5A;
 static constexpr uint8_t READ_12         = 0xA8;
+static constexpr uint8_t READ_DVD_STRUCTURE = 0xAD;
 // INQUIRY response device types
 static constexpr uint8_t INQ_TYPE_CDROM  = 0x05;
 static constexpr uint8_t INQ_REMOVABLE   = 0x80;
@@ -1064,6 +1065,14 @@ struct AtaDevice {
             break;
         case ata::scsi::MODE_SENSE_10:
             atapi_mode_sense();
+            break;
+        case ata::scsi::READ_DVD_STRUCTURE:
+            // An MMC command of every DVD drive.  Its structures (physical
+            // format information, the disc's security sector) are per-disc
+            // data that the disc images do not carry, so each format is
+            // refused as a field the drive cannot answer.
+            if (atapi_need_media())
+                atapi_check_condition(ata::scsi::X_SENSE_ILLEGAL_REQUEST, ata::scsi::ASC_INVALID_FIELD);
             break;
         case ata::scsi::MODE_SELECT_10: {
             const uint32_t n = (uint32_t)(packet[7] << 8 | packet[8]);

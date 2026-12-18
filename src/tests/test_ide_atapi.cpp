@@ -408,6 +408,13 @@ void test_mode_pages() {
     for (int i = 0; i < 14; ++i) r.out16(DATA, 0);
     r.ok();
 
+    // READ DVD STRUCTURE (the security sector read the kernel sends at
+    // boot): a known command, refused as an invalid field.
+    const uint8_t dvds[12] = {chip::ata::scsi::READ_DVD_STRUCTURE, 0, 0xFF, 0x02, 0xFD, 0xFF, 0xFE, 0, 0x06, 0x64};
+    r.packet(dvds);
+    s = r.sense();
+    CHECK(s.first == chip::ata::scsi::X_SENSE_ILLEGAL_REQUEST && s.second == chip::ata::scsi::ASC_INVALID_FIELD);
+
     // An unknown command.
     const uint8_t unk[12] = {0xEE};
     r.packet(unk);
