@@ -166,7 +166,7 @@ struct Nv2aVkProfiler {
         const uint32_t iters = slot_iters[slot];   // the queries written
         uint32_t n = iters * (PHASES + 1);
         uint64_t ts[256];
-        if (n > 256) return;
+        if (n == 0 || n > 256) return;
         if (vkGetQueryPoolResults(device, tsp, 0, n, sizeof ts, ts, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
             return;

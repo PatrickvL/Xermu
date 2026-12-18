@@ -2099,13 +2099,14 @@ void Nv2aVkRenderer::destroy() {
         xlog::print(xlog::Level::info, "[nv2a_vk] state slots %u: batches %llu (parsed while the GPU rastered "
                     "the previous one: %llu); waits for the GPU by cause: RAM write %llu, RAM read %llu, zpass %llu, "
                     "host images %llu, slot reuse %llu; texture hashes skipped (queued stores) %llu; synced %llu MB; "
-                    "RAM mirror copied %llu MB\n", state_slots,
+                    "RAM mirror copied %llu MB; stores postponed %llu (merged into the next batch's %llu)\n", state_slots,
                     (unsigned long long)t.batches, (unsigned long long)t.overlapped,
                     (unsigned long long)t.drain_ram_write, (unsigned long long)t.drain_ram_read,
                     (unsigned long long)t.drain_zpass,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
                     (unsigned long long)t.texcache_hash_skips, (unsigned long long)(slot_sync.synced_bytes >> 20),
-                    (unsigned long long)(mirror_pages_copied >> 8));
+                    (unsigned long long)(mirror_pages_copied >> 8), (unsigned long long)t.stores_postponed,
+                    (unsigned long long)t.stores_chained);
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
@@ -2421,6 +2422,12 @@ bool Nv2aVkRenderer::pool_pages_unchanged(const Nv2aSurfacePool::Entry& x, int p
     return true;
 }
 
+// (nv2a_surface_word.glsl surface_color_exact)
+bool Nv2aVkRenderer::surface_color_exact(uint32_t fmt) {
+    return fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 ||
+           fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_B8 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_G8B8;
+}
+
 VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t hi, uint32_t* j) {
     const auto& r = *static_cast<const Nv2aVkRenderer*>(user);
     int s = 0;
@@ -2429,10 +2436,7 @@ VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t
     const auto& x = r.surf_pool.e[i];
     // (Key: colour offset, pitch, format, clip x, y, w, h; zeta offset, pitch, kind, enable.)
     const uint32_t fmt = NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR), pitch = x.key[s == 0 ? 1 : 8];
-    const bool exact = s == 1 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5 ||
-                       fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_B8 ||
-                       fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_G8B8;   // (nv2a_surface_word.glsl surface_color_exact)
-    if (!exact || ((x.lo[s] | pitch) & 3u) || !r.pool_pages_unchanged(x, s)) return VK_NULL_HANDLE;
+    if (!(s == 1 || surface_color_exact(fmt)) || ((x.lo[s] | pitch) & 3u) || !r.pool_pages_unchanged(x, s)) return VK_NULL_HANDLE;
     j[12] = uint32_t(i); j[13] = x.lo[s]; j[14] = x.hi[s] - x.lo[s]; j[15] = pitch;
     j[16] = s == 0 ? fmt : 0x10u | (x.key[9] == 1u ? 2u : 4u);
     j[17] = x.key[3] + x.key[5]; j[18] = x.key[4] + x.key[6];
@@ -2581,8 +2585,15 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
 
     if (surface_load && range && load_resident) {
         // Resident (surface_resident): only the drawn rows start empty, as
-        // the load would leave them (ROWS_DRAWN_DW, surface.comp.glsl).
-        vkCmdFillBuffer(cmd, sbuf, slot_off + GpuBufferLayout::VS_PROGRAM_OFFSET + 0x10000, 4 * 4096, 0);
+        // the load would leave them (ROWS_DRAWN_DW, surface.comp.glsl); or
+        // as a postponed store's batch left them (PendingStore).
+        constexpr VkDeviceSize ROWS_OFF = GpuBufferLayout::VS_PROGRAM_OFFSET + 0x10000, ROWS_BYTES = 4 * 4096;
+        if (rows_from_slot != ~0u) {
+            const VkBufferCopy rc = { slot_buf_offset(rows_from_slot) + ROWS_OFF, slot_off + ROWS_OFF, ROWS_BYTES };
+            vkCmdCopyBuffer(cmd, slot_buffer(rows_from_slot), sbuf, 1, &rc);
+        } else {
+            vkCmdFillBuffer(cmd, sbuf, slot_off + ROWS_OFF, ROWS_BYTES, 0);
+        }
         barrier_all(cmd);
     } else if (surface_load) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
@@ -2747,21 +2758,39 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     barrier_all(cmd);
     profiler.mark(cmd, iteration, P::DRAW + 1);
 
-    if (surface_store) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
+    if (surface_store && range) {
         // CPU-known batch: by rows (the rows no fragment reached cost one
         // check each; the batch's often few drawn rows do the work).
-        const PfifoControlBlock* cb = range ? ctl() : nullptr;
-        pc = { cb ? SURFACE_STORE_ROWS : SURFACE_STORE, render_scale, 0, 0 };
+        const PfifoControlBlock* cb = ctl();
+        record_store_rows(cmd, desc_set, cb->dispatch[0] && cb->dispatch[1] ? cb->batch_surface[4] + cb->batch_surface[6] : 0);
+    } else if (surface_store) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
+        pc = { SURFACE_STORE, render_scale, 0, 0 };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        if (cb)
-            vkCmdDispatch(cmd, 1, cb->dispatch[0] && cb->dispatch[1] ? cb->batch_surface[4] + cb->batch_surface[6] : 0, 1);
-        else
-            vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
     profiler.mark(cmd, iteration, P::STORE + 1);
+}
+
+void Nv2aVkRenderer::record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set, uint32_t rows) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+    const PushConstants pc = { SURFACE_STORE_ROWS, render_scale, 0, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+    vkCmdDispatch(cmd, 1, rows, 1);
+    barrier_all(cmd);
+}
+
+// The postponed store (PendingStore) into its entry's targets, with its
+// slot's batch; the caller rebinds sets 0 and 2 before further passes.
+void Nv2aVkRenderer::record_pending_store(VkCommandBuffer cmd) {
+    const PendingStore p = pend_store;
+    pend_store.active = false;
+    const VkDescriptorSet set = pool_rt[p.entry].set;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &set, 0, nullptr);
+    record_store_rows(cmd, desc_sets[p.slot], p.rows);
 }
 
 // Copy mode: the GPU's writes to RAM.  Through our own view of RAM when
@@ -3156,7 +3185,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         {
             bool any = false;
             for (const Flight& o : flight) any = any || o.busy;
-            if (!any) hz_clear();
+            if (!any && !pend_store.active) hz_clear();
         }
         if (host_perf_on)
             host_perf.add_wait(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_wait_host).count());
@@ -3217,8 +3246,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
     };
     // Every submission in flight, oldest first; then nothing on the GPU
-    // uses the retired pipelines.
+    // uses the retired pipelines.  A postponed store first (PendingStore).
+    std::function<void()> flush_store;
     auto drain = [&] {
+        if (pend_store.active) flush_store();
         for (uint32_t k = 0; k < SUBMIT_SLOTS; ++k) complete((next_slot + k) % SUBMIT_SLOTS);
         fs_collect();
     };
@@ -3288,6 +3319,14 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // submission with raster passes, a parse-only submission whole
         // (without timestamps: the whole submission either way).
         if (measure_gpu) gpu_parse_cost_ns += split && parse_ns >= 0 ? parse_ns : wall_ns;
+    };
+    // The postponed store in a submission of its own; its slot stays until
+    // that is done.
+    flush_store = [&] {
+        const uint32_t slot = pend_store.slot;
+        s0_kind = NS_BATCH_LAST;
+        submission(0, [&] { record_pending_store(cmd_render); }, false);
+        slot_serial_[slot] = timeline.submitted;
     };
     // After a submission whose parse took parse_ns: the next dispatches'
     // loop budget (halved while a dispatch runs over the target, doubled
@@ -3400,6 +3439,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         stage_sets_trim();
         hz_reads.clear();
+        size_t own_reads = 0;   // (hz_reads: the batch's own surfaces first, when watched)
         if (slotted && !watch_draw_reads)   // (the read ranges only: hooks.gpu_read)
             texcache.watch_sources(host_state, draws, ram_bytes, 0, 0, 0, 0, false, masks);
         if (watch_draw_reads) {
@@ -3422,7 +3462,19 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             texcache.watch_sources(host_state, draws, ram_bytes,
                                    color_pa, color_bytes, zeta_pa, zeta_bytes, true, masks);
+            own_reads = (color_bytes ? 2 : 0) + (zeta_bytes ? 2 : 0);
         }
+        // Whether the batch's draws read RAM of pool entry k (its textures,
+        // palettes, vertex arrays left on RAM).
+        auto reads_entry = [&](uint32_t k) {
+            const auto& x = surf_pool.e[k];
+            for (size_t i = own_reads; i + 1 < hz_reads.size(); i += 2) {
+                const uint64_t lo = hz_reads[i], hi = lo + hz_reads[i + 1];
+                for (int part = 0; part < 2; ++part)
+                    if (lo < x.hi[part] && x.lo[part] < hi) return true;
+            }
+            return false;
+        };
         do {
             DrawRange r;
             r.first = d;
@@ -3448,22 +3500,42 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
             load_resident = load && surface_resident(c);
             if (load && !load_resident) texcache.surface_reloaded(surf_cur);
+            // A postponed store (PendingStore): this batch continues it on
+            // its resident entry when it clears nothing and reads none of
+            // the entry's RAM; else it is recorded before this batch.  This
+            // batch's store is postponed in turn on an exact format.
+            const PendingStore pend = pend_store;
+            const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
+                               !reads_entry(pend.entry);
+            const bool flush = load && pend.active && !chain;
+            const bool postpone = store && slotted && render_scale <= 1 && surf_pool.e[surf_cur].valid() &&
+                                  surface_color_exact(NV_GET(c->batch_surface[2], NV097_SET_SURFACE_FORMAT_COLOR));
+            if (chain) pend_store.active = false;
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
             submission(store ? 1 + last(~0u) : 1, [&] {
                 draw_stamp_query = chunk_fast && load && submit_ts_pool ? ts_base + 3 : ~0u;
-                record_iteration(cmd_render, 0, false, true, &r, load, store);
+                if (flush) record_pending_store(cmd_render);
+                rows_from_slot = chain ? pend.slot : ~0u;
+                record_iteration(cmd_render, 0, false, true, &r, load, store && !postpone);
+                rows_from_slot = ~0u;
                 raster_done();
                 if (store) last(1u);
             }, store && !slotted, taken, &r);
+            if (chain || flush) slot_serial_[pend.slot] = timeline.submitted;
+            slot_stats.stores_chained += chain;
+            if (postpone) {
+                pend_store = { true, state_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
+                ++slot_stats.stores_postponed;
+            }
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
-        if (gpu_fault::device_lost()) surf_pool.invalidate_all();
+        if (gpu_fault::device_lost()) { surf_pool.invalidate_all(); pend_store.active = false; }
         if (!slotted || gpu_fault::device_lost()) {
             s0_cause = NW_BATCH_END;
             drain();   // (a lost device ends the loop early)
-        } else if (any_busy()) {
+        } else if (any_busy() || pend_store.active) {
             // Queued: what later parses and texture hashes must wait for.
             hz_mark_batch();
             if (batch_counts_zpass(draws)) zpass_pending = true;
@@ -3539,6 +3611,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         auto switch_slot = [&](uint32_t b) {
             if (zpass_pending) { ++slot_stats.drain_zpass; s0_cause = NW_ZPASS; drain(); zpass_pending = false; }
             s0_cause = NW_STATE_SLOT;
+            if (pend_store.active && pend_store.slot == b) flush_store();
             if (complete_to(slot_serial[b])) ++slot_stats.drain_slot_reuse;
             slot_sync.sync(b, cpu_parser.host_state());
             slot_sync.copy_ranges(state_slot, b, cpu_parser.refresh, cpu_parser.refresh_n);
@@ -3597,6 +3670,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // waits for that slot's last batch (and a pending occlusion
             // count), so the current slot is never in flight between renders.
             bool deferred = false;
+            if (pend_store.active) flush_store();
             if (defer && any_busy() && !gpu_fault::device_lost() && cpu_parser.host_state()) {
                 if (!hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted)) {
                     if (hz_marked && note_reads)

@@ -485,6 +485,7 @@ struct Nv2aVkRenderer {
         uint64_t batches = 0, overlapped = 0;   // batches parsed in slots / while a batch was on the GPU
         uint64_t drain_ram_write = 0, drain_ram_read = 0, drain_zpass = 0, texcache_hash_skips = 0,
                  drain_texcache_images = 0, drain_slot_reuse = 0;
+        uint64_t stores_postponed = 0, stores_chained = 0;   // PendingStore: postponed, then merged into the next
     } slot_stats;
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
@@ -1298,6 +1299,20 @@ private:
     bool make_pool_entry(uint32_t w, uint32_t h);
     void bind_surface_set(VkCommandBuffer cmd);
     bool load_resident = false;   // record_iteration: skip the load pass
+    // A CPU-known batch's store, postponed while the render's next batch may
+    // continue on the same resident entry (state slots only): that batch then
+    // takes the drawn rows over (rows_from_slot) and stores both; else the
+    // store is recorded before anything else of that batch, or at a drain,
+    // a reuse of its slot or the render's end.  Only formats a load rebuilds
+    // exactly (surface_color_exact): a postponed store writes what the two
+    // would have.
+    struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0; };
+    PendingStore pend_store;
+    uint32_t rows_from_slot = ~0u;   // record_iteration: a resident load's drawn rows from this slot, not empty
+    static bool surface_color_exact(uint32_t fmt);
+    // The store by rows of the batch in the slot whose set 0 is `set`.
+    void record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set, uint32_t rows);
+    void record_pending_store(VkCommandBuffer cmd);
     // The vertex pre-transform pass for a CPU-known range's draws; returns
     // whether it ran (else the range draws with the full vertex shader).
     bool record_vxf(VkCommandBuffer cmd, const DrawRange& range);
