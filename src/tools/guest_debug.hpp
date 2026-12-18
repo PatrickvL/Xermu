@@ -6,7 +6,8 @@
 //                           the stack and XERMU_BREAK_MEM, then run on.
 //   XERMU_BREAK_STACK=N     stack dwords logged per hit or store (default 8)
 //   XERMU_BREAK_MEM=A:L,..  memory logged per hit, L bytes (hex) from A:
-//                           a hex VA, or REG+O / REG-O (eax..edi, hex O)
+//                           a hex VA, or REG+O / REG-O (eax..edi, hex O);
+//                           *A: from the address in the dword at A
 //   XERMU_BREAK_LIMIT=N     hits logged per breakpoint (default 16); then
 //                           it is removed
 //   XERMU_WATCH=A:L,..      log stores into these ranges (hex): A a VA
@@ -55,7 +56,8 @@ public:
             MemSpec m;
             const size_t colon = t.find(':');
             m.len = colon == std::string::npos ? 16 : uint32_t(std::strtoul(t.c_str() + colon + 1, nullptr, 16));
-            const std::string a = t.substr(0, colon);
+            m.deref = !t.empty() && t[0] == '*';
+            const std::string a = t.substr(m.deref ? 1 : 0, colon == std::string::npos ? colon : colon - (m.deref ? 1 : 0));
             static const char* const names[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
             for (int r = 0; r < 8; ++r)
                 if (a.compare(0, 3, names[r]) == 0) m.reg = r;
@@ -118,7 +120,7 @@ public:
 
 private:
     struct Break { uint32_t eip; uint32_t hits; };
-    struct MemSpec { int reg = -1; uint32_t addr = 0, len = 16; };
+    struct MemSpec { int reg = -1; uint32_t addr = 0, len = 16; bool deref = false; };
     struct Watch { uint32_t addr, len; bool phys; uint32_t pa; };   // pa: of addr (or UNMAPPED, DROPPED)
     static constexpr uint32_t UNMAPPED = ~0u, DROPPED = ~1u;
     struct Pending { uint32_t pa, len; uint8_t old[8]; };
@@ -193,7 +195,8 @@ private:
             log_regs("break", c.gp);
             log_stack(exec, "break", c.gp[GP_ESP], d.stack_dwords_);
             for (const MemSpec& m : d.mem_) {
-                const uint32_t va = m.reg >= 0 ? c.gp[m.reg] + m.addr : m.addr;
+                uint32_t va = m.reg >= 0 ? c.gp[m.reg] + m.addr : m.addr;
+                if (m.deref && !peek(exec, va, 4, &va)) { std::fprintf(stderr, "[break]   mem *0x%08X: (unmapped)\n", va); continue; }
                 d.log_mem("mem", va, m.len);
             }
         }

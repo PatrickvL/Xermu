@@ -540,7 +540,7 @@ int capture_main(int argc, char** argv) {
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
             "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
-            "      XERMU_BREAK_MEM=A:L,.. memory too (A: VA or REG+O, e.g. esi+10:40)\n"
+            "      XERMU_BREAK_MEM=A:L,.. memory too (A: VA or REG+O, e.g. esi+10:40; *A: at the dword at A)\n"
             "    XERMU_WATCH=A:L,..  log stores into these ranges (A: VA, or pA for a PA),\n"
             "      with the storing EIP, registers, stack, old and new bytes; XERMU_WATCH_LIMIT=N (64)\n");
         return 2;
