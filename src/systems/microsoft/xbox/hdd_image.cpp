@@ -9,6 +9,7 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
+#  include <winioctl.h>
 #else
 #  include <cerrno>
 #  include <cstring>
@@ -64,6 +65,29 @@ bool HddImageFile::open(const std::string& path, std::string& err) {
     return true;
 }
 
+bool HddImageFile::create_sparse(const std::string& path, uint64_t size, std::string& err) {
+    const int wn = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+    std::wstring wpath(size_t(wn > 0 ? wn : 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, wpath.data(), wn);
+    HANDLE f = CreateFileW(wpath.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    if (f == INVALID_HANDLE_VALUE) {
+        err = path + ": cannot create it";
+        return false;
+    }
+    DWORD ret = 0;
+    DeviceIoControl(f, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &ret, nullptr);   // not sparse on FAT: still works
+    LARGE_INTEGER end;
+    end.QuadPart = LONGLONG(size);
+    const bool ok = SetFilePointerEx(f, end, nullptr, FILE_BEGIN) && SetEndOfFile(f);
+    CloseHandle(f);
+    if (!ok) {
+        err = path + ": cannot set its size";
+        DeleteFileW(wpath.c_str());
+    }
+    return ok;
+}
+
 void HddImageFile::close() {
     if (data_) {
         FlushViewOfFile(data_, 0);
@@ -101,6 +125,19 @@ bool HddImageFile::open(const std::string& path, std::string& err) {
     data_ = static_cast<uint8_t*>(p);
     size_ = uint64_t(st.st_size);
     return true;
+}
+
+bool HddImageFile::create_sparse(const std::string& path, uint64_t size, std::string& err) {
+    const int fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        err = path + ": " + strerror(errno);
+        return false;
+    }
+    const bool ok = ftruncate(fd, off_t(size)) == 0;
+    if (!ok) err = path + ": cannot set its size: " + strerror(errno);
+    ::close(fd);
+    if (!ok) ::unlink(path.c_str());
+    return ok;
 }
 
 void HddImageFile::close() {

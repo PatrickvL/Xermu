@@ -533,7 +533,9 @@ int capture_main(int argc, char** argv) {
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
             "  (removed at exit), so runs are reproducible; set XERMU_HDD_DIR to use a\n"
-            "  persistent one.  (xermu --headless uses the console's persistent disk.)\n");
+            "  persistent one.  (xermu --headless uses the console's persistent disk.)\n"
+            "  A BIOS boot without --hdd uses retail_disk.img in that directory, made\n"
+            "  on first boot; --hdd :memory: holds the disk in RAM.\n");
         return 2;
     }
     // XERMU_LOG=error|warning|info|debug|trace sets the core's log verbosity
@@ -614,8 +616,9 @@ int capture_main(int argc, char** argv) {
     }
     printf("[capture] ide timing: %s%s\n", systems::xbox::ide_timing_name(sys.hw->ide_timing),
            sys.hw->ide_timing != opt.ide_timing ? " (instant ignored: the network is on)" : "");
-    // The --hdd image, else a formatted hard disk: the retail layout for a
-    // retail kernel, the guest kernel's for the title's drives (E:, caches).
+    // The --hdd image, else a formatted hard disk: for a retail kernel the
+    // persistent retail disk in the hard disk directory (temporary per run
+    // unless XERMU_HDD_DIR is set), for the guest kernel its disk in RAM.
     systems::xbox::MachineHdd title_disk;
     if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, opt.hdd, lle, err)) {
         printf("[capture] hard disk image: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", err.c_str());

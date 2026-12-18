@@ -114,7 +114,7 @@ private:
 // clusters, the root directory at cluster 1), a FAT (16-bit entries under
 // 65525 clusters, else 32-bit; padded to 4 KiB) with the media entry and
 // the root's chain end, and an empty root directory.
-inline void fatx_format(XkernelDisk& disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
+inline void fatx_format(uint8_t* disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
     constexpr uint32_t CLUSTER = 16384, HEADER = 0x1000;
     const uint32_t superblock[4] = {0x58544146u /* 'FATX' */, volume_id, CLUSTER / 512, 1};
     memcpy(&disk[off], superblock, sizeof superblock);
@@ -149,30 +149,71 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
         put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
         put32(disk, e + 20, lba);
         put32(disk, e + 24, sectors[p]);
-        fatx_format(disk, (uint64_t)lba * 512, (uint64_t)sectors[p] * 512, 0x10000000u + p);
+        fatx_format(disk.data(), (uint64_t)lba * 512, (uint64_t)sectors[p] * 512, 0x10000000u + p);
         lba += sectors[p];
     }
     return disk;
 }
 
 // A retail-layout hard disk (hdd_layout.hpp) with its five partitions
-// freshly formatted, as a retail console's disk comes: what a retail
-// kernel boot (LLE) gets without a disk image.  Held in RAM like the disk
-// above; the guest's writes last until the machine stops.
-inline XkernelDisk retail_title_disk() {
-    XkernelDisk disk(retail_hdd_partition(0).length);
-    if (!disk.data()) return disk;
+// freshly formatted, as a retail console's disk comes, written into the
+// zeroed disk at `disk`.
+inline void retail_disk_format(uint8_t* disk) {
     for (int p = 1; p <= 5; ++p) {
         const HddPartition g = retail_hdd_partition(p);
         fatx_format(disk, g.start, g.length, 0x10000000u + uint32_t(p));
     }
+}
+
+// The --hdd value that asks for a disk held in RAM and dropped at exit (a
+// clean disk for each run, as tests want) instead of the persistent one.
+constexpr const char* HDD_IN_MEMORY = ":memory:";
+
+// The persistent disk of retail kernel boots: retail_disk.img in the
+// per-user hard disk directory (HleFs::default_hdd_dir, $XERMU_HDD_DIR
+// when set).
+inline std::string retail_disk_path() {
+    return vfs::u8str(vfs::u8path(xbe::HleFs::default_hdd_dir()) / "retail_disk.img");
+}
+
+// Creates the persistent disk at `path` when it does not exist: a sparse
+// file of the retail size, formatted through a mapping, so the host holds
+// only the pages formatting wrote.  It is made under a temporary name and
+// renamed when complete, so an interrupted creation is not reused.
+inline bool ensure_retail_disk(const std::string& path, std::string& err) {
+    std::error_code ec;
+    const std::filesystem::path fp = vfs::u8path(path);
+    if (std::filesystem::exists(fp, ec)) return true;
+    std::filesystem::create_directories(fp.parent_path(), ec);
+    const std::string tmp = path + ".new";
+    std::filesystem::remove(vfs::u8path(tmp), ec);
+    if (!HddImageFile::create_sparse(tmp, retail_hdd_partition(0).length, err)) return false;
+    {
+        HddImageFile f;
+        if (!f.open(tmp, err)) return false;
+        retail_disk_format(f.data());
+    }
+    std::filesystem::rename(vfs::u8path(tmp), fp, ec);
+    if (ec) {
+        err = path + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
+// A retail-layout disk held in RAM (HDD_IN_MEMORY); the guest's writes
+// last until the machine stops.
+inline XkernelDisk retail_title_disk() {
+    XkernelDisk disk(retail_hdd_partition(0).length);
+    if (disk.data()) retail_disk_format(disk.data());
     return disk;
 }
 
 // The machine's hard disk: the user's raw image file when one is given
-// (guest writes land in it), else a generated disk: the retail layout
-// for a retail kernel (`retail`), the guest kernel's otherwise.  Kept
-// until the machine stops.
+// (guest writes land in it).  Otherwise a retail kernel (`retail`) gets
+// the persistent disk (retail_disk_path), created on first use, and the
+// guest kernel a generated disk in RAM; HDD_IN_MEMORY gives either kind a
+// disk in RAM.  Kept until the machine stops.
 struct MachineHdd {
     XkernelDisk  generated;
     HddImageFile file;
@@ -181,14 +222,20 @@ inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_
                        std::string& err) {
     uint8_t* data = nullptr;
     uint64_t size = 0;
-    if (!image_path.empty()) {
+    const bool in_memory = image_path == HDD_IN_MEMORY;
+    std::string path = in_memory ? std::string() : image_path;
+    if (path.empty() && retail && !in_memory) {
+        path = retail_disk_path();
+        if (!ensure_retail_disk(path, err)) return false;
+    }
+    if (!path.empty()) {
         // A qcow2 image: imported once into a raw image next to it.
-        std::string path = image_path;
         if (vfs::extension(path) == ".qcow2") {
-            path = vfs::disk_import_path(image_path);
+            const std::string raw = vfs::disk_import_path(path);
             std::error_code ec;
-            if (!std::filesystem::exists(vfs::u8path(path), ec) && !vfs::qcow2_import(image_path, path, err))
+            if (!std::filesystem::exists(vfs::u8path(raw), ec) && !vfs::qcow2_import(path, raw, err))
                 return false;
+            path = raw;
         }
         if (!d.file.open(path, err)) return false;
         data = d.file.data();

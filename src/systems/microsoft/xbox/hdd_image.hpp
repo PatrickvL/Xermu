@@ -21,6 +21,10 @@ public:
     // Map `path` (a whole number of 512-byte sectors).  False with `err`
     // set when it cannot be opened or mapped.
     bool open(const std::string& path, std::string& err);
+    // Create `path` (which must not exist) as a sparse file of `size`
+    // zero bytes: the host allocates only what is written.  False with
+    // `err` set when it cannot be created.
+    static bool create_sparse(const std::string& path, uint64_t size, std::string& err);
     void close();
     uint8_t* data() const { return data_; }
     uint64_t size() const { return size_; }

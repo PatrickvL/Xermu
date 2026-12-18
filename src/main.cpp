@@ -14,7 +14,10 @@
 //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] [--rc4-key <key.bin>] LLE BIOS boot
 //   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
 //   --hdd <disk.img>  (BIOS and guest-kernel boots) a raw hard-disk image as
-//                     the hard disk, written in place; a .qcow2 is imported first
+//                     the hard disk, written in place; a .qcow2 is imported first.
+//                     Without it a BIOS boot uses the persistent retail_disk.img in
+//                     the hard disk directory (made on first boot); --hdd :memory:
+//                     gives a disk in RAM, dropped at exit
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
 //   xermu --vulkan-info                          Vulkan library and devices, then quit
 //   xermu --import-hdd <disk.qcow2> [<disk.img>] import a qcow2 into a sparse raw image, then quit
@@ -1252,8 +1255,8 @@ struct App {
     // Stop the title and drop the emulated machine (back to the library);
     // a relaunch goes on recording.
     // The machine's hard disk (systems::xbox::attach_hdd): cfg.hdd_path, else
-    // a generated disk (the retail layout when `retail`).  False, logged, when the image
-    // cannot be used.
+    // the persistent retail disk when `retail`, the generated guest-kernel disk
+    // otherwise.  False, logged, when the image cannot be used.
     template <typename Log>
     bool attach_hdd(const systems::xbox::BootConfig& cfg, bool retail, Log&& log_fn) {
         std::string err;

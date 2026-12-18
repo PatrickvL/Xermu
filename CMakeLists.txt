@@ -1615,6 +1615,13 @@ if(NOT XERMU_BUILD_KERNEL STREQUAL "OFF")
     endif()
 endif()
 
+# Test: the persistent hard disk of retail kernel boots
+add_executable(test_retail_disk src/tests/test_retail_disk.cpp)
+target_include_directories(test_retail_disk PRIVATE src src/cpu)
+target_link_libraries(test_retail_disk PRIVATE xermu_cpu)
+xermu_warnings(test_retail_disk)
+add_test(NAME retail_disk COMMAND test_retail_disk)
+
 add_executable(test_xkernel_boot src/tests/test_xkernel_boot.cpp)
 target_include_directories(test_xkernel_boot PRIVATE src src/cpu)
 target_link_libraries(test_xkernel_boot PRIVATE xermu_cpu)
