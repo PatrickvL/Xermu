@@ -530,9 +530,27 @@ round 4/5 pages are byte-identical on both).
     clip 150, T1c/T3c read 6466 (6467 at s1), T2c 44202 (44201 at s7) and
     T4c 31938.
 
-  *Xermu:* every X-plane row reads the SFT values. B flags ZS0 0x144. The
-  Subpixel rows flag nothing. RoofSplit clip 0 reads 6466 / 30999, and T4c
-  reads 30999. Not changed: no rule found that separates SFT from B.
+  *Xermu (before):* every X-plane row read the SFT values; RoofSplit clip 0
+  read 6466 / 30999 and T4c 30999.
+  - The values are 65536 (w(x - ½) - w(x + ½)) at absolute centres. FTS,
+    TSF, C and B take x 163, STF and FST x 2 floor(R / 2) + 1. RoofSplit
+    reads row 2 for T1 (6510), row 0 for T1c (6466), row 326 for T2 and T4
+    (31938) and row 366 for T2c (44202).
+  - Of two top vertices, the one the winding leaves the top edge from
+    picks the end: left for the SFT winding, right for STF.
+  - The scale goes with the vertex order, not the plane. SFT and TFS are
+    the only rows whose first and third vertex share w. SFT reads 1 -
+    5384/65536 of the left-end value, TFS 1 + 5384/65536 of the right-end
+    value (17079 16938). The scale's origin is not known.
+  - The first row of centres is ceil(top - 0.5), not floor: T2's clipped
+    top 324.4 gives row 4 · 81 + 2. A window clip edge at column 0 does not
+    count as a cut (T1 row 2). A cut by a window clip edge c > 0 takes
+    row 2 floor(s / 2) with column 2 floor(c / 2) (T1c row 0).
+
+  *Xermu (this change):* OffsetSetup_Shape matches every value (B +1).
+  The Subpixel values are within 3. RoofSplit reads 6510 / 31936, and T2c
+  44201. Still open: ZS0 0x144 below S in Subpixel k 0, 3, 5 (Xermu: none)
+  and B's ZS0 0x144 (hardware 0x145).
 - **Long immediate primitives.** *Hardware* (High_vertex_count
   LongPrimitives-*): a strip, fan or line loop of more than 65536 vertices
   is drawn whole. *Xermu:* inlinearrays and inlineelements are ok.
@@ -542,17 +560,29 @@ round 4/5 pages are byte-identical on both).
 - **VS point size with point params.** *Hardware* (Point_size
   VSPointSize_Clamp): oPts 3, 31, 33 and 63 draw 4, 32, 34 and 64 wide
   centred on a pixel corner, and 3, 31, 33 and 63 wide centred on a pixel
-  centre. 62.5 draws 62 / 63, and 64 and 100 draw 64 / 63. *Xermu:* n x n
-  on corners and 64 for 64 / 100 on centres (BAD 192). Not changed.
+  centre. 62.5 draws 62 / 63, and 64 and 100 draw 64 / 63. That is oPts +
+  1/16, capped at 63.9375. *Xermu:* BAD 192 → 0 px.
 - **Fixed-function point size precision.** *Hardware* (PointParams_FF,
   mean width over 16 sub-pixel phases):
   - 16, 8, 4, 10, 14 and 6 read 1/16 less.
   - 18 reads 18.0625.
   - The clamped sizes read 63.5625 and 63.9375.
 
-  *Xermu:* the exact sizes and 63.875 (BAD 146). Not changed.
-- **Not yet compared in detail** (BAD on main): Blend_16bit_Dither_R5G6B5 /
-  _X1R5G5B5 (96 / 64), AlphaRampPlacement (68), PremultBeta4Channels (194).
+  Every row fits this model: the attenuation goes to the multiple of 1/128
+  below it, then times the range plus the min size. That is clamped to
+  [min, min + range]. Add 1/16 when the range is not 0, and cap at 63.9375.
+  Range 0 with min 8 reads 8.0000. *Xermu:* BAD 146 → 0 px. The model is
+  fitted, not derived.
+- **16-bit blit dither.** *Hardware* (Blend_16bit_Dither_R5G6B5 /
+  _X1R5G5B5): the 4 x 4 tiles are the 3D dither table read one row down,
+  except for 1 and 5 eighths, which take it three rows down. *Xermu:* 96 /
+  64 → 0 / 0 px (Op_BLENDAND and Op_*PRE matched both rows already).
+- **BLEND_AND_PREMULT destination weight.** *Hardware*
+  (PremultBeta4Channels): each channel adds the source times its beta4
+  byte to the destination times 1 - beta4's alpha, saturating at FF.
+  *Xermu:* 194 → 0 px. The 16-bit formats take the same weight; that path
+  is untested with unequal beta4 bytes.
+- **Not yet compared in detail** (BAD on main): AlphaRampPlacement (68).
   Color_zeta_overlap ZetaIntoColor / ColorIntoZeta_ZB print
   "Nondeterministic". AnisoTaps-1/2/4/8, DXT1_GreenTopEnd,
   QuantizationPoint and PerspectiveOff_W are ok.
