@@ -146,6 +146,7 @@ inline uvec4 max(uvec4 a, uvec4 b) { return uvec4(max(a.x, b.x), max(a.y, b.y), 
 inline int abs(int a) { return a < 0 ? int(0u - uint(a)) : a; }
 inline float abs(float a) { return std::fabs(a); }
 inline float floor(float a) { return std::floor(a); }
+inline float ceil(float a) { return std::ceil(a); }
 inline float exp2(float a) { return std::exp2(a); }
 inline float log2(float a) { return std::log2(a); }
 inline float inversesqrt(float a) { return 1.0f / std::sqrt(a); }

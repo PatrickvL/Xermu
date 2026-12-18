@@ -476,14 +476,20 @@ vec4 transform_vertex(uint draw, uint s) {
 }
 
 
-// Point size in pixels, as xemu.  Without SET_POINT_PARAMS_ENABLE it is
+// Point size in pixels.  Without SET_POINT_PARAMS_ENABLE it is
 // SET_POINT_SIZE (6.3) for vertex programs too (oPts is ignored; the parser
 // drops values above 0x1FF and those sent inside BEGIN/END).  With it, a
-// vertex program's oPts.x, or the fixed function's distance attenuation of
-// SET_POINT_PARAMS (a, b, c, size range, -, -, scale bias, min size)
-// clamped to [min(p7, 63.875), min(p3 + min, 63.875)].
+// vertex program's oPts.x + 1/16, or the fixed function's distance
+// attenuation of SET_POINT_PARAMS (a, b, c, size range, -, -, scale bias,
+// min size): the attenuation taken to the multiple of 1/128 below it, times
+// the range, plus the min size, clamped to [min, min + range], + 1/16 when
+// the range is not 0; both capped at 63.9375 (hardware: Point_size
+// VSPointSize_Clamp, every PointParams_FF row; fitted, not derived).  With
+// SET_POINT_SMOOTH_ENABLE no 1/16 is added (Point_params
+// PointParamsOn_SmoothOn_*_FF).
 float point_size(bool program) {
     float size;
+    float sixteenth = vs_read(NV097_SET_POINT_SMOOTH_ENABLE) == 0u ? 1.0f / 16.0f : 0.0f;
     if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
         size = float(NV_GET(vs_read(NV097_SET_POINT_SIZE), NV097_SET_POINT_SIZE_V)) / 8.0f;
         // A vertex program's 63.0 and up draw 64 pixels wide (ZPass_pixel_count
@@ -491,7 +497,7 @@ float point_size(bool program) {
         // draws n x n; 0x01FF 63.875 also 64).
         size = program ? (size <= 0.0f ? 1.0f : size >= 63.0f ? 64.0f : size) : max(size, 1.0f);
     } else if (program) {
-        size = clamp(o_regs[6].x, 1.0, 64.0);
+        size = min(max(o_regs[6].x, 1.0f) + sixteenth, 63.9375f);
     } else {
         // The distance is r² · RSQ(r²) and the size RSQ of the MAC's sum
         // (hardware, Point_params Detailed_FF: the host's square roots draw
@@ -501,10 +507,10 @@ float point_size(bool program) {
         float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
         float range = pg_float(NV097_SET_POINT_PARAMS + 12u);
         float min_size = pg_float(NV097_SET_POINT_PARAMS + 28u);
-        float lo = min(min_size, 63.875), hi = min(range + lo, 63.875);
         size = hw_add1(hw_rsq1(hw_sum(vec4(a, hw_mul1(b, d), hw_mul1(c, r2), 0.0f))), pg_float(NV097_SET_POINT_PARAMS + 24u));
-        size = hw_mad1(size, range, min_size);
-        size = bits_isnan(size) ? lo : clamp(size, lo, hi);
+        size = hw_mad1(ceil(size * 128.0f) / 128.0f - 1.0f / 128.0f, range, min_size);
+        size = bits_isnan(size) ? min_size : clamp(size, min_size, min_size + range);
+        size = min(size + (range != 0.0f ? sixteenth : 0.0f), 63.9375f);
     }
     return size;
 }
