@@ -190,6 +190,20 @@ static void test_directory_enumeration(HleFs& fs) {
     CHECK(fs.next_dir_entry(*d, "*", true, name, st) && name == "cache000.map");   // restart
     fs.close(h);
 
+    // Case-insensitive name order: "XboxLive" before "XGame" (byte order would
+    // put 'G' before 'b'), "Z_" after "ZZ" (upper-case comparison).
+    fs.create_link("\\??\\Y:", "\\Device\\Harddisk0\\Partition3");
+    for (const char* n : { "Y:\\XGame.int", "Y:\\XboxLive.int", "Y:\\Z_.int", "Y:\\ZZ.int" }) {
+        CHECK(fs.create(n, 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+        fs.close(h);
+    }
+    CHECK(fs.create("Y:\\", 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+    d = fs.get(h);
+    std::string order;
+    for (bool first = true; d && fs.next_dir_entry(*d, "*.int", first, name, st); first = false) order += name + " ";
+    CHECK(order == "XboxLive.int XGame.int ZZ.int Z_.int ");
+    fs.close(h);
+
     CHECK(HleFs::wildcard_match("*.*", "anything"));
     CHECK(HleFs::wildcard_match("cache0??.map", "CACHE012.MAP"));
     CHECK(!HleFs::wildcard_match("cache0??.map", "cache0123.map"));
