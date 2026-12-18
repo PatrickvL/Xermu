@@ -858,16 +858,17 @@ public:
         move_keys(created_order_, from, to);
     }
     static void move_keys(std::unordered_map<std::string, uint64_t>& map, const std::string& from, const std::string& to) {
+        // Inserted after the walk: an insertion may rehash and end it.
+        std::vector<std::pair<std::string, uint64_t>> moved;
         for (auto it = map.begin(); it != map.end(); ) {
             const std::string& k = it->first;
             const bool under = k.size() > from.size() && k.compare(0, from.size(), from) == 0 &&
                                (k[from.size()] == '/' || k[from.size()] == '\\');
             if (k != from && !under) { ++it; continue; }
-            const uint64_t t = it->second;
-            const std::string moved = to.empty() ? std::string() : to + k.substr(from.size());
+            if (!to.empty()) moved.emplace_back(to + k.substr(from.size()), it->second);
             it = map.erase(it);
-            if (!moved.empty()) map[moved] = t;
         }
+        for (auto& [k, t] : moved) map[k] = t;
     }
     void stamp(const std::string& host) {
         if (!guest_now || host.empty()) return;
