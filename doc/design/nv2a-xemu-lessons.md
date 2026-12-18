@@ -471,6 +471,92 @@ disc against the published goldens.
   is not deterministic. No test can settle what a title would see, and no
   title is known to do it.
 
+### Rounds 3-5 (nxdk_pgraph_tests #427-#443, hardware results 2026-12-17)
+
+Round 3 has goldens (nxdk_pgraph_tests_golden_results e656559). Rounds 4/5
+are recorded in the pages' merged `@tc` notes and PR comments; their
+goldens are pending. "Xermu" is main 40648c55, CPU and GPU parser (the
+round 4/5 pages are byte-identical on both).
+
+- **Projective divide s / q.** *Hardware* (Texture_projective_2D
+  ExplicitQ_UnitRatio): c = q reads just below 1 except for a power-of-two
+  q; 3EEDB6DB needs c = q + 2 ulps. Around whole ratios the hardware reads
+  N from 1.02 ulps past N (q 3C64703D, N -31) but only from 3.9-4.4 ulps
+  (q BD89FF6B, 3D649DCC, BC981F1E). *Xermu:* 5 → 2 mismatching cells. The
+  divide is s times the vertex unit's RCP (hw_rcp1), rounded toward zero.
+  The rows N ±31 at +1.02 ulps are still wrong: the model reads them before
+  N. The q-gradient row (hardware MM up to k = 3, Xermu up to k = 1) is
+  also still wrong.
+- **Two-sided lighting side.** *Hardware* (Lighting_Two_Sided VertexSide):
+  the side comes from the triangle's winding, not per vertex. Back lighting
+  uses -N and -N.H. A side gets specular only where its own N.L and N.H
+  are both > 0. *Xermu:* matches every readout except the specular at
+  N.H 0.6: 0x5E against the hardware's 0x5D. That value is 93.5 / 255,
+  exactly on the rounding tie.
+- **Huge z vertex.** *Hardware* (Depth_Clamp huge_z_vertex): a clamped depth
+  is reproduced exactly by a second clamped pass (equal# 1024 in every cell;
+  equalZ 040094 800000 x5). *Xermu:* matches every readout.
+- **Fog factor curves.** *Hardware* (Fog_eye_space_W FactorCurves, partial
+  lists in the `@tc`):
+  - LINEAR steps first at k 10 and reads 0 from k 2033.
+  - EXP2 steps first at k 33 and reads 1 from k 1953.
+  - EXP never reads 0. Its last steps sit on a coarse grid: k 1377, 1441,
+    1505, 1569, 1697, and 1 from k 1889.
+
+  *Xermu:* LINEAR first at k 9 and 0 from k 2032. EXP2 first at k 39 and 1
+  from k 1971. EXP reads 0 at k 2047. Not changed: the full per-k lists
+  come with the golden image.
+- **Tiny w interpolation.** *Hardware* (W_param tiny_w_readout):
+  - The texture rows c and -16u match Xermu.
+  - +1u reads 2048 from k 28 (Xermu from k 32).
+  - -1u reads 2048 from k 28 (Xermu 2047 at k 28-40).
+  - rgb reads 08CF 01FB 01FE x4 00FF x3 (Xermu 07CF 01FB 00FF x7).
+  - ramp reads 90CF 81FB 80FE x4 80FF x3 (Xermu 91CF 81FB 80FF x7).
+
+  Not changed.
+- **W-buffer polygon offset.** *Hardware* (W_buffering OffsetSetup_*):
+  - The offset depends on the vertex order.
+  - The X-plane rows read 65536 · w² · d(1/w)/dx at an absolute x.
+    FTS, TSF, C, B, and H/R in y, take x 163.0 (y 3.0) for every shift p.
+    That is Xermu's 4 floor(L / 4) + 2 column rule without the
+    60152/65536 scale.
+  - SFT reads exactly 60152/65536 of that (403283 421475 440927 461755).
+  - The reversed windings STF and FST take the right-end rule, x =
+    2 floor(R / 2) + 1 (15782 15652 15782 15652). TFS reads 17079 16938,
+    about 10 px left of that.
+  - Sub-pixel shifts change nothing beyond ±3. ZS0 reads 0x144 one row
+    below S in Subpixel rows k 0, 3 and 5.
+  - RoofSplit: with clip left 0, T1/T3 read 6510 and T2/T4 31938. With
+    clip 150, T1c/T3c read 6466 (6467 at s1), T2c 44202 (44201 at s7) and
+    T4c 31938.
+
+  *Xermu:* every X-plane row reads the SFT values. B flags ZS0 0x144. The
+  Subpixel rows flag nothing. RoofSplit clip 0 reads 6466 / 30999, and T4c
+  reads 30999. Not changed: no rule found that separates SFT from B.
+- **Long immediate primitives.** *Hardware* (High_vertex_count
+  LongPrimitives-*): a strip, fan or line loop of more than 65536 vertices
+  is drawn whole. *Xermu:* inlinearrays and inlineelements are ok.
+  inlinebuffers goes BAD (143413) → ok: an immediate strip or fan now goes
+  on from its last vertices when the records run out. The line loop is
+  still cut at the end of the records: thin lines, under the BAD rule.
+- **VS point size with point params.** *Hardware* (Point_size
+  VSPointSize_Clamp): oPts 3, 31, 33 and 63 draw 4, 32, 34 and 64 wide
+  centred on a pixel corner, and 3, 31, 33 and 63 wide centred on a pixel
+  centre. 62.5 draws 62 / 63, and 64 and 100 draw 64 / 63. *Xermu:* n x n
+  on corners and 64 for 64 / 100 on centres (BAD 192). Not changed.
+- **Fixed-function point size precision.** *Hardware* (PointParams_FF,
+  mean width over 16 sub-pixel phases):
+  - 16, 8, 4, 10, 14 and 6 read 1/16 less.
+  - 18 reads 18.0625.
+  - The clamped sizes read 63.5625 and 63.9375.
+
+  *Xermu:* the exact sizes and 63.875 (BAD 146). Not changed.
+- **Not yet compared in detail** (BAD on main): Blend_16bit_Dither_R5G6B5 /
+  _X1R5G5B5 (96 / 64), AlphaRampPlacement (68), PremultBeta4Channels (194).
+  Color_zeta_overlap ZetaIntoColor / ColorIntoZeta_ZB print
+  "Nondeterministic". AnisoTaps-1/2/4/8, DXT1_GreenTopEnd,
+  QuantizationPoint and PerspectiveOff_W are ok.
+
 ### Emusyne hardware probe (Emusyne hardware research, raddad772, CC-BY-4.0)
 
 Console reference: github.com/raddad772/emusyne-hw-research, xbox/reference
