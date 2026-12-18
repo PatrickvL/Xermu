@@ -13,11 +13,14 @@
 //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
 //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] [--rc4-key <key.bin>] LLE BIOS boot
 //   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
-//   --hdd <disk.img>  (BIOS and guest-kernel boots) a raw hard-disk image as
-//                     the hard disk, written in place; a .qcow2 is imported first.
-//                     Without it a BIOS boot uses the persistent retail_disk.img in
-//                     the hard disk directory (made on first boot); --hdd :memory:
-//                     gives a disk in RAM, dropped at exit
+//   --hdd <disk>      (BIOS and guest-kernel boots) a raw or qcow2 hard-disk image
+//                     as the hard disk, written in place.  Without it a BIOS boot
+//                     uses the persistent retail_disk.qcow2 in the hard disk
+//                     directory (made on first boot; an older retail_disk.img stays
+//                     in use while there is no qcow2); --hdd :memory: gives a disk
+//                     in RAM, dropped at exit
+//   --hdd-format qcow2|raw  the persistent disk's format (raw: retail_disk.img)
+//   --hdd-dir <dir>   the hard disk directory (HLE C:, E: ... folders, persistent disks)
 //   --dashboard <path>  (repeatable) a folder or archive with dashboards; a hard
 //                     disk without one gets the chosen (else the highest) version
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
@@ -977,6 +980,7 @@ struct App {
     bool                   rec_set_boot_time = false;   // XERMU_BOOT_TIME is ours (a recording's)
     bool record_wanted() const { return record_env ? record_env_value != "0" : settings.record_input; }
     bool                   network_env = false;       // XERMU_NET set: it decides
+    std::string            hdd_format_cli, hdd_dir_cli;   // --hdd-format, --hdd-dir: they decide
     bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
     uint32_t               title_update_blocks_seen = 0;   // HleFs refusals told about
     frontend::TitleWatch   title_watch;               // a title that shows nothing (watch_title)
@@ -1262,7 +1266,7 @@ struct App {
     template <typename Log>
     bool attach_hdd(const systems::xbox::BootConfig& cfg, bool retail, Log&& log_fn) {
         std::string err;
-        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, retail, err)) {
+        if (systems::xbox::attach_hdd(sys, title_disk, cfg, retail, err)) {
             if (const std::string m = systems::xbox::provide_hdd_dashboard(sys, cfg); !m.empty()) log_fn(m.c_str());
             return true;
         }
@@ -1484,7 +1488,8 @@ struct App {
         pusher_sync = systems::xbox::PusherSync();
         if (g_audio_sink) g_audio_sink->reset();
         sys = systems::xbox::XboxSystem();
-        title_disk.file.close();   // after the machine that read it
+        title_disk.disk.reset();   // after the machine that read it
+        title_disk.file.close();
         title_disk.generated = systems::xbox::XkernelDisk();
         nbox = std::make_unique<systems::xbox::NboxkrnlState>();
         boot_mode = systems::xbox::BootMode::None;
@@ -1516,6 +1521,8 @@ struct App {
                                                              : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
         if (cfg.hdd_path.empty()) cfg.hdd_path = settings.hdd_image;   // --hdd wins
+        cfg.hdd_raw = hdd_format_cli.empty() ? settings.hdd_raw : hdd_format_cli == "raw";
+        cfg.hdd_dir = hdd_dir_cli.empty() ? settings.hdd_dir : hdd_dir_cli;
         if (cfg.dashboards.empty()) {   // --dashboard wins
             cfg.dashboards = settings.dashboards;
             cfg.dashboard_choice = settings.dashboard;
@@ -3049,7 +3056,7 @@ int main(int argc, char** argv) {
     //   --log-level off|error|warning|info|debug     overrides [log] level
     //   --log-file <path>                            overrides [log] file
     //   --debug, --log-console                       log to the console as well
-    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_hdd, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_hdd, cli_hdd_format, cli_hdd_dir, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     std::string cli_ui_script;
     std::vector<std::string> cli_dashboards;   // --dashboard, repeated: dashboard sources
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
@@ -3072,6 +3079,8 @@ int main(int argc, char** argv) {
         else if (flag == "--rc4-key" && i + 1 < argc) cli_rc4_key = value();
         else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
         else if (flag == "--hdd" && i + 1 < argc) cli_hdd = value();
+        else if (flag == "--hdd-format" && i + 1 < argc) cli_hdd_format = value();
+        else if (flag == "--hdd-dir" && i + 1 < argc) cli_hdd_dir = value();
         else if (flag == "--dashboard" && i + 1 < argc) cli_dashboards.push_back(value());
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
         else if (flag == "--log-level" && i + 1 < argc) log_cli.level = value();
@@ -3156,6 +3165,8 @@ int main(int argc, char** argv) {
     }
     app.ui.record_input_env = app.record_env;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
+    app.hdd_format_cli = cli_hdd_format;
+    app.hdd_dir_cli = cli_hdd_dir;
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
     if (app.network_env) app.ui.network_env_value = SDL_getenv("XERMU_NET");
     if (app.title_updates_env) app.ui.title_updates_env_value = SDL_getenv("XERMU_TITLE_UPDATES");

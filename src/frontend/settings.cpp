@@ -102,6 +102,8 @@ std::string settings_to_text(const Settings& s) {
     o << "language = " << s.language << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "hdd = " << s.hdd_image << "\n";
+    o << "hdd_format = " << (s.hdd_raw ? "raw" : "qcow2") << "\n";
+    o << "hdd_dir = " << s.hdd_dir << "\n";
     o << "# dashboard_source: a folder or archive with dashboards (repeated, in order); dashboard: the chosen xboxdash.xbe\n";
     for (const auto& d : s.dashboards) o << "dashboard_source = " << d << "\n";
     o << "dashboard = " << s.dashboard << "\n";
@@ -241,6 +243,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "dvd") s.dvd_path = std::string(v);
             else if (key == "hdd") s.hdd_image = std::string(v);
+            else if (key == "hdd_format") {
+                if (v == "qcow2" || v == "raw") s.hdd_raw = v == "raw";
+                else good = false;
+            }
+            else if (key == "hdd_dir") s.hdd_dir = std::string(v);
             else if (key == "dashboard_source") { if (!v.empty()) s.dashboards.emplace_back(v); }
             else if (key == "dashboard") s.dashboard = std::string(v);
             else if (key == "use_found_bios_files") good = parse_bool(v, s.use_found_bios_files);

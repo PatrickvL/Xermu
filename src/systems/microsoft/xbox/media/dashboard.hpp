@@ -56,20 +56,22 @@ std::vector<FoundDashboard> find_dashboards(const std::vector<std::string>& sour
 int pick_dashboard(const std::vector<FoundDashboard>& found, const std::string& choice, uint32_t title_id);
 
 // Installs the dashboard `xbe` (its folder's files and folders, debugger
-// databases left out) in the root of a FATX volume (`part`, `bytes`) or of
+// databases left out) in the root of a FATX volume (`bytes` at `base` of
+// `disk`) or of
 // the host folder `dir`, streamed, the XBE last.  Files already there
 // stay (on the host: unless their size differs, a copy cut short).  False
 // with `err` on what cannot be read or written.
-bool install_dashboard(const std::string& xbe, uint8_t* part, uint64_t bytes, std::string& err);
+bool install_dashboard(const std::string& xbe, vfs::BlockDisk& disk, uint64_t base, uint64_t bytes,
+                       std::string& err);
 bool install_dashboard(const std::string& xbe, const std::string& dir, std::string& err);
 
 // A system partition without xboxdash.xbe gets the dashboard
 // pick_dashboard chooses among those in `sources`: the system partition
-// of the disk image `disk` (retail layout, or a generated disk's partition
+// of the disk `disk` (retail layout, or a generated disk's partition
 // table), or the host folder `dir` (the HLE's C:).  Returns a line for the
 // log, "" when it has one already.
 std::string provide_dashboard(const std::vector<std::string>& sources, const std::string& choice,
-                              uint32_t title_id, uint8_t* disk, uint64_t size);
+                              uint32_t title_id, vfs::BlockDisk& disk);
 std::string provide_dashboard(const std::vector<std::string>& sources, const std::string& choice,
                               uint32_t title_id, const std::string& dir);
 

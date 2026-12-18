@@ -74,9 +74,12 @@ struct BootConfig {
     // LLE boots (BIOS, guest kernel), read through ATAPI.  HLE ignores it
     // and keeps its host-folder D:.
     std::string dvd_path;
-    // Raw hard-disk image for the LLE boots (BIOS, guest kernel), mapped
-    // and written in place (attach_hdd).  Empty: the boot mode's default.
+    // Hard-disk image for the LLE boots (BIOS, guest kernel), raw or qcow2,
+    // written in place (attach_hdd).  Empty: the boot mode's default;
+    // HDD_IN_MEMORY: a disk in RAM.  hdd_raw: a retail kernel's persistent
+    // disk is retail_disk.img (raw) instead of retail_disk.qcow2.
     std::string hdd_path;
+    bool hdd_raw = false;
     // Dashboards (media/dashboard.hpp): their sources (folders, archives)
     // and the chosen xboxdash.xbe ("" = the highest version found).
     std::vector<std::string> dashboards;

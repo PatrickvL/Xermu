@@ -116,19 +116,21 @@ private:
 // A fresh FATX volume of `bytes` at `off`: the superblock (16 KiB
 // clusters, the root directory at cluster 1), a FAT (16-bit entries under
 // 65525 clusters, else 32-bit; padded to 4 KiB) with the media entry and
-// the root's chain end, and an empty root directory.
-inline void fatx_format(uint8_t* disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
+// the root's chain end, and an empty root directory, written to a zeroed
+// disk (only these bytes).
+inline bool fatx_format(vfs::BlockDisk& disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
     constexpr uint32_t CLUSTER = 16384, HEADER = 0x1000;
     const uint32_t superblock[4] = {0x58544146u /* 'FATX' */, volume_id, CLUSTER / 512, 1};
-    memcpy(&disk[off], superblock, sizeof superblock);
     const uint64_t clusters = (bytes - HEADER) / CLUSTER;
     const bool fat32 = clusters >= 65525;
     const uint64_t fat_bytes = (clusters * (fat32 ? 4 : 2) + 0xFFF) & ~0xFFFull;
     const uint32_t fat32_head[2] = {0xFFFFFFF8u, 0xFFFFFFFFu};
     const uint16_t fat16_head[2] = {0xFFF8, 0xFFFF};
-    if (fat32) memcpy(&disk[off + HEADER], fat32_head, sizeof fat32_head);
-    else memcpy(&disk[off + HEADER], fat16_head, sizeof fat16_head);
-    memset(&disk[off + HEADER + fat_bytes], 0xFF, CLUSTER);
+    const std::vector<uint8_t> root(CLUSTER, 0xFF);
+    return disk.write(off, superblock, sizeof superblock) &&
+           (fat32 ? disk.write(off + HEADER, fat32_head, sizeof fat32_head)
+                  : disk.write(off + HEADER, fat16_head, sizeof fat16_head)) &&
+           disk.write(off + HEADER + fat_bytes, root.data(), root.size());
 }
 
 inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
@@ -143,6 +145,7 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
     for (uint32_t s : sectors) total += s;
     XkernelDisk disk(total * 512);
     if (!disk.data()) return disk;
+    vfs::MemDisk md(disk.data(), disk.size());
     memcpy(&disk[0], "****PARTINFO****", 16);
     const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
                                 "XBOX GAME SWAP 3"};
@@ -153,37 +156,45 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
         put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
         put32(disk, e + 20, lba);
         put32(disk, e + 24, sectors[p]);
-        fatx_format(disk.data(), (uint64_t)lba * 512, (uint64_t)sectors[p] * 512, 0x10000000u + p);
+        fatx_format(md, (uint64_t)lba * 512, (uint64_t)sectors[p] * 512, 0x10000000u + p);
         lba += sectors[p];
     }
     return disk;
 }
 
 // A retail-layout hard disk (hdd_layout.hpp) with its five partitions
-// freshly formatted, as a retail console's disk comes, written into the
-// zeroed disk at `disk`.
-inline void retail_disk_format(uint8_t* disk) {
+// freshly formatted, as a retail console's disk comes, written to the
+// zeroed disk `disk`.
+inline bool retail_disk_format(vfs::BlockDisk& disk) {
+    bool ok = true;
     for (int p = 1; p <= 5; ++p) {
         const HddPartition g = retail_hdd_partition(p);
-        fatx_format(disk, g.start, g.length, 0x10000000u + uint32_t(p));
+        ok = fatx_format(disk, g.start, g.length, 0x10000000u + uint32_t(p)) && ok;
     }
+    return ok;
 }
 
 // The --hdd value that asks for a disk held in RAM and dropped at exit (a
 // clean disk for each run, as tests want) instead of the persistent one.
 constexpr const char* HDD_IN_MEMORY = ":memory:";
 
-// The persistent disk of retail kernel boots: retail_disk.img in the
-// per-user hard disk directory (HleFs::default_hdd_dir, $XERMU_HDD_DIR
-// when set).
-inline std::string retail_disk_path() {
-    return vfs::u8str(vfs::u8path(xbe::HleFs::default_hdd_dir()) / "retail_disk.img");
+// The persistent disk of retail kernel boots in the hard disk directory
+// `dir` ("" = HleFs::default_hdd_dir, $XERMU_HDD_DIR when set):
+// retail_disk.qcow2, or retail_disk.img (raw, `raw`).  Without `raw`, a
+// retail_disk.img made before qcow2 was the default stays in use while
+// there is no retail_disk.qcow2.
+inline std::string retail_disk_path(bool raw, const std::string& dir = {}) {
+    const std::filesystem::path d = vfs::u8path(dir.empty() ? xbe::HleFs::default_hdd_dir() : dir);
+    const std::filesystem::path img = d / "retail_disk.img", q = d / "retail_disk.qcow2";
+    std::error_code ec;
+    return vfs::u8str(raw || (!std::filesystem::exists(q, ec) && std::filesystem::exists(img, ec)) ? img : q);
 }
 
-// Creates the persistent disk at `path` when it does not exist: a sparse
-// file of the retail size, formatted through a mapping, so the host holds
-// only the pages formatting wrote.  It is made under a temporary name and
-// renamed when complete, so an interrupted creation is not reused.
+// Creates the persistent disk at `path` when it does not exist, formatted:
+// a qcow2 image (".qcow2": it holds only what was written) or a sparse raw
+// file of the retail size, formatted through a mapping.  It is made under
+// a temporary name and renamed when complete, so an interrupted creation
+// is not reused.
 inline bool ensure_retail_disk(const std::string& path, std::string& err) {
     std::error_code ec;
     const std::filesystem::path fp = vfs::u8path(path);
@@ -191,11 +202,22 @@ inline bool ensure_retail_disk(const std::string& path, std::string& err) {
     std::filesystem::create_directories(fp.parent_path(), ec);
     const std::string tmp = path + ".new";
     std::filesystem::remove(vfs::u8path(tmp), ec);
-    if (!HddImageFile::create_sparse(tmp, retail_hdd_partition(0).length, err)) return false;
-    {
+    const uint64_t size = retail_hdd_partition(0).length;
+    bool ok;
+    if (vfs::extension(path) == ".qcow2") {
+        if (!vfs::create_qcow2(tmp, size, err)) return false;
+        const auto disk = vfs::open_qcow2_disk(tmp, err);
+        ok = disk && retail_disk_format(*disk) && disk->flush();
+    } else {
+        if (!HddImageFile::create_sparse(tmp, size, err)) return false;
         HddImageFile f;
         if (!f.open(tmp, err)) return false;
-        retail_disk_format(f.data());
+        vfs::MemDisk md(f.data(), f.size());
+        ok = retail_disk_format(md);
+    }
+    if (!ok) {
+        if (err.empty()) err = tmp + ": cannot be formatted";
+        return false;
     }
     std::filesystem::rename(vfs::u8path(tmp), fp, ec);
     if (ec) {
@@ -209,51 +231,61 @@ inline bool ensure_retail_disk(const std::string& path, std::string& err) {
 // last until the machine stops.
 inline XkernelDisk retail_title_disk() {
     XkernelDisk disk(retail_hdd_partition(0).length);
-    if (disk.data()) retail_disk_format(disk.data());
+    if (disk.data()) {
+        vfs::MemDisk md(disk.data(), disk.size());
+        retail_disk_format(md);
+    }
     return disk;
 }
 
-// The machine's hard disk: the user's raw image file when one is given
-// (guest writes land in it).  Otherwise a retail kernel (`retail`) gets
-// the persistent disk (retail_disk_path), created on first use, and the
-// guest kernel a generated disk in RAM; HDD_IN_MEMORY gives either kind a
-// disk in RAM.  Kept until the machine stops.
+// Whether the image at `path` (a VFS path) is a qcow2 image.
+inline bool is_qcow2(const std::string& path) {
+    std::string err;
+    const vfs::FilePtr f = vfs::open(path, err);
+    uint8_t magic[4] = {};
+    return f && f->read(0, magic, 4) == 4 && memcmp(magic, "QFI\xfb", 4) == 0;
+}
+
+// The machine's hard disk: the user's image file when one is given, raw
+// or qcow2 (guest writes land in it; a qcow2 inside an archive is first
+// imported to a raw image next to the archive; a host path that does not
+// exist gets a new formatted disk, qcow2 when it ends in ".qcow2").  Otherwise a retail kernel
+// (`retail`) gets the persistent disk (retail_disk_path, hdd_raw),
+// created on first use, and the guest kernel a generated disk in RAM;
+// HDD_IN_MEMORY gives either kind a disk in RAM.  Kept until the machine
+// stops.
 struct MachineHdd {
     XkernelDisk  generated;
     HddImageFile file;
+    std::shared_ptr<vfs::BlockDisk> disk;   // what the drive reads and writes
 };
-inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_path, bool retail,
-                       std::string& err) {
-    uint8_t* data = nullptr;
-    uint64_t size = 0;
-    const bool in_memory = image_path == HDD_IN_MEMORY;
-    std::string path = in_memory ? std::string() : image_path;
+inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const BootConfig& cfg, bool retail, std::string& err) {
+    const bool in_memory = cfg.hdd_path == HDD_IN_MEMORY;
+    std::string path = in_memory ? std::string() : cfg.hdd_path;
     if (path.empty() && retail && !in_memory) {
-        path = retail_disk_path();
-        if (!ensure_retail_disk(path, err)) return false;
+        path = retail_disk_path(cfg.hdd_raw, cfg.hdd_dir);
     }
-    if (!path.empty()) {
-        // A qcow2 image: imported once into a raw image next to it.
-        if (vfs::extension(path) == ".qcow2") {
+    if (!path.empty() && !vfs::is_archive_path(path) && !ensure_retail_disk(path, err)) return false;
+    std::error_code ec;
+    if (!path.empty() && is_qcow2(path) && std::filesystem::is_regular_file(vfs::u8path(path), ec)) {
+        if (!(d.disk = vfs::open_qcow2_disk(path, err))) return false;
+    } else if (!path.empty()) {
+        if (is_qcow2(path)) {   // in an archive: imported once
             const std::string raw = vfs::disk_import_path(path);
-            std::error_code ec;
-            if (!std::filesystem::exists(vfs::u8path(raw), ec) && !vfs::qcow2_import(path, raw, err))
-                return false;
+            if (!std::filesystem::exists(vfs::u8path(raw), ec) && !vfs::qcow2_import(path, raw, err)) return false;
             path = raw;
         }
         if (!d.file.open(path, err)) return false;
-        data = d.file.data();
-        size = d.file.size();
-        // A disk larger than the default reports its own size (LBA28 limit).
-        const uint64_t sectors = std::min<uint64_t>(size / 512, 0x0FFFFFFFu);
-        if (sectors > sys.hw->ide.hdd.capacity) sys.hw->ide.hdd.capacity = uint32_t(sectors);
+        d.disk = std::make_shared<vfs::MemDisk>(d.file.data(), d.file.size());
     } else {
         d.generated = retail ? retail_title_disk() : xkernel_title_disk(xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
-        data = d.generated.data();
-        size = d.generated.size();
+        d.disk = std::make_shared<vfs::MemDisk>(d.generated.data(), d.generated.size());
     }
-    sys.hw->ide.hdd.image_data = data;
-    sys.hw->ide.hdd.image_size = size;
+    // A disk larger than the default reports its own size (LBA28 limit).
+    const uint64_t sectors = std::min<uint64_t>(d.disk->size() / 512, 0x0FFFFFFFu);
+    if (!path.empty() && sectors > sys.hw->ide.hdd.capacity) sys.hw->ide.hdd.capacity = uint32_t(sectors);
+    sys.hw->ide.hdd.disk = d.disk.get();
+    sys.hw->ide.hdd.image_size = d.disk->size();
     return true;
 }
 
@@ -263,8 +295,8 @@ inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_
 inline std::string provide_hdd_dashboard(XboxSystem& sys, const BootConfig& cfg) {
     uint32_t title_id = 0;
     if (!cfg.xbe_path.empty()) xbe::xbe_file_title_id(cfg.xbe_path, title_id);
-    return media::provide_dashboard(cfg.dashboards, cfg.dashboard_choice, title_id, sys.hw->ide.hdd.image_data,
-                                    sys.hw->ide.hdd.image_size);
+    vfs::BlockDisk* disk = sys.hw->ide.hdd.disk;
+    return disk ? media::provide_dashboard(cfg.dashboards, cfg.dashboard_choice, title_id, *disk) : std::string();
 }
 
 // Puts a file in the root directory of partition `part` (1-5) of a disk
@@ -273,9 +305,10 @@ inline std::string provide_hdd_dashboard(XboxSystem& sys, const BootConfig& cfg)
 inline bool xkernel_disk_put_file(XkernelDisk& disk, uint32_t part, const std::string& name,
                                   const std::vector<uint8_t>& data) {
     if (!disk.data() || part < 1 || part > 5) return false;
-    const HddPartition g = disk_partition(disk.data(), disk.size(), int(part));
+    vfs::MemDisk md(disk.data(), disk.size());
+    const HddPartition g = disk_partition(md, int(part));
     FatxVolume v;
-    return g.length && v.open(disk.data() + g.start, g.length) &&
+    return g.length && v.open(md, g.start, g.length) &&
            v.add_file(FatxVolume::ROOT, name, data.size(), [&](uint8_t* dst, uint64_t off, size_t n) {
                memcpy(dst, data.data() + off, n);
                return true;

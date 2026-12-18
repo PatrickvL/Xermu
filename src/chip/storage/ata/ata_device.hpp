@@ -17,9 +17,11 @@
 // down and the LBA registers hold the sector in the buffer, so at the end
 // the count is 0 and the LBA is the last sector transferred.
 //
-// Disk backing: set AtaDevice::image_data / image_size to a raw sector
-// image (512 bytes per sector).  No image, or a sector past its end, reads
-// as zeros; writes past it are discarded.  IDENTIFY reports `capacity`
+// Disk backing: set AtaDevice::disk (a vfs::BlockDisk: a qcow2 file, a
+// mapped or generated image; FLUSH CACHE flushes it), or image_data to a
+// raw sector image in memory, and image_size (512 bytes per sector).  No
+// image, or a sector past its end, reads as zeros; writes past it are
+// discarded.  IDENTIFY reports `capacity`
 // sectors, the limit for IDNF.
 //
 // The DVD drive (ATAPI, 12-byte packets, 2048-byte sectors): PACKET with
@@ -291,6 +293,7 @@ struct AtaDevice {
     alignas(2) uint8_t identify[512] = {};  // accessed as 16-bit ATA words
 
     // Backing disk image (raw sector image, no header).
+    vfs::BlockDisk* disk = nullptr;
     uint8_t* image_data = nullptr;
     uint64_t image_size = 0;
     uint32_t capacity   = DEFAULT_CAPACITY;   // sectors IDENTIFY reports
@@ -404,6 +407,7 @@ struct AtaDevice {
     // ---- Backing store ----
     bool media_read(uint64_t off, void* dst, uint32_t n) const {
         if (off > image_size || n > image_size - off) return false;
+        if (disk) return disk->read_exact(off, dst, n);
         if (image_data) {
             memcpy(dst, image_data + off, n);
             return true;
@@ -472,7 +476,8 @@ struct AtaDevice {
         xbox_disc = false;
     }
     void media_write(uint64_t off, const void* src, uint32_t n) {
-        if (image_data && off <= image_size && n <= image_size - off)
+        if (disk) disk->write(off, src, n);
+        else if (image_data && off <= image_size && n <= image_size - off)
             memcpy(image_data + off, src, n);
     }
 
@@ -1157,7 +1162,11 @@ struct AtaDevice {
             regs[ata::tf::SECT_COUNT] = 0xFF;   // active or idle
             complete_nodata();
             break;
-        case RECALIBRATE: case INIT_DEV_PARAMS: case FLUSH_CACHE:
+        case FLUSH_CACHE:
+            if (disk) disk->flush();
+            complete_nodata();
+            break;
+        case RECALIBRATE: case INIT_DEV_PARAMS:
         case STANDBY_IMMEDIATE: case IDLE_IMMEDIATE: case STANDBY_CMD: case IDLE_CMD: case SLEEP_CMD:
             complete_nodata();
             break;

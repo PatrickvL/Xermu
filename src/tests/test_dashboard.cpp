@@ -149,7 +149,8 @@ int main(int argc, char** argv) {
     const uint32_t lba = uint32_t(g.start / 512), sectors = uint32_t(g.length / 512);
     memcpy(&disk[48 + 32 + 20], &lba, 4);
     memcpy(&disk[48 + 32 + 24], &sectors, 4);
-    CHECK(systems::xbox::disk_partition(disk.data(), disk.size(), 2).start == g.start);
+    vfs::MemDisk md(disk.data(), disk.size());
+    CHECK(systems::xbox::disk_partition(md, 2).start == g.start);
     uint8_t* part = &disk[size_t(g.start)];
     const uint32_t sb[4] = {0x58544146u, 2, 32, 1};
     memcpy(part, sb, sizeof sb);
@@ -157,29 +158,21 @@ int main(int argc, char** argv) {
     memcpy(part + 0x1000, head, sizeof head);
     const uint64_t clusters = (g.length - 0x1000) / 16384, fat_bytes = (clusters * 2 + 0xFFF) & ~0xFFFull;
     memset(part + 0x1000 + fat_bytes, 0xFF, 16384);
-    std::string msg = media::provide_dashboard({vfs::u8str(dir / "a")}, "", 0, disk.data(), disk.size());
+    std::string msg = media::provide_dashboard({vfs::u8str(dir / "a")}, "", 0, md);
     CHECK(msg.find("installed version 4034") != std::string::npos);
     systems::xbox::FatxVolume vol;
-    CHECK(vol.open(part, g.length));
-    const uint8_t* xbe_e = vol.find(vol.ROOT, "XBOXDASH.XBE");
-    CHECK(xbe_e && !vol.find(vol.ROOT, "xboxdash.pdb"));
-    uint32_t audio = 0, main_dir = 0, many = 0;
-    if (const uint8_t* e = vol.find(vol.ROOT, "Audio")) audio = vol.first_cluster(e);
-    if (const uint8_t* e = audio ? vol.find(audio, "Main") : nullptr) main_dir = vol.first_cluster(e);
-    const uint8_t* wav = main_dir ? vol.find(main_dir, "beep.wav") : nullptr;
-    CHECK(wav != nullptr);
-    if (wav) {
-        uint32_t c, size;
-        memcpy(&c, wav + 44, 4);
-        memcpy(&size, wav + 48, 4);
-        const uint8_t* data = part + 0x1000 + fat_bytes + uint64_t(c - 1) * 16384;
-        CHECK(size == 40000 && data[0] == 0x5A && data[39999] == 0x5A);
-    }
-    if (const uint8_t* e = vol.find(vol.ROOT, "many")) many = vol.first_cluster(e);
-    CHECK(many && vol.find(many, "f0") && vol.find(many, "f299"));
+    CHECK(vol.open(md, g.start, g.length));
+    systems::xbox::FatxVolume::Entry xbe_e, audio, main_dir, wav, many;
+    CHECK(vol.find(vol.ROOT, "XBOXDASH.XBE", &xbe_e) && !vol.find(vol.ROOT, "xboxdash.pdb"));
+    CHECK(vol.find(vol.ROOT, "Audio", &audio) && vol.find(audio.first, "Main", &main_dir));
+    CHECK(vol.find(main_dir.first, "beep.wav", &wav));
+    const uint8_t* data = part + 0x1000 + fat_bytes + uint64_t(wav.first - 1) * 16384;
+    CHECK(wav.size == 40000 && data[0] == 0x5A && data[39999] == 0x5A);
+    CHECK(vol.find(vol.ROOT, "many", &many) && vol.find(many.first, "f0") && vol.find(many.first, "f299"));
     printf("a dashboard there stays\n");
-    CHECK(media::provide_dashboard({vfs::u8str(dir / "b")}, "", 0, disk.data(), disk.size()).empty());
-    CHECK(vol.find(vol.ROOT, "xboxdash.xbe") == xbe_e);
+    CHECK(media::provide_dashboard({vfs::u8str(dir / "b")}, "", 0, md).empty());
+    systems::xbox::FatxVolume::Entry again;
+    CHECK(vol.find(vol.ROOT, "xboxdash.xbe", &again) && again.first == xbe_e.first);
 
     printf("install into a host folder, and no sources\n");
     const std::string c_drive = vfs::u8str(dir / "c_drive");

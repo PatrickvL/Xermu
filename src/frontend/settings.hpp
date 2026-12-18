@@ -146,9 +146,15 @@ struct Settings {
     // Disc image in the DVD drive for BIOS / guest-kernel boots ("" = no
     // disc); --dvd overrides it.  HLE boots keep their folder D:.
     std::string dvd_path;
-    // Raw hard-disk image for BIOS / guest-kernel boots ("" = the boot
-    // mode's default disk); --hdd overrides it.
+    // Hard-disk image, raw or qcow2, for BIOS / guest-kernel boots ("" =
+    // the boot mode's default disk, ":memory:" a disk in RAM); --hdd
+    // overrides it.  hdd_raw: a BIOS boot's persistent disk is
+    // retail_disk.img (raw) instead of retail_disk.qcow2 (--hdd-format).
+    // hdd_dir: the hard disk folder, the HLE's C:, E: ... folders and the
+    // persistent disks ("" = the per-user default; --hdd-dir).
     std::string hdd_image;
+    bool hdd_raw = false;
+    std::string hdd_dir;
     // Dashboards (media/dashboard.hpp): the folders and archives that hold
     // them, in order, and the xboxdash.xbe chosen among those found ("" =
     // the highest version).  A hard disk without a dashboard gets it.

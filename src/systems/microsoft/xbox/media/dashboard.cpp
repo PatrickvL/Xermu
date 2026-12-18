@@ -104,13 +104,10 @@ struct FatxImage {
 
     bool open(const std::string& image, std::string& err) {
         disk = vfs::open(image, err);
-        uint8_t head[512] = {};
-        if (!disk || !disk->read_exact(0, head, sizeof head)) return false;
-        if (memcmp(head, "QFI\xfb", 4) == 0) {
-            disk = vfs::open_qcow2(disk, nullptr, err);
-            if (!disk || !disk->read_exact(0, head, sizeof head)) return false;
-        }
-        const HddPartition g = disk_partition(head, disk->size(), 2);
+        uint8_t magic[4] = {};
+        if (!disk || !disk->read_exact(0, magic, sizeof magic)) return false;
+        if (memcmp(magic, "QFI\xfb", 4) == 0 && !(disk = vfs::open_qcow2(disk, nullptr, err))) return false;
+        const HddPartition g = disk_partition(*disk, 2);
         uint32_t sb[3] = {};
         if (!g.length || !disk->read_exact(g.start, sb, sizeof sb) || sb[0] != 0x58544146u || !sb[2] || sb[2] > 1024) {
             err = image + ": no FATX system partition";
@@ -288,11 +285,11 @@ bool dashboard_tree(const std::string& xbe, std::string& folder, std::vector<vfs
 
 } // namespace
 
-bool install_dashboard(const std::string& xbe, uint8_t* part, uint64_t bytes, std::string& err) {
+bool install_dashboard(const std::string& xbe, vfs::BlockDisk& disk, uint64_t base, uint64_t bytes, std::string& err) {
     std::string folder;
     std::vector<vfs::TreeEntry> tree;
     FatxVolume v;
-    if (!v.open(part, bytes)) { err = "the system partition is not formatted"; return false; }
+    if (!v.open(disk, base, bytes)) { err = "the system partition is not formatted"; return false; }
     if (!dashboard_tree(xbe, folder, tree, err)) return false;
     std::map<std::string, uint32_t> dirs{{"", FatxVolume::ROOT}};
     // The folder of `rel` (made with its parents); 0 when it cannot be.
@@ -369,13 +366,13 @@ std::string provide(const std::vector<std::string>& sources, const std::string& 
 } // namespace
 
 std::string provide_dashboard(const std::vector<std::string>& sources, const std::string& choice, uint32_t title_id,
-                              uint8_t* disk, uint64_t size) {
-    const HddPartition g = disk ? disk_partition(disk, size, 2) : HddPartition{0, 0};
+                              vfs::BlockDisk& disk) {
+    const HddPartition g = disk_partition(disk, 2);
     FatxVolume v;
-    if (!g.length || !v.open(disk + g.start, g.length)) return "";
+    if (!g.length || !v.open(disk, g.start, g.length)) return "";
     if (v.find(FatxVolume::ROOT, DASHBOARD_XBE)) return "";
     return provide(sources, choice, title_id, [&](const std::string& xbe, std::string& err) {
-        return install_dashboard(xbe, disk + g.start, g.length, err);
+        return install_dashboard(xbe, disk, g.start, g.length, err) && disk.flush();
     });
 }
 

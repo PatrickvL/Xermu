@@ -115,6 +115,7 @@ namespace {
 
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key, hdd;
+    bool hdd_raw = false;   // --hdd-format raw
     std::vector<std::string> dashboards;
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
@@ -171,7 +172,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--raster-from" && (v = next())) o.raster_from = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
-        else if (a == "--hdd" && (v = next())) o.hdd = v;   // raw hard-disk image (BIOS, guest kernel)
+        else if (a == "--hdd" && (v = next())) o.hdd = v;   // hard-disk image, raw or qcow2 (BIOS, guest kernel)
+        else if (a == "--hdd-format" && (v = next())) o.hdd_raw = !strcmp(v, "raw");   // the persistent disk: qcow2 or raw
         else if (a == "--dashboard" && (v = next())) o.dashboards.push_back(v);   // dashboard sources (repeatable)
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--mcpx" && (v = next())) o.mcpx = v;   // its MCPX boot ROM
@@ -537,8 +539,9 @@ int capture_main(int argc, char** argv) {
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
             "  (removed at exit), so runs are reproducible; set XERMU_HDD_DIR to use a\n"
             "  persistent one.  (xermu --headless uses the console's persistent disk.)\n"
-            "  A BIOS boot without --hdd uses retail_disk.img in that directory, made\n"
-            "  on first boot; --hdd :memory: holds the disk in RAM.\n"
+            "  A BIOS boot without --hdd uses retail_disk.qcow2 in that directory\n"
+            "  (--hdd-format raw: retail_disk.img), made on first boot; --hdd :memory:\n"
+            "  holds the disk in RAM.  --hdd IMG: a raw or qcow2 image.\n"
             "  --dashboard PATH (repeatable): a folder or archive with dashboards; a hard\n"
             "  disk without one gets the highest version found.\n"
             "  Guest debugging (hex values; logged to stderr):\n"
@@ -597,6 +600,8 @@ int capture_main(int argc, char** argv) {
     if (vfs::is_disc_path(opt.xbe)) { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
     cfg.dvd_path = opt.dvd;
     cfg.dashboards = opt.dashboards;
+    cfg.hdd_path = opt.hdd;
+    cfg.hdd_raw = opt.hdd_raw;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
     cfg.options.av_pack = opt.av_pack;
@@ -632,7 +637,7 @@ int capture_main(int argc, char** argv) {
     // persistent retail disk in the hard disk directory (temporary per run
     // unless XERMU_HDD_DIR is set), for the guest kernel its disk in RAM.
     systems::xbox::MachineHdd title_disk;
-    if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, opt.hdd, lle, err)) {
+    if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, cfg, lle, err)) {
         printf("[capture] hard disk image: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", err.c_str());
         return 2;
     }

@@ -2,6 +2,8 @@
 // hdd_layout.hpp — the retail hard disk's partitions (bytes): fixed
 // offsets, no partition table on the disk.  1: data (E:), 2: system (C:),
 // 3-5: the caches (X:, Y:, Z:); 0: the whole 8 GB disk.
+#include "vfs/file.hpp"
+
 #include <cstdint>
 #include <cstring>
 
@@ -24,15 +26,16 @@ constexpr HddPartition retail_hdd_partition(int n) {
 // generated disk starts with ("****PARTINFO****", 32-byte entries from
 // byte 48: name, flags, first LBA, sectors), else the retail layout.
 // {0, 0} when it is not inside the image.
-inline HddPartition disk_partition(const uint8_t* disk, uint64_t size, int n) {
+inline HddPartition disk_partition(const vfs::File& disk, int n) {
     HddPartition g = retail_hdd_partition(n);
-    if (size >= 512 && n >= 1 && n <= 5 && memcmp(disk, "****PARTINFO****", 16) == 0) {
+    uint8_t s[512];
+    if (n >= 1 && n <= 5 && disk.read_exact(0, s, sizeof s) && memcmp(s, "****PARTINFO****", 16) == 0) {
         uint32_t lba, sectors;
-        memcpy(&lba, disk + 48 + (n - 1) * 32 + 20, 4);
-        memcpy(&sectors, disk + 48 + (n - 1) * 32 + 24, 4);
+        memcpy(&lba, s + 48 + (n - 1) * 32 + 20, 4);
+        memcpy(&sectors, s + 48 + (n - 1) * 32 + 24, 4);
         g = {uint64_t(lba) * 512, uint64_t(sectors) * 512};
     }
-    return g.start + g.length <= size ? g : HddPartition{0, 0};
+    return g.start + g.length <= disk.size() ? g : HddPartition{0, 0};
 }
 
 } // namespace systems::xbox
