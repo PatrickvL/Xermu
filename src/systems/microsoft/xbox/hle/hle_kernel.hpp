@@ -1135,6 +1135,7 @@ struct XbeHeap {
     std::unordered_map<uint32_t, Isr> isrs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     uint32_t waits_done    = 0;      // waits the current step completed (its quantum is charged)
+    uint32_t wait_budget   = ~0u;    // waits that end the step's quantum (another thread is ready to take over)
     uint32_t boosted_key   = 0;      // KeBoostPriorityThread's thread: its quantum starts afresh
     bool     yield_step    = false;  // the last kernel call yielded (a polling thread)
     uint32_t nt_yield_fs   = 0;      // the thread in NtYieldExecution (its status: see run_step)
@@ -3863,8 +3864,21 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             heap->wait_retry = true;
             return true;
         }
-        const uint32_t retry_eip = exec.ctx.eip - 7;
-        wait(held_objects({obj}), false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
+        const uint32_t retry_eip = exec.ctx.eip - 7, timeout_ptr = arg(ex ? 3 : 2), fs = exec.ctx.fs_base;
+        const bool alertable = (arg(ex ? 2 : 1) & 0xFF) != 0;
+        auto apc_queued = [&] { auto a = heap->apcs.find(fs); return a != heap->apcs.end() && !a->second.empty(); };
+        // A poll (zero timeout) of an object that is not signaled, with no
+        // user APC or alert for an alertable wait: it times out at once and is
+        // charged as a wait, without a wait's bookkeeping (Panzer Dragoon Orta
+        // polls an event millions of times); the poll that ends the quantum
+        // ends the step when another thread is ready to take over.
+        if (obj && timeout_ptr && !mem.rd32(timeout_ptr) && !mem.rd32(timeout_ptr + 4) && !satisfied(obj) &&
+            !heap->wait_objects.count(fs) &&
+            (!alertable || (!apc_queued() && !heap->alerted.count(fs)))) {
+            if (++heap->waits_done >= heap->wait_budget) exec.ctx.halted = true;   // the quantum ended
+            return finish(X_STATUS_TIMEOUT, ex ? 4 : 3);
+        }
+        wait(held_objects({obj}), false, timeout_ptr, ex ? 4 : 3, alertable);
         release_if_done(retry_eip);
         return true;
     }

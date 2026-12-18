@@ -242,8 +242,10 @@ enum class BootMode { None, Nboxkrnl, Lle, LleKernel, Hle };
 
 // Saved CPU context for cooperative thread scheduling.
 // A thread's quantum and what a wait charges of it, in device ticks (716
-// per ms): 20 ms and 3 ms (see hle_charge_quantum).
-constexpr int64_t HLE_QUANTUM_TICKS = 20 * 716, HLE_WAIT_QUANTUM_TICKS = 3 * 716;
+// per ms): 20 ms and a sixth of that (the retail kernel's 60 quantum units,
+// 3 per clock tick, 10 per wait: kernel test suite 234, 6 zero-timeout polls
+// end it; see hle_charge_quantum).
+constexpr int64_t HLE_QUANTUM_TICKS = 20 * 716, HLE_WAIT_QUANTUM_TICKS = (HLE_QUANTUM_TICKS + 5) / 6;
 
 struct ThreadSlot {
     uint32_t gp[8]   = {};    // EAX..EDI
@@ -1769,6 +1771,18 @@ inline bool hle_yield_quantum(XboxSystem& sys, int i) {
     return true;
 }
 
+// The waits that end thread `i`'s quantum while another thread of its
+// priority or above is ready (XbeHeap::wait_budget), else no limit (nor
+// for a thread whose waits charge nothing, see hle_charge_quantum).
+inline uint32_t hle_wait_budget(const XboxSystem& sys, int i) {
+    const int prio = hle_thread_priority(sys, i);
+    if (prio >= 16 || xbe::hle_priority_of(sys.hle_heap, hle_priority_key(sys, i)).base >= 14) return ~0u;
+    for (int k = 0; k < (int)sys.threads.size(); ++k)
+        if (k != i && hle_thread_ready(sys, k) && hle_thread_priority(sys, k) >= prio)
+            return (uint32_t)std::max<int64_t>((sys.threads[i].quantum + HLE_WAIT_QUANTUM_TICKS - 1) / HLE_WAIT_QUANTUM_TICKS, 1);
+    return ~0u;
+}
+
 // Whether thread `i` can make progress: it is not retrying a wait, or
 // something it may wait for happened since its wait last failed (an object
 // was signaled, an event pulsed, its timeout came, an APC or an alert was
@@ -2181,6 +2195,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.wait_alertable = false;
     sys.hle_heap.waits_done = 0;
+    sys.hle_heap.wait_budget = hle_wait_budget(sys, cur);
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
     sys.hle_heap.priority_exit = false;

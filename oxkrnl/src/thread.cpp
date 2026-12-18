@@ -9,8 +9,12 @@
 
 namespace {
 
-constexpr LONG QUANTUM_TICKS = 20;            // clock ticks per time slice
-constexpr LONG WAIT_QUANTUM_TICKS = 3;        // what a wait charges, as NT does (3 ms)
+// A time slice in quantum units: a clock tick (1 ms) takes 3, a wait 10, so
+// 20 ms or 6 waits (a new thread's KTHREAD Quantum reads 60; kernel test
+// suite 234 on the retail kernel: 6 zero-timeout polls end it).
+constexpr LONG QUANTUM_TICKS = 60;
+constexpr LONG CLOCK_QUANTUM_TICKS = 3;
+constexpr LONG WAIT_QUANTUM_TICKS = 10;
 constexpr CHAR LOW_REALTIME_PRIORITY = 16;
 constexpr ULONG MAXIMUM_SUSPEND_COUNT = 127;
 constexpr CHAR TIME_CRITICAL_BASE_PRIORITY = 14;
@@ -233,7 +237,8 @@ void xk_quantum_tick() {
     XkThread* cur = xk_pcr.PrcbData.CurrentThread;
     ++cur->KernelTime;
     if (cur == &g_idle) return;
-    if (--cur->Quantum <= 0) quantum_end(cur);
+    cur->Quantum -= CLOCK_QUANTUM_TICKS;
+    if (cur->Quantum <= 0) quantum_end(cur);
 }
 
 // A wait that did not block charges the waiter as NT's KiAdjustQuantumThread
