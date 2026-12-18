@@ -802,7 +802,7 @@ static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
 // SDL file dialogs answer through a callback, possibly on another thread.
 enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT,
                   DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER, DIALOG_DASHBOARD_FOLDER, DIALOG_DASHBOARD_ARCHIVE,
-                  DIALOG_BOOT_FILE };   // + a frontend::BootFileRole: a BIOS start's file
+                  DIALOG_HDD, DIALOG_HDD_DIR, DIALOG_BOOT_FILE };   // + a frontend::BootFileRole: a BIOS start's file
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -2558,6 +2558,8 @@ struct App {
         }
         case DIALOG_PATCH_FOLDER: sp = {"Import game patches from a folder", nullptr, nullptr, {}}; break;
         case DIALOG_DASHBOARD_FOLDER: sp = {"Add a folder with dashboards", nullptr, nullptr, {}}; break;
+        case DIALOG_HDD: sp = {"Hard disk image", "Disk images", "qcow2;img;bin", {"qcow2", "img", "bin"}}; break;
+        case DIALOG_HDD_DIR: sp = {"Hard disk folder", nullptr, nullptr, {}}; break;
         case int(DIALOG_BOOT_FILE) + frontend::kBootBios:
         case int(DIALOG_BOOT_FILE) + frontend::kBootMcpxRom:
         case int(DIALOG_BOOT_FILE) + frontend::kBootKey:
@@ -2589,7 +2591,8 @@ struct App {
     }
 
     static bool folder_dialog(int kind) {
-        return kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER || kind == DIALOG_DASHBOARD_FOLDER;
+        return kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER || kind == DIALOG_DASHBOARD_FOLDER ||
+               kind == DIALOG_HDD_DIR;
     }
 
     // ----- Dashboards (media/dashboard.hpp): their sources scanned in the background -----
@@ -2633,6 +2636,14 @@ struct App {
             break;
         case DIALOG_DVD:
             settings.dvd_path = path;
+            save_settings();
+            break;
+        case DIALOG_HDD:
+            settings.hdd_image = path;
+            save_settings();
+            break;
+        case DIALOG_HDD_DIR:
+            settings.hdd_dir = path;
             save_settings();
             break;
         case DIALOG_INSERT:
@@ -3166,6 +3177,7 @@ int main(int argc, char** argv) {
     app.ui.record_input_env = app.record_env;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
     app.hdd_format_cli = cli_hdd_format;
+    app.ui.hdd_dir_default = xbe::HleFs::default_hdd_dir();
     app.hdd_dir_cli = cli_hdd_dir;
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
     if (app.network_env) app.ui.network_env_value = SDL_getenv("XERMU_NET");
@@ -3817,6 +3829,8 @@ int main(int argc, char** argv) {
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
         if (act.browse_eeprom_key) app.request_pick(DIALOG_EEPROM_KEY);
         if (act.browse_dvd) app.request_pick(DIALOG_DVD);
+        if (act.browse_hdd) app.request_pick(DIALOG_HDD);
+        if (act.browse_hdd_dir) app.request_pick(DIALOG_HDD_DIR);
         if (act.setup_bios_files) app.bios_setup();
         if (act.import_patch_archive) app.request_pick(DIALOG_PATCH_ARCHIVE);
         if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);

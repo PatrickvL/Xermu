@@ -190,6 +190,72 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
     return changed;
 }
 
+// The hard disk of BIOS and guest-kernel boots: the persistent disk
+// (qcow2 or raw), one in RAM, or an image file; and the hard disk folder.
+void hard_disk_settings(UiState& ui) {
+    frontend::Settings& s = *ui.settings;
+    // A path field takes what its button, (?) and the note leave.
+    auto path_width = [&](const char* note) {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float rest = ImGui::CalcTextSize("Browse...").x + st.FramePadding.x * 2 + st.ItemSpacing.x * 2 +
+                           ImGui::CalcTextSize("(?)").x + setting_note_width(ui, note);
+        ImGui::SetNextItemWidth(std::max(ImGui::GetContentRegionAvail().x - rest, px(160)));
+    };
+    static const char* const kinds[] = {"Persistent disk (qcow2)", "Persistent disk (raw)", "In memory", "Image file"};
+    const int kind = s.hdd_image.empty() ? (s.hdd_raw ? 1 : 0) : s.hdd_image == ":memory:" ? 2 : 3;
+    auto choose = [&](int k) {
+        if (k == 3) { ui.act.browse_hdd = true; return; }   // set when a file is picked
+        s.hdd_image = k == 2 ? ":memory:" : "";
+        if (k < 2) s.hdd_raw = k == 1;
+        ui.act.settings_changed = true;
+    };
+    for (int i = 0; i < 4; ++i)
+        if (scripted(std::string("settings:Hard disk=") + kinds[i]) && i != kind) choose(i);
+    ImGui::SetNextItemWidth(px(240));
+    if (ImGui::BeginCombo("Hard disk", kinds[kind])) {
+        for (int i = 0; i < 4; ++i)
+            if (ImGui::Selectable(kinds[i], i == kind) && (i != kind || i == 3)) choose(i);
+        ImGui::EndCombo();
+    }
+    help_marker("The hard disk of BIOS and guest-kernel boots.  Persistent: retail_disk.qcow2 in the hard disk "
+                "folder (holds only what was written; qemu-img opens it too), or retail_disk.img (raw, sparse "
+                "where the file system allows); made and formatted on first boot.  An older retail_disk.img "
+                "stays in use while there is no retail_disk.qcow2.  In memory: a fresh disk each start, "
+                "dropped at exit.  Image file: a raw or qcow2 image of yours, written in place (a path that "
+                "does not exist gets a new formatted disk).  Applies when a title starts; --hdd and "
+                "--hdd-format on the command line override it.");
+    setting_note(ui, "hdd");
+    if (kind == 3) {
+        char path[1024];
+        snprintf(path, sizeof path, "%s", s.hdd_image.c_str());
+        path_width("hdd");
+        if (ImGui::InputTextWithHint("##hdd", "Hard disk image (.qcow2, .img)", path, sizeof path) && path[0]) {
+            s.hdd_image = path;
+            ui.act.settings_changed = true;
+        }
+        ImGui::SameLine();
+        ImGui::PushID("hdd");
+        if (ImGui::Button("Browse...")) ui.act.browse_hdd = true;
+        ImGui::PopID();
+    }
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", s.hdd_dir.c_str());
+    path_width("hdd_dir");
+    const std::string hint = "Hard disk folder: " + ui.hdd_dir_default;
+    if (ImGui::InputTextWithHint("##hdd_dir", hint.c_str(), dir, sizeof dir)) {
+        s.hdd_dir = dir;
+        ui.act.settings_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::PushID("hdd_dir");
+    if (ImGui::Button("Browse...")) ui.act.browse_hdd_dir = true;
+    ImGui::PopID();
+    help_marker("Where the hard disk lives: the HLE's C:, E: ... folders (Partition1-5) and the persistent "
+                "disks.  Empty: the per-user default shown.  Applies when a title starts; --hdd-dir on the "
+                "command line overrides it.");
+    setting_note(ui, "hdd_dir");
+}
+
 // Dashboard sources (folders, archives) with what each holds, and the
 // dashboard a hard disk without one gets.
 void tab_dashboards(UiState& ui) {
@@ -394,6 +460,7 @@ void tab_general(UiState& ui) {
                 "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
                 "--dvd on the command line overrides it.");
     setting_note(ui, "dvd");
+    hard_disk_settings(ui);
     if (ImGui::Button("Set up BIOS files...") || scripted("settings:Set up BIOS files")) ui.act.setup_bios_files = true;
     help_marker("The BIOS image, MCPX boot ROM and 2BL key a BIOS start uses: what Xermu has, a search of "
                 "your folders and other emulators' folders, and files to choose.  A BIOS start that lacks "

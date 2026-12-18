@@ -141,6 +141,7 @@ struct UiState {
     RebindRequest rebind;
     char  folder_input[512] = {};
     char  dashboard_input[512] = {};
+    std::string hdd_dir_default;   // the hard disk folder when the setting is empty
     // Short notices in a corner (controller plugged in, screenshot saved).
     struct Toast { std::string text; double shown_at = -1; };
     std::vector<Toast> toasts;
@@ -196,6 +197,8 @@ struct UiState {
         bool browse_eeprom = false;   // file dialogs for the EEPROM and its key
         bool browse_eeprom_key = false;
         bool browse_dvd = false;      // file dialog for the DVD drive's disc image
+        bool browse_hdd = false;      // dialogs: the hard disk image file, the hard disk folder
+        bool browse_hdd_dir = false;
         bool rescan = false;
         bool remove_stale = false;    // drop the library folders and recent titles that are gone
         bool cancel_unpack = false;   // stop unpacking the title from its archive
