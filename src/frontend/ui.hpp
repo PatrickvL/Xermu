@@ -10,6 +10,7 @@
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
 #include "frontend/settings.hpp"
+#include "systems/microsoft/xbox/media/dashboard.hpp"
 
 #include <string>
 #include <vector>
@@ -53,6 +54,12 @@ struct UiState {
         int  done = 0, total = 0, found = 0;
         std::string current;
     } scan;
+    // The dashboards in Settings::dashboards (main.cpp scans them in the
+    // background when the list changes): for the sources list and the choice.
+    struct DashboardsView {
+        std::vector<systems::xbox::media::FoundDashboard> found;
+        bool scanning = false;
+    } dashboards;
     // A title in a solid archive unpacking into the disc cache before its
     // first start (main.cpp): a modal progress window with a Cancel button.
     struct UnpackView {
@@ -133,6 +140,7 @@ struct UiState {
     std::string   eeprom_checked_for;                  // the paths it describes
     RebindRequest rebind;
     char  folder_input[512] = {};
+    char  dashboard_input[512] = {};
     // Short notices in a corner (controller plugged in, screenshot saved).
     struct Toast { std::string text; double shown_at = -1; };
     std::vector<Toast> toasts;
@@ -213,6 +221,9 @@ struct UiState {
         bool display_changed = false; // the Display settings changed: new presentation parameters
         bool import_patch_archive = false;   // file dialog: an archive of game patches to import
         bool import_patch_folder = false;    // folder dialog: a folder of game patches to import
+        bool browse_dashboard_folder = false;    // dialogs: a dashboard source (folder, archive)
+        bool browse_dashboard_archive = false;
+        bool dashboards_changed = false;         // the sources changed: scan them again
         bool setup_bios_files = false;   // Settings: the BIOS files dialog, no start
         int  boot_files_pick = -1;    // the guided dialog: choose the file for this role
         bool boot_files_start = false;

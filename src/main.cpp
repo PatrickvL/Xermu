@@ -798,7 +798,7 @@ static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
 
 // SDL file dialogs answer through a callback, possibly on another thread.
 enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT,
-                  DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER,
+                  DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER, DIALOG_DASHBOARD_FOLDER, DIALOG_DASHBOARD_ARCHIVE,
                   DIALOG_BOOT_FILE };   // + a frontend::BootFileRole: a BIOS start's file
 struct DialogResult {
     std::mutex  m;
@@ -2535,7 +2535,8 @@ struct App {
         case DIALOG_EEPROM: sp = {"EEPROM image", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
-        case DIALOG_PATCH_ARCHIVE: {
+        case DIALOG_PATCH_ARCHIVE:
+        case DIALOG_DASHBOARD_ARCHIVE: {
             static std::string pat;
             static std::vector<std::string> exts;
             if (exts.empty())
@@ -2544,10 +2545,12 @@ struct App {
                     pat += (pat.empty() ? "" : ";") + x;
                     exts.push_back(x);
                 }
-            sp = {"Import game patches from an archive", "Archives", pat.c_str(), exts};
+            sp = {kind == DIALOG_PATCH_ARCHIVE ? "Import game patches from an archive" : "Add an archive with dashboards",
+                  "Archives", pat.c_str(), exts};
             break;
         }
         case DIALOG_PATCH_FOLDER: sp = {"Import game patches from a folder", nullptr, nullptr, {}}; break;
+        case DIALOG_DASHBOARD_FOLDER: sp = {"Add a folder with dashboards", nullptr, nullptr, {}}; break;
         case int(DIALOG_BOOT_FILE) + frontend::kBootBios:
         case int(DIALOG_BOOT_FILE) + frontend::kBootMcpxRom:
         case int(DIALOG_BOOT_FILE) + frontend::kBootKey:
@@ -2563,7 +2566,7 @@ struct App {
         }
         void* tag = reinterpret_cast<void*>(intptr_t(kind));
         if (!ui.gamepad_mode && !ui.gaming_mode) {
-            if (kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER) {
+            if (folder_dialog(kind)) {
                 SDL_ShowOpenFolderDialog(dialog_callback, tag, window, nullptr, false);
             } else {
                 SDL_DialogFileFilter filters[] = {{sp.filter_name, sp.pattern}, {"All files", "*"}};
@@ -2575,7 +2578,28 @@ struct App {
         std::string start;
         if (!settings.recent.empty()) start = frontend::path_to_utf8(frontend::path_from_utf8(settings.recent[0]).parent_path().parent_path());
         else if (!settings.library_dirs.empty()) start = settings.library_dirs[0];
-        ui.open_browser(kind, sp.title, sp.exts, kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER, start, home);
+        ui.open_browser(kind, sp.title, sp.exts, folder_dialog(kind), start, home);
+    }
+
+    static bool folder_dialog(int kind) {
+        return kind == DIALOG_FOLDER || kind == DIALOG_PATCH_FOLDER || kind == DIALOG_DASHBOARD_FOLDER;
+    }
+
+    // ----- Dashboards (media/dashboard.hpp): their sources scanned in the background -----
+    std::future<std::vector<systems::xbox::media::FoundDashboard>> dashboard_scan;
+    bool dashboard_rescan = false;   // the list changed while a scan ran
+    void scan_dashboards() {
+        if (dashboard_scan.valid()) { dashboard_rescan = true; return; }
+        ui.dashboards.scanning = true;
+        dashboard_scan = std::async(std::launch::async, [sources = settings.dashboards] {
+            return systems::xbox::media::find_dashboards(sources);
+        });
+    }
+    void poll_dashboards() {
+        if (!dashboard_scan.valid() || dashboard_scan.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        ui.dashboards.found = dashboard_scan.get();
+        ui.dashboards.scanning = false;
+        if (dashboard_rescan) { dashboard_rescan = false; scan_dashboards(); }
     }
 
     void picked(int kind, const std::string& path) {
@@ -2616,6 +2640,13 @@ struct App {
             ui.patches_db_dirty = true;
             break;
         }
+        case DIALOG_DASHBOARD_FOLDER:
+        case DIALOG_DASHBOARD_ARCHIVE:
+            if (std::find(settings.dashboards.begin(), settings.dashboards.end(), path) == settings.dashboards.end())
+                settings.dashboards.push_back(path);
+            save_settings();
+            scan_dashboards();
+            break;
         case DIALOG_FOLDER:
             if (std::find(settings.library_dirs.begin(), settings.library_dirs.end(), path) == settings.library_dirs.end())
                 settings.library_dirs.push_back(path);
@@ -3279,6 +3310,7 @@ int main(int argc, char** argv) {
     else app.rescan_library(/*wait=*/!cli_ui_script.empty());
     if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
     if (first_run) app.save_settings();
+    if (!app.settings.dashboards.empty()) app.scan_dashboards();
 
     app.apply_display();
 
@@ -3778,6 +3810,10 @@ int main(int argc, char** argv) {
         if (act.import_patch_archive) app.request_pick(DIALOG_PATCH_ARCHIVE);
         if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);
         if (act.browse_folder) app.request_pick(DIALOG_FOLDER);
+        if (act.browse_dashboard_folder) app.request_pick(DIALOG_DASHBOARD_FOLDER);
+        if (act.browse_dashboard_archive) app.request_pick(DIALOG_DASHBOARD_ARCHIVE);
+        if (act.dashboards_changed) app.scan_dashboards();
+        app.poll_dashboards();
         if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
         app.bios_poll();
         if (act.quit || app.quit_requested) quit = true;

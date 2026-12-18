@@ -190,6 +190,82 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
     return changed;
 }
 
+// Dashboard sources (folders, archives) with what each holds, and the
+// dashboard a hard disk without one gets.
+void tab_dashboards(UiState& ui) {
+    namespace media = systems::xbox::media;
+    Settings& s = *ui.settings;
+    const auto& found = ui.dashboards.found;
+    ImGui::SeparatorText("Dashboards");
+    int remove = -1, up = -1;
+    for (size_t i = 0; i < s.dashboards.size(); ++i) {
+        ImGui::PushID(int(i));
+        if (ImGui::SmallButton("Remove")) remove = int(i);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(i == 0);
+        if (ImGui::SmallButton("Up")) up = int(i);
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(s.dashboards[i].c_str());
+        ImGui::SameLine();
+        std::string versions;
+        for (const media::FoundDashboard& d : found)
+            if (d.source == i) versions += (versions.empty() ? "" : ", ") + media::dashboard_label(d.version);
+        if (ui.dashboards.scanning) ImGui::TextColored(kDim, "(looking...)");
+        else if (versions.empty()) ImGui::TextColored(kWarn, "(no dashboard found)");
+        else ImGui::TextColored(kDim, "(%s)", versions.c_str());
+        ImGui::PopID();
+    }
+    if (s.dashboards.empty()) ImGui::TextColored(kDim, "None: titles that reboot into the dashboard stop there.");
+    if (remove >= 0) s.dashboards.erase(s.dashboards.begin() + remove);
+    if (up > 0) std::swap(s.dashboards[size_t(up)], s.dashboards[size_t(up) - 1]);
+    ImGui::SetNextItemWidth(-px(300));
+    const bool enter = ImGui::InputTextWithHint("##dashboard", "Folder or archive (a.zip!/inner.zip for nested ones)",
+                                                ui.dashboard_input, sizeof ui.dashboard_input,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    ImGui::PushID("dashboards");
+    bool added = false;
+    if ((ImGui::Button("Add") || enter) && ui.dashboard_input[0]) {
+        if (std::find(s.dashboards.begin(), s.dashboards.end(), ui.dashboard_input) == s.dashboards.end())
+            s.dashboards.emplace_back(ui.dashboard_input);
+        ui.dashboard_input[0] = 0;
+        added = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Folder...")) ui.act.browse_dashboard_folder = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Archive...")) ui.act.browse_dashboard_archive = true;
+    ImGui::PopID();
+    if (remove >= 0 || up > 0 || added) ui.act.settings_changed = ui.act.dashboards_changed = true;
+    help_marker("Folders and archives with your dashboards (xboxdash.xbe and the files beside it), "
+                "searched in this order.  An archive inside an archive is not opened: name it as "
+                "outer.zip!/inner.zip.  A hard disk without a dashboard gets the one chosen below "
+                "when a title starts; one already there is never replaced.  --dashboard on the "
+                "command line overrides the list.");
+
+    const int chosen = media::pick_dashboard(found, s.dashboard, 0);
+    const int best = media::pick_dashboard(found, "", 0);
+    auto label = [&](int i) {
+        const media::FoundDashboard& d = found[size_t(i)];
+        return media::dashboard_label(d.version) + "  " + d.xbe;
+    };
+    const std::string highest = best < 0 ? std::string("Highest version") : "Highest version (" + label(best) + ")";
+    const std::string preview = s.dashboard.empty() || chosen < 0 ? highest : label(chosen);
+    ImGui::SetNextItemWidth(-px(160));
+    if (ImGui::BeginCombo("Dashboard", preview.c_str())) {
+        if (ImGui::Selectable(highest.c_str(), s.dashboard.empty())) { s.dashboard.clear(); ui.act.settings_changed = true; }
+        for (int i = 0; i < int(found.size()); ++i)
+            if (ImGui::Selectable(label(i).c_str(), !s.dashboard.empty() && i == chosen)) {
+                s.dashboard = found[size_t(i)].xbe;
+                ui.act.settings_changed = true;
+            }
+        ImGui::EndCombo();
+    }
+    help_marker("The dashboard a new hard disk gets (and any whose system partition has none): the "
+                "versions are those the dashboards show themselves.");
+}
+
 void tab_general(UiState& ui) {
     Settings& s = *ui.settings;
 
@@ -227,6 +303,8 @@ void tab_general(UiState& ui) {
     }
     ImGui::SameLine();
     if (ImGui::Button("Browse...")) ui.act.browse_folder = true;
+
+    tab_dashboards(ui);
 
     ImGui::SeparatorText("System");
     ImGui::TextUnformatted("RAM");
