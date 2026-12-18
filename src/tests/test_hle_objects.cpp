@@ -364,8 +364,13 @@ static void test_query_information(Kernel& k) {
     CHECK(k.rd32(info + 4) == 42 && k.rd32(info + 8) == 4 && memcmp(k.mem + info + 12, "FATX", 4) == 0);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 8, 4}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 7 && k.rd32(info + 4) == 0);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == X_STATUS_SUCCESS);
-    CHECK(k.rd32(info + 24) == 32 && k.rd32(info + 28) == 512 && k.rd32(iosb + 4) == 32);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 24, 3 /*FileFsSizeInformation*/}) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(info + 16) == 32 && k.rd32(info + 20) == 512 && k.rd32(iosb + 4) == 24);
+    // FATX does not answer FileFsFullSizeInformation (the retail kernel):
+    // STATUS_INVALID_PARAMETER, the status block left alone.
+    k.wr32(iosb, 0x5A5A5A5Au);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == INVALID_PARAMETER);
+    CHECK(k.rd32(iosb) == 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
 }
 

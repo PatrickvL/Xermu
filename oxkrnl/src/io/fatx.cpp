@@ -1460,33 +1460,15 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 	NTSTATUS Status = STATUS_SUCCESS;
 	bool isDir = file && ((file->Attributes & FILE_ATTRIBUTE_DIRECTORY) || file->IsVolume);
 
+	// FATX answers these classes and rejects the rest (Basic, Standard, Ea,
+	// Name, All, AttributeTag among them) with STATUS_INVALID_PARAMETER, as
+	// the retail kernel does (kernel suite 211): FileNetworkOpenInformation
+	// gives the times, size and attributes.
 	switch (isp->Parameters.QueryFile.FileInformationClass) {
-	case FileStandardInformation: {
-		PFILE_STANDARD_INFORMATION si = (PFILE_STANDARD_INFORMATION)Irp->UserBuffer;
-		si->AllocationSize.QuadPart = file ? FatxAllocationSize(Vol, file->FileSize) : 0;
-		si->EndOfFile.QuadPart = file ? file->FileSize : 0;
-		si->NumberOfLinks = 1;
-		si->DeletePending = file ? file->DeletePending : FALSE;
-		si->Directory = isDir ? TRUE : FALSE;
-		bytes = sizeof(FILE_STANDARD_INFORMATION);
-		break;
-	}
 	case FilePositionInformation:
 		((PFILE_POSITION_INFORMATION)Irp->UserBuffer)->CurrentByteOffset = FileObject->CurrentByteOffset;
 		bytes = sizeof(FILE_POSITION_INFORMATION);
 		break;
-	case FileBasicInformation: {
-		PFILE_BASIC_INFORMATION bi = (PFILE_BASIC_INFORMATION)Irp->UserBuffer;
-		if (file && !file->IsVolume && !file->IsRoot) {
-			bi->CreationTime = FatxUnpackTimestamp(file->CreationTime);
-			bi->LastAccessTime = FatxUnpackTimestamp(file->LastAccessTime);
-			bi->LastWriteTime = FatxUnpackTimestamp(file->LastWriteTime);
-			bi->ChangeTime = bi->LastWriteTime;
-		}
-		bi->FileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : (file && file->Attributes ? file->Attributes : FILE_ATTRIBUTE_NORMAL);
-		bytes = sizeof(FILE_BASIC_INFORMATION);
-		break;
-	}
 	case FileNetworkOpenInformation: {
 		PFILE_NETWORK_OPEN_INFORMATION ni = (PFILE_NETWORK_OPEN_INFORMATION)Irp->UserBuffer;
 		if (file && !file->IsVolume && !file->IsRoot) {
@@ -1513,10 +1495,6 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 	case FileInternalInformation:   // a number unique on the volume: where the directory entry is
 		((PFILE_INTERNAL_INFORMATION)Irp->UserBuffer)->IndexNumber.QuadPart = file ? (LONGLONG)file->DirentOffset : 0;
 		bytes = sizeof(FILE_INTERNAL_INFORMATION);
-		break;
-	case FileEaInformation:         // FATX has no extended attributes
-		((PFILE_EA_INFORMATION)Irp->UserBuffer)->EaSize = 0;
-		bytes = sizeof(FILE_EA_INFORMATION);
 		break;
 	default:
 		Status = STATUS_INVALID_PARAMETER;
@@ -1554,16 +1532,6 @@ static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObjec
 		si->SectorsPerAllocationUnit = Vol->BytesPerCluster / Vol->SectorSize;
 		si->BytesPerSector = Vol->SectorSize;
 		bytes = sizeof(FILE_FS_SIZE_INFORMATION);
-		break;
-	}
-	case FileFsFullSizeInformation: {   // GetDiskFreeSpaceEx; no quotas, so caller = actual
-		PFILE_FS_FULL_SIZE_INFORMATION fi = (PFILE_FS_FULL_SIZE_INFORMATION)Irp->UserBuffer;
-		fi->TotalAllocationUnits.QuadPart = Vol->NumberOfClusters;
-		fi->CallerAvailableAllocationUnits.QuadPart = Vol->NumberOfClustersAvailable;
-		fi->ActualAvailableAllocationUnits.QuadPart = Vol->NumberOfClustersAvailable;
-		fi->SectorsPerAllocationUnit = Vol->BytesPerCluster / Vol->SectorSize;
-		fi->BytesPerSector = Vol->SectorSize;
-		bytes = sizeof(FILE_FS_FULL_SIZE_INFORMATION);
 		break;
 	}
 	case FileFsDeviceInformation: {

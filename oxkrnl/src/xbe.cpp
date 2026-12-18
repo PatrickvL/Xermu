@@ -92,9 +92,9 @@ HANDLE open_xbe_file(const char* path, ULONG* size) {
         xk_printf("[xe] cannot open %s (%08x)\n", path, s);
         return nullptr;
     }
-    // FILE_STANDARD_INFORMATION
-    struct { LARGE_INTEGER allocation, end_of_file; ULONG links; BOOLEAN delete_pending, directory; } info = {};
-        s = NtQueryInformationFile(h, &iosb, &info, sizeof info, FileStandardInformation);
+    // FILE_NETWORK_OPEN_INFORMATION (FATX answers no FileStandardInformation)
+    struct { LARGE_INTEGER times[4], allocation, end_of_file; ULONG attributes, pad; } info = {};
+    s = NtQueryInformationFile(h, &iosb, &info, sizeof info, FileNetworkOpenInformation);
     if (!XK_NT_SUCCESS(s) || info.end_of_file.u.HighPart) {
         NtClose(h);
         return nullptr;

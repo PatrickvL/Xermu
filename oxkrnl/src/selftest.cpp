@@ -1251,9 +1251,10 @@ __attribute__((noinline)) void test_fatx_times() {
     check("FATX: create and write set the timestamps", ok);
 }
 
-// Information classes: FileFsFullSizeInformation (GetDiskFreeSpaceEx) agrees
-// with FileFsSizeInformation; a file's allocation is whole clusters;
-// FileInternalInformation, FileEaInformation and FileModeInformation answer.
+// Information classes: FATX rejects FileFsFullSizeInformation and
+// FileEaInformation (STATUS_INVALID_PARAMETER, as the retail kernel); a
+// file's allocation is whole clusters; FileInternalInformation and
+// FileModeInformation answer.
 __attribute__((noinline)) void test_fatx_info_classes() {
     HANDLE h;
     NTSTATUS s = st_create(&h, "info.txt", ST_GENERIC_WRITE | ST_GENERIC_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
@@ -1262,10 +1263,8 @@ __attribute__((noinline)) void test_fatx_info_classes() {
     struct { LARGE_INTEGER total, avail; ULONG spc, bps; } fs = {};
     struct { LARGE_INTEGER total, caller, actual; ULONG spc, bps; } ff = {};
     ok = ok && NT_SUCCESS(NtQueryVolumeInformationFile(h, &iosb, &fs, sizeof fs, 3 /* FileFsSizeInformation */)) &&
-         NT_SUCCESS(NtQueryVolumeInformationFile(h, &iosb, &ff, sizeof ff, 7 /* FileFsFullSizeInformation */)) &&
-         iosb.Information == sizeof ff && ff.total.QuadPart == fs.total.QuadPart &&
-         ff.caller.QuadPart == fs.avail.QuadPart && ff.actual.QuadPart == fs.avail.QuadPart && ff.spc == fs.spc &&
-         ff.bps == fs.bps;
+         NtQueryVolumeInformationFile(h, &iosb, &ff, sizeof ff, 7 /* FileFsFullSizeInformation */) ==
+             (NTSTATUS)0xC000000D /* STATUS_INVALID_PARAMETER */;
     const LONGLONG cluster = (LONGLONG)fs.spc * fs.bps;
     StNetOpen ni = {};
     ok = ok && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
@@ -1274,14 +1273,14 @@ __attribute__((noinline)) void test_fatx_info_classes() {
     ULONG ea = 1, mode = 0;
     ok = ok && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &index, sizeof index, 6 /* FileInternalInformation */)) &&
          index.QuadPart != 0 &&
-         NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ea, sizeof ea, 7 /* FileEaInformation */)) && ea == 0 &&
+         NtQueryInformationFile(h, &iosb, &ea, sizeof ea, 7 /* FileEaInformation */) == (NTSTATUS)0xC000000D &&
          NT_SUCCESS(NtQueryInformationFile(h, &iosb, &mode, sizeof mode, 16 /* FileModeInformation */)) &&
          mode == ST_FILE_SYNCHRONOUS_IO_NONALERT;
     if (h) NtClose(h);
     if (!ok)
         xk_printf("[selftest]   cluster %lld, allocation %lld, index %lld, mode %x\n", cluster, ni.Allocation.QuadPart,
                   index.QuadPart, mode);
-    check("FATX: FileFsFullSizeInformation, cluster-sized allocation, internal/EA/mode information", ok);
+    check("FATX: no full-size/EA information, cluster-sized allocation, internal/mode information", ok);
 }
 
 int st_read_all(const char* name, char* buf, ULONG size);

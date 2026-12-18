@@ -2680,8 +2680,14 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         case 35: need = 8;  break;  // FileAttributeTagInformation
         default: need = 0;  break;  // FATX has no short names (21) or streams (22)
         }
+        // FATX answers only Internal and NetworkOpen itself (the I/O manager
+        // Position, Mode and Alignment); it rejects Basic, Standard, Ea,
+        // Name, All and AttributeTag (the retail kernel, kernel suite 211).
+        // The title media keeps the full set (not checked on a console).
+        const bool fatx = fs.device_partition(h->device) >= 0;
+        if (fatx && (cls == 4 || cls == 5 || cls == 7 || cls == 9 || cls == 18 || cls == 35)) need = 0;
         if (need == 0) {
-            xlog::print(xlog::Level::warning, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
+            if (!fatx) xlog::print(xlog::Level::warning, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
             return finish(INVALID_PARAMETER, 5);
         }
         if (len < need || !mem.ok(info, len)) return finish(INVALID_PARAMETER, 5);
@@ -2770,8 +2776,13 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             mem.wr32(info + 8, 0x12345678u + (uint32_t)part);  // VolumeSerialNumber
             written = 17;                                      // offsetof(VolumeLabel)
             break;
+        case 7:  // FileFsFullSizeInformation: not answered by FATX (the retail kernel)
+            if (!cdrom) {
+                status = INVALID_PARAMETER;
+                break;
+            }
+            [[fallthrough]];
         case 3:  // FileFsSizeInformation
-        case 7:  // FileFsFullSizeInformation
             // FATX clusters (16 KB unless the partition was formatted
             // otherwise): XAPI's utility drive mount checks
             // SectorsPerAllocationUnit * BytesPerSector against the
