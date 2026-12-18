@@ -1720,6 +1720,11 @@ inline bool hle_charge_quantum(XboxSystem& sys, int i, uint64_t ran, uint32_t wa
     ThreadSlot& t = sys.threads[i];
     auto& heap = sys.hle_heap;
     const uint32_t key = hle_priority_key(sys, i);
+    if (key && key == heap.boosted_key) {   // the step's boost gave it a fresh quantum (KeBoostPriorityThread)
+        heap.boosted_key = 0;
+        t.quantum = HLE_QUANTUM_TICKS;
+        return false;
+    }
     const xbe::HlePriority p = xbe::hle_priority_of(heap, key);
     int prio = p.priority;
     bool ended = false;

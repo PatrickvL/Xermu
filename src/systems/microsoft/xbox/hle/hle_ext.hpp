@@ -628,8 +628,8 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // ---- threads ----
     case 94: {  // VOID KeBoostPriorityThread(PKTHREAD, KPRIORITY Increment)
         // A thread below the real-time priorities rises to base + increment (at
-        // most 15) when that is higher (kernel test suite on the retail kernel).
-        // No quantum or decay is modelled here.
+        // most 15) when that is higher, with a fresh quantum (kernel test suite
+        // on the retail kernel).
         const uint32_t t = hle_thread_key(exec, *heap, arg(0));
         const HlePriority p = hle_priority_of(*heap, t);
         const int base = mem.ok(arg(0) + kth::BASE_PRIORITY, 1) ? (int8_t)mem.ptr(arg(0) + kth::BASE_PRIORITY)[0] : p.base;
@@ -637,6 +637,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (p.priority < 16 && boosted > p.priority) {
             hle_priority_changed(exec, *heap);
             heap->thread_abs_priority[t] = (uint32_t)boosted;
+            heap->boosted_key = t;
             hle_store_thread_priority(exec, *heap, arg(0), t);
         }
         return finish(0, 2);

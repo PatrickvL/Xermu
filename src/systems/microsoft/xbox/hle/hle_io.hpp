@@ -514,40 +514,20 @@ inline void io_mark_irp_must_complete(Executor& exec, XbeHeap& heap) {
     stdcall_cleanup(exec, 1);
 }
 
-// NTSTATUS IoCreateDevice(PDRIVER_OBJECT, ULONG DeviceExtensionSize,
-//     POBJECT_STRING DeviceName, ULONG DeviceType, BOOLEAN Exclusive,
-//     PDEVICE_OBJECT* DeviceObject), as nboxkrnl's: the device object and its
-// extension (after it), StackSize 1, an idle device queue, the device lock
-// of storage devices.
-inline void io_create_device(Executor& exec, XbeHeap& heap) {
+// A device object (`lname`: its lower-case name, or empty) and its
+// extension (`ext` bytes, after it), as nboxkrnl's IoCreateDevice: StackSize
+// 1, an idle device queue, the device lock of storage devices.  After an
+// OBJECT_HEADER naming IoDeviceObjectType (ob_create_object's layout); a
+// named device can be opened by its name (ObOpenObjectByName: kernel test
+// suite) and stays until IoDeleteDevice.  0 without pool.
+inline uint32_t io_new_device(Executor& exec, XbeHeap& heap, uint32_t driver, uint32_t ext, const std::string& lname,
+                              uint32_t type, bool exclusive, bool has_name) {
     using namespace io;
-    const uint32_t driver = stack_arg(exec, 0), ext = stack_arg(exec, 1), name = stack_arg(exec, 2);
-    const uint32_t type = stack_arg(exec, 3), exclusive = stack_arg(exec, 4) & 0xFF, out = stack_arg(exec, 5);
     GuestMem mem = guest_mem(exec);
-    mem.wr32(out, 0);
     const uint32_t size = X_DEV_SIZE + ext;
-    // A name another object holds: STATUS_OBJECT_NAME_COLLISION (Xbox
-    // kernel test suite; free again after IoDeleteDevice).
-    std::string lname;
-    if (name && mem.rd32(name + 4)) {
-        lname = mem.object_string(name);
-        for (auto& c : lname) c = (char)tolower((unsigned char)c);
-        if (heap.named_objects.count({0, lname})) {
-            exec.ctx.gp[GP_EAX] = 0xC0000035u;
-            stdcall_cleanup(exec, 6);
-            return;
-        }
-    }
-    // After an OBJECT_HEADER naming IoDeviceObjectType (ob_create_object's
-    // layout); a named device can be opened by its name (ObOpenObjectByName:
-    // Xbox kernel test suite) and stays until IoDeleteDevice.
     const uint32_t block = heap.sys_pool_alloc(exec, size + 0x10);
     const uint32_t dev = block ? block + 0x10 : 0;
-    if (!dev) {
-        exec.ctx.gp[GP_EAX] = ST_INSUFFICIENT_RESOURCES;
-        stdcall_cleanup(exec, 6);
-        return;
-    }
+    if (!dev) return 0;
     mem.zero(block, size + 0x10);
     mem.wr32(block + 8, hle_guest_addr(KDATA_BASE + KDATA_OFF_IoDeviceObjectType));
     heap.track_object(dev);
@@ -565,14 +545,36 @@ inline void io_create_device(Executor& exec, XbeHeap& heap) {
     } else {
         mem.wr32(dev + 0x0C, dev);                 // MountedOrSelfDevice
     }
-    mem.wr32(dev + X_DEV_FLAGS, X_DO_DEVICE_INITIALIZING | (name ? X_DO_DEVICE_HAS_NAME : 0) | (exclusive ? X_DO_EXCLUSIVE : 0));
+    mem.wr32(dev + X_DEV_FLAGS, X_DO_DEVICE_INITIALIZING | (has_name ? X_DO_DEVICE_HAS_NAME : 0) | (exclusive ? X_DO_EXCLUSIVE : 0));
     mem.wr32(dev + X_DEV_EXTENSION, ext ? dev + X_DEV_SIZE : 0);
     io_wr8(exec, dev + X_DEV_STACK_SIZE, 1);
     mem.wr32(dev + X_DEV_QUEUE, 0x0C0014u);          // KDEVICE_QUEUE: Type 0x14, Size 12, not busy
     mem.wr32(dev + X_DEV_QUEUE_HEAD, dev + X_DEV_QUEUE_HEAD);
     mem.wr32(dev + X_DEV_QUEUE_HEAD + 4, dev + X_DEV_QUEUE_HEAD);
+    return dev;
+}
+
+// NTSTATUS IoCreateDevice(PDRIVER_OBJECT, ULONG DeviceExtensionSize,
+//     POBJECT_STRING DeviceName, ULONG DeviceType, BOOLEAN Exclusive,
+//     PDEVICE_OBJECT* DeviceObject): io_new_device.  A name another object
+// holds: STATUS_OBJECT_NAME_COLLISION (kernel test suite; free again after
+// IoDeleteDevice).
+inline void io_create_device(Executor& exec, XbeHeap& heap) {
+    const uint32_t name = stack_arg(exec, 2), out = stack_arg(exec, 5);
+    GuestMem mem = guest_mem(exec);
+    mem.wr32(out, 0);
+    std::string lname;
+    if (name && mem.rd32(name + 4)) {
+        lname = mem.object_string(name);
+        for (auto& c : lname) c = (char)tolower((unsigned char)c);
+    }
+    uint32_t status = 0xC0000035u, dev = 0;
+    if (lname.empty() || !heap.named_objects.count({0, lname})) {
+        dev = io_new_device(exec, heap, stack_arg(exec, 0), stack_arg(exec, 1), lname, stack_arg(exec, 3), stack_arg(exec, 4) & 0xFF, name != 0);
+        status = dev ? 0 : io::ST_INSUFFICIENT_RESOURCES;
+    }
     mem.wr32(out, dev);
-    exec.ctx.gp[GP_EAX] = 0;
+    exec.ctx.gp[GP_EAX] = status;
     stdcall_cleanup(exec, 6);
 }
 

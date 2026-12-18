@@ -1135,6 +1135,7 @@ struct XbeHeap {
     std::unordered_map<uint32_t, Isr> isrs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     uint32_t waits_done    = 0;      // waits the current step completed (its quantum is charged)
+    uint32_t boosted_key   = 0;      // KeBoostPriorityThread's thread: its quantum starts afresh
     bool     yield_step    = false;  // the last kernel call yielded (a polling thread)
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
@@ -1178,9 +1179,11 @@ struct XbeHeap {
     // The system region (0xD0000000-0xEFFFFFFF, Executor::map_system_page):
     // what the kernel maps there - system memory, kernel stacks (with an
     // unmapped guard page below), MmMapIoSpace views of RAM.  Free VA ranges
-    // and, per mapping (by its first mapped page), its RAM and size.
+    // and, per mapping (by its first mapped page), its RAM and size.  The
+    // region's first page stays unmapped (retail kernel: MmIsAddressValid).
     struct SysMapping { uint32_t pa, size, guard; bool owns_ram; };
-    std::map<uint32_t, uint32_t> sys_free{{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
+    static constexpr uint32_t SYS_VA_FIRST = SYSTEM_VA_BASE + 0x1000;
+    std::map<uint32_t, uint32_t> sys_free{{SYS_VA_FIRST, SYSTEM_VA_BASE + SYSTEM_VA_SIZE - SYS_VA_FIRST}};
     std::map<uint32_t, SysMapping> sys_maps;
     // Map [pa, pa + size) (page-aligned) at the lowest free system VA with
     // `guard` unmapped bytes below it; returns the VA of pa, 0 if none.
@@ -2129,7 +2132,7 @@ struct XbeHeap {
         kernel_apcs.clear();
         file_object_of.clear();
         wait_retry = wait_alertable = yield_step = sync_progress = in_dispatch = irql_exit = priority_exit = false;
-        waits_done = 0;
+        waits_done = boosted_key = 0;
         wake_fs = 0;
         resume_handle = 0;
         readied.clear();
@@ -2142,7 +2145,7 @@ struct XbeHeap {
         av_region = 0x00400100;
         saved_settings.clear();
         persisted_pages.clear();
-        sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
+        sys_free = {{SYS_VA_FIRST, SYSTEM_VA_BASE + SYSTEM_VA_SIZE - SYS_VA_FIRST}};
         sys_maps.clear();
         sys_pool_free.clear();
         cs_spin_count = 0;
@@ -3243,6 +3246,11 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // directories, which exist from boot (made on first use); 0 if none.
     auto lookup_name = [&](const std::pair<uint32_t, std::string>& key) -> uint32_t {
         if (auto it = heap->named_objects.find(key); it != heap->named_objects.end()) return it->second;
+        if (!key.first && key.second == "\\device\\harddisk0\\partition0") {   // the raw disk (retail kernel)
+            const uint32_t dev = io_new_device(exec, *heap, 0, 0, key.second, 0x07, false, true);
+            if (dev) heap->permanent_objects.insert(dev);
+            return dev;
+        }
         static const char* const builtin[] = {"\\", "\\??", "\\device", "\\win32namedobjects"};
         if (key.first || std::none_of(std::begin(builtin), std::end(builtin),
                                       [&](const char* b) { return key.second == b; }))
@@ -6714,14 +6722,21 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // the kernel image), that is mapped (XbeHeap::page_mapped; nothing
         // below 64 KB), and the devices (0xFD000000 up to the flash's top
         // megabyte, mapped 1:1; 0xFFF00000 up is not: kernel test suite).
+        // The page tables (0xC0000000, 4 MB): the directory (0xC0300000) and
+        // a table whose 4 MB hold a mapped page (retail kernel: 0xC0000000).
         {
-            const uint32_t va = stack_arg(exec, 0);
-            const uint32_t pa = hle_ram_pa(exec.ctx, hle_ram_addr(va));
-            exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? (va < 0xFFF00000u ? 1u : 0u)
-                                  : va < 0x10000u   ? 0u
-                                  : va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE ? (exec.system_page_mapped(va) ? 1u : 0u)
-                                  : xe_image_page_mapped(exec, va) == 0 ? 0u
-                                  : pa < exec.ram_size && heap->page_mapped(pa) ? 1u : 0u;
+            const auto valid = [&](uint32_t va) {
+                const uint32_t pa = hle_ram_pa(exec.ctx, hle_ram_addr(va));
+                return va >= 0xFD000000u ? va < 0xFFF00000u
+                       : va < 0x10000u   ? false
+                       : va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE ? exec.system_page_mapped(va)
+                       : xe_image_page_mapped(exec, va) == 0 ? false
+                       : pa < exec.ram_size && heap->page_mapped(pa);
+            };
+            const uint32_t va = stack_arg(exec, 0), pt = va - 0xC0000000u;
+            bool r = pt >= 0x400000u ? valid(va) : pt - 0x300000u < 0x1000u;
+            for (uint32_t v = (pt & ~0xFFFu) << 10, n = 0; pt < 0x400000u && !r && n < 1024; ++n, v += 0x1000) r = valid(v);
+            exec.ctx.gp[GP_EAX] = r ? 1u : 0u;
         }
         stdcall_cleanup(exec, 1);
         return true;
