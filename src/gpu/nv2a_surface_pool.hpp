@@ -9,9 +9,11 @@
 // what a load of the same surfaces would read back (surface.comp.glsl), so
 // a later batch with the same key skips its load while the entry is valid:
 // no RAM write there since (the renderer checks the pages' write
-// generations, and written() drops the entries a parsed RAM write overlaps,
-// but for a batch's own stores into its own entry).  Between batches an
-// entry's images are untouched, so any number of surfaces stay resident.
+// generations, and written() drops the parts, colour or zeta, a parsed RAM
+// write overlaps, but for a batch's own stores into its own entry).  The
+// load is skipped only with both parts valid; a texture over one part
+// reads that part (part_holding()).  Between batches an entry's images are
+// untouched, so any number of surfaces stay resident.
 //
 // Key: colour offset, pitch, format, clip rectangle, zeta offset, pitch,
 // format, enable (PfifoControlBlock::batch_surface / batch_zeta).  Keys are
@@ -29,12 +31,15 @@ struct Nv2aSurfacePool {
     static constexpr uint32_t MAX_ENTRIES = 64;
     static constexpr uint32_t KEY_DW = 11;
     struct Entry {
-        bool     valid = false;
+        bool     part[2] = {};             // colour, zeta: the target holds what RAM does
         uint32_t key[KEY_DW] = {};
         uint32_t lo[2] = {}, hi[2] = {};   // colour, zeta RAM [lo, hi) (hi = lo: none)
         std::vector<uint32_t> gens;        // their pages' write generations (the renderer's)
         uint32_t width = 0, height = 0;    // the entry's target size (pixels)
         uint64_t used = 0;                 // LRU stamp
+        bool valid() const { return part[0] && part[1]; }
+        bool any() const { return part[0] || part[1]; }
+        void set_valid(bool v) { part[0] = part[1] = v; }
     };
     Entry e[MAX_ENTRIES];
     uint32_t count = 1;            // entries made (entry 0: the full-size target)
@@ -47,10 +52,18 @@ struct Nv2aSurfacePool {
     // The size an entry for an extent of w x h gets (64-pixel steps).
     static uint32_t round_size(uint32_t v) { return (v + 63u) & ~63u; }
 
-    void invalidate_all() { for (uint32_t i = 0; i < count; ++i) e[i].valid = false; }
+    void invalidate_all() { for (uint32_t i = 0; i < count; ++i) e[i].set_valid(false); }
     bool any_valid() const {
-        for (uint32_t i = 0; i < count; ++i) if (e[i].valid) return true;
+        for (uint32_t i = 0; i < count; ++i) if (e[i].any()) return true;
         return false;
+    }
+    // The entry and part (0 colour, 1 zeta) whose valid RAM range holds
+    // [lo, hi), else -1.
+    int part_holding(uint32_t lo, uint32_t hi, int* part) const {
+        for (uint32_t i = 0; i < count; ++i)
+            for (int s = 0; s < 2; ++s)
+                if (e[i].part[s] && e[i].lo[s] <= lo && hi <= e[i].hi[s] && lo < hi) { *part = s; return int(i); }
+        return -1;
     }
     // The entry with this key (valid or not), else -1.
     int find(const uint32_t* key) const {
@@ -58,14 +71,14 @@ struct Nv2aSurfacePool {
             if (std::memcmp(e[i].key, key, sizeof e[i].key) == 0) return int(i);
         return -1;
     }
-    // A RAM write [lo, hi): drops every valid entry it overlaps, but the one
-    // with key `own` (a batch's own surface store; nullptr: none).
+    // A RAM write [lo, hi): drops every valid part it overlaps, but those of
+    // the entry with key `own` (a batch's own surface store; nullptr: none).
     void written(uint64_t lo, uint64_t hi, const uint32_t* own) {
         for (uint32_t i = 0; i < count; ++i) {
             Entry& x = e[i];
-            if (!x.valid || (own && std::memcmp(x.key, own, sizeof x.key) == 0)) continue;
+            if (!x.any() || (own && std::memcmp(x.key, own, sizeof x.key) == 0)) continue;
             for (int s = 0; s < 2; ++s)
-                if (lo < x.hi[s] && x.lo[s] < hi) { x.valid = false; break; }
+                if (lo < x.hi[s] && x.lo[s] < hi) x.part[s] = false;
         }
     }
     // A miss for an extent of w x h: the entry to load into, or -1 when the
@@ -89,9 +102,9 @@ struct Nv2aSurfacePool {
     void touch(int i) { e[i].used = ++clock; }
     // Entry i now takes key `key` (its gens and extent set by the caller).
     void assign(int i, const uint32_t* key) {
-        evicted += e[i].valid && std::memcmp(e[i].key, key, sizeof e[i].key) != 0;
+        evicted += e[i].any() && std::memcmp(e[i].key, key, sizeof e[i].key) != 0;
         std::memcpy(e[i].key, key, sizeof e[i].key);
-        e[i].valid = false;
+        e[i].set_valid(false);
     }
 };
 
