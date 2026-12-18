@@ -115,6 +115,15 @@ int main() {
         h.rehash(id, ram.data(), false);
         check(h.stale(id) && h.hash_valid(id), "after a skipped hash: hashed and decoded again");
     }
+    {   // A linear texture's source ends at its last texel's bytes: a 320 x 240
+        // A8R8G8B8 render target sampled as a texture lies inside the surface
+        // (no dword past it); 4:2:2 YUV of odd width up to its last pair.
+        uint32_t lo = 0, size = 0, pal = 0;
+        Nv2aTexCache::texture_source(0x00011229u, 0x100000u, 1280u << 16, 0, (320u << 16) | 240u, 64u << 20, lo, size, pal);
+        check(lo == 0x100000u && size == 239u * 1280u + 320u * 4u, "linear A8R8G8B8 source: exact end");
+        Nv2aTexCache::texture_source(0x00012429u, 0x100000u, 1280u << 16, 0, (321u << 16) | 2u, 64u << 20, lo, size, pal);
+        check(size == 1280u + 322u * 2u, "linear YUV source of odd width: its last pair");
+    }
     if (bad) return 1;
     std::printf("texcache dirty list: all checks passed\n");
     return 0;

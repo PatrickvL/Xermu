@@ -32,6 +32,18 @@ constexpr uint32_t EXT_INDEX_MIN = 64, EXT_INDEX_MAX = 65;
 using NvTex = glsl::TexDecode::NvTex;
 glsl::TexDecode g_layout;   // (layout only: no RAM)
 bool fmt_linear(uint32_t cf) { return g_layout.nv_fmt_linear(cf); }
+// The guest RAM bytes a texture's texel reads cover from its offset: a
+// linear one's rows up to its last texel (4:2:2 YUV: up to its last pixel
+// pair, read as one dword), else its chain (a cube map's six faces, each
+// but the last 128-byte aligned).
+uint64_t source_bytes(const NvTex& t) {
+    if (t.lin) {
+        const uint64_t row = uint64_t(g_layout.nv_fmt_yuv(t.cf) ? (t.sx + 1u) & ~1u : t.sx) * t.bpp;
+        return (t.sy ? uint64_t(t.sy - 1) * t.pitch : 0) + row;
+    }
+    const uint64_t chain = g_layout.nv_chain_bytes(t);
+    return t.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
+}
 
 // 64-bit content hash (four multiply-rotate lanes over 32-byte blocks).
 uint64_t rotl(uint64_t v, int r) { return (v << r) | (v >> (64 - r)); }
@@ -1157,18 +1169,13 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     // (Sizes the 32-bit shader layout math cannot hold: direct path.)
     if (uint64_t(t.sx) * t.sy * t.sz > (1u << 24)) { ++stats.uncached; return NONE; }
     // Source bytes and stored texels.
-    uint64_t src = 0, chain_texels = 0;
+    const uint64_t src = source_bytes(t);
+    uint64_t chain_texels = 0;
     uint32_t level_off[16] = {};
     for (uint32_t l = 0; l < t.levels && l < 16; ++l) {
         const glsl::uvec4 s = g_layout.nv_level_size(t, l);
         level_off[l] = uint32_t(chain_texels);
         chain_texels += uint64_t(s.x) * s.y * s.z;
-    }
-    if (t.lin) {
-        src = uint64_t(t.sy - 1) * t.pitch + uint64_t(t.sx) * t.bpp + 4;
-    } else {
-        const uint64_t chain = g_layout.nv_chain_bytes(t);
-        src = t.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
     }
     const uint32_t faces = t.cube ? 6 : 1;
     // Kinds: 1 = RGBA8 (DXT and YUV: decoded, every channel n / 255), 3 =
@@ -1269,13 +1276,7 @@ bool Nv2aTexCache::texture_source(uint32_t fmt, uint32_t off, uint32_t control1,
     const bool lin = fmt_linear(cf);
     const uint32_t pal = cf == 0x0B ? palette & ~63u : 0;
     const NvTex tx = g_layout.nv_tex_setup(fmt, off, lin ? control1 & 0xFFFF0000u : 0, pal, lin ? rect : 0);
-    uint64_t src;
-    if (tx.lin) {
-        src = uint64_t(tx.sy ? tx.sy - 1 : 0) * tx.pitch + uint64_t(tx.sx) * tx.bpp + 4;
-    } else {
-        const uint64_t chain = g_layout.nv_chain_bytes(tx);
-        src = tx.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
-    }
+    const uint64_t src = source_bytes(tx);
     lo = off & (ram_bytes - 1);
     size = uint32_t(std::min<uint64_t>(src, ram_bytes - lo));
     pal_lo = cf == 0x0B ? pal & (ram_bytes - 1) : ~0u;
