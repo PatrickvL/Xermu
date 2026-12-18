@@ -7237,16 +7237,24 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16).  As NT keeps it:
         // the base stays within 1-15, so an unsaturated increment is what
         // is left of it then (+9 on the normal 8 reads back +7).  The
-        // scheduler (bootstrap.hpp, hle_thread_priority) uses it.
+        // scheduler (bootstrap.hpp, hle_thread_priority) uses it.  The
+        // priority keeps its distance from the base (a boost survives), within
+        // 1-15; a saturated thread runs at its base (kernel test suite 143 on
+        // the retail kernel: boosted 11 on base 8, +1 -> 12).
         const uint32_t thread = hle_thread_key(exec, *heap, stack_arg(exec, 0));
         int32_t inc = (int32_t)stack_arg(exec, 1);
         if (inc >= 16) inc = 16;
         else if (inc <= -16) inc = -16;
         else inc = std::clamp(8 + inc, 1, 15) - 8;
+        const HlePriority was = hle_priority_of(*heap, thread);
         int32_t& cur = heap->thread_priority[thread];
         exec.ctx.gp[GP_EAX] = (uint32_t)cur;
         if (cur != inc) hle_priority_changed(exec, *heap);
         cur = inc;
+        const HlePriority now = hle_priority_of(*heap, thread);
+        const int prio = now.saturation ? now.base : std::clamp(was.priority + now.base - was.base, 1, 15);
+        if (prio == now.base) heap->thread_abs_priority.erase(thread);
+        else heap->thread_abs_priority[thread] = (uint32_t)prio;
         hle_store_thread_priority(exec, *heap, stack_arg(exec, 0), thread);
         stdcall_cleanup(exec, 2);
         return true;
