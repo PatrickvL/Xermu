@@ -1252,12 +1252,12 @@ struct App {
     // Stop the title and drop the emulated machine (back to the library);
     // a relaunch goes on recording.
     // The machine's hard disk (systems::xbox::attach_hdd): cfg.hdd_path, else
-    // the generated disk when `generate`.  False, logged, when the image
+    // a generated disk (the retail layout when `retail`).  False, logged, when the image
     // cannot be used.
     template <typename Log>
-    bool attach_hdd(const systems::xbox::BootConfig& cfg, bool generate, Log&& log_fn) {
+    bool attach_hdd(const systems::xbox::BootConfig& cfg, bool retail, Log&& log_fn) {
         std::string err;
-        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, generate, err)) return true;
+        if (systems::xbox::attach_hdd(sys, title_disk, cfg.hdd_path, retail, err)) return true;
         log_fn(("[boot] hard disk image: " + err).c_str());
         return false;
     }
@@ -1667,7 +1667,7 @@ struct App {
             ok = boot_mode != systems::xbox::BootMode::None;
             break;
         case Launch::Kind::Lle:
-            ok = systems::xbox::boot_lle(sys, cfg, log_fn) && attach_hdd(cfg, false, log_fn);
+            ok = systems::xbox::boot_lle(sys, cfg, log_fn) && attach_hdd(cfg, true, log_fn);
             boot_mode = systems::xbox::BootMode::Lle;
             break;
         case Launch::Kind::LleKernel:
@@ -1675,7 +1675,7 @@ struct App {
             boot_mode = systems::xbox::BootMode::LleKernel;
             // The user's disk image, else a formatted hard disk for the
             // title's drives (E:, the caches), as xermu_capture gives it.
-            ok = ok && attach_hdd(cfg, true, log_fn);
+            ok = ok && attach_hdd(cfg, false, log_fn);
             break;
         case Launch::Kind::Nboxkrnl:
             cfg.kernel_path = cfg.nboxkrnl_path;   // boot_nboxkrnl_system loads kernel_path

@@ -24,6 +24,7 @@
 // and enumerations do not find them, creating there fails with
 // STATUS_DISK_FULL — and their host files are left as they are.
 // ---------------------------------------------------------------------------
+#include "systems/microsoft/xbox/hdd_layout.hpp"
 #include "systems/microsoft/xbox/hle/title_updates.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/io_activity.hpp"
@@ -125,18 +126,8 @@ struct GuestMem {
 
 class HleFs {
 public:
-    // Xbox retail disk layout (bytes): partition start and length.
-    struct PartitionGeometry { uint64_t start, length; };
-    static PartitionGeometry partition_geometry(int n) {
-        switch (n) {
-        case 1: return { 0xABE80000ull, 0x131E00000ull };   // E: data
-        case 2: return { 0x8CA80000ull, 0x1F400000ull };    // C: system
-        case 3: return { 0x00080000ull, 0x2EE00000ull };    // X: cache
-        case 4: return { 0x2EE80000ull, 0x2EE00000ull };    // Y: cache
-        case 5: return { 0x5DC80000ull, 0x2EE00000ull };    // Z: cache
-        default: return { 0, 0x1DD156000ull };              // whole 8 GB disk
-        }
-    }
+    // Retail disk layout (bytes): partition start and length.
+    static systems::xbox::HddPartition partition_geometry(int n) { return systems::xbox::retail_hdd_partition(n); }
 
     // Default host directory for the emulated hard disk: $XERMU_HDD_DIR,
     // else the per-user data directory.

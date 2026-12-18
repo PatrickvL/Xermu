@@ -17,6 +17,7 @@
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/pe_loader.hpp"
 #include "systems/microsoft/xbox/hdd_image.hpp"
+#include "systems/microsoft/xbox/hdd_layout.hpp"
 #include "vfs/qcow2_image.hpp"
 #include "vfs/vfs.hpp"
 #include "../../../../oxkrnl/include/xboxkrnl/bootinfo.h"
@@ -109,8 +110,26 @@ private:
     size_t size_ = 0;
 };
 
+// A fresh FATX volume of `bytes` at `off`: the superblock (16 KiB
+// clusters, the root directory at cluster 1), a FAT (16-bit entries under
+// 65525 clusters, else 32-bit; padded to 4 KiB) with the media entry and
+// the root's chain end, and an empty root directory.
+inline void fatx_format(XkernelDisk& disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
+    constexpr uint32_t CLUSTER = 16384, HEADER = 0x1000;
+    const uint32_t superblock[4] = {0x58544146u /* 'FATX' */, volume_id, CLUSTER / 512, 1};
+    memcpy(&disk[off], superblock, sizeof superblock);
+    const uint64_t clusters = (bytes - HEADER) / CLUSTER;
+    const bool fat32 = clusters >= 65525;
+    const uint64_t fat_bytes = (clusters * (fat32 ? 4 : 2) + 0xFFF) & ~0xFFFull;
+    const uint32_t fat32_head[2] = {0xFFFFFFF8u, 0xFFFFFFFFu};
+    const uint16_t fat16_head[2] = {0xFFF8, 0xFFFF};
+    if (fat32) memcpy(&disk[off + HEADER], fat32_head, sizeof fat32_head);
+    else memcpy(&disk[off + HEADER], fat16_head, sizeof fat16_head);
+    memset(&disk[off + HEADER + fat_bytes], 0xFF, CLUSTER);
+}
+
 inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
-    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768, DATA_SECTORS = 512 * 2048;
+    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, SMALL_SECTORS = 32768, DATA_SECTORS = 512 * 2048;
     if (cache_mb < 16) cache_mb = 16;
     if (cache_mb > 750) cache_mb = 750;
     const uint32_t cache = cache_mb * 2048;
@@ -125,34 +144,40 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
                                 "XBOX GAME SWAP 3"};
     uint32_t lba = FIRST_LBA;
     for (uint32_t p = 0; p < PARTS; ++p) {
-        const uint32_t clusters = (sectors[p] * 512 - 0x1000) / CLUSTER;
-        const uint32_t fat_bytes = (clusters * 2 + 0xFFF) & ~0xFFFu;   // FAT16 (under 65525 clusters), padded to 4 KiB
         const size_t e = 48 + p * 32;
         memcpy(&disk[e], names[p], 16);
         put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
         put32(disk, e + 20, lba);
         put32(disk, e + 24, sectors[p]);
-        const size_t off = (size_t)lba * 512;
-        put32(disk, off + 0, 0x58544146u);   // 'FATX'
-        put32(disk, off + 4, 0x10000000u + p);
-        put32(disk, off + 8, CLUSTER / 512);
-        put32(disk, off + 12, 1);            // root directory at cluster 1
-        const uint16_t fat[2] = {0xFFF8, 0xFFFF};
-        memcpy(&disk[off + 0x1000], fat, sizeof fat);
-        memset(&disk[off + 0x1000 + fat_bytes], 0xFF, CLUSTER);   // empty root directory
+        fatx_format(disk, (uint64_t)lba * 512, (uint64_t)sectors[p] * 512, 0x10000000u + p);
         lba += sectors[p];
     }
     return disk;
 }
 
+// A retail-layout hard disk (hdd_layout.hpp) with its five partitions
+// freshly formatted, as a retail console's disk comes: what a retail
+// kernel boot (LLE) gets without a disk image.  Held in RAM like the disk
+// above; the guest's writes last until the machine stops.
+inline XkernelDisk retail_title_disk() {
+    XkernelDisk disk(retail_hdd_partition(0).length);
+    if (!disk.data()) return disk;
+    for (int p = 1; p <= 5; ++p) {
+        const HddPartition g = retail_hdd_partition(p);
+        fatx_format(disk, g.start, g.length, 0x10000000u + uint32_t(p));
+    }
+    return disk;
+}
+
 // The machine's hard disk: the user's raw image file when one is given
-// (guest writes land in it), else, where the boot mode has one by default,
-// the generated disk above.  Kept until the machine stops.
+// (guest writes land in it), else a generated disk: the retail layout
+// for a retail kernel (`retail`), the guest kernel's otherwise.  Kept
+// until the machine stops.
 struct MachineHdd {
     XkernelDisk  generated;
     HddImageFile file;
 };
-inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_path, bool generate,
+inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_path, bool retail,
                        std::string& err) {
     uint8_t* data = nullptr;
     uint64_t size = 0;
@@ -171,8 +196,8 @@ inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const std::string& image_
         // A disk larger than the default reports its own size (LBA28 limit).
         const uint64_t sectors = std::min<uint64_t>(size / 512, 0x0FFFFFFFu);
         if (sectors > sys.hw->ide.hdd.capacity) sys.hw->ide.hdd.capacity = uint32_t(sectors);
-    } else if (generate) {
-        d.generated = xkernel_title_disk(xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+    } else {
+        d.generated = retail ? retail_title_disk() : xkernel_title_disk(xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         data = d.generated.data();
         size = d.generated.size();
     }

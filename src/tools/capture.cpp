@@ -614,10 +614,10 @@ int capture_main(int argc, char** argv) {
     }
     printf("[capture] ide timing: %s%s\n", systems::xbox::ide_timing_name(sys.hw->ide_timing),
            sys.hw->ide_timing != opt.ide_timing ? " (instant ignored: the network is on)" : "");
-    // The --hdd image, else for a guest kernel a formatted hard disk for the
-    // title's drives (E:, caches).
+    // The --hdd image, else a formatted hard disk: the retail layout for a
+    // retail kernel, the guest kernel's for the title's drives (E:, caches).
     systems::xbox::MachineHdd title_disk;
-    if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, opt.hdd, !lle, err)) {
+    if (std::string err; xkernel && !systems::xbox::attach_hdd(sys, title_disk, opt.hdd, lle, err)) {
         printf("[capture] hard disk image: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", err.c_str());
         return 2;
     }
