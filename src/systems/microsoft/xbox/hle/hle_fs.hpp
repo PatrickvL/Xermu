@@ -583,7 +583,7 @@ public:
             h.img = img;
         } else if ((exists && is_dir) || (!exists && want_dir)) {
             if (!exists && !std::filesystem::create_directory(r.host, ec)) return { ACCESS_DENIED, 0 };
-            if (!exists) stamp(r.host);
+            if (!exists) { stamp(r.host); created_order_[r.host] = ++created_count_; }
             h.dir = true;
         } else {
             const char* mode = (info == OPENED) ? (h.writable ? "r+b" : "rb") : "w+b";
@@ -594,6 +594,7 @@ public:
             }
             if (!h.fp) return { ACCESS_DENIED, 0 };
             if (info != OPENED) { h.writable = true; stamp(r.host); }
+            if (!exists) created_order_[r.host] = ++created_count_;
         }
         h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
         share_add(h.share_key, h.share_held, h.share_allows, +1);
@@ -848,16 +849,24 @@ public:
     std::unordered_map<std::string, uint64_t> guest_times_;
     // A file or directory went (`to` empty) or moved: so do the guest times
     // of it and of everything under it.
+    // Entries created in this session, in creation order: a FATX directory
+    // lists its entries in slot order, so a new entry comes after the older ones.
+    std::unordered_map<std::string, uint64_t> created_order_;
+    uint64_t created_count_ = 0;
     void move_guest_times(const std::string& from, const std::string& to) {
-        for (auto it = guest_times_.begin(); it != guest_times_.end(); ) {
+        move_keys(guest_times_, from, to);
+        move_keys(created_order_, from, to);
+    }
+    static void move_keys(std::unordered_map<std::string, uint64_t>& map, const std::string& from, const std::string& to) {
+        for (auto it = map.begin(); it != map.end(); ) {
             const std::string& k = it->first;
             const bool under = k.size() > from.size() && k.compare(0, from.size(), from) == 0 &&
                                (k[from.size()] == '/' || k[from.size()] == '\\');
             if (k != from && !under) { ++it; continue; }
             const uint64_t t = it->second;
             const std::string moved = to.empty() ? std::string() : to + k.substr(from.size());
-            it = guest_times_.erase(it);
-            if (!moved.empty()) guest_times_[moved] = t;
+            it = map.erase(it);
+            if (!moved.empty()) map[moved] = t;
         }
     }
     void stamp(const std::string& host) {
@@ -933,7 +942,14 @@ public:
             // finds its copies in this order.  Unreal Championship builds its
             // game-type list from Z:\System\*.int in this order, and its linear
             // level streams were recorded with it.
-            std::sort(h.entries.begin(), h.entries.end(), [](const std::string& a, const std::string& b) {
+            // Entries this session created follow, in creation order (FATX slot order).
+            auto created = [&](const std::string& n) {
+                auto it = created_order_.find(h.host + "/" + n);
+                return it == created_order_.end() ? 0 : it->second;
+            };
+            std::sort(h.entries.begin(), h.entries.end(), [&](const std::string& a, const std::string& b) {
+                const uint64_t ca = created(a), cb = created(b);
+                if (ca != cb) return ca < cb;
                 return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
                     return std::toupper((unsigned char)x) < std::toupper((unsigned char)y); }); });
             h.next_entry = 0;

@@ -171,7 +171,7 @@ static void test_read_past_eof(HleFs& fs, const fsys::path& dvd) {
     fs.close(h);
 }
 
-static void test_directory_enumeration(HleFs& fs) {
+static void test_directory_enumeration(HleFs& fs, const fsys::path& hdd) {
     printf("=== directory enumeration ===\n");
     uint32_t h = 0;
     fs.create_link("\\??\\Z:", "\\Device\\Harddisk0\\Partition5");
@@ -184,19 +184,18 @@ static void test_directory_enumeration(HleFs& fs) {
     CHECK(d && d->dir);
     std::string name;
     HleFs::Stat st;
-    CHECK(fs.next_dir_entry(*d, "*.MAP", false, name, st) && name == "cache000.map");
-    CHECK(fs.next_dir_entry(*d, "", false, name, st) && name == "cache001.map");
+    // Entries created in this session come in creation order (FATX slot order)
+    CHECK(fs.next_dir_entry(*d, "*.MAP", false, name, st) && name == "cache001.map");
+    CHECK(fs.next_dir_entry(*d, "", false, name, st) && name == "cache000.map");
     CHECK(!fs.next_dir_entry(*d, "", false, name, st));
-    CHECK(fs.next_dir_entry(*d, "*", true, name, st) && name == "cache000.map");   // restart
+    CHECK(fs.next_dir_entry(*d, "*", true, name, st) && name == "cache001.map");   // restart
     fs.close(h);
 
-    // Case-insensitive name order: "XboxLive" before "XGame" (byte order would
-    // put 'G' before 'b'), "Z_" after "ZZ" (upper-case comparison).
+    // Entries already on the host come first, in case-insensitive name order:
+    // "XboxLive" before "XGame" (byte order would put 'G' before 'b'), "Z_"
+    // after "ZZ" (upper-case comparison).
     fs.create_link("\\??\\Y:", "\\Device\\Harddisk0\\Partition3");
-    for (const char* n : { "Y:\\XGame.int", "Y:\\XboxLive.int", "Y:\\Z_.int", "Y:\\ZZ.int" }) {
-        CHECK(fs.create(n, 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
-        fs.close(h);
-    }
+    for (const char* n : { "XGame.int", "XboxLive.int", "Z_.int", "ZZ.int" }) write_host(hdd / "Partition3" / n, "x");
     CHECK(fs.create("Y:\\", 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == SUCCESS);
     d = fs.get(h);
     std::string order;
@@ -350,7 +349,7 @@ int main() {
         test_duplicate_handle(fs);
         test_dispositions_and_io(fs);
         test_read_past_eof(fs, dvd);
-        test_directory_enumeration(fs);
+        test_directory_enumeration(fs, hdd);
         test_raw_partitions(fs, hdd, dvd);
         test_guest_file_times(fs, dvd);
         test_dvd_tray(fs, dvd, dvd2);
