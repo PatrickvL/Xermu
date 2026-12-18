@@ -1588,12 +1588,10 @@ struct XbeHeap {
     bool vm_paged = false;               // page mapping is on
     int  vm_paged_mode = 1;              // -1 on the first failure, 0 never, 1 from boot
     std::map<uint32_t, uint32_t> vm_va_free{{USER_PAGED_BASE, USER_PAGED_SIZE}};   // free VA ranges
-    // A VA range of `size` (page multiple) for a paged reservation, at
-    // `want` (rounded down to 64 KB) if that is free, else the lowest (or
-    // with `top_down` the highest) free 64 KB-aligned one; 0 if none.  One
-    // in place of a `want` outside the range keeps its offset in its 4 MiB
-    // page table span: Fable reserves at 4 MiB boundaries and installs page
-    // tables for the 4 MiB it reserved past its region (hle_paging.hpp).
+    // A VA range of `size` (page multiple) for a paged reservation: with
+    // `want`, there (rounded down to 64 KB) if that is free, else none (the
+    // kernel's STATUS_CONFLICTING_ADDRESSES); without, the lowest (or with
+    // `top_down` the highest) free 64 KB-aligned one; 0 if none.
     uint32_t vm_va_alloc(uint32_t size, uint32_t want, bool top_down) {
         auto take = [&](std::map<uint32_t, uint32_t>::iterator it, uint32_t at) {
             const uint32_t fa = it->first, fend = it->first + it->second;
@@ -1602,24 +1600,24 @@ struct XbeHeap {
             if (at + size < fend) vm_va_free[at + size] = fend - (at + size);
             return at;
         };
-        if (want - USER_PAGED_BASE < USER_PAGED_SIZE) {
+        if (want) {
             const uint32_t at = want & ~0xFFFFu;
             auto it = vm_va_free.upper_bound(at);
             if (it != vm_va_free.begin() && (--it, at >= it->first && uint64_t(at) + size <= uint64_t(it->first) + it->second))
                 return take(it, at);
+            return 0;
         }
-        const uint32_t span = want ? 0x400000u : 0x10000u, phase = want & (span - 1) & ~0xFFFFu;
         if (top_down) {
             for (auto it = vm_va_free.rbegin(); it != vm_va_free.rend(); ++it) {
                 const uint64_t end = uint64_t(it->first) + it->second;
-                if (end < uint64_t(size) + phase) continue;
-                const uint32_t at = (uint32_t(end - size - phase) & ~(span - 1)) + phase;
+                if (end < size) continue;
+                const uint32_t at = uint32_t(end - size) & ~0xFFFFu;
                 if (at >= it->first) return take(std::next(it).base(), at);
             }
             return 0;
         }
         for (auto it = vm_va_free.begin(); it != vm_va_free.end(); ++it) {
-            const uint32_t at = ((it->first - phase + span - 1) & ~(span - 1)) + phase;
+            const uint32_t at = (it->first + 0xFFFFu) & ~0xFFFFu;
             if (at >= it->first && uint64_t(at) + size <= uint64_t(it->first) + it->second) return take(it, at);
         }
         return 0;
@@ -5529,8 +5527,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             }
         } else {
             // New reservation (64 KB granularity, like the kernel).  A
-            // requested address we cannot honour gets a different one.
+            // requested address that is not free fails with
+            // STATUS_CONFLICTING_ADDRESSES (identity regions ignore it).
             size = (req_size + 0xFFFu) & ~0xFFFu;
+            if (req_base && heap->vm_paged) size = ((req_base + req_size + 0xFFFu) & ~0xFFFu) - (req_base & ~0xFFFFu);
             if (!heap->vm_paged) {
                 base = heap->alloc(size, 0x10000);
                 if (!base && heap->vm_paged_mode != 0) {
@@ -5541,7 +5541,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             }
             if (heap->vm_paged) {
                 base = heap->vm_va_alloc(size, req_base, (type & X_MEM_TOP_DOWN) != 0);
-                if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
+                if (!base) status = req_base ? 0xC0000018u : 0xC0000017u;   // CONFLICTING_ADDRESSES / NO_MEMORY
                 else {
                     heap->vm_regions.push_back({base, size, protect, std::vector<uint32_t>(size >> 12, 0u),
                                                 std::vector<uint32_t>(size >> 12, 0u)});
@@ -7386,6 +7386,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 alloc_base = alloc_protect = type = 0;
                 state = 0x10000;                                    // MEM_FREE
                 protect = 0x01;                                     // PAGE_NOACCESS
+            } else if (heap->vm_paged && base < USER_PAGED_BASE) {
+                // Below the page-mapped range, where reservations cannot be
+                // made: reserved up to it, so a title looking for a free
+                // range to reserve at goes on to the range.  An HLE layout
+                // limit: the kernel hands these addresses out bottom-up
+                // after the image.
+                region = USER_PAGED_BASE - base;
+                alloc_protect = protect = 0;
+                state = 0x2000;                                     // MEM_RESERVE
             } else if (heap->pages.is_free(base >> 12)) {
                 uint32_t p = base >> 12;
                 while (heap->pages.is_free(p)) ++p;

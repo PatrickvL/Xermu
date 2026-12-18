@@ -4,8 +4,8 @@
 // follows, in both memory modes; a missing page goes to the page-fault
 // handler the title put in the IDT it sees, and the access runs again; a
 // store to a mapped code page is not a page fault; a string instruction's
-// accesses take the #PF too.  And a reservation the HLE cannot place at
-// its requested address keeps that address's offset in its 4 MiB span.
+// accesses take the #PF too.  And a reservation at an address that is not
+// free fails instead of landing elsewhere.
 
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/hle_kernel.hpp"
@@ -186,16 +186,18 @@ int main() {
         exec->destroy();
     }
 
-    // Fable reserves at 0x800000; the HLE puts it in the paged user range,
-    // on a 4 MiB boundary like the address asked for.
+    // A reservation goes where it is asked for when that is free (rounded
+    // down to 64 KB), nowhere otherwise; without an address, bottom-up or
+    // top-down at 64 KB.
     xbe::XbeHeap heap;
     const uint32_t first = heap.vm_va_alloc(0x10000, 0, false);
-    const uint32_t fable = heap.vm_va_alloc(0x1400000, 0x800000, false);
-    const uint32_t odd = heap.vm_va_alloc(0x10000, 0xC10000, false);
-    const uint32_t top = heap.vm_va_alloc(0x10000, 0x00230000, true);
-    const bool va_ok = first == USER_PAGED_BASE && fable == USER_PAGED_BASE + 0x400000 &&
-                       (odd & 0x3FFFFF) == 0x10000 && odd > USER_PAGED_BASE && (top & 0x3FFFFF) == 0x230000;
-    std::printf("  reservation 4 MiB offset   %s\n", va_ok ? "ok" : "FAIL");
+    const uint32_t at = heap.vm_va_alloc(0x20000, USER_PAGED_BASE + 0x412345, false);
+    const uint32_t taken = heap.vm_va_alloc(0x10000, USER_PAGED_BASE + 0x420000, false);
+    const uint32_t low = heap.vm_va_alloc(0x10000, 0x800000, false);
+    const uint32_t top = heap.vm_va_alloc(0x18000, 0, true);
+    const bool va_ok = first == USER_PAGED_BASE && at == USER_PAGED_BASE + 0x410000 && !taken && !low &&
+                       top == ((USER_PAGED_BASE + USER_PAGED_SIZE - 0x18000) & ~0xFFFFu);
+    std::printf("  reservation at an address %s\n", va_ok ? "ok" : "FAIL");
     if (!va_ok) ++failures;
     return failures ? 1 : 0;
 }
