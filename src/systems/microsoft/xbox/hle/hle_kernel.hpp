@@ -6837,6 +6837,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS NtYieldExecution(void): STATUS_SUCCESS once another
         // thread ran, STATUS_NO_YIELD_PERFORMED when the scheduler picks the
         // caller again (no ready thread of its priority or above; run_step).
+        // With a thread ready the caller first takes a fresh quantum and one
+        // step of a priority above its base back (run_step, hle_yield_quantum).
         exec.ctx.gp[GP_EAX] = 0;
         exec.ctx.halted = true;
         heap->yield_step = true;

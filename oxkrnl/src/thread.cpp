@@ -606,8 +606,14 @@ extern "C" NTSTATUS XBOXAPI NtYieldExecution() {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     XkThread* t = xk_thread();
     NTSTATUS status = 0x40000024;   // STATUS_NO_YIELD_PERFORMED
-    if (highest_ready() >= t->Priority) {
+    // With a thread ready: a fresh quantum and one step of a priority above
+    // the base back, as at a quantum's end; nothing ready leaves both alone
+    // (kernel test suite 238 on the retail kernel).
+    if (highest_ready() >= 0) {
         t->Quantum = QUANTUM_TICKS;
+        if (t->Priority < LOW_REALTIME_PRIORITY && t->Priority > t->BasePriority) --t->Priority;
+    }
+    if (highest_ready() >= t->Priority) {
         g_quantum_ended = true;
         xk_request_dispatch();
         status = X_STATUS_SUCCESS;

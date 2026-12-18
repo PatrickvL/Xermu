@@ -1751,6 +1751,24 @@ inline bool hle_charge_quantum(XboxSystem& sys, int i, uint64_t ran, uint32_t wa
     return ended;
 }
 
+// NtYieldExecution by thread `i`: with another thread ready, a fresh
+// quantum and one step of a priority above the base back, as at a
+// quantum's end (true); nothing ready leaves both alone (kernel test suite
+// 238 on the retail kernel: a set 10 on base 8 reads 9 after a yield with a
+// thread ready, 10 after one with none).
+inline bool hle_yield_quantum(XboxSystem& sys, int i) {
+    bool other = false;
+    for (int k = 0; k < (int)sys.threads.size() && !other; ++k) other = k != i && hle_thread_ready(sys, k);
+    for (const xbe::PendingThread& t : sys.hle_heap.pending_threads)   // created, not yet started
+        if (auto s = sys.hle_heap.thread_suspend.find(t.handle); s == sys.hle_heap.thread_suspend.end() || !s->second) other = true;
+    if (!other) return false;
+    sys.threads[i].quantum = HLE_QUANTUM_TICKS;
+    const uint32_t key = hle_priority_key(sys, i);
+    const xbe::HlePriority p = xbe::hle_priority_of(sys.hle_heap, key);
+    if (key && p.priority < 16 && p.priority > p.base) hle_set_thread_priority(sys, i, key, p.priority - 1);
+    return true;
+}
+
 // Whether thread `i` can make progress: it is not retrying a wait, or
 // something it may wait for happened since its wait last failed (an object
 // was signaled, an event pulsed, its timeout came, an APC or an alert was
@@ -2281,7 +2299,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.last_ran = cur;
     // A thread whose run the step limit or an interrupt ended runs on to
     // the end of its quantum while no thread of a higher priority is ready.
-    const bool quantum_ended =
+    const bool quantum_ended = !(sys.hle_heap.nt_yield_fs == sys.exec->ctx.fs_base && hle_yield_quantum(sys, cur)) &&
         hle_charge_quantum(sys, cur, sys.hw->device_time - step_start_time - blocked_ticks, sys.hle_heap.waits_done, was_blocked);
     const bool quantum_left = !quantum_ended && (why == RunExit::step_limit || why == RunExit::exit_requested);
     // A thread a resume released preempts the resuming thread only when
