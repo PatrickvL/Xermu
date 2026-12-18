@@ -409,6 +409,11 @@ vec4 transform_vertex(uint draw, uint s) {
         // draw as w = +2^-64), which hw_dot4 already gives.
         float w = bits_isnan(h.w) ? -1.0f : clamp_away_zero_inf(h.w);
         screen = vec4(XYZ(h) / w, w);
+        // The depth divides on the vertex unit, RCP then MUL (hw_div1), not
+        // exactly: W_buffering ZBuf24D_FloorQuad_V0_* (exact division read
+        // 3-4 units high on every sample) match it exactly.  (x and y keep
+        // the exact divide: untested.)
+        screen.z = hw_div1(h.z, w);
         // SET_VIEWPORT_OFFSET x, y and z are added after the divide; the
         // composite matrix holds the viewport scale part D3D folds in, and
         // SET_VIEWPORT_SCALE is not applied.  (Golden: W_param ff_w_zero*:
