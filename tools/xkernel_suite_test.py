@@ -65,6 +65,8 @@ def main():
         config = os.path.join(tmp, 'config.txt')
         with open(config, 'w', newline='') as f:
             f.write('disable-video=1\r\ndisable-verbose=1\r\ndisable-timing=1\r\n')
+            if os.environ.get('XERMU_SUITE_TESTS'):   # only these tests (the suite's tests= list)
+                f.write('tests=' + os.environ['XERMU_SUITE_TESTS'] + '\r\n')
         env = dict(os.environ, XERMU_XKERNEL_LAUNCH_PATH='\\Device\\Harddisk0\\Partition1\\default.xbe',
                    XERMU_XKERNEL_HDD_FILES='config.txt=' + config)
         env.pop('XERMU_KEY_BIOS', None)
@@ -77,6 +79,9 @@ def main():
     if run.returncode == 77:
         return 77
     out = run.stdout.decode('latin-1')
+    if os.environ.get('XERMU_SUITE_LOG'):   # the whole output, for comparing runs
+        with open(os.environ['XERMU_SUITE_LOG'], 'w') as f:
+            f.write(out)
     passed = re.findall(r'(\d{3}) - (\w+): All tests PASSED', out)
     failed = re.findall(r'(\d{3}) - (\w+): One or more tests FAILED', out)
     finished = 'End of Tests' in out

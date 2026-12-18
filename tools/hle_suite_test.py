@@ -65,6 +65,8 @@ def main():
         key_bios, rest = rest[1], rest[2:]
     var = rest[0] if rest else 'XERMU_TEST_KERNEL_SUITE_XBE'
     config = rest[1:]
+    if os.environ.get('XERMU_SUITE_TESTS'):   # only these tests (the suite's tests= list)
+        config.append('tests=' + os.environ['XERMU_SUITE_TESTS'])
     xbe = xbe or os.environ.get(var, '')
     if not xbe or not os.path.isfile(xbe):
         print(f"no kernel test suite XBE ({xbe or var + ' unset'})")
@@ -87,6 +89,9 @@ def main():
     finally:
         shutil.rmtree(hdd, ignore_errors=True)
     out = run.stdout.decode('latin-1')
+    if os.environ.get('XERMU_SUITE_LOG'):   # the whole output, for comparing runs
+        with open(os.environ['XERMU_SUITE_LOG'], 'w') as f:
+            f.write(out)
     passed = re.findall(r'(\d{3}) - (\w+): All tests PASSED', out)
     failed = re.findall(r'(\d{3}) - (\w+): One or more tests FAILED', out)
     finished = 'End of Tests' in out
