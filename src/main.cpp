@@ -18,6 +18,8 @@
 //                     Without it a BIOS boot uses the persistent retail_disk.img in
 //                     the hard disk directory (made on first boot); --hdd :memory:
 //                     gives a disk in RAM, dropped at exit
+//   --dashboard <path>  (repeatable) a folder or archive with dashboards; a hard
+//                     disk without one gets the chosen (else the highest) version
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
 //   xermu --vulkan-info                          Vulkan library and devices, then quit
 //   xermu --import-hdd <disk.qcow2> [<disk.img>] import a qcow2 into a sparse raw image, then quit
@@ -1511,6 +1513,10 @@ struct App {
                                                              : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
         if (cfg.hdd_path.empty()) cfg.hdd_path = settings.hdd_image;   // --hdd wins
+        if (cfg.dashboards.empty()) {   // --dashboard wins
+            cfg.dashboards = settings.dashboards;
+            cfg.dashboard_choice = settings.dashboard;
+        }
         cfg.eeprom_key_path = settings.eeprom_key_path;
         cfg.audio_mode = settings.audio_mode;
         cfg.region_follow_title = settings.region_follow_title;
@@ -3011,6 +3017,7 @@ int main(int argc, char** argv) {
     //   --debug, --log-console                       log to the console as well
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_hdd, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     std::string cli_ui_script;
+    std::vector<std::string> cli_dashboards;   // --dashboard, repeated: dashboard sources
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
     UiScreenshot shot;
@@ -3031,6 +3038,7 @@ int main(int argc, char** argv) {
         else if (flag == "--rc4-key" && i + 1 < argc) cli_rc4_key = value();
         else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
         else if (flag == "--hdd" && i + 1 < argc) cli_hdd = value();
+        else if (flag == "--dashboard" && i + 1 < argc) cli_dashboards.push_back(value());
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
         else if (flag == "--log-level" && i + 1 < argc) log_cli.level = value();
         else if (flag == "--log-file" && i + 1 < argc) log_cli.file = value();
@@ -3278,6 +3286,7 @@ int main(int argc, char** argv) {
         if (!cli_xbe.empty()) l.cfg.xbe_path = cli_xbe;
         l.cfg.dvd_path = cli_dvd;
         l.cfg.hdd_path = cli_hdd;
+        l.cfg.dashboards = cli_dashboards;
         if (explicit_mode) {
             if (!cli_bios.empty() || cli_bios_auto) {
                 l.kind = Launch::Kind::Lle;

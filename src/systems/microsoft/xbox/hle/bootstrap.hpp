@@ -76,6 +76,10 @@ struct BootConfig {
     // Raw hard-disk image for the LLE boots (BIOS, guest kernel), mapped
     // and written in place (attach_hdd).  Empty: the boot mode's default.
     std::string hdd_path;
+    // Dashboards (media/dashboard.hpp): their sources (folders, archives)
+    // and the chosen xboxdash.xbe ("" = the highest version found).
+    std::vector<std::string> dashboards;
+    std::string dashboard_choice;
     std::string kernel_path;       // xboxkrnl.exe for LLE-kernel mode
     std::string nboxkrnl_path;     // nboxkrnl.exe for nboxkrnl mode
     std::string rc4_key_path;      // 16-byte RC4 key file for 2BL decryption

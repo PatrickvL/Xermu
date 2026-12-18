@@ -149,6 +149,11 @@ struct Settings {
     // Raw hard-disk image for BIOS / guest-kernel boots ("" = the boot
     // mode's default disk); --hdd overrides it.
     std::string hdd_image;
+    // Dashboards (media/dashboard.hpp): the folders and archives that hold
+    // them, in order, and the xboxdash.xbe chosen among those found ("" =
+    // the highest version).  A hard disk without a dashboard gets it.
+    std::vector<std::string> dashboards;
+    std::string dashboard;
     // BIOS starts: the files the launch-time search found (boot_files.hpp;
     // a cache: searched again only when one is gone), and whether a found
     // file is used without asking.

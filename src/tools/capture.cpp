@@ -115,6 +115,7 @@ namespace {
 
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key, hdd;
+    std::vector<std::string> dashboards;
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
@@ -171,6 +172,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--hdd" && (v = next())) o.hdd = v;   // raw hard-disk image (BIOS, guest kernel)
+        else if (a == "--dashboard" && (v = next())) o.dashboards.push_back(v);   // dashboard sources (repeatable)
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--mcpx" && (v = next())) o.mcpx = v;   // its MCPX boot ROM
         else if (a == "--rc4-key" && (v = next())) o.rc4_key = v;   // or its 2BL key
@@ -537,6 +539,8 @@ int capture_main(int argc, char** argv) {
             "  persistent one.  (xermu --headless uses the console's persistent disk.)\n"
             "  A BIOS boot without --hdd uses retail_disk.img in that directory, made\n"
             "  on first boot; --hdd :memory: holds the disk in RAM.\n"
+            "  --dashboard PATH (repeatable): a folder or archive with dashboards; a hard\n"
+            "  disk without one gets the highest version found.\n"
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
             "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
@@ -592,6 +596,7 @@ int capture_main(int argc, char** argv) {
     // A disc: an image, an archive, a path inside one (media/disc.hpp).
     if (vfs::is_disc_path(opt.xbe)) { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
     cfg.dvd_path = opt.dvd;
+    cfg.dashboards = opt.dashboards;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
     cfg.options.av_pack = opt.av_pack;

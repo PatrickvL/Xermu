@@ -465,7 +465,7 @@ endif()
 target_compile_features(xermu_vfs PUBLIC cxx_std_20)
 xermu_warnings(xermu_vfs)
 add_library(xermu_xbox_media STATIC src/systems/microsoft/xbox/media/disc.cpp
-            src/systems/microsoft/xbox/media/formats.cpp)
+            src/systems/microsoft/xbox/media/formats.cpp src/systems/microsoft/xbox/media/dashboard.cpp)
 target_link_libraries(xermu_xbox_media PUBLIC xermu_vfs)
 xermu_warnings(xermu_xbox_media)
 
@@ -1130,6 +1130,13 @@ target_include_directories(test_qcow2 PRIVATE src)
 target_link_libraries(test_qcow2 PRIVATE xermu_vfs zlibstatic)
 xermu_warnings(test_qcow2)
 add_test(NAME qcow2 COMMAND test_qcow2)
+
+# Dashboard versions and choice on synthetic XBEs (media/dashboard.cpp).
+add_executable(test_dashboard src/tests/test_dashboard.cpp)
+target_include_directories(test_dashboard PRIVATE src)
+target_link_libraries(test_dashboard PRIVATE xermu_xbox_media)
+xermu_warnings(test_dashboard)
+add_test(NAME dashboard COMMAND test_dashboard)
 
 add_executable(test_api src/tests/test_api.cpp)
 target_link_libraries(test_api PRIVATE xermu_cpu)
