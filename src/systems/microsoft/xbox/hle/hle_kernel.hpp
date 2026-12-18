@@ -2539,7 +2539,12 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (const HleFs::Handle* f = fs.get(handle); f && !f->dir && !f->volume && fs.partition_of(*f) >= 0) {
             if (is_read && !(HleFs::share_access_of(f->access) & 1)) return finish(ACCESS_DENIED, 8);
             const uint64_t at = off >= 0 ? (uint64_t)off : f->pos;
-            if (f->unbuffered && ((len | at) & 0x1FFu || (buf & HDD_BUFFER_ALIGN))) return finish(INVALID_PARAMETER, 8);
+            // At the end of the file a read ends there, also an unbuffered one
+            // from the unaligned position its last read left (the dashboards
+            // read their .xip files so, and stop only at the end of the file).
+            if (f->unbuffered && ((len | at) & 0x1FFu || (buf & HDD_BUFFER_ALIGN)) &&
+                !(is_read && at >= fs.file_size(*const_cast<HleFs::Handle*>(f))))
+                return finish(INVALID_PARAMETER, 8);
             if (is_read && !len) {
                 complete_io(iosb, SUCCESS, 0);
                 return finish(SUCCESS, 8);

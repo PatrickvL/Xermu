@@ -1299,14 +1299,18 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
 	}
-	if (!FatxUnbufferedOk(DeviceObject, FileObject, FileOffset, Length, Irp->UserBuffer)) {
+	// At the end of the file a read ends there, also an unbuffered one from
+	// the unaligned position its last read left (the 4627 dashboard reads
+	// its .xip files so, and stops only at STATUS_END_OF_FILE).
+	const BOOLEAN past_end = FileOffset.u.HighPart || FileOffset.u.LowPart >= file->FileSize;
+	if (!past_end && !FatxUnbufferedOk(DeviceObject, FileObject, FileOffset, Length, Irp->UserBuffer)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
 	}
 	if (Length == 0) {
 		Irp->IoStatus.Information = 0;
 		return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 	}
-	if (FileOffset.u.HighPart || (FileOffset.u.LowPart >= file->FileSize)) {
+	if (past_end) {
 		return FatxCompleteRequest(Irp, STATUS_END_OF_FILE, Vol);
 	}
 	if ((FileOffset.u.LowPart + Length) > file->FileSize) {
