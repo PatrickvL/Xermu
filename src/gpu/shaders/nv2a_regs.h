@@ -38,6 +38,9 @@
 
 // --- Methods every class has -----------------------------------------------
 #define NV_SET_OBJECT                                0x0000u
+#define NV_SET_REFERENCE                             0x0050u   // channel method
+#define NV_NOTIFY                                    0x0104u
+#define NV_SET_CONTEXT_DMA_NOTIFIES                  0x0180u
 
 // --- Object classes (NV_PGRAPH_CTX_SWITCH1_GRCLASS of the object's word 0;
 // NVIDIA's class names) ------------------------------------------------------
@@ -83,8 +86,14 @@
 
 // --- 2D class methods, by class (NV04_CONTEXT_SURFACES_2D: NV062's offsets) -
 #define NV012_SET_BETA                               0x0300u
+#define NV012_SET_BETA_VALUE                         30:23   // 1.31 fixed point, top 8 bits
+#define NV012_SET_BETA_NEGATIVE                      31:31   // clamps to 0
 #define NV019_SET_POINT                              0x0300u
+#define NV019_SET_POINT_X                            15:0
+#define NV019_SET_POINT_Y                            31:16
 #define NV019_SET_SIZE                               0x0304u
+#define NV019_SET_SIZE_WIDTH                         15:0
+#define NV019_SET_SIZE_HEIGHT                        31:16
 #define NV039_SET_CONTEXT_DMA_BUFFER_IN              0x0184u
 #define NV039_SET_CONTEXT_DMA_BUFFER_OUT             0x0188u
 #define NV039_OFFSET_IN                              0x030Cu
@@ -94,6 +103,8 @@
 #define NV039_LINE_LENGTH_IN                         0x031Cu
 #define NV039_LINE_COUNT                             0x0320u
 #define NV039_FORMAT                                 0x0324u
+#define NV039_FORMAT_IN                              7:0   // bytes between input bytes
+#define NV039_FORMAT_OUT                             15:8
 #define NV039_BUFFER_NOTIFY                          0x0328u
 #define NV044_SET_MONOCHROME_COLOR0                  0x0310u
 #define NV05C_SET_CONTEXT_CLIP_RECTANGLE             0x0184u
@@ -108,6 +119,8 @@
 #define NV062_SET_COLOR_FORMAT                       0x0300u
 #define NV062_SET_COLOR_FORMAT_VALUE                 7:0
 #define NV062_SET_PITCH                              0x0304u
+#define NV062_SET_PITCH_SOURCE                       15:0
+#define NV062_SET_PITCH_DESTIN                       31:16
 #define NV062_SET_OFFSET_SOURCE                      0x0308u
 #define NV062_SET_OFFSET_DESTIN                      0x030Cu
 #define NV072_SET_BETA_FACTOR                        0x0300u
@@ -115,8 +128,14 @@
 #define NV09F_SET_CONTEXT_BETA1                      0x0194u
 #define NV09F_SET_OPERATION                          0x02FCu
 #define NV09F_CONTROL_POINT_IN                       0x0300u
+#define NV09F_CONTROL_POINT_IN_X                     15:0
+#define NV09F_CONTROL_POINT_IN_Y                     31:16
 #define NV09F_CONTROL_POINT_OUT                      0x0304u
+#define NV09F_CONTROL_POINT_OUT_X                    15:0
+#define NV09F_CONTROL_POINT_OUT_Y                    31:16
 #define NV09F_SIZE                                   0x0308u
+#define NV09F_SIZE_WIDTH                             15:0
+#define NV09F_SIZE_HEIGHT                            31:16
 
 // --- NV097 (Kelvin) methods by offset, each with its fields (by bit) -----
 #define NV097_NO_OPERATION                             0x0100u
@@ -189,6 +208,8 @@
 #define NV097_SET_BLEND_COLOR                          0x034Cu
 #define NV097_SET_BLEND_EQUATION                       0x0350u
 #define NV097_SET_DEPTH_FUNC                           0x0354u
+#define NV097_SET_DEPTH_FUNC_V_NEVER                   0x0200u
+#define NV097_SET_DEPTH_FUNC_V_ALWAYS                  0x0207u
 #define NV097_SET_COLOR_MASK                           0x0358u
 #define NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE         0:0
 #define NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE        8:8
@@ -207,6 +228,9 @@
 #define NV097_SET_POLYGON_OFFSET_SCALE_FACTOR          0x0384u
 #define NV097_SET_POLYGON_OFFSET_BIAS                  0x0388u
 #define NV097_SET_FRONT_POLYGON_MODE                   0x038Cu
+#define NV097_SET_FRONT_POLYGON_MODE_V_POINT           0x1B00u
+#define NV097_SET_FRONT_POLYGON_MODE_V_LINE            0x1B01u
+#define NV097_SET_FRONT_POLYGON_MODE_V_FILL            0x1B02u
 #define NV097_SET_BACK_POLYGON_MODE                    0x0390u
 #define NV097_SET_CLIP_MIN                             0x0394u
 #define NV097_SET_CLIP_MAX                             0x0398u
@@ -302,6 +326,8 @@
 #define NV097_CLEAR_REPORT_VALUE                       0x17C8u
 #define NV097_SET_ZPASS_PIXEL_COUNT_ENABLE             0x17CCu
 #define NV097_GET_REPORT                               0x17D0u
+#define NV097_GET_REPORT_OFFSET                        23:0
+#define NV097_GET_REPORT_TYPE                          31:24
 #define NV097_SET_SHADER_CLIP_PLANE_MODE               0x17F8u
 #define NV097_SET_BEGIN_END                            0x17FCu
 #define NV097_ARRAY_ELEMENT16                          0x1800u
@@ -314,16 +340,30 @@
 #define NV097_INLINE_ARRAY                             0x1818u
 #define NV097_SET_EYE_VECTOR                           0x181Cu
 #define NV097_SET_VERTEX_DATA2F_M                      0x1880u
+#define NV097_SET_VERTEX_DATA2S                        0x1900u
 #define NV097_SET_VERTEX_DATA4UB                       0x1940u
+#define NV097_SET_VERTEX_DATA4S_M                      0x1980u
 #define NV097_SET_VERTEX_DATA4F_M                      0x1A00u
 #define NV097_SET_TEXTURE_OFFSET                       0x1B00u
 #define NV097_SET_TEXTURE_FORMAT                       0x1B04u
+#define NV097_SET_TEXTURE_FORMAT_CONTEXT_DMA           1:0
+#define NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE        2:2
+#define NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE         3:3   // 1: the texture's colour, 0: bordered
+#define NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY        7:4
+#define NV097_SET_TEXTURE_FORMAT_COLOR                 15:8
+#define NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS         19:16
+#define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U           23:20   // log2
+#define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V           27:24
+#define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P           31:28
 #define NV097_SET_TEXTURE_ADDRESS                      0x1B08u
 #define NV097_SET_TEXTURE_CONTROL0                     0x1B0Cu
 #define NV097_SET_TEXTURE_CONTROL0_ENABLE              30:30
 #define NV097_SET_TEXTURE_CONTROL1                     0x1B10u
+#define NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH         31:16
 #define NV097_SET_TEXTURE_FILTER                       0x1B14u
 #define NV097_SET_TEXTURE_IMAGE_RECT                   0x1B1Cu
+#define NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT            15:0
+#define NV097_SET_TEXTURE_IMAGE_RECT_WIDTH             31:16
 #define NV097_SET_TEXTURE_PALETTE                      0x1B20u
 #define NV097_SET_TEXTURE_BORDER_COLOR                 0x1B24u   // + 64 * stage
 #define NV097_SET_TEXTURE_SET_BUMP_ENV_MAT             0x1B28u   // then _SCALE 0x1B38, _OFFSET 0x1B3C
@@ -339,12 +379,23 @@
 #define NV097_CLEAR_SURFACE_STENCIL                    1:1
 #define NV097_CLEAR_SURFACE_COLOR                      7:4   // R, G, B, A
 #define NV097_SET_CLEAR_RECT_HORIZONTAL                0x1D98u
+#define NV097_SET_CLEAR_RECT_HORIZONTAL_XMIN           15:0
+#define NV097_SET_CLEAR_RECT_HORIZONTAL_XMAX           31:16   // inclusive
 #define NV097_SET_CLEAR_RECT_VERTICAL                  0x1D9Cu
+#define NV097_SET_CLEAR_RECT_VERTICAL_YMIN             15:0
+#define NV097_SET_CLEAR_RECT_VERTICAL_YMAX             31:16   // inclusive
 #define NV097_SET_BEGIN_PATCH0                         0x1DE0u
+#define NV097_SET_BEGIN_PATCH1                         0x1DE4u
+#define NV097_SET_BEGIN_PATCH2                         0x1DE8u
+#define NV097_SET_BEGIN_PATCH3                         0x1DECu
 #define NV097_SET_END_PATCH                            0x1DF0u
 #define NV097_SET_BEGIN_END_SWATCH                     0x1DF4u
 #define NV097_SET_BEGIN_END_CURVE                      0x1DF8u
 #define NV097_SET_CURVE_COEFFICIENTS                   0x1E00u
+#define NV097_SET_BEGIN_TRANSITION0                    0x1E10u
+#define NV097_SET_BEGIN_TRANSITION1                    0x1E14u
+#define NV097_SET_BEGIN_TRANSITION2                    0x1E18u
+#define NV097_SET_END_TRANSITION                       0x1E1Cu
 #define NV097_SET_SPECULAR_FOG_FACTOR                  0x1E20u
 #define NV097_SET_SPECULAR_PARAMS_BACK                 0x1E28u
 #define NV097_SET_COMBINER_COLOR_OCW                   0x1E40u

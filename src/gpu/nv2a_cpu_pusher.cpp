@@ -298,11 +298,11 @@ struct Parser {
     // effects the guest waits on, bulk payload (vertex data, program /
     // constant uploads), or state.
     static int prof_kind(bool kelvin, uint m) {
-        if (m == 0x0050u || m == 0x0104u) return PC_SIDE;   // SET_REFERENCE, NOTIFY
+        if (m == NV_SET_REFERENCE || m == NV_NOTIFY) return PC_SIDE;
         if (!kelvin) return PC_DECODE;
         if (m == NV097_GET_REPORT || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE || m == NV097_FLIP_STALL) return PC_SIDE;
         if ((m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
-            (m >= 0x1500u && m < 0x16A0u) || (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET))
+            (m >= NV097_SET_VERTEX3F && m < NV097_SET_WEIGHT2F) || (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET))
             return PC_PAYLOAD;
         return PC_DECODE;
     }
@@ -334,22 +334,22 @@ const ConstTables& const_tables(Parser& p) {
 // The Kelvin methods Xermu does not implement: of the evaluator
 // (higher-order patches and curves, which D3D's DrawRectPatch /
 // DrawTriPatch send), those whose meaning is not known (pushbuf_parse.glsl
-// "The evaluator" uses PATCH0, PATCH2, END_PATCH, CURVE and the
-// coefficients).
+// "The evaluator" uses PATCH0, PATCH2, PATCH3 (the edges), END_PATCH,
+// CURVE, the coefficients and TRANSITION2 (a transition's steps)).
 void Parser::cpp_note_unhandled(uint method) {
-    static const struct { uint m; const char* name; } unhandled[] = {
-        {0x1DE0u, nullptr}, {0x1DE4u, "SET_BEGIN_PATCH1"}, {0x1DE8u, nullptr},
-        {0x1DECu, "SET_BEGIN_PATCH3"}, {0x1DF0u, nullptr}, {0x1DF4u, "SET_BEGIN_END_SWATCH"},
-        {0x1DF8u, nullptr}, {0x1DFCu, ""}, {0x1E00u, nullptr}, {0x1E04u, nullptr}, {0x1E08u, nullptr},
-        {0x1E0Cu, nullptr}, {0x1E10u, "SET_BEGIN_TRANSITION0"},
-        {0x1E14u, "SET_BEGIN_TRANSITION1"}, {0x1E18u, "SET_BEGIN_TRANSITION2"}, {0x1E1Cu, "SET_END_TRANSITION"},
+    // Indexed by (method - SET_BEGIN_PATCH0) / 4; nullptr: implemented.
+    static const char* const unhandled[] = {
+        nullptr, "SET_BEGIN_PATCH1", nullptr, nullptr,              // PATCH0 .. PATCH3
+        nullptr, "SET_BEGIN_END_SWATCH", nullptr, "",               // END_PATCH, SWATCH, CURVE, 0x1DFC
+        nullptr, nullptr, nullptr, nullptr,                         // SET_CURVE_COEFFICIENTS
+        "SET_BEGIN_TRANSITION0", "SET_BEGIN_TRANSITION1", nullptr, "SET_END_TRANSITION",
     };
-    if (method < 0x1DE0u || method >= 0x1E20u) return;
-    if (!unhandled[(method - 0x1DE0u) / 4u].name) return;   // (implemented)
+    if (method < NV097_SET_BEGIN_PATCH0 || method > NV097_SET_END_TRANSITION) return;
+    const uint32_t i = (method - NV097_SET_BEGIN_PATCH0) / 4u;
+    const char* name = unhandled[i];
+    if (!name) return;
     static std::atomic<uint32_t> seen{0};
-    const uint32_t bit = 1u << ((method - 0x1DE0u) / 4u);
-    if (seen.fetch_or(bit, std::memory_order_relaxed) & bit) return;
-    const char* name = unhandled[(method - 0x1DE0u) / 4u].name;
+    if (seen.fetch_or(1u << i, std::memory_order_relaxed) & (1u << i)) return;
     xlog::print(xlog::Level::warning, "[nv2a] unhandled method 0x%04X%s%s (not implemented; logged once)\n", method,
                 *name ? " NV097_" : "", name);
 }

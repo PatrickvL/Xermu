@@ -348,12 +348,12 @@ uvec4 surface_rect(uint format) {
     uint clip_h = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
     uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
     uvec2 aa = aa_factor(format);
-    uvec4 r = uvec4((clip_h & 0xFFFFu) * aa.x, (clip_v & 0xFFFFu) * aa.y,
-                    min(((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x, 4096u),
-                    min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u));
-    if (((format >> 8) & 0xFu) == 2u) {
-        r.z = min(r.z, 1u << min((format >> 16) & 0xFu, 12u));
-        r.w = min(r.w, 1u << min((format >> 24) & 0xFu, 12u));
+    uint x = NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_X), w = NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH);
+    uint y = NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_Y), h = NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT);
+    uvec4 r = uvec4(x * aa.x, y * aa.y, min((x + w) * aa.x, 4096u), min((y + h) * aa.y, 4096u));
+    if (NV_IS(format, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE)) {
+        r.z = min(r.z, 1u << min(NV_GET(format, NV097_SET_SURFACE_FORMAT_WIDTH) & 0xFu, 12u));
+        r.w = min(r.w, 1u << min(NV_GET(format, NV097_SET_SURFACE_FORMAT_HEIGHT) & 0xFu, 12u));
         SET_XY(r, min(XY(r), ZW(r)));
     }
     return r;
@@ -361,7 +361,7 @@ uvec4 surface_rect(uint format) {
 
 // Bytes a surface of `r` (from surface_rect) covers from its base address.
 uint surface_bytes(uint format, uvec4 r, uint pitch, uint bpp) {
-    if (((format >> 8) & 0xFu) == 2u) return r.z * r.w * bpp;   // (powers of two)
+    if (NV_IS(format, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE)) return r.z * r.w * bpp;   // (powers of two)
     return r.w == 0u ? 0u : (r.w - 1u) * pitch + r.z * bpp;
 }
 
@@ -373,8 +373,8 @@ uint surface_bytes(uint format, uvec4 r, uint pitch, uint bpp) {
 uint list_vertex_count(uint prim, uint n) {
     // Polygons in LINE / POINT fill mode (SET_FRONT_POLYGON_MODE): a line
     // (edge) or point quad per corner of each polygon.
-    uint fill = prim >= 5u ? pg_read(0x038Cu) : 0x1B02u;
-    if (fill == 0x1B00u || fill == 0x1B01u) {
+    uint fill = prim >= 5u ? pg_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+    if (fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE) {
         switch (prim) {
         case 5u:  return (n / 3u) * 18u;                          // TRIANGLES
         case 6u: case 7u: return n >= 3u ? (n - 2u) * 18u : 0u;   // STRIP / FAN
@@ -411,18 +411,18 @@ uint snapshot_vstate() {
         // (Each register at its method's dword: vstate_index().)
         uint dst = vstate_base(nr);
         copy4(dst + 0x0280u / 4u, 0x0280u / 4u, 544u / 4u);
-        copy4(dst + 0x1000u / 4u, 0x1000u / 4u, 256u / 4u);
+        copy4(dst + NV097_SET_LIGHT / 4u, NV097_SET_LIGHT / 4u, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
         for (uint t = 0u; t < 4u; t++)
-            gpu.data[dst + (0x1B24u + t * 64u) / 4u] = pg_read(0x1B24u + t * 64u);   // BORDER_COLOR
-        gpu.data[dst + 0x1D78u / 4u] = pg_read(0x1D78u);                   // ZMIN_MAX_CONTROL
-        gpu.data[dst + 0x1D7Cu / 4u] = pg_read(0x1D7Cu);                   // ANTI_ALIASING_CONTROL
-        copy4(dst + 0x0C00u / 4u, 0x0C00u / 4u, 128u / 4u);
-        copy4(dst + 0x17A0u / 4u, 0x17A0u / 4u, 8u / 4u);
-        copy4(dst + 0x1E20u / 4u, 0x1E20u / 4u, 8u / 4u);
-        gpu.data[dst + 0x17C0u / 4u] = pg_read(0x17C0u);                   // SET_LOGIC_OP
-        gpu.data[dst + 0x147Cu / 4u] = pg_read(0x147Cu);                   // STIPPLE_CONTROL
-        copy4(dst + 0x1480u / 4u, 0x1480u / 4u, 32u / 4u);                 // STIPPLE_PATTERN
+            gpu.data[dst + NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t) / 4u] = pg_read(NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t));
+        gpu.data[dst + NV097_SET_ZMIN_MAX_CONTROL / 4u] = pg_read(NV097_SET_ZMIN_MAX_CONTROL);
+        gpu.data[dst + NV097_SET_SMOOTHING_CONTROL / 4u] = pg_read(NV097_SET_SMOOTHING_CONTROL);
+        copy4(dst + NV097_SET_BACK_LIGHT / 4u, NV097_SET_BACK_LIGHT / 4u, 128u / 4u);
+        copy4(dst + NV097_SET_BACK_SCENE_AMBIENT_COLOR / 4u, NV097_SET_BACK_SCENE_AMBIENT_COLOR / 4u, 8u / 4u);
+        copy4(dst + NV097_SET_SPECULAR_FOG_FACTOR / 4u, NV097_SET_SPECULAR_FOG_FACTOR / 4u, 8u / 4u);
+        gpu.data[dst + NV097_SET_LOGIC_OP / 4u] = pg_read(NV097_SET_LOGIC_OP);
+        gpu.data[dst + NV097_SET_STIPPLE_CONTROL / 4u] = pg_read(NV097_SET_STIPPLE_CONTROL);
+        copy4(dst + NV097_SET_STIPPLE_PATTERN / 4u, NV097_SET_STIPPLE_PATTERN / 4u, 32u / 4u);
         nr++;
         PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
@@ -947,25 +947,25 @@ void queue_copy_strided(uint src, uint dst, uint sp, uint dp, uint w, uint h, ui
 // nothing).
 void image_blit(uint size) {
     uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt);
-    uint pitch = s2d(S2D_PITCH), sp = pitch & 0xFFFFu, dp = pitch >> 16;
+    uint pitch = s2d(S2D_PITCH), sp = NV_GET(pitch, NV062_SET_PITCH_SOURCE), dp = NV_GET(pitch, NV062_SET_PITCH_DESTIN);
     uint pin = s2d(BLT_IN), pout = s2d(BLT_OUT);
-    int sx = int(pin & 0xFFFFu), sy = int(pin >> 16);
-    int dx0 = int(pout & 0xFFFFu), dy0 = int(pout >> 16);
-    int dx1 = dx0 + int(size & 0xFFFFu), dy1 = dy0 + int(size >> 16);
+    int sx = int(NV_GET(pin, NV09F_CONTROL_POINT_IN_X)), sy = int(NV_GET(pin, NV09F_CONTROL_POINT_IN_Y));
+    int dx0 = int(NV_GET(pout, NV09F_CONTROL_POINT_OUT_X)), dy0 = int(NV_GET(pout, NV09F_CONTROL_POINT_OUT_Y));
+    int dx1 = dx0 + int(NV_GET(size, NV09F_SIZE_WIDTH)), dy1 = dy0 + int(NV_GET(size, NV09F_SIZE_HEIGHT));
     if (object_is(s2d(BLT_CLIP), NV01_CONTEXT_CLIP_RECTANGLE)) {
         uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
-        int cx = int(cp & 0xFFFFu), cy = int(cp >> 16);
+        int cx = int(NV_GET(cp, NV019_SET_POINT_X)), cy = int(NV_GET(cp, NV019_SET_POINT_Y));
         int nx0 = max(dx0, cx), ny0 = max(dy0, cy);
         sx += nx0 - dx0; sy += ny0 - dy0;
         dx0 = nx0; dy0 = ny0;
-        dx1 = min(dx1, cx + int(cs & 0xFFFFu));
-        dy1 = min(dy1, cy + int(cs >> 16));
+        dx1 = min(dx1, cx + int(NV_GET(cs, NV019_SET_SIZE_WIDTH)));
+        dy1 = min(dy1, cy + int(NV_GET(cs, NV019_SET_SIZE_HEIGHT)));
     }
     if (dx1 <= dx0 || dy1 <= dy0) return;
     uint op = s2d(BLT_OP);
     if (op < 2u || op > 5u) { gpu.data[CTL_ERROR] += 1u; return; }   // (no SRCCOPY_AND / ROP_AND)
     uint beta = s2d(BETA1);
-    beta = op >= 4u ? s2d(BETA4) : (beta & 0x80000000u) != 0u ? 0u : (beta >> 23) & 0xFFu;
+    beta = op >= 4u ? s2d(BETA4) : NV_TEST(beta, NV012_SET_BETA_NEGATIVE) ? 0u : NV_GET(beta, NV012_SET_BETA_VALUE);
     uint src = (dma_handle_base(s2d(S2D_SRC_DMA)) + s2d(S2D_OFF_SRC)) + uint(sy) * sp + uint(sx) * bpp;
     uint dst = ((dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST)) + uint(dy0) * dp + uint(dx0) * bpp) & ram_mask();
     uint w = uint(dx1 - dx0), h = uint(dy1 - dy0), tail = 0u;
@@ -989,7 +989,7 @@ void image_blit(uint size) {
 // stride in bits 15:8, each in bytes between the copied bytes; 0x0101 is a
 // plain copy.
 void m2m_copy(uint subch) {
-    uint fmt = s2d(M2M_FORMAT), sin_ = fmt & 0xFFu, sout = (fmt >> 8) & 0xFFu;
+    uint fmt = s2d(M2M_FORMAT), sin_ = NV_GET(fmt, NV039_FORMAT_IN), sout = NV_GET(fmt, NV039_FORMAT_OUT);
     if (sin_ == 0u || sout == 0u || (fmt >> 16) != 0u) { gpu.data[CTL_ERROR] += 1u; }
     else {
         uint src = (dma_handle_base(s2d(M2M_IN_DMA)) + s2d(M2M_OFF_IN)) & ram_mask();
@@ -1049,13 +1049,13 @@ void solid_line(int x0, int y0, int x1, int y1) {
     int dx = x1 - x0, dy = y1 - y0;
     int adx = abs(dx), ady = abs(dy), n = max(adx, ady);
     if (n == 0) return;
-    uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt), dp = s2d(S2D_PITCH) >> 16;
+    uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt), dp = NV_GET(s2d(S2D_PITCH), NV062_SET_PITCH_DESTIN);
     uint base = dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST);
     uint v = pack_s2d(line_color_argb(), fmt);
     bool clip = object_is(s2d(LIN_CLIP), NV01_CONTEXT_CLIP_RECTANGLE);
     uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
-    int cx0 = int(cp & 0xFFFFu), cy0 = int(cp >> 16);
-    int cx1 = cx0 + int(cs & 0xFFFFu), cy1 = cy0 + int(cs >> 16);
+    int cx0 = int(NV_GET(cp, NV019_SET_POINT_X)), cy0 = int(NV_GET(cp, NV019_SET_POINT_Y));
+    int cx1 = cx0 + int(NV_GET(cs, NV019_SET_SIZE_WIDTH)), cy1 = cy0 + int(NV_GET(cs, NV019_SET_SIZE_HEIGHT));
     bool xmajor = adx >= ady;
     int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
     uint lo = 0xFFFFFFFFu, hi = 0u;
@@ -1185,8 +1185,8 @@ void emit_draw(uint kind, uint first, uint stream_count) { PROF_ZONE(PC_SNAPSHOT
         uvec4 r = surface_rect(fmt);
         uint pitch = pg_read(NV097_SET_SURFACE_PITCH);
         uint c = color_surface_addr(), z = zeta_surface_addr();
-        batch_color_range = uvec2(c, c + surface_bytes(fmt, r, pitch & 0xFFFFu, 4u));
-        batch_zeta_range = uvec2(z, z + surface_bytes(fmt, r, pitch >> 16, 4u));
+        batch_color_range = uvec2(c, c + surface_bytes(fmt, r, NV_GET(pitch, NV097_SET_SURFACE_PITCH_COLOR), 4u));
+        batch_zeta_range = uvec2(z, z + surface_bytes(fmt, r, NV_GET(pitch, NV097_SET_SURFACE_PITCH_ZETA), 4u));
     }
     batch_has_draws = true;
 
@@ -1424,9 +1424,9 @@ uvec4 attribute_word(uint mc, uint method) {
     }
     uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;
     if (i < 32u) return uvec4(i / 2u, 0u, 2u, i & 1u);
-    i = (method - 0x1900u) / 4u;                          // SET_VERTEX_DATA2S
+    i = (method - NV097_SET_VERTEX_DATA2S) / 4u;
     if (i < 16u) return uvec4(i, 1u, 2u, 0u);
-    i = (method - 0x1980u) / 4u;                          // SET_VERTEX_DATA4S_M
+    i = (method - NV097_SET_VERTEX_DATA4S_M) / 4u;
     if (i < 32u) return uvec4(i / 2u, 1u, 4u, i & 1u);
     i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
     if (i < 64u) return uvec4(i / 4u, 0u, 4u, i & 3u);
@@ -1440,10 +1440,10 @@ uvec4 attribute_word(uint mc, uint method) {
 void clear_surface(uint flags) {
     gpu.data[CTL_STAT_CLEARS] += 1u;
     uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
-    if (zk == 0u) flags &= ~3u;
-    if ((flags & 0xF3u) == 0u) return;
+    if (zk == 0u) flags &= ~NV_PLACE(NV097_CLEAR_SURFACE_ZETA);
+    if ((flags & (NV_PLACE(NV097_CLEAR_SURFACE_COLOR) | NV_PLACE(NV097_CLEAR_SURFACE_ZETA))) == 0u) return;
     uint fb_offset  = color_surface_addr();
-    uint pitch      = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
+    uint pitch      = NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_COLOR);
     uint format     = pg_read(NV097_SET_SURFACE_FORMAT);
     uint rect_h     = pg_read(NV097_SET_CLEAR_RECT_HORIZONTAL);
     uint rect_v     = pg_read(NV097_SET_CLEAR_RECT_VERTICAL);
@@ -1454,13 +1454,15 @@ void clear_surface(uint flags) {
     // anti-aliasing factors), clipped to the surface clip rectangle, its
     // origin too (Surface_clip rt_x320y240_w320h240: a full-screen clear
     // keeps the texture memory outside the clip).
-    uint x0 = max((rect_h & 0xFFFFu) * aa.x, sr.x), x1 = min(((rect_h >> 16) + 1u) * aa.x, surf_w);
-    uint y0 = max((rect_v & 0xFFFFu) * aa.y, sr.y), y1 = min(((rect_v >> 16) + 1u) * aa.y, surf_h);
-    uint fmt = format & 0xFu;
+    uint x0 = max(NV_GET(rect_h, NV097_SET_CLEAR_RECT_HORIZONTAL_XMIN) * aa.x, sr.x);
+    uint x1 = min((NV_GET(rect_h, NV097_SET_CLEAR_RECT_HORIZONTAL_XMAX) + 1u) * aa.x, surf_w);
+    uint y0 = max(NV_GET(rect_v, NV097_SET_CLEAR_RECT_VERTICAL_YMIN) * aa.y, sr.y);
+    uint y1 = min((NV_GET(rect_v, NV097_SET_CLEAR_RECT_VERTICAL_YMAX) + 1u) * aa.y, surf_h);
+    uint fmt = NV_GET(format, NV097_SET_SURFACE_FORMAT_COLOR);
     if (x1 > 4096u || y1 > 4096u || x0 >= x1 || y0 >= y1) return;
-    if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~0xF0u;
-    if ((pg_read(NV097_SET_SURFACE_PITCH) >> 16) == 0u) flags &= ~3u;
-    if ((flags & 0xF3u) == 0u) return;
+    if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~NV_PLACE(NV097_CLEAR_SURFACE_COLOR);
+    if (NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_ZETA) == 0u) flags &= ~NV_PLACE(NV097_CLEAR_SURFACE_ZETA);
+    if ((flags & (NV_PLACE(NV097_CLEAR_SURFACE_COLOR) | NV_PLACE(NV097_CLEAR_SURFACE_ZETA))) == 0u) return;
     // The batch's next clear slot (ends_batch keeps one free): clear[]
     // first, then the clear list; CTL_CLEAR + 0 counts them.
     uint n = gpu.data[CTL_CLEAR];
@@ -1478,15 +1480,15 @@ void clear_surface(uint flags) {
     gpu.data[cb + 10u] = y1;
     gpu.data[cb + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
     gpu.data[cb + 12u] = flags;
-    bool swz = ((format >> 8) & 0xFu) == 2u;   // (swizzled: the whole surface)
-    if ((flags & 0xF0u) != 0u) {
+    bool swz = NV_IS(format, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE);   // (swizzled: the whole surface)
+    if (NV_TEST(flags, NV097_CLEAR_SURFACE_COLOR)) {
         uint bpp = surface_color_bpp(fmt);
         if (swz) mark_dirty(fb_offset, surface_bytes(format, sr, pitch, bpp));
         else     mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * bpp);
     }
-    if ((flags & 3u) != 0u) {
+    if (NV_TEST(flags, NV097_CLEAR_SURFACE_ZETA)) {
         uint zoff = zeta_surface_addr();
-        uint zpitch = pg_read(NV097_SET_SURFACE_PITCH) >> 16;
+        uint zpitch = NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_ZETA);
         gpu.data[cb + 13u] = zoff;
         gpu.data[cb + 14u] = zpitch | (zk << 16);
         gpu.data[cb + 15u] = pg_read(NV097_SET_ZSTENCIL_CLEAR_VALUE);
@@ -1527,7 +1529,7 @@ CONST uint EV_COEF = 0u, EV_ROWS = 128u, EV_ROW_DW = 136u, EV_TURN = 128u + 2u *
 // 5, with as many rows + 1; the two are equal there, so which one counts
 // along a row is not known).
 uint eval_steps() {
-    return (pg_read(NV097_SET_BEGIN_PATCH0 + 8u) >> 21) & 0x1Fu;
+    return (pg_read(NV097_SET_BEGIN_PATCH2) >> 21) & 0x1Fu;
 }
 
 vec4 eval_load4(uint at) {
@@ -1606,7 +1608,7 @@ void eval_stitch(uint a, uint b, uint first, uint steps, bool a_rev, uint a_n, b
 // rows' start, bit 4 the rows' end (bits 2 and 5: a row / a column side
 // is among them).
 CONST uint EVT_ROW_FIRST = 0x01u, EVT_ROW_LAST = 0x02u, EVT_COL_FIRST = 0x08u, EVT_COL_LAST = 0x10u;
-uint eval_edges() { return pg_read(NV097_SET_BEGIN_PATCH0 + 12u) & 0x1Bu; }
+uint eval_edges() { return pg_read(NV097_SET_BEGIN_PATCH3) & 0x1Bu; }
 
 // A kind 1 curve ended: its row's vertices, and the triangles to the
 // previous row (not the first quad where the rows' start side is a
@@ -1656,9 +1658,9 @@ void eval_transition_curve(uint kind) {
         if (nth == 0u) { edge = bit; break; }
         nth -= 1u;
     }
-    uint outer = pg_read(0x1E18u) & 0x3FFu;
+    uint outer = pg_read(NV097_SET_BEGIN_TRANSITION2) & 0x3FFu;
     bool along_rows = edge == EVT_ROW_FIRST || edge == EVT_ROW_LAST;
-    uint inner = along_rows ? eval_steps() : (pg_read(NV097_SET_BEGIN_PATCH0 + 8u) >> 26) & 0x1Fu;
+    uint inner = along_rows ? eval_steps() : (pg_read(NV097_SET_BEGIN_PATCH2) >> 26) & 0x1Fu;
     if (held != 1u || edge == 0u || outer == 0u || outer > EVAL_MAX_STEPS || (inner != outer && inner + 1u != outer)) {
         cpp_note_curve_kind(4u);
         return;
@@ -1714,11 +1716,10 @@ void kelvin_method(uint method, uint d, uint addr) {
         return;
     }
     if (evaluator_method(method, d)) return;
-    // A depth function outside NEVER..ALWAYS (0x200..0x207) is ignored:
-    // the old one stays.
-    if (method == NV097_SET_DEPTH_FUNC && (d < 0x0200u || d > 0x0207u)) return;
+    // A depth function outside NEVER..ALWAYS is ignored: the old one stays.
+    if (method == NV097_SET_DEPTH_FUNC && (d < NV097_SET_DEPTH_FUNC_V_NEVER || d > NV097_SET_DEPTH_FUNC_V_ALWAYS)) return;
     // Window clip rectangles: writing rectangle i sets rectangles i..7.
-    if (method >= 0x02C0u && method < 0x0300u) {
+    if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL + 32u) {
         uint first = method & ~0x1Fu;
         for (uint m = method; m < first + 32u; m += 4u) {
             if (pg_read(m) != d) vstate_regs_dirty = true;
@@ -1776,8 +1777,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         launch_transform_program(d);
         break;
     case NV097_DRAW_ARRAYS: {
-        // [23:0] = first vertex, [31:24] = count - 1.
-        uint first = d & 0x00FFFFFFu, count = (d >> 24) + 1u;
+        uint first = NV_GET(d, NV097_DRAW_ARRAYS_START_INDEX), count = NV_GET(d, NV097_DRAW_ARRAYS_COUNT) + 1u;
         uint pk = gpu.data[CTL_PENDING_KIND];
         bool open = pg_read(NV097_SET_BEGIN_END) != 0u;
         if (pk == KIND_ARRAYS && gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == first)
@@ -1792,7 +1792,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     case NV097_ARRAY_ELEMENT16:   // two 16-bit indices, low half first
         if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) != 0u) arrays_to_indexed();
-        scratch_append(KIND_INDEXED, d & 0xFFFFu, d >> 16, 2u);
+        scratch_append(KIND_INDEXED, NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX0), NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX1), 2u);
         return;
     case NV097_ARRAY_ELEMENT32:
         if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) != 0u) arrays_to_indexed();
@@ -1845,7 +1845,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         gpu.data[CTL_S0_REPORT_LAST] = gpu.data[CTL_STAT_DRAWS];
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
-            uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
+            uint a = (dma_handle_base(ctx) + NV_GET(d, NV097_GET_REPORT_OFFSET)) & ram_mask() & ~3u;
             fence_write32(a + 0u, gpu.data[CTL_PTIMER_LO]);
             fence_write32(a + 4u, gpu.data[CTL_PTIMER_HI]);
             fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
@@ -1910,14 +1910,14 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
         else g_kelvin &= ~(1u << subch);
         return 0u;
     }
-    case 0x0050u:     // SET_REFERENCE: CACHE1_REF, polled by CPU fences
+    case NV_SET_REFERENCE:   // CACHE1_REF, polled by CPU fences
         gpu.data[CTL_REF] = d;
         gpu.data[CTL_REF_SEEN] |= 1u;
         return 0u;
-    case 0x0180u:     // SET_CONTEXT_DMA_NOTIFIES
+    case NV_SET_CONTEXT_DMA_NOTIFIES:
         gpu.data[CTL_NOTIFIER + subch] = d;
         return 0u;
-    case 0x0104u: {   // NOTIFY: mark the notifier entry completed
+    case NV_NOTIFY: {   // mark the notifier entry completed
         uint handle = gpu.data[CTL_NOTIFIER + subch];
         if (handle != 0u) {
             uint entry = (dma_handle_base(handle) + d * 16u) & ram_mask();
@@ -1995,31 +1995,32 @@ bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
 // earlier linear one (Zapper in-game: a 640x480 linear rectangle over the
 // colour surface ended the batch at nearly every textured draw).
 uint tex_extent(uint fmt, uint rect, uint pitch) {
-    uint lu = (fmt >> 20) & 0xFu, lv = (fmt >> 24) & 0xFu, lp = (fmt >> 28) & 0xFu;
-    if (!TEX_EXTENT_BY_FORMAT) return max(4u << min(lu + lv + lp, 24u), pitch * (rect & 0xFFFFu));
-    if (nv_fmt_linear((fmt >> 8) & 0xFFu)) return max(pitch, (rect >> 16) * 4u) * max(rect & 0xFFFFu, 1u);
-    uint levels = (fmt >> 16) & 0xFu;
-    bool three_d = ((fmt >> 4) & 0xFu) == 3u;
+    uint lu = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U), lv = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V), lp = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P);
+    uint h = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
+    if (!TEX_EXTENT_BY_FORMAT) return max(4u << min(lu + lv + lp, 24u), pitch * h);
+    if (nv_fmt_linear(NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR))) return max(pitch, NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH) * 4u) * max(h, 1u);
+    uint levels = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS);
+    bool three_d = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY) == 3u;
     uint extra = levels * 16u + 256u;   // (DXT: at least a block per level)
-    if ((fmt & 8u) == 0u) {   // bordered: a level of s texels is stored as the power of two >= s + 8
+    if (!NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE)) {   // bordered: a level of s texels is stored as the power of two >= s + 8
         lu = max(lu + 1u, 4u);
         lv = max(lv + 1u, 4u);
         if (three_d) lp = max(lp + 1u, 4u);
         extra += levels * (three_d ? 16384u : 1024u);
     }
     uint chain = (1u << min(2u + lu + lv + lp + 1u, 27u)) + extra;
-    return (fmt & 4u) != 0u ? chain * 8u : chain;
+    return NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE) ? chain * 8u : chain;
 }
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     for (uint t = 0u; t < 4u; t++) {
         uint stage = t * 64u;
         if (((modes >> (t * 5u)) & 0x1Fu) == 0u ||
-            (pg_read(NV097_SET_TEXTURE_CONTROL0 + stage) & 0x40000000u) == 0u)
+            !NV_TEST(pg_read(NV097_SET_TEXTURE_CONTROL0 + stage), NV097_SET_TEXTURE_CONTROL0_ENABLE))
             continue;
         uint lo = pg_read(NV097_SET_TEXTURE_OFFSET + stage) & ram_mask();
         uint bytes = tex_extent(pg_read(NV097_SET_TEXTURE_FORMAT + stage), pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage),
-                                pg_read(NV097_SET_TEXTURE_CONTROL1 + stage) >> 16);
+                                NV_GET(pg_read(NV097_SET_TEXTURE_CONTROL1 + stage), NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH));
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
             return true;
@@ -2056,7 +2057,7 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // primitive -- is the guest's own signal that the draw reads it; a stale
     // register from an earlier primitive does not split an inline draw.
     if (method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET < 64u) {
-        uint lo = d & 0x0FFFFFFFu;
+        uint lo = NV_GET(d, NV097_SET_VERTEX_DATA_ARRAY_OFFSET_ADDRESS);
         if (overlaps(batch_color_range, lo, lo + 4u) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + 4u)))
             return BE_VERTEX_ARRAY;
@@ -2397,7 +2398,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     }
                 } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
                     pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
-                } else if (mc != MC_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
+                } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
                     // (see kelvin_method(): an invalid depth function is ignored)
                     if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
                     pg_write(method, d);
@@ -2532,7 +2533,7 @@ void parse_end() {
     uvec4 sr = surface_rect(format);
     uint w = sr.z, h = sr.w;
     uint color  = color_surface_addr();
-    uint pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
+    uint pitch  = NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_COLOR);
     gpu.data[CTL_BATCH_SURFACE + 0u] = color;
     gpu.data[CTL_BATCH_SURFACE + 1u] = pitch;
     gpu.data[CTL_BATCH_SURFACE + 2u] = format;
@@ -2540,7 +2541,7 @@ void parse_end() {
     gpu.data[CTL_BATCH_SURFACE + 4u] = sr.y;
     gpu.data[CTL_BATCH_SURFACE + 5u] = sr.z - sr.x;
     gpu.data[CTL_BATCH_SURFACE + 6u] = sr.w - sr.y;
-    uint fmt = format & 0xFu;
+    uint fmt = NV_GET(format, NV097_SET_SURFACE_FORMAT_COLOR);
     bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 0xAu;
     gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 1u] = drawable ? (h + 7u) / 8u : 0u;
