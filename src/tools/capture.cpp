@@ -677,6 +677,7 @@ int capture_main(int argc, char** argv) {
     auto capture = [&](const char* tag, const char* fixed_name = nullptr) {
         pusher_sync.lag_barrier();   // (the lag model: what is pending commits first)
         systems::xbox::DisplayMode m = systems::xbox::display_mode(sys.hw->nv2a);
+        pusher_sync.prepare_display();
         systems::xbox::update_display(renderer, sys.hw->nv2a);   // display mode and video overlay
         char name[64];
         if (fixed_name) snprintf(name, sizeof name, "%s", fixed_name);

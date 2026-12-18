@@ -3601,7 +3601,7 @@ int main(int argc, char** argv) {
         if (const float want = ui_scale_want();
             want != app.ui.ui_scale) {
             set_ui_scale(want);
-            std::lock_guard<std::mutex> g(app.gpu_lock);
+            systems::xbox::RendererLock g(&app.gpu_lock);
             ImGui_ImplVulkan_CreateFontsTexture();
         }
 
@@ -3871,7 +3871,8 @@ int main(int argc, char** argv) {
             // (A guest kernel idling in a long slice does not wait for it:
             // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
-            std::lock_guard<std::mutex> g(app.gpu_lock);
+            app.pusher_sync.prepare_display();
+            systems::xbox::RendererLock g(&app.gpu_lock);
             if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
                 app.sys.hw->nv2a.s0.runs_by_cause[systems::xbox::Nv2aS0Stats::UI_FRAME].add();
                 systems::xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
@@ -3957,7 +3958,7 @@ int main(int argc, char** argv) {
         submit.pCommandBuffers = &cmd;
         submit.signalSemaphoreCount = vk.headless ? 0 : 1;
         submit.pSignalSemaphores = vk.headless ? nullptr : &vk.render_finished[img_idx];
-        std::unique_lock<std::mutex> queue_lock(app.gpu_lock);
+        systems::xbox::RendererLock queue_lock(&app.gpu_lock);
         if (vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]) == VK_ERROR_DEVICE_LOST) {
             queue_lock.unlock();
             systems::xbox::gpu_fault::report_device_lost("the presenter's vkQueueSubmit");
@@ -3990,7 +3991,7 @@ int main(int argc, char** argv) {
         if (script_shot.recorded && script_shot.buffer) {
             bool ok;
             {
-                std::lock_guard<std::mutex> g(app.gpu_lock);
+                systems::xbox::RendererLock g(&app.gpu_lock);
                 ok = write_screenshot(vk, script_shot);
             }
             xlog::print(xlog::Level::info, "[ui-script] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED",
@@ -4001,7 +4002,7 @@ int main(int argc, char** argv) {
         if (user_shot.recorded && user_shot.buffer) {
             bool ok;
             {
-                std::lock_guard<std::mutex> g(app.gpu_lock);   // the queue is shared with the pusher
+                systems::xbox::RendererLock g(&app.gpu_lock);   // the queue is shared with the pusher
                 ok = write_screenshot(vk, user_shot);
             }
             app.log(((ok ? "[ui] Screenshot saved: " : "[ui] Screenshot FAILED: ") + user_shot.path).c_str());
@@ -4011,7 +4012,7 @@ int main(int argc, char** argv) {
         if (end_shot.recorded && end_shot.buffer) {
             bool ok;
             {
-                std::lock_guard<std::mutex> g(app.gpu_lock);
+                systems::xbox::RendererLock g(&app.gpu_lock);
                 ok = write_screenshot(vk, end_shot);
             }
             end_shot.recorded = false;

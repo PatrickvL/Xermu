@@ -469,6 +469,29 @@ uint64_t watch_kick_reads(R* r, const Nv2aKickReads& k, bool parse_ok) {
     return n;
 }
 
+// The frontend's renderer lock (PusherSync::lock) taken, and marked held
+// on this thread (held()): a guest RAM page the render thread owns
+// (Executor::GPU_OWNED) must not be touched under it, as its write-back
+// needs that thread, which takes this lock for its jobs.  No-op without a
+// lock.
+struct RendererLock {
+    std::unique_lock<std::mutex> g;
+    explicit RendererLock(std::mutex* m) {
+        if (!m) return;
+        g = std::unique_lock<std::mutex>(*m);
+        held() = true;
+    }
+    RendererLock(const RendererLock&) = delete;
+    RendererLock& operator=(const RendererLock&) = delete;
+    ~RendererLock() { unlock(); }
+    void unlock() {
+        if (!g.owns_lock()) return;
+        held() = false;
+        g.unlock();
+    }
+    static bool& held() { static thread_local bool h = false; return h; }
+};
+
 template <class R>
 struct Nv2aLagModelT {
     R*                r = nullptr;
@@ -802,10 +825,8 @@ struct Nv2aLagModelT {
                 // read are watched again, Nv2aState::on_kick.)
                 if (kind != Nv2aState::INPUT_KICK && n.on_kick) n.on_kick(n.on_kick_user);
                 post(cause, trap_fill);
-            } else if (lock) {
-                std::lock_guard<std::mutex> g(*lock);
-                run(cause, trap_fill);
             } else {
+                RendererLock g(lock);
                 run(cause, trap_fill);
             }
         }
@@ -963,8 +984,7 @@ struct Nv2aLagModelT {
     }
     // The render thread: one job.
     void run_job(Job& j) {
-        std::unique_lock<std::mutex> g;
-        if (lock) g = std::unique_lock<std::mutex>(*lock);
+        RendererLock g(lock);
         if (rt_diverged) {
             j.p.dma_get = rt_get;
             j.p.subroutine = rt_subr;
@@ -1153,6 +1173,11 @@ struct PusherSync {
                       void* user) = nullptr;
     bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
+    void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
+    // The RAM update_display latches (the scanout's framebuffer, the
+    // overlay's input), made readable before the frontend takes the
+    // renderer lock for it: guarded pages wait here (RendererLock).
+    void prepare_display() const;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
     void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
                       void* user) = nullptr;
@@ -1175,25 +1200,21 @@ struct PusherSync {
         n.rdi_const_read = [](void* u, uint32_t dw) {
             auto* s = static_cast<PusherSync*>(u);
             s->lag_sync(Nv2aS0Stats::RT_RDI);
-            if (!s->lock) return s->renderer->vsh_const_read(dw);
-            std::lock_guard<std::mutex> g(*s->lock);
+            RendererLock g(s->lock);
             return s->renderer->vsh_const_read(dw);
         };
         n.rdi_const_write = [](void* u, uint32_t dw, uint32_t v) {
             auto* s = static_cast<PusherSync*>(u);
             s->lag_sync(Nv2aS0Stats::RT_RDI);
-            if (!s->lock) { s->renderer->vsh_const_write(dw, v); return; }
-            std::lock_guard<std::mutex> g(*s->lock);
+            RendererLock g(s->lock);
             s->renderer->vsh_const_write(dw, v);
         };
         n.pusher_sync_user = this;
         n.pusher_sync = [](void* u) {
             auto* s = static_cast<PusherSync*>(u);
             bool trapped;
-            if (!s->lock) {
-                trapped = run_gpu_pusher(*s->renderer, *s->nv);
-            } else {
-                std::lock_guard<std::mutex> g(*s->lock);
+            {
+                RendererLock g(s->lock);
                 trapped = run_gpu_pusher(*s->renderer, *s->nv);
             }
             if (trapped && s->end_slice && !s->nv->pusher_sync_in_release) s->end_slice(s->end_slice_user);
@@ -1272,6 +1293,7 @@ struct PusherSync {
         reads_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
             static_cast<Exec*>(x)->note_gpu_reads(bits, pages, serial);
         };
+        host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).
         if (Nv2aS0Stats::store_stats_on()) {
@@ -1405,6 +1427,22 @@ inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     r.set_overlay(overlay_state(nv));
     r.set_gamma(nv.dac_palette, nv.dac_palette_written);
     r.latch_display();   // the picture of now, whatever the pusher does next
+}
+
+inline void PusherSync::prepare_display() const {
+    if (!host_read || !nv || !renderer || !renderer->ram_bytes) return;
+    const uint32_t ram = renderer->ram_bytes;
+    auto read = [&](uint32_t pa, uint64_t n) {   // (RAM addresses wrap, as latch_display copies)
+        pa &= ram - 1;
+        n = std::min<uint64_t>(n, ram);
+        const uint32_t first = uint32_t(std::min<uint64_t>(n, ram - pa));
+        host_read(const_cast<void*>(exec_ptr), pa, first);
+        if (first < n) host_read(const_cast<void*>(exec_ptr), 0, uint32_t(n - first));
+    };
+    const DisplayMode m = display_mode(*nv);
+    if (!m.blank) read(m.start, uint64_t(m.pitch) * ((m.height + (1u << m.line_shift) - 1) >> m.line_shift));
+    const Nv2aVkRenderer::Overlay o = overlay_state(*nv);
+    if (o.enabled) read(o.address, uint64_t(o.pitch) * o.in_height);
 }
 
 } // namespace systems::xbox
