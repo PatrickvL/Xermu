@@ -421,6 +421,17 @@
 #define NV097_GET_REPORT_TYPE                          31:24
 #define NV097_SET_SHADER_CLIP_PLANE_MODE               0x17F8u
 #define NV097_SET_BEGIN_END                            0x17FCu
+#define NV097_SET_BEGIN_END_OP_END                     0u
+#define NV097_SET_BEGIN_END_OP_POINTS                  1u
+#define NV097_SET_BEGIN_END_OP_LINES                   2u
+#define NV097_SET_BEGIN_END_OP_LINE_LOOP               3u
+#define NV097_SET_BEGIN_END_OP_LINE_STRIP              4u
+#define NV097_SET_BEGIN_END_OP_TRIANGLES               5u
+#define NV097_SET_BEGIN_END_OP_TRIANGLE_STRIP          6u
+#define NV097_SET_BEGIN_END_OP_TRIANGLE_FAN            7u
+#define NV097_SET_BEGIN_END_OP_QUADS                   8u
+#define NV097_SET_BEGIN_END_OP_QUAD_STRIP              9u
+#define NV097_SET_BEGIN_END_OP_POLYGON                 10u
 #define NV097_ARRAY_ELEMENT16                          0x1800u
 #define NV097_ARRAY_ELEMENT16_VERTEX0                  15:0
 #define NV097_ARRAY_ELEMENT16_VERTEX1                  31:16

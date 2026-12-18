@@ -1355,16 +1355,27 @@ void immediate_vertex_now() {
         gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n) {
         uint c = gpu.data[CTL_PENDING_COUNT] + 1u;
         gpu.data[CTL_PENDING_COUNT] = c;
-        // A list primitive longer than the immediate records (hardware takes
-        // tens of thousands of vertices: High_vertex_count inlinebuffers,
-        // 34952 quad vertices) is drawn in parts: where the records run out
-        // at a whole primitive, the vertices so far are drawn and the batch
-        // ends (batch_end_reason()); the next one starts the records over.
-        // (Strips, fans and loops would need their last vertices carried:
-        // they still stop at the end of the records.)
+        // A primitive longer than the immediate records (hardware takes tens
+        // of thousands of vertices: High_vertex_count HighVtxCount- and
+        // LongPrimitives-inlinebuffers) is drawn in parts: where the records
+        // run out at a whole primitive, the vertices so far are drawn and the
+        // batch ends (batch_end_reason()); the next one starts the records
+        // over.  A strip goes on from its last two vertices (one for a line
+        // strip), split after an even count so that the winding stays; a fan
+        // or polygon from its first and last.  (A line loop still stops at
+        // the end of the records: its parts would need to be drawn open.)
         uint prim = pg_read(NV097_SET_BEGIN_END);
-        uint per = prim == 1u ? 1u : prim == 2u ? 2u : prim == 5u ? 3u : prim == 8u ? 4u : 0u;
-        if (per != 0u && n + 1u + per > MAX_IMMEDIATE && c % per == 0u) g_flush_req = true;
+        bool fan = prim == NV097_SET_BEGIN_END_OP_TRIANGLE_FAN || prim == NV097_SET_BEGIN_END_OP_POLYGON;
+        bool strip = prim == NV097_SET_BEGIN_END_OP_TRIANGLE_STRIP || prim == NV097_SET_BEGIN_END_OP_QUAD_STRIP;
+        uint per = prim == NV097_SET_BEGIN_END_OP_POINTS ? 1u : prim == NV097_SET_BEGIN_END_OP_LINES ? 2u
+                 : prim == NV097_SET_BEGIN_END_OP_TRIANGLES ? 3u : prim == NV097_SET_BEGIN_END_OP_QUADS ? 4u
+                 : strip ? 2u : fan || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP ? 1u : 0u;
+        if (per != 0u && n + 1u + max(per, 2u) > MAX_IMMEDIATE && c % per == 0u && (c >= 4u || !(strip || fan))) {
+            g_flush_req = true;
+            uint first = strip ? n - 1u : fan ? gpu.data[CTL_PENDING_FIRST] : n;
+            if (strip || fan || prim == NV097_SET_BEGIN_END_OP_LINE_STRIP)
+                gpu.data[CTL_IMM_CARRY] = (first + 1u) | (strip || fan ? (n + 1u) << 16 : 0u);
+        }
     } else
         start_pending(KIND_IMMEDIATE, n, 1u);
 }
@@ -2174,6 +2185,23 @@ void parse_begin() {
     if (carried == KIND_NONE || carried == KIND_ARRAYS) {
         gpu.data[CTL_IMM_COUNT] = 0u;
         gpu.data[CTL_SCRATCH_COUNT] = 0u;
+    }
+    // An immediate strip or fan drawn in parts (immediate_vertex_now()):
+    // the next part starts with the vertices it goes on from.
+    uint imm_carry = gpu.data[CTL_IMM_CARRY];
+    if (imm_carry != 0u) {
+        gpu.data[CTL_IMM_CARRY] = 0u;
+        if (carried == KIND_NONE && pg_read(NV097_SET_BEGIN_END) != 0u) {
+            uint k = (imm_carry >> 16) != 0u ? 2u : 1u;
+            for (uint i = 0u; i < k; i++) {
+                uint src = ((imm_carry >> (16u * i)) & 0xFFFFu) - 1u;
+                for (uint w = 0u; w < 64u; w++) gpu.data[IMMEDIATE_DW + i * 64u + w] = gpu.data[IMMEDIATE_DW + src * 64u + w];
+            }
+            gpu.data[CTL_IMM_COUNT] = k;
+            gpu.data[CTL_PENDING_KIND] = KIND_IMMEDIATE;
+            gpu.data[CTL_PENDING_FIRST] = 0u;
+            gpu.data[CTL_PENDING_COUNT] = k;
+        }
     }
     gpu.data[CTL_VSTATE_COUNT] = 0u;
     gpu.data[CTL_CXT_COUNT] = 0u;

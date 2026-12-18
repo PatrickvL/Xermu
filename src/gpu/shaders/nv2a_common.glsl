@@ -159,6 +159,7 @@ CONST uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its 
 CONST uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
 CONST uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
 CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
+CONST uint CTL_IMM_CARRY      = CTL_DW + 2795; // see PfifoControlBlock::imm_carry
 CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
 CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
 CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
