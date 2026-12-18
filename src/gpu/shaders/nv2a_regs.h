@@ -176,9 +176,19 @@
 #define NV097_SET_SURFACE_PITCH_ZETA                   31:16
 #define NV097_SET_SURFACE_COLOR_OFFSET                 0x0210u
 #define NV097_SET_SURFACE_ZETA_OFFSET                  0x0214u
-#define NV097_SET_COMBINER_ALPHA_ICW                   0x0260u
-#define NV097_SET_COMBINER_SPECULAR_FOG_CW0            0x0288u
+#define NV097_SET_COMBINER_ALPHA_ICW                   0x0260u   // [8], the COLOR_ICW fields
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0            0x0288u   // final combiner inputs (NV097_SET_COMBINER_ICW_*)
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0_D        7:0
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0_C        15:8
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0_B        23:16
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW0_A        31:24
 #define NV097_SET_COMBINER_SPECULAR_FOG_CW1            0x028Cu
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_ADD_INVERT_R12 5:5   // R0
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_ADD_INVERT_R5 6:6   // V1
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP 7:7
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_G        15:8
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_F        23:16
+#define NV097_SET_COMBINER_SPECULAR_FOG_CW1_E        31:24
 #define NV097_SET_CONTROL0                             0x0290u
 #define NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE        0:0
 #define NV097_SET_CONTROL0_Z_FORMAT                    12:12   // 1: float zeta
@@ -191,6 +201,12 @@
 #define NV097_SET_LIGHT_CONTROL_ALPHA_FROM_MATERIAL_SPECULAR 17:17
 #define NV097_SET_COLOR_MATERIAL                       0x0298u
 #define NV097_SET_FOG_MODE                             0x029Cu
+#define NV097_SET_FOG_MODE_V_EXP                       0x0800u
+#define NV097_SET_FOG_MODE_V_EXP2                      0x0801u
+#define NV097_SET_FOG_MODE_V_EXP_ABS                   0x0802u
+#define NV097_SET_FOG_MODE_V_EXP2_ABS                  0x0803u
+#define NV097_SET_FOG_MODE_V_LINEAR_ABS                0x0804u
+#define NV097_SET_FOG_MODE_V_LINEAR                    0x2601u
 #define NV097_SET_FOG_GEN_MODE                         0x02A0u
 #define NV097_SET_FOG_GEN_MODE_P                       0x02A0u
 #define NV097_SET_FOG_ENABLE                           0x02A4u
@@ -221,10 +237,32 @@
 #define NV097_SET_POLYGON_OFFSET_FILL_ENABLE           0x0338u
 #define NV097_SET_ALPHA_FUNC                           0x033Cu
 #define NV097_SET_ALPHA_REF                            0x0340u
-#define NV097_SET_BLEND_FUNC_SFACTOR                   0x0344u
+#define NV097_SET_BLEND_FUNC_SFACTOR                   0x0344u   // (DFACTOR takes the same values)
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO            0x0000u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE             0x0001u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR       0x0300u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_COLOR 0x0301u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA       0x0302u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_ALPHA 0x0303u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_DST_ALPHA       0x0304u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_DST_ALPHA 0x0305u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_DST_COLOR       0x0306u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_DST_COLOR 0x0307u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA_SATURATE 0x0308u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_CONSTANT_COLOR  0x8001u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_CONSTANT_COLOR 0x8002u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_CONSTANT_ALPHA  0x8003u
+#define NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_CONSTANT_ALPHA 0x8004u
 #define NV097_SET_BLEND_FUNC_DFACTOR                   0x0348u
 #define NV097_SET_BLEND_COLOR                          0x034Cu
 #define NV097_SET_BLEND_EQUATION                       0x0350u
+#define NV097_SET_BLEND_EQUATION_V_FUNC_ADD            0x8006u
+#define NV097_SET_BLEND_EQUATION_V_MIN                 0x8007u
+#define NV097_SET_BLEND_EQUATION_V_MAX                 0x8008u
+#define NV097_SET_BLEND_EQUATION_V_FUNC_SUBTRACT       0x800Au
+#define NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT 0x800Bu
+#define NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT_SIGNED 0xF005u
+#define NV097_SET_BLEND_EQUATION_V_FUNC_ADD_SIGNED     0xF006u
 #define NV097_SET_DEPTH_FUNC                           0x0354u
 #define NV097_SET_DEPTH_FUNC_V_NEVER                   0x0200u
 #define NV097_SET_DEPTH_FUNC_V_ALWAYS                  0x0207u
@@ -241,6 +279,15 @@
 #define NV097_SET_STENCIL_OP_FAIL                      0x0370u
 #define NV097_SET_STENCIL_OP_ZFAIL                     0x0374u
 #define NV097_SET_STENCIL_OP_ZPASS                     0x0378u
+// (FAIL / ZFAIL / ZPASS values)
+#define NV097_SET_STENCIL_OP_V_ZERO                    0x0000u
+#define NV097_SET_STENCIL_OP_V_INVERT                  0x150Au
+#define NV097_SET_STENCIL_OP_V_KEEP                    0x1E00u
+#define NV097_SET_STENCIL_OP_V_REPLACE                 0x1E01u
+#define NV097_SET_STENCIL_OP_V_INCRSAT                 0x1E02u
+#define NV097_SET_STENCIL_OP_V_DECRSAT                 0x1E03u
+#define NV097_SET_STENCIL_OP_V_INCR                    0x8507u
+#define NV097_SET_STENCIL_OP_V_DECR                    0x8508u
 #define NV097_SET_SHADE_MODE                           0x037Cu
 #define NV097_SET_SHADE_MODE_V_FLAT                    0x1D00u
 #define NV097_SET_SHADE_MODE_V_SMOOTH                  0x1D01u
@@ -282,8 +329,16 @@
 #define NV097_SET_EYE_POSITION                         0x0A50u
 #define NV097_SET_COMBINER_FACTOR0                     0x0A60u
 #define NV097_SET_COMBINER_FACTOR1                     0x0A80u
-#define NV097_SET_COMBINER_ALPHA_OCW                   0x0AA0u
-#define NV097_SET_COMBINER_COLOR_ICW                   0x0AC0u
+#define NV097_SET_COMBINER_ALPHA_OCW                   0x0AA0u   // [8], the COLOR_OCW fields up to OP
+#define NV097_SET_COMBINER_COLOR_ICW                   0x0AC0u   // [8]
+#define NV097_SET_COMBINER_COLOR_ICW_D                 7:0   // an input byte (NV097_SET_COMBINER_ICW_*)
+#define NV097_SET_COMBINER_COLOR_ICW_C                 15:8
+#define NV097_SET_COMBINER_COLOR_ICW_B                 23:16
+#define NV097_SET_COMBINER_COLOR_ICW_A                 31:24
+// One input byte of COLOR_ICW / ALPHA_ICW (and the final combiner's).
+#define NV097_SET_COMBINER_ICW_SOURCE                  3:0   // a register
+#define NV097_SET_COMBINER_ICW_ALPHA                   4:4   // RGB: alpha replicated; alpha: alpha, else blue
+#define NV097_SET_COMBINER_ICW_MAP                     7:5
 #define NV097_SET_COLOR_KEY_COLOR                      0x0AE0u   // + 4 * stage
 #define NV097_SET_VIEWPORT_SCALE                       0x0AF0u
 #define NV097_SET_TRANSFORM_PROGRAM                    0x0B00u   // 32-dword upload window
@@ -372,16 +427,28 @@
 #define NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE         3:3   // 1: the texture's colour, 0: bordered
 #define NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY        7:4
 #define NV097_SET_TEXTURE_FORMAT_COLOR                 15:8
+#define NV097_SET_TEXTURE_FORMAT_COLOR_SZ_I8_A8R8G8B8  0x0Bu
+#define NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16     0x33u
+#define NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16 0x36u
 #define NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS         19:16
 #define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U           23:20   // log2
 #define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V           27:24
 #define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P           31:28
 #define NV097_SET_TEXTURE_ADDRESS                      0x1B08u
 #define NV097_SET_TEXTURE_CONTROL0                     0x1B0Cu
+#define NV097_SET_TEXTURE_CONTROL0_COLOR_KEY_OPERATION 1:0
+#define NV097_SET_TEXTURE_CONTROL0_MAX_ANISOTROPY      5:4
+#define NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP       17:6   // 4.8 fixed point
+#define NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP       29:18
 #define NV097_SET_TEXTURE_CONTROL0_ENABLE              30:30
 #define NV097_SET_TEXTURE_CONTROL1                     0x1B10u
 #define NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH         31:16
 #define NV097_SET_TEXTURE_FILTER                       0x1B14u
+#define NV097_SET_TEXTURE_FILTER_MIPMAP_LOD_BIAS       12:0   // signed 5.8
+#define NV097_SET_TEXTURE_FILTER_MIN                   23:16
+#define NV097_SET_TEXTURE_FILTER_MAG                   27:24
+#define NV097_SET_TEXTURE_FILTER_SIGNED                31:28   // A, R, G, B
+#define NV097_SET_TEXTURE_FILTER_RSIGNED               29:29
 #define NV097_SET_TEXTURE_IMAGE_RECT                   0x1B1Cu
 #define NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT            15:0
 #define NV097_SET_TEXTURE_IMAGE_RECT_WIDTH             31:16
@@ -423,8 +490,21 @@
 #define NV097_SET_END_TRANSITION                       0x1E1Cu
 #define NV097_SET_SPECULAR_FOG_FACTOR                  0x1E20u
 #define NV097_SET_SPECULAR_PARAMS_BACK                 0x1E28u
-#define NV097_SET_COMBINER_COLOR_OCW                   0x1E40u
+#define NV097_SET_COMBINER_COLOR_OCW                   0x1E40u   // [8]
+#define NV097_SET_COMBINER_COLOR_OCW_CD_DST            3:0
+#define NV097_SET_COMBINER_COLOR_OCW_AB_DST            7:4
+#define NV097_SET_COMBINER_COLOR_OCW_SUM_DST           11:8
+#define NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE     12:12
+#define NV097_SET_COMBINER_COLOR_OCW_AB_DOT_ENABLE     13:13
+#define NV097_SET_COMBINER_COLOR_OCW_MUX_ENABLE        14:14
+#define NV097_SET_COMBINER_COLOR_OCW_OP                17:15
+#define NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_CD    18:18
+#define NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_AB    19:19
 #define NV097_SET_COMBINER_CONTROL                     0x1E60u
+#define NV097_SET_COMBINER_CONTROL_ITERATION_COUNT     7:0
+#define NV097_SET_COMBINER_CONTROL_MUX_SELECT          8:8   // 1: MSB
+#define NV097_SET_COMBINER_CONTROL_FACTOR0             12:12   // 1: each stage's
+#define NV097_SET_COMBINER_CONTROL_FACTOR1             16:16
 #define NV097_SET_SHADOW_DEPTH_FUNC                    0x1E6Cu
 #define NV097_SET_SHADER_STAGE_PROGRAM                 0x1E70u
 #define NV097_SET_DOT_RGBMAPPING                       0x1E74u
@@ -447,4 +527,56 @@
 #define NV097_VERTEX_ATTRIBUTES                      16u
 #define NV097_ATTR(m, i)                             ((m) + 4u * (i))                     // method m of attribute i
 
+
+// --- Vertex program instruction (4 words; word 0 unused), by word and bit --
+// (xemu vsh_regs.h FLD_*; operand mux: 1 register, 2 input, 3 constant)
+#define NV_VSH_W1_A_SWZ                              7:0   // x [7:6] .. w [1:0]
+#define NV_VSH_W1_A_NEG                              8:8
+#define NV_VSH_W1_V                                  12:9   // input register
+#define NV_VSH_W1_CONST                              20:13
+#define NV_VSH_W1_MAC                                24:21
+#define NV_VSH_W1_ILU                                27:25
+#define NV_VSH_W2_C_R_HIGH                           1:0
+#define NV_VSH_W2_C_SWZ                              9:2
+#define NV_VSH_W2_C_NEG                              10:10
+#define NV_VSH_W2_B_MUX                              12:11
+#define NV_VSH_W2_B_R                                16:13
+#define NV_VSH_W2_B_SWZ                              24:17
+#define NV_VSH_W2_B_NEG                              25:25
+#define NV_VSH_W2_A_MUX                              27:26
+#define NV_VSH_W2_A_R                                31:28
+#define NV_VSH_W3_FINAL                              0:0
+#define NV_VSH_W3_A0X                                1:1   // relative constant addressing
+#define NV_VSH_W3_OUT_MUX                            2:2   // 0: MAC, 1: ILU
+#define NV_VSH_W3_OUT_ADDRESS                        10:3
+#define NV_VSH_W3_OUT_ORB                            11:11   // 1: output register, 0: constant
+#define NV_VSH_W3_OUT_O_MASK                         15:12
+#define NV_VSH_W3_OUT_ILU_MASK                       19:16
+#define NV_VSH_W3_OUT_R                              23:20
+#define NV_VSH_W3_OUT_MAC_MASK                       27:24
+#define NV_VSH_W3_C_MUX                              29:28
+#define NV_VSH_W3_C_R_LOW                            31:30
+// MAC and ILU operations.
+#define NV_VSH_MAC_NOP                               0u
+#define NV_VSH_MAC_MOV                               1u
+#define NV_VSH_MAC_MUL                               2u
+#define NV_VSH_MAC_ADD                               3u
+#define NV_VSH_MAC_MAD                               4u
+#define NV_VSH_MAC_DP3                               5u
+#define NV_VSH_MAC_DPH                               6u
+#define NV_VSH_MAC_DP4                               7u
+#define NV_VSH_MAC_DST                               8u
+#define NV_VSH_MAC_MIN                               9u
+#define NV_VSH_MAC_MAX                               10u
+#define NV_VSH_MAC_SLT                               11u
+#define NV_VSH_MAC_SGE                               12u
+#define NV_VSH_MAC_ARL                               13u
+#define NV_VSH_ILU_NOP                               0u
+#define NV_VSH_ILU_MOV                               1u
+#define NV_VSH_ILU_RCP                               2u
+#define NV_VSH_ILU_RCC                               3u
+#define NV_VSH_ILU_RSQ                               4u
+#define NV_VSH_ILU_EXP                               5u
+#define NV_VSH_ILU_LOG                               6u
+#define NV_VSH_ILU_LIT                               7u
 #endif // NV2A_REGS_H

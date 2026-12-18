@@ -153,7 +153,7 @@ vec4 wide16_values(vec4 c) {
     float ya = float((b.g << 8) | b.b), yb = float((b.a << 8) | b.r);
     if ((sm & 4u) != 0u && ya >= 32768.0) ya -= 65536.0;
     if ((sm & 1u) != 0u && yb >= 32768.0) yb -= 65536.0;
-    bool hilo = g_tex.d.cf == 0x33u || g_tex.d.cf == 0x36u;
+    bool hilo = g_tex.d.cf == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16 || g_tex.d.cf == NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16;
     return vec4(hilo ? 0.0 : c.r, ya, hilo ? yb : 0.0, hilo ? 0.0 : c.a);
 }
 
@@ -464,7 +464,7 @@ vec4 wide16_bytes(vec4 r) {
     // from 0 to -1 at the middle).
     int ya = int(floor(r.g + 0.5)), yb = int(floor(r.b + 0.5));
     uint yah = uint(ya >> 8) & 0xFFu, yal = uint(ya) & 0xFFu;
-    if (g_tex.d.cf == 0x33u || g_tex.d.cf == 0x36u)
+    if (g_tex.d.cf == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16 || g_tex.d.cf == NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16)
         return vec4(wide16_byte(uint(yb) & 0xFFu, 2u), wide16_byte(yah, 4u), wide16_byte(yal, 8u),
                     wide16_byte(uint(yb >> 8) & 0xFFu, 1u));
     uint sm = g_tex.signed_mask;
@@ -513,12 +513,12 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
-    g_tex.signed_mask = host ? 0u : filt >> 28;
+    g_tex.signed_mask = host ? 0u : NV_GET(filt, NV097_SET_TEXTURE_FILTER_SIGNED);
     uint dfmt = host ? 0u : g_tex.dfmt;
     g_tex.shadow = TK_HAS_DEPTH && dfmt != 0u && (mode == 1u || mode == 2u);
     g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
-    g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
+    g_tex.ckey_mode = TK_HAS_CKEY ? NV_GET(c0, NV097_SET_TEXTURE_CONTROL0_COLOR_KEY_OPERATION) : 0u;
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = no_alpha ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
@@ -528,7 +528,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // Emusyne hardware research, raddad772: probe tx_key).  Its decoded
     // bytes compare as the texel's (the decode is one-to-one on them).
     if (TK_HAS_CKEY && g_tex.ckey_mode != 0u && g_tex.d.bpp < 4u && !g_tex.d.dxt &&
-        g_tex.d.cf != 0x0Bu && !nv_fmt_yuv(g_tex.d.cf) && dfmt == 0u) {
+        g_tex.d.cf != NV097_SET_TEXTURE_FORMAT_COLOR_SZ_I8_A8R8G8B8 && !nv_fmt_yuv(g_tex.d.cf) && dfmt == 0u) {
         uvec4 kb = nv_texel_bytes(g_tex.d, g_tex.ckey & ((1u << (8u * g_tex.d.bpp)) - 1u));
         g_tex.ckey = (kb.a << 24) | (kb.r << 16) | (kb.g << 8) | kb.b;
     }
@@ -671,7 +671,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     uint ntap = 1u;
     vec3 major = vec3(0.0);
     if (TK_HAS_ANISO) {
-        uint aniso = (c0 >> 4) & 3u;
+        uint aniso = NV_GET(c0, NV097_SET_TEXTURE_CONTROL0_MAX_ANISOTROPY);
         major = length(dx) >= length(dy) ? dx : dy;
         float minor = min(length(dx), length(dy));
         if (aniso != 0u && rho > 1.0) {
@@ -689,9 +689,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // CONTROL0's LOD clamps apply before the min / mag choice: MIN_LOD_CLAMP
     // 1.0 minifies to level 1 even a magnified texture, MAX_LOD_CLAMP 0
     // magnifies (CubemapZeroVectorMipmap_* C / T / 0 rows).
-    float max_clamp = float((c0 >> 6) & 0xFFFu) / 256.0;
-    lod = clamp(lod, min(float((c0 >> 18) & 0xFFFu) / 256.0, max_clamp), max_clamp);
-    uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    float max_clamp = float(NV_GET(c0, NV097_SET_TEXTURE_CONTROL0_MAX_LOD_CLAMP)) / 256.0;
+    lod = clamp(lod, min(float(NV_GET(c0, NV097_SET_TEXTURE_CONTROL0_MIN_LOD_CLAMP)) / 256.0, max_clamp), max_clamp);
+    uint minf = NV_GET(filt, NV097_SET_TEXTURE_FILTER_MIN), magf = NV_GET(filt, NV097_SET_TEXTURE_FILTER_MAG);
     // A linear (rectangle) texture always filters with its MAG filter
     // (Emusyne hardware research, raddad772: probes tx_lod_b, tx_shadow
     // "filter 01022000 scale 2": MAG nearest, minified, reads whole texels).
@@ -808,14 +808,14 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         // 0x12345678 gives z = 65535 * HI = 0x1233 as A8R8G8B8, 0xFF33 as
         // X8R8G8B8 (alpha 1), 0x7855 as B8G8R8A8; ZSprite XDK sample: a
         // D24S8 depth buffer read as A8R8G8B8, HI = z[23:8]).
-        uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
-        if (nv_fmt_bytes4(f) || f == 0x33u || f == 0x36u) {
+        uint f = NV_GET(ds(g_draw, DS_TEX_FORMAT + stage), NV097_SET_TEXTURE_FORMAT_COLOR);
+        if (nv_fmt_bytes4(f) || f == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16 || f == NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16) {
             // (Filtered texels keep their fractions: the byte pairs are
             // filtered as 16-bit values, Bump_map R16B16 pages.)
             // The bytes are read unsigned whatever the sign flags (Bump_map
             // R16B16 Gs / As quadrants read as Gu / Au): a signed channel's
             // x * 127.5 goes back to its byte.
-            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+            uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
             bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
             vec4 xs = floor(c * 127.5 + 0.5);
             vec4 x = mix(c * 255.0, mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg), xr = round(x);
@@ -830,9 +830,9 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         // always two's complement 16-bit / 32767: the stage's sign flags do
         // not matter (Texture_signed_component_tests DotSTHiLoHemi(Signed),
         // Pixel_shader DotZW_HILOHemi_*, A8R8G8B8 and YB16YA16 alike).
-        uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
-        if (f == 0x33u || f == 0x36u || nv_fmt_bytes4(f)) {
-            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+        uint f = NV_GET(ds(g_draw, DS_TEX_FORMAT + stage), NV097_SET_TEXTURE_FORMAT_COLOR);
+        if (f == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16 || f == NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16 || nv_fmt_bytes4(f)) {
+            uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
             bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
             vec4 xs = floor(c * 127.5 + 0.5);
             vec4 b = mix(round(c * 255.0), mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg);
@@ -848,7 +848,7 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
     // as the unsigned ones): undo the signed conversion (x * 127.5, an exact
     // half up, as -1 is the clamped 0x80; 0x80
     // comes back as 0x81).
-    uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+    uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
     for (uint i = 0u; i < 3u; i++) {
         if ((sm & (2u << i)) == 0u) continue;
         float x = floor(c[i] * 127.5 + 0.5);
@@ -875,7 +875,7 @@ float bump_channel(uint input_stage, uint chan_bit, float c) {
     return (x >= 128.0 ? x - 256.0 : x) / 128.0;
 }
 
-bool stage_enabled(uint t) { return (ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) != 0u; }
+bool stage_enabled(uint t) { return NV_TEST(ds(g_draw, DS_TEX_CONTROL0 + t), NV097_SET_TEXTURE_CONTROL0_ENABLE); }
 
 // mc: the stage's mode class when it is a constant (the unrolled stages of a
 // specialised shader), else 0 (generic: every path from the state).
@@ -940,7 +940,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             // (BumpEnvLuminance: the U and R rows read the same).
             if (mode == 7u) {
                 float lr = src.r;
-                if ((ds(g_draw, DS_TEX_FILTER + in_stage) & 0x20000000u) != 0u) {
+                if (NV_TEST(ds(g_draw, DS_TEX_FILTER + in_stage), NV097_SET_TEXTURE_FILTER_RSIGNED)) {
                     float x = floor(lr * 127.5 + 0.5);
                     lr = (x < 0.0 ? x + 256.0 : x) / 255.0;
                 }
@@ -1059,7 +1059,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
 // 1 = CRYCB_TO_RGB, BT.601 studio swing; 2 = FULL_RANGE_CRYCB_TO_RGB, full
 // range with chroma centred at 128 (FullRangeCrYCb).
 vec4 csc(vec4 c) {
-    uint mode = gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CONTROL0] >> 28;
+    uint mode = NV_GET(gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CONTROL0], NV097_SET_CONTROL0_COLOR_SPACE_CONVERT);
     if (mode != 1u && mode != 2u) return c;
     ivec3 k = ivec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
     int u = k.y - 128, v = k.z - 128;
@@ -1166,16 +1166,16 @@ vec4 apply_mapping(vec4 v, uint mapping) {
 // Input byte → value.  For the RGB portion the alpha flag replicates alpha;
 // for the alpha portion it selects alpha (else blue).
 vec4 color_input(uint b) {
-    vec4 v = regs[b & 0xFu];
-    if ((b & 0x10u) != 0u) v = vec4(v.a);
+    vec4 v = regs[NV_GET(b, NV097_SET_COMBINER_ICW_SOURCE)];
+    if (NV_TEST(b, NV097_SET_COMBINER_ICW_ALPHA)) v = vec4(v.a);
     // The final combiner's V1 + R0 (register 14, only an input there) keeps
     // its range up to 2 through the unsigned identity mapping.
-    if ((b & 0xFu) == 14u && ((b >> 5) & 7u) == 0u) return max(v, 0.0);
-    return apply_mapping(v, (b >> 5) & 7u);
+    if (NV_GET(b, NV097_SET_COMBINER_ICW_SOURCE) == 14u && NV_GET(b, NV097_SET_COMBINER_ICW_MAP) == 0u) return max(v, 0.0);
+    return apply_mapping(v, NV_GET(b, NV097_SET_COMBINER_ICW_MAP));
 }
 float alpha_input(uint b) {
-    vec4 v = regs[b & 0xFu];
-    return apply_mapping(vec4((b & 0x10u) != 0u ? v.a : v.b), (b >> 5) & 7u).x;
+    vec4 v = regs[NV_GET(b, NV097_SET_COMBINER_ICW_SOURCE)];
+    return apply_mapping(vec4(NV_TEST(b, NV097_SET_COMBINER_ICW_ALPHA) ? v.a : v.b), NV_GET(b, NV097_SET_COMBINER_ICW_MAP)).x;
 }
 
 // Output mappings as (v + bias) * scale (see apply_mapping).
@@ -1210,35 +1210,35 @@ bool compare(uint func, uint a, uint b) {
 // GL stencil operations; `ref` for REPLACE.
 uint stencil_op(uint op, uint s, uint ref) {
     switch (op) {
-    case 0x0000u: return 0u;                          // ZERO
-    case 0x1E01u: return ref;                         // REPLACE
-    case 0x1E02u: return min(s + 1u, 255u);           // INCR (saturate)
-    case 0x1E03u: return s > 0u ? s - 1u : 0u;        // DECR (saturate)
-    case 0x150Au: return ~s & 0xFFu;                  // INVERT
-    case 0x8507u: return (s + 1u) & 0xFFu;            // INCR_WRAP
-    case 0x8508u: return (s - 1u) & 0xFFu;            // DECR_WRAP
-    default:      return s;                           // KEEP (0x1E00)
+    case NV097_SET_STENCIL_OP_V_ZERO: return 0u;
+    case NV097_SET_STENCIL_OP_V_REPLACE: return ref;
+    case NV097_SET_STENCIL_OP_V_INCRSAT: return min(s + 1u, 255u);
+    case NV097_SET_STENCIL_OP_V_DECRSAT: return s > 0u ? s - 1u : 0u;
+    case NV097_SET_STENCIL_OP_V_INVERT: return ~s & 0xFFu;
+    case NV097_SET_STENCIL_OP_V_INCR: return (s + 1u) & 0xFFu;   // (wraps)
+    case NV097_SET_STENCIL_OP_V_DECR: return (s - 1u) & 0xFFu;   // (wraps)
+    default:      return s;   // KEEP
     }
 }
 
 // GL blend factors.
 vec4 blend_factor(uint f, vec4 s, vec4 d, vec4 k) {
     switch (f) {
-    case 0x0000u: return vec4(0.0);
-    case 0x0001u: return vec4(1.0);
-    case 0x0300u: return s;
-    case 0x0301u: return 1.0 - s;
-    case 0x0302u: return vec4(s.a);
-    case 0x0303u: return vec4(1.0 - s.a);
-    case 0x0304u: return vec4(d.a);
-    case 0x0305u: return vec4(1.0 - d.a);
-    case 0x0306u: return d;
-    case 0x0307u: return 1.0 - d;
-    case 0x0308u: { float f = min(s.a, 1.0 - d.a); return vec4(f, f, f, 1.0); }
-    case 0x8001u: return k;
-    case 0x8002u: return 1.0 - k;
-    case 0x8003u: return vec4(k.a);
-    case 0x8004u: return vec4(1.0 - k.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO: return vec4(0.0);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE: return vec4(1.0);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR: return s;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_COLOR: return 1.0 - s;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA: return vec4(s.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_ALPHA: return vec4(1.0 - s.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_DST_ALPHA: return vec4(d.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_DST_ALPHA: return vec4(1.0 - d.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_DST_COLOR: return d;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_DST_COLOR: return 1.0 - d;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA_SATURATE: { float f = min(s.a, 1.0 - d.a); return vec4(f, f, f, 1.0); }
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_CONSTANT_COLOR: return k;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_CONSTANT_COLOR: return 1.0 - k;
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_CONSTANT_ALPHA: return vec4(k.a);
+    case NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_CONSTANT_ALPHA: return vec4(1.0 - k.a);
     default:      return vec4(1.0);
     }
 }
@@ -1250,19 +1250,19 @@ vec4 signed_byte(vec4 v) {
 }
 vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
     switch (eq) {
-    case 0x800Au: return s * sf - d * df;             // SUBTRACT
-    case 0x800Bu: return d * df - s * sf;             // REVERSE_SUBTRACT
-    case 0x8007u: return min(s, d);                   // MIN
-    case 0x8008u: return max(s, d);                   // MAX
+    case NV097_SET_BLEND_EQUATION_V_FUNC_SUBTRACT: return s * sf - d * df;
+    case NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT: return d * df - s * sf;
+    case NV097_SET_BLEND_EQUATION_V_MIN: return min(s, d);
+    case NV097_SET_BLEND_EQUATION_V_MAX: return max(s, d);
     // The signed equations take the source as a two's complement byte,
     // added to / subtracted from the destination, saturating (Blend_tests
     // SignedAdd: 0xC0 + 0xFF reads 0xBF, 0x40 + 0x80 reads 0x00;
     // SignedReverseSubtract: 0x40 - 0x80 reads 0xC0).  Both blend factors
     // are ignored (Blend_tests #spot_*_SADD / _SREVSUB: every source and
     // destination factor draws the same cells).
-    case 0xF005u: return d - signed_byte(s);   // REVERSE_SUBTRACT_SIGNED
-    case 0xF006u: return d + signed_byte(s);   // ADD_SIGNED
-    default:      return s * sf + d * df;             // ADD (0x8006)
+    case NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT_SIGNED: return d - signed_byte(s);
+    case NV097_SET_BLEND_EQUATION_V_FUNC_ADD_SIGNED: return d + signed_byte(s);
+    default:      return s * sf + d * df;   // FUNC_ADD
     }
 }
 
@@ -1324,7 +1324,7 @@ vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
     vec4 s1 = vec4(s0.rgb + fstep / 255.0, s0.a);
     vec3 lo = blend(d12.w, s0, blend_factor(d12.y, s0, dm, k), dm, blend_factor(d12.z, s0, dm, k)).rgb * 255.0;
     vec3 hi = blend(d12.w, s1, blend_factor(d12.y, s1, dm, k), dm, blend_factor(d12.z, s1, dm, k)).rgb * 255.0;
-    bool reads_dst = d12.z != 0u || (d12.y >= 0x304u && d12.y <= 0x308u);
+    bool reads_dst = d12.z != 0u || (d12.y >= NV097_SET_BLEND_FUNC_SFACTOR_V_DST_ALPHA && d12.y <= NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA_SATURATE);
     uint x = reads_dst ? sp.x ^ 1u : sp.x;
     uint gbits = fmt == 3u ? 6u : 5u;
     uvec3 f = uvec3(nv_dither_blend_field(lo.r, hi.r, 8.0, 5u, 0u, x, sp.y),
@@ -1457,8 +1457,8 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
         atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
     if (live) {
         uint mask = d16.w;   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
-        bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,
-                         (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
+        bvec4 wm = bvec4(NV_TEST(mask, NV097_SET_COLOR_MASK_RED_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE),
+                         NV_TEST(mask, NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE));
         if (any(wm)) {
             vec4 dst = imageLoad(rt, p);
             uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
@@ -1632,28 +1632,28 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     bool mux_sel = mux_msb ? regs[12].a >= 0.5 : nv_mux_lsb(regs[12].a);
 
     // RGB: AB, CD, AB+CD or mux.
-    vec3 A = color_input(cicw >> 24).rgb, B = color_input((cicw >> 16) & 0xFFu).rgb;
-    vec3 C = color_input((cicw >> 8) & 0xFFu).rgb, D = color_input(cicw & 0xFFu).rgb;
-    precise vec3 ab = (cocw & 0x2000u) != 0u ? vec3(dot(A, B)) : A * B;
-    precise vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
-    precise vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
-    uint cmap = (cocw >> 15) & 7u;
+    vec3 A = color_input(NV_GET(cicw, NV097_SET_COMBINER_COLOR_ICW_A)).rgb, B = color_input(NV_GET(cicw, NV097_SET_COMBINER_COLOR_ICW_B)).rgb;
+    vec3 C = color_input(NV_GET(cicw, NV097_SET_COMBINER_COLOR_ICW_C)).rgb, D = color_input(NV_GET(cicw, NV097_SET_COMBINER_COLOR_ICW_D)).rgb;
+    precise vec3 ab = NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_AB_DOT_ENABLE) ? vec3(dot(A, B)) : A * B;
+    precise vec3 cd = NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_CD_DOT_ENABLE) ? vec3(dot(C, D)) : C * D;
+    precise vec3 sum = NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_MUX_ENABLE) ? (mux_sel ? cd : ab) : ab + cd;
+    uint cmap = NV_GET(cocw, NV097_SET_COMBINER_COLOR_OCW_OP);
     ab  = q9(output_mapping(vec4(ab, 0.0), cmap).rgb);
     cd  = q9(output_mapping(vec4(cd, 0.0), cmap).rgb);
     sum = q9(output_mapping(vec4(sum, 0.0), cmap).rgb);
 
     // Alpha.
-    float aA = alpha_input(aicw >> 24), aB = alpha_input((aicw >> 16) & 0xFFu);
-    float aC = alpha_input((aicw >> 8) & 0xFFu), aD = alpha_input(aicw & 0xFFu);
+    float aA = alpha_input(NV_GET(aicw, NV097_SET_COMBINER_COLOR_ICW_A)), aB = alpha_input(NV_GET(aicw, NV097_SET_COMBINER_COLOR_ICW_B));
+    float aC = alpha_input(NV_GET(aicw, NV097_SET_COMBINER_COLOR_ICW_C)), aD = alpha_input(NV_GET(aicw, NV097_SET_COMBINER_COLOR_ICW_D));
     precise float aab = aA * aB, acd = aC * aD;
-    precise float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
-    uint amap = (aocw >> 15) & 7u;
+    precise float asum = NV_TEST(aocw, NV097_SET_COMBINER_COLOR_OCW_MUX_ENABLE) ? (mux_sel ? acd : aab) : aab + acd;
+    uint amap = NV_GET(aocw, NV097_SET_COMBINER_COLOR_OCW_OP);
     aab  = q9(output_mapping(vec4(aab), amap).x);
     acd  = q9(output_mapping(vec4(acd), amap).x);
     asum = q9(output_mapping(vec4(asum), amap).x);
 
     // Writes (register 0 = discard).  AB/CD "blue to alpha" flags.
-    uint cd_dst = cocw & 0xFu, ab_dst = (cocw >> 4) & 0xFu, sum_dst = (cocw >> 8) & 0xFu;
+    uint cd_dst = NV_GET(cocw, NV097_SET_COMBINER_COLOR_OCW_CD_DST), ab_dst = NV_GET(cocw, NV097_SET_COMBINER_COLOR_OCW_AB_DST), sum_dst = NV_GET(cocw, NV097_SET_COMBINER_COLOR_OCW_SUM_DST);
     // Outputs naming the same register: CD wins, also over AB + SUM
     // with CD discarded (Combiner SameDestination, hardware: every
     // quad shows CD).
@@ -1661,13 +1661,13 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     if (ab_dst != 0u)  regs[ab_dst].rgb = ab;
     if (cd_dst != 0u)  regs[cd_dst].rgb = cd;
     if (ab_dst != 0u && ab_dst == sum_dst) regs[ab_dst].rgb = cd;
-    uint acd_dst = aocw & 0xFu, aab_dst = (aocw >> 4) & 0xFu, asum_dst = (aocw >> 8) & 0xFu;
+    uint acd_dst = NV_GET(aocw, NV097_SET_COMBINER_COLOR_OCW_CD_DST), aab_dst = NV_GET(aocw, NV097_SET_COMBINER_COLOR_OCW_AB_DST), asum_dst = NV_GET(aocw, NV097_SET_COMBINER_COLOR_OCW_SUM_DST);
     if (asum_dst != 0u) regs[asum_dst].a = asum;
     if (aab_dst != 0u)  regs[aab_dst].a = aab;
     if (acd_dst != 0u)  regs[acd_dst].a = acd;
     if (aab_dst != 0u && aab_dst == asum_dst) regs[aab_dst].a = acd;
-    if ((cocw & 0x80000u) != 0u && ab_dst != 0u) regs[ab_dst].a = ab.b;
-    if ((cocw & 0x40000u) != 0u && cd_dst != 0u) regs[cd_dst].a = cd.b;
+    if (NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_AB) && ab_dst != 0u) regs[ab_dst].a = ab.b;
+    if (NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_CD) && cd_dst != 0u) regs[cd_dst].a = cd.b;
 }
 
 // The fog factor in 8 bits (0..255).  LINEAR / LINEAR_ABS truncate
@@ -1679,7 +1679,7 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
 // curve of the hardware's EXP / EXP2 would replace this function.
 float fog_factor8(float fog) {
     uint mode = vs_read(NV097_SET_FOG_MODE);
-    if (mode < 0x0800u || mode > 0x0803u) return floor(fog * 255.0 + 0.001);
+    if (mode < NV097_SET_FOG_MODE_V_EXP || mode > NV097_SET_FOG_MODE_V_EXP2_ABS) return floor(fog * 255.0 + 0.001);
     return fog < 1.0 / 255.0 ? 0.0 : round(fog * 255.0);
 }
 
@@ -1688,7 +1688,7 @@ float fog_factor8(float fog) {
 bool point_sprite() {
     uint prim = ds(g_draw, DS_PRIMITIVE);
     uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
-    return (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
+    return (prim == 1u || fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
 }
 
 void main() {
@@ -1697,10 +1697,10 @@ void main() {
     g_rk = SC_RASTER;
     select_vstate(g_draw);
     uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);
-    uint stages = clamp(control & 0xFFu, 1u, 8u);
-    bool factor0_per_stage = (control & 0x1000u) != 0u;
-    bool factor1_per_stage = (control & 0x10000u) != 0u;
-    bool mux_msb = (control & 0x100u) != 0u;
+    uint stages = clamp(NV_GET(control, NV097_SET_COMBINER_CONTROL_ITERATION_COUNT), 1u, 8u);
+    bool factor0_per_stage = NV_TEST(control, NV097_SET_COMBINER_CONTROL_FACTOR0);
+    bool factor1_per_stage = NV_TEST(control, NV097_SET_COMBINER_CONTROL_FACTOR1);
+    bool mux_msb = NV_TEST(control, NV097_SET_COMBINER_CONTROL_MUX_SELECT);
 
     for (uint i = 0u; i < 16u; i++) regs[i] = vec4(0.0);
     // The texture stages first: little else is live while they run (the
@@ -1763,7 +1763,7 @@ void main() {
     regs[2] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR + 1u));
     uint cw0 = SC_COMB_ON ? SC_CW0 : ds(g_draw, DS_SPEC_FOG_CW0);
     uint cw1 = SC_COMB_ON ? SC_CW1 : ds(g_draw, DS_SPEC_FOG_CW1);
-    vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
+    vec4 e = color_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_E)), f = color_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_F));
     precise vec3 ef = e.rgb * f.rgb;
     regs[15] = vec4(q9(ef), 0.0);
     // CW1 [7]: clamp V1 + R0; [6] / [5]: complement V1 / R0 (unsigned
@@ -1772,18 +1772,18 @@ void main() {
     // (Combiner SpecularR0SumFlags: 0.5 x (1 + 1) reads 254, R0 -0.3 +
     // V1 0.5 reads 0.5).
     vec3 v1 = clamp(regs[5].rgb, 0.0, 1.0), r0 = clamp(regs[12].rgb, 0.0, 1.0);
-    if ((cw1 & 0x40u) != 0u) v1 = 1.0 - v1;
-    if ((cw1 & 0x20u) != 0u) r0 = 1.0 - r0;
+    if (NV_TEST(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_ADD_INVERT_R5)) v1 = 1.0 - v1;
+    if (NV_TEST(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_ADD_INVERT_R12)) r0 = 1.0 - r0;
     precise vec3 vr = v1 + r0;
-    regs[14] = vec4((cw1 & 0x80u) != 0u ? min(vr, 1.0) : vr, 0.0);
-    vec3 fa = color_input(cw0 >> 24).rgb, fb = color_input((cw0 >> 16) & 0xFFu).rgb;
+    regs[14] = vec4(NV_TEST(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP) ? min(vr, 1.0) : vr, 0.0);
+    vec3 fa = color_input(NV_GET(cw0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_A)).rgb, fb = color_input(NV_GET(cw0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_B)).rgb;
     // The unclamped sum as A (unsigned identity): its low 8 bits
     // (nv_final_sum_as_a).
-    if ((cw0 >> 24) == 14u && (cw1 & 0x80u) == 0u)
+    if (NV_GET(cw0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_A) == 14u && (cw1 & NV_PLACE(NV097_SET_COMBINER_SPECULAR_FOG_CW1_SPECULAR_CLAMP)) == 0u)
         fa = vec3(nv_final_sum_as_a(fa.r), nv_final_sum_as_a(fa.g), nv_final_sum_as_a(fa.b));
-    vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
+    vec3 fc = color_input(NV_GET(cw0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_C)).rgb, fd = color_input(NV_GET(cw0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_D)).rgb;
     precise vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
-    float alpha = alpha_input((cw1 >> 8) & 0xFFu);
+    float alpha = alpha_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_G));
     vec4 color = q8(vec4(rgb, alpha));
     if (rk(RK_CSC)) color = csc(color);
     // Smoothed lines (see the vertex shader): alpha times the coverage at

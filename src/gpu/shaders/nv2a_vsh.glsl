@@ -13,10 +13,6 @@ vec4 o_regs[16];
 vec4 v_regs[16];
 int a0;
 
-uint fld(uvec4 w, uint word, uint bit, uint len) {
-    return (w[word] >> bit) & ((1u << len) - 1u);
-}
-
 // A NaN result is the canonical 0x7FFFFFFF, whatever the operands' NaN
 // (Vertex_shader_exceptional_*: qNaN · 1.5, 1.5 + sNaN, inf - inf, RCP of
 // any NaN all give 0x7FFFFFFF).
@@ -343,40 +339,40 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = VS_PROGRAM_DW + slot * 4u;
         uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
-        uint ilu = fld(w, 1u, 25u, 3u), mac = fld(w, 1u, 21u, 4u);
-        uint cidx = fld(w, 1u, 13u, 8u), vidx = fld(w, 1u, 9u, 4u);
-        bool rel = fld(w, 3u, 1u, 1u) != 0u;
-        uint a_swz = fld(w, 1u, 0u, 8u);
-        uint b_swz = fld(w, 2u, 17u, 8u);
-        uint c_swz = fld(w, 2u, 2u, 8u);
-        vec4 A = operand(fld(w, 2u, 26u, 2u), fld(w, 2u, 28u, 4u), vidx, cidx, rel, fld(w, 1u, 8u, 1u), a_swz);
-        vec4 B = operand(fld(w, 2u, 11u, 2u), fld(w, 2u, 13u, 4u), vidx, cidx, rel, fld(w, 2u, 25u, 1u), b_swz);
-        uint c_r = (fld(w, 2u, 0u, 2u) << 2) | fld(w, 3u, 30u, 2u);
-        vec4 C = operand(fld(w, 3u, 28u, 2u), c_r, vidx, cidx, rel, fld(w, 2u, 10u, 1u), c_swz);
+        uint ilu = NV_GET(w[1u], NV_VSH_W1_ILU), mac = NV_GET(w[1u], NV_VSH_W1_MAC);
+        uint cidx = NV_GET(w[1u], NV_VSH_W1_CONST), vidx = NV_GET(w[1u], NV_VSH_W1_V);
+        bool rel = NV_GET(w[3u], NV_VSH_W3_A0X) != 0u;
+        uint a_swz = NV_GET(w[1u], NV_VSH_W1_A_SWZ);
+        uint b_swz = NV_GET(w[2u], NV_VSH_W2_B_SWZ);
+        uint c_swz = NV_GET(w[2u], NV_VSH_W2_C_SWZ);
+        vec4 A = operand(NV_GET(w[2u], NV_VSH_W2_A_MUX), NV_GET(w[2u], NV_VSH_W2_A_R), vidx, cidx, rel, NV_GET(w[1u], NV_VSH_W1_A_NEG), a_swz);
+        vec4 B = operand(NV_GET(w[2u], NV_VSH_W2_B_MUX), NV_GET(w[2u], NV_VSH_W2_B_R), vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_B_NEG), b_swz);
+        uint c_r = (NV_GET(w[2u], NV_VSH_W2_C_R_HIGH) << 2) | NV_GET(w[3u], NV_VSH_W3_C_R_LOW);
+        vec4 C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
 
         vec4 m = vec4(0.0f);
         switch (mac) {
-        case 1u:  m = A; break;                                     // MOV
-        case 2u:  m = hw_mul(A, B); break;                          // MUL
-        case 3u:  m = hw_add(A, C); break;                          // ADD
-        case 4u:  m = hw_add(hw_mul(A, B), C); break;               // MAD
-        case 5u:  m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;           // DP3
-        case 6u:                                                    // DPH
+        case NV_VSH_MAC_MOV: m = A; break;
+        case NV_VSH_MAC_MUL: m = hw_mul(A, B); break;
+        case NV_VSH_MAC_ADD: m = hw_add(A, C); break;
+        case NV_VSH_MAC_MAD: m = hw_add(hw_mul(A, B), C); break;
+        case NV_VSH_MAC_DP3: m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;
+        case NV_VSH_MAC_DPH:
             m = vec4(hw_sum(vec4(XYZ(hw_mul(vec4(XYZ(A), 1.0f), B)), B.w)));
             break;
-        case 7u:  m = vec4(hw_dot4(A, B)); break;                   // DP4
-        case 8u:  m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break; // DST
+        case NV_VSH_MAC_DP4: m = vec4(hw_dot4(A, B)); break;
+        case NV_VSH_MAC_DST: m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break;
         // MIN / MAX select an operand in the same sign-magnitude order
         // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
-        case 9u:  m = mix(A, B, lessThan(order_key(B), order_key(A))); break;   // MIN
-        case 10u: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break; // MAX
+        case NV_VSH_MAC_MIN: m = mix(A, B, lessThan(order_key(B), order_key(A))); break;
+        case NV_VSH_MAC_MAX: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break;
         // SLT / SGE compare the operands' bits in sign-magnitude order, a
         // total order: -0 < +0 < denormals, and a NaN equals the same NaN
         // (Vertex_shader_exceptional_* comparator rows: SGE(NaN, NaN) = 1,
         // SGE(-0, +0) = 0, SGE(+0, denormal) = 0).
-        case 11u: m = vec4(lessThan(order_key(A), order_key(B))); break;          // SLT
-        case 12u: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;  // SGE
-        case 13u:                                                   // ARL
+        case NV_VSH_MAC_SLT: m = vec4(lessThan(order_key(A), order_key(B))); break;
+        case NV_VSH_MAC_SGE: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;
+        case NV_VSH_MAC_ARL:
             // A plain floor, no bias (Emusyne hardware research, raddad772:
             // arl, 192 of 192 words; arl_s1, the index of an S1 or UB
             // attribute times a constant).  Infinite, NaN and huge operands
@@ -391,9 +387,9 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         }
         vec4 il = vec4(0.0f);
         switch (ilu) {
-        case 1u: il = C; break;                                     // MOV
-        case 2u: il = vec4(hw_rcp1(C.x)); break;                    // RCP
-        case 3u: {                                                  // RCC
+        case NV_VSH_ILU_MOV: il = C; break;
+        case NV_VSH_ILU_RCP: il = vec4(hw_rcp1(C.x)); break;
+        case NV_VSH_ILU_RCC: {
             float v = hw_rcp1(C.x);
             // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
             // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
@@ -404,14 +400,14 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
             break;
         }
-        case 4u: il = vec4(hw_rsq1(C.x)); break;                    // RSQ
+        case NV_VSH_ILU_RSQ: il = vec4(hw_rsq1(C.x)); break;
         // EXP / LOG / LIT follow the hardware log of
         // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
         // through unchanged where noted, zero and denormal operands count as
         // zero, results below 2^-126 flush to zero.  The z approximations
         // (EXP 2^f, LOG log2 m, LIT's power) are the hardware's 33-entry
         // tables, interpolated (ilu_expp_frac(), ilu_logp_z()).
-        case 5u: {                                                  // EXP
+        case NV_VSH_ILU_EXP: {
             uint cb = floatBitsToUint(C.x), ex = (cb >> 23) & 0xFFu;
             float inf = uintBitsToFloat(0x7F800000u);
             if ((cb & 0x7FFFFFFFu) > 0x7F800000u) {
@@ -460,7 +456,7 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             }
             break;
         }
-        case 6u: {                                                  // LOG
+        case NV_VSH_ILU_LOG: {
             uint cb = floatBitsToUint(C.x), a = cb & 0x7FFFFFFFu;
             float inf = uintBitsToFloat(0x7F800000u);
             if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0f);     // NaN passes through
@@ -473,7 +469,7 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             }
             break;
         }
-        case 7u: {                                                  // LIT
+        case NV_VSH_ILU_LIT: {
             uint xb = floatBitsToUint(C.x), yb = floatBitsToUint(C.y), wb = floatBitsToUint(C.w);
             float inf = uintBitsToFloat(0x7F800000u), cnan = uintBitsToFloat(0x7FFFFFFFu);
             // y: the operand's x when its sign is clear (+NaN and denormals
@@ -505,12 +501,12 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         }
         // RCP / RCC / RSQ results are canonical NaNs; EXP / LOG / LIT keep
         // their operands' NaNs where the hardware does.
-        if (ilu >= 2u && ilu <= 4u) il = canon_nan(il);
+        if (ilu >= NV_VSH_ILU_RCP && ilu <= NV_VSH_ILU_RSQ) il = canon_nan(il);
 
-        uint mac_mask = fld(w, 3u, 24u, 4u), ilu_mask = fld(w, 3u, 16u, 4u);
-        uint out_r = fld(w, 3u, 20u, 4u);
+        uint mac_mask = NV_GET(w[3u], NV_VSH_W3_OUT_MAC_MASK), ilu_mask = NV_GET(w[3u], NV_VSH_W3_OUT_ILU_MASK);
+        uint out_r = NV_GET(w[3u], NV_VSH_W3_OUT_R);
         // Temporary r12 is oPos: writing it writes the position output.
-        bool mac_writes = mac != 0u && mac != 13u;
+        bool mac_writes = mac != NV_VSH_MAC_NOP && mac != NV_VSH_MAC_ARL;
         if (mac_writes && mac_mask != 0u && out_r <= 12u) {
             write_masked(r_regs[out_r], m, mac_mask);
             if (out_r == 12u) o_regs[0] = r_regs[12];
@@ -524,11 +520,11 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
                 if (ir == 12u) o_regs[0] = r_regs[12];
             }
         }
-        uint o_mask = fld(w, 3u, 12u, 4u);
+        uint o_mask = NV_GET(w[3u], NV_VSH_W3_OUT_O_MASK);
         if (o_mask != 0u) {
-            vec4 val = fld(w, 3u, 2u, 1u) == 0u ? m : il;
-            uint addr = fld(w, 3u, 3u, 8u);
-            if (fld(w, 3u, 11u, 1u) != 0u) {
+            vec4 val = NV_GET(w[3u], NV_VSH_W3_OUT_MUX) == 0u ? m : il;
+            uint addr = NV_GET(w[3u], NV_VSH_W3_OUT_ADDRESS);
+            if (NV_GET(w[3u], NV_VSH_W3_OUT_ORB) != 0u) {
                 if ((addr & 0xFu) == 5u) {
                     // oFog is a scalar: any write mask writes its x.
                     o_regs[5].x = val.x;
@@ -541,6 +537,6 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
                 vsh_const_write(uint(max(int(addr) + (rel ? a0 : 0), 0)), val, o_mask);
             }
         }
-        if (fld(w, 3u, 0u, 1u) != 0u) break;   // final
+        if (NV_GET(w[3u], NV_VSH_W3_FINAL) != 0u) break;   // final
     }
 }
