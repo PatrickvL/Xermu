@@ -125,6 +125,39 @@ private:
     uint64_t size_;
 };
 
+// A disk that also takes writes: a hard disk image (qcow2_image.hpp's
+// open_qcow2_disk), or bytes in memory (MemDisk).  Reads past what was
+// ever written return zeros.
+class BlockDisk : public File {
+public:
+    // False on an error or past the end.
+    virtual bool write(uint64_t off, const void* buf, size_t len) = 0;
+    // What was written reaches stable storage (a disk's FLUSH CACHE).
+    virtual bool flush() { return true; }
+};
+
+// A disk in memory the owner keeps alive (a generated or mapped image).
+class MemDisk final : public BlockDisk {
+public:
+    MemDisk(uint8_t* data, uint64_t size) : data_(data), size_(size) {}
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        if (off >= size_) return 0;
+        len = (size_t)std::min<uint64_t>(len, size_ - off);
+        std::memcpy(buf, data_ + off, len);
+        return len;
+    }
+    bool write(uint64_t off, const void* buf, size_t len) override {
+        if (off > size_ || len > size_ - off) return false;
+        std::memcpy(data_ + off, buf, len);
+        return true;
+    }
+
+private:
+    uint8_t* data_;
+    uint64_t size_;
+};
+
 // `size` bytes of `base` from `offset` (a stored archive member, a disc
 // dump's game partition).
 class SubFile final : public File {

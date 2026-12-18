@@ -11,6 +11,20 @@
 #include <mutex>
 #include <vector>
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#  include <winioctl.h>
+#else
+#  include <fcntl.h>
+#  include <unistd.h>
+#endif
+
 namespace vfs {
 
 namespace {
@@ -28,11 +42,122 @@ constexpr uint64_t INCOMPAT_KNOWN = INCOMPAT_DIRTY | INCOMPAT_CORRUPT | INCOMPAT
 constexpr uint64_t OFFSET_MASK     = 0x00FFFFFFFFFFFE00ull;   // bits 9-55
 constexpr uint64_t L2_COMPRESSED   = 1ull << 62;
 constexpr uint64_t L2_ZERO         = 1ull << 0;               // standard cluster reads as zeros (v3)
+constexpr uint64_t COPIED          = 1ull << 63;              // L1/L2: the cluster's refcount is 1
+constexpr uint32_t NEW_CLUSTER_BITS = 16;                     // create_qcow2: 64 KiB clusters
+constexpr uint64_t RESERVE_CLUSTERS = 256;                    // clusters reserved at a time (16 MiB)
 
 uint32_t be32(const uint8_t* p) { return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3]; }
 uint64_t be64(const uint8_t* p) { return uint64_t(be32(p)) << 32 | be32(p + 4); }
+void put_be32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = uint8_t(v >> (24 - 8 * i)); }
+void put_be64(uint8_t* p, uint64_t v) { put_be32(p, uint32_t(v >> 32)); put_be32(p + 4, uint32_t(v)); }
 
-class Qcow2Image final : public File {
+// A host file read and written at offsets (one syscall each).
+class HostRwFile final : public File {
+public:
+    static std::shared_ptr<HostRwFile> open(const std::string& path, bool create, std::string& err) {
+        auto f = std::shared_ptr<HostRwFile>(new HostRwFile);
+#ifdef _WIN32
+        const int wn = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, nullptr, 0);
+        std::wstring w(size_t(wn > 0 ? wn : 1), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, w.data(), wn);
+        f->h_ = CreateFileW(w.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                            create ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f->h_ == INVALID_HANDLE_VALUE) { err = path + ": cannot open it for writing"; return nullptr; }
+        DWORD ret = 0;   // only what is written takes space (not on FAT: still works)
+        if (create) DeviceIoControl(f->h_, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &ret, nullptr);
+        LARGE_INTEGER sz;
+        f->size_ = GetFileSizeEx(f->h_, &sz) ? uint64_t(sz.QuadPart) : 0;
+#else
+        f->fd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC | (create ? O_CREAT | O_EXCL : 0), 0644);
+        if (f->fd_ < 0) { err = path + ": cannot open it for writing"; return nullptr; }
+        const off_t end = lseek(f->fd_, 0, SEEK_END);
+        f->size_ = end > 0 ? uint64_t(end) : 0;
+#endif
+        return f;
+    }
+    ~HostRwFile() override {
+#ifdef _WIN32
+        if (h_ != INVALID_HANDLE_VALUE) CloseHandle(h_);
+#else
+        if (fd_ >= 0) ::close(fd_);
+#endif
+    }
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        size_t done = 0;
+        while (done < len) {
+#ifdef _WIN32
+            OVERLAPPED o{};
+            o.Offset = DWORD(off + done);
+            o.OffsetHigh = DWORD((off + done) >> 32);
+            DWORD got = 0;
+            const DWORD want = DWORD(std::min<size_t>(len - done, 1u << 30));
+            if (!ReadFile(h_, static_cast<uint8_t*>(buf) + done, want, &got, &o) || !got) break;
+#else
+            const ssize_t got = pread(fd_, static_cast<uint8_t*>(buf) + done, len - done, off_t(off + done));
+            if (got <= 0) break;
+#endif
+            done += size_t(got);
+        }
+        return done;
+    }
+    bool write(uint64_t off, const void* buf, size_t len) {
+        size_t done = 0;
+        while (done < len) {
+#ifdef _WIN32
+            OVERLAPPED o{};
+            o.Offset = DWORD(off + done);
+            o.OffsetHigh = DWORD((off + done) >> 32);
+            DWORD put = 0;
+            const DWORD want = DWORD(std::min<size_t>(len - done, 1u << 30));
+            if (!WriteFile(h_, static_cast<const uint8_t*>(buf) + done, want, &put, &o) || !put) return false;
+#else
+            const ssize_t put = pwrite(fd_, static_cast<const uint8_t*>(buf) + done, len - done, off_t(off + done));
+            if (put <= 0) return false;
+#endif
+            done += size_t(put);
+        }
+        size_ = std::max<uint64_t>(size_, off + len);
+        return true;
+    }
+    bool resize(uint64_t size) {
+#ifdef _WIN32
+        FILE_END_OF_FILE_INFO e;
+        e.EndOfFile.QuadPart = LONGLONG(size);
+        if (!SetFileInformationByHandle(h_, FileEndOfFileInfo, &e, sizeof e)) return false;
+#else
+        if (ftruncate(fd_, off_t(size)) != 0) return false;
+#endif
+        size_ = size;
+        return true;
+    }
+    bool sync() {
+#ifdef _WIN32
+        return FlushFileBuffers(h_) != 0;
+#elif defined(__APPLE__)
+        return fsync(fd_) == 0;
+#else
+        return fdatasync(fd_) == 0;
+#endif
+    }
+
+private:
+    HostRwFile() = default;
+#ifdef _WIN32
+    HANDLE h_ = INVALID_HANDLE_VALUE;
+#else
+    int fd_ = -1;
+#endif
+    uint64_t size_ = 0;
+};
+
+// Where a writable image keeps its refcounts (16-bit entries).
+struct Refcounts {
+    uint64_t table_off = 0;
+    std::vector<uint64_t> table;   // refcount block offsets (0: none yet)
+};
+
+class Qcow2Image final : public BlockDisk {
 public:
     enum class Kind { unallocated, zero, data };
 
@@ -42,6 +167,19 @@ public:
         cluster_buf_.resize(cluster_);
         comp_buf_.resize(cluster_ + 1024);
     }
+    ~Qcow2Image() override {
+        if (!rw_) return;
+        std::lock_guard<std::mutex> lock(m_);
+        write_pending();
+        release_reservation();
+    }
+    // Makes the image writable through `rw` (the file it reads from).
+    void make_writable(std::shared_ptr<HostRwFile> rw, uint64_t l1_off, Refcounts rc) {
+        rw_ = std::move(rw);
+        l1_off_ = l1_off;
+        rc_ = std::move(rc);
+        next_free_ = reserved_end_ = (rw_->size() + cluster_ - 1) >> cluster_bits_;
+    }
     uint64_t size() const override { return size_; }
     uint32_t cluster_size() const { return cluster_; }
     uint64_t clusters() const { return (size_ + cluster_ - 1) >> cluster_bits_; }
@@ -50,13 +188,26 @@ public:
         if (off >= size_) return 0;
         len = size_t(std::min<uint64_t>(len, size_ - off));
         std::lock_guard<std::mutex> lock(m_);
+        if (!write_pending()) return 0;
         auto* out = static_cast<uint8_t*>(buf);
         for (size_t done = 0; done < len;) {
             const uint64_t at = off + done;
             const uint32_t in = uint32_t(at & (cluster_ - 1));
             const size_t n = std::min<size_t>(len - done, cluster_ - in);
+            const uint64_t vc = at >> cluster_bits_;
+            // A read that does not go on from the last one (not streaming)
+            // takes only its bytes from a stored cluster, not the cluster.
+            const bool streaming = at == read_end_;
+            read_end_ = at + n;
+            uint64_t e;
+            if (vc != cached_vc_ && !streaming && n < cluster_ && l2_entry(vc, e) && !(e & (L2_COMPRESSED | L2_ZERO)) &&
+                (e & OFFSET_MASK)) {
+                if (!file_->read_exact((e & OFFSET_MASK) + in, out + done, n)) return done;
+                done += n;
+                continue;
+            }
             const uint8_t* src = nullptr;
-            if (!cluster_data(at >> cluster_bits_, src)) return done;
+            if (!cluster_data(vc, src)) return done;
             if (src) std::memcpy(out + done, src + in, n);
             else std::memset(out + done, 0, n);
             done += n;
@@ -74,22 +225,179 @@ public:
         return true;
     }
 
+    bool write(uint64_t off, const void* buf, size_t len) override {
+        if (!rw_ || off > size_ || len > size_ - off) return false;
+        std::lock_guard<std::mutex> lock(m_);
+        const auto* in = static_cast<const uint8_t*>(buf);
+        for (size_t done = 0; done < len;) {
+            const uint64_t at = off + done;
+            const uint32_t pos = uint32_t(at & (cluster_ - 1));
+            const size_t n = std::min<size_t>(len - done, cluster_ - pos);
+            if (!write_in_cluster(at >> cluster_bits_, pos, in + done, n)) return false;
+            done += n;
+        }
+        dirty_ = true;
+        return true;
+    }
+    bool flush() override {
+        if (!rw_) return true;
+        std::lock_guard<std::mutex> lock(m_);
+        if (!dirty_) return true;
+        dirty_ = false;
+        return write_pending() && rw_->sync();
+    }
+
 private:
-    // The L2 entry of virtual cluster `vc` (0: unallocated).
-    bool l2_entry(uint64_t vc, uint64_t& e) const {
+    // The L2 table of virtual cluster `vc`'s L1 entry, read into the cache
+    // (null when it has none, `ok` false on a read error).
+    uint8_t* l2_table(uint64_t vc, bool& ok) const {
         const uint64_t l1i = vc / l2_entries_;
-        e = 0;
-        if (l1i >= l1_.size()) return true;
+        ok = true;
+        if (l1i >= l1_.size()) return nullptr;
         const uint64_t l2_off = l1_[l1i] & OFFSET_MASK;
-        if (!l2_off) return true;
+        if (!l2_off) return nullptr;
         L2Slot& s = l2_cache_[l1i % L2_SLOTS];
         if (s.offset != l2_off) {
             s.raw.resize(cluster_);
-            if (!file_->read_exact(l2_off, s.raw.data(), cluster_)) { s.offset = 0; return false; }
+            if (!file_->read_exact(l2_off, s.raw.data(), cluster_)) { s.offset = 0; ok = false; return nullptr; }
             s.offset = l2_off;
         }
-        e = be64(s.raw.data() + (vc % l2_entries_) * 8);
+        return s.raw.data();
+    }
+    // The L2 entry of virtual cluster `vc` (0: unallocated).
+    bool l2_entry(uint64_t vc, uint64_t& e) const {
+        bool ok;
+        const uint8_t* t = l2_table(vc, ok);
+        e = t ? be64(t + (vc % l2_entries_) * 8) : 0;
+        return ok;
+    }
+
+    // ---- Writing ----
+    // `n` bytes at `pos` of virtual cluster `vc`.
+    bool write_in_cluster(uint64_t vc, uint32_t pos, const uint8_t* src, size_t n) {
+        uint64_t e;
+        if (!l2_entry(vc, e)) return false;
+        const uint64_t host = e & OFFSET_MASK;
+        const bool compressed = (e & L2_COMPRESSED) != 0;
+        if (!compressed && host && !(e & L2_ZERO)) {   // allocated: in place
+            if (vc == cached_vc_) std::memcpy(cluster_buf_.data() + pos, src, n);
+            return put_pending(host + pos, src, n);
+        }
+        if (!compressed) {   // reads as zeros: nothing to store for zeros
+            bool zeros = true;
+            for (size_t i = 0; i < n && zeros; ++i) zeros = src[i] == 0;
+            if (zeros) return true;
+        }
+        // A preallocated zero cluster keeps its place; compressed and
+        // unallocated ones get a new cluster.  A fresh cluster reads as zeros.
+        uint64_t to = compressed ? 0 : host;
+        if (!to && !(to = alloc())) return false;
+        if ((compressed || host) && !write_pending()) return false;
+        if (compressed || host) {   // the whole cluster: its old bytes (or zeros), then the new
+            const uint8_t* old = nullptr;
+            cached_vc_ = ~0ull;
+            if (compressed && !cluster_data(vc, old)) return false;
+            if (!old) std::memset(cluster_buf_.data(), 0, cluster_);
+            std::memcpy(cluster_buf_.data() + pos, src, n);
+            if (!rw_->write(to, cluster_buf_.data(), cluster_)) return false;
+            cached_vc_ = vc;
+        } else if (!put_pending(to + pos, src, n)) {
+            return false;
+        }
+        return set_l2_entry(vc, to | COPIED);
+    }
+
+    // Data writes to stored clusters gather while each goes on from the
+    // last (a guest writes a run of sectors one at a time) and go to the
+    // file as one write: before any read, a flush, closing, a write
+    // elsewhere, or when PENDING_MAX bytes have gathered.
+    static constexpr size_t PENDING_MAX = 256u << 10;
+    bool put_pending(uint64_t host, const uint8_t* src, size_t n) {
+        if (host != pending_at_ + pending_.size() || pending_.size() + n > PENDING_MAX) {
+            if (!write_pending()) return false;
+            pending_at_ = host;
+        }
+        pending_.insert(pending_.end(), src, src + n);
         return true;
+    }
+    bool write_pending() const {
+        if (pending_.empty()) return true;
+        const bool ok = rw_->write(pending_at_, pending_.data(), pending_.size());
+        pending_.clear();
+        return ok;
+    }
+
+    // Points virtual cluster `vc` at `entry`, after giving its L1 entry an
+    // L2 table when it has none.
+    bool set_l2_entry(uint64_t vc, uint64_t entry) {
+        const uint64_t l1i = vc / l2_entries_;
+        if (!(l1_[l1i] & OFFSET_MASK)) {   // a fresh cluster: an empty table
+            const uint64_t l2 = alloc();
+            if (!l2) return false;
+            uint8_t be[8];
+            put_be64(be, l2 | COPIED);
+            if (!rw_->write(l1_off_ + l1i * 8, be, 8)) return false;
+            l1_[l1i] = l2 | COPIED;
+        }
+        bool ok;
+        uint8_t* t = l2_table(vc, ok);
+        if (!t) return false;
+        uint8_t* slot = t + (vc % l2_entries_) * 8;
+        put_be64(slot, entry);
+        return rw_->write((l1_[l1i] & OFFSET_MASK) + (vc % l2_entries_) * 8, slot, 8);
+    }
+
+    // A fresh cluster's file offset; 0 when none can be had.
+    uint64_t alloc() {
+        if (next_free_ == reserved_end_ && !reserve()) return 0;
+        return next_free_++ << cluster_bits_;
+    }
+
+    // Sets the refcounts of host clusters [first, end), all in one refcount
+    // block, to `value`.
+    bool set_refcounts(uint64_t first, uint64_t end, uint16_t value) {
+        const uint64_t per_block = cluster_ / 2;
+        const uint64_t block = rc_.table[first / per_block] & OFFSET_MASK;
+        std::vector<uint8_t> be(size_t(end - first) * 2);
+        for (size_t i = 0; i < be.size(); i += 2) { be[i] = uint8_t(value >> 8); be[i + 1] = uint8_t(value); }
+        return block && rw_->write(block + (first % per_block) * 2, be.data(), be.size());
+    }
+
+    // Reserves up to RESERVE_CLUSTERS clusters at the end of the file (not
+    // past the refcount block that covers the first): a refcount block
+    // first when that one has none, then the refcounts, the file extended,
+    // all on stable storage before any is used.
+    bool reserve() {
+        const uint64_t per_block = cluster_ / 2;
+        uint64_t first = reserved_end_;
+        const uint64_t bi = first / per_block;
+        if (bi >= rc_.table.size()) return false;   // the refcount table is full
+        if (!(rc_.table[bi] & OFFSET_MASK)) {   // the new block takes the first cluster and counts itself
+            std::vector<uint8_t> block(cluster_, 0);
+            block[(first % per_block) * 2 + 1] = 1;
+            uint8_t be[8];
+            put_be64(be, first << cluster_bits_);
+            if (!rw_->write(first << cluster_bits_, block.data(), cluster_) || !rw_->sync() ||
+                !rw_->write(rc_.table_off + bi * 8, be, 8))
+                return false;
+            rc_.table[bi] = first << cluster_bits_;
+            ++first;
+        }
+        const uint64_t end = std::min((bi + 1) * per_block, first + RESERVE_CLUSTERS);
+        if (first == end) { reserved_end_ = next_free_ = end; return reserve(); }
+        if (!set_refcounts(first, end, 1) || !rw_->resize(end << cluster_bits_) || !rw_->sync()) return false;
+        next_free_ = first;
+        reserved_end_ = end;
+        return true;
+    }
+
+    // The unused rest of the reservation: refcounts back to 0, then the
+    // file cut after the last used cluster.
+    void release_reservation() {
+        if (next_free_ < reserved_end_ && set_refcounts(next_free_, reserved_end_, 0) && rw_->sync())
+            rw_->resize(next_free_ << cluster_bits_);
+        reserved_end_ = next_free_;
+        rw_->sync();
     }
 
     // Virtual cluster `vc`'s bytes: `src` null when it reads as zeros.
@@ -149,6 +457,14 @@ private:
     };
 
     FilePtr file_;
+    std::shared_ptr<HostRwFile> rw_;   // set when writable (the same file as file_)
+    uint64_t l1_off_ = 0;
+    Refcounts rc_;
+    uint64_t next_free_ = 0, reserved_end_ = 0;   // host clusters: the reservation [next_free_, reserved_end_)
+    bool dirty_ = false;                          // written since the last flush
+    mutable std::vector<uint8_t> pending_;        // data writes gathered (put_pending), for pending_at_
+    mutable uint64_t pending_at_ = 0;
+    mutable uint64_t read_end_ = ~0ull;           // where the last read ended
     uint32_t cluster_bits_, cluster_, l2_entries_;
     uint64_t size_;
     std::vector<uint64_t> l1_;
@@ -159,7 +475,7 @@ private:
     mutable uint64_t cached_vc_ = ~0ull;
 };
 
-std::shared_ptr<const Qcow2Image> open_image_of(FilePtr file, std::string& err) {
+std::shared_ptr<Qcow2Image> open_image_of(FilePtr file, std::string& err) {
     uint8_t h[112] = {};
     const size_t n = file ? file->read(0, h, sizeof h) : 0;
     if (n < 72 || be32(h) != QCOW2_MAGIC) { err = "not a qcow2 image"; return nullptr; }
@@ -198,7 +514,7 @@ std::shared_ptr<const Qcow2Image> open_image_of(FilePtr file, std::string& err) 
     if (!file->read_exact(l1_off, raw.data(), raw.size())) { err = "qcow2: cannot read the L1 table"; return nullptr; }
     std::vector<uint64_t> l1(l1_size);
     for (uint32_t i = 0; i < l1_size; ++i) l1[i] = be64(raw.data() + 8 * i);
-    return std::make_shared<const Qcow2Image>(std::move(file), cluster_bits, size, std::move(l1), zstd);
+    return std::make_shared<Qcow2Image>(std::move(file), cluster_bits, size, std::move(l1), zstd);
 }
 
 } // namespace
@@ -208,6 +524,64 @@ float identify_qcow2(const uint8_t* head, size_t n, uint64_t, const char*) {
 }
 
 FilePtr open_qcow2(FilePtr file, const PartOpener&, std::string& err) { return open_image_of(std::move(file), err); }
+
+std::shared_ptr<BlockDisk> open_qcow2_disk(const std::string& path, std::string& err) {
+    const auto rw = HostRwFile::open(path, false, err);
+    const auto img = rw ? open_image_of(rw, err) : nullptr;
+    if (!img) {
+        if (rw) err = path + ": " + err;
+        return nullptr;
+    }
+    uint8_t h[104] = {};
+    rw->read(0, h, sizeof h);
+    const bool v3 = be32(h + 4) == 3;
+    if (v3 && (be64(h + 72) & INCOMPAT_DIRTY)) {
+        err = path + ": its refcounts are stale (qemu-img check -r all repairs them)";
+        return nullptr;
+    }
+    if (v3 && be32(h + 96) != 4) { err = path + ": only 16-bit refcounts are writable"; return nullptr; }
+    Refcounts rc;
+    rc.table_off = be64(h + 48);
+    std::vector<uint8_t> raw(size_t(be32(h + 56)) << be32(h + 20));
+    if (raw.size() > (64u << 20) || !rw->read_exact(rc.table_off, raw.data(), raw.size())) {
+        err = path + ": cannot read its refcount table";
+        return nullptr;
+    }
+    for (size_t i = 0; i < raw.size(); i += 8) rc.table.push_back(be64(raw.data() + i));
+    const uint8_t no_autoclear[8] = {};   // features this writer does not keep up to date
+    if (v3 && be64(h + 88) && !rw->write(88, no_autoclear, 8)) { err = path + ": cannot be written"; return nullptr; }
+    img->make_writable(rw, be64(h + 40), std::move(rc));
+    return img;
+}
+
+bool create_qcow2(const std::string& path, uint64_t size, std::string& err) {
+    const uint64_t cl = 1ull << NEW_CLUSTER_BITS, clusters = (size + cl - 1) / cl;
+    const uint64_t l1_size = (clusters + cl / 8 - 1) / (cl / 8), l1_clusters = std::max<uint64_t>(1, (l1_size * 8 + cl - 1) / cl);
+    const uint64_t rt = 1 + l1_clusters, used = rt + 2;   // header, L1, refcount table, refcount block 0
+    if (!size || used > cl / 2 || l1_size > (1u << 26)) { err = "qcow2: unsupported disk size"; return false; }
+    const auto f = HostRwFile::open(path, true, err);
+    if (!f) return false;
+    std::vector<uint8_t> c(size_t(cl), 0);
+    put_be32(&c[0], QCOW2_MAGIC);
+    put_be32(&c[4], 3);
+    put_be32(&c[20], NEW_CLUSTER_BITS);
+    put_be64(&c[24], size);
+    put_be32(&c[36], uint32_t(l1_size));
+    put_be64(&c[40], cl);                 // L1 table
+    put_be64(&c[48], rt * cl);            // refcount table, one cluster
+    put_be32(&c[56], 1);
+    put_be32(&c[96], 4);                  // refcount order: 16 bits
+    put_be32(&c[100], 112);               // header length; compression type 0 (deflate), no extensions
+    bool ok = f->write(0, c.data(), c.size());
+    std::fill(c.begin(), c.end(), 0);
+    put_be64(&c[0], (rt + 1) * cl);
+    ok = ok && f->write(rt * cl, c.data(), c.size());
+    std::fill(c.begin(), c.end(), 0);
+    for (uint64_t i = 0; i < used; ++i) c[i * 2 + 1] = 1;
+    ok = ok && f->write((rt + 1) * cl, c.data(), c.size()) && f->resize(used * cl) && f->sync();
+    if (!ok) err = path + ": cannot be written";
+    return ok;
+}
 
 bool qcow2_import(const std::string& src, const std::string& dst, std::string& err) {
     FilePtr f = vfs::open(src, err);

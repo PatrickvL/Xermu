@@ -6,6 +6,12 @@
 // a v3 image with zstd compression (a raw-block zstd frame); images the
 // reader must refuse (backing file, encryption, snapshots).  Checks: reads
 // through the format registry, and the sparse import to a raw image.
+// Writing: a new image (create_qcow2) reads as zeros, takes writes
+// (unaligned, across clusters, all-zero ones that store nothing), reads
+// them back after it is closed and opened again, stays small; with
+// qemu-img installed, `qemu-img check` accepts it and its raw conversion
+// matches, also for a qemu-made image with 512-byte clusters that needs
+// new refcount blocks.
 // ---------------------------------------------------------------------------
 #include "vfs/format_registry.hpp"
 #include "vfs/qcow2_image.hpp"
@@ -167,6 +173,104 @@ void check_refused(const fs::path& dir, const char* name, size_t off, uint64_t v
     CHECK(raw && !vfs::open_qcow2(raw, nullptr, err) && !err.empty());
 }
 
+bool have_qemu_img() { return std::system("qemu-img --version > /dev/null 2>&1") == 0; }
+
+bool qemu_check(const fs::path& p) {
+    return std::system(("qemu-img check -q '" + p.string() + "' > /dev/null 2>&1").c_str()) == 0;
+}
+
+// The image's virtual disk as qemu-img converts it.
+std::vector<uint8_t> qemu_raw(const fs::path& p) {
+    const fs::path out = p.string() + ".raw";
+    if (std::system(("qemu-img convert -O raw '" + p.string() + "' '" + out.string() + "' 2>/dev/null").c_str()) != 0)
+        return {};
+    std::ifstream in(out, std::ios::binary);
+    return std::vector<uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+// Writes `n` bytes of a pattern at `off` to the disk and to `want`.
+void put(vfs::BlockDisk& d, std::vector<uint8_t>& want, uint64_t off, size_t n, uint8_t seed) {
+    std::vector<uint8_t> b(n);
+    for (size_t i = 0; i < n; ++i) b[i] = uint8_t(seed + i * 13 + (i >> 9));
+    CHECK(d.write(off, b.data(), n));
+    if (off + n <= want.size()) std::memcpy(want.data() + off, b.data(), n);
+}
+
+bool reads_as(const vfs::File& d, const std::vector<uint8_t>& want) {
+    std::vector<uint8_t> got(1u << 20);
+    for (uint64_t off = 0; off < want.size(); off += got.size()) {
+        const size_t n = size_t(std::min<uint64_t>(got.size(), want.size() - off));
+        if (d.read(off, got.data(), n) != n || std::memcmp(got.data(), want.data() + off, n) != 0) return false;
+    }
+    return true;
+}
+
+void check_writes(const fs::path& dir, bool qemu) {
+    constexpr uint64_t SIZE = 64ull << 20;   // 64 MiB virtual
+    const fs::path p = dir / "new.qcow2";
+    std::string err;
+    CHECK(vfs::create_qcow2(vfs::u8str(p), SIZE, err));
+    CHECK(!vfs::create_qcow2(vfs::u8str(p), SIZE, err));   // exists
+    std::vector<uint8_t> want(SIZE, 0);
+    {
+        auto d = vfs::open_qcow2_disk(vfs::u8str(p), err);
+        CHECK(d != nullptr);
+        if (!d) { std::fprintf(stderr, "  %s\n", err.c_str()); return; }
+        CHECK(d->size() == SIZE);
+        CHECK(reads_as(*d, want));   // unallocated: zeros
+        put(*d, want, 0, 512, 1);
+        put(*d, want, 65536 - 100, 300, 2);          // across a cluster boundary
+        put(*d, want, 5 * 65536 + 7, 3 * 65536, 3);  // several clusters, unaligned
+        put(*d, want, 40ull << 20, 4096, 4);
+        put(*d, want, 0, 512, 5);                    // overwrite in place
+        const std::vector<uint8_t> zeros(65536, 0);
+        CHECK(d->write(20ull << 20, zeros.data(), zeros.size()));   // stores nothing
+        CHECK(!d->write(SIZE - 10, zeros.data(), 20));               // past the end
+        CHECK(d->flush());
+        CHECK(reads_as(*d, want));
+    }
+    // Small: header, L1, refcounts, one L2, the written clusters.
+    CHECK(fs::file_size(p) <= 16 * 65536);
+    if (qemu) {
+        CHECK(qemu_check(p));
+        CHECK(qemu_raw(p) == want);
+    }
+    {   // open again: the data is there, and more goes in
+        auto d = vfs::open_qcow2_disk(vfs::u8str(p), err);
+        CHECK(d && reads_as(*d, want));
+        if (d) put(*d, want, 63ull << 20, 70000, 6);
+    }
+    vfs::FilePtr raw = vfs::open(vfs::u8str(p), err);
+    vfs::FilePtr ro = raw ? vfs::open_qcow2(raw, nullptr, err) : nullptr;
+    CHECK(ro && reads_as(*ro, want));
+    if (qemu) {
+        CHECK(qemu_check(p));
+        CHECK(qemu_raw(p) == want);
+    }
+}
+
+// A qemu-made image with 512-byte clusters: a refcount block covers only
+// 256 clusters, so writes need new ones.
+void check_qemu_image(const fs::path& dir) {
+    const fs::path p = dir / "qemu.qcow2";
+    constexpr uint64_t SIZE = 4ull << 20;
+    if (std::system(("qemu-img create -q -f qcow2 -o cluster_size=512 '" + p.string() + "' 4M").c_str()) != 0) {
+        CHECK(false);
+        return;
+    }
+    std::string err;
+    std::vector<uint8_t> want(SIZE, 0);
+    {
+        auto d = vfs::open_qcow2_disk(vfs::u8str(p), err);
+        CHECK(d != nullptr);
+        if (!d) { std::fprintf(stderr, "  %s\n", err.c_str()); return; }
+        for (uint64_t off = 0; off < SIZE; off += 3 * 4096) put(*d, want, off, 1000, uint8_t(off >> 12));
+        put(*d, want, 100000, 600000, 9);
+    }
+    CHECK(qemu_check(p));
+    CHECK(qemu_raw(p) == want);
+}
+
 } // namespace
 
 int main() {
@@ -180,6 +284,10 @@ int main() {
     check_refused(dir, "snapshots.qcow2", 60, 1, false);      // nb_snapshots
     CHECK(vfs::disk_import_path("/a/b.zip!/hdd/disk.qcow2") == vfs::u8str(fs::path("/a") / "disk.img"));
     CHECK(vfs::disk_import_path("/a/disk.qcow2") == vfs::u8str(fs::path("/a") / "disk.img"));
+    const bool qemu = have_qemu_img();
+    if (!qemu) std::printf("test_qcow2: qemu-img not installed, its checks skipped\n");
+    check_writes(dir, qemu);
+    if (qemu) check_qemu_image(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);
     if (failures) {
