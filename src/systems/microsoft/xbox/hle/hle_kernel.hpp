@@ -1265,6 +1265,13 @@ struct XbeHeap {
     // Chunks stay once made.  Not zeroed; 0 without memory.  free() takes
     // both back.
     static constexpr uint32_t SYS_POOL_CHUNK = 0x10000u;
+    // A pool block as the retail kernel sizes it (ExQueryPoolBlockSize, kernel
+    // test suite): 32-byte steps less the 8-byte header up to 0xFD8 bytes,
+    // whole pages above.  ExAllocatePool takes that much, as titles use all
+    // of it (a CRT's realloc on Bass Trophy Fishing 2007).
+    static uint32_t pool_block_size(uint32_t size) {
+        return size > 0xFD8u ? (size + 0xFFFu) & ~0xFFFu : ((std::max<uint32_t>(size, 1) + 8 + 31) & ~31u) - 8;
+    }
     std::map<uint32_t, uint32_t> sys_pool_free;      // free ranges in the chunks: VA -> size
     Executor* sys_exec = nullptr;                    // (for free(): the system region's mappings)
     uint32_t sys_pool_alloc(Executor& exec, uint32_t size) {
@@ -5374,7 +5381,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t size = stack_arg(exec, 0);
         const bool contiguous = ordinal == ORD_MmAllocateContiguousMemory;
         uint32_t addr = contiguous ? heap->contiguous_va(heap->alloc(size, 0x1000, true, 0xFFFFFFFFu, 0, true), size)
-                                   : heap->sys_pool_alloc(exec, size);
+                                   : heap->sys_pool_alloc(exec, XbeHeap::pool_block_size(size));
         if (addr) memset(contiguous ? pptr(exec, XbeHeap::ram_alias_pa(addr)) : gptr(exec, addr), 0, size);
         if (addr && contiguous) heap->set_page_protect(XbeHeap::ram_alias_pa(addr), size, XbeHeap::X_PAGE_READWRITE);
         exec.ctx.gp[GP_EAX] = addr;
@@ -6139,7 +6146,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_ExAllocatePoolWithTag: {
         // PVOID ExAllocatePoolWithTag(ULONG size, ULONG tag)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->sys_pool_alloc(exec, size);
+        uint32_t addr = heap->sys_pool_alloc(exec, XbeHeap::pool_block_size(size));
         if (addr) memset(gptr(exec, addr), 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
@@ -6148,15 +6155,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ExQueryPoolBlockSize:
         // ULONG ExQueryPoolBlockSize(PVOID)
-        // The retail kernel's pool block (kernel test suite): 32-byte steps less
-        // the 8-byte header up to 0xFD8 bytes, whole pages above.
+        // The block ExAllocatePool took (XbeHeap::pool_block_size).
         {
             const uint32_t p = stack_arg(exec, 0);
             const auto known = heap->alloc_sizes.find(p);
             const uint32_t size = known != heap->alloc_sizes.end() ? known->second : heap->allocation_size(p);
-            if (size || known != heap->alloc_sizes.end())
-                exec.ctx.gp[GP_EAX] = size > 0xFD8u ? (size + 0xFFFu) & ~0xFFFu : ((size + 8 + 31) & ~31u) - 8;
-            else exec.ctx.gp[GP_EAX] = 0x1000;  // unknown: a page
+            exec.ctx.gp[GP_EAX] = size || known != heap->alloc_sizes.end() ? XbeHeap::pool_block_size(size) : 0x1000;   // unknown: a page
         }
         stdcall_cleanup(exec, 1);
         return true;
