@@ -134,6 +134,17 @@ public:
         return true;
     }
 
+    // service(user) on the worker thread between jobs, or at once when it
+    // is idle, after each wake_service() (any thread; the worker must be
+    // running).  Set before start().
+    void set_service(StartFn service) { service_ = service; }
+    void wake_service() {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            service_wanted_ = service_ != nullptr;
+        }
+        cv_.notify_one();
+    }
     // The worker thread's id (to tell its own accesses apart).
     bool on_worker_thread() const {
         return threaded() && std::this_thread::get_id() == worker_id_.load(std::memory_order_acquire);
@@ -154,7 +165,14 @@ private:
                 }
                 lock.lock();
             }
-            cv_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+            cv_.wait(lock, [&] { return stop_ || !jobs_.empty() || service_wanted_; });
+            if (service_wanted_) {   // (between jobs, or idle)
+                service_wanted_ = false;
+                lock.unlock();
+                service_(user_);
+                lock.lock();
+                continue;
+            }
             if (jobs_.empty()) break;   // stop_, and nothing left to do
             void* job = jobs_.front();
             jobs_.pop_front();
@@ -177,6 +195,8 @@ private:
     void*                   user_ = nullptr;
     int64_t                 spin_ns_ = 0;
     bool                    stop_ = false;
+    StartFn                 service_ = nullptr;
+    bool                    service_wanted_ = false;
 };
 
 } // namespace systems::xbox

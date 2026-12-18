@@ -2793,6 +2793,38 @@ void Nv2aVkRenderer::record_pending_store(VkCommandBuffer cmd) {
     record_store_rows(cmd, desc_sets[p.slot], p.rows);
 }
 
+void Nv2aVkRenderer::own_release(uint64_t serial) {
+    if (!owned) return;
+    owned = false;
+    const uint32_t pages = ram_bytes >> 12;
+    own_bits.assign((pages + 7) / 8, 0);
+    const Nv2aSurfacePool::Entry& x = surf_pool.e[pend_store.entry];
+    for (int k = 0; k < 2; ++k)
+        for (uint32_t p = x.lo[k] >> 12; x.hi[k] > x.lo[k] && p < pages && p <= (x.hi[k] - 1) >> 12; ++p)
+            own_bits[p >> 3] |= uint8_t(1u << (p & 7));
+    guard_writes(guard_user, own_bits.data(), pages, serial);
+    owned_mt.store(false, std::memory_order_release);
+}
+
+// Between renders (the render thread, the renderer lock held): a render
+// with nothing to parse, whose end records the owned entry's store.
+void Nv2aVkRenderer::write_back_owned() {
+    wb_wanted.store(false, std::memory_order_relaxed);
+    if (owned) {
+        const PfifoControlBlock* c = ctl();   // (the inputs render() writes back as they are)
+        PusherRegs p;
+        p.dma_put = c->dma_put; p.dma_get = c->dma_get; p.dma_base = c->dma_base; p.subroutine = c->subroutine;
+        p.ramht = c->ramht; p.pramin_base = c->pramin_base; p.dma_limit = c->dma_limit;
+        p.pgraph_surface = c->pgraph_surface; p.ptimer_lo = c->ptimer_lo; p.ptimer_hi = c->ptimer_hi;
+        for (int i = 0; i < 16; ++i) p.tiles[i] = c->pfb_tiles[i];
+        wb_only = true;
+        render(p);
+        wb_only = false;
+        own_release(timeline.submitted);   // (a lost device: nothing recorded it)
+    }
+    if (wb_served) wb_served(wb_user);
+}
+
 // Copy mode: the GPU's writes to RAM.  Through our own view of RAM when
 // there is one: no write watch or code page protection meets them, as on
 // imported RAM, and the mirror's copies stay current (sync_ram_to_gpu).
@@ -2862,8 +2894,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // batched iterations, below).
     c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
     c->trap_pending = 0;
-    c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
-    if (!c->status) { if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
+    c->status      = !wb_only && (regs.dma_put != regs.dma_get || c->cache1_count != 0) ? 1 : 0;
+    if (!c->status && !wb_only) { if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
@@ -3327,6 +3359,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         s0_kind = NS_BATCH_LAST;
         submission(0, [&] { record_pending_store(cmd_render); }, false);
         slot_serial_[slot] = timeline.submitted;
+        own_release(timeline.submitted);
     };
     // After a submission whose parse took parse_ns: the next dispatches'
     // loop budget (halved while a dispatch runs over the target, doubled
@@ -3524,6 +3557,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (store) last(1u);
             }, store && !slotted, taken, &r);
             if (chain || flush) slot_serial_[pend.slot] = timeline.submitted;
+            if (flush) own_release(timeline.submitted);
             slot_stats.stores_chained += chain;
             if (postpone) {
                 pend_store = { true, state_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
@@ -3531,7 +3565,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
-        if (gpu_fault::device_lost()) { surf_pool.invalidate_all(); pend_store.active = false; }
+        if (gpu_fault::device_lost()) { surf_pool.invalidate_all(); pend_store.active = false; own_release(timeline.submitted); }
         if (!slotted || gpu_fault::device_lost()) {
             s0_cause = NW_BATCH_END;
             drain();   // (a lost device ends the loop early)
@@ -3603,7 +3637,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             texcache.hooks.gpu_read = [](void* u, uint32_t pa, uint32_t size) { (*static_cast<Ctx*>(u)->read)(pa, size); };
             texcache.slots_active = true;
             // (Batches a deferred render end left queued: what they write.)
-            cpu_parser.hazard.active = hz_marked && any_busy();
+            cpu_parser.hazard.active = hz_marked && (any_busy() || pend_store.active);
         }
         // The next state slot: its last batch done, its stale blocks from
         // the host copy, the control fields others write from the current
@@ -3619,6 +3653,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             c = ctl();
         };
         while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
+            if (wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed)) {   // (another thread waits for it)
+                if (owned) flush_store();
+                if (wb_served) wb_served(wb_user);
+            }
             if (slotted && parses > 0 && cpu_parser.host_state()) {
                 switch_slot((state_slot + 1) % state_slots);
                 ++slot_stats.batches;
@@ -3655,10 +3693,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         // (The render thread: the run's batches are parsed and their vertex
         // arrays copied; what follows waits for the GPU.)
-        if (parsed_hook && c->status != 1) parsed_hook(parsed_user);
+        if (parsed_hook && c->status != 1 && !wb_only) parsed_hook(parsed_user);
         // (The run's last render: its results, for the render thread.)
         auto ready = [&] {
-            if (!ready_hook || c->status == 1) return;
+            if (!ready_hook || c->status == 1 || wb_only) return;
             regs_from_ctl(regs, c);
             ready_hook(parsed_user, regs);
         };
@@ -3671,6 +3709,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // count), so the current slot is never in flight between renders.
             bool deferred = false;
             if (pend_store.active) flush_store();
+            if (wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed) && wb_served) wb_served(wb_user);
             if (defer && any_busy() && !gpu_fault::device_lost() && cpu_parser.host_state()) {
                 if (!hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, timeline.submitted)) {
                     if (hz_marked && note_reads)

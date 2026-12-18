@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -584,6 +585,22 @@ struct Nv2aLagModelT {
         n.gpu_pusher = true;
         if (render_thread) {
             threaded = true;
+            if constexpr (requires { rr.write_back_owned(); }) {
+                worker.set_service([](void* u) {
+                    auto* m = static_cast<Nv2aLagModelT*>(u);
+                    RendererLock g(m->lock);
+                    m->r->write_back_owned();
+                });
+                rr.wb_user = this;
+                rr.wb_served = [](void* u) {
+                    auto* m = static_cast<Nv2aLagModelT*>(u);
+                    {
+                        std::lock_guard<std::mutex> g(m->wb_m);
+                        m->wb_done = m->wb_req;
+                    }
+                    m->wb_cv.notify_all();
+                };
+            }
             worker.start([](void* u, void* job) { static_cast<Nv2aLagModelT*>(u)->run_job(*static_cast<Job*>(job)); },
                          this, [](void*) { Executor::tl_device_thread = true; });
             // (The renderer: once a job's batches are parsed and their vertex
@@ -597,6 +614,7 @@ struct Nv2aLagModelT {
     // Finish the queued jobs and end the render thread (before the renderer
     // lets go of the machine's RAM).  Their effects stay pending.
     void stop_thread() {
+        write_back_owned();
         worker.stop();
         if (r) {
             r->parsed_hook = nullptr; r->ready_hook = nullptr; r->parsed_user = nullptr;
@@ -664,6 +682,35 @@ struct Nv2aLagModelT {
             uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
             std::memory_order_relaxed);
     }
+    // The renderer's owned entry (Nv2aVkRenderer::owned, its pages guarded
+    // Executor::GPU_OWNED) written back by the render thread: asked for
+    // (wb_req) and served (wb_done, Nv2aVkRenderer::wb_served).  Any thread
+    // but that one, never under the renderer lock, which the write-back
+    // between jobs takes (RendererLock): either would deadlock.
+    std::mutex wb_m;
+    std::condition_variable wb_cv;
+    uint64_t wb_req = 0, wb_done = 0;
+    void write_back_owned() {
+        if constexpr (requires { r->write_back_owned(); }) {
+            if (!threaded || !r->owned_mt.load(std::memory_order_acquire)) return;
+            if (RendererLock::held() || worker.on_worker_thread()) {
+                xlog::print(xlog::Level::error, "[nv2a] a page the render thread owns accessed %s: deadlock\n",
+                            RendererLock::held() ? "under the renderer lock" : "by the render thread");
+                std::abort();
+            }
+            uint64_t t;
+            {
+                std::lock_guard<std::mutex> g(wb_m);
+                t = ++wb_req;
+            }
+            r->wb_wanted.store(true, std::memory_order_release);
+            worker.wake_service();
+            std::unique_lock<std::mutex> g(wb_m);
+            wb_cv.wait(g, [&] { return wb_done >= t; });
+        }
+    }
+    // Executor::gpu_owned_writeback (any thread, the fault handler).
+    static void owned_writeback(void* u, uint32_t) { static_cast<Nv2aLagModelT*>(u)->write_back_owned(); }
     // Any thread (the fault handler): GPU serial `serial` is done.
     static void guard_wait(void* u, uint64_t serial) {
         auto* m = static_cast<Nv2aLagModelT*>(u);
@@ -1069,6 +1116,7 @@ struct Nv2aLagModelT {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
         sync(Nv2aS0Stats::RT_BARRIER);   // (committed jobs still running)
+        write_back_owned();
         reap();
         wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
         valid = false;
@@ -1147,7 +1195,8 @@ struct PusherSync {
                           [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); },
                           flush_parse, lag.get());
             if (defer) {
-                set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, &Nv2aLagModel::read_wait, lag.get());
+                set_guard(const_cast<void*>(exec_ptr), &Nv2aLagModel::guard_wait, &Nv2aLagModel::read_wait,
+                          &Nv2aLagModel::owned_writeback, lag.get());
                 renderer->guard_user = const_cast<void*>(exec_ptr);
                 renderer->guard_writes = guard_exec;
                 renderer->note_reads = reads_exec;
@@ -1170,7 +1219,7 @@ struct PusherSync {
     // The executor's GPU write guards (install_write_flush): the wait hook,
     // and guard_gpu_writes for the renderer.
     void (*set_guard)(void* exec, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t),
-                      void* user) = nullptr;
+                      void (*owned)(void*, uint32_t), void* user) = nullptr;
     bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
@@ -1281,11 +1330,13 @@ struct PusherSync {
             ex->gpu_flush_user = user;
             ex->gpu_flush_inline = true;
         };
-        set_guard = [](void* x, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t), void* user) {
+        set_guard = [](void* x, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t),
+                       void (*owned)(void*, uint32_t), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_guard_user = user;
             ex->gpu_guard_wait = wait;
             ex->gpu_read_wait = read_wait;
+            ex->gpu_owned_writeback = owned;
         };
         guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
             return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);

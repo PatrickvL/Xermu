@@ -1313,6 +1313,25 @@ private:
     // The store by rows of the batch in the slot whose set 0 is `set`.
     void record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set, uint32_t rows);
     void record_pending_store(VkCommandBuffer cmd);
+    // The pending store's entry left owned across renders (its RAM pages
+    // guarded Executor::GPU_OWNED, its data only in the targets; owned_mt:
+    // the same for other threads).  Written back when the store is
+    // recorded: own_release then guards those pages with that serial.
+    bool owned = false;
+    std::vector<uint8_t> own_bits;
+    void own_release(uint64_t serial);
+    bool wb_only = false;   // render(): no parse, the owned entry's write-back only (write_back_owned)
+public:
+    std::atomic<bool> owned_mt{false};
+    // A write-back of the owned entry, asked for by another thread (the
+    // lag model's GPU_OWNED hook): render() serves it at its next batch and
+    // at its end; between renders the render thread calls write_back_owned.
+    // wb_served(wb_user) follows each.
+    std::atomic<bool> wb_wanted{false};
+    void (*wb_served)(void* user) = nullptr;
+    void* wb_user = nullptr;
+    void write_back_owned();
+private:
     // The vertex pre-transform pass for a CPU-known range's draws; returns
     // whether it ran (else the range draws with the full vertex shader).
     bool record_vxf(VkCommandBuffer cmd, const DrawRange& range);

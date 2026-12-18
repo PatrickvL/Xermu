@@ -101,6 +101,27 @@ void test_worker() {
         log.delay_us = 0;
         check(w.post(&ids[30]) == 31 && log.order.back() == 30, "worker: inline after stop, the numbering goes on");
     }
+    {   // wake_service: the service runs on the worker, idle or between jobs
+        Nv2aRenderWorker w;
+        WorkerLog log;
+        log.delay_us = 300;
+        static std::atomic<int> served{0};
+        static std::atomic<size_t> jobs_at_service{0};
+        static WorkerLog* lp = nullptr;
+        lp = &log;
+        w.set_service([](void*) { jobs_at_service = lp->order.size(); ++served; });
+        w.start(worker_job, &log);
+        w.wake_service();
+        for (int i = 0; i < 200 && served.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(served.load() == 1, "worker: an idle worker serves a wake at once");
+        for (int i = 0; i < 10; ++i) w.post(&ids[i]);
+        w.wait(2);
+        w.wake_service();
+        w.wait_idle();
+        for (int i = 0; i < 200 && served.load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        check(served.load() == 2 && jobs_at_service.load() < 10, "worker: a wake is served between jobs, before the queue ends");
+        w.stop();
+    }
 }
 
 // ---------------------------------------------------------------------------
