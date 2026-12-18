@@ -310,10 +310,22 @@ int main() {
     uint32_t prog_slot = 0;
     memcpy(ram + pos, &prog_slot, 4); pos += 4;
 
-    uint32_t hdr33b = pb_ni(NV097_SET_TRANSFORM_PROGRAM_START, 0, 4);
+    uint32_t hdr33b = pb_inc(NV097_SET_TRANSFORM_PROGRAM, 0, 4);
     memcpy(ram + pos, &hdr33b, 4); pos += 4;
     uint32_t insn[4] = { 0xDEAD0001, 0xBEEF0002, 0xCAFE0003, 0xFACE0004 };
     memcpy(ram + pos, insn, 16); pos += 16;
+
+    // === Command 34: the program start slot is a register, not upload data ===
+    uint32_t hdr34 = pb_inc(NV097_SET_TRANSFORM_PROGRAM_START, 0, 1);
+    memcpy(ram + pos, &hdr34, 4); pos += 4;
+    uint32_t start_slot = 7;
+    memcpy(ram + pos, &start_slot, 4); pos += 4;
+
+    // === Command 35: vertex data past the constant window stays a method ===
+    uint32_t hdr35 = pb_inc(NV097_SET_VERTEX3F, 0, 1);
+    memcpy(ram + pos, &hdr35, 4); pos += 4;
+    uint32_t vx = 0x3F800000;
+    memcpy(ram + pos, &vx, 4); pos += 4;
 
     // --- Run the DMA pusher ---
     nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] = 1;
@@ -409,6 +421,10 @@ int main() {
     CHECK(pgraph.vs_program[1] == 0xBEEF0002, "vs_program[1]");
     CHECK(pgraph.vs_program[2] == 0xCAFE0003, "vs_program[2]");
     CHECK(pgraph.vs_program[3] == 0xFACE0004, "vs_program[3]");
+    CHECK(pgraph.vs_program[4] == 0, "program start slot is not upload data");
+    CHECK(pgraph.reg(NV097_SET_TRANSFORM_PROGRAM_START) == 7, "program start slot");
+    CHECK(pgraph.vs_constants[6][0] == 0.0f, "vertex data is not constant data");
+    CHECK(pgraph.reg(NV097_SET_VERTEX3F) == 0x3F800000, "vertex data stays a method");
 
     free(ram);
     delete nv2a_ptr;

@@ -103,9 +103,9 @@ struct PgraphState {
             break;
         }
 
-        // --- Vertex shader program upload (streaming) ---
-        if (method >= NV097_SET_TRANSFORM_PROGRAM_START &&
-            method <  NV097_SET_TRANSFORM_PROGRAM_START + 136 * 4 * 4) {
+        // --- Vertex shader program upload: a 32-dword window at the load slot ---
+        if (method >= NV097_SET_TRANSFORM_PROGRAM &&
+            method <  NV097_SET_TRANSFORM_PROGRAM + 32 * 4) {
             uint32_t idx = vs_program_write_pos;
             if (idx < 136 * 4)
                 vs_program[idx] = data;
@@ -113,9 +113,9 @@ struct PgraphState {
             return;
         }
 
-        // --- Vertex shader constant upload (streaming, float data) ---
+        // --- Vertex shader constant upload: a 32-dword window, float data ---
         if (method >= NV097_SET_TRANSFORM_CONSTANT &&
-            method <  NV097_SET_TRANSFORM_CONSTANT + 192 * 4 * 4) {
+            method <  NV097_SET_TRANSFORM_CONSTANT + 32 * 4) {
             uint32_t idx = vs_const_write_pos;
             if (idx < 192 * 4) {
                 float fval;
