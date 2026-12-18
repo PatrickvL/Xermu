@@ -107,6 +107,8 @@ struct GpuBufferLayout {
 
     static constexpr uint32_t VS_PROGRAM_OFFSET    = DRAW_STATE_OFFSET + DRAW_STATE_SIZE;
     static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants
+    static constexpr uint32_t ROWS_DRAWN_OFFSET    = VS_PROGRAM_OFFSET + 0x10000;   // (ROWS_DRAWN_DW: a flag per surface row)
+    static constexpr uint32_t ROWS_DRAWN_SIZE      = 4 * 4096;
 
     static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
     static constexpr uint32_t DRAW_EXT_DWORDS      = 80;
@@ -535,7 +537,7 @@ struct Nv2aVkRenderer {
     VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
     VkDescriptorSet  desc_set       = VK_NULL_HANDLE;   // the current state slot's (desc_sets[state_slot])
-    VkDescriptorSet  desc_sets[MAX_STATE_SLOTS] = {};
+    VkDescriptorSet  desc_sets[MAX_STATE_SLOTS + 1] = {};   // (+ save_slot's)
     VkPipelineLayout layout         = VK_NULL_HANDLE;  // push constants: 16 B, all stages
     // Set 1 (the draw fragment shader's): the texture stages' host images,
     // a combined image sampler per stage (nv2a_texel.glsl tc_stage0-3).  One
@@ -1305,10 +1307,15 @@ private:
     // A CPU-known batch's store, postponed while the render's next batch may
     // continue on the same resident entry (state slots only): that batch then
     // takes the drawn rows over (rows_from_slot) and stores both; else the
-    // store is recorded before anything else of that batch, or at a drain,
-    // a reuse of its slot or the render's end.  Only formats a load rebuilds
+    // store is recorded before anything else of that batch, or at a drain
+    // or the render's end.  Only formats a load rebuilds
     // exactly (surface_color_exact): a postponed store writes what the two
     // would have.
+    // The postponed store's own slot after the ring (state_slots; 0: none):
+    // the postponing batch copies its surface records and drawn rows there,
+    // so its ring slot is free at once.
+    uint32_t save_slot = 0;
+    uint32_t sets_count() const { return state_slots + (save_slot ? 1 : 0); }
     struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0; };
     PendingStore pend_store;
     uint32_t rows_from_slot = ~0u;   // record_iteration: a resident load's drawn rows from this slot, not empty
@@ -1316,6 +1323,7 @@ private:
     // The store by rows of the batch in the slot whose set 0 is `set`.
     void record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set, uint32_t rows);
     void record_pending_store(VkCommandBuffer cmd);
+    void record_save(VkCommandBuffer cmd);
     // The pending store's entry left owned across renders (its RAM pages
     // guarded Executor::GPU_OWNED, its data only in the targets; owned_mt:
     // the same for other threads).  Written back when the store is

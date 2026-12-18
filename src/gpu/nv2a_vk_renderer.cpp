@@ -242,7 +242,7 @@ bool Nv2aVkRenderer::create_state_buffer() {
     ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
     ci.size  = slot_size();
     ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
     if (!state_buffer) return false;
@@ -387,7 +387,8 @@ bool Nv2aVkRenderer::arm_state_slots() {
         xlog::print(xlog::Level::warning, "[nv2a_vk] no %s for %u state slots: one\n", what, n);
         if (desc_pool2) vkDestroyDescriptorPool(device, desc_pool2, nullptr);
         desc_pool2 = VK_NULL_HANDLE;
-        for (uint32_t s = 1; s < MAX_STATE_SLOTS; ++s) desc_sets[s] = VK_NULL_HANDLE;
+        for (uint32_t s = 1; s <= MAX_STATE_SLOTS; ++s) desc_sets[s] = VK_NULL_HANDLE;
+        save_slot = 0;
         if (state_base2) vkUnmapMemory(device, state_memory2);
         if (state_buffer2) vkDestroyBuffer(device, state_buffer2, nullptr);
         if (state_memory2) vkFreeMemory(device, state_memory2, nullptr);
@@ -396,12 +397,12 @@ bool Nv2aVkRenderer::arm_state_slots() {
         state_memory2 = VK_NULL_HANDLE;
         return false;
     };
-    // Slots 1..n-1: one buffer.
+    // Slots 1..n-1 and the save slot n: one buffer.
     VkBufferCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ci.size  = state_stride * (n - 1);
+    ci.size  = state_stride * n;
     ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+               VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if (vkCreateBuffer(device, &ci, nullptr, &state_buffer2) != VK_SUCCESS) { state_buffer2 = VK_NULL_HANDLE; return fail("buffer"); }
     VkMemoryRequirements req;
@@ -422,7 +423,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
         return fail("mapping");
     state_base2 = static_cast<uint8_t*>(p);
     // The descriptor sets, then the texture cache's tables.
-    const uint32_t nsets = n - 1;
+    const uint32_t nsets = n;   // (slots 1..n-1, the save slot)
     VkDescriptorPoolSize sizes[5] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * nsets },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
@@ -436,7 +437,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
     pci.poolSizeCount = 5;
     pci.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool2) != VK_SUCCESS) { desc_pool2 = VK_NULL_HANDLE; return fail("descriptor pool"); }
-    VkDescriptorSetLayout layouts[MAX_STATE_SLOTS];
+    VkDescriptorSetLayout layouts[MAX_STATE_SLOTS + 1];
     for (uint32_t s = 0; s < nsets; ++s) layouts[s] = dsl;
     VkDescriptorSetAllocateInfo dai = {};
     dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -446,15 +447,16 @@ bool Nv2aVkRenderer::arm_state_slots() {
     if (vkAllocateDescriptorSets(device, &dai, desc_sets + 1) != VK_SUCCESS) return fail("descriptor sets");
     if (!texcache.set_slots(n)) return fail("texture cache tables");
     // Each new slot: a copy of slot 0 (the state as it stands).
-    for (uint32_t s = 1; s < n; ++s) {
+    for (uint32_t s = 1; s <= n; ++s) {
         std::memcpy(slot_base(s), state_base, GpuBufferLayout::TOTAL_SIZE);
         Nv2aVertexArena::clear_masks(arena_of(s));
     }
     state_slots = n;
+    save_slot = n;
     // (Their arena data; a slot without one fills no arena.)
     for (uint32_t s = 1; s < n && vertex_arena_on; ++s) arena_alloc(arena_data[s], arena_want);
-    for (uint32_t s = 0; s < n; ++s) write_slot_set(s);   // (slot 0: the grown texture cache table)
-    for (uint32_t s = 1; s < n; ++s) {
+    for (uint32_t s = 0; s <= n; ++s) write_slot_set(s);   // (slot 0: the grown texture cache table)
+    for (uint32_t s = 1; s <= n; ++s) {
         // The bindings others write per set: RAM mirror, render targets.
         VkDescriptorImageInfo ii[3] = { { VK_NULL_HANDLE, rt_color_view, VK_IMAGE_LAYOUT_GENERAL },
                                         { VK_NULL_HANDLE, rt_zeta_view, VK_IMAGE_LAYOUT_GENERAL },
@@ -771,7 +773,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wr.pBufferInfo = &bi;
-    for (uint32_t s = 0; s < state_slots; ++s) {
+    for (uint32_t s = 0; s < sets_count(); ++s) {
         wr.dstSet = desc_sets[s];
         vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
     }
@@ -1148,7 +1150,7 @@ bool Nv2aVkRenderer::create_render_target() {
         wr.descriptorCount = 1;
         wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         wr.pImageInfo = &ii;
-        for (uint32_t s = 0; s < state_slots; ++s) {
+        for (uint32_t s = 0; s < sets_count(); ++s) {
             wr.dstSet = desc_sets[s];
             vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
         }
@@ -1191,7 +1193,7 @@ bool Nv2aVkRenderer::create_render_target() {
                 wr.descriptorCount = 1;
                 wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 wr.pImageInfo = &ii;
-                for (uint32_t s = 0; s < state_slots; ++s) {
+                for (uint32_t s = 0; s < sets_count(); ++s) {
                     wr.dstSet = desc_sets[s];
                     vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
                 }
@@ -2589,7 +2591,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         // Resident (surface_resident): only the drawn rows start empty, as
         // the load would leave them (ROWS_DRAWN_DW, surface.comp.glsl); or
         // as a postponed store's batch left them (PendingStore).
-        constexpr VkDeviceSize ROWS_OFF = GpuBufferLayout::VS_PROGRAM_OFFSET + 0x10000, ROWS_BYTES = 4 * 4096;
+        constexpr VkDeviceSize ROWS_OFF = GpuBufferLayout::ROWS_DRAWN_OFFSET, ROWS_BYTES = GpuBufferLayout::ROWS_DRAWN_SIZE;
         if (rows_from_slot != ~0u) {
             const VkBufferCopy rc = { slot_buf_offset(rows_from_slot) + ROWS_OFF, slot_off + ROWS_OFF, ROWS_BYTES };
             vkCmdCopyBuffer(cmd, slot_buffer(rows_from_slot), sbuf, 1, &rc);
@@ -2785,8 +2787,24 @@ void Nv2aVkRenderer::record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set,
     barrier_all(cmd);
 }
 
-// The postponed store (PendingStore) into its entry's targets, with its
-// slot's batch; the caller rebinds sets 0 and 2 before further passes.
+// The batch's surface records and drawn rows into save_slot, for its
+// postponed store (PendingStore).
+void Nv2aVkRenderer::record_save(VkCommandBuffer cmd) {
+    constexpr VkDeviceSize ctl = GpuBufferLayout::CTL_OFFSET, rows = GpuBufferLayout::ROWS_DRAWN_OFFSET;
+    const VkDeviceSize from = slot_buf_offset(state_slot), to = slot_buf_offset(save_slot);
+    const VkBufferCopy bc[3] = {
+        { from + ctl + offsetof(PfifoControlBlock, batch_surface), to + ctl + offsetof(PfifoControlBlock, batch_surface),
+          sizeof(PfifoControlBlock::batch_surface) },
+        { from + ctl + offsetof(PfifoControlBlock, batch_zeta), to + ctl + offsetof(PfifoControlBlock, batch_zeta),
+          sizeof(PfifoControlBlock::batch_zeta) },
+        { from + rows, to + rows, GpuBufferLayout::ROWS_DRAWN_SIZE } };
+    barrier_all(cmd);
+    vkCmdCopyBuffer(cmd, slot_buffer(state_slot), slot_buffer(save_slot), 3, bc);
+    barrier_all(cmd);
+}
+
+// The postponed store (PendingStore) into its entry's targets, with the
+// records save_slot holds; the caller rebinds sets 0 and 2 before further passes.
 void Nv2aVkRenderer::record_pending_store(VkCommandBuffer cmd) {
     const PendingStore p = pend_store;
     pend_store.active = false;
@@ -3371,13 +3389,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // (without timestamps: the whole submission either way).
         if (measure_gpu) gpu_parse_cost_ns += split && parse_ns >= 0 ? parse_ns : wall_ns;
     };
-    // The postponed store in a submission of its own; its slot stays until
-    // that is done.
+    // The postponed store in a submission of its own.
     flush_store = [&] {
-        const uint32_t slot = pend_store.slot;
         s0_kind = NS_BATCH_LAST;
         submission(0, [&] { record_pending_store(cmd_render); }, false);
-        slot_serial_[slot] = timeline.submitted;
         own_release(timeline.submitted);
     };
     // After a submission whose parse took parse_ns: the next dispatches'
@@ -3572,15 +3587,15 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 rows_from_slot = chain ? pend.slot : ~0u;
                 record_iteration(cmd_render, 0, false, true, &r, load, store && !postpone);
                 rows_from_slot = ~0u;
+                if (postpone) record_save(cmd_render);
                 raster_done();
                 if (store) last(1u);
             }, store && !slotted, taken, &r);
-            if (chain || flush) slot_serial_[pend.slot] = timeline.submitted;
             if (flush) own_release(timeline.submitted);
             slot_stats.stores_chained += chain;
             slot_stats.owned_chained += chain && owned;
             if (postpone) {
-                pend_store = { true, state_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
+                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
                 ++slot_stats.stores_postponed;
             }
             if (store && !pend_store.active) own_release(timeline.submitted);   // (chained, then stored)
@@ -3666,7 +3681,6 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         auto switch_slot = [&](uint32_t b) {
             if (zpass_pending) { ++slot_stats.drain_zpass; s0_cause = NW_ZPASS; drain(); zpass_pending = false; }
             s0_cause = NW_STATE_SLOT;
-            if (pend_store.active && pend_store.slot == b) flush_store();
             if (complete_to(slot_serial[b])) ++slot_stats.drain_slot_reuse;
             slot_sync.sync(b, cpu_parser.host_state());
             slot_sync.copy_ranges(state_slot, b, cpu_parser.refresh, cpu_parser.refresh_n);
@@ -3729,8 +3743,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // waits for that slot's last batch (and a pending occlusion
             // count), so the current slot is never in flight between renders.
             // The pending store stays pending across the deferred end, its
-            // entry owned (own_take), unless a thread asked for it, its slot
-            // is the next one, the render ends at a flip, or the next
+            // entry owned (own_take), unless a thread asked for it, the render
+            // ends at a flip, or the next
             // scanout reads it.  The owned pages first, then the others
             // with the serial (a window between would let an access wait
             // for the serial and read RAM without the store).
@@ -3738,7 +3752,6 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const bool asked = wb_wanted.load(std::memory_order_relaxed) && wb_wanted.exchange(false, std::memory_order_relaxed);
             const bool can_defer = defer && !gpu_fault::device_lost() && cpu_parser.host_state();
             const bool own = can_defer && pend_store.active && !wb_only && !asked &&
-                             pend_store.slot != (state_slot + 1) % state_slots &&
                              nv2a_batch_end_of(c->status, c->stat_s0[7]) != NB_FLIP_STALL &&
                              !scanout_overlaps(pend_store.entry) && own_take();
             if (pend_store.active && !own) flush_store();
