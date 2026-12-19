@@ -294,7 +294,7 @@ private:
 
     VkDevice    device     = VK_NULL_HANDLE;
 public:
-    static constexpr uint32_t SLOTS = 2;
+    static constexpr uint32_t SLOTS = 6;
 private:
     VkQueryPool ts_pools[SLOTS]    = {};
     VkQueryPool stats_pools[SLOTS] = {};

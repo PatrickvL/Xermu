@@ -1961,8 +1961,8 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
     }
 
-    // XERMU_VK_STATE_SLOTS=1..4 (see state_slots).
-    state_slots_max = 3;
+    // XERMU_VK_STATE_SLOTS=1..6 (see state_slots).
+    state_slots_max = 6;
     // The integer filter on the texels' decoded bytes (default on; 0: on
     // their float values rounded back, as before).
     if (const char* e = getenv("XERMU_VK_ISUM_BYTES")) opt_isum_bytes = *e != '0';

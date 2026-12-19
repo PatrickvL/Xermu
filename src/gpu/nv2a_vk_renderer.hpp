@@ -445,7 +445,7 @@ struct Nv2aVkRenderer {
     // State slots (nv2a_state_slots.hpp): with the CPU pusher, the parse of
     // batch k + 1 goes into another copy of the state buffer while the GPU
     // still rasters batch k from its own; render() still returns once all
-    // its work is done.  XERMU_VK_STATE_SLOTS=1..4 (default 3; 1: one state
+    // its work is done.  XERMU_VK_STATE_SLOTS=1..6 (default 6; 1: one state
     // buffer, each parse waits for the previous batch's raster passes).
     // Not in copy mode (no VK_EXT_external_memory_host), with the GPU
     // parser, at XERMU_VK_SUBMIT_DEPTH=1, or without raster passes: those
@@ -465,7 +465,7 @@ struct Nv2aVkRenderer {
     static constexpr uint32_t MAX_STATE_SLOTS = Nv2aStateSlots::MAX;
     static_assert(Nv2aTexCache::MAX_SLOTS >= MAX_STATE_SLOTS, "a texture cache table per state slot");
     uint32_t         state_slots    = 1;               // (slots in use)
-    uint32_t         state_slots_max = 3;              // (init(): XERMU_VK_STATE_SLOTS)
+    uint32_t         state_slots_max = 6;              // (init(): XERMU_VK_STATE_SLOTS)
     bool             state_slots_tried = false;        // arm_state_slots() ran
     uint8_t*         slot_base(uint32_t s) const { return s ? state_base2 + size_t(s - 1) * state_stride : state_base; }
     VkBuffer         slot_buffer(uint32_t s) const { return s ? state_buffer2 : state_buffer; }
@@ -724,10 +724,9 @@ struct Nv2aVkRenderer {
     // --- Submission ---
     VkCommandPool    cmd_pool         = VK_NULL_HANDLE;
     // Submission slots: the later raster parts of a batch (see render())
-    // are submitted while the earlier ones still run, up to submit_depth
-    // submissions in flight (1: each submission waited for at once;
-    // XERMU_VK_SUBMIT_DEPTH=1|2 pins it, default 2).  cmd_render is the
-    // slot being recorded.
+    // are submitted while the earlier ones still run, up to SUBMIT_SLOTS
+    // submissions in flight (XERMU_VK_SUBMIT_DEPTH=1: each submission
+    // waited for at once).  cmd_render is the slot being recorded.
     static constexpr uint32_t SUBMIT_SLOTS = Nv2aVkProfiler::SLOTS;
     VkCommandBuffer  cmd_slots[SUBMIT_SLOTS]  = {};
     VkFence          slot_fences[SUBMIT_SLOTS] = {};

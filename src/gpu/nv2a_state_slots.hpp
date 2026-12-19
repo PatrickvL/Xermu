@@ -33,7 +33,7 @@
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aStateSlots {
-    static constexpr uint32_t MAX = 4;
+    static constexpr uint32_t MAX = 6;
     static constexpr uint32_t BLOCK_DWORDS = Nv2aCpuPusher::BLOCK_DWORDS;
     uint32_t n = 1;          // slots
     uint32_t dwords = 0;     // state buffer dwords per slot
