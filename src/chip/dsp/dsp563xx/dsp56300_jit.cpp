@@ -1732,6 +1732,11 @@ struct Gen {
         const uint32_t top = op >> 16;
         const bool sub = br ? (top == 0x0D) || (top == 0x04 && (op & 0x80))
                             : top == 0x01 ? (op & 0x4000) != 0 : top == 0x0B;
+        // A peripheral bit (pp, qq) is left to the interpreter: what such a
+        // read gives may depend on the core's cycles (a DMA list's status),
+        // which a block only brings up to date at its end.
+        const uint32_t form = (op >> 14) & 3;
+        if (br ? top == 0x04 || (form == 3 && !(op & 0x80)) : top == 0x01 || form == 2) return false;
         // Decide before any code: the ea form may update Rn first.
         if (!bit_operand(br)) return false;
         const uint32_t ext = pword(pc + 1);

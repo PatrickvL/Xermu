@@ -20,6 +20,7 @@
 // plays it (see doc/design/apu.md).
 #include "chip/dsp/dsp563xx/dsp56300.hpp"
 #include "cpu/log.hpp"
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 
@@ -71,10 +72,24 @@ inline constexpr uint32_t kNodeEol      = 1u << 14;
 inline constexpr uint32_t kDmaYBase = 0x1800, kDmaYEnd = 0x2000;
 inline constexpr uint32_t kDmaPBase = 0x2800, kDmaPEnd = 0x3800;
 
-// The DMA reports RUNNING for a few instructions after a start, then
-// STOPPED; transfers themselves complete at once.  DirectSound's code polls
-// for both states (xemu uses the same window).
-inline constexpr uint32_t kDmaBusyInstructions = 3;
+// DMA timing (Emusyne hardware research, raddad772: snd_G2, snd_G3, the
+// GP polling the end-of-list bit after a start): the core runs at full
+// speed while a list runs (no cycles taken from it); a list takes a few
+// cycles to start and each block a latency plus a rate, by bytes out and
+// by words in (16-bit items are cheaper per word, not per byte):
+//   out: 32 words 200 cycles, 1024 words 4 980 (4.9 a word)
+//   in:  32 words 330 cycles, 1024 words 5 670 (5.5 a word)
+// Blocks do not overlap (16 blocks of 32 words out: 3 580 cycles).  The
+// fit below is within 14 % of every case measured (1-1024 words, formats
+// 1, 2 and 6, linear and circular scratch, FIFO 0).  Transfers move their
+// data at the start; the list reports RUNNING, then STOPPED and its end
+// of list when that time has passed.
+inline constexpr uint32_t kDmaStartCycles = 10;
+constexpr uint32_t dma_block_cycles(bool to_guest, uint32_t item_size, uint32_t words) {
+    const uint32_t bytes = words * item_size;
+    if (to_guest) return std::max(145 + bytes * 19 / 32, bytes * 39 / 32);
+    return std::max(260 + bytes * 9 / 16, words * (item_size == 2 ? 473u : 554u) / 100);
+}
 
 // Bootstrap: the boot ROM copies this many words from scratch offset 0 to P:0.
 inline constexpr uint32_t kBootstrapWords = 0x800;
@@ -88,7 +103,12 @@ struct McpxDsp {
     // DMA engine
     uint32_t dma_config = 0, dma_control = 0, dma_start = 0, dma_next = 0;
     bool     dma_eol = false;
-    uint32_t dma_busy = 0;            // instructions until RUNNING -> STOPPED
+    bool     dma_eol_due = false;     // the running list ended: end of list when it is done
+    uint64_t dma_done = 0;            // when the running list is done (now() time)
+    // Cycles the core idled between frames (it does not count them): the
+    // DMA a program starts before it idles runs on meanwhile.
+    uint64_t idle_credit = 0;
+    uint64_t run_end = 0;             // core cycles where mcpx_dsp_run stops; 0 outside it
 
     // Host side: scratch memory (byte offset, through the SGE table) and
     // FIFOs (index 0-3 output / 0-1 input).  `to_guest` = DSP -> memory.
@@ -126,8 +146,26 @@ inline void mcpx_dsp_reset(McpxDsp& d) {
     dsp563xx::reset(d.core);
     d.interrupts = 0;
     d.dma_control = d.dma_config = d.dma_start = d.dma_next = 0;
-    d.dma_eol = false;
-    d.dma_busy = 0;
+    d.dma_eol = d.dma_eol_due = false;
+    d.dma_done = d.idle_credit = 0;
+}
+
+// The DSP's time: its cycles and the ones it spent idle between frames.
+inline uint64_t mcpx_dsp_now(const McpxDsp& d) { return d.core.cycles + d.idle_credit; }
+
+// A running list whose time has passed is done.
+inline void mcpx_dsp_dma_settle(McpxDsp& d) {
+    using namespace mcpx_dsp;
+    if (!(d.dma_control & kDmaRunning) || mcpx_dsp_now(d) < d.dma_done) return;
+    d.dma_control = (d.dma_control & ~kDmaRunning) | kDmaStopped;
+    if (d.dma_eol_due) d.dma_eol = true;
+    d.dma_eol_due = false;
+}
+
+// The cycles until the running list is done (0 when none runs).
+inline uint64_t mcpx_dsp_dma_left(const McpxDsp& d) {
+    const uint64_t now = mcpx_dsp_now(d);
+    return (d.dma_control & mcpx_dsp::kDmaRunning) && d.dma_done > now ? d.dma_done - now : 0;
 }
 
 // The boot ROM's copy of the program image from scratch memory into P:.
@@ -152,6 +190,7 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
     using namespace mcpx_dsp;
     dsp563xx::Core& c = d.core;
     if (!(d.dma_control & kDmaRunning) || (d.dma_control & kDmaFrozen)) return;
+    uint64_t time = kDmaStartCycles;
     for (uint32_t guard = 0; !(d.dma_next & kNodeEol); ++guard) {
         if (guard >= 1024) {
             if (dsp563xx::warn_ok(c))
@@ -178,7 +217,7 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
         uint32_t scratch_off = w[4];
         uint32_t scratch_base = w[5], scratch_size = w[6] + 1;
         d.dma_next = w[0];
-        if (d.dma_next & kNodeEol) d.dma_eol = true;
+        if (d.dma_next & kNodeEol) d.dma_eol_due = true;
 
         const bool interleave = control & 1;
         const bool to_guest = control & 2;
@@ -293,8 +332,9 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
             }
         }
         if (writeback) dsp563xx::mem_write(c, bspace, baddr + 4, scratch_off);
-        c.cycles += words;                // DMA steals bus cycles; roughly one per word
+        time += dma_block_cycles(to_guest, item_size, words);
     }
+    d.dma_done = mcpx_dsp_now(d) + time;
 }
 
 inline void mcpx_dsp_dma_control(McpxDsp& d, uint32_t v) {
@@ -302,12 +342,12 @@ inline void mcpx_dsp_dma_control(McpxDsp& d, uint32_t v) {
     switch (v & kDmaActionMask) {
     case kDmaActionStart:
         d.dma_control = (d.dma_control | kDmaRunning) & ~kDmaStopped;
-        d.dma_busy = kDmaBusyInstructions;
         break;
     case kDmaActionStop:
     case kDmaActionAbort:
         d.dma_control = (d.dma_control | kDmaStopped) & ~kDmaRunning;
-        d.dma_busy = 0;
+        if (d.dma_eol_due) d.dma_eol = true;
+        d.dma_eol_due = false;
         break;
     case kDmaActionFreeze:   d.dma_control |= kDmaFrozen; break;
     case kDmaActionUnfreeze: d.dma_control &= ~kDmaFrozen; break;
@@ -316,15 +356,57 @@ inline void mcpx_dsp_dma_control(McpxDsp& d, uint32_t v) {
     mcpx_dsp_dma_run(d);
 }
 
+// A program that waits for its DMA list spins on one instruction that
+// branches to itself while a status bit has not changed (DirectSound's GP
+// program: brclr #7,x:$ffffc5,*, thousands of times a frame).  When the
+// instruction reading the status is such a loop, and the bit changes only
+// when the list is done, the passes it would make until then (or until the
+// run's cycles are spent) are counted at once: the same cycles, the same
+// state, without running them one by one.
+inline void mcpx_dsp_poll_ahead(McpxDsp& d, uint32_t addr) {
+    using namespace mcpx_dsp;
+    dsp563xx::Core& c = d.core;
+    if (!d.run_end || !(d.dma_control & kDmaRunning) || c.rep_count || c.pc + 1 >= c.psize) return;
+    const uint64_t now = mcpx_dsp_now(d);
+    if (now >= d.dma_done || c.cycles >= d.run_end) return;
+    // JCLR/JSET #n,x:pp,pc and BRCLR/BRSET #n,x:pp,* (displacement 0).
+    const uint32_t op = c.pmem[c.pc], ext = c.pmem[c.pc + 1];
+    const bool jump = (op & 0xFFC0C0) == 0x0A8080 && ext == c.pc;
+    const bool branch = (op & 0xFFC0C0) == 0x0CC000 && ext == 0;
+    if ((!jump && !branch) || 0xFFFFC0 + ((op >> 8) & 0x3F) != addr) return;
+    uint32_t before, after;
+    if (addr == kRegIrq) {
+        before = d.interrupts | (d.dma_eol ? kIrqDmaEol : 0u);
+        after = before | (d.dma_eol_due ? kIrqDmaEol : 0u);
+    } else if (addr == kRegDmaControl) {
+        before = d.dma_control;
+        after = (before & ~kDmaRunning) | kDmaStopped;
+    } else {
+        return;
+    }
+    const uint32_t bit = 1u << (op & 0x1F);
+    const bool loop_while_set = op & 0x20;
+    if (((before & bit) != 0) != loop_while_set || ((after & bit) != 0) == loop_while_set) return;
+    // Passes until the list is done, or until the run stops.
+    const uint64_t pass = dsp563xx::timing(op);     // taken
+
+    const uint64_t to_done = (d.dma_done - now + pass - 1) / pass;
+    const uint64_t to_end = (d.run_end - c.cycles + pass - 1) / pass;
+    const uint64_t n = std::min(to_done, to_end);
+    c.cycles += n * pass;
+    c.instructions += n;
+}
+
 inline uint32_t mcpx_dsp_periph_read(void* user, uint32_t addr) {
     using namespace mcpx_dsp;
     auto& d = *static_cast<McpxDsp*>(user);
+    mcpx_dsp_poll_ahead(d, addr);
     switch (addr) {
     case kRegZero:       return 0;
-    case kRegIrq:        return d.interrupts | (d.dma_eol ? kIrqDmaEol : 0u);
+    case kRegIrq:        mcpx_dsp_dma_settle(d); return d.interrupts | (d.dma_eol ? kIrqDmaEol : 0u);
     case kRegDmaNext:    return d.dma_next;
     case kRegDmaStart:   return d.dma_start;
-    case kRegDmaControl: return d.dma_control;
+    case kRegDmaControl: mcpx_dsp_dma_settle(d); return d.dma_control;
     case kRegDmaConfig:  return d.dma_config;
     default:             return d.periph[addr & 0x7F];
     }
@@ -355,21 +437,22 @@ inline uint64_t mcpx_dsp_run(McpxDsp& d, uint64_t budget) {
     dsp563xx::Core& c = d.core;
     const uint64_t start = c.cycles;
     dsp563xx::JitShared* const jit = dsp563xx::jit_enabled() ? dsp563xx::jit_attach(c) : nullptr;
+    d.run_end = start + budget;
     while (!c.idle && !c.halted && c.cycles - start < budget) {
-        // Compiled blocks never write peripherals: none starts while the
-        // DMA status counts down per instruction.
-        if (jit && d.dma_busy == 0 && c.pc < dsp563xx::Core::kMaxP && !jit->nojit[c.pc] &&
+        if (jit && c.pc < dsp563xx::Core::kMaxP && !jit->nojit[c.pc] &&
             dsp563xx::jit_run(c, budget - (c.cycles - start)))
             continue;
         dsp563xx::step(c);
-        if (d.dma_busy && --d.dma_busy == 0)
-            d.dma_control = (d.dma_control & ~kDmaRunning) | kDmaStopped;
     }
+    d.run_end = 0;
     return c.cycles - start;
 }
 
-// One audio frame: signal start of frame, wake the program and run it.
+// One audio frame of `budget` cycles: signal start of frame, wake the
+// program and run it.  A program that idled in the frame before spent the
+// rest of that frame idle.
 inline void mcpx_dsp_frame(McpxDsp& d, uint64_t budget) {
+    if (d.core.idle && d.frame_cycles < budget) d.idle_credit += budget - d.frame_cycles;
     d.interrupts |= mcpx_dsp::kIrqStartFrame;
     d.core.idle = false;
     d.frame_cycles = mcpx_dsp_run(d, budget);

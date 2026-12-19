@@ -46,7 +46,8 @@ constexpr uint32_t kMixbuf = 0x1400, kMixbufWords = 0x400;
 constexpr uint32_t kProgramId = 0x584F44;      // X:$0000 once the program runs
 constexpr uint32_t kHostError = 0x000D;        // exception vector the program stopped at
 constexpr uint32_t kCommitRequest = 3, kCommitDone = 4;
-constexpr uint64_t kFrameCycleLimit = 2000000;
+constexpr uint64_t kFrameCycleLimit = 2000000;   // start-up
+constexpr uint64_t kFrameCycles = 400000000ull / 3 * 32 / 48000;
 constexpr uint32_t kScratchBytes = 16u << 20;
 
 // The GP and what is around it: scratch memory (byte offsets, no page
@@ -123,24 +124,31 @@ struct Runner {
         return true;
     }
 
-    // Runs until the program writes the idle bit; its cycles, or -1.
-    int64_t run_until_idle(std::string& err) {
-        McpxDsp& d = gp->d;
-        const uint64_t spent = mcpx_dsp_run(d, kFrameCycleLimit);
-        if (!gp->error.empty()) { err = gp->error; return -1; }
-        if (!d.core.idle) { err = "no idle in the frame's cycle limit (pc $" + std::to_string(d.core.pc) + ")"; return -1; }
-        if (x(kHostError)) { err = "the program stopped at exception vector " + std::to_string(x(kHostError)); return -1; }
-        return (int64_t)spent;
+    bool check(std::string& err) {
+        if (!gp->error.empty()) { err = gp->error; return false; }
+        if (!core().idle) { err = "no idle in the frame (pc $" + std::to_string(core().pc) + ")"; return false; }
+        if (x(kHostError)) { err = "the program stopped at exception vector " + std::to_string(x(kHostError)); return false; }
+        return true;
     }
 
+    // The program's start-up, until it first idles.
+    bool boot(std::string& err) {
+        core().idle = false;
+        gp->d.frame_cycles = mcpx_dsp_run(gp->d, kFrameCycleLimit);
+        return check(err);
+    }
+
+    // A frame of the GP's 88 888 cycles (mcpx_apu.hpp).  Its cost: the
+    // cycles until the program idles and those its DMA list then still
+    // runs, which the next frame waits for: the headroom a console's
+    // search measures.
     bool run_frame(std::string& err) {
         const size_t first = input_frame++ * kMixbufWords;
         for (uint32_t i = 0; i < kMixbufWords; ++i)
             x(kMixbuf + i) = (first + i < input.size() ? input[first + i] : 0) & kMask24;
-        gp->d.interrupts |= mcpx_dsp::kIrqStartFrame;
-        gp->d.core.idle = false;
-        const int64_t c = run_until_idle(err);
-        if (c < 0) return false;
+        mcpx_dsp_frame(gp->d, kFrameCycles);
+        if (!check(err)) return false;
+        const uint64_t c = gp->d.frame_cycles + mcpx_dsp_dma_left(gp->d);
         cycles.push_back((uint64_t)c);
         int32_t words[64];
         for (uint32_t i = 0; i < 64; ++i) words[i] = sx24(x(output + i));
@@ -192,7 +200,7 @@ struct Runner {
             input_frame = 0;
             return true;
         }
-        if (op == "boot") { core().idle = false; return run_until_idle(err) >= 0; }
+        if (op == "boot") return boot(err);
         if (op == "started") {
             if (x(0) == kProgramId) return true;
             err = "no program id after start-up";
@@ -267,9 +275,11 @@ int runner_main(const char* path) {
 //   cycles MEAN              (this model's mean cycles a frame)
 //   console C                (the console's cycles a frame, XODK tests/apu_effects)
 //   end
-// The console's costs are headroom searches to steps of 468.75 cycles
-// (120000 / 256): one search is good to a step, a cost (the difference of
-// two) to two.
+// A case's cycles a frame: until the program idles, plus what its DMA list
+// then still runs (the next frame waits for it): what the console's
+// headroom search measures.  Its costs are such searches to steps of
+// 468.75 cycles (120000 / 256): one search is good to a step, a cost (the
+// difference of two) to two.
 
 struct Case {
     std::string name, script;
@@ -347,6 +357,20 @@ int run_cases(const std::string& program, const std::vector<Case>& cases) {
             ++fail;
         }
         const uint64_t cost = c.name == "bare" ? mean : mean - bare;
+        // Within the console measurement's two steps (one for "bare"), but
+        // for the reverb: 3 400 short, likely the pipeline interlocks this
+        // core does not model (snd_T agu8, acc-store8); chorus and flanger
+        // are 938 short, at the edge.
+        if (c.console) {
+            const uint64_t tolerance = c.name == "bare" ? 469 : 938;
+            const bool within = (cost > c.console ? cost - c.console : c.console - cost) <= tolerance;
+            const bool known = c.name == "reverb";
+            if (within == known) {
+                fprintf(stderr, "FAIL %s: cost %llu, console %llu (+-%llu)%s\n", c.name.c_str(), (unsigned long long)cost,
+                        (unsigned long long)c.console, (unsigned long long)tolerance, known ? ", listed as known" : "");
+                ++fail;
+            }
+        }
         printf("%-12s %6llu cycles a frame, cost %6llu, console %6llu\n", c.name.c_str(), (unsigned long long)mean,
                (unsigned long long)cost, (unsigned long long)c.console);
     }

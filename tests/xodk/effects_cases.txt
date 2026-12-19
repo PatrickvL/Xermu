@@ -20,7 +20,7 @@ case bare
 commit
 frames 1000 seed 1 amp 100000
 expect 286FFAE64388B1A2
-cycles 1629
+cycles 1788
 console 1613
 end
 case surround
@@ -28,7 +28,7 @@ write X $0040 $000002
 commit
 frames 1000 seed 2 amp 100000
 expect 92E368696C992070
-cycles 1724
+cycles 1883
 end
 case reverb
 # reverb: routine 0003A1, 40 parameter words, 832 state words, 0 ring words x 0, 153472 scratch bytes
@@ -246,7 +246,7 @@ write X $0044 $000001
 commit
 frames 1000 seed 3 amp 100000
 expect EA1087B4E2DB0AFE
-cycles 16960
+cycles 24676
 console 26250
 end
 case chorus
@@ -273,7 +273,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 4 amp 100000
 expect B91C5B4E5C7FF806
-cycles 8191
+cycles 8350
 console 7500
 end
 case flanger
@@ -299,7 +299,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 5 amp 100000
 expect BE66509DBA021EA8
-cycles 8191
+cycles 8350
 console 7500
 end
 case compressor
@@ -321,7 +321,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 6 amp 100000
 expect 2C52316446B22A1B
-cycles 2990
+cycles 3149
 console 1406
 end
 case distortion
@@ -344,7 +344,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 7 amp 100000
 expect 3619887664778D0E
-cycles 5785
+cycles 5944
 console 4687
 end
 case echo
@@ -387,7 +387,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 8 amp 100000
 expect 86656F78578D6F18
-cycles 3343
+cycles 4480
 console 2812
 end
 case equalizer
@@ -408,7 +408,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 9 amp 100000
 expect 07D08B55531B9DE2
-cycles 4190
+cycles 4349
 console 2344
 end
 case gargle
@@ -425,7 +425,7 @@ write X $00B2 $000520
 commit
 frames 1000 seed 10 amp 100000
 expect 060E5BA2A4207A22
-cycles 3068
+cycles 3227
 console 1406
 end
 case combination
@@ -699,5 +699,5 @@ write X $0058 $0008C0
 commit
 frames 1000 seed 11 amp 100000
 expect 6C402C3B39E0F0DC
-cycles 25439
+cycles 34133
 end

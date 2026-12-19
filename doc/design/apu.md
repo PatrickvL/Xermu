@@ -64,7 +64,10 @@ The DSP JIT is on by default (`XERMU_DSP_JIT=0` turns it off;
 `XERMU_DSP_JIT_STATS=1` prints block counts when a core goes away).  Each
 core has its own code cache, invalidated per P-memory word written.
 Compiled blocks stop at peripheral accesses (DMA control, interrupt
-register), which the interpreter runs.
+register) and peripheral bit tests, which the interpreter runs.  A
+program that polls such a bit in a one-instruction loop until a DMA list
+ends (`brclr #7,x:$ffffc5,*`, `jclr` alike) has the passes up to the end
+of the list, or of its budget, counted in one step.
 
 DSP cycle counts follow the DSP56300 manual's Table A-1 (T, plus one
 cycle each for pre-update ea modes, a long absolute address and a long
@@ -74,8 +77,15 @@ are stated exactly: +1 for a conditional change of flow not taken, +1 /
 counts its instruction's cycles once per iteration.  Not modelled: the
 data ALU and address-generation interlocks (A.2.3, A.2.4), stack
 extension delays (A.2.5), JMP/RTI to LA (A.2.6.1-2) and interrupt abort.
-A DMA block also adds one cycle per word moved (our own model, not from
-the manual).  Measured per GP frame (HLE, frame 6000): Ultra
+A DMA list takes no cycles from the core (until 2026-12 one cycle per
+word was charged, our own guess): it runs for a time beside the program
+and reports its end of list when that has passed, fitted to the GP's
+polls in Emusyne hardware research (raddad772: snd_G2, snd_G3; within
+14 % of every case): a block out max(145 + 0.59 x bytes, 1.22 x bytes)
+cycles, in max(260 + 0.56 x bytes, 5.54 x words, 4.73 for 16-bit
+items), plus 10 to start; blocks do not overlap.  Time the core idles
+between frames counts, so a list started before the idle is done unless
+it is longer than the idle.  Measured per GP frame (HLE, frame 6000): Ultra
 Bust-A-Move 19 070 -> 22 253 cycles, Halo 12 376 -> 13 294, Galleon
 3 798 -> 4 280; output unchanged (the budget was then 106 700).
 

@@ -915,6 +915,39 @@ static void test_read_back() {
           apu_read(papu::FECTL, 4, apu.get()));
 }
 
+// A program waiting for its DMA list on a self-branching BRCLR: the passes
+// counted at once (mcpx_dsp_run) give the same cycles, instructions and
+// state as running them one by one (step() outside a run counts nothing
+// ahead); also when the run's budget ends inside the wait.
+static void test_dma_poll_ahead() {
+    for (const uint64_t budget : {100000ull, 3000ull}) {
+        std::unique_ptr<McpxDsp> d[2];
+        for (int k = 0; k < 2; ++k) {
+            d[k] = std::make_unique<McpxDsp>();
+            McpxDsp& m = *d[k];
+            mcpx_dsp_init(m, "GP", 0x1800, 0x800, 0x1000);
+            m.scratch_rw = scratch_rw;
+            const uint32_t desc[7] = {mcpx_dsp::kNodeEol, 0x9E2, 1024, 0x200, 0, 0, 0xFFFF};
+            for (uint32_t i = 0; i < 7; ++i) m.core.xmem[0x100 + i] = desc[i];
+            const uint32_t prog[] = {0x08F494, 0x000100,     // movep #$100,x:$ffffd4
+                                     0x08F496, 0x000001,     // movep #1,x:$ffffd6 (start)
+                                     0x0CC507, 0x000000,     // brclr #7,x:$ffffc5,*
+                                     0x08F484, 0x000001,     // movep #1,x:$ffffc4 (idle)
+                                     0x0C0008};              // jmp *
+            for (uint32_t i = 0; i < 9; ++i) load_p(m.core, i, prog[i]);
+        }
+        mcpx_dsp_run(*d[0], budget);
+        Core& b = d[1]->core;
+        while (!b.idle && b.cycles < budget) step(b);
+        const Core& a = d[0]->core;
+        CHECK(a.cycles == b.cycles && a.instructions == b.instructions && a.pc == b.pc && a.idle == b.idle &&
+                  b.instructions > 500,
+              "poll ahead (budget %llu): cycles %llu/%llu instructions %llu/%llu pc %X/%X", (unsigned long long)budget,
+              (unsigned long long)a.cycles, (unsigned long long)b.cycles, (unsigned long long)a.instructions,
+              (unsigned long long)b.instructions, a.pc, b.pc);
+    }
+}
+
 static void test_glue() {
     auto d = std::make_unique<McpxDsp>();
     mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
@@ -933,8 +966,32 @@ static void test_glue() {
     mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
     CHECK(d->core.xmem[0x200] == 0xAA1111 && d->core.xmem[0x203] == 0xAA4444,
           "dma read X:200=%06X X:203=%06X", d->core.xmem[0x200], d->core.xmem[0x203]);
+    // The data moved at the start; the list runs for its time (snd_G3: a
+    // block of 4 words in takes about 270 cycles), then reports its end.
+    const uint64_t done = mcpx_dsp::kDmaStartCycles + mcpx_dsp::dma_block_cycles(false, 4, 4);
+    CHECK(done == 10 + 269, "4 words in: %llu cycles", (unsigned long long)done);
+    d->core.cycles += done - 1;
+    CHECK(!(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegIrq) & mcpx_dsp::kIrqDmaEol) &&
+              (mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaControl) & mcpx_dsp::kDmaRunning),
+          "dma running, no end of list yet");
+    d->core.cycles += 1;
     CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegIrq) & mcpx_dsp::kIrqDmaEol, "dma eol flag");
-    CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaControl) & mcpx_dsp::kDmaRunning, "dma running");
+    CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaControl) & mcpx_dsp::kDmaStopped, "dma stopped");
+    // Time the core idled between frames counts: a list started before the
+    // idle is done when the next frame starts.
+    {
+        const uint32_t ldesc[7] = {mcpx_dsp::kNodeEol, 0x9E2, 1024, 0x200, 0x10, 0, 0xFFFF};
+        for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = ldesc[i];
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegIrq, mcpx_dsp::kIrqDmaEol);
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
+        CHECK(mcpx_dsp_dma_left(*d) == 10 + 4992, "1024 words out: %llu cycles", (unsigned long long)mcpx_dsp_dma_left(*d));
+        d->core.idle = true;
+        d->frame_cycles = 1000;
+        d->idle_credit += 88888 - d->frame_cycles;   // as mcpx_dsp_frame credits it
+        CHECK(mcpx_dsp_dma_left(*d) == 0 && (mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegIrq) & mcpx_dsp::kIrqDmaEol),
+              "the list ran on while the core idled");
+    }
 
     d->core.xmem[0x101] = 0x9E2;    // direction: DSP -> scratch
     d->core.xmem[0x104] = 0x40;
@@ -1753,6 +1810,7 @@ int main() {
     test_addressing();
     test_mixbuf_alias();
     test_glue();
+    test_dma_poll_ahead();
     test_read_back();
     test_run_from_reset();
     test_ep_bootstrap();
