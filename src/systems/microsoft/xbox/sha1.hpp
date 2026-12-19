@@ -81,7 +81,7 @@ inline void hmac_sha1(const uint8_t* key, size_t key_len,
         SHA1_CTX tmp; sha1_init(&tmp);
         sha1_update(&tmp, key, key_len);
         sha1_final(&tmp, k_pad);
-    } else {
+    } else if (key_len) {
         memcpy(k_pad, key, key_len);
     }
     // ipad

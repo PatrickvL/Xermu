@@ -160,6 +160,7 @@ inline bool hle_fault_in(Executor& exec, uint32_t va, uint32_t len, bool write) 
     }
 }
 inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
+    if (!len) return gok(exec, va, 0);
     if (uint8_t* p = gpage(exec, va, len)) { memcpy(dst, p, len); return true; }
     if (!gok(exec, va, len)) return false;
     auto* d = static_cast<uint8_t*>(dst);
@@ -167,6 +168,7 @@ inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
     return true;
 }
 inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
+    if (!len) return gok(exec, va, 0);
     if (uint8_t* p = gpage(exec, va, len)) {
         exec.prepare_host_write(uint32_t(p - exec.phys), len);
         memcpy(p, src, len);
@@ -2758,9 +2760,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             break;
         }
         case 13: h->delete_on_close = mem.rd8(info) != 0; break; // FileDispositionInformation
-        case 14: if (uint64_t p; mem.read(info, &p, 8)) h->pos = p; break;
+        case 14: { if (uint64_t p; mem.read(info, &p, 8)) h->pos = p; } break;
         case 19: break;                                                  // FileAllocationInformation
-        case 20: if (uint64_t e; mem.read(info, &e, 8)) status = fs.set_end_of_file(*h, e); break;
+        case 20: { if (uint64_t e; mem.read(info, &e, 8)) status = fs.set_end_of_file(*h, e); } break;
         default:
             xlog::print(xlog::Level::warning, "[hle] NtSetInformationFile: class %u ignored\n", cls);
             break;
@@ -4151,7 +4153,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         mem.wr32(buf, uint32_t(leaf.size()) | uint32_t(leaf.size() + 1) << 16);
         mem.wr32(buf + 4, buf + 12);
         mem.wr32(buf + 8, tag);
-        mem.write(buf + 12, leaf.c_str(), leaf.size() + 1);
+        mem.write(buf + 12, leaf.c_str(), uint32_t(leaf.size() + 1));
         if (mem.ok(ctx_ptr, 4)) mem.wr32(ctx_ptr, index + 1);
         if (arg(5)) mem.wr32(arg(5), need);
         return finish(0, 6);
