@@ -463,6 +463,7 @@ struct Nv2aVkRenderer {
     // armed they stay (Auto never leaves the CPU pusher after deciding on
     // it; a RAM change that restarts the measurement keeps them).
     static constexpr uint32_t MAX_STATE_SLOTS = Nv2aStateSlots::MAX;
+    static_assert(Nv2aTexCache::MAX_SLOTS >= MAX_STATE_SLOTS, "a texture cache table per state slot");
     uint32_t         state_slots    = 1;               // (slots in use)
     uint32_t         state_slots_max = 3;              // (init(): XERMU_VK_STATE_SLOTS)
     bool             state_slots_tried = false;        // arm_state_slots() ran

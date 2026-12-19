@@ -893,7 +893,7 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys, uint32_t slot_cou
     if (!want) bytes = 64;
     bytes &= ~uint64_t(63);
     // One table per state slot (see set_slot()), at storage buffer offsets.
-    slots = want ? std::clamp(slot_count, 1u, 4u) : 1u;
+    slots = want ? std::clamp(slot_count, 1u, MAX_SLOTS) : 1u;
     {
         const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 256);
         table_stride = slots > 1 ? uint32_t(((VkDeviceSize(TABLE_DWORDS) * 4 + align - 1) / align * align) / 4) : 0;
@@ -910,7 +910,7 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys, uint32_t slot_cou
     cur_slot = 0;
     std::memset(table, 0, size_t(table_bytes));
     if (slots > 1) rec_shadow.assign(size_t(MAX_RECORDS) * REC_DWORDS, 0);
-    for (uint32_t i = 0; i < 4; ++i) rec_stale[i].assign(i < slots ? MAX_RECORDS / 64 : 0, 0);
+    for (uint32_t i = 0; i < MAX_SLOTS; ++i) rec_stale[i].assign(i < slots ? MAX_RECORDS / 64 : 0, 0);
     const VkBufferUsageFlags arena_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (!make_buffer_usage(dev, phys, bytes, arena_usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem)) {
@@ -992,7 +992,7 @@ void Nv2aTexCache::reset() {
 // records move to rec_shadow, and the old table goes.  On failure nothing
 // changes.  The renderer rewrites the sets' binding 6.
 bool Nv2aTexCache::set_slots(uint32_t n) {
-    n = std::clamp(n, 1u, 4u);
+    n = std::clamp(n, 1u, MAX_SLOTS);
     if (n <= slots || !table_base || slots != 1 || !enabled) return n <= slots;
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(phys_, &props);
@@ -1013,7 +1013,7 @@ bool Nv2aTexCache::set_slots(uint32_t n) {
     std::memset(nt, 0, size_t(stride) * 4 * n);
     for (uint32_t s = 0; s < n; ++s) std::memcpy(nt + size_t(s) * stride, table_base, size_t(TABLE_DWORDS) * 4);
     rec_shadow.assign(table_base + REC_DW, table_base + REC_DW + size_t(MAX_RECORDS) * REC_DWORDS);
-    for (uint32_t i = 0; i < 4; ++i) rec_stale[i].assign(i < n ? MAX_RECORDS / 64 : 0, 0);
+    for (uint32_t i = 0; i < MAX_SLOTS; ++i) rec_stale[i].assign(i < n ? MAX_RECORDS / 64 : 0, 0);
     vkUnmapMemory(dev_, table_mem);
     vkDestroyBuffer(dev_, table_buf, nullptr);
     vkFreeMemory(dev_, table_mem, nullptr);
