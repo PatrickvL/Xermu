@@ -381,7 +381,7 @@ int main() {
 
     // Viewport state
     CHECK(pgraph.reg_float(NV097_SET_VIEWPORT_OFFSET)     == 320.0f, "vp_offset_x == 320");
-    CHECK(pgraph.reg_float(NV097_SET_VIEWPORT_OFFSET + 4)  == 240.0f, "vp_offset_y == 240");
+    CHECK(pgraph.reg_float(NV097_SET_VIEWPORT_OFFSET_Y) == 240.0f, "vp_offset_y == 240");
     CHECK(pgraph.reg_float(NV097_SET_VIEWPORT_SCALE)       == 320.0f, "vp_scale_x == 320");
     CHECK(pgraph.reg_float(NV097_SET_VIEWPORT_SCALE + 4)   == -240.0f, "vp_scale_y == -240");
     CHECK(pgraph.reg(NV097_SET_SHADE_MODE)  == 0x1D01, "shade_mode == SMOOTH");

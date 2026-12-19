@@ -299,8 +299,8 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
                         pg[NV097_SET_SPECULAR_ENABLE / 4], pg[NV097_SET_FOG_ENABLE / 4],
                         pg[NV097_SET_TRANSFORM_EXECUTION_MODE / 4],
                         pg[NV097_SET_SHADER_STAGE_PROGRAM / 4], f(NV097_SET_VIEWPORT_SCALE),
-                        f(NV097_SET_VIEWPORT_SCALE + 4), f(NV097_SET_VIEWPORT_SCALE + 8), f(NV097_SET_VIEWPORT_OFFSET),
-                        f(NV097_SET_VIEWPORT_OFFSET + 4), f(NV097_SET_VIEWPORT_OFFSET + 8), f(NV097_SET_CLIP_MIN),
+                        f(NV097_SET_VIEWPORT_SCALE_Y), f(NV097_SET_VIEWPORT_SCALE_Z), f(NV097_SET_VIEWPORT_OFFSET),
+                        f(NV097_SET_VIEWPORT_OFFSET_Y), f(NV097_SET_VIEWPORT_OFFSET_Z), f(NV097_SET_CLIP_MIN),
                         f(NV097_SET_CLIP_MAX));
             // Texture stages: offset, format, CONTROL0, filter (NV097_TEX()).
             for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)

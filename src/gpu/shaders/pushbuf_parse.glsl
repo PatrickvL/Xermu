@@ -761,7 +761,7 @@ CONST_ARRAY(uvec4, DRAW_COPY, DRAW_COPY_RUNS)
     uvec4(DRAW_COPY_EXT | EXT_CONTROL0, NV097_SET_CONTROL0, 1u, 4u),
     uvec4(DRAW_COPY_EXT | EXT_SPEC_FOG_FACTOR, NV097_SET_SPECULAR_FOG_FACTOR, 2u, 4u),
     uvec4(DRAW_COPY_EXT | EXT_CLIP_PLANE_MODE, NV097_SET_SHADER_CLIP_PLANE_MODE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, NV097_SET_TEXTURE_SET_BUMP_ENV_MAT + 64u, 18u, 4u),  // (see draw_copy_source)
+    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, NV097_TEX(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT, 1u), 18u, 4u),  // (see draw_copy_source)
     uvec4(DRAW_COPY_EXT | EXT_DOT_MAPPING, NV097_SET_DOT_RGBMAPPING, 2u, 4u) CONST_ARRAY_END;   // dot mapping, stage input
 CONST uint DRAW_COPY_N = 178u;   // (the sum of the counts)
 
@@ -788,8 +788,8 @@ CONST uint DRAW_COPY_TAIL = 4u;
 CONST_ARRAY(uvec2, DRAW_COPY_TAIL_E, DRAW_COPY_TAIL)
     uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC),
     uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR + 4u),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR + 8u) CONST_ARRAY_END;
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR_Y),
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR_Z) CONST_ARRAY_END;
 
 // ===================== 2D objects ==========================================
 // The NV04-style 2D classes beside Kelvin: surfaces 2D (0x42 / 0x62: the
@@ -1743,7 +1743,7 @@ void eval_transition_curve(uint kind) {
 // with it on Intel's driver): it flags the patch, and the renderer moves
 // to the CPU parser (Nv2aVkRenderer::choose_pusher()).
 bool evaluator_method(uint method, uint d) {
-    if (method < NV097_SET_BEGIN_PATCH0 || method >= NV097_SET_CURVE_COEFFICIENTS + 16u) return false;
+    if (method < NV097_SET_BEGIN_PATCH0 || method >= NV097_SET_CURVE_COEFFICIENTS_END) return false;
     pg_write(method, d);
 #ifndef NV2A_CPP
     gpu.data[CTL_EVAL + 3u] = 1u;
@@ -1779,7 +1779,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     // A depth function outside NEVER..ALWAYS is ignored: the old one stays.
     if (method == NV097_SET_DEPTH_FUNC && (d < NV097_SET_DEPTH_FUNC_V_NEVER || d > NV097_SET_DEPTH_FUNC_V_ALWAYS)) return;
     // Window clip rectangles: writing rectangle i sets rectangles i..7.
-    if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL + 32u) {
+    if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL_END) {
         uint first = method & ~0x1Fu;
         for (uint m = method; m < first + 32u; m += 4u) {
             if (pg_read(m) != d) vstate_regs_dirty = true;
@@ -1788,7 +1788,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         return;
     }
     // Vertex program / constant upload windows.
-    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM_END) {
         if (vs_program_write_pos < 136u * 4u) {
             if (gpu.data[VS_PROGRAM_DW + vs_program_write_pos] != d) vprog_dirty = true;
             gpu.data[VS_PROGRAM_DW + vs_program_write_pos] = d;
@@ -1797,7 +1797,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         vs_program_write_pos++;
         return;
     }
-    if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT + 128u) {
+    if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT_END) {
         vstate_consts_dirty = true;
         if (vs_const_write_pos < 192u * 4u) {
             s_set(S_CONST + vs_const_write_pos, d);
@@ -1808,7 +1808,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     // Current vertex attribute values.  Inside BEGIN/END, completing
     // attribute 0 (the position) emits an immediate-mode vertex.
-    if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB + 64u) {
+    if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB_END) {
         uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
         imm_attr_touch(a);
         vstate_regs_dirty = true;
@@ -2134,7 +2134,7 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // load the same program again at each SetVertexShader.  PROGRAM_SAME
     // false (XERMU_PROGRAM_SAME=0): every upload word ends the batch, as
     // before the versions (S0: an equal word counted as BE_PROGRAM_SAME).
-    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM_END) {
         bool same = vs_program_write_pos >= 136u * 4u || gpu.data[VS_PROGRAM_DW + vs_program_write_pos] == d;
         // (Carried outputs pending: resolved at the dispatch's end with the
         // versions that wrote them, as at a batch end before the versions.)

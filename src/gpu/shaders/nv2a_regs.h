@@ -235,6 +235,7 @@
 #define NV097_SET_WINDOW_CLIP_VERTICAL                 0x02E0u   // [8]
 #define NV097_SET_WINDOW_CLIP_VERTICAL_YMIN            11:0
 #define NV097_SET_WINDOW_CLIP_VERTICAL_YMAX            27:16
+#define NV097_SET_WINDOW_CLIP_VERTICAL_END             0x0300u   // after the 8 vertical bounds
 #define NV097_SET_ALPHA_TEST_ENABLE                    0x0300u
 #define NV097_SET_BLEND_ENABLE                         0x0304u
 #define NV097_SET_CULL_FACE_ENABLE                     0x0308u
@@ -347,7 +348,14 @@
 #define NV097_SET_PROVOKING_VERTEX                     0x09FCu
 #define NV097_SET_SCENE_AMBIENT_COLOR                  0x0A10u
 #define NV097_SET_VIEWPORT_OFFSET                      0x0A20u
+#define NV097_SET_VIEWPORT_OFFSET_Y                    0x0A24u
+#define NV097_SET_VIEWPORT_OFFSET_Z                    0x0A28u
 #define NV097_SET_POINT_PARAMS                         0x0A30u
+#define NV097_SET_POINT_PARAMS_SCALE_B                 0x0A34u   // distance factor (the base is the constant A)
+#define NV097_SET_POINT_PARAMS_SCALE_C                 0x0A38u   // squared distance factor
+#define NV097_SET_POINT_PARAMS_SIZE_RANGE              0x0A3Cu   // maximum - minimum size
+#define NV097_SET_POINT_PARAMS_SIZE_BIAS               0x0A48u   // added to the attenuation
+#define NV097_SET_POINT_PARAMS_MIN_SIZE                0x0A4Cu
 #define NV097_SET_EYE_POSITION                         0x0A50u
 #define NV097_SET_COMBINER_FACTOR0                     0x0A60u
 #define NV097_SET_COMBINER_FACTOR1                     0x0A80u
@@ -363,8 +371,12 @@
 #define NV097_SET_COMBINER_ICW_MAP                     7:5
 #define NV097_SET_COLOR_KEY_COLOR                      0x0AE0u   // + 4 * stage
 #define NV097_SET_VIEWPORT_SCALE                       0x0AF0u
+#define NV097_SET_VIEWPORT_SCALE_Y                     0x0AF4u
+#define NV097_SET_VIEWPORT_SCALE_Z                     0x0AF8u
 #define NV097_SET_TRANSFORM_PROGRAM                    0x0B00u   // 32-dword upload window
+#define NV097_SET_TRANSFORM_PROGRAM_END                0x0B80u
 #define NV097_SET_TRANSFORM_CONSTANT                   0x0B80u   // 32-dword upload window
+#define NV097_SET_TRANSFORM_CONSTANT_END               0x0C00u
 #define NV097_SET_BACK_LIGHT                           0x0C00u
 #define NV097_SET_LIGHT                                0x1000u
 #define NV097_SET_LIGHT_SPOT_DIRECTION                 0x104Cu   // + NV097_LIGHT_STRIDE * light
@@ -448,9 +460,12 @@
 #define NV097_DRAW_ARRAYS_COUNT                        31:24   // count - 1
 #define NV097_INLINE_ARRAY                             0x1818u
 #define NV097_SET_EYE_VECTOR                           0x181Cu
+#define NV097_SET_EYE_VECTOR_Y                         0x1820u
+#define NV097_SET_EYE_VECTOR_Z                         0x1824u
 #define NV097_SET_VERTEX_DATA2F_M                      0x1880u
 #define NV097_SET_VERTEX_DATA2S                        0x1900u
 #define NV097_SET_VERTEX_DATA4UB                       0x1940u
+#define NV097_SET_VERTEX_DATA4UB_END                   0x1980u   // after the 16 attributes
 #define NV097_SET_VERTEX_DATA4S_M                      0x1980u
 #define NV097_SET_VERTEX_DATA4F_M                      0x1A00u
 #define NV097_SET_TEXTURE_OFFSET                       0x1B00u
@@ -517,6 +532,7 @@
 #define NV097_SET_BEGIN_END_SWATCH                     0x1DF4u
 #define NV097_SET_BEGIN_END_CURVE                      0x1DF8u
 #define NV097_SET_CURVE_COEFFICIENTS                   0x1E00u
+#define NV097_SET_CURVE_COEFFICIENTS_END               0x1E10u
 #define NV097_SET_BEGIN_TRANSITION0                    0x1E10u
 #define NV097_SET_BEGIN_TRANSITION1                    0x1E14u
 #define NV097_SET_BEGIN_TRANSITION2                    0x1E18u
@@ -558,6 +574,8 @@
 #define NV097_LIGHTS                                 8u
 #define NV097_LIGHT_STRIDE                           0x80u
 #define NV097_LIGHT_N(m, n)                          ((m) + NV097_LIGHT_STRIDE * (n))     // method m of light n
+#define NV097_WINDOW_CLIP_H(i)                       (NV097_SET_WINDOW_CLIP_HORIZONTAL + 4u * (i))   // rectangle i
+#define NV097_WINDOW_CLIP_V(i)                       (NV097_SET_WINDOW_CLIP_VERTICAL + 4u * (i))
 #define NV097_BACK_LIGHT_STRIDE                      0x40u
 #define NV097_BACK_LIGHT_N(m, n)                     ((m) + NV097_BACK_LIGHT_STRIDE * (n))   // back light n's colours
 #define NV097_VERTEX_ATTRIBUTES                      16u

@@ -98,7 +98,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (!clip) {
         clip = true;
         for (uint32_t i = 0; i < 8 && clip; ++i) {
-            const uint32_t h = reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * i), v = reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * i);
+            const uint32_t h = reg(NV097_WINDOW_CLIP_H(i)), v = reg(NV097_WINDOW_CLIP_V(i));
             const uint32_t h0 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN), h1 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
             const uint32_t v0 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMIN), v1 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMAX);
             if ((h0 ^ h1) == 0xFFFu && (h0 == 0 || h1 == 0) && (v0 ^ v1) == 0xFFFu && (v0 == 0 || v1 == 0)) clip = false;

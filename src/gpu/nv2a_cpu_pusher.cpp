@@ -301,7 +301,7 @@ struct Parser {
         if (m == NV_SET_REFERENCE || m == NV_NOTIFY) return PC_SIDE;
         if (!kelvin) return PC_DECODE;
         if (m == NV097_GET_REPORT || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE || m == NV097_FLIP_STALL) return PC_SIDE;
-        if ((m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
+        if ((m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT_END) ||
             (m >= NV097_SET_VERTEX3F && m < NV097_SET_WEIGHT2F) || (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET))
             return PC_PAYLOAD;
         return PC_DECODE;

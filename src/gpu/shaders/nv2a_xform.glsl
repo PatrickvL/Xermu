@@ -503,11 +503,11 @@ float point_size(bool program) {
         // (hardware, Point_params Detailed_FF: the host's square roots draw
         // some points a pixel off).
         float r2 = hw_dot3(XYZ(g_eye_pos), XYZ(g_eye_pos)), d = hw_mul1(r2, hw_rsq1(r2));
-        float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS + 4u);
-        float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
-        float range = pg_float(NV097_SET_POINT_PARAMS + 12u);
-        float min_size = pg_float(NV097_SET_POINT_PARAMS + 28u);
-        size = hw_add1(hw_rsq1(hw_sum(vec4(a, hw_mul1(b, d), hw_mul1(c, r2), 0.0f))), pg_float(NV097_SET_POINT_PARAMS + 24u));
+        float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS_SCALE_B);
+        float c = pg_float(NV097_SET_POINT_PARAMS_SCALE_C);
+        float range = pg_float(NV097_SET_POINT_PARAMS_SIZE_RANGE);
+        float min_size = pg_float(NV097_SET_POINT_PARAMS_MIN_SIZE);
+        size = hw_add1(hw_rsq1(hw_sum(vec4(a, hw_mul1(b, d), hw_mul1(c, r2), 0.0f))), pg_float(NV097_SET_POINT_PARAMS_SIZE_BIAS));
         size = hw_mad1(ceil(size * 128.0f) / 128.0f - 1.0f / 128.0f, range, min_size);
         size = bits_isnan(size) ? min_size : clamp(size, min_size, min_size + range);
         size = min(size + (range != 0.0f ? sixteenth : 0.0f), 63.9375f);
