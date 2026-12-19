@@ -12,7 +12,8 @@
 //   MC_FAST and above     the fast path: the method only stores its register
 //                         (versioned from MC_VERSIONED on), or extends the
 //                         pending DRAW_ARRAYS range; MC_CHECKED[_VERSIONED]
-//                         (vertex formats, combiner inputs) and MC_DEPTH_FUNC have
+//                         (vertex formats, combiner inputs, texture offsets and
+//                         pitches) and MC_DEPTH_FUNC have
 //                         their value checked first (a method error,
 //                         nv2a_method_error.glsl; an invalid depth function
 //                         is ignored).
@@ -139,8 +140,8 @@ CONST_ARRAY(uint, NV_METHOD_CODE, 512)
     0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, // 0x1980
     0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, // 0x1A00
     0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, 0x20202020u, // 0x1A80
-    0x22222222u, 0x22222222u, 0x22222522u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222522u, 0x22222222u, // 0x1B00
-    0x22222222u, 0x22222222u, 0x22222522u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222522u, 0x22222222u, // 0x1B80
+    0x22222223u, 0x22222223u, 0x22222522u, 0x22222222u, 0x22222223u, 0x22222223u, 0x22222522u, 0x22222222u, // 0x1B00
+    0x22222223u, 0x22222223u, 0x22222522u, 0x22222222u, 0x22222223u, 0x22222223u, 0x22222522u, 0x22222222u, // 0x1B80
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, // 0x1C00
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, // 0x1C80
     0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x22222222u, 0x20222222u, 0x25252220u, // 0x1D00

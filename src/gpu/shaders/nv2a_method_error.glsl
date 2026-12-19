@@ -16,6 +16,13 @@
 //   - A register combiner input naming a register that does not exist there
 //     (Emusyne hardware research, raddad772: px_c8; NSOURCE DATA_ERROR read
 //     on a console).
+//   - A texture offset only 64-byte aligned, and a texture pitch that is
+//     not a multiple of 64 bytes (XODK, MIT, results recorded on a 1.6
+//     console: "NV097_SET_TEXTURE_OFFSET \"invalid data\" for 0x...240 on a
+//     1.6", src/graphics/gpu/memory.cpp; "a 4-byte pitch is \"invalid data\"
+//     on a 1.6", src/engines/sdl3/render/sdl_render_nv2a.cpp, which also
+//     says the pitch of a swizzled texture is refused alike).  The surface
+//     pitch is not checked: no recorded result.
 // NSOURCE bits as nouveau names them (nvkm/engine/gr/regs.h,
 // NV03_PGRAPH_NSOURCE_*; nv20.c's interrupt handler decodes them with
 // nv04_gr_nsource).  DATA_ERROR for the refused value: envytools' hardware
@@ -61,10 +68,21 @@ NV2A_MERR_FN uint nv_combiner_input_error(uint m, uint d) {
     return 0u;
 }
 
+// The NSOURCE a texture offset or pitch raises (0: none): offsets 128-byte
+// aligned, pitches multiples of 64 bytes.
+NV2A_MERR_FN uint nv_alignment_error(uint m, uint d) {
+    uint k = (m - NV097_SET_TEXTURE_OFFSET) & (NV097_TEXTURE_STRIDE - 1u);   // (a texture stage's method)
+    uint bad = k == 0u ? d % 128u :
+               k == NV097_SET_TEXTURE_CONTROL1 - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH) % 64u : 0u;
+    return bad != 0u ? nv_nsource_data_error() : 0u;
+}
+
 // The NSOURCE a Kelvin method value raises (0: none): the methods of
 // nv2a_method_code.glsl's MC_CHECKED.
 NV2A_MERR_FN uint nv_method_value_error(uint m, uint d) {
-    return m - 0x1760u < 64u ? nv_vertex_format_error(d) : nv_combiner_input_error(m, d);
+    return m - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u ? nv_vertex_format_error(d) :
+           m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES ? nv_alignment_error(m, d) :
+           nv_combiner_input_error(m, d);
 }
 
 // The NSOURCE an NV09F SIZE (the blit's launch) raises with operation `op`
