@@ -1322,6 +1322,84 @@ static void test_virtual_memory(Kernel& k) {
     CHECK(free_vm(r, 0x3000, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
 }
 
+// Kernel calls on structures, strings and buffers that run from the page at
+// `v` into the next, `edge`, whose RAM is not adjacent: each part is read
+// from and written to its own page.
+static void test_page_crossing(Kernel& k, uint32_t edge) {
+    printf("=== Kernel calls across scattered pages ===\n");
+    auto put = [&](uint32_t va, const void* p, uint32_t n) { CHECK(k.exec.write_guest_block(va, n, p)); };
+    auto put32 = [&](uint32_t va, uint32_t v) { put(va, &v, 4); };
+    auto get = [&](uint32_t va, uint32_t n) {
+        std::string s(n, '\0');
+        CHECK(k.exec.read_guest_block(va, n, s.data()));
+        return s;
+    };
+    auto get32 = [&](uint32_t va) { uint32_t v = 0; CHECK(k.exec.read_guest_block(va, 4, &v)); return v; };
+    // NtCreateFile: the name, its OBJECT_STRING, the OBJECT_ATTRIBUTES across
+    // the edge in turn (the others in the first page).
+    const char name[] = "\\Device\\CdRom0\\file.bin";
+    const uint32_t len = sizeof name - 1, out = SCRATCH + 0x700, iosb = SCRATCH + 0x708;
+    auto open = [&](uint32_t buf, uint32_t str, uint32_t oa) {
+        put(buf, name, len);
+        put32(str, len | (len + 1) << 16); put32(str + 4, buf);
+        put32(oa, 0); put32(oa + 4, str); put32(oa + 8, 0x40);
+        CHECK(k.call(ORD_NtCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0}) == X_STATUS_SUCCESS);
+        return k.rd32(out);
+    };
+    CHECK(k.call(ORD_NtClose, {open(edge - 10, edge - 0x100, edge - 0x80)}) == X_STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {open(edge - 0x100, edge - 6, edge - 0x80)}) == X_STATUS_SUCCESS);
+    const uint32_t h = open(edge - 0x100, edge - 0x80, edge - 4);
+    // NtReadFile: the offset, then the data buffer across the edge.
+    const uint32_t off = edge - 4, data = edge - 3, flat = SCRATCH + 0x710;
+    put32(off, 1); put32(off + 4, 0);
+    CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, flat, 4, off}) == X_STATUS_SUCCESS);
+    CHECK(memcmp(k.mem + flat, "1234", 4) == 0);
+    k.wr32(flat, 2); k.wr32(flat + 4, 0);
+    CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, data, 8, flat}) == X_STATUS_SUCCESS);
+    CHECK(get(data, 8) == "23456789" && k.rd32(iosb + 4) == 8);
+    // FileNameInformation: the length before the edge, the name after it.
+    const uint32_t info = edge - 6;
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 9}) == X_STATUS_SUCCESS);
+    CHECK(get32(info) == 9 && get(info + 4, 9) == "\\file.bin");
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
+    // RtlMoveMemory (overlapping, both ways), RtlFillMemory, RtlZeroMemory.
+    std::string ref(64, '\0');
+    for (int i = 0; i < 64; ++i) ref[i] = char('A' + i % 26);
+    const uint32_t base = edge - 32;
+    put(base, ref.data(), 64);
+    k.call(ORD_RtlMoveMemory, {base + 5, base, 40});
+    memmove(&ref[5], &ref[0], 40);
+    CHECK(get(base, 64) == ref);
+    k.call(ORD_RtlMoveMemory, {base, base + 7, 50});
+    memmove(&ref[0], &ref[7], 50);
+    CHECK(get(base, 64) == ref);
+    k.call(ORD_RtlFillMemory, {edge - 5, 10, 0x5A});
+    k.call(ORD_RtlZeroMemory, {edge + 3, 2});
+    CHECK(get(edge - 6, 12) == ref.substr(26, 1) + std::string(8, 'Z') + std::string(2, '\0') + ref.substr(37, 1));
+    // KeInitializeDpc: Type before the edge, routine and context after.
+    const uint32_t dpc = edge - 0xE;
+    k.call(ORD_KeInitializeDpc, {dpc, 0x00012000u, 0x55u});
+    CHECK((get32(dpc) & 0xFFFFFF) == 19 && get32(dpc + 0xC) == 0x00012000u && get32(dpc + 0x10) == 0x55u);
+    // KeInitializeTimerEx: the header before the edge, DueTime and Period after.
+    const uint32_t timer = edge - 0xC;
+    put(timer, std::string(0x28, '\xFF').data(), 0x28);
+    k.call(ORD_KeInitializeTimerEx, {timer, 1});
+    CHECK((get32(timer) & 0xFFFF00FFu) == 0x000A0009u && get32(timer + 4) == 0);   // Absolute stays
+    CHECK(get32(timer + 8) == timer + 8 && get32(timer + 12) == timer + 8);
+    CHECK(get32(timer + 0x10) == 0 && get32(timer + 0x14) == 0 && get32(timer + 0x24) == 0);
+    // An SHA context, then a digest across the edge: SHA-1("abc").
+    const uint32_t msg = SCRATCH + 0x780, flat_dig = SCRATCH + 0x790, flat_ctx = SCRATCH + 0x800;
+    memcpy(k.mem + msg, "abc", 3);
+    static const uint8_t abc[20] = {0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e,
+                                    0x25, 0x71, 0x78, 0x50, 0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d};
+    for (const auto& [ctx, dig] : {std::pair{edge - 0x40, flat_dig}, std::pair{flat_ctx, edge - 10}}) {
+        k.call(ORD_XcSHAInit, {ctx});
+        k.call(ORD_XcSHAUpdate, {ctx, msg, 3});
+        k.call(ORD_XcSHAFinal, {ctx, dig});
+        CHECK(get(dig, 20) == std::string(reinterpret_cast<const char*>(abc), 20));
+    }
+}
+
 // Page-mapped user memory (XbeHeap::vm_paged): reservations take VA only,
 // commits take 64 KB clusters while there are any, else scattered 4 KB pages.
 static void test_paged_virtual_memory(Kernel& k) {
@@ -1412,6 +1490,7 @@ static void test_paged_virtual_memory(Kernel& k) {
         memcpy(d2, k.mem + dig, 20);
         CHECK(memcmp(d1, d2, 20) == 0);
     }
+    test_page_crossing(k, v + 0x1000);
     // Out of RAM: the commit fails and leaves nothing committed.
     CHECK(alloc_vm(v + 0x2000, 0x1000, COMMIT) == 0xC0000017u && query(v + 0x2000) == RESERVE);
     // Release: the pages go back to the allocator, the VA is free.

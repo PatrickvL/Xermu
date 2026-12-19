@@ -69,12 +69,10 @@ constexpr uint8_t  X_IRP_MJ_READ = 0x02, X_IRP_MJ_WRITE = 0x03, X_IRP_MJ_FLUSH_B
 inline uint32_t io_rd32(Executor& exec, uint32_t va) { return guest_mem(exec).rd32(va); }
 inline void io_wr32(Executor& exec, uint32_t va, uint32_t v) { GuestMem m = guest_mem(exec); m.wr32(va, v); }
 inline uint8_t io_rd8(Executor& exec, uint32_t va) {
-    GuestMem m = guest_mem(exec);
-    return m.ok(va, 1) ? *m.ptr(va) : 0;
+    return guest_mem(exec).rd8(va);
 }
 inline void io_wr8(Executor& exec, uint32_t va, uint8_t v) {
-    GuestMem m = guest_mem(exec);
-    if (m.ok(va, 1)) *m.ptr(va) = v;
+    guest_mem(exec).wr8(va, v);
 }
 
 // ---- KDEVICE_QUEUE (DEVICE_OBJECT.DeviceQueue) ----------------------------

@@ -114,14 +114,15 @@ inline bool xc_verify_pkcs1(const GuestMem& mem, uint32_t sig_p, uint32_t key_p,
         data_len >= bits / 8 || !mem.ok(key_p + 20, n * 4))
         return false;
     std::vector<uint32_t> mod(n), sig(n), e(n, 0), out(n);
-    memcpy(mod.data(), mem.ptr(key_p + 20), n * 4);
+    mem.read(key_p + 20, mod.data(), n * 4);
     if (zero_modulus_ok && std::all_of(mod.begin(), mod.end(), [](uint32_t v) { return v == 0; })) return true;
     if (!mem.ok(sig_p, n * 4)) return false;
-    memcpy(sig.data(), mem.ptr(sig_p), n * 4);
+    mem.read(sig_p, sig.data(), n * 4);
     e[0] = mem.rd32(key_p + 16);
     if (!xc_bn::modexp(out.data(), sig.data(), e.data(), mod.data(), n)) return false;
     const uint8_t* m = reinterpret_cast<const uint8_t*>(out.data());
-    const uint8_t* digest = mem.ptr(digest_p);
+    uint8_t digest[20];
+    mem.read(digest_p, digest, 20);
     for (uint32_t i = 0; i < 20; ++i)
         if (m[i] != digest[19 - i]) return false;
     // DER DigestInfo prefixes for SHA-1 (with and without the NULL
@@ -150,15 +151,15 @@ inline HleStr hle_read_str(const GuestMem& m, uint32_t p) {
 }
 inline void hle_set_str(GuestMem& m, uint32_t p, uint16_t len, uint16_t max, uint32_t buf) {
     if (!m.ok(p, 8)) return;
-    memcpy(m.ptr(p), &len, 2); memcpy(m.ptr(p + 2), &max, 2); m.wr32(p + 4, buf);
+    m.wr16(p, len); m.wr16(p + 2, max); m.wr32(p + 4, buf);
 }
 inline void hle_set_str_len(GuestMem& m, uint32_t p, uint16_t len) {
-    if (m.ok(p, 2)) memcpy(m.ptr(p), &len, 2);
+    m.wr16(p, len);
 }
 inline uint16_t hle_rdw(const GuestMem& m, uint32_t a) { return m.rd16(a); }
-inline void hle_wrw(GuestMem& m, uint32_t a, uint16_t v) { if (m.ok(a, 2)) memcpy(m.ptr(a), &v, 2); }
-inline uint8_t hle_rdb(const GuestMem& m, uint32_t a) { return m.ok(a, 1) ? *m.ptr(a) : 0; }
-inline void hle_wrb(GuestMem& m, uint32_t a, uint8_t v) { if (m.ok(a, 1)) *m.ptr(a) = v; }
+inline void hle_wrw(GuestMem& m, uint32_t a, uint16_t v) { m.wr16(a, v); }
+inline uint8_t hle_rdb(const GuestMem& m, uint32_t a) { return m.rd8(a); }
+inline void hle_wrb(GuestMem& m, uint32_t a, uint8_t v) { m.wr8(a, v); }
 
 // RtlCharToInteger / RtlUnicodeStringToInteger: leading blanks, a sign, a
 // 0x / 0o / 0b prefix when Base is 0, then digits while they are valid.
@@ -296,9 +297,9 @@ inline void hle_store_thread_priority(Executor& exec, const XbeHeap& heap, uint3
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(thread, 0x80)) return;
     const HlePriority p = hle_priority_of(heap, key);
-    mem.ptr(thread + kth::PRIORITY)[0] = (uint8_t)p.priority;
-    mem.ptr(thread + kth::BASE_PRIORITY)[0] = (uint8_t)p.base;
-    mem.ptr(thread + kth::SATURATION)[0] = (uint8_t)p.saturation;
+    mem.wr8(thread + kth::PRIORITY, (uint8_t)p.priority);
+    mem.wr8(thread + kth::BASE_PRIORITY, (uint8_t)p.base);
+    mem.wr8(thread + kth::SATURATION, (uint8_t)p.saturation);
 }
 
 // FILE_OBJECT access bits (the byte after Type) for the share-access calls.
@@ -632,7 +633,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // on the retail kernel).
         const uint32_t t = hle_thread_key(exec, *heap, arg(0));
         const HlePriority p = hle_priority_of(*heap, t);
-        const int base = mem.ok(arg(0) + kth::BASE_PRIORITY, 1) ? (int8_t)mem.ptr(arg(0) + kth::BASE_PRIORITY)[0] : p.base;
+        const int base = mem.ok(arg(0) + kth::BASE_PRIORITY, 1) ? (int8_t)mem.rd8(arg(0) + kth::BASE_PRIORITY) : p.base;
         const int boosted = std::min(base + (int32_t)arg(1), 15);
         if (p.priority < 16 && boosted > p.priority) {
             hle_priority_changed(exec, *heap);
@@ -653,7 +654,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // KPROCESS BasePriority (0x18) follows.
         const uint32_t old = heap->process_priority;
         heap->process_priority = arg(1);
-        if (mem.ok(arg(0) + 0x18, 1)) mem.ptr(arg(0) + 0x18)[0] = (uint8_t)arg(1);
+        if (mem.ok(arg(0) + 0x18, 1)) mem.wr8(arg(0) + 0x18, (uint8_t)arg(1));
         return finish(old, 2);
     }
     case 148: { // KPRIORITY KeSetPriorityThread(PKTHREAD, KPRIORITY): the previous priority
@@ -705,7 +706,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const uint32_t me = exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0;
         const uint32_t flag = me + kth::ALERTED + (arg(0) & 1);
         bool alerted = heap->alerted.erase(exec.ctx.fs_base) > 0;
-        if (me && mem.ok(flag, 1)) { alerted |= mem.ptr(flag)[0] != 0; mem.ptr(flag)[0] = 0; }
+        if (me && mem.ok(flag, 1)) { alerted |= mem.rd8(flag) != 0; mem.wr8(flag, 0); }
         return finish(alerted ? 1 : 0, 1);
     }
     case 118: { // BOOLEAN KeInsertQueueApc(PRKAPC, PVOID SystemArgument1, PVOID SystemArgument2, KPRIORITY)
@@ -720,7 +721,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // routine runs in the thread's next alertable wait (its kernel
         // routine is not called).
         const uint32_t apc = arg(0);
-        if (!mem.ok(apc, 0x28) || mem.ptr(apc + 3)[0]) return finish(0, 4);
+        if (!mem.ok(apc, 0x28) || mem.rd8(apc + 3)) return finish(0, 4);
         mem.wr32(apc + 0x20, arg(1));
         mem.wr32(apc + 0x24, arg(2));
         const uint32_t kthread = mem.rd32(apc + 0x04);
@@ -732,9 +733,9 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             fs = f == heap->thread_fs.end() ? 0 : f->second;
         }
         if (!fs) return finish(0, 4);
-        mem.ptr(apc + 3)[0] = 1;                                     // Inserted
-        if (mem.ptr(apc + 2)[0] != 0) {                             // user mode
-            mem.ptr(apc + 3)[0] = 0;
+        mem.wr8(apc + 3, 1);                                     // Inserted
+        if (mem.rd8(apc + 2) != 0) {                             // user mode
+            mem.wr8(apc + 3, 0);
             if (const uint32_t normal = mem.rd32(apc + 0x18))
                 heap->apcs[fs].push_back({normal, mem.rd32(apc + 0x1C), arg(1), arg(2)});
             heap->sync_progress = true;
@@ -776,7 +777,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case 264: { // VOID RtlAssert(PVOID FailedAssertion, PVOID FileName, ULONG LineNumber, PCHAR Message)
         auto cstr = [&](uint32_t p) {
             std::string s;
-            for (uint32_t q = p; mem.ok(q, 1) && *mem.ptr(q) && s.size() < 256; ++q) s += (char)*mem.ptr(q);
+            for (uint32_t q = p; mem.ok(q, 1) && mem.rd8(q) && s.size() < 256; ++q) s += (char)mem.rd8(q);
             return s;
         };
         xlog::print(xlog::Level::warning, "[hle] RtlAssert: %s (%s:%u) %s\n", cstr(arg(0)).c_str(),
@@ -786,7 +787,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case 352: { // VOID RtlRip(PVOID ApiName, PVOID Expression, PVOID Message)
         auto cstr = [&](uint32_t p) {
             std::string s;
-            for (uint32_t q = p; mem.ok(q, 1) && *mem.ptr(q) && s.size() < 256; ++q) s += (char)*mem.ptr(q);
+            for (uint32_t q = p; mem.ok(q, 1) && mem.rd8(q) && s.size() < 256; ++q) s += (char)mem.rd8(q);
             return s;
         };
         xlog::print(xlog::Level::warning, "[hle] RtlRip: %s %s %s\n", cstr(arg(0)).c_str(), cstr(arg(1)).c_str(),
@@ -883,7 +884,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const uint32_t len = (uint32_t)d.size(), out_len = arg(2), str = arg(3);
         if (len > out_len) return finish(X_STATUS_BUFFER_OVERFLOW, 4);
         if (!mem.ok(str, len)) return finish(0xC0000005u, 4);
-        memcpy(mem.ptr(str), d.data(), len);
+        mem.write(str, d.data(), len);
         if (len < out_len) hle_wrb(mem, str + len, 0);
         return finish(0, 4);
     }
@@ -900,7 +901,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     case 285: { // VOID RtlFillMemoryUlong(PVOID Destination, SIZE_T Length, ULONG Pattern)
         const uint32_t dst = arg(0), n = arg(1) / 4, pat = arg(2);
-        if (mem.ok(dst, n * 4)) for (uint32_t i = 0; i < n; ++i) memcpy(mem.ptr(dst) + 4 * i, &pat, 4);
+        if (mem.ok(dst, n * 4)) for (uint32_t i = 0; i < n; ++i) mem.wr32(dst + 4 * i, pat);
         return finish(0, 3);
     }
 
@@ -917,7 +918,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const HleStr d = hle_read_str(mem, arg(0)), s = hle_read_str(mem, arg(1));
         if (!s.len) return finish(0, 2);
         if (d.len + s.len > d.max) return finish(X_STATUS_BUFFER_TOO_SMALL, 2);
-        if (mem.ok(d.buf + d.len, s.len) && mem.ok(s.buf, s.len)) memmove(mem.ptr(d.buf + d.len), mem.ptr(s.buf), s.len);
+        mem.move(d.buf + d.len, s.buf, s.len);
         hle_set_str_len(mem, arg(0), (uint16_t)(d.len + s.len));
         return finish(0, 2);
     }
@@ -929,7 +930,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         else if (arg(1)) { src = arg(1); bytes = wstrlen(src) * 2; }
         if (!bytes) return finish(0, 2);
         if (d.len + bytes > d.max) return finish(X_STATUS_BUFFER_TOO_SMALL, 2);
-        if (mem.ok(d.buf + d.len, bytes) && mem.ok(src, bytes)) memmove(mem.ptr(d.buf + d.len), mem.ptr(src), bytes);
+        mem.move(d.buf + d.len, src, bytes);
         const uint32_t len = d.len + bytes;
         if (len + 2 <= d.max) hle_wrw(mem, d.buf + len, 0);
         hle_set_str_len(mem, arg(0), (uint16_t)len);
@@ -1027,7 +1028,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         int32_t ret = (int32_t)len;
         uint32_t n = len;
         if (len > count) { n = count; ret = -1; }
-        if (n && mem.ok(buf, n)) memcpy(mem.ptr(buf), s.data(), n);
+        if (n && mem.ok(buf, n)) mem.write(buf, s.data(), n);
         if (len < count) hle_wrb(mem, buf + len, 0);
         exec.ctx.gp[GP_EAX] = (uint32_t)ret;
         return true;
@@ -1042,9 +1043,9 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const uint32_t buf = arg(1), count = arg(2);
         if (mem.ok(buf, count * size)) {
             for (uint32_t i = 0; i < count; ++i) {
-                uint8_t* p = mem.ptr(buf) + i * size;
-                if (write) { uint32_t v = 0; memcpy(&v, p, size); exec.io_write(port, v, size); }
-                else { const uint32_t v = exec.io_read(port, size); memcpy(p, &v, size); }
+                const uint32_t p = buf + i * size;
+                if (write) { uint32_t v = 0; mem.read(p, &v, size); exec.io_write(port, v, size); }
+                else { const uint32_t v = exec.io_read(port, size); mem.write(p, &v, size); }
             }
         }
         return finish(0, 3);
@@ -1066,11 +1067,11 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             !mem.ok(arg(1), bytes) || !mem.ok(arg(2), bytes))
             return finish(0, 3);
         std::vector<uint32_t> mod(n), in(n), e(n, 0), out(n);
-        memcpy(mod.data(), mem.ptr(k + 20), bytes);
-        memcpy(in.data(), mem.ptr(arg(1)), bytes);
+        mem.read(k + 20, mod.data(), bytes);
+        mem.read(arg(1), in.data(), bytes);
         e[0] = mem.rd32(k + 16);
         const bool ok = xc_bn::modexp(out.data(), in.data(), e.data(), mod.data(), n);
-        if (ok) memcpy(mem.ptr(arg(2)), out.data(), bytes);
+        if (ok) mem.write(arg(2), out.data(), bytes);
         return finish(ok, 3);
     }
     case 342: { // ULONG XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output): Input^d mod n
@@ -1087,11 +1088,11 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             !mem.ok(k + d_off, bytes) || !mem.ok(arg(1), bytes) || !mem.ok(arg(2), bytes))
             return finish(0, 3);
         std::vector<uint32_t> mod(n), in(n), d(n), out(n);
-        memcpy(mod.data(), mem.ptr(k + 20), bytes);
-        memcpy(in.data(), mem.ptr(arg(1)), bytes);
-        memcpy(d.data(), mem.ptr(k + d_off), bytes);
+        mem.read(k + 20, mod.data(), bytes);
+        mem.read(arg(1), in.data(), bytes);
+        mem.read(k + d_off, d.data(), bytes);
         const bool ok = xc_bn::modexp(out.data(), in.data(), d.data(), mod.data(), n);
-        if (ok) memcpy(mem.ptr(arg(2)), out.data(), bytes);
+        if (ok) mem.write(arg(2), out.data(), bytes);
         return finish(ok, 3);
     }
     case 345: { // ULONG XcModExp(LPDWORD A, LPDWORD B, LPDWORD C, LPDWORD D, ULONG N): A = B^C mod D, N dwords
@@ -1100,11 +1101,11 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             !mem.ok(arg(3), bytes))
             return finish(0, 5);
         std::vector<uint32_t> a(n), b(n), c(n), d(n);
-        memcpy(b.data(), mem.ptr(arg(1)), bytes);
-        memcpy(c.data(), mem.ptr(arg(2)), bytes);
-        memcpy(d.data(), mem.ptr(arg(3)), bytes);
+        mem.read(arg(1), b.data(), bytes);
+        mem.read(arg(2), c.data(), bytes);
+        mem.read(arg(3), d.data(), bytes);
         const bool ok = xc_bn::modexp(a.data(), b.data(), c.data(), d.data(), n);
-        if (ok) memcpy(mem.ptr(arg(0)), a.data(), bytes);
+        if (ok) mem.write(arg(0), a.data(), bytes);
         return finish(ok, 5);
     }
     case 350:   // ULONG XcCryptService(ULONG Operation, PVOID Arguments)

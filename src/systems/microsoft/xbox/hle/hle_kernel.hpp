@@ -88,14 +88,18 @@ namespace xbe {
 // The HLE never indexes exec.ram with a guest address: exec.ram is the
 // fastmem window in fastmem mode but plain RAM in handlers mode, and the XBE
 // image is remapped (Executor::set_identity_remap: its virtual addresses are
-// not its physical pages, as on the real kernel).  Use:
-//   gptr(exec, va)  a guest virtual address, as the CPU sees it (image,
-//                   0x80000000 / 0xF0000000 views, ...): the physical RAM
-//                   behind it;
+// not its physical pages, as on the real kernel).  Pages of page-mapped
+// memory (XbeHeap::vm_paged: the title's heap, buffers, strings) are
+// scattered, so a guest range is not one run of host memory.  Use:
+//   gread / gwrite  copy out of / into [va, va + len), a page at a time;
+//                   false, nothing copied, if some page is not RAM
+//   gok             every byte of [va, va + len) is RAM
+//   for_each_span   each run of physically adjacent RAM in turn (bulk I/O)
+//   GuestMem        the same reads and writes as an object (guest_mem)
+//   gptr(exec, va)  the RAM behind va, for blocks the kernel made in one
+//                   run (KPCR, stacks, its own objects) and single bytes
 //   pptr(exec, pa)  a guest physical address (devices, kernel objects keyed
-//                   by hle_ram_pa);
-//   GuestMem        bounds-checked reads and writes by virtual address.
-// Callers bounds-check first (exec.ram_size or GuestMem::ok).
+//                   by hle_ram_pa)
 inline uint8_t* gptr(Executor& exec, uint32_t va) { return exec.phys + unpaged_alias(exec.ctx, va); }
 inline uint8_t* pptr(Executor& exec, uint32_t pa) { return exec.phys + pa; }
 inline uint32_t guest_mem_alias(const void* ctx, uint32_t va) {
@@ -108,14 +112,9 @@ inline GuestMem guest_mem(Executor& exec) {
     return GuestMem{exec.phys, exec.ram_size, guest_mem_alias, &exec.ctx, guest_mem_prepare, &exec};
 }
 
-// A title buffer [va, va + len) as runs of physically adjacent RAM.  Pages
-// of page-mapped memory (XbeHeap::vm_paged) are scattered, so a buffer
-// there is not one run of RAM as gptr(exec, va) would suggest.
 //   for_each_span(exec, va, len, fn)  fn(uint8_t* ram, uint32_t n) for each
 //                                     run in order, until it returns false;
 //                                     false if some page is not RAM
-//   gok(exec, va, len)                every byte is RAM
-//   gread / gwrite                    copy out of / into the buffer
 template <class F>
 inline bool for_each_span(Executor& exec, uint32_t va, uint32_t len, F&& fn) {
     while (len) {
@@ -129,17 +128,15 @@ inline bool for_each_span(Executor& exec, uint32_t va, uint32_t len, F&& fn) {
     }
     return true;
 }
-// gin(exec, va, len): gptr(exec, va) reaches all of [va, va + len), as
-// GuestMem::ok (one run of RAM), address 0 included.
-inline bool gin(Executor& exec, uint32_t va, uint32_t len) {
+// The RAM behind [va, va + len) when it lies in one page, else null.
+inline uint8_t* gpage(Executor& exec, uint32_t va, uint32_t len) {
+    if ((va & 0xFFFu) + len > 0x1000u) return nullptr;
     const uint32_t pa = unpaged_alias(exec.ctx, va);
-    if (len > exec.ram_size || pa > exec.ram_size - len) return false;
-    for (uint32_t off = 0x1000u - (va & 0xFFFu); off < len; off += 0x1000u)
-        if (unpaged_alias(exec.ctx, va + off) != pa + off) return false;
-    return true;
+    return pa <= exec.ram_size && len <= exec.ram_size - pa ? exec.phys + pa : nullptr;
 }
 inline bool gok(Executor& exec, uint32_t va, uint32_t len) {
     if (!len) return unpaged_alias(exec.ctx, va) <= exec.ram_size;
+    if (gpage(exec, va, len)) return true;
     return for_each_span(exec, va, len, [](uint8_t*, uint32_t) { return true; });
 }
 // A buffer a kernel call is about to use, in the paged user range where the
@@ -163,12 +160,18 @@ inline bool hle_fault_in(Executor& exec, uint32_t va, uint32_t len, bool write) 
     }
 }
 inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
+    if (uint8_t* p = gpage(exec, va, len)) { memcpy(dst, p, len); return true; }
     if (!gok(exec, va, len)) return false;
     auto* d = static_cast<uint8_t*>(dst);
     for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) { memcpy(d, p, n); d += n; return true; });
     return true;
 }
 inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
+    if (uint8_t* p = gpage(exec, va, len)) {
+        exec.prepare_host_write(uint32_t(p - exec.phys), len);
+        memcpy(p, src, len);
+        return true;
+    }
     if (!gok(exec, va, len)) return false;
     auto* s = static_cast<const uint8_t*>(src);
     for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) {
@@ -179,6 +182,8 @@ inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
     });
     return true;
 }
+template <class T> inline T gget(Executor& exec, uint32_t va) { T v{}; gread(exec, va, &v, sizeof v); return v; }
+template <class T> inline bool gput(Executor& exec, uint32_t va, T v) { return gwrite(exec, va, &v, sizeof v); }
 
 // The physical address of a kernel object given by its VA (its identity:
 // titles also address RAM through the contiguous (0x80000000) and
@@ -201,10 +206,7 @@ inline uint32_t stack_arg(Executor& exec, int index) {
     // Stack: [ESP]=caller_return_addr, [ESP+4]=arg1, [ESP+8]=arg2, ...
     uint32_t esp = exec.ctx.gp[GP_ESP];
     uint32_t addr = esp + 4 + index * 4;
-    if (!gin(exec, addr, 4)) return 0;
-    uint32_t val;
-    memcpy(&val, gptr(exec, addr), 4);
-    return val;
+    return gget<uint32_t>(exec, addr);
 }
 
 // Helper: pop N dword args from stack (stdcall cleanup).
@@ -214,15 +216,13 @@ inline void stdcall_cleanup(Executor& exec, int n_args) {
     if (n_args <= 0) return;
     uint32_t esp = exec.ctx.gp[GP_ESP];
     // Read the return address currently at [ESP]
-    uint32_t ret_addr = 0;
-    if (gin(exec, esp, 4))
-        memcpy(&ret_addr, gptr(exec, esp), 4);
+    const uint32_t ret_addr = gget<uint32_t>(exec, esp);
     // Move ESP up past the args
     uint32_t new_esp = esp + 4u * n_args;
     exec.ctx.gp[GP_ESP] = new_esp;
     // Write the return address at the new [ESP] so RET pops it correctly
-    if (gin(exec, new_esp, 4))
-        memcpy(gptr(exec, new_esp), &ret_addr, 4);
+    // (the stack is the kernel's, one run of RAM, and holds no code)
+    if (uint8_t* p = gpage(exec, new_esp, 4)) memcpy(p, &ret_addr, 4);
 }
 
 } // namespace xbe
@@ -2381,8 +2381,8 @@ inline bool hle_disk_ioctl(GuestMem& mem, int part, uint32_t code, uint32_t out,
         mem.wr64(out + 8, g.length);
         mem.wr32(out + 16, (uint32_t)(g.start / 512));   // hidden sectors
         mem.wr32(out + 20, part > 0 ? (uint32_t)part : 0);
-        *mem.ptr(out + 24) = 0x0C;                  // type
-        *mem.ptr(out + 26) = part > 0;              // recognized
+        mem.wr8(out + 24, 0x0C);                    // type
+        mem.wr8(out + 26, part > 0);                // recognized
     }
     written = need;
     return true;
@@ -2678,7 +2678,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         auto write_name = [&](uint32_t at, uint32_t room) {   // room: bytes from `at`
             const uint32_t n = std::min<uint32_t>((uint32_t)name.size(), room - 4);
             mem.wr32(at, (uint32_t)name.size());
-            if (n) memcpy(gptr(exec, at + 4), name.data(), n);
+            mem.write(at + 4, name.data(), n);
             if (n < name.size()) status = 0x80000005u;           // STATUS_BUFFER_OVERFLOW
             return 4 + n;
         };
@@ -2687,7 +2687,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             switch (c) {
             case 4:  write_times(at, st); mem.wr32(at + 32, st.attributes); break;          // Basic
             case 5:  mem.wr64(at, alloc); mem.wr64(at + 8, st.size); mem.wr32(at + 16, 1);  // Standard
-                     (*gptr(exec, at + 20)) = h->delete_on_close; (*gptr(exec, at + 21)) = st.dir; break;
+                     mem.wr8(at + 20, h->delete_on_close); mem.wr8(at + 21, st.dir); break;
             case 6:  mem.wr64(at, handle); break;                                              // Internal
             case 8:  mem.wr32(at, h->access); break;                                           // Access
             case 14: mem.wr64(at, h->pos); break;                                              // Position
@@ -2751,16 +2751,16 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         else switch (cls) {
         case 4:  break;                                                  // FileBasicInformation: times/attributes
         case 10: {                                                       // FileRenameInformation
-            bool replace = mem.ok(info, 1) && (*gptr(exec, info)) != 0;
+            bool replace = mem.rd8(info) != 0;
             std::string to = mem.object_string(info + 8);
             status = fs.rename(*h, to, mem.rd32(info + 4), replace);
             xlog::print(xlog::Level::info, "[hle] rename '%s' -> '%s': 0x%08X\n", h->host.c_str(), to.c_str(), status);
             break;
         }
-        case 13: h->delete_on_close = mem.ok(info, 1) && (*gptr(exec, info)) != 0; break; // FileDispositionInformation
-        case 14: if (mem.ok(info, 8)) { uint64_t p; memcpy(&p, gptr(exec, info), 8); h->pos = p; } break;
+        case 13: h->delete_on_close = mem.rd8(info) != 0; break; // FileDispositionInformation
+        case 14: if (uint64_t p; mem.read(info, &p, 8)) h->pos = p; break;
         case 19: break;                                                  // FileAllocationInformation
-        case 20: if (mem.ok(info, 8)) { uint64_t e; memcpy(&e, gptr(exec, info), 8); status = fs.set_end_of_file(*h, e); } break;
+        case 20: if (uint64_t e; mem.read(info, &e, 8)) status = fs.set_end_of_file(*h, e); break;
         default:
             xlog::print(xlog::Level::warning, "[hle] NtSetInformationFile: class %u ignored\n", cls);
             break;
@@ -2850,7 +2850,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             // (GDFX; not checked on a console).  Conker: Live and Reloaded
             // polls GetVolumeInformation("D:\") until the name is GDFX, FATX
             // or UDFX.
-            memcpy(gptr(exec, info + 12), cdrom ? "GDFX" : "FATX", 4);
+            gwrite(exec, info + 12, cdrom ? "GDFX" : "FATX", 4);
             written = 16;
             break;
         default:
@@ -2953,7 +2953,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 mem.wr32(info + 0x38, st.attributes);
                 mem.wr32(info + 0x3C, (uint32_t)name.size());
                 written = std::min(len, need);
-                memcpy(gptr(exec, info + hdr), name.data(), written - hdr);
+                gwrite(exec, info + hdr, name.data(), written - hdr);
                 if (written < need) { status = 0x80000005u; h->next_entry--; }
             }
         }
@@ -3079,8 +3079,7 @@ inline void ke_initialize_dispatcher_header(Executor& exec, uint32_t obj, uint8_
     namespace dh = xboxkrnl::dispatcher_header;
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(obj, dh::BYTES)) return;
-    uint8_t* p = gptr(exec, obj);
-    p[dh::TYPE] = type; p[dh::SIZE] = size_dw;   // Absolute, Inserted stay (the retail kernel, kernel test suite)
+    mem.wr8(obj + dh::TYPE, type); mem.wr8(obj + dh::SIZE, size_dw);   // Absolute, Inserted stay (the retail kernel, kernel test suite)
     mem.wr32(obj + dh::SIGNAL_STATE, (uint32_t)state);
     mem.wr32(obj + dh::WAIT_LIST_HEAD, obj + dh::WAIT_LIST_HEAD);
     mem.wr32(obj + dh::WAIT_LIST_HEAD + 4, obj + dh::WAIT_LIST_HEAD);
@@ -3096,7 +3095,7 @@ inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size, u
     const uint32_t block = heap.sys_pool_alloc(exec, size + obtype::HEADER);
     if (!block) return 0;
     memset(gptr(exec, block), 0, size + obtype::HEADER);
-    memcpy(gptr(exec, block + obtype::HDR_TYPE), &type, 4);
+    gwrite(exec, block + obtype::HDR_TYPE, &type, 4);
     const uint32_t obj = block + obtype::HEADER;
     heap.track_object(obj);
     return obj;
@@ -3111,19 +3110,19 @@ inline uint32_t ob_type_export(uint32_t off) { return hle_guest_addr(KDATA_BASE 
 inline void ke_initialize_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, uint32_t type) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     heap.timers.erase(timer);
-    if (!timer || !gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) return;
+    const GuestMem m = guest_mem(exec);
+    if (!timer || !m.ok(timer_va, xboxkrnl::ktimer::BYTES)) return;
     // Type, Size, Inserted = 0, SignalState 0, the wait list, DueTime and Period
     // 0; Absolute, TimerListEntry and Dpc stay as they were (the retail
     // kernel, kernel test suite).
-    uint8_t* t = pptr(exec, timer);
-    t[0] = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
-    t[2] = xboxkrnl::ktimer::BYTES / 4;
-    t[3] = 0;
-    const uint32_t wl = timer_va + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD, zero = 0;
-    memcpy(t + 4, &zero, 4);
-    memcpy(t + 8, &wl, 4);  memcpy(t + 12, &wl, 4);
-    memcpy(t + 0x10, &zero, 4); memcpy(t + 0x14, &zero, 4);   // DueTime
-    memcpy(t + 0x24, &zero, 4);                                // Period
+    m.wr8(timer_va, (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1)));
+    m.wr8(timer_va + 2, xboxkrnl::ktimer::BYTES / 4);
+    m.wr8(timer_va + 3, 0);
+    const uint32_t wl = timer_va + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD;
+    m.wr32(timer_va + 4, 0);
+    m.wr32(timer_va + 8, wl); m.wr32(timer_va + 12, wl);
+    m.wr64(timer_va + xboxkrnl::ktimer::DUE_TIME, 0);
+    m.wr32(timer_va + xboxkrnl::ktimer::PERIOD, 0);
 }
 
 // KeSetTimerEx's work: DueTime < 0 is relative (100 ns), else an absolute
@@ -3140,14 +3139,12 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
     heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
                                         apc ? exec.ctx.fs_base : 0};
     heap.timers_min = std::min(heap.timers_min, XbeHeap::timer_pass_at(due));
-    if (timer && gin(exec, timer_va, xboxkrnl::ktimer::BYTES)) {
-        const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
-        (*pptr(exec, timer + 3)) = 1;                            // Inserted
-        memcpy(pptr(exec, timer) + 4, &zero, 4);                 // SignalState
-        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME, &lo, 4);
-        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME + 4, &hi, 4);
-        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DPC, &dpc, 4);
-        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::PERIOD, &period_ms, 4);
+    if (const GuestMem m = guest_mem(exec); timer && m.ok(timer_va, xboxkrnl::ktimer::BYTES)) {
+        m.wr8(timer_va + 3, 1);                                  // Inserted
+        m.wr32(timer_va + 4, 0);                                 // SignalState
+        m.wr64(timer_va + xboxkrnl::ktimer::DUE_TIME, due);
+        m.wr32(timer_va + xboxkrnl::ktimer::DPC, dpc);
+        m.wr32(timer_va + xboxkrnl::ktimer::PERIOD, period_ms);
     }
     return was;
 }
@@ -3156,7 +3153,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
 inline bool ke_cancel_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     const bool was = heap.timers.erase(timer) > 0;
-    if (timer && gin(exec, timer_va, 4)) (*pptr(exec, timer + 3)) = 0;   // Inserted
+    if (timer) guest_mem(exec).wr8(timer_va + 3, 0);   // Inserted
     return was;
 }
 
@@ -3190,7 +3187,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         stdcall_cleanup(exec, nargs);
         return true;
     };
-    auto type_of  = [&](uint32_t obj) { return mem.ok(obj, 1) ? (*gptr(exec, obj)) : (uint8_t)0xFF; };
+    auto type_of  = [&](uint32_t obj) { return mem.ok(obj, 1) ? mem.rd8(obj) : (uint8_t)0xFF; };
     auto signal   = [&](uint32_t obj) { return (int32_t)mem.rd32(obj + 4); };
     auto set_sig  = [&](uint32_t obj, int32_t v) { mem.wr32(obj + 4, (uint32_t)v); };
     auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0u; };
@@ -3506,7 +3503,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         heap->linked_mutants.erase(arg(0) + 0x10);
         init_header(arg(0), MUTANT, 8, owned ? 0 : 1);
         mem.wr32(arg(0) + xboxkrnl::kmutant::OWNER_THREAD, owned ? current_kthread() : 0);
-        if (mem.ok(arg(0) + xboxkrnl::kmutant::ABANDONED, 1)) mem.ptr(arg(0) + xboxkrnl::kmutant::ABANDONED)[0] = 0;
+        if (mem.ok(arg(0) + xboxkrnl::kmutant::ABANDONED, 1)) mem.wr8(arg(0) + xboxkrnl::kmutant::ABANDONED, 0);
         if (owned) mutant_link(arg(0), current_kthread());
         return finish(0, 2);
     }
@@ -3993,14 +3990,14 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const int32_t prev = signal(obj);
         const int64_t due = (int64_t)(((uint64_t)mem.rd32(arg(1) + 4) << 32) | mem.rd32(arg(1)));
         ke_set_timer(exec, *heap, obj, due, arg(6), 0, arg(2), arg(4));
-        if (mem.ok(arg(7), 1)) mem.ptr(arg(7))[0] = prev > 0;
+        if (mem.ok(arg(7), 1)) mem.wr8(arg(7), prev > 0);
         return finish(0, 8);
     }
     case 185: { // NTSTATUS NtCancelTimer(HANDLE, PBOOLEAN CurrentState)
         const uint32_t obj = object_of(arg(0));
         if (!obj || kind_of(obj) != TIMER_NOTIFICATION) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
         ke_cancel_timer(exec, *heap, obj);
-        if (mem.ok(arg(1), 1)) mem.ptr(arg(1))[0] = signal(obj) > 0;
+        if (mem.ok(arg(1), 1)) mem.wr8(arg(1), signal(obj) > 0);
         return finish(0, 2);
     }
     case 216: { // NTSTATUS NtQueryTimer(HANDLE, PTIMER_BASIC_INFORMATION {LARGE_INTEGER RemainingTime; BOOLEAN TimerState})
@@ -4012,7 +4009,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             remaining = it->second.due > now ? it->second.due - now : 0;
         }
         mem.wr64(arg(1), remaining);
-        if (mem.ok(arg(1) + 8, 1)) mem.ptr(arg(1) + 8)[0] = signal(obj) > 0;
+        if (mem.ok(arg(1) + 8, 1)) mem.wr8(arg(1) + 8, signal(obj) > 0);
         return finish(0, 2);
     }
 
@@ -4030,8 +4027,8 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (!obj || type_of(obj) != MUTANT) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
         mem.wr32(arg(1), (uint32_t)signal(obj));
         if (mem.ok(arg(1) + 4, 2)) {
-            mem.ptr(arg(1) + 4)[0] = signal(obj) <= 0 && mem.rd32(obj + xboxkrnl::kmutant::OWNER_THREAD) == current_kthread();
-            mem.ptr(arg(1) + 4)[1] = mem.ok(obj + xboxkrnl::kmutant::ABANDONED, 1) ? mem.ptr(obj + xboxkrnl::kmutant::ABANDONED)[0] : 0;
+            mem.wr8(arg(1) + 4, signal(obj) <= 0 && mem.rd32(obj + xboxkrnl::kmutant::OWNER_THREAD) == current_kthread());
+            mem.wr8(arg(1) + 4 + 1, mem.ok(obj + xboxkrnl::kmutant::ABANDONED, 1) ? mem.rd8(obj + xboxkrnl::kmutant::ABANDONED) : 0);
         }
         return finish(0, 2);
     }
@@ -4154,7 +4151,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         mem.wr32(buf, uint32_t(leaf.size()) | uint32_t(leaf.size() + 1) << 16);
         mem.wr32(buf + 4, buf + 12);
         mem.wr32(buf + 8, tag);
-        memcpy(mem.ptr(buf + 12), leaf.c_str(), leaf.size() + 1);
+        mem.write(buf + 12, leaf.c_str(), leaf.size() + 1);
         if (mem.ok(ctx_ptr, 4)) mem.wr32(ctx_ptr, index + 1);
         if (arg(5)) mem.wr32(arg(5), need);
         return finish(0, 6);
@@ -4366,15 +4363,15 @@ inline bool ps_create_failed(Executor& exec, int nargs) {
 inline void init_kthread_fields(Executor& exec, uint32_t kthread) {
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(kthread, 0x80)) return;
-    mem.ptr(kthread + kth::PRIORITY)[0] = 8;
-    mem.ptr(kthread + kth::BASE_PRIORITY)[0] = 8;
+    mem.wr8(kthread + kth::PRIORITY, 8);
+    mem.wr8(kthread + kth::BASE_PRIORITY, 8);
     mem.wr32(kthread + kth::QUANTUM, 60);   // the process's ThreadQuantum (measured: a new thread's reads 60)
     for (const uint32_t list : {kth::APC_STATE, kth::APC_STATE + 8}) {
         mem.wr32(kthread + list, kthread + list);
         mem.wr32(kthread + list + 4, kthread + list);
     }
     mem.wr32(kthread + kth::PROCESS, hle_guest_addr(KDATA_KProcess()));
-    mem.ptr(kthread + kth::APC_QUEUEABLE)[0] = 1;
+    mem.wr8(kthread + kth::APC_QUEUEABLE, 1);
 }
 
 // A thread's priorities from its entries (key: hle_thread_key's): the base
@@ -4408,9 +4405,9 @@ inline void hle_store_priority_fields(Executor& exec, const XbeHeap& heap, uint3
     if (auto fs = heap.thread_fs.find(handle); fs != heap.thread_fs.end() && fs->second) threads[1] = fs->second + HLE_KPCR_KTHREAD;
     for (const uint32_t k : threads) {
         if (!k || !mem.ok(k, 0x80)) continue;
-        mem.ptr(k + kth::PRIORITY)[0] = (uint8_t)p.priority;
-        mem.ptr(k + kth::BASE_PRIORITY)[0] = (uint8_t)p.base;
-        mem.ptr(k + kth::SATURATION)[0] = (uint8_t)p.saturation;
+        mem.wr8(k + kth::PRIORITY, (uint8_t)p.priority);
+        mem.wr8(k + kth::BASE_PRIORITY, (uint8_t)p.base);
+        mem.wr8(k + kth::SATURATION, (uint8_t)p.saturation);
     }
 }
 
@@ -4423,22 +4420,22 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 
     namespace kpcr = xboxkrnl::kpcr;
     uint32_t neg1 = 0xFFFFFFFF;
-    memcpy(gptr(exec, fs_base) + kpcr::EXCEPTION_LIST, &neg1, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::STACK_BASE, &stack_top, 4);
+    gwrite(exec, fs_base + kpcr::EXCEPTION_LIST, &neg1, 4);
+    gwrite(exec, fs_base + kpcr::STACK_BASE, &stack_top, 4);
     uint32_t stack_limit = stack_top - 0x10000;
-    memcpy(gptr(exec, fs_base) + kpcr::STACK_LIMIT, &stack_limit, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::NT_TIB_SELF, &fs_base, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::SELF_PCR, &fs_base, 4);
+    gwrite(exec, fs_base + kpcr::STACK_LIMIT, &stack_limit, 4);
+    gwrite(exec, fs_base + kpcr::NT_TIB_SELF, &fs_base, 4);
+    gwrite(exec, fs_base + kpcr::SELF_PCR, &fs_base, 4);
     uint32_t prcb = fs_base + kpcr::PRCB_DATA;              // the KPRCB is inside the KPCR
-    memcpy(gptr(exec, fs_base) + kpcr::PRCB, &prcb, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::CURRENT_THREAD, &kthread_base, 4);
+    gwrite(exec, fs_base + kpcr::PRCB, &prcb, 4);
+    gwrite(exec, fs_base + kpcr::CURRENT_THREAD, &kthread_base, 4);
     const uint32_t mutants = kthread_base + 0x10;                  // KTHREAD MutantListHead: empty
-    memcpy(gptr(exec, mutants), &mutants, 4);
-    memcpy(gptr(exec, mutants) + 4, &mutants, 4);
+    gwrite(exec, mutants, &mutants, 4);
+    gwrite(exec, mutants + 4, &mutants, 4);
     init_kthread_fields(exec, kthread_base);
 
     uint32_t tls_data = kthread_base + 0x200;
-    memcpy(gptr(exec, kthread_base) + xboxkrnl::kthread::TLS_DATA, &tls_data, 4);
+    gwrite(exec, kthread_base + xboxkrnl::kthread::TLS_DATA, &tls_data, 4);
     memset(gptr(exec, kthread_base) + 0x200, 0, 0x100);
 }
 
@@ -4447,9 +4444,9 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 // kernel computes it for the main thread from the XBE TLS directory).
 // ---------------------------------------------------------------------------
 inline uint32_t xbe_tls_data_size(Executor& exec, uint32_t tls_dir) {
-    if (tls_dir == 0 || !gin(exec, tls_dir, sizeof(TlsDirectory))) return 0;
+    if (tls_dir == 0 || !gok(exec, tls_dir, sizeof(TlsDirectory))) return 0;
     TlsDirectory tls;
-    memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
+    gread(exec, tls_dir, &tls, sizeof(tls));
     uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
     return ((raw + tls.size_of_zero_fill + 15) & ~15u) + 4;
 }
@@ -4475,21 +4472,20 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
 
     uint32_t kthread = fs_base + HLE_KPCR_KTHREAD;
     uint32_t stack_limit = stack_top - stack_size;
-    memcpy(gptr(exec, fs_base) + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_LIMIT, &stack_limit, 4);
+    gwrite(exec, fs_base + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
+    gwrite(exec, kthread + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
+    gwrite(exec, kthread + xboxkrnl::kthread::STACK_LIMIT, &stack_limit, 4);
     uint32_t tls_ptr = tls_size ? tls_data : 0;
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::TLS_DATA, &tls_ptr, 4);
+    gwrite(exec, kthread + xboxkrnl::kthread::TLS_DATA, &tls_ptr, 4);
     if (tls_size >= 4) {
         uint32_t data = tls_data + 4;
-        memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy
+        gwrite(exec, tls_data, &data, 4);            // TlsData[0] → the copy
         TlsDirectory tls {};
-        if (tls_dir && gin(exec, tls_dir, sizeof(tls)))
-            memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
+        if (tls_dir && gok(exec, tls_dir, sizeof(tls)))
+            gread(exec, tls_dir, &tls, sizeof(tls));
         uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
         raw = std::min(raw, tls_size - 4);
-        if (raw && gin(exec, tls.raw_data_start, raw))
-            memmove(gptr(exec, data), gptr(exec, tls.raw_data_start), raw);
+        if (raw) guest_mem(exec).move(data, tls.raw_data_start, raw);
     }
     return tls_data;
 }
@@ -4659,19 +4655,19 @@ inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
         if (!ok) return 0xC0000102u;                        // STATUS_FILE_CORRUPT_ERROR
         if (!image_load(exec, heap, {{va, vsize}})) return 0xC0000017u;   // STATUS_NO_MEMORY
         char name[9] = {};
-        for (uint32_t i = 0, n = mem.rd32(sec + 0x14); i < 8 && mem.ok(n + i, 1) && *mem.ptr(n + i); ++i) name[i] = char(*mem.ptr(n + i));
+        for (uint32_t i = 0, n = mem.rd32(sec + 0x14); i < 8 && mem.ok(n + i, 1) && mem.rd8(n + i); ++i) name[i] = char(mem.rd8(n + i));
         xlog::print(xlog::Level::info, "[hle] XeLoadSection %s: %08X+%X\n", name, va, vsize);
         // Page by page: the image's pages need not be contiguous in RAM.
         for (uint32_t off = 0; off < vsize; ) {
             const uint32_t n = std::min(vsize - off, 0x1000u - ((va + off) & 0xFFFu));
             if (!mem.ok(va + off, n)) { image_unload(exec, heap, {va, vsize}); return 0xC000000Du; }
             // New code: drop the page's traces (and its write protection) first.
-            exec.code_page_written((uint32_t)(mem.ptr(va + off) - exec.phys) & ~0xFFFu);
-            memcpy(mem.ptr(va + off), data.data() + off, n);
+            exec.code_page_written(mem.pa(va + off) & ~0xFFFu);
+            mem.write(va + off, data.data() + off, n);
             off += n;
         }
         for (uint32_t at : { mem.rd32(sec + 0x1C), mem.rd32(sec + 0x20) })   // head and tail pages
-            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); ++c; memcpy(mem.ptr(at), &c, 2); }
+            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); ++c; mem.write(at, &c, 2); }
     }
     mem.wr32(sec + 0x18, count + 1);
     return 0;
@@ -4711,7 +4707,7 @@ inline uint32_t xe_unload_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
     mem.wr32(sec + 0x18, count - 1);
     if (count == 1) {
         for (uint32_t at : { mem.rd32(sec + 0x1C), mem.rd32(sec + 0x20) })
-            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); if (c) --c; memcpy(mem.ptr(at), &c, 2); }
+            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); if (c) --c; mem.write(at, &c, 2); }
         image_unload(exec, heap, {mem.rd32(sec + 4), mem.rd32(sec + 8)});
     }
     return 0;
@@ -4727,25 +4723,25 @@ inline std::string hle_format_at(Executor& exec, uint32_t fmt_va, uint32_t args_
     uint32_t argp = args_va;
     auto next = [&] { const uint32_t v = mem.rd32(argp); argp += 4; return v; };
     for (uint32_t p = fmt_va; mem.ok(p, 1) && out.size() < 4096; ++p) {
-        char c = (char)*mem.ptr(p);
+        char c = (char)mem.rd8(p);
         if (!c) break;
         if (c != '%') { out += c; continue; }
         std::string spec = "%";
         for (++p; mem.ok(p, 1); ++p) {          // flags, width, precision
-            c = (char)*mem.ptr(p);
+            c = (char)mem.rd8(p);
             if (c == '*') { spec += std::to_string((int32_t)next()); continue; }
             if (!strchr("-+ #0123456789.", c)) break;
             spec += c;
         }
         bool wide = false, spec_wide = false;
-        while (mem.ok(p, 1) && strchr("lhILw6", (char)*mem.ptr(p))) {    // sizes
-            if (*mem.ptr(p) == 'w' || *mem.ptr(p) == 'l') spec_wide = true;
-            if (*mem.ptr(p) == 'l' && mem.ok(p + 1, 1) && *mem.ptr(p + 1) == 'l') wide = true;
-            if (*mem.ptr(p) == 'I' && mem.ok(p + 2, 2) && *mem.ptr(p + 1) == '6') { wide = true; p += 2; }
+        while (mem.ok(p, 1) && strchr("lhILw6", (char)mem.rd8(p))) {    // sizes
+            if (mem.rd8(p) == 'w' || mem.rd8(p) == 'l') spec_wide = true;
+            if (mem.rd8(p) == 'l' && mem.ok(p + 1, 1) && mem.rd8(p + 1) == 'l') wide = true;
+            if (mem.rd8(p) == 'I' && mem.ok(p + 2, 2) && mem.rd8(p + 1) == '6') { wide = true; p += 2; }
             ++p;
         }
         if (!mem.ok(p, 1)) break;
-        c = (char)*mem.ptr(p);
+        c = (char)mem.rd8(p);
         char buf[512];
         switch (c) {
         case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
@@ -4771,7 +4767,7 @@ inline std::string hle_format_at(Executor& exec, uint32_t fmt_va, uint32_t args_
                     const uint16_t w = mem.rd16(q);
                     str += w < 0x100 ? (char)w : '?';
                 }
-            } else if (sp) { str.clear(); for (uint32_t q = sp; mem.ok(q, 1) && *mem.ptr(q) && str.size() < 512; ++q) str += (char)*mem.ptr(q); }
+            } else if (sp) { str.clear(); for (uint32_t q = sp; mem.ok(q, 1) && mem.rd8(q) && str.size() < 512; ++q) str += (char)mem.rd8(q); }
             snprintf(buf, sizeof buf, (spec + "s").c_str(), str.c_str());
             out += buf;
             break;
@@ -4864,7 +4860,7 @@ inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, u
         return hle_ram_addr(mem.rd32(obj - obtype::HEADER + obtype::HDR_TYPE)) == type;
     if (heap.file_objects.count(obj)) return type == KDATA_BASE + KDATA_OFF_IoFileObjectType;
     if (!mem.ok(obj, 1)) return false;
-    const uint8_t t = *mem.ptr(obj);              // DISPATCHER_HEADER Type
+    const uint8_t t = mem.rd8(obj);              // DISPATCHER_HEADER Type
     if (type == KDATA_BASE + KDATA_OFF_ExEventObjectType)     return t == 0 || t == 1;
     if (type == KDATA_BASE + KDATA_OFF_ExMutantObjectType)    return t == 2;
     if (type == KDATA_BASE + KDATA_OFF_ExSemaphoreObjectType) return t == 5;
@@ -5138,7 +5134,7 @@ inline bool hle_deliver_kernel_apc(Executor& exec, XbeHeap& heap) {
     const uint32_t apc = it->second.front();
     it->second.pop_front();
     if (it->second.empty()) heap.kernel_apcs.erase(it);
-    if (mem.ok(apc + 3, 1)) mem.ptr(apc + 3)[0] = 0;                  // Inserted
+    if (mem.ok(apc + 3, 1)) mem.wr8(apc + 3, 0);                  // Inserted
     using namespace apcblk;
     uint32_t b = exec.ctx.gp[GP_ESP] - BYTES;
     const uint32_t v[] = {0, mem.rd32(apc + 0x18), mem.rd32(apc + 0x1C), mem.rd32(apc + 0x20), mem.rd32(apc + 0x24),
@@ -5328,8 +5324,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     // arguments are still on the stack.
     uint32_t ret_addr = 0;
     uint32_t hle_esp = exec.ctx.gp[GP_ESP];
-    if (gin(exec, hle_esp, 4))
-        memcpy(&ret_addr, gptr(exec, hle_esp), 4);
+    if (gok(exec, hle_esp, 4))
+        gread(exec, hle_esp, &ret_addr, 4);
     {
         static const bool trace_all = [] {
             const char* e = getenv("XERMU_HLE_TRACE");
@@ -5805,7 +5801,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             gwrite(exec, type_ptr, &type, 4);
             gwrite(exec, result_ptr, &size, 4);
             if (value_len < size) status = 0xC0000023u;   // STATUS_BUFFER_TOO_SMALL
-            else if (gin(exec, value_ptr, size)) memcpy(gptr(exec, value_ptr), data, size);
+            else if (gok(exec, value_ptr, size)) gwrite(exec, value_ptr, data, size);
         }
         uint32_t first = 0;
         if (value_index != 0x102) memcpy(&first, data, 4);   // the online key stays out of logs
@@ -5858,19 +5854,19 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ebp_val = exec.ctx.gp[GP_EBP];
         xlog::print(xlog::Level::warning, "[hle]   ESP=0x%08X EBP=0x%08X\n", esp_val, ebp_val);
         // Walk EBP chain for up to 10 frames
-        for (int i = 0; i < 10 && ebp_val > 0 && gin(exec, ebp_val, 8); ++i) {
+        for (int i = 0; i < 10 && ebp_val > 0 && gok(exec, ebp_val, 8); ++i) {
             uint32_t saved_ebp = 0, ret_addr = 0;
-            memcpy(&saved_ebp, gptr(exec, ebp_val), 4);
-            memcpy(&ret_addr, gptr(exec, ebp_val) + 4, 4);
+            gread(exec, ebp_val, &saved_ebp, 4);
+            gread(exec, ebp_val + 4, &ret_addr, 4);
             xlog::print(xlog::Level::warning, "[hle]   frame %d: [%08X] ret=%08X\n", i, ebp_val, ret_addr);
             if (saved_ebp <= ebp_val) break; // ascending or stuck
             ebp_val = saved_ebp;
         }
         // Also dump raw stack words
         xlog::print(xlog::Level::warning, "[hle]   stack:");
-        for (int i = 0; i < 16 && gin(exec, esp_val, i*4 + 4); ++i) {
+        for (int i = 0; i < 16 && gok(exec, esp_val, i*4 + 4); ++i) {
             uint32_t w = 0;
-            memcpy(&w, gptr(exec, esp_val) + i*4, 4);
+            gread(exec, esp_val + i*4, &w, 4);
             xlog::print(xlog::Level::warning, " %08X", w);
         }
         xlog::print(xlog::Level::warning, "\n");
@@ -5884,8 +5880,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // KPCR.PrcbData.CurrentThread of the running thread (a fake
         // KTHREAD when no KPCR is set up, as in bare HLE tests).
         uint32_t kthread = 0;
-        if (exec.ctx.fs_base && gin(exec, exec.ctx.fs_base, 0x2C))
-            memcpy(&kthread, gptr(exec, exec.ctx.fs_base) + xboxkrnl::kpcr::CURRENT_THREAD, 4);
+        if (exec.ctx.fs_base && gok(exec, exec.ctx.fs_base, 0x2C))
+            gread(exec, exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD, &kthread, 4);
         exec.ctx.gp[GP_EAX] = kthread ? kthread : 0x00060000u;
         return true;
     }
@@ -5902,18 +5898,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // KDPC layout: Type(0x00,1B), Inserted(0x02,1B), Padding(0x03,1B),
         //   DpcListEntry(0x04,8B), DeferredRoutine(0x0C,4B),
         //   DeferredContext(0x10,4B), SystemArgument1(0x14,4B), SystemArgument2(0x18,4B)
-        const uint32_t dpc_va = stack_arg(exec, 0), dpc = hle_ram_pa(exec.ctx, dpc_va);
+        const uint32_t dpc_va = stack_arg(exec, 0);
         uint32_t routine = stack_arg(exec, 1);
         uint32_t context = stack_arg(exec, 2);
         // Only Type, Inserted, the routine and its context are set: the list
         // entry, Padding and the system arguments are left as they are, as on
         // a console (Xbox kernel test suite).
-        if (gin(exec, dpc_va, xboxkrnl::kdpc::BYTES)) {
-            (*pptr(exec, dpc)) = 19;      // Type = DpcObject (a CSHORT)
-            (*pptr(exec, dpc + 1)) = 0;
-            (*pptr(exec, dpc + 2)) = 0;   // Inserted
-            memcpy(pptr(exec, dpc) + xboxkrnl::kdpc::DEFERRED_ROUTINE, &routine, 4);
-            memcpy(pptr(exec, dpc) + xboxkrnl::kdpc::DEFERRED_CONTEXT, &context, 4);
+        if (const GuestMem m = guest_mem(exec); m.ok(dpc_va, xboxkrnl::kdpc::BYTES)) {
+            m.wr16(dpc_va, 19);           // Type = DpcObject (a CSHORT)
+            m.wr8(dpc_va + 2, 0);         // Inserted
+            m.wr32(dpc_va + xboxkrnl::kdpc::DEFERRED_ROUTINE, routine);
+            m.wr32(dpc_va + xboxkrnl::kdpc::DEFERRED_CONTEXT, context);
         }
         stdcall_cleanup(exec, 3);
         return true;
@@ -5934,8 +5929,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint8_t& cur = heap->thread_disable_boost[hle_ram_pa(exec.ctx, stack_arg(exec, 0))];
         exec.ctx.gp[GP_EAX] = cur;
         cur = (stack_arg(exec, 1) & 0xFF) != 0;
-        if (guest_mem(exec).ok(stack_arg(exec, 0) + kth::DISABLE_BOOST, 1))   // KTHREAD DisableBoost
-            guest_mem(exec).ptr(stack_arg(exec, 0) + kth::DISABLE_BOOST)[0] = cur;
+        guest_mem(exec).wr8(stack_arg(exec, 0) + kth::DISABLE_BOOST, cur);   // KTHREAD DisableBoost
         stdcall_cleanup(exec, 2);
         return true;
     }
@@ -5968,7 +5962,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 gwrite(exec, size_ptr, &size, 4);
             }
         }
-        if (status == 0 && old_ptr && gin(exec, old_ptr, 4)) memcpy(gptr(exec, old_ptr), &old, 4);
+        if (status == 0 && old_ptr && gok(exec, old_ptr, 4)) gwrite(exec, old_ptr, &old, 4);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 4);
         return true;
@@ -6045,14 +6039,14 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // the device clock.
         // (Titles reach the kernel image's x86 copy of KeSystemTime: write_hle_stubs.)
         uint32_t ptr = stack_arg(exec, 0);
-        if (gin(exec, ptr, 8)) {
+        if (gok(exec, ptr, 8)) {
             uint64_t t100 = heap->boot_system_time;
             if (heap->device_clock) {
                 const uint64_t t = *heap->device_clock;
                 t100 += (t / systems::xbox::DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
                         (t % systems::xbox::DEVICE_TICKS_PER_SECOND) * 10'000'000ull / systems::xbox::DEVICE_TICKS_PER_SECOND;
             }
-            memcpy(gptr(exec, ptr), &t100, 8);
+            gwrite(exec, ptr, &t100, 8);
         }
         stdcall_cleanup(exec, 1);
         return true;
@@ -6081,10 +6075,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t start_context = stack_arg(exec, 3);
         const uint32_t handle = ps_create_thread(*heap, exec, PendingThread{start_routine, start_context}, false);
         if (!handle) return ps_create_failed(exec, 5);
-        if (handle_ptr && gin(exec, handle_ptr, 4))
-            memcpy(gptr(exec, handle_ptr), &handle, 4);
-        if (tid_ptr && gin(exec, tid_ptr, 4))
-            memcpy(gptr(exec, tid_ptr), &handle, 4);
+        if (handle_ptr && gok(exec, handle_ptr, 4))
+            gwrite(exec, handle_ptr, &handle, 4);
+        if (tid_ptr && gok(exec, tid_ptr, 4))
+            gwrite(exec, tid_ptr, &handle, 4);
         xlog::print(xlog::Level::info, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
@@ -6116,11 +6110,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         t.system_routine = stack_arg(exec, 9);
         const uint32_t handle = ps_create_thread(*heap, exec, t, (stack_arg(exec, 7) & 0xFF) != 0);
         if (!handle) return ps_create_failed(exec, 10);
-        if (gin(exec, handle_ptr, 4))
-            memcpy(gptr(exec, handle_ptr), &handle, 4);
-        if (tid_ptr && gin(exec, tid_ptr, 4)) {
+        if (gok(exec, handle_ptr, 4))
+            gwrite(exec, handle_ptr, &handle, 4);
+        if (tid_ptr && gok(exec, tid_ptr, 4)) {
             uint32_t tid = handle;
-            memcpy(gptr(exec, tid_ptr), &tid, 4);
+            gwrite(exec, tid_ptr, &tid, 4);
         }
         xlog::print(xlog::Level::info, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X system=0x%08X%s handle=0x%X\n",
                 start_routine, start_context, t.system_routine,
@@ -6169,14 +6163,14 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // kernel test suite: 0xFFFF characters give MaximumLength 0).
         uint32_t n = 0;
         if (src) {
-            while (gin(exec, src + n, 1) && (*gptr(exec, src + n))) ++n;
+            while (gok(exec, src + n, 1) && (*gptr(exec, src + n))) ++n;
         }
-        if (gin(exec, dest, 8)) {
+        if (gok(exec, dest, 8)) {
             const uint16_t len = (uint16_t)n;
             const uint16_t max_len = src ? (uint16_t)(n + 1) : 0;   // NULL: an empty string
-            memcpy(gptr(exec, dest) + 0, &len, 2);
-            memcpy(gptr(exec, dest) + 2, &max_len, 2);
-            memcpy(gptr(exec, dest) + 4, &src, 4);
+            gwrite(exec, dest + 0, &len, 2);
+            gwrite(exec, dest + 2, &max_len, 2);
+            gwrite(exec, dest + 4, &src, 4);
         }
         stdcall_cleanup(exec, 2);
         return true;
@@ -6320,9 +6314,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         //     LONG Exchange (EDX), LONG Comparand (stack))
         uint32_t dest = exec.ctx.gp[GP_ECX], exchange = exec.ctx.gp[GP_EDX], comparand = stack_arg(exec, 0);
         uint32_t current = 0;
-        if (gin(exec, dest, 4)) {
-            memcpy(&current, gptr(exec, dest), 4);
-            if (current == comparand) memcpy(gptr(exec, dest), &exchange, 4);
+        if (gok(exec, dest, 4)) {
+            gread(exec, dest, &current, 4);
+            if (current == comparand) gwrite(exec, dest, &exchange, 4);
         }
         exec.ctx.gp[GP_EAX] = current;
         stdcall_cleanup(exec, 1);
@@ -6333,10 +6327,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // FASTCALL LONG InterlockedDecrement(LONG volatile *Addend (ECX)): the new value
         uint32_t ptr = exec.ctx.gp[GP_ECX];
         uint32_t val = 0;
-        if (gin(exec, ptr, 4)) {
-            memcpy(&val, gptr(exec, ptr), 4);
+        if (gok(exec, ptr, 4)) {
+            gread(exec, ptr, &val, 4);
             val = val - 1;
-            memcpy(gptr(exec, ptr), &val, 4);
+            gwrite(exec, ptr, &val, 4);
         }
         exec.ctx.gp[GP_EAX] = val;
         return true;
@@ -6346,10 +6340,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // FASTCALL LONG InterlockedIncrement(LONG volatile *Addend (ECX)): the new value
         uint32_t ptr = exec.ctx.gp[GP_ECX];
         uint32_t val = 0;
-        if (gin(exec, ptr, 4)) {
-            memcpy(&val, gptr(exec, ptr), 4);
+        if (gok(exec, ptr, 4)) {
+            gread(exec, ptr, &val, 4);
             val = val + 1;
-            memcpy(gptr(exec, ptr), &val, 4);
+            gwrite(exec, ptr, &val, 4);
         }
         exec.ctx.gp[GP_EAX] = val;
         return true;
@@ -6358,9 +6352,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_InterlockedExchange: {
         // FASTCALL LONG InterlockedExchange(LONG volatile *Target (ECX), LONG Value (EDX))
         uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
-        if (gin(exec, ptr, 4)) {
-            memcpy(&old, gptr(exec, ptr), 4);
-            memcpy(gptr(exec, ptr), &value, 4);
+        if (gok(exec, ptr, 4)) {
+            gread(exec, ptr, &old, 4);
+            gwrite(exec, ptr, &value, 4);
         }
         exec.ctx.gp[GP_EAX] = old;
         return true;
@@ -6402,18 +6396,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint16_t len = 0;
         if (src) {
             // Count bytes until double-null (wchar_t = 2 bytes)
-            while (gin(exec, src + len, 2)) {
+            while (gok(exec, src + len, 2)) {
                 uint16_t ch;
-                memcpy(&ch, gptr(exec, src + len), 2);
+                gread(exec, src + len, &ch, 2);
                 if (ch == 0) break;
                 len += 2;
             }
         }
-        if (gin(exec, dest, 8)) {
+        if (gok(exec, dest, 8)) {
             uint16_t max_len = src ? len + 2 : 0;                  // NULL: an empty string
-            memcpy(gptr(exec, dest) + 0, &len, 2);
-            memcpy(gptr(exec, dest) + 2, &max_len, 2);
-            memcpy(gptr(exec, dest) + 4, &src, 4);
+            gwrite(exec, dest + 0, &len, 2);
+            gwrite(exec, dest + 2, &max_len, 2);
+            gwrite(exec, dest + 4, &src, 4);
         }
         stdcall_cleanup(exec, 2);
         return true;
@@ -6427,7 +6421,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t len  = stack_arg(exec, 2);
         uint32_t matched = 0;
         for (uint32_t i = 0; i < len; i++) {
-            if (!gin(exec, src1 + i, 1) || !gin(exec, src2 + i, 1)) break;
+            if (!gok(exec, src1 + i, 1) || !gok(exec, src2 + i, 1)) break;
             if ((*gptr(exec, src1 + i)) != (*gptr(exec, src2 + i))) break;
             matched++;
         }
@@ -6442,8 +6436,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dst = stack_arg(exec, 0);
         uint32_t src = stack_arg(exec, 1);
         uint32_t len = stack_arg(exec, 2);
-        if (gin(exec, dst, len) && gin(exec, src, len) && len > 0)
-            memmove(gptr(exec, dst), gptr(exec, src), len);
+        guest_mem(exec).move(dst, src, len);
         stdcall_cleanup(exec, 3);
         return true;
     }
@@ -6453,8 +6446,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dst  = stack_arg(exec, 0);
         uint32_t len  = stack_arg(exec, 1);
         uint32_t fill = stack_arg(exec, 2);
-        if (gin(exec, dst, len) && len > 0)
-            memset(gptr(exec, dst), (int)(fill & 0xFF), len);
+        guest_mem(exec).fill(dst, uint8_t(fill), len);
         stdcall_cleanup(exec, 3);
         return true;
     }
@@ -6463,8 +6455,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // void RtlZeroMemory(VOID *Dest, SIZE_T Length)
         uint32_t dst = stack_arg(exec, 0);
         uint32_t len = stack_arg(exec, 1);
-        if (gin(exec, dst, len) && len > 0)
-            memset(gptr(exec, dst), 0, len);
+        guest_mem(exec).zero(dst, len);
         stdcall_cleanup(exec, 2);
         return true;
     }
@@ -6476,17 +6467,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t s2_ptr = stack_arg(exec, 1);
         uint16_t len1 = 0, len2 = 0;
         uint32_t buf1 = 0, buf2 = 0;
-        if (gin(exec, s1_ptr, 8)) {
-            memcpy(&len1, gptr(exec, s1_ptr), 2);
-            memcpy(&buf1, gptr(exec, s1_ptr) + 4, 4);
+        if (gok(exec, s1_ptr, 8)) {
+            gread(exec, s1_ptr, &len1, 2);
+            gread(exec, s1_ptr + 4, &buf1, 4);
         }
-        if (gin(exec, s2_ptr, 8)) {
-            memcpy(&len2, gptr(exec, s2_ptr), 2);
-            memcpy(&buf2, gptr(exec, s2_ptr) + 4, 4);
+        if (gok(exec, s2_ptr, 8)) {
+            gread(exec, s2_ptr, &len2, 2);
+            gread(exec, s2_ptr + 4, &buf2, 4);
         }
         const bool ci = (stack_arg(exec, 2) & 0xFF) != 0;
         bool eq = (len1 == len2);
-        if (eq && len1 > 0 && gin(exec, buf1, len1) && gin(exec, buf2, len2)) {
+        if (eq && len1 > 0 && gok(exec, buf1, len1) && gok(exec, buf2, len2)) {
             for (uint32_t i = 0; eq && i < len1; ++i) {
                 uint8_t a = *gptr(exec, buf1 + i), b = *gptr(exec, buf2 + i);
                 if (ci) { a = hle_upper_char(a); b = hle_upper_char(b); }
@@ -6547,11 +6538,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // is connected already.
         uint32_t obj = stack_arg(exec, 0);
         uint32_t routine = 0, context = 0, level = ~0u;
-        const bool valid = obj && gin(exec, obj, 0x14);
+        const bool valid = obj && gok(exec, obj, 0x14);
         if (valid) {
-            memcpy(&routine, gptr(exec, obj) + 0, 4);
-            memcpy(&context, gptr(exec, obj) + 4, 4);
-            memcpy(&level, gptr(exec, obj) + 8, 4);
+            gread(exec, obj + 0, &routine, 4);
+            gread(exec, obj + 4, &context, 4);
+            gread(exec, obj + 8, &level, 4);
         }
         // FALSE also for a level another object holds, and for the IDE
         // line (14), which the kernel connects itself (kernel test suite on
@@ -6574,9 +6565,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // (8: Vector - 0x30, as nboxkrnl and Cxbx-Reloaded store it), Irql
         // (0x0C, a ULONG), Connected (0x10, FALSE), ShareVector (0x11), Mode (0x12).
         uint32_t obj = stack_arg(exec, 0);
-        if (obj && gin(exec, obj, 0x14)) {
+        if (obj && gok(exec, obj, 0x14)) {
             uint32_t v[4] = { stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3) - 0x30, stack_arg(exec, 4) & 0xFF };
-            memcpy(gptr(exec, obj), v, sizeof(v));
+            gwrite(exec, obj, v, sizeof(v));
             *gptr(exec, obj + 0x10) = 0;
             *gptr(exec, obj + 0x11) = (uint8_t)stack_arg(exec, 6);
             *gptr(exec, obj + 0x12) = (uint8_t)stack_arg(exec, 5);
@@ -6711,9 +6702,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else {
             want = heap->gpu_instance_size;
         }
-        if (gin(exec, pad_ptr, 4)) {
+        if (gok(exec, pad_ptr, 4)) {
             uint32_t pad = 0;
-            memcpy(gptr(exec, pad_ptr), &pad, 4);
+            gwrite(exec, pad_ptr, &pad, 4);
         }
         // Wire PRAMIN to this GPU instance memory in guest RAM
         heap->gpu_instance_base = addr;
@@ -6820,7 +6811,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             const uint32_t total = exec.ram_size / 0x1000;
             const uint32_t avail = uint32_t(std::min<uint64_t>(free_bytes / 0x1000, total));
             const uint32_t f[8] = {total, avail, uint32_t(committed), uint32_t(reserved), 0, 0, 0, 0};
-            memcpy(mem.ptr(ptr + 4), f, sizeof f);
+            mem.write(ptr + 4, f, sizeof f);
             status = 0;
         }
         exec.ctx.gp[GP_EAX] = status;
@@ -6874,8 +6865,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             target = obj_dup;
             if (options & 1u) heap->close_object(source);
         }
-        if (gin(exec, target_ptr, 4))
-            memcpy(gptr(exec, target_ptr), &target, 4);
+        if (gok(exec, target_ptr, 4))
+            gwrite(exec, target_ptr, &target, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 3);
         return true;
@@ -6901,9 +6892,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         bool allocate = (stack_arg(exec, 2) & 0xFF) != 0;
         uint16_t src_len = 0;
         uint32_t src_buf = 0;
-        if (gin(exec, src, 8)) {
-            memcpy(&src_len, gptr(exec, src), 2);
-            memcpy(&src_buf, gptr(exec, src) + 4, 4);
+        if (gok(exec, src, 8)) {
+            gread(exec, src, &src_len, 2);
+            gread(exec, src + 4, &src_buf, 4);
         }
         uint32_t chars = to_unicode ? src_len : src_len / 2u;
         uint32_t out_unit = to_unicode ? 2u : 1u;
@@ -6925,14 +6916,14 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             out_max = (uint16_t)(out_len + out_unit);
             out_buf = heap->sys_pool_alloc(exec, out_max);
             if (!out_buf) status = 0xC0000017u;            // STATUS_NO_MEMORY
-        } else if (gin(exec, dest, 8)) {
-            memcpy(&out_max, gptr(exec, dest) + 2, 2);
-            memcpy(&out_buf, gptr(exec, dest) + 4, 4);
+        } else if (gok(exec, dest, 8)) {
+            gread(exec, dest + 2, &out_max, 2);
+            gread(exec, dest + 4, &out_buf, 4);
             if (to_unicode && out_len >= out_max) {
                 // Length is set; the text and its NUL only fit where the
                 // text alone fits (the NUL may then pass MaximumLength).
                 const uint16_t l = (uint16_t)out_len;
-                memcpy(gptr(exec, dest), &l, 2);
+                gwrite(exec, dest, &l, 2);
                 exec.ctx.gp[GP_EAX] = 0x80000005u;         // STATUS_BUFFER_OVERFLOW
                 stdcall_cleanup(exec, 3);
                 return true;
@@ -6947,24 +6938,24 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 chars = out_len = out_max - 1u;
             }
         }
-        if ((status == 0 || status == 0x80000005u) && out_buf && gin(exec, src_buf, src_len) &&
-            gin(exec, out_buf, to_unicode ? out_len + out_unit : std::min<uint32_t>(out_max, out_len + out_unit))) {
+        if ((status == 0 || status == 0x80000005u) && out_buf && gok(exec, src_buf, src_len) &&
+            gok(exec, out_buf, to_unicode ? out_len + out_unit : std::min<uint32_t>(out_max, out_len + out_unit))) {
             for (uint32_t i = 0; i < chars; i++) {
                 if (to_unicode) {
                     uint16_t ch = (*gptr(exec, src_buf + i));
-                    memcpy(gptr(exec, out_buf) + i * 2, &ch, 2);
+                    gwrite(exec, out_buf + i * 2, &ch, 2);
                 } else {
                     uint16_t ch;
-                    memcpy(&ch, gptr(exec, src_buf) + i * 2, 2);
+                    gread(exec, src_buf + i * 2, &ch, 2);
                     (*gptr(exec, out_buf + i)) = ch < 0x100 ? (uint8_t)ch : (uint8_t)'?';
                 }
             }
-            if (to_unicode || out_len + out_unit <= out_max) memset(gptr(exec, out_buf) + out_len, 0, out_unit);
+            if (to_unicode || out_len + out_unit <= out_max) guest_mem(exec).zero(out_buf + out_len, out_unit);
             uint16_t l = (uint16_t)out_len;
-            memcpy(gptr(exec, dest) + 0, &l, 2);
+            gwrite(exec, dest + 0, &l, 2);
             if (allocate) {
-                memcpy(gptr(exec, dest) + 2, &out_max, 2);
-                memcpy(gptr(exec, dest) + 4, &out_buf, 4);
+                gwrite(exec, dest + 2, &out_max, 2);
+                gwrite(exec, dest + 4, &out_buf, 4);
             }
         }
         exec.ctx.gp[GP_EAX] = status;
@@ -7025,23 +7016,22 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // void RtlCopyUnicodeString(PUNICODE_STRING Dest, PCUNICODE_STRING Src)
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
-        if (!src && gin(exec, dest, 8)) {                   // no source: Dest becomes empty
+        if (!src && gok(exec, dest, 8)) {                   // no source: Dest becomes empty
             const uint16_t zero = 0;
-            memcpy(gptr(exec, dest), &zero, 2);
+            gwrite(exec, dest, &zero, 2);
         }
-        if (src && gin(exec, src, 8) && gin(exec, dest, 8)) {
+        if (src && gok(exec, src, 8) && gok(exec, dest, 8)) {
             uint16_t src_len = 0, dest_max = 0;
             uint32_t src_buf = 0, dest_buf = 0;
-            memcpy(&src_len,  gptr(exec, src) + 0, 2);
-            memcpy(&src_buf,  gptr(exec, src) + 4, 4);
-            memcpy(&dest_max, gptr(exec, dest) + 2, 2);
-            memcpy(&dest_buf, gptr(exec, dest) + 4, 4);
+            gread(exec, src, &src_len, 2);
+            gread(exec, src + 4, &src_buf, 4);
+            gread(exec, dest + 2, &dest_max, 2);
+            gread(exec, dest + 4, &dest_buf, 4);
             uint16_t copy_len = (src_len < dest_max) ? src_len : dest_max;
-            if (gin(exec, src_buf, copy_len) && gin(exec, dest_buf, copy_len + 2)) {
-                memmove(gptr(exec, dest_buf), gptr(exec, src_buf), copy_len);
-                if (copy_len + 2u <= dest_max) memset(gptr(exec, dest_buf) + copy_len, 0, 2);   // terminated if room
-            }
-            memcpy(gptr(exec, dest) + 0, &copy_len, 2);
+            const GuestMem m = guest_mem(exec);
+            if (m.ok(dest_buf, copy_len + 2) && m.move(dest_buf, src_buf, copy_len) && copy_len + 2u <= dest_max)
+                m.zero(dest_buf + copy_len, 2);                   // terminated if room
+            gwrite(exec, dest + 0, &copy_len, 2);
         }
         stdcall_cleanup(exec, 2);
         return true;
@@ -7053,20 +7043,20 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t src  = stack_arg(exec, 1);
         uint16_t len = 0;
         if (src) {
-            while (gin(exec, src + len, 2)) {
+            while (gok(exec, src + len, 2)) {
                 uint16_t ch;
-                memcpy(&ch, gptr(exec, src + len), 2);
+                gread(exec, src + len, &ch, 2);
                 if (ch == 0) break;
                 len += 2;
             }
         }
         uint32_t buf = heap->sys_pool_alloc(exec, len + 2);
-        if (buf) gread(exec, src, gptr(exec, buf), len + 2);
-        if (gin(exec, dest, 8)) {
+        if (buf) guest_mem(exec).move(buf, src, len + 2);
+        if (gok(exec, dest, 8)) {
             uint16_t max_len = len + 2;
-            memcpy(gptr(exec, dest) + 0, &len, 2);
-            memcpy(gptr(exec, dest) + 2, &max_len, 2);
-            memcpy(gptr(exec, dest) + 4, &buf, 4);
+            gwrite(exec, dest + 0, &len, 2);
+            gwrite(exec, dest + 2, &max_len, 2);
+            gwrite(exec, dest + 4, &buf, 4);
         }
         exec.ctx.gp[GP_EAX] = 1;
         stdcall_cleanup(exec, 2);
@@ -7076,10 +7066,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_InterlockedExchangeAdd: {
         // FASTCALL LONG InterlockedExchangeAdd(LONG volatile *Addend (ECX), LONG Value (EDX))
         uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
-        if (gin(exec, ptr, 4)) {
-            memcpy(&old, gptr(exec, ptr), 4);
+        if (gok(exec, ptr, 4)) {
+            gread(exec, ptr, &old, 4);
             uint32_t sum = old + value;
-            memcpy(gptr(exec, ptr), &sum, 4);
+            gwrite(exec, ptr, &sum, 4);
         }
         exec.ctx.gp[GP_EAX] = old;
         return true;
@@ -7121,8 +7111,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         case 17: value = 0; break;                          // AV_QUERY_MODE_TABLE_VERSION (as the retail kernel)
         default: answer = false; break;
         }
-        if (answer && result && gin(exec, result, 4))
-            memcpy(gptr(exec, result), &value, 4);
+        if (answer && result && gok(exec, result, 4))
+            gwrite(exec, result, &value, 4);
         stdcall_cleanup(exec, 4);
         return true;
     }
@@ -7148,13 +7138,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // through 0xCF8/0xCFC like the kernel, so any offset and length
         // reach the same registers as on a console.
         const uint32_t dev = slot & 0x1F, fn = (slot >> 5) & 7;
-        if (gin(exec, buf_ptr, length)) {
-            uint8_t* buf = gptr(exec, buf_ptr);
+        if (gok(exec, buf_ptr, length)) {
             for (uint32_t i = 0; i < length; ++i) {
+                uint8_t* b = gptr(exec, buf_ptr + i);
                 const uint32_t r = (reg + i) & 0xFF;
                 exec.io_write(0x0CF8, 0x80000000u | ((bus & 0xFF) << 16) | (dev << 11) | (fn << 8) | (r & 0xFC), 4);
-                if (is_write & 0xFF) exec.io_write(uint16_t(0x0CFC + (r & 3)), buf[i], 1);
-                else buf[i] = uint8_t(exec.io_read(uint16_t(0x0CFC + (r & 3)), 1));
+                if (is_write & 0xFF) exec.io_write(uint16_t(0x0CFC + (r & 3)), *b, 1);
+                else *b = uint8_t(exec.io_read(uint16_t(0x0CFC + (r & 3)), 1));
             }
         }
         stdcall_cleanup(exec, 6);
@@ -7171,9 +7161,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         const uint32_t apc = stack_arg(exec, 0), normal = stack_arg(exec, 4);
         if (mem.ok(apc, 0x28)) {
             const uint16_t apc_type = 18;
-            memcpy(mem.ptr(apc), &apc_type, 2);
-            mem.ptr(apc + 2)[0] = normal ? (uint8_t)stack_arg(exec, 5) : 0;
-            mem.ptr(apc + 3)[0] = 0;
+            mem.write(apc, &apc_type, 2);
+            mem.wr8(apc + 2, normal ? (uint8_t)stack_arg(exec, 5) : 0);
+            mem.wr8(apc + 3, 0);
             mem.wr32(apc + 0x04, stack_arg(exec, 1));
             mem.wr32(apc + 0x10, stack_arg(exec, 2));
             mem.wr32(apc + 0x14, stack_arg(exec, 3));
@@ -7200,17 +7190,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // taken at once at PASSIVE_LEVEL.
         GuestMem mem = guest_mem(exec);
         const uint32_t dpc_va = stack_arg(exec, 0), arg1 = stack_arg(exec, 1), arg2 = stack_arg(exec, 2);
-        const uint32_t dpc_pa = hle_ram_pa(exec.ctx, dpc_va);
-        if (dpc_pa + xboxkrnl::kdpc::BYTES > exec.ram_size || *pptr(exec, dpc_pa + 2)) {
+        if (!mem.ok(dpc_va, xboxkrnl::kdpc::BYTES) || mem.rd8(dpc_va + 2)) {
             exec.ctx.gp[GP_EAX] = 0;
             stdcall_cleanup(exec, 3);
             return true;
         }
-        uint32_t routine = 0, context = 0;
-        memcpy(&routine, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
-        memcpy(&context, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
-        memcpy(pptr(exec, dpc_pa) + xboxkrnl::kdpc::SYSTEM_ARGUMENT1, &arg1, 4);
-        memcpy(pptr(exec, dpc_pa) + xboxkrnl::kdpc::SYSTEM_ARGUMENT1 + 4, &arg2, 4);
+        const uint32_t routine = mem.rd32(dpc_va + xboxkrnl::kdpc::DEFERRED_ROUTINE);
+        const uint32_t context = mem.rd32(dpc_va + xboxkrnl::kdpc::DEFERRED_CONTEXT);
+        mem.wr32(dpc_va + xboxkrnl::kdpc::SYSTEM_ARGUMENT1, arg1);
+        mem.wr32(dpc_va + xboxkrnl::kdpc::SYSTEM_ARGUMENT1 + 4, arg2);
         const uint32_t fs = exec.ctx.fs_base;
         const bool active = fs && mem.rd32(fs + KPCR_DPC_ROUTINE_ACTIVE);
         if (!routine) {
@@ -7220,7 +7208,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         }
         const uint8_t irql = hle_irql(exec, fs);
         if (heap->in_dispatch || active || !fs || irql >= 2) {
-            *pptr(exec, dpc_pa + 2) = 1;                          // Inserted
+            mem.wr8(dpc_va + 2, 1);                               // Inserted
             heap->pending_dpcs.push_back({routine, context, dpc_va, arg1, arg2});
             // A thread at DISPATCH_LEVEL or above: the DISPATCH interrupt
             // is requested, and taken when it lowers the IRQL (KfLowerIrql).
@@ -7322,7 +7310,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
         // queue (it will not run); FALSE if it was not queued.
         const uint32_t dpc = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
-        if (gin(exec, stack_arg(exec, 0), xboxkrnl::kdpc::BYTES)) *pptr(exec, dpc + 2) = 0;   // Inserted
+        if (gok(exec, stack_arg(exec, 0), xboxkrnl::kdpc::BYTES)) gput<uint8_t>(exec, stack_arg(exec, 0) + 2, 0);   // Inserted
         auto& q = heap->pending_dpcs;
         const size_t before = q.size();
         q.erase(std::remove_if(q.begin(), q.end(),
@@ -7341,14 +7329,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // retail kernel: the control word).
         alignas(16) uint8_t img[512];
         exec.save_fpu_state(img);
-        if (gin(exec, stack_arg(exec, 0), 24)) {
-            uint8_t* save = gptr(exec, stack_arg(exec, 0));
+        const uint32_t save = stack_arg(exec, 0);
+        if (ordinal == ORD_KeSaveFloatingPointState ? gwrite(exec, save, img, 24) : gread(exec, save, img, 24)) {
             if (ordinal == ORD_KeSaveFloatingPointState) {
-                memcpy(save, img, 24);
                 memset(img, 0, 24);
                 img[0] = 0x7F; img[1] = 0x02;
-            } else {
-                memcpy(img, save, 24);
             }
             exec.load_fpu_state(img);
         }
@@ -7369,7 +7354,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         GuestMem mem = guest_mem(exec);
         const uint32_t esp = exec.ctx.gp[GP_ESP];
         const uint32_t intr = stack_arg(exec, 0), routine = stack_arg(exec, 1), context = stack_arg(exec, 2);
-        if (!gin(exec, esp, 16) || !routine) {   // nothing to run: FALSE
+        if (!gok(exec, esp, 16) || !routine) {   // nothing to run: FALSE
             exec.ctx.gp[GP_EAX] = 0;
             stdcall_cleanup(exec, 3);
             return true;
@@ -7450,9 +7435,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             const std::string& t = it->second;
             const uint32_t len = (uint32_t)t.size(), max = mem.rd16(str + 2), buf = mem.rd32(str + 4);
             if (len <= max && mem.ok(str, 8) && mem.ok(buf, len ? len : 1)) {
-                memcpy(mem.ptr(buf), t.data(), len);
+                mem.write(buf, t.data(), len);
                 const uint16_t len16 = (uint16_t)len;
-                memcpy(mem.ptr(str), &len16, 2);
+                mem.write(str, &len16, 2);
                 status = 0;
             } else {
                 status = 0xC0000023u;                   // STATUS_BUFFER_TOO_SMALL
@@ -7468,8 +7453,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // (the Xbox form: two arguments, a 28-byte structure)
         uint32_t info_ptr = stack_arg(exec, 1);
         uint32_t info_len = 28;
-        if (gin(exec, info_ptr, info_len) && info_len >= 28) {
-            memset(gptr(exec, info_ptr), 0, info_len);
+        if (gok(exec, info_ptr, info_len) && info_len >= 28) {
+            guest_mem(exec).zero(info_ptr, info_len);
             // Fill in basic info: AllocationBase, RegionSize, State=MEM_COMMIT, Protect=RW
             // In a region: the run of pages with the first one's state and
             // protection.  In memory nothing holds (the allocator's free
@@ -7521,13 +7506,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 state = 0x10000;                                    // MEM_FREE
                 protect = 0x01;                                     // PAGE_NOACCESS
             }
-            memcpy(gptr(exec, info_ptr) + 0, &base, 4);           // BaseAddress
-            memcpy(gptr(exec, info_ptr) + 4, &alloc_base, 4);     // AllocationBase
-            memcpy(gptr(exec, info_ptr) + 8, &alloc_protect, 4);  // AllocationProtect
-            memcpy(gptr(exec, info_ptr) + 12, &region, 4);        // RegionSize
-            memcpy(gptr(exec, info_ptr) + 16, &state, 4);         // State
-            memcpy(gptr(exec, info_ptr) + 20, &protect, 4);       // Protect
-            memcpy(gptr(exec, info_ptr) + 24, &type, 4);          // Type
+            gwrite(exec, info_ptr + 0, &base, 4);           // BaseAddress
+            gwrite(exec, info_ptr + 4, &alloc_base, 4);     // AllocationBase
+            gwrite(exec, info_ptr + 8, &alloc_protect, 4);  // AllocationProtect
+            gwrite(exec, info_ptr + 12, &region, 4);        // RegionSize
+            gwrite(exec, info_ptr + 16, &state, 4);         // State
+            gwrite(exec, info_ptr + 20, &protect, 4);       // Protect
+            gwrite(exec, info_ptr + 24, &type, 4);          // Type
         }
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
@@ -7558,8 +7543,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // on the worker (higher priority on hardware) having run between.
         const bool released = ordinal == ORD_NtResumeThread && prev == 1 && count == 0;
         if (released) heap->resume_handle = handle;
-        if (prev_ptr && gin(exec, prev_ptr, 4))
-            memcpy(gptr(exec, prev_ptr), &prev, 4);
+        if (prev_ptr && gok(exec, prev_ptr, 4))
+            gwrite(exec, prev_ptr, &prev, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
         // A suspended thread stops here; the scheduler picks another one.
@@ -7637,10 +7622,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t length  = stack_arg(exec, 1);
         uint32_t pattern = stack_arg(exec, 2);
         uint32_t matched = 0;
-        if (gin(exec, src_ptr, length)) {
+        if (gok(exec, src_ptr, length)) {
             for (uint32_t i = 0; i + 4 <= length; i += 4) {
                 uint32_t val;
-                memcpy(&val, gptr(exec, src_ptr) + i, 4);
+                gread(exec, src_ptr + i, &val, 4);
                 if (val != pattern) break;
                 matched = i + 4;
             }
@@ -7690,7 +7675,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             const int64_t t = (int64_t)(((uint64_t)mem.rd32(in + 4) << 32) | mem.rd32(in));
             int16_t f[8];
             hle_time_to_time_fields(t, f);
-            memcpy(mem.ptr(tf), f, 16);
+            mem.write(tf, f, 16);
         }
         stdcall_cleanup(exec, 2);
         return true;
@@ -7722,7 +7707,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // Sets odd parity on each byte of a DES key
         uint32_t key_ptr = stack_arg(exec, 0);
         uint32_t key_len = stack_arg(exec, 1);
-        if (gin(exec, key_ptr, key_len)) {
+        if (gok(exec, key_ptr, key_len)) {
             for (uint32_t i = 0; i < key_len; ++i) {
                 uint8_t b = (*gptr(exec, key_ptr + i)) & 0xFE;
                 // Count bits, set parity bit for odd parity
@@ -7742,9 +7727,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         GuestMem mem = guest_mem(exec);
         const uint32_t cipher = stack_arg(exec, 0), table = stack_arg(exec, 1), key = stack_arg(exec, 2);
         const uint32_t keys = cipher ? 3 : 1;
-        if (mem.ok(table, keys * xc_des::TABLE_BYTES) && mem.ok(key, keys * 8))
-            for (uint32_t k = 0; k < keys; ++k)
-                xc_des::key_schedule(mem.ptr(table + k * xc_des::TABLE_BYTES), mem.ptr(key + k * 8));
+        uint8_t t[3 * xc_des::TABLE_BYTES], kb[3 * 8];
+        if (mem.ok(table, keys * xc_des::TABLE_BYTES) && mem.read(key, kb, keys * 8)) {
+            for (uint32_t k = 0; k < keys; ++k) xc_des::key_schedule(t + k * xc_des::TABLE_BYTES, kb + k * 8);
+            mem.write(table, t, keys * xc_des::TABLE_BYTES);
+        }
         stdcall_cleanup(exec, 3);
         return true;
     }
@@ -7753,10 +7740,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         GuestMem mem = guest_mem(exec);
         const uint32_t cipher = stack_arg(exec, 0), out = stack_arg(exec, 1), in = stack_arg(exec, 2);
         const uint32_t table = stack_arg(exec, 3);
-        if (mem.ok(out, 8) && mem.ok(in, 8) && mem.ok(table, (cipher ? 3 : 1) * xc_des::TABLE_BYTES)) {
-            uint8_t block[8];
-            xc_des::crypt_block(cipher, block, mem.ptr(in), mem.ptr(table), stack_arg(exec, 4));
-            memcpy(mem.ptr(out), block, 8);
+        uint8_t t[3 * xc_des::TABLE_BYTES], src[8], block[8];
+        if (mem.ok(out, 8) && mem.read(in, src, 8) && mem.read(table, t, (cipher ? 3 : 1) * xc_des::TABLE_BYTES)) {
+            xc_des::crypt_block(cipher, block, src, t, stack_arg(exec, 4));
+            mem.write(out, block, 8);
         }
         stdcall_cleanup(exec, 5);
         return true;
@@ -7768,9 +7755,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         const uint32_t cipher = stack_arg(exec, 0), len = stack_arg(exec, 1), out = stack_arg(exec, 2);
         const uint32_t in = stack_arg(exec, 3), table = stack_arg(exec, 4), fb = stack_arg(exec, 6);
         const uint32_t whole = (uint32_t)(((uint64_t)len + 7) & ~7ull);
-        if (len && whole && mem.ok(out, whole) && mem.ok(in, whole) && mem.ok(fb, 8) &&
-            mem.ok(table, (cipher ? 3 : 1) * xc_des::TABLE_BYTES))
-            xc_des::crypt_cbc(cipher, len, mem.ptr(out), mem.ptr(in), mem.ptr(table), stack_arg(exec, 5), mem.ptr(fb));
+        uint8_t t[3 * xc_des::TABLE_BYTES], feedback[8], buf[0x1000];
+        if (len && whole && mem.ok(out, whole) && mem.ok(in, whole) && mem.read(fb, feedback, 8) &&
+            mem.read(table, t, (cipher ? 3 : 1) * xc_des::TABLE_BYTES)) {
+            for (uint32_t at = 0; at < whole; at += sizeof buf) {   // a piece at a time: in and out may be one buffer
+                const uint32_t n = std::min<uint32_t>(whole - at, sizeof buf);
+                mem.read(in + at, buf, n);
+                xc_des::crypt_cbc(cipher, n, buf, buf, t, stack_arg(exec, 5), feedback);
+                mem.write(out + at, buf, n);
+            }
+            mem.write(fb, feedback, 8);
+        }
         stdcall_cleanup(exec, 7);
         return true;
     }
@@ -7800,8 +7795,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_XcSHAFinal: {
         const uint32_t ctx_ptr = stack_arg(exec, 0);
         const uint32_t nargs = ordinal == ORD_XcSHAInit ? 1 : ordinal == ORD_XcSHAUpdate ? 3 : 2;
-        if (gin(exec, ctx_ptr, 116)) {
-            uint8_t* g = gptr(exec, ctx_ptr);
+        if (uint8_t g[116]; gread(exec, ctx_ptr, g, sizeof g)) {
             sha1_detail::SHA1_CTX ctx;
             uint32_t hi, lo;
             memcpy(ctx.state, g + 0x18, 20);
@@ -7820,7 +7814,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 const uint32_t digest_ptr = stack_arg(exec, 1);
                 uint8_t digest[20];
                 sha1_detail::sha1_final(&ctx, digest);
-                if (gin(exec, digest_ptr, 20)) memcpy(gptr(exec, digest_ptr), digest, 20);
+                if (gok(exec, digest_ptr, 20)) gwrite(exec, digest_ptr, digest, 20);
             }
             if (ordinal != ORD_XcSHAUpdate) sha1_detail::sha1_init(&ctx);
             hi = (uint32_t)(ctx.count >> 32);
@@ -7829,6 +7823,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(g + 0x2C, &hi, 4);
             memcpy(g + 0x30, &lo, 4);
             if (ordinal != ORD_XcSHAInit) memcpy(g + 0x34, ctx.buffer, 64);
+            gwrite(exec, ctx_ptr, g, sizeof g);
         }
         stdcall_cleanup(exec, nargs);
         return true;
@@ -7839,18 +7834,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ctx_ptr = stack_arg(exec, 0);
         uint32_t key_len = stack_arg(exec, 1);
         uint32_t key_ptr = stack_arg(exec, 2);
-        if (gin(exec, ctx_ptr, 258)) {
-            uint8_t* S = gptr(exec, ctx_ptr);
+        if (gok(exec, ctx_ptr, 258)) {
+            uint8_t S[258];
             for (int i = 0; i < 256; ++i) S[i] = (uint8_t)i;
+            S[256] = S[257] = 0;
             uint8_t j = 0;
-            if (gin(exec, key_ptr, key_len) && key_len > 0) {
+            if (gok(exec, key_ptr, key_len) && key_len > 0) {
                 for (int i = 0; i < 256; ++i) {
                     j = j + S[i] + (*gptr(exec, key_ptr + (i % key_len)));
                     uint8_t tmp = S[i]; S[i] = S[j]; S[j] = tmp;
                 }
             }
-            (*gptr(exec, ctx_ptr + 256)) = 0;
-            (*gptr(exec, ctx_ptr + 257)) = 0;
+            gwrite(exec, ctx_ptr, S, sizeof S);
         }
         stdcall_cleanup(exec, 3);
         return true;
@@ -7861,17 +7856,19 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ctx_ptr  = stack_arg(exec, 0);
         uint32_t data_len = stack_arg(exec, 1);
         uint32_t data_ptr = stack_arg(exec, 2);
-        if (gin(exec, ctx_ptr, 258) && gok(exec, data_ptr, data_len)) {
-            uint8_t* S = gptr(exec, ctx_ptr);
-            uint8_t si = (*gptr(exec, ctx_ptr + 256));
-            uint8_t sj = (*gptr(exec, ctx_ptr + 257));
-            for (uint32_t k = 0; k < data_len; ++k) {
-                si++; sj += S[si];
-                uint8_t tmp = S[si]; S[si] = S[sj]; S[sj] = tmp;
-                (*gptr(exec, data_ptr + k)) ^= S[(uint8_t)(S[si] + S[sj])];
-            }
-            (*gptr(exec, ctx_ptr + 256)) = si;
-            (*gptr(exec, ctx_ptr + 257)) = sj;
+        if (uint8_t S[258]; gok(exec, data_ptr, data_len) && gread(exec, ctx_ptr, S, sizeof S)) {
+            uint8_t& si = S[256];
+            uint8_t& sj = S[257];
+            for_each_span(exec, data_ptr, data_len, [&](uint8_t* p, uint32_t n) {
+                exec.prepare_host_write(uint32_t(p - exec.phys), n);
+                for (uint32_t k = 0; k < n; ++k) {
+                    si++; sj += S[si];
+                    uint8_t tmp = S[si]; S[si] = S[sj]; S[sj] = tmp;
+                    p[k] ^= S[(uint8_t)(S[si] + S[sj])];
+                }
+                return true;
+            });
+            gwrite(exec, ctx_ptr, S, sizeof S);
         }
         stdcall_cleanup(exec, 3);
         return true;
@@ -7888,19 +7885,25 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t d2_len    = stack_arg(exec, 5);
         uint32_t dig_ptr   = stack_arg(exec, 6);
 
-        const uint8_t* key  = (gin(exec, key_ptr, key_len)) ? gptr(exec, key_ptr) : nullptr;
-        const uint8_t* dat1 = (gin(exec, d1_ptr, d1_len) && d1_len) ? gptr(exec, d1_ptr) : nullptr;
-        const uint8_t* dat2 = (gin(exec, d2_ptr, d2_len) && d2_len) ? gptr(exec, d2_ptr) : nullptr;
+        // Copies: the buffers may run across scattered pages.
+        auto copy = [&](uint32_t va, uint32_t n, std::vector<uint8_t>& v) {
+            v.resize(n);
+            return gread(exec, va, v.data(), n);
+        };
+        std::vector<uint8_t> k, d1, d2;
+        const bool key = copy(key_ptr, key_len, k);
+        const uint8_t* dat1 = d1_len && copy(d1_ptr, d1_len, d1) ? d1.data() : nullptr;
+        const uint8_t* dat2 = d2_len && copy(d2_ptr, d2_len, d2) ? d2.data() : nullptr;
 
-        if (key && gin(exec, dig_ptr, 20)) {
+        if (key && gok(exec, dig_ptr, 20)) {
             uint8_t digest[20];
-            sha1_detail::hmac_sha1(key, key_len,
+            sha1_detail::hmac_sha1(k.data(), key_len,
                                    dat1, dat1 ? d1_len : 0,
                                    dat2, dat2 ? d2_len : 0,
                                    digest);
-            memcpy(gptr(exec, dig_ptr), digest, 20);
-        } else if (gin(exec, dig_ptr, 20)) {
-            memset(gptr(exec, dig_ptr), 0, 20);
+            gwrite(exec, dig_ptr, digest, 20);
+        } else if (gok(exec, dig_ptr, 20)) {
+            guest_mem(exec).zero(dig_ptr, 20);
         }
         stdcall_cleanup(exec, 7);
         return true;

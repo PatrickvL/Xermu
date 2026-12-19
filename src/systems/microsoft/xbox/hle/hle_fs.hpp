@@ -95,17 +95,10 @@ struct GuestMem {
     void prepare_write(uint32_t pa, uint32_t n) const { if (prepare) prepare(prepare_user, pa, n); }
 
     uint32_t pa(uint32_t addr) const { return alias ? alias(alias_user, addr) : addr; }
-    uint8_t* ptr(uint32_t addr) const { return ram + pa(addr); }
-    // [addr, addr + len) is one run of RAM (ptr(addr) reaches all of it).
-    // Pages of page-mapped memory may be scattered: a range running into
-    // another page must find that page right after its own.
-    bool ok(uint32_t addr, uint32_t len) const {
-        const uint32_t p = pa(addr);
-        if (addr == 0 || len > size || p > size - len) return false;
-        for (uint32_t off = 0x1000u - (addr & 0xFFFu); off < len; off += 0x1000u)
-            if (pa(addr + off) != p + off) return false;
-        return true;
-    }
+    // Every byte of [addr, addr + len) is RAM.  Pages of page-mapped memory
+    // may be scattered, so there is no host pointer to a guest range: copy
+    // with read / write / move, which go a page at a time.
+    bool ok(uint32_t addr, uint32_t len) const { return each_page(addr, len, [](uint32_t, uint32_t, uint32_t) {}); }
     // Copy [addr, addr + len) out of / into guest memory a page at a time,
     // so a range across scattered pages reads and writes their own RAM.
     // False, and nothing copied, if some page is not RAM.
@@ -133,10 +126,36 @@ struct GuestMem {
     }
     uint32_t rd32(uint32_t addr) const { uint32_t v = 0; read(addr, &v, 4); return v; }
     uint16_t rd16(uint32_t addr) const { uint16_t v = 0; read(addr, &v, 2); return v; }
-    void wr32(uint32_t addr, uint32_t v) { write(addr, &v, 4); }
-    void wr64(uint32_t addr, uint64_t v) { write(addr, &v, 8); }
-    void zero(uint32_t addr, uint32_t len) {
-        each_page(addr, len, [&](uint32_t p, uint32_t, uint32_t n) { prepare_write(p, n); memset(ram + p, 0, n); });
+    uint8_t rd8(uint32_t addr) const { uint8_t v = 0; read(addr, &v, 1); return v; }
+    void wr32(uint32_t addr, uint32_t v) const { write(addr, &v, 4); }
+    void wr64(uint32_t addr, uint64_t v) const { write(addr, &v, 8); }
+    void wr16(uint32_t addr, uint16_t v) const { write(addr, &v, 2); }
+    void wr8(uint32_t addr, uint8_t v) const { write(addr, &v, 1); }
+    bool fill(uint32_t addr, uint8_t v, uint32_t len) const {
+        return each_page(addr, len, [&](uint32_t p, uint32_t, uint32_t n) { prepare_write(p, n); memset(ram + p, v, n); });
+    }
+    bool zero(uint32_t addr, uint32_t len) const { return fill(addr, 0, len); }
+    // memmove between two guest ranges, a page-sized piece at a time (from
+    // the end when dst overlaps src's tail).  False, nothing copied, if
+    // either range is not all RAM.
+    bool move(uint32_t dst, uint32_t src, uint32_t len) const {
+        if (!len) return true;
+        if (!ok(dst, len) || !ok(src, len)) return false;
+        uint8_t tmp[0x1000];
+        const bool back = dst - src < len;
+        for (uint32_t done = 0; done < len;) {
+            const uint32_t n = std::min<uint32_t>(len - done, sizeof tmp), at = back ? len - done - n : done;
+            read(src + at, tmp, n);
+            write(dst + at, tmp, n);
+            done += n;
+        }
+        return true;
+    }
+    // A NUL-terminated guest string of 8-bit chars, at most `max` of them.
+    std::string cstring(uint32_t addr, uint32_t max = 0x10000u) const {
+        std::string s;
+        for (uint8_t c; s.size() < max && read(addr + uint32_t(s.size()), &c, 1) && c;) s += char(c);
+        return s;
     }
     // OBJECT_STRING {USHORT Length; USHORT MaximumLength; PCHAR Buffer}
     std::string object_string(uint32_t addr) const {

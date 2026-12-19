@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace fsys = std::filesystem;
 using namespace xbe;
@@ -330,6 +331,41 @@ static void test_dvd_tray(HleFs& fs, const fsys::path& dvd, const fsys::path& dv
     fs.close(h2);
 }
 
+// GuestMem over two virtual pages whose RAM is swapped (VA 0x1000 is RAM
+// page 2, VA 0x2000 RAM page 1): ranges across VA 0x2000 go page by page.
+static uint32_t swap_pages(const void*, uint32_t va) {
+    const uint32_t page = va & ~0xFFFu;
+    return page == 0x1000 ? va + 0x1000 : page == 0x2000 ? va - 0x1000 : va;
+}
+static void test_guest_mem_scattered() {
+    printf("=== GuestMem across scattered pages ===\n");
+    std::vector<uint8_t> ram(0x4000);
+    const GuestMem m{ram.data(), (uint32_t)ram.size(), swap_pages, nullptr};
+    const uint32_t edge = 0x2000;
+    CHECK(m.ok(edge - 4, 8) && !m.ok(0x3FFC, 8));
+    m.wr32(edge - 2, 0x44332211u);
+    CHECK(ram[0x2FFE] == 0x11 && ram[0x2FFF] == 0x22 && ram[0x1000] == 0x33 && ram[0x1001] == 0x44);
+    CHECK(m.rd32(edge - 2) == 0x44332211u && m.rd16(edge - 1) == 0x3322);
+    char text[] = "across the edge";
+    CHECK(m.write(edge - 5, text, sizeof text) && m.cstring(edge - 5) == text);
+    // OBJECT_STRING {Length, MaximumLength, Buffer} across the edge.
+    m.wr16(edge - 6, 15); m.wr16(edge - 4, 16); m.wr32(edge - 2, edge - 5 + 0x100);
+    CHECK(m.write(edge - 5 + 0x100, text, sizeof text) && m.object_string(edge - 6) == text);
+    // move: overlapping both ways, as memmove.
+    std::string ref(48, '\0');
+    for (int i = 0; i < 48; ++i) ref[i] = char('a' + i % 26);
+    auto get = [&](uint32_t va, uint32_t n) { std::string s(n, '\0'); CHECK(m.read(va, s.data(), n)); return s; };
+    CHECK(m.write(edge - 24, ref.data(), 48));
+    CHECK(m.move(edge - 20, edge - 24, 30));
+    memmove(&ref[4], &ref[0], 30);
+    CHECK(get(edge - 24, 48) == ref);
+    CHECK(m.move(edge - 24, edge - 21, 40));
+    memmove(&ref[0], &ref[3], 40);
+    CHECK(get(edge - 24, 48) == ref);
+    CHECK(m.fill(edge - 3, 'z', 6) && get(edge - 4, 8) == ref.substr(20, 1) + "zzzzzz" + ref.substr(27, 1));
+    CHECK(!m.move(0x3FF0, edge, 0x20) && !m.write(0x3FFE, text, 4));   // past RAM: nothing
+}
+
 int main() {
     fsys::path root = fsys::temp_directory_path() / ("xermu_hle_fs_test_" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -340,6 +376,7 @@ int main() {
     write_host(dvd2 / "default.xbe", "DISC2");
 
     {
+        test_guest_mem_scattered();
         HleFs fs;
         fs.configure(dvd.string(), hdd.string());
         fs.create_link("\\??\\D:", "\\Device\\CdRom0");
