@@ -265,6 +265,15 @@ about half scale) in both device-thread modes.
   zeros or a given dump, writes dropped, interpreter and JIT).
 - `test_apu_dsp_jit`: 10 000 random programs, JIT against interpreter,
   bit-exact.
+- `test_apu_gp_effects`: XODK's GP effects program (`tests/xodk`, MIT) as
+  its driver configures it (reverb, chorus, flanger, compressor,
+  distortion, echo, equalizer, gargle; 11 cases of 1000 frames of noise):
+  the output of every frame against the hash XODK's `dsp_frame_runner`
+  (Matt Borgerson's dsp56300-emu) gives for the same scenario, and the
+  cycles a frame against this model's and the console's. With
+  `--runner` it is a drop-in for that runner: XODK's
+  `tests/apu_effects_host` then compares the output with XODK's reference
+  models (35 of 35 equal, 2026-12-19).
 - `test_apu_dsp_silicon` (optional): the dsp56300 project
   (github.com/xemu-project/dsp56300, MIT) publishes test programs with
   results captured on MCPX silicon (its `tools/difftest/goldens`); none of

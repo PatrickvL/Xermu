@@ -955,6 +955,14 @@ target_include_directories(test_apu_dsp_silicon PRIVATE src src/cpu)
 target_link_libraries(test_apu_dsp_silicon PRIVATE xermu_cpu)
 xermu_warnings(test_apu_dsp_silicon)
 
+# XODK's GP effects program (tests/xodk, MIT) on the GP model; with
+# --runner SCENARIO a drop-in for XODK's tools/dsp_frame_runner.
+add_executable(test_apu_gp_effects src/tests/test_apu_gp_effects.cpp)
+target_include_directories(test_apu_gp_effects PRIVATE src src/cpu)
+target_link_libraries(test_apu_gp_effects PRIVATE xermu_cpu)
+target_compile_definitions(test_apu_gp_effects PRIVATE XERMU_XODK_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/xodk")
+xermu_warnings(test_apu_gp_effects)
+
 # Host audio: voice processor sample generation, AC'97 DMA and the sink.
 add_executable(test_apu_vp src/tests/test_apu_vp.cpp)
 target_include_directories(test_apu_vp PRIVATE src src/cpu)
@@ -1149,7 +1157,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
-          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs)
+          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

@@ -1,0 +1,703 @@
+# test_apu_gp_effects cases: XODK's GP effects program (effects.out here) as
+# XODK's driver configures it, one case a block (format: the test's source).
+#
+# The configuration words are what XODK's design code makes (MIT, XODK
+# contributors: src/audio/apu/effect_design.cpp, effect_presets.cpp, the
+# placement of src/audio/apu/effects.cpp): the reverb at its Concert Hall
+# preset on the reverb chain with the reverb bus on; each other effect at its
+# defaults (DefaultEffectParameters) alone on the master chain, as XODK's
+# tests/apu_effects "costs" measured them on a console; "combination" the
+# reverb, an echo on the master chain and a chorus on submix 1.  Words that
+# are 0 are left out (the program's memory starts at 0).
+#
+# expect: the output hash from XODK's tools/dsp_frame_runner (Matt Borgerson's
+# dsp56300-emu 1.0.0, MIT) for the same scenario (test_apu_gp_effects --emit).
+# console: XODK sdk/docs/audio.md and src/audio/apu/effect_design.cpp (console
+# measurements, 2026-11-28): the program alone 1613, an effect's cost on the
+# master chain (reverb with its bus).
+
+case bare
+commit
+frames 1000 seed 1 amp 100000
+expect 286FFAE64388B1A2
+cycles 1629
+console 1613
+end
+case surround
+write X $0040 $000002
+commit
+frames 1000 seed 2 amp 100000
+expect 92E368696C992070
+cycles 1724
+end
+case reverb
+# reverb: routine 0003A1, 40 parameter words, 832 state words, 0 ring words x 0, 153472 scratch bytes
+write X $0521 $0059C2
+write X $0522 $000020
+write X $0523 $000620
+write X $0525 $002000
+write X $0526 $01367F
+write X $0528 $013680
+write X $052A $0059C0
+write X $052B $000020
+write X $052C $000640
+write X $052E $002000
+write X $052F $01367F
+write X $0531 $0059C0
+write X $0532 $000020
+write X $0533 $000660
+write X $0535 $002000
+write X $0536 $01367F
+write X $0538 $0059C0
+write X $0539 $000020
+write X $053A $000680
+write X $053C $002000
+write X $053D $01367F
+write X $053F $0059C0
+write X $0540 $000020
+write X $0541 $0006A0
+write X $0543 $002000
+write X $0544 $01367F
+write X $0546 $0059C0
+write X $0547 $000020
+write X $0548 $0006C0
+write X $054A $002000
+write X $054B $01367F
+write X $054D $0059C2
+write X $054E $000020
+write X $054F $0006E0
+write X $0551 $015680
+write X $0552 $0002FF
+write X $0554 $0059C0
+write X $0555 $000020
+write X $0556 $0006E0
+write X $0558 $015680
+write X $0559 $0002FF
+write X $055B $000300
+write X $055D $0059C2
+write X $055E $000020
+write X $055F $000700
+write X $0561 $015980
+write X $0562 $00027F
+write X $0564 $0059C0
+write X $0565 $000020
+write X $0566 $000700
+write X $0568 $015980
+write X $0569 $00027F
+write X $056B $000280
+write X $056D $0059C2
+write X $056E $000020
+write X $056F $000720
+write X $0571 $015C00
+write X $0572 $00067F
+write X $0574 $0059C0
+write X $0575 $000020
+write X $0576 $000720
+write X $0578 $015C00
+write X $0579 $00067F
+write X $057B $000680
+write X $057D $0059C2
+write X $057E $000020
+write X $057F $000740
+write X $0581 $016280
+write X $0582 $0004FF
+write X $0584 $0059C0
+write X $0585 $000020
+write X $0586 $000740
+write X $0588 $016280
+write X $0589 $0004FF
+write X $058B $000500
+write X $058D $0059C2
+write X $058E $000020
+write X $058F $000760
+write X $0591 $016780
+write X $0592 $0016FF
+write X $0594 $0059C0
+write X $0595 $000020
+write X $0596 $000760
+write X $0598 $016780
+write X $0599 $0016FF
+write X $059B $001700
+write X $059D $0059C2
+write X $059E $000020
+write X $059F $000780
+write X $05A1 $017E80
+write X $05A2 $0019FF
+write X $05A4 $0059C0
+write X $05A5 $000020
+write X $05A6 $000780
+write X $05A8 $017E80
+write X $05A9 $0019FF
+write X $05AB $001A00
+write X $05AD $0059C2
+write X $05AE $000020
+write X $05AF $0007A0
+write X $05B1 $019880
+write X $05B2 $001DFF
+write X $05B4 $0059C0
+write X $05B5 $000020
+write X $05B6 $0007A0
+write X $05B8 $019880
+write X $05B9 $001DFF
+write X $05BB $001E00
+write X $05BD $0059C2
+write X $05BE $000020
+write X $05BF $0007C0
+write X $05C1 $01B680
+write X $05C2 $0020FF
+write X $05C4 $0059C0
+write X $05C5 $000020
+write X $05C6 $0007C0
+write X $05C8 $01B680
+write X $05C9 $0020FF
+write X $05CB $002100
+write X $05CD $0059C2
+write X $05CE $000020
+write X $05CF $0007E0
+write X $05D1 $01D780
+write X $05D2 $0023FF
+write X $05D4 $0059C0
+write X $05D5 $000020
+write X $05D6 $0007E0
+write X $05D8 $01D780
+write X $05D9 $0023FF
+write X $05DB $002400
+write X $05DD $0059C2
+write X $05DE $000020
+write X $05DF $000800
+write X $05E1 $01FB80
+write X $05E2 $0025FF
+write X $05E4 $0059C0
+write X $05E5 $000020
+write X $05E6 $000800
+write X $05E8 $01FB80
+write X $05E9 $0025FF
+write X $05EB $002600
+write X $05ED $0059C2
+write X $05EE $000020
+write X $05EF $000820
+write X $05F1 $022180
+write X $05F2 $00297F
+write X $05F4 $0059C0
+write X $05F5 $000020
+write X $05F6 $000820
+write X $05F8 $022180
+write X $05F9 $00297F
+write X $05FB $002980
+write X $05FD $0059C2
+write X $05FE $000020
+write X $05FF $000840
+write X $0601 $024B00
+write X $0602 $002C7F
+write X $0604 $0059C0
+write X $0605 $000020
+write X $0606 $000840
+write X $0608 $024B00
+write X $0609 $002C7F
+write X $060B $002C80
+write X $00C0 $2D0CA2
+write X $00C1 $04E93F
+write X $00C2 $042016
+write X $00C3 $037CA5
+write X $00C4 $02F259
+write X $00C5 $143129
+write X $00C6 $012800
+write X $00C7 $0124B4
+write X $00C8 $01213C
+write X $00C9 $011E5C
+write X $00CA $011240
+write X $00CB $59999A
+write X $00CC $000148
+write X $00CD $000154
+write X $00CE $000114
+write X $00CF $00012C
+write X $00D0 $00011C
+write X $00D1 $00017C
+write X $00D2 $000154
+write X $00D3 $00016C
+write X $00D4 $000154
+write X $00D5 $000104
+write X $00D6 $00011C
+write X $00D7 $00014C
+write X $00D8 $0BC706
+write X $00D9 $0CEEAF
+write X $00DA $0EAFC6
+write X $00DB $0FDCED
+write X $00DC $1112BC
+write X $00DD $11F37E
+write X $00DE $13348A
+write X $00DF $143527
+write X $00E0 $0DC886
+write X $00E1 $0D8FFB
+write X $00E2 $0D39D2
+write X $00E3 $0CFFDE
+write X $00E4 $0CC41D
+write X $00E5 $0C98AD
+write X $00E6 $0C5A84
+write X $00E7 $0C28BE
+write X $0098 $000001
+write X $0099 $0004C0
+write X $009A $0004E0
+write X $009C $400000
+write X $009E $0003A1
+write X $009F $0002C0
+write X $00A0 $000520
+write X $0044 $000001
+commit
+frames 1000 seed 3 amp 100000
+expect EA1087B4E2DB0AFE
+cycles 16960
+console 26250
+end
+case chorus
+# Chorus: routine 00055E, 9 parameter words, 5 state words, 1024 ring words x 2, 0 scratch bytes
+write X $0522 $000400
+write X $0524 $000400
+write X $00C0 $400000
+write X $00C1 $400000
+write X $00C2 $200000
+write X $00C3 $030000
+write X $00C4 $004CCD
+write X $00C5 $000180
+write X $00C6 $400000
+write X $00C7 $7FFFFF
+write X $00C8 $0003FF
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $00055E
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 4 amp 100000
+expect B91C5B4E5C7FF806
+cycles 8191
+console 7500
+end
+case flanger
+# Flanger: routine 00055E, 9 parameter words, 5 state words, 512 ring words x 2, 0 scratch bytes
+write X $0522 $000200
+write X $0524 $000200
+write X $00C0 $400000
+write X $00C1 $400000
+write X $00C2 $C00000
+write X $00C3 $006000
+write X $00C4 $005F00
+write X $00C5 $000057
+write X $00C7 $7FFFFF
+write X $00C8 $0001FF
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $00055E
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 5 amp 100000
+expect BE66509DBA021EA8
+cycles 8191
+console 7500
+end
+case compressor
+# Compressor: routine 0005DC, 5 parameter words, 66 state words, 0 ring words x 0, 0 scratch bytes
+write X $0521 $080000
+write X $00C0 $08414F
+write X $00C1 $006D0C
+write X $00C2 $F2B658
+write X $00C3 $AAAAAB
+write X $00C4 $F00000
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $0005DC
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 6 amp 100000
+expect 2C52316446B22A1B
+cycles 2990
+console 1406
+end
+case distortion
+# Distortion: routine 00067D, 8 parameter words, 10 state words, 0 ring words x 0, 0 scratch bytes
+write X $00C0 $531510
+write X $00C1 $06CA3D
+write X $00C2 $02242C
+write X $00C4 $FDDBD4
+write X $00C5 $E5A3A0
+write X $00C6 $0BB7A9
+write X $00C7 $101D3F
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $00067D
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 7 amp 100000
+expect 3619887664778D0E
+cycles 5785
+console 4687
+end
+case echo
+# Echo: routine 00052B, 6 parameter words, 96 state words, 0 ring words x 0, 192256 scratch bytes
+write X $0521 $0059C2
+write X $0522 $000020
+write X $0523 $000540
+write X $0525 $002000
+write X $0526 $01777F
+write X $0528 $0059C0
+write X $0529 $000020
+write X $052A $000540
+write X $052C $002000
+write X $052D $01777F
+write X $052F $017780
+write X $0531 $0059C2
+write X $0532 $000020
+write X $0533 $000560
+write X $0535 $019780
+write X $0536 $01777F
+write X $0538 $0059C0
+write X $0539 $000020
+write X $053A $000560
+write X $053C $019780
+write X $053D $01777F
+write X $053F $017780
+write X $00C0 $400000
+write X $00C1 $400000
+write X $00C2 $400000
+write X $00C4 $000100
+write X $00C5 $000100
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $00052B
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 8 amp 100000
+expect 86656F78578D6F18
+cycles 3343
+console 2812
+end
+case equalizer
+# Parametric equalizer: routine 0006B7, 5 parameter words, 8 state words, 0 ring words x 0, 0 scratch bytes
+write X $00C0 $100000
+write X $00C1 $F45A29
+write X $00C2 $074BAF
+write X $00C3 $F45A29
+write X $00C4 $074BAF
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $0006B7
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 9 amp 100000
+expect 07D08B55531B9DE2
+cycles 4190
+console 2344
+end
+case gargle
+# Gargle: routine 0006C4, 2 parameter words, 1 state words, 0 ring words x 0, 0 scratch bytes
+write X $00C0 $001B4F
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $0006C4
+write X $00B1 $0002C0
+write X $00B2 $000520
+commit
+frames 1000 seed 10 amp 100000
+expect 060E5BA2A4207A22
+cycles 3068
+console 1406
+end
+case combination
+# reverb: routine 0003A1, 40 parameter words, 832 state words, 0 ring words x 0, 153472 scratch bytes
+write X $0521 $0059C2
+write X $0522 $000020
+write X $0523 $000620
+write X $0525 $002000
+write X $0526 $01367F
+write X $0528 $013680
+write X $052A $0059C0
+write X $052B $000020
+write X $052C $000640
+write X $052E $002000
+write X $052F $01367F
+write X $0531 $0059C0
+write X $0532 $000020
+write X $0533 $000660
+write X $0535 $002000
+write X $0536 $01367F
+write X $0538 $0059C0
+write X $0539 $000020
+write X $053A $000680
+write X $053C $002000
+write X $053D $01367F
+write X $053F $0059C0
+write X $0540 $000020
+write X $0541 $0006A0
+write X $0543 $002000
+write X $0544 $01367F
+write X $0546 $0059C0
+write X $0547 $000020
+write X $0548 $0006C0
+write X $054A $002000
+write X $054B $01367F
+write X $054D $0059C2
+write X $054E $000020
+write X $054F $0006E0
+write X $0551 $015680
+write X $0552 $0002FF
+write X $0554 $0059C0
+write X $0555 $000020
+write X $0556 $0006E0
+write X $0558 $015680
+write X $0559 $0002FF
+write X $055B $000300
+write X $055D $0059C2
+write X $055E $000020
+write X $055F $000700
+write X $0561 $015980
+write X $0562 $00027F
+write X $0564 $0059C0
+write X $0565 $000020
+write X $0566 $000700
+write X $0568 $015980
+write X $0569 $00027F
+write X $056B $000280
+write X $056D $0059C2
+write X $056E $000020
+write X $056F $000720
+write X $0571 $015C00
+write X $0572 $00067F
+write X $0574 $0059C0
+write X $0575 $000020
+write X $0576 $000720
+write X $0578 $015C00
+write X $0579 $00067F
+write X $057B $000680
+write X $057D $0059C2
+write X $057E $000020
+write X $057F $000740
+write X $0581 $016280
+write X $0582 $0004FF
+write X $0584 $0059C0
+write X $0585 $000020
+write X $0586 $000740
+write X $0588 $016280
+write X $0589 $0004FF
+write X $058B $000500
+write X $058D $0059C2
+write X $058E $000020
+write X $058F $000760
+write X $0591 $016780
+write X $0592 $0016FF
+write X $0594 $0059C0
+write X $0595 $000020
+write X $0596 $000760
+write X $0598 $016780
+write X $0599 $0016FF
+write X $059B $001700
+write X $059D $0059C2
+write X $059E $000020
+write X $059F $000780
+write X $05A1 $017E80
+write X $05A2 $0019FF
+write X $05A4 $0059C0
+write X $05A5 $000020
+write X $05A6 $000780
+write X $05A8 $017E80
+write X $05A9 $0019FF
+write X $05AB $001A00
+write X $05AD $0059C2
+write X $05AE $000020
+write X $05AF $0007A0
+write X $05B1 $019880
+write X $05B2 $001DFF
+write X $05B4 $0059C0
+write X $05B5 $000020
+write X $05B6 $0007A0
+write X $05B8 $019880
+write X $05B9 $001DFF
+write X $05BB $001E00
+write X $05BD $0059C2
+write X $05BE $000020
+write X $05BF $0007C0
+write X $05C1 $01B680
+write X $05C2 $0020FF
+write X $05C4 $0059C0
+write X $05C5 $000020
+write X $05C6 $0007C0
+write X $05C8 $01B680
+write X $05C9 $0020FF
+write X $05CB $002100
+write X $05CD $0059C2
+write X $05CE $000020
+write X $05CF $0007E0
+write X $05D1 $01D780
+write X $05D2 $0023FF
+write X $05D4 $0059C0
+write X $05D5 $000020
+write X $05D6 $0007E0
+write X $05D8 $01D780
+write X $05D9 $0023FF
+write X $05DB $002400
+write X $05DD $0059C2
+write X $05DE $000020
+write X $05DF $000800
+write X $05E1 $01FB80
+write X $05E2 $0025FF
+write X $05E4 $0059C0
+write X $05E5 $000020
+write X $05E6 $000800
+write X $05E8 $01FB80
+write X $05E9 $0025FF
+write X $05EB $002600
+write X $05ED $0059C2
+write X $05EE $000020
+write X $05EF $000820
+write X $05F1 $022180
+write X $05F2 $00297F
+write X $05F4 $0059C0
+write X $05F5 $000020
+write X $05F6 $000820
+write X $05F8 $022180
+write X $05F9 $00297F
+write X $05FB $002980
+write X $05FD $0059C2
+write X $05FE $000020
+write X $05FF $000840
+write X $0601 $024B00
+write X $0602 $002C7F
+write X $0604 $0059C0
+write X $0605 $000020
+write X $0606 $000840
+write X $0608 $024B00
+write X $0609 $002C7F
+write X $060B $002C80
+write X $00C0 $2D0CA2
+write X $00C1 $04E93F
+write X $00C2 $042016
+write X $00C3 $037CA5
+write X $00C4 $02F259
+write X $00C5 $143129
+write X $00C6 $012800
+write X $00C7 $0124B4
+write X $00C8 $01213C
+write X $00C9 $011E5C
+write X $00CA $011240
+write X $00CB $59999A
+write X $00CC $000148
+write X $00CD $000154
+write X $00CE $000114
+write X $00CF $00012C
+write X $00D0 $00011C
+write X $00D1 $00017C
+write X $00D2 $000154
+write X $00D3 $00016C
+write X $00D4 $000154
+write X $00D5 $000104
+write X $00D6 $00011C
+write X $00D7 $00014C
+write X $00D8 $0BC706
+write X $00D9 $0CEEAF
+write X $00DA $0EAFC6
+write X $00DB $0FDCED
+write X $00DC $1112BC
+write X $00DD $11F37E
+write X $00DE $13348A
+write X $00DF $143527
+write X $00E0 $0DC886
+write X $00E1 $0D8FFB
+write X $00E2 $0D39D2
+write X $00E3 $0CFFDE
+write X $00E4 $0CC41D
+write X $00E5 $0C98AD
+write X $00E6 $0C5A84
+write X $00E7 $0C28BE
+write X $0098 $000001
+write X $0099 $0004C0
+write X $009A $0004E0
+write X $009C $400000
+write X $009E $0003A1
+write X $009F $0002C0
+write X $00A0 $000520
+write X $0044 $000001
+# Echo: routine 00052B, 6 parameter words, 96 state words, 0 ring words x 0, 192256 scratch bytes
+write X $0861 $0059C2
+write X $0862 $000020
+write X $0863 $000880
+write X $0865 $028000
+write X $0866 $01777F
+write X $0868 $0059C0
+write X $0869 $000020
+write X $086A $000880
+write X $086C $028000
+write X $086D $01777F
+write X $086F $017780
+write X $0871 $0059C2
+write X $0872 $000020
+write X $0873 $0008A0
+write X $0875 $03F780
+write X $0876 $01777F
+write X $0878 $0059C0
+write X $0879 $000020
+write X $087A $0008A0
+write X $087C $03F780
+write X $087D $01777F
+write X $087F $017780
+write X $00E8 $400000
+write X $00E9 $400000
+write X $00EA $400000
+write X $00EC $000100
+write X $00ED $000100
+write X $00AA $000001
+write X $00AB $000440
+write X $00AC $000460
+write X $00AD $000001
+write X $00AE $400000
+write X $00B0 $00052B
+write X $00B1 $0002E8
+write X $00B2 $000860
+# Chorus: routine 00055E, 9 parameter words, 5 state words, 1024 ring words x 2, 0 scratch bytes
+write X $08C2 $000400
+write X $08C4 $000400
+write X $00EE $400000
+write X $00EF $400000
+write X $00F0 $200000
+write X $00F1 $030000
+write X $00F2 $004CCD
+write X $00F3 $000180
+write X $00F4 $400000
+write X $00F5 $7FFFFF
+write X $00F6 $0003FF
+write X $0050 $000001
+write X $0051 $001580
+write X $0052 $0015A0
+write X $0054 $400000
+write X $0056 $00055E
+write X $0057 $0002EE
+write X $0058 $0008C0
+commit
+frames 1000 seed 11 amp 100000
+expect 6C402C3B39E0F0DC
+cycles 25439
+end

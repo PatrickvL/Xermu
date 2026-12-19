@@ -1,0 +1,37 @@
+MIT License
+
+Copyright (c) 2026 XODK contributors
+Copyright (c) 2004 Craig Edwards
+Copyright (c) 2005 Robin Mulloy
+Copyright (c) 2006-2007 Guillaume Lamonoca
+Copyright (c) 2006 Richard Osborne
+Copyright (c) 2006 Tom Burns
+Copyright (c) 2007-2010 The Nouveau Project
+Copyright (c) 2009-2010 Francisco Jerez
+Copyright (c) 2012 Red Hat, Inc.
+Copyright (c) 2016-2018 Matt Borgerson
+Copyright (c) 2017-2020 Jannik Vogel
+Copyright (c) 2017-2025 Stefan Schmidt
+Copyright (c) 2017 espes
+Copyright (c) 2018-2021 Lucas Eriksson
+Copyright (c) 2019-2021 Lucas Jansson
+Copyright (c) 2019-2020 Samuel Cuella
+Copyright (c) 2020 Bennet Blischke
+Copyright (c) 2020-2021 Kosmas Raptis
+Copyright (c) 2020 Matthew Lawson
+Copyright (c) 2020-2026 Ryan Wendland
+Copyright (c) 2021-2025 Erik Abair
+Copyright (c) Dominic Szablewski
+Copyright (c) 2021 GXTX
+Copyright (c) 2021 Luke Usher
+Copyright (c) 2026 Ryzee119
+Copyright (c) 2026 nxdk-gles11 contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Third-party code and data that ship with XODK keep their own licences: THIRD_PARTY.md lists them, and the SDK
+holds each one's licence text in LICENSES/.
