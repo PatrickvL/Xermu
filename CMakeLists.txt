@@ -1746,15 +1746,17 @@ if(_xk_enable)
     # a default.xbe built with the expanded tests of its pull request 126,
     # 378 tests, kept outside the repository) under the open kernel: it must
     # reach its end with at least as many passing tests as the kernel passed
-    # when the minimum was last raised (333 of 378, XePublicKeyData with the
-    # test stub key).  RtlWalkFrameChain gives 10 frames where the suite
-    # expects 8: the chain of a hardware log (the suite's pull request 75)
-    # with this XBE's call depth is 10.  XcVerifyPKCS1Signature needs the
+    # when the minimum was last set (331 of 378 on the published fork, with the
+    # test stub key; IoQueryFileInformation and NtQueryInformationFile follow
+    # the retail FATX behaviour the published tests do not expect yet).
+    # RtlWalkFrameChain gives 10 frames where the suite expects 8: the chain
+    # of a hardware log (the suite's pull request 75) with this XBE's call
+    # depth is 10.  XcVerifyPKCS1Signature needs the
     # retail public key from the user's BIOS, see below.
     # A build of the older 87-test suite needs XERMU_TEST_KERNEL_SUITE_MIN=84.
     set(XERMU_TEST_KERNEL_SUITE_XBE "" CACHE FILEPATH "Xbox kernel test suite default.xbe for xkernel_test_suite (empty: off)")
     if(NOT DEFINED XERMU_TEST_KERNEL_SUITE_MIN)   # not cached, so that a raised minimum takes effect
-        set(XERMU_TEST_KERNEL_SUITE_MIN 333)
+        set(XERMU_TEST_KERNEL_SUITE_MIN 331)
     endif()
     # The user's own retail BIOS (optional): the boot takes the XBE public
     # key from it, and the two suite tests that need it must then pass too.
@@ -1801,7 +1803,7 @@ if(_xk_enable)
         set(XERMU_TEST_KERNEL_SUITE_FULL_XBE "" CACHE FILEPATH "Expanded Xbox kernel test suite default.xbe for hle_kernel_test_suite_full (empty: off)")
         add_test(NAME hle_kernel_test_suite_full
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/hle_suite_test.py
-                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_FULL_XBE}" 333 ${_hle_key_args}
+                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_FULL_XBE}" ${XERMU_TEST_KERNEL_SUITE_MIN} ${_hle_key_args}
                          XERMU_TEST_KERNEL_SUITE_FULL_XBE disable-video=1 disable-verbose=1 disable-timing=1
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(hle_kernel_test_suite_full PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
