@@ -5,6 +5,7 @@
 #include <zlib.h>
 #include <zstd.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -630,6 +631,64 @@ bool qcow2_import(const std::string& src, const std::string& dst, std::string& e
     if (!ok || ec) {
         fs::remove(part, ec);
         err = "cannot write " + dst;
+        return false;
+    }
+    return true;
+}
+
+namespace {
+
+// Copies `src` to the writable qcow2 disk `dst`, skipping all-zero clusters.
+bool copy_nonzero(const File& src, BlockDisk& dst, std::atomic<uint64_t>* done) {
+    std::vector<uint8_t> buf(size_t(1) << NEW_CLUSTER_BITS);
+    for (uint64_t at = 0; at < src.size(); at += buf.size()) {
+        const size_t n = size_t(std::min<uint64_t>(buf.size(), src.size() - at));
+        if (src.read(at, buf.data(), n) != n) return false;
+        const bool zero = std::all_of(buf.begin(), buf.begin() + ptrdiff_t(n), [](uint8_t b) { return b == 0; });
+        if (!zero && !dst.write(at, buf.data(), n)) return false;
+        if (done) *done += n;
+    }
+    return dst.flush();
+}
+
+// Whether `a` and `b` hold the same bytes.
+bool same_contents(const File& a, const File& b, std::atomic<uint64_t>* done) {
+    if (a.size() != b.size()) return false;
+    std::vector<uint8_t> x(size_t(1) << NEW_CLUSTER_BITS), y(x.size());
+    for (uint64_t at = 0; at < a.size(); at += x.size()) {
+        const size_t n = size_t(std::min<uint64_t>(x.size(), a.size() - at));
+        if (a.read(at, x.data(), n) != n || b.read(at, y.data(), n) != n) return false;
+        if (std::memcmp(x.data(), y.data(), n) != 0) return false;
+        if (done) *done += n;
+    }
+    return true;
+}
+
+} // namespace
+
+bool qcow2_from_raw(const std::string& src, const std::string& dst, std::atomic<uint64_t>* done, std::string& err) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(u8path(dst), ec)) { err = dst + " exists already"; return false; }
+    const FilePtr raw = vfs::open(src, err);
+    if (!raw) return false;
+    const std::string part = dst + ".part";
+    fs::remove(u8path(part), ec);
+    bool ok = create_qcow2(part, raw->size(), err);
+    if (ok) {
+        const auto disk = open_qcow2_disk(part, err);
+        ok = disk && copy_nonzero(*raw, *disk, done);
+        if (disk && !ok && err.empty()) err = "cannot copy " + src + " to " + part;
+    }
+    if (ok) {   // read back through a fresh open, after the writer closed
+        const auto back = open_qcow2_disk(part, err);
+        ok = back && same_contents(*raw, *back, done);
+        if (back && !ok) err = part + " does not read the same as " + src;
+    }
+    if (ok) fs::rename(u8path(part), u8path(dst), ec);
+    if (!ok || ec) {
+        if (ec) err = "cannot rename " + part + " to " + dst;
+        fs::remove(u8path(part), ec);
         return false;
     }
     return true;

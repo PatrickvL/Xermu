@@ -34,6 +34,7 @@
 // ---------------------------------------------------------------------------
 #include "vfs/format_registry.hpp"
 
+#include <atomic>
 #include <string>
 
 namespace vfs {
@@ -56,6 +57,14 @@ bool create_qcow2(const std::string& path, uint64_t size, std::string& err);
 // renamed when complete.  Refused, with `err`, when dst's file system has
 // less free space than the allocated clusters need (plus a margin).
 bool qcow2_import(const std::string& src, const std::string& dst, std::string& err);
+
+// Converts the raw disk image at host path `src` to a new qcow2 image at
+// `dst`, which must not exist: written to dst + ".part" (all-zero clusters
+// left out), then read back and compared with `src` cluster by cluster, and
+// renamed to `dst` only when both read the same.  `src` is left alone.
+// `done`, if given, counts the bytes copied and compared (twice the disk
+// size in all).  False with `err` set, and no `dst`, on any error.
+bool qcow2_from_raw(const std::string& src, const std::string& dst, std::atomic<uint64_t>* done, std::string& err);
 
 // The raw image a disk-image wrapper at `src` (a VFS path) is imported to by
 // default: next to it (next to the archive for one inside an archive), the

@@ -14,6 +14,7 @@
 #include "imgui_internal.h"   // GImGui: the focused row (row_end)
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -192,6 +193,14 @@ void row_end() {
 
 // A short tag after a row's control: on the same line if it fits.  The
 // words carry the meaning; the colour only stresses it.
+// A raw hard disk image by its name (.img), which Convert to qcow2 takes.
+bool is_raw_image(const std::string& path) {
+    if (path.size() < 4) return false;
+    std::string ext = path.substr(path.size() - 4);
+    for (char& c : ext) c = char(std::tolower((unsigned char)c));
+    return ext == ".img";
+}
+
 void tag(const char* text, const ImVec4& col) {
     ImGui::SameLine();
     if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
@@ -611,6 +620,19 @@ void section_drives(UiState& ui) {
             s.hdd_image = path;
             ui.act.settings_changed = true;
         }
+        row_end();
+    }
+    if (kind == kImageFile && is_raw_image(s.hdd_image)) {
+        row("Convert to qcow2", "Copies the raw image to a qcow2 image next to it (only what holds data is stored), "
+                                "reads the copy back and compares it, then uses it.  The raw image is kept unless "
+                                "the box is ticked; it is deleted only after the copy was verified.  Not while a "
+                                "title runs.");
+        ImGui::BeginDisabled(ui.running || ui.hdd_convert_progress >= 0);
+        if (ImGui::Button("Convert to qcow2") || scripted("settings:Convert to qcow2")) ui.act.convert_hdd = true;
+        ImGui::SameLine();
+        ImGui::Checkbox("Delete the .img after verifying", &ui.hdd_convert_delete);
+        ImGui::EndDisabled();
+        if (ui.hdd_convert_progress >= 0) tag(("converting " + std::to_string(int(ui.hdd_convert_progress * 100)) + "%").c_str(), kDim);
         row_end();
     }
 

@@ -193,6 +193,8 @@ struct UiState {
     char  folder_input[512] = {};
     char  dashboard_input[512] = {};
     std::string hdd_dir_default;   // the hard disk folder when the setting is empty
+    bool  hdd_convert_delete = false;  // Convert to qcow2: delete the raw image once the copy is verified
+    float hdd_convert_progress = -1;   // the conversion's progress 0-1 while it runs (main.cpp), else -1
     // Short notices in a corner (controller plugged in, screenshot saved).
     struct Toast { std::string text; double shown_at = -1; };
     std::vector<Toast> toasts;
@@ -250,6 +252,7 @@ struct UiState {
         bool browse_dvd = false;      // file dialog for the DVD drive's disc image
         bool browse_hdd = false;      // dialogs: the hard disk image file, the hard disk folder
         bool browse_hdd_dir = false;
+        bool convert_hdd = false;     // convert the raw hard disk image to qcow2
         bool rescan = false;
         bool remove_stale = false;    // drop the library folders and recent titles that are gone
         bool cancel_unpack = false;   // stop unpacking the title from its archive

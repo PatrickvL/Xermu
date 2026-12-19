@@ -19,6 +19,7 @@
 
 #include <zlib.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -273,6 +274,28 @@ void check_qemu_image(const fs::path& dir) {
 
 } // namespace
 
+// A raw image converted to qcow2: data and holes read the same, the raw
+// image stays, no .part is left, and an existing target is refused.
+void check_from_raw(const fs::path& dir) {
+    constexpr uint64_t SIZE = (3ull << 20) + 4096;   // not a whole number of 64 KiB clusters
+    std::vector<uint8_t> want(SIZE, 0);
+    for (uint64_t off : {uint64_t(0), uint64_t(70000), SIZE - 5000})
+        for (size_t i = 0; i < 4096; ++i) want[off + i] = uint8_t(off + i * 7 + 1);
+    const fs::path raw = dir / "disk.img", q = dir / "disk.qcow2";
+    write_file(raw, want);
+    std::atomic<uint64_t> done{0};
+    std::string err;
+    CHECK(vfs::qcow2_from_raw(vfs::u8str(raw), vfs::u8str(q), &done, err));
+    CHECK(done == 2 * SIZE);
+    CHECK(fs::exists(raw) && !fs::exists(dir / "disk.qcow2.part"));
+    {
+        const auto disk = vfs::open_qcow2_disk(vfs::u8str(q), err);
+        CHECK(disk && disk->size() == SIZE && reads_as(*disk, want));
+    }
+    CHECK(fs::file_size(q) < SIZE);   // the holes take no clusters
+    CHECK(!vfs::qcow2_from_raw(vfs::u8str(raw), vfs::u8str(q), nullptr, err));   // exists
+}
+
 int main() {
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_qcow2_" + std::to_string(std::rand()));
     fs::create_directories(dir);
@@ -287,6 +310,7 @@ int main() {
     const bool qemu = have_qemu_img();
     if (!qemu) std::printf("test_qcow2: qemu-img not installed, its checks skipped\n");
     check_writes(dir, qemu);
+    check_from_raw(dir);
     if (qemu) check_qemu_image(dir);
     std::error_code ec;
     fs::remove_all(dir, ec);

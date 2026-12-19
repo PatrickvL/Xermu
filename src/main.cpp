@@ -62,6 +62,7 @@
 #include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
 #include "frontend/input_script.hpp"
+#include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/disc_set.hpp"
@@ -939,6 +940,7 @@ struct Launch {
 
 struct App {
     SDL_Window*            window = nullptr;
+    frontend::HddConvert   hdd_convert;   // Settings' Convert to qcow2
     VkDevice               device = VK_NULL_HANDLE;
     AppState               state = AppState::Menu;
     systems::xbox::XboxSystem       sys;
@@ -2706,6 +2708,18 @@ struct App {
     }
 };
 
+// Settings' Convert to qcow2: its progress for the UI; when it ends, the
+// result as a notice and, if it worked, the qcow2 image in use.
+static void poll_hdd_convert(App& app) {
+    app.ui.hdd_convert_progress = app.hdd_convert.running() ? app.hdd_convert.progress() : -1.0f;
+    frontend::HddConvert::Result r;
+    if (!app.hdd_convert.take(r)) return;
+    app.ui.notify(r.ok ? r.message : "Convert to qcow2 failed: " + r.message);
+    if (!r.ok || app.settings.hdd_image != r.src) return;
+    app.settings.hdd_image = r.dst;
+    app.mark_settings();
+}
+
 // The front panel over the running machine.  The SMC's tray is read as the
 // emulation thread leaves it; button presses and the disc swap run there
 // between time slices (EmuThread::post).
@@ -3846,6 +3860,10 @@ int main(int argc, char** argv) {
         if (act.browse_dvd) app.request_pick(DIALOG_DVD);
         if (act.browse_hdd) app.request_pick(DIALOG_HDD);
         if (act.browse_hdd_dir) app.request_pick(DIALOG_HDD_DIR);
+        if (act.convert_hdd && !app.ui.running)
+            app.hdd_convert.start(app.settings.hdd_image, frontend::qcow2_path_for(app.settings.hdd_image),
+                                  app.ui.hdd_convert_delete);
+        poll_hdd_convert(app);
         if (act.setup_bios_files) app.bios_setup();
         if (act.import_patch_archive) app.request_pick(DIALOG_PATCH_ARCHIVE);
         if (act.import_patch_folder) app.request_pick(DIALOG_PATCH_FOLDER);
