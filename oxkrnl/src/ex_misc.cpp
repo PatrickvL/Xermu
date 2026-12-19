@@ -3,8 +3,10 @@
 // Small executive exports: the interlocked helpers (the Xbox's take no spin
 // lock: one processor, interrupts off is enough), the file system cache
 // size, port string I/O and the debugger services a retail kernel answers
-// without a debugger.
+// without a debugger, and the refurbishment record.
 #include "ke.h"
+#include "nt.h"
+#include "io/io.hpp"
 
 extern "C" {
 
@@ -117,5 +119,46 @@ XK_EXPORT(DbgLoadImageSymbols);
 
 VOID XBOXAPI DbgUnLoadImageSymbols(void*, void*, ULONG) {}
 XK_EXPORT(DbgUnLoadImageSymbols);
+
+// The refurbishment record (XBOX_REFURB_INFO: signature 'RFRB', power cycle
+// count, first set time; 16 bytes) at the start of sector 3 of the raw disk.
+// As measured on the retail kernel under LLE: any other length is
+// STATUS_INVALID_PARAMETER with the buffer untouched; a read of a sector
+// without the signature returns zeros.  A write puts the record in a sector
+// otherwise zero.
+NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PLARGE_INTEGER);
+NTSTATUS XBOXAPI ExReadWriteRefurbInfo(PVOID buffer, ULONG length, BOOLEAN write) {
+    constexpr ULONG RECORD = 16, SECTOR = 512, SIGNATURE = 0x52465242;   // 'RFRB'
+    if (length != RECORD) return X_STATUS_INVALID_PARAMETER;
+    static const char path[] = "\\Device\\Harddisk0\\Partition0";
+    ANSI_STRING name = {sizeof path - 1, sizeof path, const_cast<char*>(path)};
+    OBJECT_ATTRIBUTES attr;
+    InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, nullptr);
+    constexpr ACCESS_MASK GENERIC_READ_ = 0x80000000u, GENERIC_WRITE_ = 0x40000000u, SYNCHRONIZE_ = 0x00100000u;
+    constexpr ULONG FILE_SHARE_READ_ = 1, FILE_SHARE_WRITE_ = 2, FILE_SYNCHRONOUS_IO_ALERT_ = 0x10;
+    HANDLE h = nullptr;
+    IO_STATUS_BLOCK iosb = {};
+    NTSTATUS s = NtOpenFile(&h, GENERIC_READ_ | (write ? GENERIC_WRITE_ : 0) | SYNCHRONIZE_, &attr, &iosb,
+                            FILE_SHARE_READ_ | FILE_SHARE_WRITE_, FILE_SYNCHRONOUS_IO_ALERT_);
+    if (!XK_NT_SUCCESS(s)) return s;
+    UCHAR sector[SECTOR] = {};
+    LARGE_INTEGER at;
+    at.QuadPart = 3 * SECTOR;
+    if (write) {
+        memcpy(sector, buffer, RECORD);
+        s = NtWriteFile(h, nullptr, nullptr, nullptr, &iosb, sector, SECTOR, &at);
+    } else {
+        s = NtReadFile(h, nullptr, nullptr, nullptr, &iosb, sector, SECTOR, &at);
+        if (XK_NT_SUCCESS(s)) {
+            ULONG signature;
+            memcpy(&signature, sector, 4);
+            if (signature == SIGNATURE) memcpy(buffer, sector, RECORD);
+            else memset(buffer, 0, RECORD);
+        }
+    }
+    NtClose(h);
+    return s;
+}
+XK_EXPORT(ExReadWriteRefurbInfo);
 
 }  // extern "C"

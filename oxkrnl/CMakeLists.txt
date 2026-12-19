@@ -34,7 +34,6 @@ set(XK_SOURCES
     src/clock.cpp
     src/debug.cpp
     src/dispatch.cpp
-    src/ex.cpp
     src/ex_misc.cpp
     src/ex_rwlock.cpp
     src/hal.cpp

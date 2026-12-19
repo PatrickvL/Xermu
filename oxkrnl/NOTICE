@@ -176,7 +176,6 @@ src/xc_rc4.cpp     <- src/xc/rc4.cpp: XcRC4Key, XcRC4Crypt and the stub of
 src/phy.cpp        <- src/phy/phy.cpp: PhyGetLinkState, PhyInitialize (stubs).
     Changes: PhyInitialize returns STATUS_SUCCESS (an NTSTATUS, as the export
     table has it) instead of TRUE.
-src/ex.cpp         <- src/ex/ex.cpp: ExReadWriteRefurbInfo (stub).
 src/rtl_strings.cpp
                    <- src/rtl/strings.cpp (RtlFreeAnsiString),
                       src/rtl/string_conversion.cpp (RtlUnicodeStringToAnsiString,
