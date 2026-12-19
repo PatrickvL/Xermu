@@ -19,6 +19,7 @@
 
 extern "C" UCHAR XboxSignatureKey[16], XboxLANKey[16], XboxAlternateSignatureKeys[16][16];
 extern UCHAR XboxCERTKey[16];
+extern "C" UCHAR XboxEEPROMKey[16];
 
 namespace {
 
@@ -236,6 +237,16 @@ void derive_certificate_keys(const XbeImageHeader* h) {
     xk_derive_certificate_keys(reinterpret_cast<const UCHAR*>(h->certificate_addr));
 }
 
+// A title whose game region (certificate offset 0xA0) lacks the
+// manufacturing bit runs with XboxEEPROMKey zeroed (measured on the retail
+// kernel under LLE; as nboxkrnl does).  The EEPROM was decrypted at boot.
+void forget_eeprom_key(const XbeImageHeader* h) {
+    constexpr ULONG GAME_REGION_MANUFACTURING = 0x80000000u;
+    if (!h->certificate_addr || !in_image(h->certificate_addr, h)) return;
+    const ULONG region = *reinterpret_cast<const ULONG*>(h->certificate_addr + 0xA0);
+    if (!(region & GAME_REGION_MANUFACTURING)) memset(XboxEEPROMKey, 0, sizeof XboxEEPROMKey);
+}
+
 }  // namespace
 
 void xk_derive_certificate_keys(const UCHAR* cert) {
@@ -280,6 +291,7 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
     }
 
     derive_certificate_keys(h);
+    forget_eeprom_key(h);
 
     // Entry point and thunk table: retail or debug XOR keys.
     ULONG entry = h->entry_point ^ XBE_XOR_EP_RETAIL;
