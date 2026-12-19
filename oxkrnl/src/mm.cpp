@@ -400,10 +400,14 @@ void xk_mm_init(const XkBootInfo* bi) {
               (g_pages * (ULONG)sizeof(Pfn) + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE, g_page_dir_pa, POOL_INITIAL >> 10);
 }
 
-// Contiguous memory: the highest aligned window of acceptable pages in the
-// range, as the stock kernel searches.  A page that is not acceptable moves
-// the window below it, so each page is looked at once.  The window's free
-// pages leave their lists first, then its paged pages move out.
+// Contiguous memory: a top-down search for a window of acceptable pages, as
+// the stock kernel searches.  Below an exclusive top the window starts at
+// the aligned page under the top, less the count rounded up to the
+// alignment (measured on the retail kernel under LLE: 3 pages aligned to 4
+// under a top of 4k+3 start at 4k-4, not 4k).  A page that is not
+// acceptable becomes the next top, so each page is looked at once.  The
+// window's free pages leave their lists first, then its paged pages move
+// out.
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages) {
     if (!count || count > 0xFFFF) return 0;
     if (!align_pages) align_pages = 1;
@@ -415,19 +419,19 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
     ULONG flags = xk_save_flags_cli();
     ULONG found = ~0u;
     if (count <= g_free_count) {
-        ULONG start = (hi - count) / align_pages * align_pages;
-        while (start >= lo) {
+        const ULONG span = (count + align_pages - 1) / align_pages * align_pages;
+        ULONG top = hi;   // exclusive
+        for (;;) {
+            const ULONG aligned = top / align_pages * align_pages;
+            if (aligned < span || aligned - span < lo) break;
+            const ULONG start = aligned - span;
             ULONG n = count;   // from the top
             while (n && acceptable(start + n - 1)) --n;
             if (!n) {
                 found = start;
                 break;
             }
-            const ULONG block = start + n - 1;   // the window must end at or below it
-            if (block < count) break;
-            const ULONG next = (block - count) / align_pages * align_pages;
-            if (next >= start) break;   // cannot happen; guards the loop
-            start = next;
+            top = start + n - 1;   // the page that is not acceptable
         }
     }
     if (found != ~0u) {

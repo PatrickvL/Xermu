@@ -2596,6 +2596,27 @@ __attribute__((noinline)) void test_contiguous_protect() {
     check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);
 }
 
+// The window under a top that is not aligned (measured on the retail kernel
+// under LLE): 3 pages aligned to 4 below an exclusive top of 4k+3 start at
+// 4k-4, 5 pages at 4k-8, inside a free run found first.
+__attribute__((noinline)) void test_contiguous_window() {
+    constexpr ULONG RW = 0x04, PAGE = 4096;
+    bool ok = true;
+    for (ULONG n = 3; n <= 5 && ok; n += 2) {
+        PVOID run = MmAllocateContiguousMemoryEx(24 * PAGE, 0, 0xFFFFFFFF, 0, RW);
+        ok = run != nullptr;
+        if (!ok) break;
+        const ULONG r = ((ULONG)run - XK_CONTIGUOUS_VA) / PAGE;
+        MmFreeContiguousMemory(run);
+        ULONG top = r + 11;
+        while ((top & 3) != 3) ++top;
+        PVOID w = MmAllocateContiguousMemoryEx(n * PAGE, 0, top * PAGE - 1, 4 * PAGE, RW);
+        ok = w && ((ULONG)w - XK_CONTIGUOUS_VA) / PAGE == top - (n == 3 ? 7 : 11);
+        if (w) MmFreeContiguousMemory(w);
+    }
+    check("contiguous memory: the aligned window under an unaligned top", ok);
+}
+
 extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG, ULONG);
 extern "C" ULONG XBOXAPI MmFreeSystemMemory(PVOID, ULONG);
 extern "C" PVOID XBOXAPI MmCreateKernelStack(ULONG, BOOLEAN);
@@ -2938,6 +2959,7 @@ __attribute__((noinline)) void test_eeprom_save() {
     memcpy(&stored, user, 4);
     ok = ok && now == old_value && stored == xk_eeprom_checksum(user + 4, 0x5C);
     check("ExSaveNonVolatileSetting: the setting and the user section checksum reach the EEPROM", ok);
+
     // The fold is an end-around add (add, adc 0): FFFFFFFF + FFFFFFFF + 1 =
     // 1:FFFFFFFF folds to 0 carry 1, so 1, inverted FFFFFFFE.
     const UCHAR words[12] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0 };
@@ -3001,6 +3023,7 @@ void XBOXAPI selftest_main(void*) {
     test_page_protection();
     test_partial_release();
     test_contiguous_protect();
+    test_contiguous_window();
     test_map_io_space();
     test_system_memory();
     test_small_exports();
