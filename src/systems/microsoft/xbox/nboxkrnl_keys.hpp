@@ -6,9 +6,11 @@
 //   Bytes  0-15: EEPROM key   (for EEPROM section decryption)
 //   Bytes 16-31: Certificate key
 //
-// When keys are all-zero, nboxkrnl skips EEPROM decryption, so the SMBus
-// EEPROM data should contain unencrypted defaults (which XboxEeprom::init_default()
-// in eeprom.hpp provides).
+// nboxkrnl always checks the EEPROM security section's hash (since its
+// e34524a; a devkit with an all-zero confounder excepted).  With all-zero
+// keys and the built-in unencrypted EEPROM (XboxEeprom::init_default() in
+// eeprom.hpp) the check fails: nboxkrnl logs it, zeroes XboxHDKey, takes
+// North America as the game region and boots on.
 //
 // For real Xbox keys, pass a 32-byte file via --keys.
 // ---------------------------------------------------------------------------
@@ -36,7 +38,7 @@ struct KeyConfig {
     const uint8_t* certificate_key() const { return data + 16; }
 };
 
-// Return zero keys (default: unencrypted EEPROM).
+// Return zero keys (default; the built-in EEPROM stays unencrypted).
 inline KeyConfig default_keys() {
     KeyConfig k;
     memset(k.data, 0, KEY_SIZE);
