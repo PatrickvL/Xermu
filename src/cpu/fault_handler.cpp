@@ -451,7 +451,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // Paged fastmem: a JIT access to a guest page not (or not writably)
     // mapped in the paged window is a TLB miss.
     uint32_t vwin_pa = ~0u;          // a page whose PA is not RAM: its PA
-    bool     vwin_store = false;     // a store into a protected RAM page: as through the PA window
+    bool     vwin_store = false;     // an access to a protected RAM page: as through the PA window
     if (exec->vwin_contains(fault_addr)) {
         auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
         Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
@@ -478,7 +478,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             return Result::resume;
         }
         case Executor::VwinFault::protected_write:
-            fault_addr = base + pa;   // SMC / write watch: as a store through the PA window
+        case Executor::VwinFault::guarded:
+            fault_addr = base + pa;   // SMC / write watch / GPU write guard: as through the PA window
             vwin_store = true;
             break;
         case Executor::VwinFault::not_ram:
@@ -654,7 +655,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         }
     }
 
-    // A store into a page the PA window protects that none of the above
+    // An access to a page the PA window protects that none of the above
     // handled: its protection was lifted meanwhile (another thread).
     if (vwin_store) return Result::resume;
 

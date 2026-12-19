@@ -636,9 +636,10 @@ struct Executor {
     }
     void vwin_init();
     bool vwin_checked_ = false;
-    enum class VwinFault { mapped, page_fault, protected_write, not_ram, failed };
+    enum class VwinFault { mapped, page_fault, protected_write, guarded, not_ram, failed };
     // A JIT access to `va` faulted in vwin_ (CPU thread).  For not_ram,
-    // `pa` is the PA; for protected_write, the RAM PA the store goes to.
+    // `pa` is the PA; for protected_write and guarded (a GPU write guard:
+    // the page stays unmapped), the RAM PA the access goes to.
     VwinFault vwin_fault_in(uint32_t va, bool is_write, uint32_t& pa);
     // Whether `va` is mapped for this access (a read, or a write).
     bool vwin_mapped(uint32_t va, bool is_write) const {
@@ -648,6 +649,7 @@ struct Executor {
     void vwin_flush_all();
     void vwin_flush_va(uint32_t va);
     void vwin_unmap_locked(uint32_t vpn);
+    void vwin_unmap_page_locked(uint32_t n);   // every VPN mapping RAM page n
     // RAM pages [first, first + count) (page numbers): protect_views_run;
     // ram_watch_mutex_ held.  Adjacent VPNs changing the same way share one call.
     void vwin_protect_run(uint32_t first, uint32_t count, bool writable);
@@ -1102,8 +1104,9 @@ struct Executor {
     // write (prepare_host_write, gpu_flush_before_store) does the same
     // first.  ram_gpu_guard_[n]: the GPU serial to wait for (0: none).
     // guard_gpu_writes: the pages set in page_bits (bit p of byte p / 8),
-    // all with `serial`; false (nothing guarded) where it cannot: paged
-    // fastmem, no wait hook, a code page among them.
+    // all with `serial`; false (nothing guarded) where it cannot: no wait
+    // hook, a code page among them.  Paged fastmem unmaps the pages' VPNs,
+    // and vwin_fault_in maps none while guarded.
     bool guard_gpu_writes(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
     bool gpu_write_guarded(uint32_t pa) const {
         const uint32_t n = pa >> 12;

@@ -412,10 +412,47 @@ void test_write_back_changed() {
 
 }  // namespace
 
+// Paged fastmem (guest pages mapped at their VAs): a guard unmaps every VA
+// of the page, and none maps it again until the guard is lifted.
+void test_gpu_write_guards_paged() {
+    std::printf("Executor: guarded pages under paged fastmem\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    exec->vwin_init();
+    if (!exec->vwin_on()) { std::printf("  (paged fastmem not available on this host)\n"); return; }
+    struct Gpu {
+        std::atomic<int> waits{0};
+        static void wait(void* u, uint64_t) { static_cast<Gpu*>(u)->waits.fetch_add(1); }
+    } gpu;
+    exec->gpu_guard_wait = &Gpu::wait;
+    exec->gpu_guard_user = &gpu;
+    // VA 0-4 MB identity (one large page); VA 0x400000 -> PA 0x300000.
+    const uint32_t pd = 0x10000u, pt = 0x11000u, pde0 = 0x83u, pde1 = pt | 3u, pte = 0x300003u;
+    std::memcpy(exec->phys + pd, &pde0, 4);
+    std::memcpy(exec->phys + pd + 4, &pde1, 4);
+    std::memcpy(exec->phys + pt, &pte, 4);
+    exec->ctx.cr3 = pd;
+    uint32_t pa = 0;
+    using F = Executor::VwinFault;
+    check(exec->vwin_fault_in(0x300000u, false, pa) == F::mapped && exec->vwin_fault_in(0x400000u, true, pa) == F::mapped &&
+          exec->vwin_mapped(0x300000u, false) && exec->vwin_mapped(0x400000u, true), "two VAs map the page");
+    std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0);
+    bits[0x300000u >> 15] |= uint8_t(1u << ((0x300000u >> 12) & 7));
+    check(exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, 5), "guarded under paged fastmem");
+    check(!exec->vwin_mapped(0x300000u, false) && !exec->vwin_mapped(0x400000u, false), "both VAs unmapped");
+    check(exec->vwin_fault_in(0x400010u, false, pa) == F::guarded && pa == 0x300010u && !exec->vwin_mapped(0x400000u, false),
+          "an access meets the guard: its RAM PA, not mapped");
+    check(exec->gpu_guard_fault(pa) && gpu.waits == 1 && !exec->gpu_write_guarded(pa), "waits, lifts");
+    check(exec->vwin_fault_in(0x400010u, true, pa) == F::mapped && exec->vwin_mapped(0x400000u, true), "then maps again");
+}
+
 int main() {
     test_watch_sources();
     test_executor_flush();
     test_gpu_write_guards();
+    test_gpu_write_guards_paged();
     test_gpu_owned_guards();
     test_gpu_read_serials();
     test_ram_copy_changed();

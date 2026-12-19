@@ -314,7 +314,7 @@ template <class F> static bool each_page_bit(const uint8_t* bits, uint32_t pages
 }
 
 bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t serial) {
-    if (vwin_on() || !gpu_guard_wait || !serial || (serial == GPU_OWNED && !gpu_owned_writeback)) return false;
+    if (!gpu_guard_wait || !serial || (serial == GPU_OWNED && !gpu_owned_writeback)) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     if (!each_page_bit(bits, pages, [&](uint32_t n) { return !is_code_page(n << 12); })) return false;
@@ -326,6 +326,7 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
         gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
         gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
         gpu_guard_pages_set.fetch_add(1, std::memory_order_relaxed);
+        vwin_unmap_page_locked(n);
         if (run_count && n == run_first + run_count) { ++run_count; return true; }
         flush();
         run_first = n;
@@ -965,6 +966,10 @@ Executor::VwinFault Executor::vwin_fault_in(uint32_t va, bool is_write, uint32_t
         vwin_unmap_locked(vpn);
         e = 0;
     }
+    if (ram_gpu_guard_[n].load(std::memory_order_acquire)) {   // (not mapped while guarded)
+        pa_out = (n << 12) | (va & 0xFFF);
+        return VwinFault::guarded;
+    }
     if (is_write) e |= VW_WRITE_OK;
     const bool rw = (e & VW_WRITE_OK) && !pa_ro_[n];
     const auto prot = rw ? platform::WindowProt::read_write : platform::WindowProt::read;
@@ -996,6 +1001,11 @@ void Executor::vwin_unmap_locked(uint32_t vpn) {
     for (size_t i = 0; i < list.size(); ++i)
         if (list[i] == vpn) { list[i] = list.back(); list.pop_back(); break; }
     vwin_page_[vpn] = 0;
+}
+
+void Executor::vwin_unmap_page_locked(uint32_t n) {
+    if (n >= vwin_alias_.size()) return;
+    for (auto& list = vwin_alias_[n]; !list.empty();) vwin_unmap_locked(list.back());
 }
 
 void Executor::vwin_flush_va(uint32_t va) {
