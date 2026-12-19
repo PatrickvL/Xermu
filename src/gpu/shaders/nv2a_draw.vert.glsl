@@ -171,7 +171,7 @@ vec4 fog_output(float d) {
     uint mode = vs_read(NV097_SET_FOG_MODE);
     float special = mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP_ABS ||
                     mode == NV097_SET_FOG_MODE_V_EXP2_ABS ? 0.0 : 1.0;
-    float scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
+    float scale = pg_float(NV097_SET_FOG_PARAMS_SCALE);
     // A NaN distance stays NaN, also times 0; an infinite one times 0 is 0
     // for the exponential modes but NaN for LINEAR / LINEAR_ABS
     // (Fog_exceptional_value INF- / NaN- pages, multiplier 0).  A NaN

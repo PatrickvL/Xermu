@@ -338,7 +338,9 @@
 #define NV097_SET_COMPOSITE_MATRIX                     0x0680u
 #define NV097_SET_TEXTURE_MATRIX0                      0x06C0u
 #define NV097_SET_TEXGEN_PLANE_S                       0x0840u
-#define NV097_SET_FOG_PARAMS                           0x09C0u   // bias; + 4 = scale
+#define NV097_SET_FOG_PARAMS                           0x09C0u   // 3 floats: bias, scale, quadratic
+#define NV097_SET_FOG_PARAMS_SCALE                     0x09C4u
+#define NV097_SET_FOG_PARAMS_QUADRATIC                 0x09C8u
 #define NV097_SET_TEXGEN_VIEW_MODEL                    0x09CCu
 #define NV097_SET_FOG_PLANE                            0x09D0u
 #define NV097_SET_SPECULAR_PARAMS                      0x09E0u

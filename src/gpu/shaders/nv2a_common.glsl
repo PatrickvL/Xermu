@@ -409,7 +409,7 @@ uint vs_reg(uint method, uint n) { return gpu.data[g_vstate_regs + vstate_index(
 // Evaluated per pixel on the interpolated t (the exponential modes differ
 // from interpolating the factor; fog_tests' Fog vsh pages).
 float fog_curve(float t) {
-    float bias = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)), scale = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS + 4u));
+    float bias = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)), scale = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS_SCALE));
     uint mode = vs_read(NV097_SET_FOG_MODE);
     float x = t + bias - 1.5f;
     if (mode == NV097_SET_FOG_MODE_V_EXP) return exp2(16.0f * x);
