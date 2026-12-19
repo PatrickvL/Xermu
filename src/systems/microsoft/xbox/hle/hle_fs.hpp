@@ -106,22 +106,44 @@ struct GuestMem {
             if (pa(addr + off) != p + off) return false;
         return true;
     }
-    uint32_t rd32(uint32_t addr) const {
-        uint32_t v = 0; if (ok(addr, 4)) memcpy(&v, ptr(addr), 4); return v;
+    // Copy [addr, addr + len) out of / into guest memory a page at a time,
+    // so a range across scattered pages reads and writes their own RAM.
+    // False, and nothing copied, if some page is not RAM.
+    template <class F>
+    bool each_page(uint32_t addr, uint32_t len, F&& fn) const {
+        if (addr == 0 || len > size) return false;
+        for (int pass = 0; pass < 2; ++pass)
+            for (uint32_t a = addr, done = 0; done < len;) {
+                const uint32_t n = std::min(len - done, 0x1000u - (a & 0xFFFu)), p = pa(a);
+                if (pass == 0 && p > size - n) return false;
+                if (pass == 1) fn(p, done, n);
+                a += n;
+                done += n;
+            }
+        return true;
     }
-    uint16_t rd16(uint32_t addr) const {
-        uint16_t v = 0; if (ok(addr, 2)) memcpy(&v, ptr(addr), 2); return v;
+    bool read(uint32_t addr, void* dst, uint32_t len) const {
+        return each_page(addr, len, [&](uint32_t p, uint32_t at, uint32_t n) { memcpy(static_cast<uint8_t*>(dst) + at, ram + p, n); });
     }
-    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) { prepare_write(pa(addr), 4); memcpy(ptr(addr), &v, 4); } }
-    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) { prepare_write(pa(addr), 8); memcpy(ptr(addr), &v, 8); } }
-    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) { prepare_write(pa(addr), len); memset(ptr(addr), 0, len); } }
+    bool write(uint32_t addr, const void* src, uint32_t len) const {
+        return each_page(addr, len, [&](uint32_t p, uint32_t at, uint32_t n) {
+            prepare_write(p, n);
+            memcpy(ram + p, static_cast<const uint8_t*>(src) + at, n);
+        });
+    }
+    uint32_t rd32(uint32_t addr) const { uint32_t v = 0; read(addr, &v, 4); return v; }
+    uint16_t rd16(uint32_t addr) const { uint16_t v = 0; read(addr, &v, 2); return v; }
+    void wr32(uint32_t addr, uint32_t v) { write(addr, &v, 4); }
+    void wr64(uint32_t addr, uint64_t v) { write(addr, &v, 8); }
+    void zero(uint32_t addr, uint32_t len) {
+        each_page(addr, len, [&](uint32_t p, uint32_t, uint32_t n) { prepare_write(p, n); memset(ram + p, 0, n); });
+    }
     // OBJECT_STRING {USHORT Length; USHORT MaximumLength; PCHAR Buffer}
     std::string object_string(uint32_t addr) const {
-        if (!ok(addr, 8)) return "";
-        uint16_t len = rd16(addr);
-        uint32_t buf = rd32(addr + 4);
-        if (!ok(buf, len)) return "";
-        return std::string(reinterpret_cast<const char*>(ptr(buf)), len);
+        struct { uint16_t len, max; uint32_t buf; } s;
+        if (!read(addr, &s, sizeof s)) return "";
+        std::string name(s.len, '\0');
+        return read(s.buf, name.data(), s.len) ? name : "";
     }
 };
 

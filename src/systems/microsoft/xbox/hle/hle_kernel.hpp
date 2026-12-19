@@ -2181,24 +2181,6 @@ struct XbeHeap {
     }
 };
 
-// Helper: read an ANSI string path from guest OBJECT_ATTRIBUTES structure.
-// Xbox OBJECT_ATTRIBUTES: { HANDLE RootDirectory (0), PANSI_STRING ObjectName (4),
-//                            ULONG Attributes (8) } — 12 bytes.
-// ANSI_STRING: { USHORT Length (0), USHORT MaxLength (2), PCHAR Buffer (4) }
-inline std::string read_object_name(Executor& exec, uint32_t obj_attrs_ptr) {
-    if (!gin(exec, obj_attrs_ptr, 12)) return "";
-    uint32_t name_ptr = 0;
-    memcpy(&name_ptr, gptr(exec, obj_attrs_ptr) + 4, 4);
-    if (name_ptr == 0 || !gin(exec, name_ptr, 8)) return "";
-    uint16_t len = 0;
-    memcpy(&len, gptr(exec, name_ptr), 2);
-    uint32_t buf_ptr = 0;
-    memcpy(&buf_ptr, gptr(exec, name_ptr) + 4, 4);
-    std::string name(len, '\0');
-    if (buf_ptr == 0 || !gread(exec, buf_ptr, name.data(), len)) return "";
-    return name;
-}
-
 // ---------------------------------------------------------------------------
 // File system ordinals (host-backed, see hle_fs.hpp).
 // Returns false for ordinals it does not handle.
