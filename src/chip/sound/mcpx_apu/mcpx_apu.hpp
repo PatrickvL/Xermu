@@ -511,9 +511,13 @@ struct McpxApu {
 
     // Global Processor DSP.  Runs each frame while GPRST has both GPRST and
     // GPDSPRST set, for at most gp_cycles_per_frame DSP cycles (it normally
-    // idles much earlier).  The MCPX DSPs are clocked at 160 MHz; a frame is
-    // 32 samples at 48 kHz.
-    static constexpr uint64_t DSP_CLOCK_HZ = 160000000;
+    // idles much earlier); a frame is 32 samples at 48 kHz.  Both DSPs run
+    // one single-cycle instruction each 7.50 ns, 133.3 MHz (733.33 MHz / 5.5):
+    // 12.8 million NOPs in 70 418 427 TSC ticks on the GP, the same rate on
+    // the EP (Emusyne hardware research, raddad772: snd_T, snd_EP).  So a
+    // frame has 88 888 cycles; XODK's headroom search on a console finds
+    // about 88 800 (tests/apu_effects "cycle budget").
+    static constexpr uint64_t DSP_CLOCK_HZ = 400000000 / 3;
     static constexpr uint32_t SAMPLE_RATE  = 48000;
     McpxDsp  gp;
     uint32_t gp_ctl[papu::DSP_CTL_WORDS] = {};   // GP window +0xFF00.. (GPRST last)

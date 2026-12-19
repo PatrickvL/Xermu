@@ -343,6 +343,86 @@ static void test_timing() {
     }
 }
 
+// The GP's cycles per pass of hardware loops of known bodies, as measured on
+// a console (Emusyne hardware research, raddad772: snd_T, kernel 1.0.5838.1;
+// TSC ticks over 100000 passes in units of one NOP, 7.50 ns = 1 / 133.3 MHz).
+// The bodies are the probe's (tests/sound/sound.h, sd_t_body), each ended by
+// the NOP at the loop's last address; jumps go to the next instruction.
+static void test_silicon_pass_cycles() {
+    enum Kind { kWords, kJmp, kJcs, kJclr, kPoll };
+    struct Row { const char* name; Kind kind; std::vector<uint32_t> w; int n; uint64_t cycles; };
+    const Row rows[] = {
+        {"nop15", kWords, {0x000000}, 15, 16},
+        {"xy16", kWords, {0xF0B900}, 16, 17},              // move x:(r1)+,x0 y:(r5)+,y0
+        {"mac16", kWords, {0x2000D2}, 16, 17},             // mac x0,y0,a
+        {"macxy16", kWords, {0xF0B9D2}, 16, 17},
+        {"move#long16", kWords, {0x44F400, 0x123456}, 16, 33},
+        {"xram16", kWords, {0x44D900}, 16, 17},            // move x:(r1)+,x0
+        {"mix16", kWords, {0x44DA00}, 16, 17},             // move x:(r2)+,x0 (X:$1400)
+        {"c00-16", kWords, {0x44DB00}, 16, 17},            // move x:(r3)+,x0 (X:$C00)
+        {"yram16", kWords, {0x4EDD00}, 16, 17},            // move y:(r5)+,y0
+        {"xwrite16", kWords, {0x445900}, 16, 17},          // move x0,x:(r1)+
+        {"mixwrite16", kWords, {0x445A00}, 16, 17},
+        {"pmove16", kWords, {0x07DC84}, 16, 97},           // move p:(r4)+,x0
+        {"do8x2nop", kWords, {0x060880, 0x000000, 0x000000, 0x000000}, 1, 22},  // LA patched below
+        {"rep16nop", kWords, {0x0610A0, 0x000000}, 1, 22},
+        {"jmp16", kJmp, {}, 16, 49},
+        {"jcc-not16", kJcs, {}, 16, 81},                   // jcs, carry clear
+        {"jclr-io-16", kJclr, {}, 16, 67},                 // jclr #7,x:$ffffc5 (taken)
+        {"movep-io16", kWords, {0x084405}, 16, 17},        // movep x:$ffffc5,x0
+        {"jsr-rts8", kWords, {0x0D003E}, 8, 50},           // jsr $3e (an rts there)
+        {"agu8", kWords, {0x209000, 0x45E000}, 8, 41},     // move x0,r0 / move x:(r0),x1
+        {"acc-store8", kWords, {0x2000D2, 0x218500}, 8, 25},  // mac x0,y0,a / move a1,x1
+        {"div16", kWords, {0x018040}, 16, 17},             // div x0,a
+        {"poll8", kPoll, {}, 8, 43},                       // inc b / jclr #7,x:$ffffc5
+        {"long16", kWords, {0x42D900}, 16, 17},            // move l:(r1)+,x
+        {"add#16", kWords, {0x0140C8, 0x000001}, 16, 33},  // add #1,b
+    };
+    constexpr uint32_t kOrg = 0x40;
+    auto cycles_for = [](const Row& row, uint32_t passes) {
+        Prog p;
+        while (p.here() < kOrg) p.nop();
+        p.w[0] = 0x0C0000 | kOrg;                          // jmp to the program
+        p.w[0x3E] = 0x00000C;                              // rts
+        p.movei(R0 + 1, 0x300).movei(R0 + 5, 0x300).movei(R0 + 2, 0x1400).movei(R0 + 3, 0xC00).movei(R0 + 4, 0x40);
+        for (uint32_t m = 1; m <= 5; ++m) p.op(0x05F420 | m, 15);   // movec #15,m1..m5
+        p.movei(X0, 0x300).movei(Y0, 0x100).alu(kClrB).alu(kClrA);
+        p.op(0x060080 | ((passes & 0xFF) << 8) | ((passes >> 8) & 0xF), 0);   // do #passes,LA
+        const uint32_t la_word = p.here() - 1, body = p.here();
+        for (int i = 0; i < row.n; ++i) {
+            switch (row.kind) {
+            case kWords: for (uint32_t w : row.w) p.op(w); break;
+            case kJmp: p.jmp(p.here() + 1); break;
+            case kJcs: p.jcc(8, p.here() + 1); break;
+            case kJclr: p.op(0x0A8587, p.here() + 2); break;
+            case kPoll: p.op(0x000009); p.op(0x0A8587, p.here() + 2); break;
+            }
+        }
+        if (!strcmp(row.name, "do8x2nop")) p.w[body + 1] = body + 3;
+        p.nop();
+        p.w[la_word] = p.here() - 1;
+        auto c = load(p);
+        run(*c, p, 400000);
+        return c->cycles;
+    };
+    // Not modelled yet: the pipeline interlocks (an address register written
+    // by a move and used for an address by the next instruction: +3; an
+    // accumulator an ALU op wrote moved out by the next: +1), and a taken
+    // JCLR (+2 a pass) or RTS (+1) to the loop's last address.  A row in
+    // this list that matches fails too, so the list only shrinks.
+    const char* const known[] = {"jclr-io-16", "jsr-rts8", "agu8", "acc-store8", "poll8"};
+    for (const Row& row : rows) {
+        const uint64_t per_pass = (cycles_for(row, 2000) - cycles_for(row, 1000)) / 1000;
+        bool is_known = false;
+        for (const char* k : known) is_known |= !strcmp(k, row.name);
+        CHECK((per_pass == row.cycles) != is_known, "snd_T %s: %llu cycles a pass, console %llu%s", row.name,
+              (unsigned long long)per_pass, (unsigned long long)row.cycles, is_known ? " (listed as known)" : "");
+    }
+    // The frame budget at the DSPs' clock: 133.3 MHz over 1500 frames a second.
+    CHECK(make_apu()->gp_cycles_per_frame == 88888, "GP cycles a frame %llu",
+          (unsigned long long)make_apu()->gp_cycles_per_frame);
+}
+
 static void test_silicon_loops() {
     // REP #0: the next instruction is not executed at all; LC and CCR kept.
     Prog p;
@@ -1662,6 +1742,7 @@ int main() {
     test_silicon_agu();
     test_manual_rules();
     test_timing();
+    test_silicon_pass_cycles();
     test_silicon_loops();
     test_silicon_alu();
     test_bitfield();

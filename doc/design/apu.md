@@ -77,7 +77,15 @@ extension delays (A.2.5), JMP/RTI to LA (A.2.6.1-2) and interrupt abort.
 A DMA block also adds one cycle per word moved (our own model, not from
 the manual).  Measured per GP frame (HLE, frame 6000): Ultra
 Bust-A-Move 19 070 -> 22 253 cycles, Halo 12 376 -> 13 294, Galleon
-3 798 -> 4 280; output unchanged (the budget is 106 700).
+3 798 -> 4 280; output unchanged (the budget was then 106 700).
+
+The GP and EP run one single-cycle instruction each 7.50 ns: 133.3 MHz
+(733.33 MHz / 5.5), so a frame has 88 888 cycles (Emusyne hardware
+research, raddad772: snd_T and snd_EP time loops of known instructions
+with the TSC; XODK's headroom search on a console finds about 88 800).
+The same rows give the cycles of each kind of instruction: 20 of 25 match
+this model (`test_apu_dsp`, snd_T); the others are the interlocks below
+and taken JCLR / RTS to a loop's last address.
 
 The interlocks' size was estimated from interpreter traces (HLE, GP
 frames 6000-6199 and EP runs 750-949, the rules of the manual's 3.5 and
@@ -95,7 +103,7 @@ reason.
 
 Measured 2026-11-30 on three DirectSound titles (Zapper, Halo and Ultra Bust-A-Move; AC power, host lightly
 loaded, per frame of 32 samples; real time allows 667 µs per frame for
-everything): VP 13-21 µs, GP 73-105 µs (12 000-28 000 of the 106 700 cycles
+everything): VP 13-21 µs, GP 73-105 µs (12 000-28 000 of the 106 700 cycles then assumed
 a frame allows), EP 7-10 µs.  The APU thread was therefore busy for a fifth
 of real time or less, and none of the titles measured was held below real
 time by the APU.

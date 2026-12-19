@@ -72,7 +72,7 @@ project's licence file or source headers.
 | [xbased](https://github.com/crazyriddler/xbased) | GPL-3.0-or-later | root causes of kernel I/O bugs (missing names, pending disc reads), the HRTF tap format, AvSetDisplayMode |
 | [Xenia](https://github.com/xenia-project/xenia) | BSD-3-Clause | CPU↔GPU memory sharing techniques |
 | [Emusyne](https://github.com/raddad772/emusyne) | PolyForm Noncommercial 1.0.0 | read for reference only; no code (the licence is not GPL-compatible) |
-| [Emusyne hardware research](https://github.com/raddad772/emusyne-hw-research), raddad772 | results and notes CC-BY-4.0; probe code GPL-2.0-or-later or PolyForm Noncommercial | console register and pixel values for the NV2A, CPU and PFIFO ([nv2a-renderer.md](nv2a-renderer.md#checking-accuracy)) |
+| [Emusyne hardware research](https://github.com/raddad772/emusyne-hw-research), raddad772 | results and notes CC-BY-4.0; probe code GPL-2.0-or-later or PolyForm Noncommercial | console register and pixel values for the NV2A, CPU and PFIFO ([nv2a-renderer.md](nv2a-renderer.md#checking-accuracy)); APU DSP clock, instruction cycles and DMA timing |
 | [XODK](https://github.com/kooscode/xodk) | MIT | its GP effects program and driver configuration as a DSP regression test (`tests/xodk`), console cycle costs of the effects |
 | [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) | MIT | NV2A behaviour captured on hardware |
 | [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests) | public domain (Unlicense) | NV2A register behaviour (PGRAPH RDI, M2MF, PTIMER, PFIFO) |
