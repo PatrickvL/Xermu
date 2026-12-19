@@ -473,6 +473,40 @@ int main() {
             if (got != c.want) { std::printf("FAIL rsq %08X: %08X, want %08X\n", c.in, got, c.want); g_fail++; }
         }
     }
+    // The 8-bit fog factor (fog_factor8()): hardware, Fog_eye_space_W FactorCurves (bias 1.5, scale
+    // -1/4096, t = k * scale: the levels at k = 256 n, and steps) and FogCoordFF (scale -1/60, the
+    // factor is 255 minus the value the page prints).
+    {
+        Xform x = make();
+        x.select_vstate(0u);
+        auto put = [&](uint m, uint v) {
+            if (x.vstate_has(m)) g_state[x.g_vstate_regs + x.vstate_index(m)] = v;
+            else g_state[Xform::PGRAPH_DW + m / 4u] = v;
+        };
+        struct Case { uint mode; float d, scale; uint want; };
+        const uint E = NV097_SET_FOG_MODE_V_EXP, E2 = NV097_SET_FOG_MODE_V_EXP2, L = NV097_SET_FOG_MODE_V_LINEAR;
+        const uint EA = NV097_SET_FOG_MODE_V_EXP_ABS, E2A = NV097_SET_FOG_MODE_V_EXP2_ABS;
+        const float c = -1.0f / 4096.0f, f = -1.0f / 60.0f;
+        const Case fog[] = {
+            {E, 0, c, 255}, {E, 256, c, 128}, {E, 512, c, 64}, {E, 768, c, 32}, {E, 1024, c, 16},
+            {E, 1280, c, 8}, {E, 1536, c, 4}, {E, 1792, c, 2}, {E, 1248, c, 9}, {E, 1249, c, 8},
+            {E, 1888, c, 2}, {E, 1889, c, 1}, {E, 2047, c, 1}, {E, 2048, c, 0},
+            {E2, 0, c, 255}, {E2, 32, c, 255}, {E2, 33, c, 254}, {E2, 256, c, 234}, {E2, 512, c, 180},
+            {E2, 768, c, 117}, {E2, 1024, c, 64}, {E2, 1280, c, 29}, {E2, 1536, c, 11}, {E2, 1792, c, 4},
+            {E2, 1952, c, 2}, {E2, 1953, c, 1},
+            {L, 0, c, 127}, {L, 9, c, 127}, {L, 10, c, 126}, {L, 1792, c, 15}, {L, 2032, c, 1}, {L, 2033, c, 0},
+            {E, 10, f, 40}, {E, -10, f, 255}, {E, 0.5f, f, 233}, {E, 1.5f, f, 193}, {EA, -10, f, 40},
+            {E2, 10, f, 137}, {E2, -10, f, 138}, {E2A, 10, f, 137}, {E2A, -10, f, 138},
+            {E2, 0.5f, f, 254}, {E2, -0.5f, f, 254}, {E2, 1.5f, f, 252}, {L, 0.5f, f, 125}, {L, -0.5f, f, 129},
+        };
+        for (const Case& t : fog) {
+            put(NV097_SET_FOG_MODE, t.mode);
+            put(NV097_SET_FOG_PARAMS, floatBitsToUint(1.5f));
+            put(NV097_SET_FOG_PARAMS_SCALE, floatBitsToUint(t.scale));
+            const uint got = x.fog_factor8(t.d * t.scale);
+            if (got != t.want) { std::printf("FAIL fog mode %X d %g: %u, want %u\n", t.mode, static_cast<double>(t.d), got, t.want); g_fail++; }
+        }
+    }
     // The texture unit's s / q (nv2a_draw.frag.glsl): s times hw_rcp1(q), the product rounded toward zero.
     // Hardware, Texture_projective_2D ExplicitQ_UnitRatio (256 texels, wrap): coordinates around a whole ratio
     // read texel 0 or the last texel.

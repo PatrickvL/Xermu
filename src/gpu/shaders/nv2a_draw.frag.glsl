@@ -1675,22 +1675,6 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     if (NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_CD) && cd_dst != 0u) regs[cd_dst].a = cd.b;
 }
 
-// The fog factor in 8 bits (0..255).  LINEAR / LINEAR_ABS: f truncated to
-// 12 fraction bits, plus one of them, times 255, truncated (fitted:
-// Fog_eye_space_W FactorCurves, 0.5 - k / 4096 reads 127 up to k 9 and 0
-// from k 2033, 0.0625 reads 15; Fog_param FogParam*-lin, 0.01 steps, all but
-// 2 of 2560 quads; Fog_exceptional_value FogQuant-linear, (k + 0.75) / 255
-// reads k).  The exponential modes: a rule fitted to the golden rows,
-// mechanism unknown (InfNaNMul-fog_x: EXP's 2^-2 reads 64, EXP2's 2^-0.5 180;
-// INF-FogExc-exp, multiplier 0, bias 1: EXP's 2^-8 reads 0).  No
-// truncation or rounding of f * 255 or f * 256 fits all three; a measured
-// curve of the hardware's EXP / EXP2 would replace this function.
-float fog_factor8(float fog) {
-    uint mode = vs_read(NV097_SET_FOG_MODE);
-    if (mode < NV097_SET_FOG_MODE_V_EXP || mode > NV097_SET_FOG_MODE_V_EXP2_ABS) return floor((floor(fog * 4096.0) + 1.0) * (255.0 / 4096.0));
-    return fog < 1.0 / 255.0 ? 0.0 : round(fog * 255.0);
-}
-
 // Whether the primitive is a point sprite: a point, or a polygon in POINT
 // fill mode, with SET_POINT_SMOOTH_ENABLE.
 bool point_sprite() {
@@ -1727,10 +1711,10 @@ void main() {
     // while they run.)
     // SET_FOG_COLOR is ABGR.
     // Fog: the factor of the interpolated distance (see fog_output() in the
-    // vertex shader), clamped to [0, 1]; a triangle with a vertex of
-    // weight 1 takes that vertex's constant throughout.
-    float fog = v_fog.y > 0.0 ? v_fog.z : clamp(fog_curve(v_fog.x), 0.0, 1.0);
-    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, fog_factor8(fog) / 255.0);
+    // vertex shader); a triangle with a vertex of weight 1 takes that
+    // vertex's constant throughout.
+    float fog = v_fog.y > 0.0 ? v_fog.z * 255.0 : float(fog_factor8(v_fog.x));
+    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, fog / 255.0);
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;

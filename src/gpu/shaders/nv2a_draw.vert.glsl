@@ -162,8 +162,8 @@ vec4 vxf_transform(uint draw, uint s) { return vxf_load(vxf.data[draw] + s, g_vx
 #endif
 
 // The fog output: x = t, the fog distance · scale (an NV2A multiply: 0 if
-// either is 0), interpolated for fog_curve() per pixel; y = 1 where an
-// infinite t or a NaN factor gives the constant z (per mode, as xemu), or
+// either is 0), interpolated for fog_factor8() per pixel; y = 1 where an
+// infinite t or a NaN bias gives the constant z (per mode, as xemu), or
 // without fog.  Such a vertex sets the factor of its whole triangle
 // (hardware, Fog_exceptional_value VshFogMix-*: a quad with one infinite
 // or NaN edge is one solid level), so the fragment shader takes z wherever
@@ -186,7 +186,7 @@ vec4 fog_output(float d) {
     float t = bits_isnan(d) ? d
             : d == 0.0 || scale == 0.0 ? (bits_isinf(d) && linear ? uintBitsToFloat(0x7FC00000u) : 0.0)
             : d * scale;
-    if (bits_isinf(t) || bits_isnan(t) || bits_isnan(fog_curve(t))) return vec4(0.0, 1.0, special, 0.0);
+    if (bits_isinf(t) || bits_isnan(t) || bits_isnan(fog_x(t))) return vec4(0.0, 1.0, special, 0.0);
     // (Clamped well inside the float range, where every curve has
     // saturated, so that interpolation cannot overflow.)
     return vec4(clamp(t, -1e18, 1e18), 0.0, special, 0.0);

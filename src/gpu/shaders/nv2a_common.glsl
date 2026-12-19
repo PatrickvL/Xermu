@@ -399,24 +399,49 @@ uint vs_read(uint method) {
 // (test_nv2a_xform checks every run the shaders read this way.)
 uint vs_reg(uint method, uint n) { return gpu.data[g_vstate_regs + vstate_index(method) + n]; }
 
-// Fog: the factor of t = fog distance · SET_FOG_PARAMS scale, with the
-// SET_FOG_PARAMS bias b, per SET_FOG_MODE.  Fitted to the golden images of
-// fog_param_tests and fog_exceptional_value_tests (xemu adds the bias
-// outside the exponential and takes abs of the factor):
-//   LINEAR     b + t − 1           LINEAR_ABS  b + |d|·scale − 1
-//   EXP        2^(16 (t + b − 1.5))   EXP_ABS  2^(−16 |t + b − 1.5|)
-//   EXP2 / EXP2_ABS  2^(−32 (t + b − 1.5)²)
-// Evaluated per pixel on the interpolated t (the exponential modes differ
-// from interpolating the factor; fog_tests' Fog vsh pages).
-float fog_curve(float t) {
-    float bias = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)), scale = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS_SCALE));
+// Fog: x = t + b − 1.5 for t = fog distance · SET_FOG_PARAMS scale and b
+// the SET_FOG_PARAMS bias, rounded down to 1/4096.
+float fog_x(float t) { return t + uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)) - 1.5f; }
+
+// The exponential modes' factors at x = −j/64, in 1/255 (round(255 · 2^(−j/4))
+// for EXP / EXP_ABS, round(255 · 2^(−32 (j/64)²)) for EXP2 / EXP2_ABS).
+CONST_ARRAY(uint, NV_FOG_EXP, 33)
+    255u, 214u, 180u, 152u, 128u, 107u, 90u, 76u, 64u, 54u, 45u, 38u, 32u, 27u, 23u, 19u, 16u,
+    13u, 11u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 3u, 2u, 2u, 2u, 1u, 1u, 1u
+CONST_ARRAY_END;
+CONST_ARRAY(uint, NV_FOG_EXP2, 33)
+    255u, 254u, 250u, 243u, 234u, 223u, 210u, 196u, 180u, 164u, 148u, 132u, 117u, 102u, 88u, 75u, 64u,
+    53u, 44u, 36u, 29u, 23u, 19u, 15u, 11u, 9u, 7u, 5u, 4u, 3u, 2u, 1u, 1u
+CONST_ARRAY_END;
+
+// The 8-bit fog factor of t per SET_FOG_MODE, from k = x · 4096 (hardware,
+// Fog_eye_space_W FactorCurves: the factor at every k of 0 .. 2047 for EXP,
+// EXP2 and LINEAR; FogCoordFF; Fog_param VshFogGrad-*):
+//   LINEAR      (clamp(k + 2048, 0, 4096) + 1) · 255 / 4096, rounded down;
+//               LINEAR_ABS takes |t| (−|t| for a negative scale).
+//   EXP         255 for k ≥ 0, else the EXP table at −k.
+//   EXP_ABS     the EXP table at |k|; EXP2 / EXP2_ABS the EXP2 table at |k|.
+// A table holds the factor every 64 steps of k; between two entries it is
+// interpolated linearly, rounded half up; 0 from |k| = 2048 (x = −1/2) on.
+// So the curves step on a coarse grid where they are flat (EXP: 1 level per
+// 64 steps of k from k 1249 on).  An EXP2 k rounded down makes x = ±1/6
+// differ by a level (FogCoordFF ±10: 137 and 138).  Also: Fog_param
+// FogParam*-lin (0.01 steps), Fog_exceptional_value FogQuant-linear
+// ((k + 0.75) / 255 reads k), InfNaNMul-fog_x (EXP 2^-2 reads 64, EXP2
+// 2^-0.5 180) and INF-FogExc-exp (bias 1, multiplier 0: x = −1/2 reads 0).
+uint fog_factor8(float t) {
     uint mode = vs_read(NV097_SET_FOG_MODE);
-    float x = t + bias - 1.5f;
-    if (mode == NV097_SET_FOG_MODE_V_EXP) return exp2(16.0f * x);
-    if (mode == NV097_SET_FOG_MODE_V_EXP_ABS) return exp2(-16.0f * abs(x));
-    if (mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP2_ABS) return exp2(-32.0f * x * x);
-    if (mode == NV097_SET_FOG_MODE_V_LINEAR_ABS) t = scale < 0.0f ? -abs(t) : abs(t);
-    return bias + t - 1.0f;                                              // LINEAR
+    if (mode == NV097_SET_FOG_MODE_V_LINEAR_ABS)
+        t = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS_SCALE)) < 0.0f ? -abs(t) : abs(t);
+    int k = int(floor(clamp(fog_x(t), -1.0f, 1.0f) * 4096.0f));
+    if (mode < NV097_SET_FOG_MODE_V_EXP || mode > NV097_SET_FOG_MODE_V_EXP2_ABS)
+        return uint(clamp(k + 2048, 0, 4096) + 1) * 255u >> 12;              // LINEAR, LINEAR_ABS
+    if (mode == NV097_SET_FOG_MODE_V_EXP && k >= 0) return 255u;
+    uint a = uint(abs(k)), j = a >> 6, m = a & 63u;
+    if (a >= 2048u) return 0u;
+    bool e2 = mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP2_ABS;
+    uint n0 = e2 ? NV_FOG_EXP2[j] : NV_FOG_EXP[j], n1 = e2 ? NV_FOG_EXP2[j + 1u] : NV_FOG_EXP[j + 1u];
+    return n0 - ((n0 - n1) * m + 31u) / 64u;
 }
 #endif
 
