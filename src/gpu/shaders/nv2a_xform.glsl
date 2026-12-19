@@ -407,7 +407,12 @@ vec4 transform_vertex(uint draw, uint s) {
         // FF_w_exceptional FF_W_NaN): it is made negative, as a vertex
         // behind the eye.  Denormal w reads as +0 (FF_W_Denormal: both signs
         // draw as w = +2^-64), which hw_dot4 already gives.
-        float w = bits_isnan(h.w) ? -1.0f : clamp_away_zero_inf(h.w);
+        // The fixed function runs only in the privileged transform range:
+        // in the user range it draws nothing (XODK, MIT: console result
+        // recorded in tests/gl_hw_probe variants 3-4 and its SDK's
+        // PERFORMANCE.md section 9 rule 7), as a vertex behind the eye.
+        bool user_range = NV_IS(dext(draw, EXT_TRANSFORM_MODE), NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, USER);
+        float w = bits_isnan(h.w) || user_range ? -1.0f : clamp_away_zero_inf(h.w);
         screen = vec4(XYZ(h) / w, w);
         // The depth divides on the vertex unit, RCP then MUL (hw_div1), not
         // exactly: W_buffering ZBuf24D_FloorQuad_V0_* (exact division read

@@ -165,7 +165,7 @@ int main() {
     {
         vec4 v[5] = {vec4(1.0f, 2.03f, 0.25f, 1.0f), vec4(0.0f), vec4(0.0f), vec4(0.1f, 0.2f, 0.3f, 0.4f), vec4(0.5f, 0.6f, 0.7f, 0.8f)};
         attributes(0, v, 5);
-        g_state[ext + Xform::EXT_TRANSFORM_MODE] = 0u;
+        g_state[ext + Xform::EXT_TRANSFORM_MODE] = NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);   // fixed function, privileged range
         Xform x = make();
         uint m = x.vstate_base(0u) + x.vstate_index(NV097_SET_COMPOSITE_MATRIX);
         setf(m + 0u, 2.0f); setf(m + 5u, 3.0f); setf(m + 10u, 1.0f); setf(m + 15u, 1.0f);
@@ -387,7 +387,7 @@ int main() {
             for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
             attributes(0, v, 5);
             const uint cls = 1u + (n & 1u);
-            g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : 0u;
+            g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);
             g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
             g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
             g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_SPECULAR_ENABLE)] = (n >> 2) & 1u;
