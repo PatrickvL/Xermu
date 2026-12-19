@@ -295,6 +295,7 @@ void test_pci_layout() {
     for (int dev : {7, 8, 10, 31}) CHECK(cfg_rd(*p, 0, dev, 0, 0) == 0xFFFFFFFFu);
     CHECK(cfg_rd(*p, 1, 1, 0, 0) == 0xFFFFFFFFu);
     CHECK((cfg_rd(*p, 0, 1, 0, 0x0C) >> 16 & 0xFF) == 0x80);  // LPC: multi-function
+    CHECK((cfg_rd(*p, 0, 1, 0, 8) & 0xFF) == 0xD4);          // LPC: MCPX of boards 1.1-1.4
     CHECK((cfg_rd(*p, 0, 30, 0, 0x0C) >> 16 & 0xFF) == 0x01); // AGP: bridge header
     // Interrupt lines (MCPX routing / AGP PIRQ).
     struct { int bus, dev; uint8_t irq; } irqs[] = {{0, 2, 1}, {0, 3, 9}, {0, 4, 4}, {0, 5, 5},

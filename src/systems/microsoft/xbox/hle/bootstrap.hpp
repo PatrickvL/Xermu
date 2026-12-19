@@ -1124,6 +1124,20 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         uint32_t one = 1;
         xbe::hle_smbus_transact(&sys.hw->smbus, 0x20, chip::pic16lc_smc::INTERRUPT_ENABLE, false, true, &one);
     }
+    {
+        // XboxHardwareInfo as the kernel fills it at boot: NV2A PMC_BOOT_0's
+        // low byte, the LPC bridge's PCI revision ID, flags from that and the
+        // PEXTDEV straps (xboxkrnl/hardware_info.hpp).
+        namespace sx = systems::xbox;
+        constexpr uint32_t PEXTDEV_STRAPS = 0x101000;
+        uint8_t* info = xbe::pptr(*sys.exec, xbe::KDATA_XboxHardwareInfo());
+        const uint8_t mcp = sys.hw->pci.config[0][1][0][sx::pci_cfg::REVISION];
+        const uint32_t straps = sx::nv2a_read(sx::NV2A_BASE + PEXTDEV_STRAPS, 4, &sys.hw->nv2a);
+        const uint32_t flags = xboxkrnl::hardware_flags(mcp, straps);
+        memcpy(info, &flags, 4);
+        info[4] = uint8_t(sys.hw->nv2a.pmc_regs[sx::pmc::BOOT_0 / 4]);
+        info[5] = mcp;
+    }
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
     load_eeprom(sys, cfg, say);   // with the saved user settings and the video modes
     load_public_key(sys, cfg, say);

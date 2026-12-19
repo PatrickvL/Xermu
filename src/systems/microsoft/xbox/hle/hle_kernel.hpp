@@ -14,6 +14,7 @@
 #include "hle_des.hpp"
 #include "../../../../../oxkrnl/include/xboxkrnl/status_dos.hpp"
 #include "../../../../../oxkrnl/include/xboxkrnl/av_mode.hpp"
+#include "../../../../../oxkrnl/include/xboxkrnl/hardware_info.hpp"
 #include "systems/microsoft/xbox/nvnet.hpp"
 #include "systems/microsoft/xbox/smbus.hpp"
 #include "systems/microsoft/xbox/chips.hpp"
@@ -652,11 +653,7 @@ inline void init_kernel_data(uint8_t* ram) {
     uint32_t tick = 1;
     memcpy(ram + KDATA_KeTickCount(), &tick, 4);
 
-    // XboxHardwareInfo: Flags=0x20 (INTERNAL_USB_HUB), GpuRevision=0xA3, McpRevision=0xD4
-    uint32_t hw_flags = 0x00000020u;
-    memcpy(ram + KDATA_XboxHardwareInfo(), &hw_flags, 4);
-    ram[KDATA_XboxHardwareInfo() + 4] = 0xA3; // GPU revision: NV2A A3, as PMC_BOOT_0 reads (nv2a.hpp)
-    ram[KDATA_XboxHardwareInfo() + 5] = 0xD4; // MCP revision (X3)
+    // XboxHardwareInfo: filled from the devices at boot (bootstrap.hpp).
 
     // XboxKrnlVersion
     const uint16_t ver[4] = { HLE_KERNEL_VERSION.major, HLE_KERNEL_VERSION.minor,

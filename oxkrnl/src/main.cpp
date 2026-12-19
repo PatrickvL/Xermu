@@ -4,6 +4,8 @@
 #include "ob.h"
 #include "ps.h"
 
+#include <xboxkrnl/hardware_info.hpp>
+
 // ---- System information exports -------------------------------------------------
 
 extern "C" XBOX_KRNL_VERSION XboxKrnlVersion = {1, 0, 5838, 1};
@@ -31,9 +33,11 @@ const XkBootInfo* g_boot_info;   // the loader's, or the quick reboot's
 
 void fill_hardware_info() {
     // GPU revision: NV2A PMC_BOOT_0's low byte; MCP revision: the LPC
-    // bridge's PCI revision ID.
+    // bridge's PCI revision ID; flags from it and the PEXTDEV straps.
     XboxHardwareInfo.GpuRevision = (UCHAR)*reinterpret_cast<volatile ULONG*>(0xFD000000u);
     XboxHardwareInfo.McpRevision = (UCHAR)xk_pci_read32(0, 1, 0, 8);
+    XboxHardwareInfo.Flags = xboxkrnl::hardware_flags(XboxHardwareInfo.McpRevision,
+                                                      *reinterpret_cast<volatile ULONG*>(0xFD101000u));
 }
 
 void wait_for_ticks(ULONG ticks) {
