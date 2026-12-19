@@ -7652,11 +7652,36 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     // ---- Ex/HAL stubs ----
-    case ORD_ExReadWriteRefurbInfo:
-        // NTSTATUS ExReadWriteRefurbInfo(PXBOX_REFURB_INFO, ULONG, BOOLEAN)
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_ExReadWriteRefurbInfo: {
+        // NTSTATUS ExReadWriteRefurbInfo(PXBOX_REFURB_INFO, ULONG Length, BOOLEAN Write):
+        // the 16-byte record (signature 'RFRB', power cycle count, first set
+        // time) at the start of sector 3 of the raw disk.  As measured on the
+        // retail kernel under LLE: another length is STATUS_INVALID_PARAMETER
+        // with the buffer untouched; a sector without the signature reads as
+        // zeros.  A write puts the record in an otherwise zero sector.
+        constexpr uint32_t RECORD = 16, SIGNATURE = 0x52465242u, AT = 3 * 512;
+        const uint32_t buf = stack_arg(exec, 0), length = stack_arg(exec, 1);
+        const bool write = stack_arg(exec, 2) & 0xFF;
+        GuestMem mem = guest_mem(exec);
+        uint32_t status = 0;
+        uint8_t sector[512] = {};
+        const int dev = heap->fs.resolve("\\device\\harddisk0\\partition0").device;
+        if (length != RECORD) status = 0xC000000Du;
+        else if (!mem.ok(buf, RECORD)) status = 0xC0000005u;
+        else if (write) {
+            mem.read(buf, sector, RECORD);
+            if (dev >= 0 && !heap->fs.hdd_dir().empty()) heap->fs.raw_write(dev, AT, sector, sizeof sector);
+        } else {
+            if (dev >= 0) heap->fs.raw_read(dev, AT, sector, sizeof sector);
+            uint32_t signature;
+            memcpy(&signature, sector, 4);
+            if (signature != SIGNATURE) memset(sector, 0, RECORD);
+            mem.write(buf, sector, RECORD);
+        }
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
+    }
     case ORD_HalIsResetOrShutdownPending:
         exec.ctx.gp[GP_EAX] = 0; // FALSE
         return true;
