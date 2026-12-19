@@ -1727,9 +1727,9 @@ void main() {
     // while they run.)
     // SET_FOG_COLOR is ABGR.
     // Fog: the factor of the interpolated distance (see fog_output() in the
-    // vertex shader), clamped to [0, 1] (before the mix: an infinite
-    // factor, as EXP gives for a large t, would make it NaN).
-    float fog = mix(clamp(fog_curve(v_fog.x), 0.0, 1.0), v_fog.z, v_fog.y);
+    // vertex shader), clamped to [0, 1]; a triangle with a vertex of
+    // weight 1 takes that vertex's constant throughout.
+    float fog = v_fog.y > 0.0 ? v_fog.z : clamp(fog_curve(v_fog.x), 0.0, 1.0);
     regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, fog_factor8(fog) / 255.0);
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).

@@ -162,10 +162,13 @@ vec4 vxf_transform(uint draw, uint s) { return vxf_load(vxf.data[draw] + s, g_vx
 #endif
 
 // The fog output: x = t, the fog distance · scale (an NV2A multiply: 0 if
-// either is 0), interpolated for fog_curve() per pixel; y = the weight of
-// z, the constant an infinite t or a NaN factor gives (per mode, as xemu),
-// or 1 without fog.  The [0, 1] clamp is per pixel too (q8() of the FOG
-// register), so a large triangle keeps its gradient.
+// either is 0), interpolated for fog_curve() per pixel; y = 1 where an
+// infinite t or a NaN factor gives the constant z (per mode, as xemu), or
+// without fog.  Such a vertex sets the factor of its whole triangle
+// (hardware, Fog_exceptional_value VshFogMix-*: a quad with one infinite
+// or NaN edge is one solid level), so the fragment shader takes z wherever
+// the interpolated y is above 0.  The [0, 1] clamp is per pixel too (q8()
+// of the FOG register), so a large triangle keeps its gradient.
 vec4 fog_output(float d) {
     if (vs_read(NV097_SET_FOG_ENABLE) == 0u) return vec4(0.0, 1.0, 1.0, 0.0);
     uint mode = vs_read(NV097_SET_FOG_MODE);
