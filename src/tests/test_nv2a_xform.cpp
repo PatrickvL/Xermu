@@ -111,7 +111,7 @@ void put(uint slot, const Ins& in) {
     w[1] |= in.mac << 21 | in.cidx << 13 | in.vidx << 9 | 0x1Bu;          // A swizzle xyzw
     w[2] |= in.a_mux << 26 | in.a_r << 28 | in.b_mux << 11 | in.b_r << 13 | 0x1Bu << 17 | 0x1Bu << 2;
     w[3] |= in.o_mask << 12 | in.out_addr << 3 | 1u << 11 | in.final_ | 1u << 28;   // output, C mux temp
-    for (uint k = 0; k < 4u; k++) g_state[Xform::VS_PROGRAM_DW + slot * 4u + k] = w[k];
+    for (uint k = 0; k < 4u; k++) g_state[Xform::VPROG_DW + slot * 4u + k] = w[k];   // (version 0, EXT_VPROG 0)
 }
 
 int g_fail = 0;

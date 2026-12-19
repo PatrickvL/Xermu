@@ -298,7 +298,7 @@ void write_masked(INOUT(vec4) dst, vec4 v, uint mask) {
 
 void run_program(uint start) { PROF_COUNT(prog_runs++);
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
-        uint b = VS_PROGRAM_DW + slot * 4u;
+        uint b = g_vsh_program + slot * 4u;
         uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
         uint ilu = NV_GET(w[1u], NV_VSH_W1_ILU), mac = NV_GET(w[1u], NV_VSH_W1_MAC);
         uint cidx = NV_GET(w[1u], NV_VSH_W1_CONST), vidx = NV_GET(w[1u], NV_VSH_W1_V);

@@ -106,7 +106,7 @@ struct GpuBufferLayout {
     static constexpr uint32_t DRAW_STATE_SIZE      = 512 * 1024;   // 1024 × 512 B
 
     static constexpr uint32_t VS_PROGRAM_OFFSET    = DRAW_STATE_OFFSET + DRAW_STATE_SIZE;
-    static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants
+    static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants, program versions
     static constexpr uint32_t ROWS_DRAWN_OFFSET    = VS_PROGRAM_OFFSET + 0x10000;   // (ROWS_DRAWN_DW: a flag per surface row)
     static constexpr uint32_t ROWS_DRAWN_SIZE      = 4 * 4096;
 

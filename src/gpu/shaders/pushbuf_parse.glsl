@@ -138,6 +138,10 @@ bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
 uvec2 batch_color_range, batch_zeta_range;
 // The live vertex state differs from the batch's latest version.
 bool vstate_regs_dirty, vstate_consts_dirty;
+// The batch's vertex program versions (VPROG_DW), and whether the live
+// program differs from the latest.
+uint g_vprog_count = 0u;
+bool vprog_dirty;
 // The constant pages written since the latest constant version (bit p: constants
 // 16p .. 16p + 15), and the pages of the batch's versions so far.
 uint g_vconst_dirty_pages = 0u;
@@ -459,6 +463,23 @@ uint snapshot_vstate() {
     return (nr - 1u) | ((nc - 1u) << 16);
 }
 
+// The program version for a program draw: a new copy of the live program
+// when it changed since the batch's latest one (batch_end_reason() keeps
+// one in reserve).
+uint snapshot_vprog() {
+    if (vprog_dirty || g_vprog_count == 0u) {
+        uint dst = vprog_base(g_vprog_count) / 4u, src = VS_PROGRAM_DW / 4u;
+        g_work += VPROG_DWORDS / 4u;
+        [[dont_unroll]] for (uint i = 0u; i < VPROG_DWORDS / 4u; i++) {
+            uvec4 w = gpu4.data4[src + i];   // (C++: through the value, not the proxies)
+            gpu4.data4[dst + i] = w;
+        }
+        g_vprog_count++;
+        vprog_dirty = false;
+    }
+    return g_vprog_count - 1u;
+}
+
 // ===================== Vertex output carryover ===========================
 // An output a vertex program does not write keeps the value of the vertex
 // the NV2A processed six vertices earlier: six output buffers used round
@@ -475,7 +496,7 @@ uint snapshot_vstate() {
 // carried values after a draw of its own batch starts a new batch.
 CONST uint CARRY_NONE = 0xFFFFFFFFu;
 CONST uint CARRY_READ = 1u, CARRY_FLIP = 2u, CARRY_INIT = 4u, CARRY_IDLE = 8u;
-bool g_end_upload = false;   // the batch ends at a program upload
+bool g_end_upload = false;   // a program upload after draws that own carried outputs, or the batch ends at one
 
 // The outputs the program at `start` writes (bit per output register),
 // cached per start until the next upload.
@@ -508,12 +529,14 @@ bool program_writes_constants(uint start) {
 
 bool carry_program() { return (pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE) & 3u) == 2u; }
 
-// The carried outputs the current state reads from a program that does not
-// write them: oFog with fog on.
-uint carry_reads() {
-    if (!carry_program() || pg_read(NV097_SET_FOG_ENABLE_P) == 0u) return 0u;
+// The carried outputs the current program leaves unwritten (its draws take
+// them from the value buffer), and those of them the state reads: oFog with
+// fog on.
+uint carry_unwritten() {
+    if (!carry_program()) return 0u;
     return CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u));
 }
+uint carry_reads() { return pg_read(NV097_SET_FOG_ENABLE_P) != 0u ? carry_unwritten() : 0u; }
 
 // Some CTL_CARRY_OWNER entry is set (they are set by carry_note_draw() and
 // cleared at the start of each dispatch only).
@@ -551,7 +574,7 @@ void carry_begin_dispatch() {
 // SPEC_ALPHA / FOG_X generators).
 void carry_note_draw(uint draw_idx, uint stream_count) {
     bool program = carry_program();
-    uint unwritten = program ? CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) : 0u;
+    uint unwritten = carry_unwritten();
     if (carry_reads() != 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
     // SET_TRANSFORM_PROGRAM_CXT_WRITE_EN: the draw's program writes constants (what the
     // vertex shader tests read back through PGRAPH RDI): noted for cxt_write_resolve().
@@ -593,8 +616,10 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
     if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u) {
         g_vsh_const_base = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;
         g_vsh_draw = true;
+        g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
         g_work += 1024u;
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        g_vsh_program = VS_PROGRAM_DW;
         g_vsh_draw = false;
     } else {
         uint gen = gpu.data[g_vstate_regs + vstate_index(NV097_SET_FOG_GEN_MODE_P)];
@@ -614,6 +639,7 @@ void cxt_write_resolve() {
         uint draw = gpu.data[CTL_CXT_LIST + k * 2u], count = min(gpu.data[CTL_CXT_LIST + k * 2u + 1u], 4096u);
         uint v = dext(draw, EXT_VSTATE);
         g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+        g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
         for (uint s = 0u; s < count; s++) {
             fetch_vertex(draw, s);
             for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0f);
@@ -623,11 +649,12 @@ void cxt_write_resolve() {
             run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
         }
     }
+    g_vsh_program = VS_PROGRAM_DW;
     gpu.data[CTL_CXT_COUNT] = 0u;
 }
 
 // End of the dispatch: the next batch's carried values.  Only while some
-// draw reads them (or the batch ends at a program upload, as before a draw
+// draw reads them (or a program upload followed them, as before a draw
 // with a program that leaves outputs unwritten): at most six program runs.
 void carry_resolve() { PROF_ZONE(PC_CARRY); PROF_COUNT(carry_resolves++);
     if (!carry_pending()) return;
@@ -1204,6 +1231,7 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     uint s = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
     uint e = DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS;
     gpu.data[e + EXT_VSTATE] = snapshot_vstate();
+    if (carry_program()) gpu.data[e + EXT_VPROG] = snapshot_vprog();
     gpu.data[s + DS_STREAM_COUNT] = stream_count;
     gpu.data[s + DS_PRIMITIVE]    = prim;
     gpu.data[s + DS_DRAW_KIND] = kind;
@@ -1761,8 +1789,10 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     // Vertex program / constant upload windows.
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
-        if (vs_program_write_pos < 136u * 4u)
+        if (vs_program_write_pos < 136u * 4u) {
+            if (gpu.data[VS_PROGRAM_DW + vs_program_write_pos] != d) vprog_dirty = true;
             gpu.data[VS_PROGRAM_DW + vs_program_write_pos] = d;
+        }
         gpu.data[CTL_CARRY_PROG] = CARRY_NONE;
         vs_program_write_pos++;
         return;
@@ -2096,25 +2126,33 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // The occlusion count is the draws': they are drawn before it is read
     // or cleared.
     if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return BE_REPORT;
-    // The vertex program is read from the global copy: an upload ends the
-    // batch.  Vertex state (registers, constants) is versioned per draw;
-    // the batch ends when the versions run out.
+    // The vertex program, registers and constants are versioned per draw;
+    // the batch ends when the versions run out (one is kept in reserve for
+    // the draw after an upload).
     // A word equal to the one it overwrites (or past the 136 slots, where
     // the write is dropped) changes nothing the batch's draws read: titles
     // load the same program again at each SetVertexShader.  PROGRAM_SAME
-    // false (XERMU_PROGRAM_SAME=0): it ends the batch as any upload (S0:
-    // counted as BE_PROGRAM_SAME).
+    // false (XERMU_PROGRAM_SAME=0): every upload word ends the batch, as
+    // before the versions (S0: an equal word counted as BE_PROGRAM_SAME).
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
         bool same = vs_program_write_pos >= 136u * 4u || gpu.data[VS_PROGRAM_DW + vs_program_write_pos] == d;
-        if (same && PROGRAM_SAME) return 0u;
+        // (Carried outputs pending: resolved at the dispatch's end with the
+        // versions that wrote them, as at a batch end before the versions.)
+        if (!same && carry_pending()) g_end_upload = true;
+        // (Constants the batch's programs write: resolved at its end, before
+        // another program's draws read them -- cxt_write_resolve().)
+        if (PROGRAM_SAME && (same || (g_vprog_count < MAX_VPROG && gpu.data[CTL_CXT_COUNT] == 0u))) return 0u;
         g_end_upload = true;
         return same ? BE_PROGRAM_SAME : BE_PROGRAM;
     }
     uint n = g_vstate_count;
     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return BE_VSTATE;
-    if (method == NV097_SET_BEGIN_END && d != 0u && carry_pending() && carry_reads() != 0u) {
+    if (method == NV097_SET_BEGIN_END && d != 0u && carry_pending() &&
+        (carry_reads() != 0u || (g_end_upload && carry_unwritten() != 0u))) {
         // A draw reading carried outputs after a draw of the batch: see
-        // carry_resolve().
+        // carry_resolve().  After a program upload, one whose program
+        // leaves them unwritten (its draw takes them, fog or not), as when
+        // the upload ended the batch.
         gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
         return BE_CARRY;
     }
@@ -2234,6 +2272,8 @@ void parse_begin() {
     vstate_consts_dirty = true;
     g_vconst_dirty_pages = (1u << VCONST_PAGES) - 1u;
     g_vpage_count = 0u;
+    g_vprog_count = 0u;
+    vprog_dirty = true;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
     gpu.data[CTL_CLEAR + 2u] = 0u;

@@ -66,6 +66,15 @@ CONST uint DRAW_CMD_DW    = 0x10000 / 4;
 CONST uint DRAW_STATE_DW  = 0x20000 / 4;
 CONST uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
 CONST uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
+// The batch's vertex program versions (pushbuf_parse.glsl snapshot_vprog()):
+// the 136 slots as a program draw found them, MAX_VPROG copies after the
+// constants (to byte 0xAF480).  Each program draw names its version
+// (EXT_VPROG); run_program() reads the one at g_vsh_program.
+CONST uint VPROG_DWORDS   = 136 * 4;
+CONST uint VPROG_DW       = VS_PROGRAM_DW + 0x800;     // (byte 0xA2000)
+CONST uint MAX_VPROG      = 25;
+uint vprog_base(uint v) { return VPROG_DW + v * VPROG_DWORDS; }
+uint g_vsh_program = VS_PROGRAM_DW;   // the slots run_program() runs
 // The batch's drawn surface rows, one dword each (row y at y % MAX_ROWS):
 // the load pass zeroes them, every live fragment sets its row, the store
 // pass skips the rows still 0 (nothing to write back there).
@@ -333,6 +342,7 @@ CONST uint EXT_SHADOW_FUNC    = 60;   // SET_SHADOW_DEPTH_FUNC
 CONST uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
 CONST uint EXT_INDEX_MIN      = 64;   // indexed draws: smallest / largest stream
 CONST uint EXT_INDEX_MAX      = 65;   // vertex index (MIN > MAX: none)
+CONST uint EXT_VPROG          = 66;   // program draws: their vertex program version
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
@@ -378,6 +388,7 @@ void select_vstate(uint draw) {
     uint v = dext(draw, EXT_VSTATE);
     g_vstate_regs = vstate_base(v & 0xFFFFu);
     g_vstate_consts = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;   // (its page table)
+    g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
 }
 uint vs_read(uint method) {
     return vstate_has(method) ? gpu.data[g_vstate_regs + vstate_index(method)] : pg_read(method);
