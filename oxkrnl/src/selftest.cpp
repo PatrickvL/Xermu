@@ -2960,6 +2960,38 @@ __attribute__((noinline)) void test_eeprom_save() {
     ok = ok && now == old_value && stored == xk_eeprom_checksum(user + 4, 0x5C);
     check("ExSaveNonVolatileSetting: the setting and the user section checksum reach the EEPROM", ok);
 
+    // The index, length and checksum rules measured on the retail kernel
+    // under LLE (the chip is put back at the end).
+    UCHAR all[256], bad[256], buf[8], serial[16];
+    ULONG t = 0xEEEE, r = 0xEEEE, v = 0;
+    ok = XK_NT_SUCCESS(ExQueryNonVolatileSetting(0xFFFF, &t, all, sizeof all, &r)) && r == 256;
+    t = r = 0xEEEE;
+    ok = ok && ExQueryNonVolatileSetting(0x13, &t, buf, sizeof buf, &r) == (NTSTATUS)0xC0000034 && t == 0xEEEE && r == 0xEEEE;
+    ok = ok && ExQueryNonVolatileSetting(7, &t, buf, 2, &r) == (NTSTATUS)0xC0000023 && t == 0xEEEE && r == 0xEEEE;
+    memset(buf, 0xCC, sizeof buf);
+    ok = ok && XK_NT_SUCCESS(ExQueryNonVolatileSetting(7, &t, buf, sizeof buf, &r)) && t == 4 && r == 4 &&
+         buf[4] == 0 && buf[7] == 0;
+    ok = ok && XK_NT_SUCCESS(ExQueryNonVolatileSetting(0x1FF, &t, bad, sizeof bad, &r)) && r == 0x30 &&
+         !memcmp(bad, all + 0x30, 0x30);
+    ok = ok && ExSaveNonVolatileSetting(7, 4, buf, 8) == (NTSTATUS)0xC000000D &&
+         ExSaveNonVolatileSetting(0x103, 4, all + 0x58, 4) == (NTSTATUS)0xC0000034 &&
+         ExSaveNonVolatileSetting(0xFFFE, 3, all, 0x30) == (NTSTATUS)0xC0000034 &&
+         ExSaveNonVolatileSetting(0xFFFF, 3, all, 4) == (NTSTATUS)0xC000000D;
+    // A length of 0 zeroes the value.
+    ok = ok && XK_NT_SUCCESS(ExSaveNonVolatileSetting(7, 4, buf, 0)) &&
+         XK_NT_SUCCESS(ExQueryNonVolatileSetting(7, &t, &v, 4, &r)) && v == 0;
+    // A whole-EEPROM save is stored as given: a factory byte changed under
+    // its old checksum fails the factory values, not the game region.
+    memcpy(bad, all, sizeof bad);
+    bad[0x34] ^= 1;
+    ok = ok && XK_NT_SUCCESS(ExSaveNonVolatileSetting(0xFFFF, 3, bad, sizeof bad));
+    t = r = 0xEEEE;
+    ok = ok && ExQueryNonVolatileSetting(0x100, &t, serial, sizeof serial, &r) == (NTSTATUS)0xC000009C && r == 0xEEEE &&
+         XK_NT_SUCCESS(ExQueryNonVolatileSetting(0x104, &t, &v, 4, &r)) &&
+         XK_NT_SUCCESS(ExQueryNonVolatileSetting(7, &t, &v, 4, &r));
+    ok = ok && XK_NT_SUCCESS(ExSaveNonVolatileSetting(0xFFFF, 3, all, sizeof all)) && chip(user) &&
+         !memcmp(user, all + 0x60, 0x60);
+    check("ExQuery/ExSaveNonVolatileSetting: indices, lengths and section checksums as on the retail kernel", ok);
     // The fold is an end-around add (add, adc 0): FFFFFFFF + FFFFFFFF + 1 =
     // 1:FFFFFFFF folds to 0 carry 1, so 1, inverted FFFFFFFE.
     const UCHAR words[12] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0 };

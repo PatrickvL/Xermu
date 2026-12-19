@@ -247,66 +247,6 @@ extern "C" NTSTATUS XBOXAPI HalWriteSMCScratchRegister(ULONG value) {
 }
 XK_EXPORT(HalWriteSMCScratchRegister);
 
-// ExQueryNonVolatileSetting(ValueIndex, Type*, Value, ValueLength, ResultLength*)
-extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
-                                                      ULONG* result_length) {
-    constexpr ULONG REG_BINARY = 3, REG_DWORD = 4;
-    UCHAR user[0x60] = {};
-    if (g_eeprom_valid) {
-        memcpy(user, g_eeprom + 0x60, sizeof user);
-    } else {
-        user[0x30] = 1;   // English
-        user[0x5C] = 1;   // DVD region 1
-    }
-    // XC index -> offset in the user section (names and dates are 4 bytes).
-    static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
-                                         0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
-    UCHAR data[256] = {};
-    ULONG size = 4, t = REG_DWORD;
-    if (index < 0x13) {
-        memcpy(data, user + user_off[index], 4);
-        if (index == 1 || index == 4) t = REG_BINARY;
-    } else if (index == 0xFF) {
-        memcpy(data, user, sizeof user);
-        size = sizeof user;
-        t = REG_BINARY;
-    } else if (index == 0x100) {   // serial number
-        memcpy(data, g_eeprom_valid ? (const char*)g_eeprom + 0x34 : "000000000000", 12);
-        size = 12;
-        t = REG_BINARY;
-    } else if (index == 0x101) {   // Ethernet address
-        static const UCHAR mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-        memcpy(data, g_eeprom_valid ? g_eeprom + 0x40 : mac, 6);
-        size = 6;
-        t = REG_BINARY;
-    } else if (index == 0x102) {   // online key
-        if (g_eeprom_valid) memcpy(data, g_eeprom + 0x48, 16);
-        size = 16;
-        t = REG_BINARY;
-    } else if (index == 0x103) {   // AV region
-        ULONG v = g_eeprom_valid ? rd32(0x58) : 0x00400100;   // NTSC-M
-        memcpy(data, &v, 4);
-    } else if (index == 0x104) {   // game region (security section)
-        memcpy(data, &g_game_region, 4);
-    } else if (index == 0xFFFE || index == 0x1FF || index == 0xFFFF) {
-        // The security section as stored (0x30 bytes, encrypted), the
-        // factory section (0x30 bytes from 0x30) or the whole EEPROM
-        // (XOnline hashes it): the bytes the chip holds.
-        const ULONG start = index == 0x1FF ? 0x30 : 0;
-        size = index == 0xFFFF ? 256 : 0x30;
-        if (g_eeprom_valid) memcpy(data, g_eeprom + start, size);
-        t = REG_BINARY;
-    } else {
-        return X_STATUS_INVALID_PARAMETER;
-    }
-    if (type) *type = t;
-    if (result_length) *result_length = size;
-    if (length < size) return X_STATUS_BUFFER_TOO_SMALL;
-    memcpy(value, data, size);
-    return X_STATUS_SUCCESS;
-}
-XK_EXPORT(ExQueryNonVolatileSetting);
-
 // The EEPROM section checksum: the 32-bit words summed with their carries
 // folded back in, inverted (the user section's, at 0x60, covers 0x64-0xBF).
 ULONG xk_eeprom_checksum(const UCHAR* data, ULONG length) {
@@ -322,29 +262,125 @@ ULONG xk_eeprom_checksum(const UCHAR* data, ULONG length) {
     return ~s;
 }
 
-// A user section setting goes into the EEPROM copy, the section checksum is
-// recomputed, and the bytes that changed are written to the chip (byte
-// writes to 0x54, command = offset).
+namespace {
+constexpr ULONG FACTORY = 0x30, USER = 0x60, SECTION = 0x30, USER_SIZE = 0x60;
+constexpr ULONG XC_MAX_OS = 0xFF, XC_SERIAL = 0x100, XC_GAME_REGION = 0x104, XC_FACTORY_SECTION = 0x1FF,
+                XC_ENCRYPTED_SECTION = 0xFFFE, XC_MAX_ALL = 0xFFFF;
+// XC index -> offset in the user section (names and dates are 4 bytes).
+constexpr UCHAR USER_OFF[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
+                                  0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
+bool user_index(ULONG index) { return index < 0x13 || index == XC_MAX_OS; }
+bool factory_index(ULONG index) { return (index >= XC_SERIAL && index < XC_GAME_REGION) || index == XC_FACTORY_SECTION; }
+// A section's stored checksum matches its contents (the copy taken at boot,
+// with the saves since; without a chip the defaults count as valid).
+bool section_ok(ULONG at, ULONG size) {
+    return !g_eeprom_valid || rd32(at) == xk_eeprom_checksum(g_eeprom + at + 4, size - 4);
+}
+}  // namespace
+
+// ExQueryNonVolatileSetting(ValueIndex, Type*, Value, ValueLength, ResultLength*),
+// as measured on the retail kernel under LLE: an index it does not know
+// returns STATUS_OBJECT_NAME_NOT_FOUND, a user or factory value whose
+// section checksum does not match STATUS_DEVICE_DATA_ERROR (the game region,
+// the security section and the whole EEPROM are not checked), a buffer too
+// small STATUS_BUFFER_TOO_SMALL; each failure writes nothing.  On success
+// the rest of the buffer comes back zeroed.  0x1FF is the factory section,
+// 0xFFFE the security section as stored.
+extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
+                                                      ULONG* result_length) {
+    constexpr ULONG REG_BINARY = 3, REG_DWORD = 4;
+    UCHAR user[USER_SIZE] = {};
+    if (g_eeprom_valid) {
+        memcpy(user, g_eeprom + USER, sizeof user);
+    } else {
+        user[0x30] = 1;   // English
+        user[0x5C] = 1;   // DVD region 1
+    }
+    UCHAR data[256] = {};
+    ULONG size = 4, t = REG_DWORD;
+    if (index < 0x13) {
+        memcpy(data, user + USER_OFF[index], 4);
+        if (index == 1 || index == 4) t = REG_BINARY;
+    } else if (index == XC_MAX_OS) {
+        memcpy(data, user, sizeof user);
+        size = sizeof user;
+        t = REG_BINARY;
+    } else if (index == XC_SERIAL) {
+        memcpy(data, g_eeprom_valid ? (const char*)g_eeprom + 0x34 : "000000000000", 12);
+        size = 12;
+        t = REG_BINARY;
+    } else if (index == 0x101) {   // Ethernet address
+        static const UCHAR mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+        memcpy(data, g_eeprom_valid ? g_eeprom + 0x40 : mac, 6);
+        size = 6;
+        t = REG_BINARY;
+    } else if (index == 0x102) {   // online key
+        if (g_eeprom_valid) memcpy(data, g_eeprom + 0x48, 16);
+        size = 16;
+        t = REG_BINARY;
+    } else if (index == 0x103) {   // AV region
+        ULONG v = g_eeprom_valid ? rd32(0x58) : 0x00400100;   // NTSC-M
+        memcpy(data, &v, 4);
+    } else if (index == XC_GAME_REGION) {   // security section, decrypted at boot
+        memcpy(data, &g_game_region, 4);
+    } else if (index == XC_ENCRYPTED_SECTION || index == XC_FACTORY_SECTION || index == XC_MAX_ALL) {
+        // The bytes the chip holds (XOnline hashes the whole EEPROM).
+        const ULONG start = index == XC_FACTORY_SECTION ? FACTORY : 0;
+        size = index == XC_MAX_ALL ? 256 : SECTION;
+        if (g_eeprom_valid) memcpy(data, g_eeprom + start, size);
+        t = REG_BINARY;
+    } else {
+        return X_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
+    if (length < size) return X_STATUS_BUFFER_TOO_SMALL;
+    if ((user_index(index) && !section_ok(USER, USER_SIZE)) || (factory_index(index) && !section_ok(FACTORY, SECTION)))
+        return X_STATUS_DEVICE_DATA_ERROR;
+    if (type) *type = t;
+    if (result_length) *result_length = size;
+    memset(value, 0, length);
+    memcpy(value, data, size);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(ExQueryNonVolatileSetting);
+
+// ExSaveNonVolatileSetting, as measured on the retail kernel under LLE: a
+// user value (4 bytes at most) or the user section (XC_MAX_OS, 0x60 bytes
+// at most) is stored zero-padded and the user checksum recomputed; the
+// whole EEPROM (XC_MAX_ALL, exactly 256 bytes) is stored as given, no
+// checksum touched; a longer value is STATUS_INVALID_PARAMETER; the type is
+// not checked.  Factory values, the security section and unknown indices
+// return STATUS_OBJECT_NAME_NOT_FOUND.  The bytes that changed are written
+// to the chip (byte writes to 0x54, command = offset).
 extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG index, ULONG type, const void* value, ULONG length) {
-    static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
-                                         0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
     (void)type;
-    if (index >= 0x13 || length > 4) return X_STATUS_INVALID_PARAMETER;
-    UCHAR before[0x60];
-    memcpy(before, g_eeprom + 0x60, sizeof before);
-    memcpy(g_eeprom + 0x60 + user_off[index], value, length);
-    const ULONG sum = xk_eeprom_checksum(g_eeprom + 0x64, 0x5C);
-    memcpy(g_eeprom + 0x60, &sum, 4);
+    UCHAR before[256];
+    memcpy(before, g_eeprom, sizeof before);
+    if (index == XC_MAX_ALL) {
+        if (length != sizeof g_eeprom) return X_STATUS_INVALID_PARAMETER;
+        memcpy(g_eeprom, value, sizeof g_eeprom);
+    } else if (user_index(index)) {
+        const ULONG at = index == XC_MAX_OS ? USER : USER + USER_OFF[index];
+        const ULONG field = index == XC_MAX_OS ? USER_SIZE : 4;
+        if (length > field) return X_STATUS_INVALID_PARAMETER;
+        memset(g_eeprom + at, 0, field);
+        memcpy(g_eeprom + at, value, length);
+        const ULONG sum = xk_eeprom_checksum(g_eeprom + USER + 4, USER_SIZE - 4);
+        memcpy(g_eeprom + USER, &sum, 4);
+    } else {
+        return X_STATUS_OBJECT_NAME_NOT_FOUND;
+    }
     if (!g_eeprom_valid) return X_STATUS_SUCCESS;   // no chip answered at boot: the copy only
     NTSTATUS s = X_STATUS_SUCCESS;
+    ULONG last = USER;
     for (ULONG i = 0; i < sizeof before && XK_NT_SUCCESS(s); ++i) {
-        if (g_eeprom[0x60 + i] == before[i]) continue;
-        ULONG v = g_eeprom[0x60 + i];
+        if (g_eeprom[i] == before[i]) continue;
+        ULONG v = g_eeprom[i];
+        last = i;
         // The chip does not acknowledge during the internal write cycle of
         // the previous byte (24C02: 5 ms at most): acknowledge polling,
         // retried every 100 us for up to 10 ms.
         for (int t = 0; t < 100; ++t) {
-            s = transact(EEPROM_ADDRESS, (UCHAR)(0x60 + i), false, true, &v);
+            s = transact(EEPROM_ADDRESS, (UCHAR)i, false, true, &v);
             if (XK_NT_SUCCESS(s)) break;
             KeStallExecutionProcessor(100);
         }
@@ -353,7 +389,7 @@ extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG index, ULONG type, co
     // read again), so readers that follow find it ready.
     for (int t = 0; t < 100 && XK_NT_SUCCESS(s); ++t) {
         ULONG v = 0;
-        if (XK_NT_SUCCESS(transact(EEPROM_ADDRESS, 0x60, false, false, &v))) break;
+        if (XK_NT_SUCCESS(transact(EEPROM_ADDRESS, (UCHAR)last, false, false, &v))) break;
         KeStallExecutionProcessor(100);
     }
     return s;
