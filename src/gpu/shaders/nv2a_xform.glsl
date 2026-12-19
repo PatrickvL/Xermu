@@ -91,9 +91,13 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
     return src == 1u ? diffuse : src == 2u ? specular : material;
 }
 
-// Eye space position and normal (by the inverse transpose): model-view 0,
-// or with SET_SKIN_MODE the weighted sum over model-view 0..3 (weights in
-// attribute 1; the *G modes generate the last weight as 1 − the others).
+// Eye space position and normal: model-view 0, or with SET_SKIN_MODE the
+// weighted sum over model-view 0..3 (weights in attribute 1; the *G modes
+// generate the last weight as 1 − the others).
+// Both take one dot product per register row.  Drivers send the inverse
+// model-view untransposed (the model-view transposed), so the normal row
+// dots make its inverse transpose (XODK, MIT: emitter.cpp "the NV2A
+// transforms normals with its transpose"; xemu's vsh-ff does the same).
 // Computed once per vertex by eye_space().
 vec4 g_eye_pos;
 vec3 g_eye_normal;
@@ -110,10 +114,9 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
         float w = count == 1u ? 1.0f : generated && m == count - 1u ? 1.0f - sum : weights[m];
         sum += w;
         vec4 p;
-        vec3 q = vec3(0.0);
+        vec3 q;
         for (uint j = 0u; j < 4u; j++) p[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0 + m * 64u, j));
-        for (uint i = 0u; i < 3u; i++)
-            q += normal[i] * XYZ(pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 + m * 64u, i));
+        for (uint j = 0u; j < 3u; j++) q[j] = dot(normal, XYZ(pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 + m * 64u, j)));
         ep += w * p;
         n += w * q;
     }
