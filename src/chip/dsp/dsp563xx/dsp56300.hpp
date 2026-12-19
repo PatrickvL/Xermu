@@ -1068,7 +1068,12 @@ inline void op_nop(Core&, uint32_t) {}
 inline void op_nop_ext(Core& c, uint32_t) { fetch_ext(c); }          // PLOCKR / PUNLOCKR
 inline void op_nop_ea(Core& c, uint32_t op) { calc_ea(c, (op >> 8) & 0x3F); }   // PLOCK / PUNLOCK
 
-inline void op_wait(Core& c, uint32_t) { c.idle = true; }            // WAIT / STOP: until the next frame
+// WAIT stops the core for good: a frame start does not wake it, nor does
+// WAIT used as the frame wait (the core never gets past it); STOP and
+// RESET go on past (Emusyne hardware research, raddad772: snd_G11, the GP
+// with its interrupts masked, as at reset).  The core idles on the WAIT and
+// runs it again in every frame.
+inline void op_wait(Core& c, uint32_t) { c.idle = true; c.npc = c.pc; }
 
 inline void op_trap(Core& c, uint32_t op) {
     if ((op & 0xF0) == 0x10 && !cond(c, op & 0xF)) return;            // TRAPcc
@@ -1951,7 +1956,7 @@ inline constexpr Pattern kPatterns[] = {
     {"000000000000000000000110", op_trap, Ea::none, 9, 0},
     {"00000000000000000001CCCC", op_trap, Ea::none, 9, 0},
     {"000000000000000010000110", op_wait, Ea::none, 10, 0},
-    {"000000000000000010000111", op_wait, Ea::none, 10, 0},
+    {"000000000000000010000111", op_nop, Ea::none, 10, 0},       // STOP
     {"000000000000000010000100", op_nop, Ea::none, 7, 0},        // RESET (peripherals)
     {"000000000000001000000000", op_nop, Ea::none, 1, 0},        // DEBUG
     {"00000000000000110000CCCC", op_nop, Ea::none, 5, 0},        // DEBUGcc

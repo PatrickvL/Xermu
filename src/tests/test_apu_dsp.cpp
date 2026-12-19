@@ -459,6 +459,244 @@ static void test_silicon_loops() {
     CHECK(c->sc == 1 && (c->sp & 0xF) == 1, "sc: %X sp=%X", c->sc, c->sp);
 }
 
+// DO loops whose last instructions the DSP56300 manual restricts: the
+// console's results for 31 programs (Emusyne hardware research, raddad772:
+// snd_G10; the programs follow the probe's sd_l_program, GPL-2.0-or-later).
+// Each program counts its passes in r3 and stores at X:$80-$9F: $80 passes,
+// $81 r4 (a side target's, a subroutine's or a repeated move's count),
+// $85 AF7E50 past the loop with LC, SP, SR, LA at $86, $87, $8C, $8D;
+// $90 5D5D5D at the side target with LC, SP, SR, LA, r3 at $91-$95; $8E a
+// runaway (more than 12 passes); $8F an exception; $9F D0D0D0 the end.
+// "NO END": the console never got to the end (X:$80-$9F stay 0).
+namespace g10 {
+enum { kX0 = 4, kA = 14, kR0 = 16 };
+enum { kGE = 1, kGT = 7, kLT = 9 };
+constexpr uint32_t kEnd = 0x98, kSide = 0xA0, kSub = 0xB8, kAfter = 0xC0, kRunaway = 0xE0;
+enum { JGE_LA, JLT_LA, JMP_LA, JMP_LA1, JLT_LA1, JMP2_LA, JSR_LA1, JCLR_LA, JSET_LA, ENDDO_LA,
+       ENDDO_LA1, ENDDO_LA2, REP_LA1, REP_LA, BRK_LA, BRK_LA1, NEST_LA, NEST_LA1, LC_LA1, LC_LA,
+       BLT_LA, IMM_LA, RTS_LA, INTO_LA, TOP_LA, FOREVER, ONE_WORD, ZERO, REP_ZERO, SSH_LA1,
+       JMP_LA2, kCount };
+// The console's X:$80-$9F per case ("v*n" = n words v); "" = NO END.
+const char* const kResult[kCount] = {
+    "5 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "1*2 0*3 AF7E50 4 2 0*4 C08319 108 0*2 5D5D5D 4 2 C08319 108 1 0*9 D0D0D0",
+    "1*2 0*3 AF7E50 4 2 0*4 C08319 108 0*2 5D5D5D 4 2 C08319 108 1 0*9 D0D0D0",
+    "1*2 0*3 AF7E50 5 2 0*4 C08319 109 0*2 5D5D5D 5 2 C08319 109 1 0*9 D0D0D0",
+    "1*2 0*3 AF7E50 5 2 0*4 C08319 109 0*2 5D5D5D 5 2 C08319 109 1 0*9 D0D0D0",
+    "1*2 0*3 AF7E50 4 2 0*4 C08319 109 0*2 5D5D5D 4 2 C08319 109 1 0*9 D0D0D0",
+    "5*2 0*3 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "1*2 0*3 AF7E50 4 2 0*4 C08319 109 0*2 5D5D5D 4 2 C08319 109 1 0*9 D0D0D0",
+    "5 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "",
+    "",
+    "1 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "5 F 0*3 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "D 0*4 AF7E50 1 2 0*4 C08310 108 1 0*16 D0D0D0",
+    "1 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "",
+    "1 3 0*3 AF7E50 5 2 0*4 C08319 10A 0*17 D0D0D0",
+    "5 F 0*3 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "1 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "2 0*4 AF7E50 1 0*5 C00319 C0 0*17 D0D0D0",
+    "1*2 0*3 AF7E50 4 2 0*4 C08319 108 0*2 5D5D5D 4 2 C08319 108 1 0*9 D0D0D0",
+    "5 0*4 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "2 0*4 AF7E50 3 1 0*4 C08319 118 0*17 D0D0D0",
+    "5*2 0*3 AF7E50 AB12 0*5 C00319 C0 0*17 D0D0D0",
+    "D 0*4 AF7E50 AB12 0*5 C00310 C0 1 0*16 D0D0D0",
+    "1 0*4 AF7E50 AB11 2 0*4 C18319 10B 0*17 D0D0D0",
+    "5 0*4 AF7E50 AB12 0*5 C00314 C0 0*17 D0D0D0",
+    "0*5 AF7E50 AB12 0*5 C00314 C0 0*17 D0D0D0",
+    "0*5 AF7E50 AB12 0*5 C00314 C0 0*17 D0D0D0",
+    "2 0*2 C0 0 AF7E50 3 0*5 C08319 10A 0*17 D0D0D0",
+    "1*2 0*3 AF7E50 5 2 0*4 C08319 10A 0*2 5D5D5D 5 2 C08319 10A 1 0*9 D0D0D0",
+};
+
+struct Builder {
+    uint32_t p[0x800];
+    unsigned n = 0;
+    void w(uint32_t v) { p[n++] = v & 0xFFFFFF; }
+    void w2(uint32_t a, uint32_t b) { w(a); w(b); }
+    static uint32_t rb(int r) { return 0x400000u | uint32_t(r & 0x18) << 17 | uint32_t(r & 7) << 16; }
+    void imm(int r, uint32_t v) { w2(rb(r) | 0xF400, v); }            // move #v,r
+    void stx(int r, uint32_t a) { w2(rb(r) | 0x7000, a); }            // move r,x:a
+    void setx(uint32_t a, uint32_t v) { imm(kX0, v); stx(kX0, a); }
+    void save(uint32_t ctl, uint32_t a) { w2(0x057000 | ctl, a); }    // movec ctl,x:a
+    void mv(int to, int from) { w(0x200000u | uint32_t(from) << 13 | uint32_t(to) << 8); }
+    void bump(int rn) { w(0x205800u | uint32_t(rn) << 8); }           // move (rn)+
+    void cmpi(uint32_t v) { w2(0x0140C5, v); }                        // cmp #v,a
+    void j(int cc, unsigned t) { w(0x0E0000u | uint32_t(cc) << 12 | (t & 0xFFF)); }
+    void jmp(unsigned t) { w(0x0C0000u | (t & 0xFFF)); }
+};
+
+inline void build(Builder& b, int v) {
+    for (uint32_t& x : b.p) x = 0x0C0000 | kEnd;
+    for (unsigned k = 0; k < 0x40; ++k) b.p[k] = 0;
+    b.p[0] = 0x0C0040;                         // reset: jmp $40
+    b.p[2] = 0x0D0030;                         // stack error: jsr $30
+    b.p[4] = 0x0D0038;                         // illegal instruction: jsr $38
+    const uint32_t h[2][5] = {{0x44F400, 0x5E5E5E, 0x447000, 0x8F, 0x0C0000 | kEnd},
+                              {0x44F400, 0x11EE60, 0x447000, 0x8F, 0x0C0000 | kEnd}};
+    for (unsigned k = 0; k < 5; ++k) { b.p[0x30 + k] = h[0][k]; b.p[0x38 + k] = h[1][k]; }
+    b.n = 0x40;
+    b.w2(0x05F439, 0xC00300);                  // SR as at reset
+    b.w2(0x05F43F, 0xAB12); b.w2(0x05F43E, kAfter);   // LC, LA
+    b.w(0x330000); b.w(0x340000);              // r3 = r4 = 0
+    b.w2(0x05F423, 0xFFFFFF); b.w2(0x05F424, 0xFFFFFF);
+    b.w(0x20001B);                             // clr b
+    b.jmp(0x100);
+    b.n = kEnd; b.setx(0x9F, 0xD0D0D0); b.jmp(b.n);
+    b.n = kSide; b.bump(4); b.setx(0x90, 0x5D5D5D);
+    b.save(0x3F, 0x91); b.save(0x3B, 0x92); b.save(0x39, 0x93); b.save(0x3E, 0x94);
+    b.stx(kR0 + 3, 0x95); b.jmp(kAfter);
+    b.n = kSub; b.bump(4); b.w(0x00000C);
+    b.n = kAfter; b.setx(0x85, 0xAF7E50);
+    b.save(0x3F, 0x86); b.save(0x3B, 0x87); b.save(0x39, 0x8C); b.save(0x3E, 0x8D);
+    b.stx(kR0 + 3, 0x80); b.stx(kR0 + 4, 0x81); b.jmp(kEnd);
+    b.n = kRunaway; b.setx(0x8E, 1); b.jmp(kAfter);
+    b.n = 0x100;
+    unsigned loop_at = 0;
+    if (v == RTS_LA) { b.w(0x0D0110); b.jmp(kAfter); b.n = 0x110; }   // the loop in a subroutine
+    if (v == REP_ZERO) { b.w(0x062220); b.bump(4); b.jmp(kAfter); return; }   // rep x:$22 (0)
+    if (v == FOREVER) b.w2(0x000203, 0);       // do forever
+    else if (v == ZERO) b.w2(0x062200, 0);     // do x:$22 (0)
+    else b.w2(0x060580, 0);                    // do #5
+    loop_at = b.n - 1;
+    const unsigned top = b.n;
+    b.bump(3);
+    if (v != ONE_WORD) {
+        b.mv(kA, kR0 + 3); b.cmpi(12); b.j(kGT, kRunaway); b.w(0);
+        unsigned inner = 0;
+        switch (v) {
+        case JGE_LA:   b.j(kGE, kSide); break;
+        case JLT_LA:   b.j(kLT, kSide); break;
+        case JMP_LA:   b.jmp(kSide); break;
+        case JMP_LA1:  b.jmp(kSide); b.w(0); break;
+        case JMP_LA2:  b.jmp(kSide); b.w(0); b.w(0); break;
+        case JLT_LA1:  b.j(kLT, kSide); b.w(0); break;
+        case JMP2_LA:  b.w2(0x0AF080, kSide); break;
+        case JSR_LA1:  b.w(0x0D0000 | kSub); b.w(0); break;
+        case JCLR_LA:  b.w2(0x0A2280, kSide); break;            // jclr #0,x:$22
+        case JSET_LA:  b.w2(0x0A22A0, kSide); break;
+        case ENDDO_LA: b.w(0x00008C); break;
+        case ENDDO_LA1: b.w(0x00008C); b.w(0); break;
+        case ENDDO_LA2: b.w(0x00008C); b.w(0); b.w(0); break;
+        case REP_LA1:  b.w(0x0603A0); b.bump(4); break;
+        case REP_LA:   b.w(0x0603A0); break;
+        case BRK_LA:   b.w(0x000219); break;                    // brklt
+        case BRK_LA1:  b.w(0x000219); b.w(0); break;
+        case NEST_LA:  b.w2(0x060380, 0); inner = b.n - 1; b.bump(4); b.p[inner] = b.n - 1; break;
+        case NEST_LA1: b.w2(0x060380, 0); inner = b.n - 1; b.bump(4); b.p[inner] = b.n - 1; b.w(0); break;
+        case LC_LA1:   b.w2(0x05F43F, 1); b.w(0); break;
+        case LC_LA:    b.w2(0x05F43F, 1); break;
+        case BLT_LA: {
+            const uint32_t d = (kSide - b.n) & 0x1FF;
+            b.w(0x059400 | ((d >> 5) & 15) << 6 | (d & 31));
+            break;
+        }
+        case IMM_LA:   b.imm(kX0, 0x123456); break;
+        case RTS_LA:   b.w(0x00000C); break;
+        case INTO_LA:  b.jmp(b.n + 2); b.w(0); b.bump(4); break;
+        case TOP_LA:   b.jmp(top); break;
+        case FOREVER:  b.w2(0x0140C5, 5); b.w(0x000217); b.w(0); break;   // cmp #5,a / brkgt / nop
+        case ZERO:     b.w(0); break;
+        case SSH_LA1:  b.save(0x3C, 0x83); b.w(0); break;       // movec ssh,x:$83 at LA-2, LA-1
+        default: break;
+        }
+    }
+    b.p[loop_at] = b.n - 1;
+    if (v == REP_LA) b.bump(4);
+    if (v == ENDDO_LA || v == ENDDO_LA1 || v == ENDDO_LA2) b.w(0);
+    b.jmp(kAfter);
+}
+
+inline std::vector<uint32_t> expand(const char* s) {
+    std::vector<uint32_t> out;
+    while (*s) {
+        char* e;
+        const uint32_t v = (uint32_t)strtoul(s, &e, 16);
+        unsigned count = 1;
+        if (*e == '*') count = (unsigned)strtoul(e + 1, &e, 10);
+        out.insert(out.end(), count, v);
+        s = *e ? e + 1 : e;
+    }
+    out.resize(32, 0);
+    return out;
+}
+} // namespace g10
+
+static void test_silicon_loop_ends() {
+    using namespace g10;
+    const char* const names[kCount] = {
+        "jcc not taken at LA", "jcc taken at LA", "jmp at LA", "jmp at LA-1", "jcc taken at LA-1",
+        "2-word jmp ending at LA", "jsr at LA-1", "jclr taken ending at LA", "jset not taken ending at LA",
+        "enddo at LA", "enddo at LA-1", "enddo at LA-2", "rep at LA-1", "rep at LA", "brk taken at LA",
+        "brk taken at LA-1", "two loops, one LA", "inner LA = outer LA-1", "LC = 1 written at LA-2,-1",
+        "LC = 1 written ending at LA", "bcc taken at LA", "2-word move ending at LA", "rts at LA", "jmp to LA",
+        "jmp to the top at LA", "do forever, brk at LA-1", "one-word body", "count 0", "rep 0",
+        "ssh read at LA-1", "jmp at LA-2"};
+    // Not modelled yet (the list only shrinks): a taken jump, branch or RTS
+    // at LA steps LC and leaves the loop when it runs out, the jump still
+    // taken (JSR at LA keeps xemu's rule, which DirectSound relies on, see
+    // op_rts); ENDDO at LA or LA-1 and a taken BRK at LA-1 hang the core;
+    // REP or an LC write at LA, and SSH read at LA-1, act late.
+    bool kKnown[kCount] = {};
+    for (int v : {JLT_LA, JMP_LA, JMP2_LA, JCLR_LA, BLT_LA, RTS_LA, TOP_LA, ENDDO_LA, ENDDO_LA1, BRK_LA1,
+                  REP_LA, LC_LA, FOREVER, SSH_LA1})
+        kKnown[v] = true;
+    for (int v = 0; v < kCount; ++v) {
+        auto d = std::make_unique<McpxDsp>();
+        mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
+        Builder b;
+        build(b, v);
+        for (uint32_t a = 0; a < 0x800; ++a) load_p(d->core, a, b.p[a]);
+        mcpx_dsp_run(*d, 20000);
+        const std::vector<uint32_t> want = expand(kResult[v]);
+        std::string got;
+        bool same = true;
+        for (uint32_t k = 0; k < 32; ++k) {
+            const uint32_t x = d->core.xmem[0x80 + k];
+            same &= x == want[k];
+            char t[12];
+            snprintf(t, sizeof t, " %X", x);
+            got += t;
+        }
+        CHECK(same != kKnown[v], "snd_G10 %s: X:80-9F%s (console: %s)%s", names[v], got.c_str(),
+              *kResult[v] ? kResult[v] : "NO END", kKnown[v] ? ": now the same, drop it from kKnown" : "");
+    }
+}
+
+// WAIT, RESET and STOP on the GP (Emusyne hardware research, raddad772:
+// snd_G11): X:$12 is 1 before the instruction, 2 past it; then the program
+// counts frames in X:$11.  WAIT stops the core (X:$12 1, no frames), also
+// as the frame wait; RESET and STOP go on (X:$12 2, frames counted).
+static void test_silicon_wait_stop() {
+    using namespace g10;
+    const uint32_t words[] = {0x000086, 0x000084, 0x000086, 0x000087};
+    const char* const names[] = {"WAIT once", "RESET once", "WAIT as the frame wait", "STOP once"};
+    for (int v = 0; v < 4; ++v) {
+        auto d = std::make_unique<McpxDsp>();
+        mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
+        Builder b;
+        for (uint32_t& x : b.p) x = 0;
+        b.setx(0x12, 1);
+        if (v == 2) b.w2(0x08F485, 2);         // movep #2,x:$ffffc5 (clear the frame start)
+        b.w(words[v]);
+        b.w(0);
+        b.setx(0x12, 2);
+        const unsigned top = b.n;
+        b.w2(0x0A8581, b.n);                   // jclr #1,x:$ffffc5,*: wait for a frame start
+        b.w(0x0A8521);                         // bset #1,x:$ffffc5: clear it
+        b.w2(Builder::rb(kA) | 0xF000, 0x11); b.w2(0x0140C0, 1); b.stx(kA, 0x11);   // X:$11 += 1
+        b.w2(0x08F484, 1);                     // movep #1,x:$ffffc4: frame done
+        b.jmp(top);
+        for (uint32_t a = 0; a < b.n; ++a) load_p(d->core, a, b.p[a]);
+        for (int f = 0; f < 8; ++f) mcpx_dsp_frame(*d, 88888);
+        const bool stops = words[v] == 0x000086;
+        const uint32_t x12 = d->core.xmem[0x12], x11 = d->core.xmem[0x11];
+        CHECK(stops ? x12 == 1 && x11 == 0 : x12 == 2 && x11 >= 7, "snd_G11 %s: X:12 %X frames %X", names[v], x12, x11);
+    }
+}
+
 static void test_silicon_alu() {
     // SM: saturation at 48 bits, the rounding rail for MPYR, V and L set.
     Prog p;
@@ -1801,6 +2039,8 @@ int main() {
     test_timing();
     test_silicon_pass_cycles();
     test_silicon_loops();
+    test_silicon_loop_ends();
+    test_silicon_wait_stop();
     test_silicon_alu();
     test_bitfield();
     test_mac();
