@@ -778,6 +778,20 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
         memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxAltSigKeys()), k.alternate, sizeof k.alternate);
     }
     memset(key, 0, sizeof key);
+    // XboxEEPROMKey: zero for a title whose certificate game region (+0xA0)
+    // lacks the manufacturing bit (measured on the retail kernel under LLE),
+    // else the user's EEPROM key if one is given.
+    constexpr uint32_t GAME_REGION_MANUFACTURING = 0x80000000u;
+    uint32_t region = 0;
+    if (cert_va >= base && off + 0xA4 <= xbe_file.size()) memcpy(&region, xbe_file.data() + off + 0xA0, 4);
+    uint8_t* eeprom_key = xbe::pptr(*sys.exec, xbe::KDATA_XboxEEPROMKey());
+    memset(eeprom_key, 0, XboxEeprom::KEY_SIZE);
+    const char* env = getenv("XERMU_EEPROM_KEY");
+    const std::string key_path = !cfg.eeprom_key_path.empty() ? cfg.eeprom_key_path : env ? env : "";
+    std::string err;
+    if ((region & GAME_REGION_MANUFACTURING) && !key_path.empty() && XboxEeprom::load_key(key_path, key, err))
+        memcpy(eeprom_key, key, XboxEeprom::KEY_SIZE);
+    memset(key, 0, sizeof key);
 }
 
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
