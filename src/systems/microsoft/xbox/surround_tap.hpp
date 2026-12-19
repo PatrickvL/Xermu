@@ -12,7 +12,7 @@
 // Dolby Digital, or the guest's own output silent while the rings carry
 // sound), the AC'97's stream to the host sink is replaced by these six
 // channels: the same frame count at the same device time, so pacing does
-// not change; the codec's volume still applies.  The sink then converts to
+// not change.  The sink then converts to
 // the host's layout (to_host_layout: 5.1, or the ITU stereo downmix).  The
 // guest sees nothing of it (presentation only), and it is deterministic:
 // the GP frames are taken at their commit on the CPU thread, in device

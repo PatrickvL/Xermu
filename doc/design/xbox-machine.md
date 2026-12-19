@@ -29,8 +29,8 @@ Implemented in `src/systems/microsoft/xbox/` component files with `xbox_setup()`
 - **BIOS shadow** at 0xFF000000: maps to Flash ROM.
 - **NV2A GPU**: the register blocks (5.16) and the Vulkan renderer.
 - **APU**: voice processor, GP/EP DSPs and mixbins (5.17, [apu.md](apu.md)).
-- **AC'97 controller (ACI)**: codec mixer registers (AC'97 defaults, vendor ID
-  of an ALC650; a write to the reset register resets them) and the bus master
+- **AC'97 controller (ACI)**: the codec's registers (a Wolfson WM9709:
+  all 0 but its vendor ID, no writes taken, as a console reads them) and the bus master
   block: channel registers whose reset bit clears itself, Global Status
   reporting the primary codec ready, a free codec access semaphore, and output DMA to the host
   audio sink ([apu.md](apu.md)).  Named constants in the `ac97::` namespace.

@@ -183,9 +183,9 @@ void test_aci_io() {
     m.cfg_w(0, 6, 0, 0x14, systems::xbox::ACI_NABM_IO);
     m.cmd_w(0, 6, 0, cmd);
     CHECK((cmd & 0x3) == 0x3);                  // I/O and memory decode on
-    // Mixer: master volume (0x02) written through I/O reads back through MMIO.
-    m.exec->io_write(systems::xbox::ACI_NAM_IO + 0x02, 0x0808, 2);
-    CHECK((m.exec->ctx.mmio->read(systems::xbox::ACI_BASE + 0x02, 2) & 0xFFFF) == 0x0808u);
+    // Mixer: the codec's vendor ID (0x7C) reads the same through I/O and MMIO.
+    CHECK(m.exec->io_read(systems::xbox::ACI_NAM_IO + 0x7C, 2) == 0x574Du &&
+          (m.exec->ctx.mmio->read(systems::xbox::ACI_BASE + 0x7C, 2) & 0xFFFF) == 0x574Du);
     // Bus master: PCM out BDBAR (NABM 0x10) written through MMIO reads back through I/O.
     m.exec->ctx.mmio->write(systems::xbox::ACI_BASE + 0x110, 0x00123450u, 4);
     CHECK(m.exec->io_read(systems::xbox::ACI_NABM_IO + 0x10, 4) == 0x00123450u);

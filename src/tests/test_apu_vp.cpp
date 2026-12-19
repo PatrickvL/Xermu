@@ -95,8 +95,6 @@ static void test_aci_six_channels() {
     AciRig r;
     for (int i = 0; i < 12; ++i) { int16_t v = (int16_t)(100 + i); memcpy(r.ram.data() + BUF0 + i * 2, &v, 2); }
     r.bd(BDL, 0, BUF0, 12, 0);
-    r.w16(chip::ac97::CODEC_MASTER_VOL, 0);
-    r.w16(chip::ac97::CODEC_PCM_VOL, 0x0808);
     r.w32(chip::ac97::GLOB_CNT, r.r32(chip::ac97::GLOB_CNT) | (2u << chip::ac97::CNT_PCM_SHIFT));
     r.w32(PO + chip::ac97::CH_BDBAR, BDL);
     r.w8(PO + chip::ac97::CH_LVI, 0);
@@ -120,8 +118,6 @@ static void test_aci_dma() {
     for (int i = 0; i < 8; ++i) { int16_t v = (int16_t)(-i * 100); memcpy(r.ram.data() + BUF1 + i * 2, &v, 2); }
     r.bd(BDL, 0, BUF0, 16, chip::ac97::BD_IOC);
     r.bd(BDL, 1, BUF1, 8, chip::ac97::BD_IOC | chip::ac97::BD_BUP);
-    r.w16(chip::ac97::CODEC_MASTER_VOL, 0);       // unmuted, 0 dB
-    r.w16(chip::ac97::CODEC_PCM_VOL, 0x0808);
     r.w32(PO + chip::ac97::CH_BDBAR, BDL);
     r.w8(PO + chip::ac97::CH_LVI, 1);
     CHECK(r.r16(PO + chip::ac97::CH_SR) == chip::ac97::SR_DCH, "halted before RPBM: SR=%X", r.r16(PO + chip::ac97::CH_SR));
@@ -186,20 +182,14 @@ static void test_aci_dma() {
     CHECK(r.r8(PO + chip::ac97::CH_CIV) == 0 && !r.irq, "wrapped; no interrupt without enables (SR %X)",
           r.r16(PO + chip::ac97::CH_SR));
 
-    // Codec volume: master -6 dB (4 steps of 1.5 dB) halves (about).
-    r.w16(chip::ac97::CODEC_MASTER_VOL, 0x0404);
+    // The codec (a WM9709) has no volume: a write to its master volume
+    // register leaves the samples as they were.
+    r.w16(0x02, 0x8000);
     r.sink.samples.clear();
     r.run_frames(8);
     r.ac.flush();
-    CHECK(r.sink.samples.size() >= 4 && r.sink.samples[2] == (int16_t)((200 * 32846) >> 16),
-          "codec attenuation: %d", r.sink.samples.size() >= 4 ? r.sink.samples[2] : 0);
-    r.w16(chip::ac97::CODEC_MASTER_VOL, 0x8000);    // mute
-    r.sink.samples.clear();
-    r.run_frames(8);
-    r.ac.flush();
-    bool silent = !r.sink.samples.empty();
-    for (int16_t v : r.sink.samples) silent &= v == 0;
-    CHECK(silent, "muted codec: silence (%zu samples)", r.sink.samples.size());
+    CHECK(r.sink.samples.size() >= 4 && r.sink.samples[2] == 200, "no codec volume: %d",
+          r.sink.samples.size() >= 4 ? r.sink.samples[2] : 0);
 
     // S/PDIF runs too, raising its own Global Status bit (4 on the MCPX);
     // with PCM out idle its PCM goes to the host (no codec volume).

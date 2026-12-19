@@ -136,7 +136,7 @@ struct Ac97Controller {
     uint32_t    sample_accum = 0;     // device ticks -> sample frames at RATE
     // PCM out frames waiting for the sink (interleaved, up to 6 channels).
     int16_t     out[ac97::SINK_BLOCK_FRAMES * 6] = {};
-    uint32_t    out_frames = 0, out_channels = 2, out_rate = ac97::RATE;
+    uint32_t    out_frames = 0, out_channels = 2;
     bool        out_from_po = true;   // `out` holds PCM out's frames (else S/PDIF's)
     // `out` holds silent frames clocked here for the tap (neither PCM out
     // nor S/PDIF PCM reaches the host, and the tap is in use).
@@ -150,7 +150,6 @@ struct Ac97Controller {
 
     Ac97Controller() { reset_channels(); }
 
-    uint16_t nam16(uint32_t off) const { return codec.reg16(off); }
     uint32_t glob32(uint32_t off) const { uint32_t v; memcpy(&v, regs + off, 4); return v; }
 
     uint32_t base(uint32_t c) const { return ac97::CHANNEL_BASES[c]; }
@@ -218,12 +217,10 @@ struct Ac97Controller {
         if (!ch[c].bd_valid) fetch_bd(c);
         if (!logged_start[c]) {
             logged_start[c] = true;
-            xlog::print(xlog::Level::info, "[ACI] %s DMA started: BDL %08X, CIV %u, LVI %u, CR %02X "
-                        "(codec master %04X, PCM out %04X)\n",
+            xlog::print(xlog::Level::info, "[ACI] %s DMA started: BDL %08X, CIV %u, LVI %u, CR %02X\n",
                         c == ac97::CH_PO ? "PCM out" : c == ac97::CH_SP ? "S/PDIF out" :
                         c == ac97::CH_PI ? "PCM in (silent)" : "mic in (silent)",
-                        bdbar(c), civ(c), lvi(c), cr(c), nam16(ac97::CODEC_MASTER_VOL),
-                        nam16(ac97::CODEC_PCM_VOL));
+                        bdbar(c), civ(c), lvi(c), cr(c));
         }
     }
     // CIV written (the MCPX allows it; DirectSound sets the start index).
@@ -242,15 +239,7 @@ struct Ac97Controller {
         set_picb(c, v);
     }
 
-    // Host side of PCM out: the codec's rate (variable-rate audio) and the
-    // channel count Global Control selects.
-    uint32_t po_rate() const {
-        if (nam16(ac97::CODEC_EXT_AUDIO_STATUS) & 1) {
-            const uint32_t r = nam16(ac97::CODEC_FRONT_DAC_RATE);
-            if (r >= 8000) return r;
-        }
-        return ac97::RATE;
-    }
+    // Host side of PCM out: the channel count Global Control selects.
     uint32_t po_channels() const {
         const uint32_t mode = (glob32(ac97::GLOB_CNT) >> ac97::CNT_PCM_SHIFT) & 3;
         return mode == 1 ? 4 : mode == 2 ? 6 : 2;
@@ -265,38 +254,18 @@ struct Ac97Controller {
             const bool use = out_channels == 2 && surround->use();
             Host::tap_events(*this);
             if (use) {
-                // The same frames, the tap's channels, the codec's volume.
+                // The same frames, the tap's channels.
                 surround->take(out6, out_frames);
-                for (uint32_t i = 0; i < out_frames * 6; ++i) out6[i] = codec_volume(out6[i], i & 1);
-                to->push(out6, out_frames, out_rate, 6);
+                to->push(out6, out_frames, ac97::RATE, 6);
                 out_frames = 0;
                 return;
             }
             if (!out_from_tap) surround->skip(out_frames);
         }
         if (out_from_tap) out_from_tap = false;               // the tap is out of use: its clock stops
-        else to->push(out, out_frames, out_rate, out_channels);
+        else to->push(out, out_frames, ac97::RATE, out_channels);
         out_frames = 0;
     }
-    // The codec's volume on a PCM-out sample: master and PCM out (each 6
-    // bits of attenuation in 1.5 dB steps per side, bit 15 mute; the PCM
-    // register's 5 bits also have gain, ignored here: 0 dB at most).
-    int16_t codec_volume(int16_t s, uint32_t side) const {
-        const uint16_t mv = nam16(ac97::CODEC_MASTER_VOL), pv = nam16(ac97::CODEC_PCM_VOL);
-        if ((mv | pv) & 0x8000) return 0;
-        const uint32_t shift = side ? 0 : 8;
-        uint32_t att = ((mv >> shift) & 0x3F);
-        const uint32_t patt = ((pv >> shift) & 0x1F);
-        att = att * 3 + (patt > 8 ? (patt - 8) * 3 : 0);    // half dB steps
-        if (att == 0) return s;
-        if (att >= 192) return 0;
-        static const struct Tab {
-            int32_t g[192];
-            Tab() { for (int i = 0; i < 192; ++i) g[i] = (int32_t)(65536.0 * std::pow(10.0, -i / 40.0)); }
-        } t;
-        return (int16_t)(((int32_t)s * t.g[att]) >> 16);
-    }
-
     // One sample frame (all its channels) of channel `c`: read from guest
     // memory (outputs), or silence written to it (inputs).
     void transfer_frame(uint32_t c) {
@@ -313,10 +282,8 @@ struct Ac97Controller {
         for (uint32_t guard = 0; picb(c) == 0 && guard < ac97::BD_ENTRIES; ++guard) advance_bd(c);
         if (picb(c) == 0) return;
         if (c == ac97::CH_PO || spdif_out) {
-            const uint32_t rate = c == ac97::CH_PO ? po_rate() : ac97::RATE;
-            if (rate != out_rate || nch != out_channels || (c == ac97::CH_PO) != out_from_po || out_from_tap) {
+            if (nch != out_channels || (c == ac97::CH_PO) != out_from_po || out_from_tap) {
                 flush_out();
-                out_rate = rate;
                 out_channels = nch;
                 out_from_po = c == ac97::CH_PO;
                 out_from_tap = false;
@@ -335,8 +302,8 @@ struct Ac97Controller {
             // Six channels: memory in the ICH's order (FL FR RL RR FC LFE),
             // to the sink in WAV/SDL's (FL FR FC LFE RL RR).
             static constexpr uint8_t kIch6[6] = {0, 1, 4, 5, 2, 3};
-            if (c == ac97::CH_PO) out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = codec_volume(s, k & 1);
-            else if (spdif_out) out[out_frames * nch + k] = s;          // digital: no codec volume
+            if (c == ac97::CH_PO) out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = s;
+            else if (spdif_out) out[out_frames * nch + k] = s;
             if ((c == ac97::CH_PO || spdif_out) && (s > 4 || s < -4)) out_heard = true;
             if (c == ac97::CH_SP) spdif_word(k, s);
         }
@@ -404,7 +371,6 @@ struct Ac97Controller {
         if (!out_from_tap) {
             if (!surround->use()) return;
             flush_out();
-            out_rate = ac97::RATE;
             out_channels = 2;
             out_from_po = false;
             out_from_tap = true;
