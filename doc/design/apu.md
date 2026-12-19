@@ -358,10 +358,16 @@ of it is verified on hardware.
 9. **Clocks.**  Whether the APU's frame clock and the AC'97 link's 48 kHz
    come from one source or drift against each other [one clock: both
    exact in device time].
-10. **AC'97 bus master.**  When PICB and CIV change relative to the
-    samples played (FIFO prefetch depth) [one sample frame at a time, no
-    prefetch].  The codec is a Wolfson WM9709 with no volume registers
-    (a console's reads, sy_ac97).
+10. **AC'97 bus master.**  Answered by a console's reads (sy_ac97):
+    an output channel fetches 64 samples ahead in bursts of 16, and
+    CIV, PICB and the buffer-done status follow the fetch; PIV reads
+    CIV; the last valid buffer done sets LVBCI only (CELV stays clear)
+    and the walk goes on from descriptor 0; Global Status reads 4- and
+    6-channel capable.  The codec is a Wolfson WM9709 with no volume
+    registers.  Open: whether a channel reset empties the FIFO (the
+    console's first buffer after a reset ran 122 frames of 128, the
+    model's 96); S/PDIF out is modelled like PCM out and the inputs a
+    frame at a time, both unmeasured.
 11. **DSP DMA.**  Cycles a block costs, sub-item alignment of circular
     rings, the "zero generator" DSP address range, peripherals seen in Y
     space [one cycle per word; rings masked to whole items; the other two

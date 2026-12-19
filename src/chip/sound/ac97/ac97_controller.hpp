@@ -14,12 +14,16 @@
 //
 // Output channels (PCM out, S/PDIF out) are bus masters as in the ICH: a
 // buffer descriptor list (BDBAR, 32 entries of {address, samples | IOC |
-// BUP}) is walked from CIV while RPBM is set, one 16-bit sample per channel
-// at a time at the codec's rate (48 kHz) in device time.  A buffer done
-// sets BCIS (if its IOC bit asks); the last valid one (LVI) done sets LVBCI
-// and CELV and the walk goes on from descriptor 0 (the MCPX, unlike an ICH,
-// does not halt there: see buffer_done).  CIV and PICB are writable, as
-// DirectSound uses them.  Status bits and their enables (CR: IOCE, LVBIE,
+// BUP}) is walked from CIV while RPBM is set.  An output channel fetches
+// ahead into a 64-sample FIFO in bursts of 16 samples, and the codec takes
+// one sample per channel from it at its rate (48 kHz) in device time; CIV,
+// PICB, PIV and the buffer-done status follow the fetch, as measured on a
+// console (Emusyne hardware research, raddad772: sy_ac97 — PICB falls 32
+// samples twice at the start, then 16 every 8 frames; PIV reads CIV).  A
+// buffer done sets BCIS (if its IOC bit asks); the last valid one (LVI)
+// done sets LVBCI and the walk goes on from descriptor 0 (the MCPX, unlike
+// an ICH, does not halt there and leaves CELV clear: see buffer_done).  CIV
+// and PICB are writable, as DirectSound uses them.  Status bits and their enables (CR: IOCE, LVBIE,
 // FEIE)
 // raise the ACI interrupt (PCI INTA#, PIC IRQ 6), reflected in Global
 // Status (PCM out bit 6, S/PDIF bit 4).  The PCM-out samples
@@ -93,6 +97,8 @@ static constexpr uint32_t GLOB_CNT     = 0x12C;  // global control
 static constexpr uint32_t GLOB_STA     = 0x130;  // global status
 static constexpr uint32_t CAS          = 0x134;  // codec access semaphore
 static constexpr uint32_t STA_PRI_READY = 1u << 8;
+// PCM out 4- and 6-channel capable: set on a console (sy_ac97: 00300100).
+static constexpr uint32_t STA_PCM_46CH = 3u << 20;
 // Global Status channel interrupt bits (read-only, follow the channels):
 // PCM in 5, PCM out 6, mic 7 as in the ICH; S/PDIF out is bit 4 on the
 // MCPX (DirectSound's ACI ISR tests GLOB_STA & 0x51 with per-channel masks
@@ -102,6 +108,9 @@ static constexpr uint32_t STA_CH_INT[CHANNELS] = { 1u << 5, 1u << 6, 1u << 7, 1u
 static constexpr uint32_t CNT_PCM_SHIFT = 20;
 
 static constexpr uint32_t SINK_BLOCK_FRAMES = 256;
+// An output channel's fetch-ahead FIFO and its burst, in 16-bit samples.
+static constexpr uint32_t FIFO_SAMPLES = 64;
+static constexpr uint32_t FIFO_BURST   = 16;
 } // namespace ac97
 
 // A bus master channel's state beyond its registers.
@@ -111,6 +120,8 @@ struct Ac97Channel {
     uint32_t bd_ctl = 0;         // IOC / BUP / sample count of the current descriptor
     uint64_t samples = 0;        // 16-bit samples fetched (statistics)
     uint32_t buffers = 0;        // buffers completed (statistics)
+    int16_t  fifo[ac97::FIFO_SAMPLES] = {};   // outputs: fetched, not yet played
+    uint32_t fifo_rd = 0, fifo_n = 0;
 };
 
 template<class Clock, class Host>
@@ -187,13 +198,13 @@ struct Ac97Controller {
     }
     bool irq_pending() const { return irq_level; }
     uint32_t glob_sta() {
-        uint32_t v = ac97::STA_PRI_READY;   // codec up
+        uint32_t v = ac97::STA_PRI_READY | ac97::STA_PCM_46CH;   // codec up
         for (uint32_t c = 0; c < ac97::CHANNELS; ++c)
             if (channel_irq(c)) v |= ac97::STA_CH_INT[c];
         return v;
     }
 
-    // Fetch the descriptor at CIV; the next one is prefetched (PIV).
+    // Fetch the descriptor at CIV (PIV reads the same on a console).
     void fetch_bd(uint32_t c) {
         const uint32_t pa = (bdbar(c) & ~7u) + civ(c) * 8u;
         uint32_t d[2] = {0, 0};
@@ -201,20 +212,21 @@ struct Ac97Controller {
         ch[c].bd_addr = d[0] & ~1u;           // sample (16-bit) aligned
         ch[c].bd_ctl = d[1];
         ch[c].bd_valid = true;
-        piv(c) = (uint8_t)((civ(c) + 1) % ac97::BD_ENTRIES);
+        piv(c) = civ(c);
         set_picb(c, (uint16_t)(d[1] & 0xFFFF));
     }
     // Move on to the next descriptor: after the last valid one (LVI) the
-    // MCPX goes back to the first (see next_index) and fetch it.
+    // MCPX goes back to the first, and fetch it.
     void advance_bd(uint32_t c) {
-        civ(c) = civ(c) == lvi(c) ? 0 : piv(c);
+        civ(c) = civ(c) == lvi(c) ? 0 : (uint8_t)((civ(c) + 1) % ac97::BD_ENTRIES);
         fetch_bd(c);
     }
     // The channel (re)starts where it is: the current descriptor if it was
     // fetched (a pause, or CIV / PICB written), else the one at CIV.
     void start(uint32_t c) {
-        set_sr(c, sr(c) & ~(ac97::SR_DCH | ac97::SR_CELV));
+        set_sr(c, sr(c) & ~ac97::SR_DCH);
         if (!ch[c].bd_valid) fetch_bd(c);
+        if (output(c)) fill(c);
         if (!logged_start[c]) {
             logged_start[c] = true;
             xlog::print(xlog::Level::info, "[ACI] %s DMA started: BDL %08X, CIV %u, LVI %u, CR %02X\n",
@@ -227,7 +239,8 @@ struct Ac97Controller {
     void write_civ(uint32_t c, uint8_t v) {
         civ(c) = v & (ac97::BD_ENTRIES - 1);
         ch[c].bd_valid = false;
-        piv(c) = (uint8_t)((civ(c) + 1) % ac97::BD_ENTRIES);
+        ch[c].fifo_n = 0;
+        piv(c) = civ(c);
     }
     // PICB written (DirectSound starts a channel mid-buffer by writing the
     // samples left): the current descriptor's address follows.
@@ -236,6 +249,7 @@ struct Ac97Controller {
         const uint32_t len = ch[c].bd_ctl & 0xFFFF;
         if (v > len) v = (uint16_t)len;
         ch[c].bd_addr += (len - v) * 2u;
+        ch[c].fifo_n = 0;
         set_picb(c, v);
     }
 
@@ -266,45 +280,79 @@ struct Ac97Controller {
         else to->push(out, out_frames, ac97::RATE, out_channels);
         out_frames = 0;
     }
-    // One sample frame (all its channels) of channel `c`: read from guest
-    // memory (outputs), or silence written to it (inputs).
+    static bool output(uint32_t c) { return c == ac97::CH_PO || c == ac97::CH_SP; }
+    // Descriptors with no samples are skipped; false: none has samples.
+    bool samples_left(uint32_t c) {
+        if (!ch[c].bd_valid) fetch_bd(c);
+        for (uint32_t guard = 0; picb(c) == 0 && guard < ac97::BD_ENTRIES; ++guard) advance_bd(c);
+        return picb(c) != 0;
+    }
+    // One 16-bit sample of the current buffer: read from guest memory, or
+    // (`input`) silence written to it.
+    int16_t dma_sample(uint32_t c, bool input) {
+        int16_t s = 0;
+        const uint32_t pa = ch[c].bd_addr;
+        if (mem.fits(pa, 2)) {
+            if (input) memcpy(mem.base + pa, &s, 2);
+            else memcpy(&s, mem.base + pa, 2);
+        }
+        ch[c].bd_addr += 2;
+        ++ch[c].samples;
+        set_picb(c, (uint16_t)(picb(c) - 1));
+        return s;
+    }
+    // An output channel's FIFO topped up, a burst (at most the buffer's
+    // rest) at a time while one fits.
+    void fill(uint32_t c) {
+        Ac97Channel& h = ch[c];
+        while (h.fifo_n + ac97::FIFO_BURST <= ac97::FIFO_SAMPLES && samples_left(c)) {
+            for (uint32_t k = 0; k < ac97::FIFO_BURST && picb(c) > 0; ++k)
+                h.fifo[(h.fifo_rd + h.fifo_n++) % ac97::FIFO_SAMPLES] = dma_sample(c, false);
+            if (picb(c) == 0) buffer_done(c);
+        }
+    }
+    int16_t fifo_pop(Ac97Channel& h) {
+        const int16_t s = h.fifo[h.fifo_rd];
+        h.fifo_rd = (h.fifo_rd + 1) % ac97::FIFO_SAMPLES;
+        --h.fifo_n;
+        return s;
+    }
+    // One sample frame of an input channel: silence written to the buffer.
+    void transfer_in(uint32_t c, uint32_t nch) {
+        if (!samples_left(c)) return;
+        for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) dma_sample(c, true);
+        if (picb(c) == 0) buffer_done(c);
+    }
+    // One sample frame (all its channels) of channel `c`: from the FIFO
+    // (outputs, topped up after), or silence written (inputs).
     void transfer_frame(uint32_t c) {
         if ((sr(c) & ac97::SR_DCH) || !(cr(c) & ac97::CR_RPBM)) return;
-        if (!ch[c].bd_valid) fetch_bd(c);
-        const bool input = c == ac97::CH_PI || c == ac97::CH_MC;
+        const uint32_t nch = c == ac97::CH_PO ? po_channels() : c == ac97::CH_MC ? 1 : 2;
+        if (!output(c)) { transfer_in(c, nch); return; }
+        Ac97Channel& h = ch[c];
+        fill(c);
+        if (h.fifo_n < nch) return;
         // S/PDIF PCM to the host while PCM out does not run (and the
         // stream is not AC3: no burst in the last two AC3 frames).
         const bool po_running = !(sr(ac97::CH_PO) & ac97::SR_DCH) && (cr(ac97::CH_PO) & ac97::CR_RPBM);
         const bool spdif_out = c == ac97::CH_SP && !po_running &&
                                (spdif_bursts == 0 || spdif_frames - spdif_last_burst > 2 * 1536);
-        const uint32_t nch = c == ac97::CH_PO ? po_channels() : c == ac97::CH_MC ? 1 : 2;
-        // Descriptors with no samples are skipped.
-        for (uint32_t guard = 0; picb(c) == 0 && guard < ac97::BD_ENTRIES; ++guard) advance_bd(c);
-        if (picb(c) == 0) return;
-        if (c == ac97::CH_PO || spdif_out) {
-            if (nch != out_channels || (c == ac97::CH_PO) != out_from_po || out_from_tap) {
-                flush_out();
-                out_channels = nch;
-                out_from_po = c == ac97::CH_PO;
-                out_from_tap = false;
-            }
+        const bool to_host = c == ac97::CH_PO || spdif_out;
+        if (to_host && (nch != out_channels || (c == ac97::CH_PO) != out_from_po || out_from_tap)) {
+            flush_out();
+            out_channels = nch;
+            out_from_po = c == ac97::CH_PO;
+            out_from_tap = false;
         }
-        for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) {
-            int16_t s = 0;
-            const uint32_t pa = ch[c].bd_addr;
-            if (mem.fits(pa, 2)) {
-                if (input) memcpy(mem.base + pa, &s, 2);
-                else memcpy(&s, mem.base + pa, 2);
-            }
-            ch[c].bd_addr += 2;
-            ++ch[c].samples;
-            set_picb(c, (uint16_t)(picb(c) - 1));
+        for (uint32_t k = 0; k < nch; ++k) {
+            const int16_t s = fifo_pop(h);
             // Six channels: memory in the ICH's order (FL FR RL RR FC LFE),
             // to the sink in WAV/SDL's (FL FR FC LFE RL RR).
             static constexpr uint8_t kIch6[6] = {0, 1, 4, 5, 2, 3};
-            if (c == ac97::CH_PO) out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = s;
-            else if (spdif_out) out[out_frames * nch + k] = s;
-            if ((c == ac97::CH_PO || spdif_out) && (s > 4 || s < -4)) out_heard = true;
+            if (to_host) {
+                out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = s;
+                if (s > 4 || s < -4) out_heard = true;
+            }
             if (c == ac97::CH_SP) spdif_word(k, s);
         }
         if (c == ac97::CH_SP) ++spdif_frames;
@@ -312,11 +360,11 @@ struct Ac97Controller {
             spdif_logged_pcm = true;
             xlog::print(xlog::Level::info, "[ACI] S/PDIF PCM to the host (PCM out not running)\n");
         }
-        if (c == ac97::CH_PO || spdif_out) {
+        if (to_host) {
             out_made = true;
             if (++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
         }
-        if (picb(c) == 0) buffer_done(c);
+        fill(c);
     }
 
     // An S/PDIF sample (channel k of a frame): an IEC 61937 burst starts
@@ -336,16 +384,16 @@ struct Ac97Controller {
     }
 
     // The current buffer is done: status, interrupt, next descriptor.  The
-    // last valid buffer done raises LVBCI and CELV but does not halt the
-    // MCPX's channel: it goes on from descriptor 0.  DirectSound runs its
+    // last valid buffer done raises LVBCI but does not halt the MCPX's
+    // channel: it goes on from descriptor 0, CELV clear (sy_ac97: SR 0004).  DirectSound runs its
     // output channels so ("circular": one 8 KB buffer, CIV = LVI = 0, and
     // LVI never written again; its buffer-completion path only counts),
     // where an ICH would halt (DCH).  Halting is by clearing RPBM.
     void buffer_done(uint32_t c) {
         ++ch[c].buffers;
-        uint16_t s = sr(c) & ~ac97::SR_CELV;
+        uint16_t s = sr(c);
         if (ch[c].bd_ctl & ac97::BD_IOC) s |= ac97::SR_BCIS;
-        if (civ(c) == lvi(c)) s |= ac97::SR_LVBCI | ac97::SR_CELV;
+        if (civ(c) == lvi(c)) s |= ac97::SR_LVBCI;
         set_sr(c, s);
         advance_bd(c);
         update_irq();
