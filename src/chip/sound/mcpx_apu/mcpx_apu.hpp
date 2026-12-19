@@ -1720,12 +1720,8 @@ inline void apu_voice_process(McpxApu& apu, ApuFrameJob& j, uint32_t v) {
         const uint32_t step = (uint32_t)std::lround(std::exp2(pitch / 4096.0f) * 65536.0f);
         const uint64_t total = (uint64_t)r.frac + (uint64_t)FRAME * step;
         const uint32_t consumed = (uint32_t)(total >> 16);
-        // The resampler's width (pitching up widens it), and so how far past
-        // the last output position it reads.
-        float scale = (float)step / 65536.0f;
-        scale = scale < 1.0f ? 1.0f : scale > (float)RES_MAX_SCALE ? (float)RES_MAX_SCALE : scale;
-        const uint32_t reach = (uint32_t)std::ceil(RES_HALF * scale);
-        const uint32_t needed = (uint32_t)(((uint64_t)r.frac + (uint64_t)(FRAME - 1) * step) >> 16) + 1 + reach;
+        // How far past the last output position the resampler reads.
+        const uint32_t needed = (uint32_t)(((uint64_t)r.frac + (uint64_t)(FRAME - 1) * step) >> 16) + 1 + RES_AFTER;
         const uint32_t count = consumed > needed ? consumed : needed;
 
         ApuVoiceSource src(apu, in);
@@ -1773,7 +1769,7 @@ inline void apu_voice_process(McpxApu& apu, ApuFrameJob& j, uint32_t v) {
         // fetch), and so does its history unless the voice was stereo
         // before: then the resampler's work for it is skipped.
         const bool mono = channels == 1 && memcmp(b0, b1, RES_HIST * sizeof(float)) == 0;
-        res_frame(b0, b1, mono, RES_HIST, in.frac, step, scale, FRAME, out[0], out[1]);
+        res_frame(b0, b1, mono, RES_HIST, in.frac, step, FRAME, out[0], out[1]);
         // History for the next frame: the samples before the new position.
         memcpy(h.src_hist[0], b0 + consumed, sizeof(h.src_hist[0]));
         memcpy(h.src_hist[1], b1 + consumed, sizeof(h.src_hist[1]));

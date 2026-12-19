@@ -623,11 +623,11 @@ ResRun res_run(double freq, int32_t pitch, uint32_t n, uint32_t skip, uint32_t f
 } // namespace
 
 // res_frame (four output samples at a time) gives res_sample's results bit
-// for bit: pitch down, unity, up to past the widest kernel, odd phases, a
-// mono voice's channels, silence and full-scale input.
+// for bit: pitch down, unity, up to 6 times, odd phases, a mono voice's
+// channels, silence and full-scale input.
 static void test_res_frame() {
     using namespace apu_vp;
-    constexpr uint32_t N = 32, LEN = RES_HIST + N * RES_MAX_SCALE * 2 + RES_LOOKAHEAD + 8;
+    constexpr uint32_t N = 32, LEN = RES_HIST + N * 8 + RES_LOOKAHEAD + 8;
     std::vector<float> b0(LEN), b1(LEN);
     uint64_t rng = 0x9E3779B97F4A7C15ull;
     auto rnd = [&] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
@@ -641,15 +641,13 @@ static void test_res_frame() {
         }
         for (uint32_t step : steps) {
             const uint64_t phase = round < 4 ? (round & 1) * 0x8000 : rnd() & 0xFFFF;
-            float scale = (float)step / 65536.0f;
-            scale = scale < 1.0f ? 1.0f : scale > (float)RES_MAX_SCALE ? (float)RES_MAX_SCALE : scale;
             const bool mono = (round & 2) != 0;
             float f0[N], f1[N], r0[N], r1[N];
-            res_frame(b0.data(), b1.data(), mono, RES_HIST, phase, step, scale, N, f0, f1);
+            res_frame(b0.data(), b1.data(), mono, RES_HIST, phase, step, N, f0, f1);
             uint64_t p = phase;
             for (uint32_t i = 0; i < N; ++i, p += step)
                 res_sample(b0.data(), b1.data(), RES_HIST + (uint32_t)(p >> 16), (float)(p & 0xFFFF) * (1.0f / 65536.0f),
-                           scale, r0[i], r1[i]);
+                           r0[i], r1[i]);
             ++cases;
             if (memcmp(f0, r0, sizeof(f0)) != 0 || memcmp(f1, r1, sizeof(f1)) != 0) ++bad;
         }
@@ -659,21 +657,25 @@ static void test_res_frame() {
 
 static void test_resampler() {
     using namespace apu_vp;
-    // The kernel: 1 at 0, 0 at the other integers, symmetric.
-    CHECK(res_kernel(0.0f) == 1.0f && std::fabs(res_kernel(1.0f)) < 1e-6f && std::fabs(res_kernel(3.0f)) < 1e-6f &&
-              res_kernel(0.37f) == res_kernel(-0.37f) && res_kernel(8.0f) == 0.0f,
-          "windowed sinc kernel: %f %g %g", res_kernel(0.0f), res_kernel(1.0f), res_kernel(3.0f));
-    // DC passes exactly, an octave down and up (the window widens).
+    // The weights: the console's impulse response half a sample away is
+    // 1225, -245, 49, -5 2048ths each side; whole positions pass the sample.
+    float w[RES_TAPS], z[RES_TAPS];
+    res_weights(0.5f, w);
+    res_weights(0.0f, z);
+    const float h[RES_TAPS] = {-5, 49, -245, 1225, 1225, -245, 49, -5};
+    bool half = true, whole = true;
+    for (uint32_t j = 0; j < RES_TAPS; ++j) {
+        half &= w[j] == h[j] / 2048.0f;
+        whole &= z[j] == (j == RES_HIST ? 1.0f : 0.0f);
+    }
+    CHECK(half && whole, "Lagrange weights at 1/2: %g %g %g %g; at 0: %g", w[0] * 2048, w[1] * 2048, w[2] * 2048,
+          w[3] * 2048, z[RES_HIST]);
+    // DC passes (to the weights' 65536ths), an octave down and up.
     const ResRun d1 = res_run(0, -4096, 512, 4, 8, true), d2 = res_run(0, 4096, 512, 4, 8, true);
-    CHECK(d1.max_err < 1e-5 && d2.max_err < 1e-5, "DC exact: %g (down), %g (up)", d1.max_err, d2.max_err);
-    // A sine at 0.6 of Nyquist at an irrational ratio: close to the exact
-    // signal (linear interpolation is off by over 10% here).
-    const ResRun q = res_run(0.3, -1000, 3000, 4, 20);
-    CHECK(q.max_err < 2e-3, "0.6 Nyquist sine resampled: max error %g", q.max_err);
-    // An octave up, a sine at 0.8 of the source's Nyquist would alias to
-    // 0.4 of the output's: the widened kernel removes it.
-    const ResRun a = res_run(0.4, 4096, 3000, 4, 20);
-    CHECK(a.rms_out < 0.005, "aliasing an octave up: RMS %g (input 0.35)", a.rms_out);
+    CHECK(d1.max_err < 1e-4 && d2.max_err < 1e-4, "DC: %g (down), %g (up)", d1.max_err, d2.max_err);
+    // A sine at 0.2 of Nyquist at an irrational ratio: close to the exact signal.
+    const ResRun q = res_run(0.1, -1000, 3000, 4, 20);
+    CHECK(q.max_err < 1e-3, "0.2 Nyquist sine resampled: max error %g", q.max_err);
 }
 
 // ---- Best guesses: LFOs, EF cutoff scale, DLS2 channels, ParaEQ -------------------

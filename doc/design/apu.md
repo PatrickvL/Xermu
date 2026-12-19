@@ -47,7 +47,7 @@ to up to eight bins, each at its own volume.
 | Part | File | State |
 | --- | --- | --- |
 | Front end (NV1BA0 methods), voice lists, idle-voice traps, notifiers, VOICE_LOCK, FE memory fence | `src/chip/sound/mcpx_apu/mcpx_apu.hpp` | Implemented. The SE reports each idle voice still linked once per frame (SE2FE_IDLE_VOICE trap + interrupt); DirectSound titles were seen to take these traps and unlink the voices. |
-| Voice processor: buffers and SSL streams through the SGE tables, PCM 8/16/24/32, mono/stereo, Xbox ADPCM, pitch (windowed-sinc resampler), EA/EF envelopes, volumes and headroom, DLS2 low-pass, ParaEQ, LFOs, HRTF for 3D voices, multipass voices | `src/chip/sound/mcpx_apu/mcpx_apu.hpp`, `src/chip/sound/mcpx_apu/mcpx_apu_vp.hpp` | Implemented; unit-tested (`test_apu_vp`). LFO/ParaEQ/EF-cutoff maths are best guesses, untested against hardware (no traced title uses them). |
+| Voice processor: buffers and SSL streams through the SGE tables, PCM 8/16/24/32, mono/stereo, Xbox ADPCM, pitch (8-point Lagrange resampler), EA/EF envelopes, volumes and headroom, DLS2 low-pass, ParaEQ, LFOs, HRTF for 3D voices, multipass voices | `src/chip/sound/mcpx_apu/mcpx_apu.hpp`, `src/chip/sound/mcpx_apu/mcpx_apu_vp.hpp` | Implemented; unit-tested (`test_apu_vp`). LFO/ParaEQ/EF-cutoff maths are best guesses, untested against hardware (no traced title uses them). |
 | GP DSP: DSP56300 core (interpreter with decoded-handler cache, plus an x86-64 JIT), MCPX peripherals, DMA engine (scratch, circular scratch, FIFOs), bootstrap, frame/idle handshake | `src/chip/dsp/dsp563xx/dsp56300.hpp`, `src/chip/dsp/dsp563xx/dsp56300_jit.cpp`, `src/chip/sound/mcpx_apu/mcpx_dsp.hpp` | Runs DirectSound's GP microcode every frame. Titles that used to wait on the scratch command word (scratch+0x810) were seen to get past it and to produce sound. |
 | EP DSP: the same core, every 8 frames (256 samples) | same | Runs DirectSound's EP program. Observed: it reads the GP's output rings and writes the 256-sample PCM blocks the AC'97 plays. S/PDIF IEC 61937 (AC-3) bursts are recognised and not played; the AC-3 content itself is unverified. |
 | AC'97 controller: codec registers, PCM out / S/PDIF / PCM in / mic bus masters, interrupts | `src/chip/sound/ac97/ac97_controller.hpp` | Implemented; unit-tested, including six-channel PCM out in WAV/SDL order. Inputs are a silent codec. |
@@ -329,8 +329,10 @@ do not have) can settle.  What Xermu does for each is in brackets; none
 of it is verified on hardware.
 
 1. **Resampler.**  How the VP interpolates between source samples
-   [windowed sinc; xemu also uses a sinc and notes the hardware may be
-   linear].
+   [8-point Lagrange, weights rounded to 65536ths, no band limit, as
+   Emusyne's voice code describes console measurements (an impulse half a
+   sample away: 1225, -245, 49, -5 2048ths each side); not measured by
+   Xermu].
 2. **Envelope curves and units.**  Attack, hold, decay and release shapes
    and their count unit [xemu's rules: counts in frames x16, linear
    attack, exponential decay and release].  No traced title wrote a

@@ -14,10 +14,8 @@
 //     once per frame with counts in frames (xemu: vp.c voice_step_envelope,
 //     whose rules these follow);
 //   - volumes (12-bit attenuation in 1/64 dB, 0xFFF = off) and headroom;
-//   - resampling to the voice's pitch with a windowed-sinc interpolator
-//     (how the MCPX interpolates is not documented; xemu uses a sinc
-//     resampler too, saying it may be linear on the hardware: the
-//     highest-fidelity choice, see res_sample);
+//   - resampling to the voice's pitch by 8-point Lagrange interpolation
+//     (as a console's impulse response shows, see res_weights);
 //   - the DLS2 low-pass filter (a state-variable filter, as xemu);
 //   - HRTF filtering of 3D voices: per ear a 31-tap HRIR and an interaural
 //     time difference (a fractional delay), from the entries the front end
@@ -186,108 +184,61 @@ inline bool adpcm_decode_block(const uint8_t* in, unsigned channels, int16_t* ou
 
 // ---- Resampling -----------------------------------------------------------------
 
-// A Kaiser-windowed sinc (beta 8: side lobes near -80 dB), RES_HALF taps
-// each side.  Pitching up widens it by the step (cutoff at the output's
-// Nyquist frequency, so no aliasing) up to RES_MAX_SCALE; weights are
-// normalised, so DC passes exactly; at integer positions (pitch 0) samples
-// pass through unchanged.  The voice keeps RES_HIST source samples from
-// before its position (VoiceHist) and the frame reads RES look-ahead
-// samples past it without moving it.
-static constexpr uint32_t RES_HALF      = 8;
-static constexpr uint32_t RES_MAX_SCALE = 4;
-static constexpr uint32_t RES_HIST      = RES_HALF * RES_MAX_SCALE;
-static constexpr uint32_t RES_LOOKAHEAD = RES_HALF * RES_MAX_SCALE + 1;
+// 8-point Lagrange interpolation: each output sample from the source sample
+// at the position's whole part, the three before it and the four after,
+// each weight rounded to the nearest 65536th; no band limit when pitching
+// up (behaviour as Emusyne's voice code describes console measurements: an
+// impulse half a sample from the position, pitch -1000h, comes out 1225,
+// -245, 49 and -5 2048ths each side, the 8-point Lagrange weights at 1/2).
+// The voice keeps RES_HIST source samples from before its position
+// (VoiceHist) and the frame reads RES_AFTER past it without moving it.
+static constexpr uint32_t RES_HIST      = 3;
+static constexpr uint32_t RES_AFTER     = 4;
+static constexpr uint32_t RES_LOOKAHEAD = RES_AFTER + 1;
+static constexpr uint32_t RES_TAPS      = RES_HIST + RES_AFTER + 1;
 
-static constexpr uint32_t RES_TABLE_PER = 512;   // kernel table points per unit
+// 1 / prod(j - m, m != j) for the nodes j = -3 .. 4.
+inline constexpr float kResDenom[RES_TAPS] = {-1.0f / 5040, 1.0f / 720, -1.0f / 240, 1.0f / 144,
+                                              -1.0f / 144,  1.0f / 240, -1.0f / 720, 1.0f / 5040};
 
-// The kernel at 0, 1/PER, 2/PER .. RES_HALF (and one point past it).
-inline const float* res_table() {
-    constexpr uint32_t PER = RES_TABLE_PER;
-    struct Table {
-        float k[RES_HALF * PER + 2];
-        Table() {
-            auto i0 = [](double x) {                  // modified Bessel function of order 0
-                double sum = 1.0, term = 1.0;
-                for (int n = 1; n < 40; ++n) { term *= (x / (2 * n)) * (x / (2 * n)); sum += term; }
-                return sum;
-            };
-            const double beta = 8.0, norm = i0(beta), pi = 3.14159265358979323846;
-            for (uint32_t i = 0; i < RES_HALF * PER + 2; ++i) {
-                const double t = (double)i / PER;
-                if (t >= RES_HALF) { k[i] = 0.0f; continue; }
-                const double r = t / RES_HALF;
-                const double win = i0(beta * std::sqrt(1.0 - r * r)) / norm;
-                const double sinc = t == 0.0 ? 1.0 : std::sin(pi * t) / (pi * t);
-                k[i] = (float)(sinc * win);
-            }
-        }
-    };
-    static const Table tab;
-    return tab.k;
-}
-
-// The kernel as pairs {k[i], k[i + 1] - k[i]} (the interpolation's two
-// terms, the difference rounded as res_kernel rounds it).
-struct ResPair { float k, d; };
-inline const ResPair* res_pairs() {
-    struct Pairs {
-        ResPair p[RES_HALF * RES_TABLE_PER + 1];
-        Pairs() {
-            const float* k = res_table();
-            for (uint32_t i = 0; i < RES_HALF * RES_TABLE_PER + 1; ++i) p[i] = {k[i], k[i + 1] - k[i]};
-        }
-    };
-    static const Pairs tab;
-    return tab.p;
-}
-
-inline float res_kernel(float t) {
-    constexpr uint32_t PER = RES_TABLE_PER;
-    const float* k = res_table();
-    const float a = std::fabs(t) * PER;
-    if (a >= (float)(RES_HALF * PER)) return 0.0f;
-    const uint32_t i = (uint32_t)a;
-    const float f = a - (float)i;
-    return k[i] + (k[i + 1] - k[i]) * f;
+// The weights for the source samples at -3 .. 4 around the position, `t`
+// the fraction (0 <= t < 1).  res_frame's lanes do the same operations in
+// the same order.
+inline void res_weights(float t, float w[RES_TAPS]) {
+    float q[RES_TAPS], pre[RES_TAPS], suf[RES_TAPS];
+    for (uint32_t j = 0; j < RES_TAPS; ++j) q[j] = t - (float)((int32_t)j - (int32_t)RES_HIST);
+    pre[0] = 1.0f;
+    suf[RES_TAPS - 1] = 1.0f;
+    for (uint32_t j = 1; j < RES_TAPS; ++j) pre[j] = pre[j - 1] * q[j - 1];
+    for (uint32_t j = RES_TAPS - 1; j > 0; --j) suf[j - 1] = suf[j] * q[j];
+    for (uint32_t j = 0; j < RES_TAPS; ++j)
+        w[j] = (float)(int32_t)std::nearbyint(pre[j] * suf[j] * kResDenom[j] * 65536.0f) * (1.0f / 65536.0f);
 }
 
 // Both channels at position `idx` + `frac` of `b0` / `b1` (which hold
-// RES_HIST samples of history before the voice's position and enough
-// after it), for a step of `scale` source samples per output sample
-// (>= 1: the kernel's width).
-inline void res_sample(const float* b0, const float* b1, uint32_t idx, float frac, float scale,
-                       float& o0, float& o1) {
-    if (frac == 0.0f && scale == 1.0f) { o0 = b0[idx]; o1 = b1[idx]; return; }
-    const float inv = 1.0f / scale;
-    const int32_t reach = (int32_t)std::ceil(RES_HALF * scale);
-    float a0 = 0.0f, a1 = 0.0f, wsum = 0.0f;
-    for (int32_t n = -reach + 1; n <= reach; ++n) {
-        const float w = res_kernel(((float)n - frac) * inv);
-        a0 += w * b0[idx + n];
-        a1 += w * b1[idx + n];
-        wsum += w;
+// RES_HIST samples before the voice's position and enough after it).
+inline void res_sample(const float* b0, const float* b1, uint32_t idx, float frac, float& o0, float& o1) {
+    float w[RES_TAPS];
+    res_weights(frac, w);
+    float a0 = 0.0f, a1 = 0.0f;
+    for (uint32_t j = 0; j < RES_TAPS; ++j) {
+        a0 += w[j] * b0[idx + j - RES_HIST];
+        a1 += w[j] * b1[idx + j - RES_HIST];
     }
-    o0 = a0 / wsum;
-    o1 = a1 / wsum;
+    o0 = a0;
+    o1 = a1;
 }
 
 // A frame of `n` output samples (n a multiple of 4) for both channels,
 // the first at position `idx0` + `phase` / 65536 of `b0` / `b1`, each
 // next one `step` / 65536 further on: res_sample for each, with the same
 // results bit for bit.  `mono`: b1 holds the same samples as b0 (o1 is
-// then o0).  On x86-64 four output samples at a time, each lane summing
-// its taps in res_sample's order (the compiler contracts nothing into
-// FMA there, so the scalar code rounds the same way).
+// then o0).  On x86-64 four output samples at a time (the compiler
+// contracts nothing into FMA there, so the scalar code rounds the same way).
 inline void res_frame(const float* b0, const float* b1, bool mono, uint32_t idx0, uint64_t phase, uint32_t step,
-                      float scale, uint32_t n, float* o0, float* o1) {
+                      uint32_t n, float* o0, float* o1) {
 #if defined(__x86_64__) || defined(_M_X64)
-    const ResPair* kp = res_pairs();
-    const float inv = 1.0f / scale;
-    const int32_t reach = (int32_t)std::ceil(RES_HALF * scale);
-    const __m128 vinv = _mm_set1_ps(inv), vper = _mm_set1_ps((float)RES_TABLE_PER);
-    const __m128 vlim = _mm_set1_ps((float)(RES_HALF * RES_TABLE_PER));
-    const __m128 vabs = _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF));
-    const __m128i vimax = _mm_set1_epi32((int32_t)(RES_HALF * RES_TABLE_PER));
+    const __m128 one = _mm_set1_ps(1.0f), unit = _mm_set1_ps(65536.0f), inv = _mm_set1_ps(1.0f / 65536.0f);
     for (uint32_t i = 0; i < n; i += 4) {
         alignas(16) float frac[4];
         uint32_t idx[4];
@@ -295,47 +246,28 @@ inline void res_frame(const float* b0, const float* b1, bool mono, uint32_t idx0
             idx[l] = idx0 + (uint32_t)(phase >> 16);
             frac[l] = (float)(phase & 0xFFFF) * (1.0f / 65536.0f);
         }
-        const __m128 vfrac = _mm_load_ps(frac);
-        __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps(), ws = _mm_setzero_ps();
-        for (int32_t t = -reach + 1; t <= reach; ++t) {
-            const __m128 x = _mm_mul_ps(_mm_sub_ps(_mm_set1_ps((float)t), vfrac), vinv);
-            const __m128 a = _mm_mul_ps(_mm_and_ps(x, vabs), vper);
-            const __m128 inside = _mm_cmplt_ps(a, vlim);
-            __m128i ii = _mm_cvttps_epi32(a);
-            // (lanes outside the kernel: any index in the table, zeroed below)
-            ii = _mm_or_si128(_mm_and_si128(_mm_castps_si128(inside), ii), _mm_andnot_si128(_mm_castps_si128(inside), vimax));
-            alignas(16) int32_t ix[4];
-            _mm_store_si128(reinterpret_cast<__m128i*>(ix), ii);
-            // {k, d} of each lane: two pairs per register, then k0 = the four k, kd = the four d
-            const __m128 p01 = _mm_unpacklo_ps(_mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[0]))),
-                                               _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[1]))));
-            const __m128 p23 = _mm_unpacklo_ps(_mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[2]))),
-                                               _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[3]))));
-            const __m128 k0 = _mm_movelh_ps(p01, p23);
-            const __m128 kd = _mm_movehl_ps(p23, p01);
-            const __m128 f = _mm_sub_ps(a, _mm_cvtepi32_ps(ii));
-            const __m128 w = _mm_and_ps(inside, _mm_add_ps(k0, _mm_mul_ps(kd, f)));
-            const __m128 s0 = _mm_setr_ps(b0[idx[0] + t], b0[idx[1] + t], b0[idx[2] + t], b0[idx[3] + t]);
-            a0 = _mm_add_ps(a0, _mm_mul_ps(w, s0));
-            if (!mono) {
-                const __m128 s1 = _mm_setr_ps(b1[idx[0] + t], b1[idx[1] + t], b1[idx[2] + t], b1[idx[3] + t]);
-                a1 = _mm_add_ps(a1, _mm_mul_ps(w, s1));
-            }
-            ws = _mm_add_ps(ws, w);
+        const __m128 t = _mm_load_ps(frac);
+        __m128 q[RES_TAPS], pre[RES_TAPS], suf[RES_TAPS];
+        for (uint32_t j = 0; j < RES_TAPS; ++j) q[j] = _mm_sub_ps(t, _mm_set1_ps((float)((int32_t)j - (int32_t)RES_HIST)));
+        pre[0] = suf[RES_TAPS - 1] = one;
+        for (uint32_t j = 1; j < RES_TAPS; ++j) pre[j] = _mm_mul_ps(pre[j - 1], q[j - 1]);
+        for (uint32_t j = RES_TAPS - 1; j > 0; --j) suf[j - 1] = _mm_mul_ps(suf[j], q[j]);
+        __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps();
+        for (uint32_t j = 0; j < RES_TAPS; ++j) {
+            const __m128 p = _mm_mul_ps(_mm_mul_ps(_mm_mul_ps(pre[j], suf[j]), _mm_set1_ps(kResDenom[j])), unit);
+            const __m128 w = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtps_epi32(p)), inv);   // nearest, ties to even
+            const uint32_t k = j - RES_HIST;
+            a0 = _mm_add_ps(a0, _mm_mul_ps(w, _mm_setr_ps(b0[idx[0] + k], b0[idx[1] + k], b0[idx[2] + k], b0[idx[3] + k])));
+            if (!mono)
+                a1 = _mm_add_ps(a1, _mm_mul_ps(w, _mm_setr_ps(b1[idx[0] + k], b1[idx[1] + k], b1[idx[2] + k], b1[idx[3] + k])));
         }
-        alignas(16) float r0[4], r1[4];
-        _mm_store_ps(r0, _mm_div_ps(a0, ws));
-        _mm_store_ps(r1, _mm_div_ps(a1, ws));
-        for (uint32_t l = 0; l < 4; ++l) {
-            if (frac[l] == 0.0f && scale == 1.0f) { o0[i + l] = b0[idx[l]]; o1[i + l] = mono ? b0[idx[l]] : b1[idx[l]]; }
-            else { o0[i + l] = r0[l]; o1[i + l] = mono ? r0[l] : r1[l]; }
-        }
+        _mm_storeu_ps(o0 + i, a0);
+        _mm_storeu_ps(o1 + i, mono ? a0 : a1);
     }
 #else
     (void)mono;
     for (uint32_t i = 0; i < n; ++i, phase += step)
-        res_sample(b0, b1, idx0 + (uint32_t)(phase >> 16), (float)(phase & 0xFFFF) * (1.0f / 65536.0f), scale,
-                   o0[i], o1[i]);
+        res_sample(b0, b1, idx0 + (uint32_t)(phase >> 16), (float)(phase & 0xFFFF) * (1.0f / 65536.0f), o0[i], o1[i]);
 #endif
 }
 
