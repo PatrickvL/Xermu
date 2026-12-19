@@ -1,13 +1,76 @@
-# Xermu
-
-An original Xbox emulator. Xermu runs the console's x86 code through a JIT
-that keeps guest instructions almost native, models the Xbox hardware
-(the NV2A GPU, the MCPX audio processor, USB, network, disc drive and the
-rest) and renders through Vulkan, with the NV2A's own arithmetic in the
-shaders. The aim is output identical to real hardware, at faster than
-real-time speed.
+# Xermu — Recreating the original Xbox, from the silicon up
 
 **Website:** <https://patrickvl.github.io/Xermu/>
+
+The original Xbox was, in many ways, a PC disguised as a game console. Its
+Pentium III processor speaks a familiar x86 language, but its graphics,
+audio and system architecture combine into a surprisingly sophisticated
+machine. Reproducing that machine faithfully, without sacrificing
+performance, is a fascinating engineering challenge. Xermu takes an
+unusually direct approach to solving it.
+
+Rather than translating every instruction through a conventional emulation
+pipeline, Xermu uses a specialised, guided JIT compiler that lets most
+original Xbox x86 code execute almost natively on modern x86-64 processors.
+Guest registers are kept in host registers, and instructions are rewritten
+or assisted only where the differences between the two machines require it.
+This preserves much of the original execution model while avoiding
+unnecessary emulation overhead.
+
+The same hardware-oriented philosophy extends throughout the console. The
+NV2A graphics processor is reproduced using Vulkan, with shaders
+implementing the original GPU's arithmetic and rendering behaviour,
+including its depth, stencil, blending and texture operations. The MCPX
+audio processor, including its two Motorola DSP56300 cores, receives
+dedicated instruction-level emulation and compilation. Rather than relying
+on visual approximations or game-specific workarounds, the objective is to
+reproduce the actual behaviour of the hardware.
+
+This is supported by an equally interesting approach to accuracy: measuring
+the original Xbox and treating its behaviour as the reference
+specification. Graphics output is compared against real hardware captures,
+while CPU, kernel and peripheral behaviour are investigated and tested
+independently. Differences are not simply hidden behind compatibility
+hacks; they become opportunities to understand the machine more deeply. The
+result is a project where graphics precision, processor behaviour, memory
+handling and kernel interfaces are all part of the same engineering effort.
+
+And this is not merely theoretical work. More than thirty games have
+reached gameplay in test runs, which should not be confused with complete
+compatibility, full-speed performance or a finished release; see
+[Status](#status) for the titles and the details.
+
+Xermu also goes beyond simply replacing the console's operating system with
+a collection of high-level shortcuts. It includes oxkrnl, an open
+replacement for the original Xbox kernel, alongside high-level kernel
+emulation and multiple boot paths, extending all the way to booting through
+a full BIOS. The project also develops reusable CPU emulation technology,
+with potential applications beyond the original Xbox itself.
+
+There is considerable depth behind this work. The source code, test
+results and development process are publicly accessible. Recent work
+illustrates the level of detail involved: refining polygon offsets, fog,
+point sizes, line rendering, blits, render-target behaviour, texture
+handling and guest-memory safety. These are not cosmetic improvements; they
+address the small hardware-specific details that distinguish an
+approximation from a faithful reproduction.
+
+What makes Xermu particularly interesting is the combination of its
+ambitions. It pursues near-native CPU execution without abandoning hardware
+accuracy, a GPU implementation that takes the original rendering rules
+seriously, and a validation process grounded in measurements of actual
+hardware. Each part reinforces the others: a fast execution model makes
+ambitious emulation practical, while detailed hardware research makes
+correctness measurable rather than subjective.
+
+Xermu is still under active development, and full compatibility,
+performance and accuracy remain substantial challenges. It is an ambitious
+attempt to recreate the original Xbox as a machine, not just imitate the
+games it runs: the goal is not simply to get games running, but to
+understand and reproduce the machine properly. If its approach succeeds,
+the result could be much more than another Xbox emulator: it could become
+one of the most technically faithful and performant ways to experience,
+investigate and preserve the original console.
 
 | | |
 |:---:|:---:|
