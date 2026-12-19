@@ -660,6 +660,13 @@ struct Nv2aState {
         static const bool on = [] { const char* e = getenv("XERMU_GPU_MODEL"); return !(e && strcmp(e, "sync") == 0); }();
         return on;
     }
+    // XERMU_GPU_MODEL=cost: the lag model, with each run's effects committed
+    // when a model of the GPU's time (nv2a_cost.glsl) has finished it, and
+    // that modelled clock in the report and notifier timestamps.
+    static bool gpu_model_cost() {
+        static const bool on = [] { const char* e = getenv("XERMU_GPU_MODEL"); return e && strcmp(e, "cost") == 0; }();
+        return on;
+    }
 
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};

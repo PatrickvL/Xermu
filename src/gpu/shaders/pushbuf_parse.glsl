@@ -25,6 +25,7 @@
 #define NV2A_PG_READ_DEFINED
 #include "nv2a_common.glsl"
 #include "nv2a_dither.glsl"
+#include "nv2a_cost.glsl"
 
 // PARSE_LANES invocations (specialization constant 0, set by the renderer:
 // 128, or 1 on llvmpipe); only the bulk copies use more than one.
@@ -1041,7 +1042,7 @@ void m2m_copy(uint subch) {
     uint handle = gpu.data[CTL_NOTIFIER + subch];
     if (handle != 0u) {
         uint entry = (dma_handle_base(handle) + 16u) & ram_mask();
-        fence_write32(entry, gpu.data[CTL_PTIMER_LO]);
+        fence_write32(entry, gpu.data[CTL_PTIMER_LO] & NV_PLACE(NV_PTIMER_TIME_0_NSEC));
         fence_write32(entry + 4u, gpu.data[CTL_PTIMER_HI]);
         fence_write32(entry + 8u, 0u);
         fence_write32(entry + 12u, 0u);   // status 0 = completed
@@ -1202,10 +1203,47 @@ void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
 // texture records).
 #include "nv2a_texlayout.glsl"
 
+// ===================== GPU time (XERMU_GPU_MODEL=cost) ======================
+
+// The modelled GPU clock (CTL_PTIMER_LO / HI, PTIMER nanoseconds; the
+// renderer starts each run at the later of its input's PTIMER and the last
+// run's end) advanced by `ns`: reports and notifiers write it.
+void cost_add(uint ns) {
+    uint lo = gpu.data[CTL_PTIMER_LO] + ns;
+    if (lo < ns) gpu.data[CTL_PTIMER_HI] += 1u;
+    gpu.data[CTL_PTIMER_LO] = lo;
+}
+
+// Whether `addr` lies in an enabled NV_PFB_TILE region.
+bool cost_tiled(uint addr) {
+    for (uint t = 0u; t < 8u; t++) {
+        uint tb = gpu.data[CTL_PFB_TILES + t * 2u], tl = gpu.data[CTL_PFB_TILES + t * 2u + 1u];
+        if ((tb & 1u) != 0u && addr >= (tb & ~0x3FFFu) && addr <= tl) return true;
+    }
+    return false;
+}
+
+// A draw's modelled time (nv2a_cost.glsl): its stream vertices, and the
+// surface clip's pixels at the cost of the colour format, tiling, blending
+// and the texture stages the shader samples.
+void cost_draw(uint prim, uint stream_count, uint list_count) {
+    uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
+    uvec4 r = surface_rect(fmt);
+    uint area = r.z > r.x && r.w > r.y ? (r.z - r.x) * (r.w - r.y) : 0u;
+    uint tris = prim >= NV097_SET_BEGIN_END_OP_TRIANGLES ? list_count / 3u : 0u;
+    uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM), units = 0u;
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
+        if (((stages >> (t * 5u)) & 0x1Fu) != 0u) units++;
+    cost_add(nv_cost_draw_ns(stream_count, nv_cost_draw_pixels(area, tris), units,
+                             surface_color_bpp(NV_GET(fmt, NV097_SET_SURFACE_FORMAT_COLOR)) <= 2u,
+                             cost_tiled(color_surface_addr()), pg_read(NV097_SET_BLEND_ENABLE) != 0u));
+}
+
 void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_ZONE(PC_SNAPSHOT); PROF_COUNT(draws++);
     uint prim = loop_part ? NV097_SET_BEGIN_END_OP_LINE_STRIP : pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
     if (list_count == 0u) return;
+    if (gpu.data[CTL_GPU_COST] != 0u) cost_draw(prim, stream_count, list_count);
     uint draw_idx = gpu.data[CTL_DRAW_COUNT];
     if (draw_idx >= MAX_DRAWS) { gpu.data[CTL_ERROR] += 1u; return; }
     g_work += 128u;
@@ -1523,6 +1561,9 @@ void clear_surface(uint flags) {
     if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~NV_PLACE(NV097_CLEAR_SURFACE_COLOR);
     if (NV_GET(pg_read(NV097_SET_SURFACE_PITCH), NV097_SET_SURFACE_PITCH_ZETA) == 0u) flags &= ~NV_PLACE(NV097_CLEAR_SURFACE_ZETA);
     if ((flags & (NV_PLACE(NV097_CLEAR_SURFACE_COLOR) | NV_PLACE(NV097_CLEAR_SURFACE_ZETA))) == 0u) return;
+    if (gpu.data[CTL_GPU_COST] != 0u)
+        cost_add(nv_cost_clear_ns((x1 - x0) * (y1 - y0), NV_TEST(flags, NV097_CLEAR_SURFACE_COLOR),
+                                  NV_TEST(flags, NV097_CLEAR_SURFACE_ZETA)));
     // The batch's next clear slot (ends_batch keeps one free): clear[]
     // first, then the clear list; CTL_CLEAR + 0 counts them.
     uint n = gpu.data[CTL_CLEAR];
@@ -1908,7 +1949,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + NV_GET(d, NV097_GET_REPORT_OFFSET)) & ram_mask() & ~3u;
-            fence_write32(a + 0u, gpu.data[CTL_PTIMER_LO]);
+            fence_write32(a + 0u, gpu.data[CTL_PTIMER_LO] & NV_PLACE(NV_PTIMER_TIME_0_NSEC));
             fence_write32(a + 4u, gpu.data[CTL_PTIMER_HI]);
             fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
             fence_write32(a + 12u, 0u);

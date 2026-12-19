@@ -618,6 +618,7 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
         add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
         add(dw(offsetof(PfifoControlBlock, ptimer_lo)), 2);
+        add(dw(offsetof(PfifoControlBlock, gpu_cost)), 1);
     }
     cpu_parser.track_writes(state_slots > 1);
     cpu_parser.invalidate();
@@ -2918,8 +2919,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->pgraph_surface = regs.pgraph_surface;
     for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
     c->dma_limit   = regs.dma_limit;
-    c->ptimer_lo   = regs.ptimer_lo;
-    c->ptimer_hi   = regs.ptimer_hi;
+    if (!gpu_cost || (uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo) < (uint64_t(regs.ptimer_hi) << 32 | regs.ptimer_lo)) {
+        c->ptimer_lo = regs.ptimer_lo;
+        c->ptimer_hi = regs.ptimer_hi;
+    }
+    c->gpu_cost    = gpu_cost ? 1u : 0u;
     // The parser's loop budget: the time-adapted one, and no more than a
     // driver's own limit (llvmpipe).
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };

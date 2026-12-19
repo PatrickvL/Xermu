@@ -334,7 +334,11 @@ struct PfifoControlBlock {
     // [31:29] (1 CALL_SUBR_ACTIVE, 3 RET_SUBR_INACTIVE, 4 INVALID_CMD,
     // 6 MEM_FAULT); GET is left at the command (MEM_FAULT: at the fetch).
     uint32_t dma_error;                       // 3924
-    uint32_t reserved_list[171];              // 3925..4095
+    // The GPU time model on (XERMU_GPU_MODEL=cost; CPU -> GPU): the parser
+    // adds each draw's and clear's modelled time (nv2a_cost.glsl) to
+    // ptimer_lo / hi, which then hold the modelled GPU clock.
+    uint32_t gpu_cost;                        // 3925
+    uint32_t reserved_list[170];              // 3926..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -364,7 +368,8 @@ static_assert(offsetof(PfifoControlBlock, stat_s0) == 3656 * 4 &&
 static_assert(offsetof(PfifoControlBlock, opt_off) == 3664 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, ptimer_lo) == 3665 * 4 && offsetof(PfifoControlBlock, cxt_count) == 3667 * 4,
               "mirrored in the shaders");
-static_assert(offsetof(PfifoControlBlock, dma_error) == 3924 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, dma_error) == 3924 * 4 && offsetof(PfifoControlBlock, gpu_cost) == 3925 * 4,
+              "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, cxt_list) == 3668 * 4 && offsetof(PfifoControlBlock, clear_list) == 4096 * 4,
               "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
@@ -905,6 +910,10 @@ struct Nv2aVkRenderer {
     // The lag model will be installed: the CPU parser whatever the mode, so
     // the GPU parser's pipeline is not built (set before init()).
     bool cpu_puller = false;
+    // The GPU time model (XERMU_GPU_MODEL=cost, the lag model's CPU parser):
+    // the control block's PTIMER is the modelled GPU clock, which each
+    // render() starts at the later of its own value and the input's PTIMER.
+    bool gpu_cost = false;
     static const char* pusher_mode_name(PusherMode m) {
         return m == PusherMode::Cpu ? "cpu" : m == PusherMode::Gpu ? "gpu" : "auto";
     }

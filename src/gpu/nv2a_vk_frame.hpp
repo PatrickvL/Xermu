@@ -44,6 +44,9 @@ struct Nv2aPusherEffects {
     // GET_JMP_SHADOW, DATA_SHADOW; the methods it has executed (cumulative)
     // and the ones held in CACHE1.
     uint32_t dma_state = 0, dcount = 0, jmp_shadow = 0, data_shadow = 0, methods = 0, cache1_count = 0;
+    // The modelled GPU clock after the run (XERMU_GPU_MODEL=cost: PTIMER
+    // nanoseconds, the control block's ptimer_lo / hi).
+    uint64_t gpu_end_ns = 0;
 };
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
@@ -64,6 +67,7 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.pgraph_ref = p.pgraph_ref;
     const PfifoControlBlock* c = r.ctl();
     e.cache1_held = c->cache1_count != 0;
+    e.gpu_end_ns = uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo;
     e.dma_error = p.dma_error;
     // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT
     // [28:18] from the header form; DCOUNT: the header's data words taken, 4
@@ -513,6 +517,7 @@ struct Nv2aLagModelT {
     const uint64_t*   clock = nullptr;   // device time
     std::mutex*       lock = nullptr;    // the frontend's renderer lock (PusherSync::lock)
     uint64_t          lag = render_lag_ticks();
+    bool              gpu_cost = false;   // the GPU time model (XERMU_GPU_MODEL=cost): commits at its end
 
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
@@ -543,6 +548,7 @@ struct Nv2aLagModelT {
 
     struct Pending {
         uint64_t seq = 0, due = 0, input_time = 0, incr = 0;
+        bool     taken = false;   // the job's results moved here (commit_due)
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
         Job*     job = nullptr;   // the render thread: its results, once job_seq is done
@@ -1091,23 +1097,52 @@ struct Nv2aLagModelT {
     static void commit_event(void* u, uint64_t s) {
         auto* m = static_cast<Nv2aLagModelT*>(u);
         // (Already committed by a barrier: nothing left of it.)
-        if (!m->pending.empty() && m->pending.front().seq == s) m->commit_front(false);
+        if (m->pending.empty() || m->pending.front().seq != s) return;
+        if (!m->gpu_cost) { m->commit_front(false); return; }
+        // The GPU time model: each run commits once the modelled GPU has
+        // finished it, the runs in order (a later run's event that fired
+        // meanwhile left it to this loop).
+        while (!m->pending.empty() && m->pending.front().due <= m->now()) {
+            Pending& pe = m->pending.front();
+            m->take(pe, false);
+            const uint64_t due = m->gpu_due(pe);
+            if (due > m->now()) {
+                pe.due = due;
+                m->update_busy();
+                m->events->post(due, &Nv2aLagModelT::commit_event, m, pe.seq);
+                return;
+            }
+            m->commit_front(false);
+        }
+    }
+    // The device time the modelled GPU finishes run `pe`: once PTIMER, as
+    // the guest reads it, has reached the run's end (its rate is the
+    // guest's NUMERATOR / DENOMINATOR: the ticks to go are re-checked then).
+    uint64_t gpu_due(const Pending& pe) const {
+        const uint64_t pt = nv->ptimer_raw_ns();
+        if (pe.e.gpu_end_ns <= pt) return pe.due;
+        const uint64_t ns = pe.e.gpu_end_ns - pt;
+        return std::max(pe.due, now() + 1 + ns * DEVICE_TICKS_PER_SECOND / 1'000'000'000u);
+    }
+    // The job's results into `pe`, once final (a barrier: once it is done,
+    // since the pusher's state is reloaded from the parser's).  The job may
+    // still run on: reused once done.
+    void take(Pending& pe, bool early) {
+        Job* j = pe.job;
+        if (!j || pe.taken) return;
+        if (early) wait_job(pe.job_seq, Nv2aS0Stats::RT_BARRIER);
+        else wait_ready(pe.job_seq);
+        pe.e = j->e;
+        pe.fences.swap(j->fences);
+        pe.taken = true;
+        if (worker.done(pe.job_seq)) free_job(j);
+        else retired.emplace_back(pe.job_seq, j);
     }
     void commit_front(bool early) {
         Nv2aState& n = *nv;
         Pending pe = std::move(pending.front());
         pending.pop_front();
-        if (Job* j = pe.job) {
-            // The job's results, once final (a barrier: once it is done,
-            // since the pusher's state is reloaded from the parser's).  The
-            // job may still run on: reused once done.
-            if (early) wait_job(pe.job_seq, Nv2aS0Stats::RT_BARRIER);
-            else wait_ready(pe.job_seq);
-            pe.e = j->e;
-            pe.fences.swap(j->fences);
-            if (worker.done(pe.job_seq)) free_job(j);
-            else retired.emplace_back(pe.job_seq, j);
-        }
+        take(pe, early);
         // The guest's INCREMENTs since the run apply on top of the flip
         // counters it left.
         for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);
@@ -1176,7 +1211,10 @@ struct PusherSync {
             xlog::print(xlog::Level::info, "[nv2a] lag model: push buffer parser CPU\n");
             renderer->use_cpu_pusher();
         }
+        renderer->gpu_cost = Nv2aState::gpu_model_cost();
+        if (renderer->gpu_cost) xlog::print(xlog::Level::info, "[nv2a] lag model: GPU time model on (XERMU_GPU_MODEL=cost)\n");
         lag->install(*renderer, *nv, q, device_time, lock, Nv2aLagModel::render_thread_from_env());
+        lag->gpu_cost = renderer->gpu_cost;
         if (lag->threaded) {
             // A CPU-thread store into a RAM-watched page while jobs are
             // pending waits for them, inside the fault handler (and before

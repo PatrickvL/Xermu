@@ -88,6 +88,9 @@
 #define NV_PGRAPH_SURFACE_WRITE_3D                  6:4
 #define NV_PGRAPH_SURFACE_MODULO_3D                 10:8
 
+// --- PTIMER registers' fields ------------------------------------------------
+#define NV_PTIMER_TIME_0_NSEC                        31:5   // TIME_0 counts in steps of 32 ns
+
 // --- PVIDEO registers' fields ------------------------------------------------
 #define NV_PVIDEO_POINT_IN_S                         14:0   // 12.4 fixed point
 #define NV_PVIDEO_POINT_IN_T                         31:17   // 12.3 fixed point
