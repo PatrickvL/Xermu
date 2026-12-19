@@ -1523,15 +1523,21 @@ struct ApuVoiceSource {
             if (++cbo >= seg_len) next_segment();
             return;
         }
-        if (cbo > ebo) {                            // set beyond the end
-            if (loop && lbo <= ebo) cbo = lbo;
-            else { cbo = ebo; off = stopped = true; return; }
-        }
+        if (cbo > ebo && !buffer_end()) return;     // set beyond the end
         fetch(out);
-        if (++cbo > ebo) {
-            if (loop && lbo <= ebo) cbo = lbo;
-            else { cbo = ebo; off = stopped = true; }
-        }
+        if (++cbo > ebo) buffer_end();
+    }
+    // Past the buffer's end: a looping buffer goes back to LBO, or to its
+    // start when LBO is past the end; any other ends (CBO = EBO, the voice
+    // off).  False when it ended.  (LBO past EBO is unmeasured: Deadly
+    // Skies (PAL) and AirForce Delta II loop their missile alert with LBO
+    // FFFFFFh, the NTSC-U release with LBO 0 for the same sound; restarting
+    // at 0 plays it as that release does, as in Emusyne PR #124 and xemu
+    // PR #3250.)
+    bool buffer_end() {
+        if (!loop) { cbo = ebo; off = stopped = true; return false; }
+        cbo = lbo <= ebo ? lbo : 0;
+        return true;
     }
     // `n` samples into o0 / o1, the same as `n` calls of next(): runs of
     // samples within one buffer page, stream segment or ADPCM block are
@@ -1626,8 +1632,7 @@ private:
         if (stream) {
             if (cbo >= seg_len) next_segment();
         } else if (cbo > ebo) {
-            if (loop && lbo <= ebo) cbo = lbo;
-            else { cbo = ebo; off = stopped = true; }
+            buffer_end();
         }
         return k;
     }

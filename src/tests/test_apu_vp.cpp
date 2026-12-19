@@ -1128,6 +1128,26 @@ static void test_voice_fill() {
     CHECK(bad == 0, "voice source: fill equals next(): %u of %u cases differ", bad, cases);
 }
 
+// A looping buffer whose LBO is past its EBO loops from its start (Deadly
+// Skies (PAL): LBO FFFFFFh, EBO 23590 for its missile alert); one set
+// beyond its end starts there too.  Unmeasured, see buffer_end().
+static void test_voice_loop_past_end() {
+    std::unique_ptr<McpxApu> apu = make_apu();
+    std::vector<uint8_t> ram(0x10000);
+    apu->mem = {ram.data(), (uint32_t)ram.size()};
+    ApuVoicePos pos;
+    for (uint32_t start : {0u, 40u}) {
+        ApuVoiceSource s(*apu, pos);
+        s.loop = true;
+        s.lbo = 0xFFFFFF;
+        s.ebo = 9;
+        s.cbo = start;
+        float out[2];
+        for (int i = 0; i < 25; ++i) s.next(out);
+        CHECK(!s.stopped && s.cbo == 5, "loop past the end from CBO %u: stopped %d CBO %u", start, s.stopped, s.cbo);
+    }
+}
+
 int main() {
     test_adpcm();
     test_envelope();
@@ -1137,6 +1157,7 @@ int main() {
     test_resampler();
     test_res_frame();
     test_voice_fill();
+    test_voice_loop_past_end();
     test_best_guesses();
     test_voice_lock();
     test_owed_frames();
