@@ -124,7 +124,8 @@ What the emulated console reports to games.
   576-line title has not been tried yet.)
 - **Video modes**: the dashboard's 480p / 720p / 1080i / widescreen choices.
   A choice saved in the EEPROM by a dashboard wins, unless **Override
-  EEPROM** is on.
+  EEPROM** is on. `xermu_capture --video-modes` (and `--video-override`)
+  does the same.
 - **Language**: the console language; titles that offer it show their text
   in it.
 - **Game region: follows the title** (off by default, HLE boots only): a

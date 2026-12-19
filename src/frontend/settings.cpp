@@ -89,13 +89,7 @@ std::string settings_to_text(const Settings& s) {
     o << "video_standard = " << s.video_standard << "\n";
     o << "pal60 = " << fmt_bool(s.pal60) << "\n";
     o << "# video_modes: 480p, 720p, 1080i, widescreen (comma separated); video_override: also over a saved choice\n";
-    o << "video_modes =";
-    {
-        bool first = true;
-        for (const VideoModeChoice& m : kVideoModes)
-            if (s.video_modes & m.flag) { o << (first ? " " : ", ") << m.id; first = false; }
-    }
-    o << "\n";
+    o << "video_modes = " << video_modes_list(s.video_modes) << "\n";
     o << "video_override = " << fmt_bool(s.video_override) << "\n";
     o << "fast_disc = " << fmt_bool(s.fast_disc) << "\n";
     o << "region_follow_title = " << fmt_bool(s.region_follow_title) << "\n";
@@ -254,17 +248,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "found_bios") s.found_bios = std::string(v);
             else if (key == "found_mcpx") s.found_mcpx = std::string(v);
             else if (key == "found_key") s.found_key = std::string(v);
-            else if (key == "video_modes") {
-                s.video_modes = 0;
-                if (!v.empty())
-                    for (std::string_view part : split_commas(v)) {
-                        if (part.empty()) continue;
-                        bool known = false;
-                        for (const VideoModeChoice& m : kVideoModes)
-                            if (part == m.id) { s.video_modes |= m.flag; known = true; }
-                        if (!known) good = false;
-                    }
-            }
+            else if (key == "video_modes") good = video_modes_from_list(v, s.video_modes);
             else if (key == "video_override") good = parse_bool(v, s.video_override);
             else if (key == "fast_disc") good = parse_bool(v, s.fast_disc);
             else if (key == "region_follow_title") good = parse_bool(v, s.region_follow_title);

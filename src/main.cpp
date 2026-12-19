@@ -1803,6 +1803,12 @@ struct App {
 #endif
     }
 
+    // The xermu_capture options for the settings' video modes ("" with none).
+    static std::string video_modes_args(const frontend::Settings& s) {
+        std::string a = s.video_modes ? " --video-modes '" + frontend::video_modes_list(s.video_modes) + "'" : std::string();
+        return s.video_override ? a + " --video-override" : a;
+    }
+
     // Controller 1's input from now on to a new script (frontend/input_script.hpp):
     // XERMU_INPUT_RECORD's file, else perf/input/<title>.txt in the data
     // folder; a number added rather than a file overwritten.
@@ -1836,7 +1842,8 @@ struct App {
         h += std::string("# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=") + (boot_time ? boot_time : "") +
              (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher +
              " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --av-pack " + av +
-             " --video-standard " + settings.video_standard + " --input-script <this file> '" + launched + "'\n";
+             " --video-standard " + settings.video_standard + video_modes_args(settings) + " --input-script <this file> '" +
+             launched + "'\n";
         if (!recorder.open(path, h)) {
             ui.notify("Cannot record input to " + path);
             log(("[ui] Cannot record input to " + path).c_str());

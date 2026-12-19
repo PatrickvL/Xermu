@@ -40,6 +40,12 @@
 //     --video-standard V   auto (default: the EEPROM's own; XERMU_VIDEO_STANDARD
 //                          sets it), ntsc-m, ntsc-j, pal-i or pal-m
 //     --pal60              the EEPROM's PAL-60 bit (with pal-i)
+//     --video-modes LIST   the EEPROM's video modes, as the dashboard sets them:
+//                          480p, 720p, 1080i, widescreen (comma separated);
+//                          written only while the EEPROM holds none of its
+//                          own, unless --video-override.  The kernel offers
+//                          the HD modes with the HDTV AV pack (the default)
+//     --video-override     write --video-modes over the EEPROM's own choice
 //   Under --xkernel a step is --step-size guest instructions run straight
 //   through (the kernel's idle loop and ISRs included); under HLE it is a
 //   scheduler step of the host-side kernel.  The same step number is about,
@@ -95,6 +101,7 @@
 #include "gpu/gpu_fault.hpp"
 #include "tools/png_write.hpp"
 #include "frontend/input_script.hpp"
+#include "frontend/settings.hpp"
 #include "cpu/log.hpp"
 #include "vfs/vfs.hpp"
 
@@ -124,6 +131,8 @@ struct Options {
     systems::xbox::IdeTiming ide_timing = systems::xbox::ide_timing_from_env();   // --ide-timing
     systems::xbox::VideoStandard video_standard = systems::xbox::video_standard_from_env();   // --video-standard
     bool pal60 = systems::xbox::pal60_from_env();                                    // --pal60
+    int video_modes = 0;          // --video-modes (frontend::kVideoFlag* bits)
+    bool video_override = false;  // --video-override
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
     double guest_seconds = 0;     // --guest-seconds: device-time budget
@@ -186,6 +195,10 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (!systems::xbox::video_standard_from_name(v, o.video_standard)) { fprintf(stderr, "bad --video-standard %s\n", v); return false; }
         }
         else if (a == "--pal60") o.pal60 = true;
+        else if (a == "--video-modes" && (v = next())) {
+            if (!frontend::video_modes_from_list(v, o.video_modes)) { fprintf(stderr, "bad --video-modes %s\n", v); return false; }
+        }
+        else if (a == "--video-override") o.video_override = true;
         else if (a == "--ide-timing" && (v = next())) {
             if (!systems::xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
         }
@@ -608,6 +621,8 @@ int capture_main(int argc, char** argv) {
     cfg.options.ide_timing = opt.ide_timing;
     cfg.options.video_standard = opt.video_standard;
     cfg.options.pal60 = opt.pal60;
+    cfg.video_flags = frontend::video_flags_to_apply(opt.video_modes, opt.video_override);
+    cfg.video_flags_override = opt.video_override;
     cfg.bios_path = opt.bios;
     cfg.mcpx_path = opt.mcpx;
     cfg.rc4_key_path = opt.rc4_key;

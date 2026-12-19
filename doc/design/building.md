@@ -116,6 +116,11 @@ app and makes the disk image, and `packaging/macos/check-app.sh` checks it.
   controller input: `--press` (in steps) or `--press-ms` (in guest
   milliseconds); images at fixed guest times: `--capture-every-ms`;
   `--xkernel` boots oxkrnl; `--guest-seconds` bounds a run.
+  `--video-modes 480p,720p,1080i,widescreen` sets the console's video
+  modes in the EEPROM as the frontend's Video modes setting does (only
+  while the EEPROM holds no choice of its own, unless `--video-override`);
+  the kernel offers the HD modes with the HDTV AV pack, the default
+  `--av-pack`. Images are written at the mode's size (1280x720 at 720p).
   `--raster-from N` is a diagnostic fast-forward: before step N the parser
   only parses and nothing is drawn, so a title that reads rendered surfaces
   or occlusion results may behave differently before step N.

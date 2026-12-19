@@ -76,6 +76,32 @@ inline constexpr VideoModeChoice kVideoModes[] = {
     {"1080i", "1080i", kVideoFlag1080i},
     {"widescreen", "Widescreen", kVideoFlagWidescreen},
 };
+// A comma-separated list of kVideoModes ids ("480p, 720p", spaces ignored)
+// as kVideoFlag* bits; false on an unknown id (the known ones still count).
+inline bool video_modes_from_list(std::string_view list, int& modes) {
+    modes = 0;
+    bool good = true;
+    while (!list.empty()) {
+        const size_t comma = list.find(',');
+        std::string_view part = list.substr(0, comma);
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1);
+        while (!part.empty() && part.front() == ' ') part.remove_prefix(1);
+        while (!part.empty() && part.back() == ' ') part.remove_suffix(1);
+        if (part.empty()) continue;
+        bool known = false;
+        for (const VideoModeChoice& m : kVideoModes)
+            if (part == m.id) { modes |= m.flag; known = true; }
+        good &= known;
+    }
+    return good;
+}
+// kVideoFlag* bits as a list video_modes_from_list reads ("480p, 720p").
+inline std::string video_modes_list(int modes) {
+    std::string out;
+    for (const VideoModeChoice& m : kVideoModes)
+        if (modes & m.flag) out += (out.empty() ? "" : ", ") + std::string(m.id);
+    return out;
+}
 // BootConfig::video_flags for a title start: -1 nothing (no
 // modes chosen, no override).
 inline int video_flags_to_apply(int modes, bool override_eeprom) {
