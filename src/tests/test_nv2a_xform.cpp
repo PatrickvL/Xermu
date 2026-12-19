@@ -403,7 +403,7 @@ int main() {
                 y.g_draw = 0u;
                 y.select_vstate(0u);
                 const bool program = y.xf_program(0u);
-                std::memset(&out[k], 0, sizeof out[k]);
+                out[k] = Out{};
                 out[k].screen = y.transform_vertex(0u, 0u);
                 out[k].psize = y.point_size(program);
                 y.specular_outputs(program);
