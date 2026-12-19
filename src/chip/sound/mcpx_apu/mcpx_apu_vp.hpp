@@ -351,13 +351,23 @@ inline void peq_params(Biquad& q, uint32_t fcb, uint32_t qsel) {
 
 // ---- Volume -----------------------------------------------------------------
 
-// Gain of a 12-bit attenuation (1/64 dB steps; 0xFFF is off).
+// Gain of a 12-bit attenuation in 64ths of a dB (FFFh is off), in 16384ths:
+// straight lines between the whole decibels of a table of 12-bit entries
+// round(4095 x 10^(-k/20)), rounded down; past 48 dB a straight line to
+// nothing at 63 dB; 0 is unity (behaviour as Emusyne's voice code describes
+// console measurements: F00h 12, F80h 4, FB0h 1 and FBFh 0 16384ths).
 inline float vol_gain(uint32_t vol) {
     struct Table {
         float g[4096];
         Table() {
-            for (uint32_t i = 0; i < 4096; ++i) g[i] = (float)std::pow(10.0, i / (64.0 * -20.0));
-            g[4095] = 0.0f;
+            auto entry = [](uint32_t k) { return (uint32_t)std::lround(4095.0 * std::pow(10.0, k / -20.0)); };
+            for (uint32_t i = 0; i < 4096; ++i) {
+                const uint32_t k = i / 64, f = i % 64;
+                const uint32_t q = i == 0 ? 16384
+                                 : k < 48 ? (entry(k) * (64 - f) + entry(k + 1) * f) / 16
+                                 : i < 4032 ? 64 * (4032 - i) / 960 : 0;
+                g[i] = (float)q / 16384.0f;
+            }
         }
     };
     static const Table t;

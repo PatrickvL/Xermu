@@ -1150,6 +1150,17 @@ static void test_voice_loop_past_end() {
     }
 }
 
+// Attenuation to gain: the table's points (Emusyne's voice code, console
+// measurements) and whole decibels.
+static void test_vol_gain() {
+    using namespace apu_vp;
+    auto q = [](uint32_t v) { return vol_gain(v) * 16384.0f; };
+    CHECK(q(0) == 16384 && q(0x40) == 3650 * 4 && q(20 * 64) == 410 * 4 && q(48 * 64) == 64 && q(0xF00) == 12 &&
+              q(0xF80) == 4 && q(0xFB0) == 1 && q(0xFBF) == 0 && q(0xFFF) == 0,
+          "attenuation gains: %g %g %g %g %g %g %g %g", q(0), q(0x40), q(20 * 64), q(48 * 64), q(0xF00), q(0xF80),
+          q(0xFB0), q(0xFBF));
+}
+
 int main() {
     test_adpcm();
     test_envelope();
@@ -1157,6 +1168,7 @@ int main() {
     test_mixbuf_frame_behind();
     test_hrtf();
     test_resampler();
+    test_vol_gain();
     test_res_frame();
     test_voice_fill();
     test_voice_loop_past_end();
