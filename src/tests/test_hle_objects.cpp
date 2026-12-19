@@ -1642,6 +1642,54 @@ static void test_system_time_and_settings(Kernel& k) {
     const uint32_t v = SCRATCH + 0xB20;
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 4, v, 4}) == 0xC000000Du && k.pops == 4);
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 4}) == 0);
+
+    // The index, length and checksum rules measured on the retail kernel under LLE.
+    constexpr uint32_t NOT_FOUND = 0xC0000034u, TOO_SMALL = 0xC0000023u, DATA_ERROR = 0xC000009Cu,
+                       INVALID = 0xC000000Du;
+    const uint32_t type = SCRATCH + 0xB30, len = SCRATCH + 0xB34, buf = SCRATCH + 0xC00, img = SCRATCH + 0xD00;
+    auto query = [&](uint32_t index, uint32_t size) {
+        k.wr32(type, 0xEEEE); k.wr32(len, 0xEEEE);
+        memset(k.mem + buf, 0xCC, 0x100);
+        return k.call(ORD_ExQueryNonVolatileSetting, {index, type, buf, size, len});
+    };
+    CHECK(query(0x13, 0x100) == NOT_FOUND && k.rd32(type) == 0xEEEE && k.rd32(len) == 0xEEEE && k.pops == 5);
+    CHECK(query(7, 2) == TOO_SMALL && k.rd32(type) == 0xEEEE && k.rd32(len) == 0xEEEE);
+    CHECK(query(7, 8) == 0 && k.rd32(type) == 4 && k.rd32(len) == 4 && k.rd32(buf + 4) == 0 && k.mem[buf + 8] == 0xCC);
+    CHECK(query(0x1FF, 0x100) == 0 && k.rd32(len) == 0x30 && k.rd32(type) == 3);
+    CHECK(query(0xFFFE, 0x100) == 0 && k.rd32(len) == 0x30);
+    CHECK(query(0xFFFF, 0x100) == 0 && k.rd32(len) == 0x100);
+    memcpy(k.mem + img, k.mem + buf, 0x100);
+    // Saves: longer than the field, factory and security indices, a whole
+    // EEPROM of the wrong size; a length of 0 zeroes the value.
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 8}) == INVALID);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0x103, 4, v, 4}) == NOT_FOUND);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFE, 3, img, 0x30}) == NOT_FOUND);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 3, img, 0xFF}) == INVALID);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFF, 3, img + 0x60, 0x61}) == INVALID);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 0}) == 0 && query(7, 4) == 0 && k.rd32(buf) == 0);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, img + 0x90, 4}) == 0);
+    // An imported EEPROM whose factory checksum does not match fails the
+    // factory values, not the user ones or the game region.
+    systems::xbox::XboxEeprom ee;
+    memcpy(ee.raw, k.mem + img, 0x100);
+    ee.raw[0x34] ^= 1;
+    ee.imported = true;
+    k.heap.eeprom = &ee;
+    CHECK(query(0x100, 0x100) == DATA_ERROR && k.rd32(len) == 0xEEEE);
+    CHECK(query(0x1FF, 0x100) == DATA_ERROR && query(0x104, 4) == 0 && query(7, 4) == 0 && query(0xFFFF, 0x100) == 0);
+    ee.raw[0x34] ^= 1;
+    ee.raw[0x64] ^= 1;                                  // now the user section
+    k.heap.saved_settings.clear();
+    k.heap.eeprom_user_saved = false;
+    CHECK(query(0, 4) == DATA_ERROR && query(0xFF, 0x100) == DATA_ERROR && query(0x100, 0x100) == 0);
+    // A user save recomputes the user checksum; a whole-EEPROM save is
+    // answered as given.
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, img + 0x90, 4}) == 0 && query(0, 4) == 0);
+    k.heap.eeprom = nullptr;
+    memcpy(k.mem + img + 0x34, "X", 1);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 3, img, 0x100}) == 0);
+    CHECK(query(0x100, 0x100) == DATA_ERROR && query(0xFFFF, 0x100) == 0 && k.mem[buf + 0x34] == 'X');
+    k.heap.eeprom_saved.clear();
 }
 
 static void test_performance_counter(Kernel& k) {

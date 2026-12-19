@@ -1181,6 +1181,10 @@ struct XbeHeap {
     // user section -> 4 bytes): ExQueryNonVolatileSetting answers them, and
     // a relaunch keeps them (BootConfig::saved_settings).
     std::map<uint32_t, uint32_t> saved_settings;
+    // The whole EEPROM an XC_MAX_ALL save stored, as given (empty: none since
+    // boot): the queries answer from it, with the settings saved after it.
+    std::vector<uint8_t> eeprom_saved;
+    bool eeprom_user_saved = false;   // a user setting saved since boot or since that save: the queries recompute the user checksum
     // MmPersistContiguousMemory: the physical pages (page numbers) a quick
     // reboot keeps, with their contents, for the next image (relaunch.hpp
     // carries them, boot_hle puts them back at the same addresses).
@@ -2153,6 +2157,8 @@ struct XbeHeap {
         video_flags = 0;
         av_region = 0x00400100;
         saved_settings.clear();
+        eeprom_saved.clear();
+        eeprom_user_saved = false;
         persisted_pages.clear();
         sys_free = {{SYS_VA_FIRST, SYSTEM_VA_BASE + SYSTEM_VA_SIZE - SYS_VA_FIRST}};
         sys_maps.clear();
@@ -4923,6 +4929,7 @@ inline void hle_user_settings(const XbeHeap& heap, uint8_t user[0x60]) {
 // audio output reads AudioFlags there, a guest kernel the whole EEPROM).
 inline void hle_save_user_setting(XbeHeap& heap, uint32_t off, uint32_t v) {
     heap.saved_settings[off] = v;
+    heap.eeprom_user_saved = true;
     if (!heap.smbus_ptr) return;
     uint8_t* raw = heap.smbus_ptr->eeprom.data;
     memcpy(raw + systems::xbox::XboxEeprom::USER + off, &v, 4);
@@ -5748,62 +5755,86 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 game_region = systems::xbox::XboxEeprom::region_for_title(game_region, gm.rd32(cert + 0xA0));
         }
 
+        // The whole EEPROM: the one a whole-EEPROM save stored, else the
+        // imported one, with the settings saved since (the user checksum
+        // recomputed after a user save); else one built from the same
+        // defaults with valid checksums (nxdk reads it via XC_MAX_ALL during
+        // start-up and asserts on failure).
+        using Ee = systems::xbox::XboxEeprom;
+        uint8_t image[Ee::SIZE] = {};
+        if (heap->eeprom_saved.size() == Ee::SIZE || ee) {
+            memcpy(image, heap->eeprom_saved.size() == Ee::SIZE ? heap->eeprom_saved.data() : ee->raw, Ee::SIZE);
+            for (const auto& [off, v] : heap->saved_settings) Ee::put32(image + Ee::USER + off, v);
+            if (heap->eeprom_user_saved) Ee::put32(image + Ee::USER, Ee::checksum(image + Ee::USER + 4, 0x5C));
+            memcpy(user, image + Ee::USER, sizeof(user));
+        } else {
+            memcpy(image + Ee::USER, user, sizeof(user));
+            memcpy(image + Ee::SERIAL, "000000000000", 12);
+            const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+            memcpy(image + Ee::MAC, mac, 6);
+            memcpy(image + Ee::VIDEO_STANDARD, &heap->av_region, 4);
+            memcpy(image + Ee::GAME_REGION, &game_region, 4);
+            Ee::refresh_checksums(image);
+            memcpy(user, image + Ee::USER, sizeof(user));   // with its checksum
+        }
+
+        // As measured on the retail kernel under LLE: an unknown index is
+        // STATUS_OBJECT_NAME_NOT_FOUND; a user or factory value (0x1FF the
+        // factory section) whose section checksum does not match is
+        // STATUS_DEVICE_DATA_ERROR (not the game region, the security
+        // section or the whole EEPROM); a short buffer
+        // STATUS_BUFFER_TOO_SMALL; no failure writes anything.  On success
+        // the rest of the buffer is zeroed.
         uint8_t data[0x100] = {};
         uint32_t size = 4, type = X_REG_DWORD;
         uint32_t status = 0;
+        int section = 0;                            // 1 user, 2 factory: checksum checked
         if (value_index < 0x13) {
             memcpy(data, user + HLE_USER_SETTING_OFF[value_index], 4);
             if (value_index == 1 || value_index == 4) type = X_REG_BINARY;
+            section = 1;
         } else if (value_index == 0xFF) {
             memcpy(data, user, sizeof(user));
             size = sizeof(user);
             type = X_REG_BINARY;
+            section = 1;
         } else if (value_index == 0x100) {          // serial number
-            memcpy(data, ee ? (const char*)ee->serial() : "000000000000", 12); size = 12; type = X_REG_BINARY;
+            memcpy(data, image + Ee::SERIAL, 12); size = 12; type = X_REG_BINARY; section = 2;
         } else if (value_index == 0x101) {          // Ethernet address
-            const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-            memcpy(data, ee ? ee->mac() : mac, 6); size = 6; type = X_REG_BINARY;
+            memcpy(data, image + Ee::MAC, 6); size = 6; type = X_REG_BINARY; section = 2;
         } else if (value_index == 0x102) {          // online key
-            if (ee) memcpy(data, ee->online_key(), 16);
-            size = 16; type = X_REG_BINARY;
+            memcpy(data, image + Ee::ONLINE_KEY, 16);
+            size = 16; type = X_REG_BINARY; section = 2;
         } else if (value_index == 0x103) {          // AV region: the video standard in effect
-            uint32_t v = heap->av_region; memcpy(data, &v, 4);
+            memcpy(data, heap->eeprom_saved.empty() ? (const uint8_t*)&heap->av_region : image + Ee::VIDEO_STANDARD, 4);
+            section = 2;
         } else if (value_index == 0x104) {          // game region
             memcpy(data, &game_region, 4);
-        } else if (value_index == 0xFFFF) {          // XC_MAX_ALL: the whole 256-byte EEPROM
-            if (ee) {
-                memcpy(data, ee->raw, systems::xbox::XboxEeprom::SIZE);
-                if (!heap->saved_settings.empty()) {            // with the settings saved since
-                    memcpy(data + systems::xbox::XboxEeprom::USER, user, sizeof(user));
-                    const uint32_t uchk = systems::xbox::XboxEeprom::checksum(data + systems::xbox::XboxEeprom::USER + 4, 0x5C);
-                    memcpy(data + systems::xbox::XboxEeprom::USER, &uchk, 4);
-                }
-            } else {
-                // Synthesise a coherent image from the same defaults used above,
-                // with valid factory and user checksums (nxdk reads the whole
-                // EEPROM via XC_MAX_ALL during start-up and asserts on failure).
-                memcpy(data + systems::xbox::XboxEeprom::USER, user, sizeof(user));   // user section
-                memcpy(data + systems::xbox::XboxEeprom::SERIAL, "000000000000", 12);
-                const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-                memcpy(data + systems::xbox::XboxEeprom::MAC, mac, 6);
-                uint32_t vstd = heap->av_region;     // AV region
-                memcpy(data + systems::xbox::XboxEeprom::VIDEO_STANDARD, &vstd, 4);
-                memcpy(data + systems::xbox::XboxEeprom::GAME_REGION, &game_region, 4);   // game region
-                uint32_t fchk = systems::xbox::XboxEeprom::checksum(data + systems::xbox::XboxEeprom::SERIAL, 0x2C);
-                memcpy(data + systems::xbox::XboxEeprom::FACTORY_CHECKSUM, &fchk, 4);
-                uint32_t uchk = systems::xbox::XboxEeprom::checksum(data + systems::xbox::XboxEeprom::USER + 4, 0x5C);
-                memcpy(data + systems::xbox::XboxEeprom::USER, &uchk, 4);
-            }
-            size = systems::xbox::XboxEeprom::SIZE;
+        } else if (value_index == 0x1FF || value_index == 0xFFFE) {   // factory / security section as stored
+            memcpy(data, image + (value_index == 0x1FF ? Ee::FACTORY_CHECKSUM : 0), 0x30);
+            size = 0x30; type = X_REG_BINARY; section = value_index == 0x1FF ? 2 : 0;
+        } else if (value_index == 0xFFFF) {         // XC_MAX_ALL: the whole 256-byte EEPROM
+            memcpy(data, image, Ee::SIZE);
+            size = Ee::SIZE;
             type = X_REG_BINARY;
         } else {
-            status = 0xC000000Du;                   // STATUS_INVALID_PARAMETER
+            status = 0xC0000034u;                   // STATUS_OBJECT_NAME_NOT_FOUND
         }
+        auto section_ok = [&](uint32_t at, uint32_t len) {
+            uint32_t stored;
+            memcpy(&stored, image + at, 4);
+            return stored == Ee::checksum(image + at + 4, len - 4);
+        };
+        if (status == 0 && value_len < size) status = 0xC0000023u;   // STATUS_BUFFER_TOO_SMALL
+        else if (status == 0 && ((section == 1 && !section_ok(Ee::USER, 0x60)) ||
+                                 (section == 2 && !section_ok(Ee::FACTORY_CHECKSUM, 0x30))))
+            status = 0xC000009Cu;                   // STATUS_DEVICE_DATA_ERROR
         if (status == 0) {
             gwrite(exec, type_ptr, &type, 4);
             gwrite(exec, result_ptr, &size, 4);
-            if (value_len < size) status = 0xC0000023u;   // STATUS_BUFFER_TOO_SMALL
-            else if (gok(exec, value_ptr, size)) gwrite(exec, value_ptr, data, size);
+            GuestMem gm = guest_mem(exec);
+            if (gm.ok(value_ptr, value_len)) gm.zero(value_ptr, value_len);
+            if (gok(exec, value_ptr, size)) gwrite(exec, value_ptr, data, size);
         }
         uint32_t first = 0;
         if (value_index != 0x102) memcpy(&first, data, 4);   // the online key stays out of logs
@@ -6994,22 +7025,44 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
 
     case ORD_ExSaveNonVolatileSetting: {
-        // NTSTATUS ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, PVOID Value, ULONG Length):
-        // a user setting (index < 0x13, 4 bytes) or the whole user section
-        // (XC_MAX_OS 0xFF, 0x60 bytes) goes into the EEPROM's user section
-        // (hle_save_user_setting); the factory settings the query knows are
-        // accepted, not stored; any other index is refused (Xbox kernel test
-        // suite; the console's exact status is not measured:
-        // STATUS_INVALID_PARAMETER, as the query answers).
+        // NTSTATUS ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, PVOID Value, ULONG Length),
+        // as measured on the retail kernel under LLE: a user setting (index
+        // < 0x13, 4 bytes at most) or the user section (XC_MAX_OS 0xFF,
+        // 0x60 bytes at most, its checksum word recomputed) is stored
+        // zero-padded (hle_save_user_setting); the whole EEPROM (XC_MAX_ALL
+        // 0xFFFF, exactly 256 bytes) as given, for the queries and into the
+        // SMBus EEPROM, its user section as saved settings (a relaunch keeps
+        // only those).  Longer values are
+        // STATUS_INVALID_PARAMETER, the type is not checked; factory
+        // settings, the security section and unknown indices are
+        // STATUS_OBJECT_NAME_NOT_FOUND.
         const uint32_t index = stack_arg(exec, 0), value = stack_arg(exec, 2), length = stack_arg(exec, 3);
-        const bool known = index < 0x13 || index == 0xFF || (index >= 0x100 && index <= 0x104);
         GuestMem mem = guest_mem(exec);
-        if (index < 0x13 && mem.ok(value, 4) && length >= 4) {
-            hle_save_user_setting(*heap, HLE_USER_SETTING_OFF[index], mem.rd32(value));
-        } else if (index == 0xFF && mem.ok(value, 0x60) && length >= 0x60) {
-            for (uint32_t off = 4; off < 0x60; off += 4) hle_save_user_setting(*heap, off, mem.rd32(value + off));
+        auto get_le32 = [](const uint8_t* p) { uint32_t x; memcpy(&x, p, 4); return x; };
+        uint32_t status = 0;
+        if (index < 0x13 || index == 0xFF) {
+            const uint32_t field = index == 0xFF ? 0x60 : 4;
+            uint8_t v[0x60] = {};
+            if (length > field) status = 0xC000000Du;                          // STATUS_INVALID_PARAMETER
+            else if (length && !mem.read(value, v, length)) status = 0xC0000005u;   // STATUS_ACCESS_VIOLATION
+            else if (index == 0xFF)
+                for (uint32_t off = 4; off < 0x60; off += 4) hle_save_user_setting(*heap, off, get_le32(v + off));
+            else hle_save_user_setting(*heap, HLE_USER_SETTING_OFF[index], get_le32(v));
+        } else if (index == 0xFFFF) {
+            constexpr uint32_t SIZE = systems::xbox::XboxEeprom::SIZE, USER = systems::xbox::XboxEeprom::USER;
+            uint8_t image[SIZE];
+            if (length != SIZE) status = 0xC000000Du;
+            else if (!mem.read(value, image, SIZE)) status = 0xC0000005u;
+            else {
+                for (uint32_t off = 4; off < 0x60; off += 4) heap->saved_settings[off] = get_le32(image + USER + off);
+                heap->eeprom_saved.assign(image, image + SIZE);
+                heap->eeprom_user_saved = false;
+                if (heap->smbus_ptr) memcpy(heap->smbus_ptr->eeprom.data, image, SIZE);
+            }
+        } else {
+            status = 0xC0000034u;                                               // STATUS_OBJECT_NAME_NOT_FOUND
         }
-        exec.ctx.gp[GP_EAX] = known ? 0u : 0xC000000Du;
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 4);
         return true;
     }
