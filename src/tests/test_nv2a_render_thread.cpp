@@ -104,22 +104,28 @@ void test_worker() {
     {   // wake_service: the service runs on the worker, idle or between jobs
         Nv2aRenderWorker w;
         WorkerLog log;
-        log.delay_us = 300;
         static std::atomic<int> served{0};
         static std::atomic<size_t> jobs_at_service{0};
+        static std::atomic<bool> gate{false};   // job 3 runs until the wake is posted
         static WorkerLog* lp = nullptr;
         lp = &log;
         w.set_service([](void*) { jobs_at_service = lp->order.size(); ++served; });
-        w.start(worker_job, &log);
+        w.start([](void* u, void* job) {
+            if (*static_cast<int*>(job) == 2)
+                while (!gate.load()) std::this_thread::yield();
+            worker_job(u, job);
+        }, &log);
         w.wake_service();
-        for (int i = 0; i < 200 && served.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // Bounded by condition, not by a time budget: 10 s only guards a hang.
+        for (int i = 0; i < 10000 && served.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         check(served.load() == 1, "worker: an idle worker serves a wake at once");
         for (int i = 0; i < 10; ++i) w.post(&ids[i]);
         w.wait(2);
-        w.wake_service();
-        w.wait_idle();
-        for (int i = 0; i < 200 && served.load() < 2; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        check(served.load() == 2 && jobs_at_service.load() < 10, "worker: a wake is served between jobs, before the queue ends");
+        w.wake_service();   // jobs 1-2 are done; job 3 cannot end before the gate opens
+        gate = true;
+        w.wait_idle();      // the service ran before job 4, so it is counted here
+        check(served.load() == 2 && (jobs_at_service.load() == 2 || jobs_at_service.load() == 3),
+              "worker: a wake is served between jobs, before the queue ends");
         w.stop();
     }
 }
