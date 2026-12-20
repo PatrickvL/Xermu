@@ -276,6 +276,14 @@ void evict(const fs::path& dir, uint64_t need) {
     g_used = total + need;
 }
 
+// A member decoded in passing, not asked for, fits in the cache: under its
+// limit, and leaving twice the free-disk floor (the rest is for members asked for).
+bool prefetch_fits(uint64_t size) {
+    const uint64_t room = disk_room(vfs::u8path(vfs::cache_dir()));
+    std::lock_guard<std::mutex> lock(g_cache_m);
+    return g_used + size <= vfs::cache_limit() && size <= room && room - size >= KEEP_FREE;
+}
+
 } // namespace
 
 uint64_t cache_capacity() {
@@ -323,9 +331,11 @@ struct Slot {
 
 // One background thread per archive decodes the members asked for into the
 // cache, in archive order (one pass serves them all, as solid archives
-// need).  Members of 64 MiB or less in the folders of the members asked for
-// are decoded too when passed, so a game folder's files come from a single
-// pass (and the rest of a large archive is left alone).
+// need).  Members in the folders of the members asked for are decoded too
+// when passed, those of 64 MiB or less always, larger ones when they fit in
+// the cache (prefetch_fits), so a game folder's files come from a single
+// pass (a larger one read out of order no longer starts the pass over), and
+// the rest of a large archive is left alone.
 class Extractor {
 public:
     explicit Extractor(Archive& a) : a_(a) {}
@@ -452,7 +462,7 @@ private:
                         if (!it->second->complete && !it->second->failed) s = it->second;
                     } else if (idx < (int)a_.members_.size()) {
                         const Member& m = member_at(idx);
-                        if (m.index == idx && !m.dir && !m.encrypted && m.size <= PREFETCH_MAX && in_folders(m.name)) {
+                        if (m.index == idx && !m.dir && !m.encrypted && in_folders(m.name) && (m.size <= PREFETCH_MAX || prefetch_fits(m.size))) {
                             std::string e2;
                             s = make_slot(m, e2);
                             if (s) { slots_[idx] = s; if (s->complete) s.reset(); }

@@ -568,6 +568,26 @@ int main() {
         vfs::set_cache_limit(limit);
     }
 
+    std::printf("a large member decoded in passing\n");
+    {
+        // One over 64 MiB in the folder of a member asked for is kept too
+        // when it fits in the cache: a later read of it starts no new pass.
+        std::string err;
+        const auto oks = [&] {
+            size_t n = 0;
+            for (const auto& e : fs::directory_iterator(dir / "cache")) n += e.path().extension() == ".ok";
+            return n;
+        };
+        const std::vector<uint8_t> big(65u << 20, 0x5a);
+        const fs::path lg = dir / "large.7z";
+        check(write_archive(lg, Kind::SevenZip, Members().add("D/big.bin", big).add("D/z.bin", data(4096, 12)).v),
+              "a 7z with a 65 MiB member first");
+        const size_t before = oks();
+        check(same_all(vfs::open(str(lg) + "!/D/z.bin", err), data(4096, 12)) && oks() == before + 2,
+              "the member asked for and the large one passed are both kept");
+        check(same_all(vfs::open(str(lg) + "!/D/big.bin", err), big), "and the large one reads from there");
+    }
+
     std::printf("the title library\n");
     {
         const fs::path lib = dir / "library";
