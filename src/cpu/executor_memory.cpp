@@ -24,26 +24,26 @@
 template <class Fn>
 static void for_each_view(const Executor& exec, uint32_t lo, uint32_t len, Fn fn) {
     const platform::AliasedWindow& w = exec.fastmem_window;
-    if (!w.base) { fn(exec.ram + lo, len); return; }
+    if (!w.base) { fn(exec.ram + lo, len, -1); return; }
     const uint64_t hi = uint64_t(lo) + len;
     for (int i = 0; i < w.range_count; ++i) {
         const platform::WindowRange& r = w.ranges[i];
         if (!r.view) continue;
         const uint64_t a = std::max<uint64_t>(lo, r.backing_offset);
         const uint64_t b = std::min<uint64_t>(hi, r.backing_offset + r.length);
-        if (a < b) fn(static_cast<uint8_t*>(w.base) + r.offset + (a - r.backing_offset), size_t(b - a));
+        if (a < b) fn(static_cast<uint8_t*>(w.base) + r.offset + (a - r.backing_offset), size_t(b - a), i);
     }
-    if (exec.phys && exec.phys != exec.ram) fn(exec.phys + lo, len);
+    if (exec.phys && exec.phys != exec.ram) fn(exec.phys + lo, len, Executor::VIEW_PHYS);
     // HLE paged user memory: a VA per page.
     uint32_t va_first = 0, va_len = 0;
     for (uint32_t page = lo; page < hi; page += GUEST_PAGE_SIZE) {
         const uint32_t va = exec.user_host_view(page);
         if (va && va_len && va == va_first + va_len) { va_len += GUEST_PAGE_SIZE; continue; }
-        if (va_len) fn(static_cast<uint8_t*>(w.base) + va_first, va_len);
+        if (va_len) fn(static_cast<uint8_t*>(w.base) + va_first, va_len, -1);
         va_first = va;
         va_len   = va ? GUEST_PAGE_SIZE : 0;
     }
-    if (va_len) fn(static_cast<uint8_t*>(w.base) + va_first, va_len);
+    if (va_len) fn(static_cast<uint8_t*>(w.base) + va_first, va_len, -1);
 }
 
 uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
@@ -398,9 +398,10 @@ bool Executor::gpu_guard_just_lifted(uint32_t pa, bool write) {
     const uint32_t p = n << 12;
     if (write && ((is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p))) return false;
     // Only a guard takes all access, so once the lift is done the access
-    // runs (or, guarded again meanwhile, waits in gpu_guard_fault).
+    // runs (or, guarded again meanwhile, waits in gpu_guard_fault); not a
+    // store through a view a watch's lift left read-only (lift_view_locked).
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);   // (a lift in progress ends)
-    return true;
+    return !(write && ram_ro_views_[n]);
 }
 
 // Every guarded page `lift(guard)` accepts gets back the protection its
@@ -468,8 +469,42 @@ void Executor::guard_gpu_pending(uint32_t pa, uint32_t size) {
     flush();
 }
 
+void Executor::protect_host(uint8_t* p, size_t len, int mode) {
+#ifdef _WIN32
+    // VirtualProtect stays within one view (or allocation), and those
+    // are 64 KB granular: one call per 64 KB block at most.
+    while (len) {
+        const size_t chunk = std::min<size_t>(len, 0x10000 - (uintptr_t(p) & 0xFFFF));
+        if (mode == 2) platform::protect_pages_none(p, chunk);
+        else platform::protect_pages(p, chunk, mode == 1);
+        mprotect_calls.fetch_add(1, std::memory_order_relaxed);
+        mprotect_pages.fetch_add(chunk >> 12, std::memory_order_relaxed);
+        p   += chunk;
+        len -= chunk;
+    }
+#else
+    if (mode == 2) platform::protect_pages_none(p, len);
+    else platform::protect_pages(p, len, mode == 1);   // (adjacent mappings: one call is fine)
+    mprotect_calls.fetch_add(1, std::memory_order_relaxed);
+    mprotect_pages.fetch_add(len >> 12, std::memory_order_relaxed);
+#endif
+}
+
 void Executor::protect_views_run_raw(uint32_t first, uint32_t count, int mode) {
-    if (!count) return;
+    // Read-only again: the views a store left read-only (lift_view_locked)
+    // need no call; runs split where that set changes.
+    const uint32_t end = first + count;
+    auto ro = [&](uint32_t n) -> uint16_t { return mode == 0 && n < RAM_PAGES ? ram_ro_views_[n] : 0; };
+    for (uint32_t s = first; s < end;) {
+        const uint16_t skip = ro(s);
+        uint32_t e = s + 1;
+        while (e < end && ro(e) == skip) ++e;
+        protect_views_pages(s, e - s, mode, skip);
+        s = e;
+    }
+}
+
+void Executor::protect_views_pages(uint32_t first, uint32_t count, int mode, uint16_t skip) {
     const bool writable = mode == 1;
     const uint32_t end = first + count;
     // Protected again for any reason: no longer "lifted by a RAM watch".
@@ -477,28 +512,35 @@ void Executor::protect_views_run_raw(uint32_t first, uint32_t count, int mode) {
         for (uint32_t n = first; n < end && n < RAM_PAGES; ++n)
             if (ram_watched_[n].load(std::memory_order_relaxed) == RAM_LIFTED)
                 ram_watched_[n].store(0, std::memory_order_release);
-    for_each_view(*this, first << 12, count << 12, [this, writable, mode](uint8_t* p, size_t len) {
-#ifdef _WIN32
-        // VirtualProtect stays within one view (or allocation), and those
-        // are 64 KB granular: one call per 64 KB block at most.
-        while (len) {
-            const size_t chunk = std::min<size_t>(len, 0x10000 - (uintptr_t(p) & 0xFFFF));
-            if (mode == 2) platform::protect_pages_none(p, chunk);
-            else platform::protect_pages(p, chunk, writable);
-            mprotect_calls.fetch_add(1, std::memory_order_relaxed);
-            mprotect_pages.fetch_add(chunk >> 12, std::memory_order_relaxed);
-            p   += chunk;
-            len -= chunk;
-        }
-#else
-        if (mode == 2) platform::protect_pages_none(p, len);
-        else platform::protect_pages(p, len, writable);   // (adjacent mappings: one call is fine)
-        mprotect_calls.fetch_add(1, std::memory_order_relaxed);
-        mprotect_pages.fetch_add(len >> 12, std::memory_order_relaxed);
-#endif
+    if (first < RAM_PAGES) std::fill(ram_ro_views_ + first, ram_ro_views_ + std::min<uint32_t>(end, RAM_PAGES), uint16_t(0));
+    for_each_view(*this, first << 12, count << 12, [this, mode, skip](uint8_t* p, size_t len, int view) {
+        if (view < 0 || !(skip >> view & 1)) protect_host(p, len, mode);
     });
     if (mode != 2 && first < pa_ro_.size())
         vwin_protect_run(first, std::min<uint32_t>(end, uint32_t(pa_ro_.size())) - first, writable);
+}
+
+void Executor::lift_view_locked(uint32_t n, uint64_t host) {
+    // The views of page n that for_each_view protects one call each, and
+    // the one whose page `host` is in.
+    const platform::AliasedWindow& w = fastmem_window;
+    const uint64_t pa = uint64_t(n) << 12, at = host & ~uint64_t(GUEST_PAGE_SIZE - 1);
+    uint16_t views = 0;
+    int view = -1;
+    for (int i = 0; w.base && i < w.range_count; ++i) {
+        const platform::WindowRange& r = w.ranges[i];
+        if (!r.view || pa - r.backing_offset >= r.length) continue;
+        views |= uint16_t(1u << i);
+        if (uint64_t(uintptr_t(w.base)) + r.offset + (pa - r.backing_offset) == at) view = i;
+    }
+    if (w.base && phys && phys != ram) {
+        views |= uint16_t(1u << VIEW_PHYS);
+        if (uint64_t(uintptr_t(phys)) + pa == at) view = VIEW_PHYS;
+    }
+    const uint16_t ro = ram_ro_views_[n] ? ram_ro_views_[n] : uint16_t(views | RO_PARTIAL);
+    if (view < 0 || !(ro >> view & 1)) { protect_views(uint32_t(pa), true); return; }   // (all, as before)
+    protect_host(reinterpret_cast<uint8_t*>(uintptr_t(at)), GUEST_PAGE_SIZE, 1);
+    ram_ro_views_[n] = uint16_t(ro & ~(1u << view));
 }
 
 void Executor::set_code_page_writable(uint32_t page, bool writable) {
@@ -673,13 +715,18 @@ bool Executor::gpu_read_run_page(uint32_t n) const {
            !is_code_page(n << 12) && !watch_armed(n << 12);
 }
 
-bool Executor::ram_watch_written(uint32_t pa, bool* gpu_read, bool run) {
+bool Executor::ram_watch_written(uint32_t pa, bool* gpu_read, bool run, uint64_t host) {
     const uint32_t n = pa >> 12;
     if (n >= RAM_PAGES || ram_watched_[n].load(std::memory_order_acquire) == 0) return false;   // (no lock)
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     // Lifted by another store meanwhile: that one made it writable (unless
     // code or a write watch keep it protected, which the caller handles).
+    // Lifted through other views only: this one too.
     const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
+    if (state == RAM_LIFTED && ram_ro_views_[n]) {
+        lift_view_locked(n, host);
+        return true;
+    }
     if (state != RAM_WATCHED) return state != 0;   // lifted, or held open for a host write
     ram_watch_faults.fetch_add(1, std::memory_order_relaxed);
     const bool lift = !is_code_page(n << 12) && !watch_armed(n << 12);
@@ -706,7 +753,7 @@ bool Executor::ram_watch_written(uint32_t pa, bool* gpu_read, bool run) {
     // LIFTED only while this mechanism keeps the page writable: a later
     // fault on it for another reason is not resumed blindly.
     ram_watched_[n].store(lift ? RAM_LIFTED : 0, std::memory_order_release);
-    if (lift) protect_views(n << 12, true);
+    if (lift) lift_view_locked(n, host);
     return true;
 }
 

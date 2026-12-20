@@ -596,7 +596,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         // A host cache's RAM watch (watch_ram_writes): note the store and
         // lift it; then as below.
         bool gpu_read_lift = false;
-        const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa, &gpu_read_lift, run_lift);
+        const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa, &gpu_read_lift, run_lift,
+                                                                           vwin_store ? 0 : fault_addr);
         if (ram_watch)
             (gpu_read_lift && !flush_rerun ? exec->watch_fault_gpu_read : exec->watch_fault_other)
                 .fetch_add(1, std::memory_order_relaxed);

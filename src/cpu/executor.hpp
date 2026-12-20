@@ -656,6 +656,8 @@ struct Executor {
     // protect_views_run without the GPU write guards' exception: mode 0
     // read-only, 1 read-write, 2 no access.
     void protect_views_run_raw(uint32_t first, uint32_t count, int mode);
+    void protect_views_pages(uint32_t first, uint32_t count, int mode, uint16_t skip);   // (views in `skip`: none)
+    void protect_host(uint8_t* p, size_t len, int mode);   // one host range, counted
     // The soft TLB and the mapped pages together.
     void tlb_flush_all() { tlb.flush(); if (vwin_on()) vwin_flush_all(); }
     void tlb_flush_va(uint32_t va) { tlb.flush_va(va); if (vwin_on()) vwin_flush_va(va); }
@@ -986,7 +988,17 @@ struct Executor {
     // `run`: the store is JIT code's on the CPU thread and no GPU flush is
     // wanted (gpu_flush_wanted false now, so until the next kick): if the
     // page is one draws read, the adjacent watched ones are lifted with it.
-    bool ram_watch_written(uint32_t pa, bool* gpu_read = nullptr, bool run = false);
+    // `host`: the host address the store went to (0 unknown): only that
+    // view of the page is lifted (lift_view_locked).
+    bool ram_watch_written(uint32_t pa, bool* gpu_read = nullptr, bool run = false, uint64_t host = 0);
+    static constexpr int VIEW_PHYS = platform::MAX_WINDOW_RANGES;   // (for_each_view's view index)
+    // A store to `host` in watched page n: that view writable, the others
+    // read-only until a store through them (or the next protection change),
+    // noted in ram_ro_views_ (RO_PARTIAL: lifted so).  A host address in no
+    // view of the page (another mapping, or unknown): every view, as before.
+    void lift_view_locked(uint32_t n, uint64_t host);
+    static constexpr uint16_t RO_PARTIAL = 0x8000;
+    static_assert(VIEW_PHYS < 15, "view bits below RO_PARTIAL");
     bool gpu_read_run_page(uint32_t n) const;     // (lock held)
     void lift_gpu_read_page_locked(uint32_t n);
     std::atomic<uint64_t> ram_watch_faults{0};   // stores that lifted a watch
@@ -1179,6 +1191,7 @@ struct Executor {
     std::vector<uint32_t> ram_host_pages_;   // held open (under ram_watch_mutex_)
     std::atomic<uint32_t> ram_write_gen_[RAM_PAGES] = {};
     std::atomic<uint8_t>  ram_watched_[RAM_PAGES] = {};
+    uint16_t              ram_ro_views_[RAM_PAGES] = {};   // (lift_view_locked; under ram_watch_mutex_)
     // Every protection change of a RAM page (code pages, write watches,
     // these watches) runs under this lock; after pending_mutex_ when both.
     std::mutex            ram_watch_mutex_;

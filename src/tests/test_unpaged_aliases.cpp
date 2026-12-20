@@ -216,5 +216,46 @@ int main() {
         if (!ok) ++failures;
         exec->destroy();
     }
+    // A watched page (watch_ram_writes) that a store lifts: only the view
+    // the store went through (one protection call); a store through another
+    // view lifts that one, the page counted written once; watched again,
+    // the next store through any view is seen.
+    {
+        auto exec = make_test_executor();
+        exec->set_machine_options(true);
+        exec->unpaged_aliases = true;
+        exec->memory_mode = MemoryMode::fastmem;
+        if (!exec->init()) { std::printf("init (view lift) failed\n"); return 1; }
+        exec->ctx.gp[GP_ESP] = 0x80000;
+        const uint8_t c1[] = { 0xC7, 0x05, 0x10, 0x40, 0x02, 0x80, 0x11, 0x11, 0x11, 0x11, 0xF4 };   // mov dword [0x80024010], 0x11111111
+        const uint8_t c2[] = {
+            0xC7, 0x05, 0x20, 0x40, 0x02, 0x00, 0x22, 0x22, 0x22, 0x22,   // mov dword [0x00024020], 0x22222222
+            0xC7, 0x05, 0x30, 0x40, 0x02, 0xF0, 0x33, 0x33, 0x33, 0x33,   // mov dword [0xF0024030], 0x33333333
+            0xF4,
+        };
+        exec->load_guest(0x1000, c1, sizeof c1);
+        exec->load_guest(0x2000, c2, sizeof c2);
+        exec->run(0x1000, 1000);   // (translated and its code protected first)
+        exec->run(0x2000, 1000);
+        exec->watch_ram_writes(0x24000, 0x1000);
+        const uint32_t g0 = exec->ram_write_gen(0x24000);
+        const uint64_t m0 = exec->mprotect_calls.load();
+        exec->run(0x1000, 1000);
+        bool ok = exec->mprotect_calls.load() - m0 == 1 && exec->ram_write_gen(0x24000) == g0 + 1 &&
+                  !exec->ram_write_watched(0x24000);
+        exec->run(0x2000, 1000);
+        uint32_t v[3] = {};
+        memcpy(&v[0], exec->ram + 0x24010, 4);
+        memcpy(&v[1], exec->ram + 0x24020, 4);
+        memcpy(&v[2], exec->ram + 0x24030, 4);
+        ok = ok && exec->ram_write_gen(0x24000) == g0 + 1 && v[0] == 0x11111111u && v[1] == 0x22222222u && v[2] == 0x33333333u;
+        exec->watch_ram_writes(0x24000, 0x1000);
+        ok = ok && exec->ram_write_watched(0x24000);
+        exec->run(0x2000, 1000);
+        ok = ok && exec->ram_write_gen(0x24000) == g0 + 2;
+        std::printf("  fastmem   view lift %s\n", ok ? "ok" : "FAIL");
+        if (!ok) ++failures;
+        exec->destroy();
+    }
     return failures ? 1 : 0;
 }
