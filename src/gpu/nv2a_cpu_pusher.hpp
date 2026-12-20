@@ -88,6 +88,9 @@ struct Nv2aCpuPusher {
     bool trap_fill = false;
     bool carry_busy = false;
     bool carry_resolve_all = false;
+    // 2D copies and SRCCOPY blits a row at a time where that gives the pixel
+    // loop's bytes (off: the loop always; test_nv2a_m2mf compares the two).
+    bool row_copies = true;
     // A texture's RAM extent from its format (pushbuf_parse.glsl
     // tex_extent(); the renderer's XERMU_TEX_EXTENT, default on).  Off: the
     // old bound, which counts a swizzled texture's stale linear rectangle.

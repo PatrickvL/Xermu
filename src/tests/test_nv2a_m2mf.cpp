@@ -67,11 +67,12 @@ struct Rig {
         get = c->dma_get;
     }
     // BUFFER_NOTIFY of `len` bytes x `count` lines.
-    void copy(uint32_t format, uint32_t len, uint32_t count, uint32_t pitch_in, uint32_t pitch_out, bool notifier = false) {
+    void copy(uint32_t format, uint32_t len, uint32_t count, uint32_t pitch_in, uint32_t pitch_out, bool notifier = false,
+              uint32_t off_in = 0, uint32_t off_out = 0) {
         m(0x0000, 0x39);
         if (notifier) m(0x0180, 0x53);
         m(0x0184, 0x51); m(0x0188, 0x52);
-        m(0x030C, 0); m(0x0310, 0);
+        m(0x030C, off_in); m(0x0310, off_out);
         m(0x0314, pitch_in); m(0x0318, pitch_out);
         m(0x031C, len); m(0x0320, count);
         m(0x0324, format); m(0x0328, 0);
@@ -100,9 +101,36 @@ void strided(uint32_t sin, uint32_t sout, uint32_t len, uint32_t lines, uint32_t
     snprintf(what, sizeof what, "M2MF FORMAT 0x%04X, %u x %u bytes", sin | (sout << 8), len, lines);
     check(ok, what);
 }
+
+// Plain copies a row at a time (Nv2aCpuPusher::row_copies) leave the RAM the
+// pixel loop leaves: aligned and unaligned offsets, lengths and pitches,
+// lines apart, abutting and overlapping.
+void rows_as_pixels() {
+    uint32_t seed = 12345, bad = 0, n = 0;
+    const auto rnd = [&seed](uint32_t m) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % m; };
+    for (uint32_t k = 0; k < 400; ++k) {
+        const uint32_t len = 1 + rnd(k % 3 ? 64 : 300), count = 1 + rnd(6);
+        const uint32_t unit = k % 2 ? 4 : 1;   // (multiples of 4: the dword copy)
+        const uint32_t l = k % 2 ? (len + 3) & ~3u : len;
+        const uint32_t pin = (l + rnd(40)) / unit * unit, pout = k % 7 == 0 ? rnd(l + 1) / unit * unit : (l + rnd(40)) / unit * unit;
+        const uint32_t oin = rnd(64) * unit, oout = k % 5 == 0 ? SRC - DST + oin + rnd(l) : rnd(64) * unit;   // (every fifth: onto the source)
+        Rig a, b;
+        b.parser.row_copies = false;
+        for (Rig* r : { &a, &b }) {
+            for (uint32_t i = 0; i < 0x20000; ++i) r->ram[SRC + i] = uint8_t(i * 7 + (i >> 8) + k);
+            r->copy(0x0101, l, count, pin, pout, false, oin, oout);
+            r->run();
+        }
+        ++n;
+        if (memcmp(a.ram.data(), b.ram.data(), RAM) != 0) ++bad;
+    }
+    std::printf("row copies: %u random plain copies, %u differ from the pixel loop\n", n, bad);
+    check(bad == 0, "row copies as the pixel loop");
+}
 }  // namespace
 
 int main() {
+    rows_as_pixels();
     strided(1, 1, 16, 4, 16, 24);        // 0x0101 plain
     strided(1, 2, 16, 1, 16, 32);        // 0x0201
     strided(1, 2, 8, 2, 16, 32);

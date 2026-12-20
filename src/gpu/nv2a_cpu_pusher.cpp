@@ -234,6 +234,50 @@ struct Parser {
         }
     };
     struct Ram { RamData d; } ram;
+    // A queued 2D copy or SRCCOPY blit a row at a time, where two_d_run()'s
+    // pixel loop gives the same bytes: aligned pixels in rows that do not
+    // wrap at the RAM's end (the caller: no overlap, no tile limit).
+    // and_ / or_: the bits the format clears and sets in each pixel.  The
+    // hazard waits are the pixel loop's, a page at a time.  False: not such
+    // an operation, nothing done.
+    bool cpp_row_copies = true;
+    bool cpp_copy_rows(uint src, uint dst, uint sp, uint dp, uint w, uint h, uint tail, uint bpp, uint and_, uint or_) {
+        const RamData& r = ram.d;
+        const uint64_t size = (uint64_t(r.mask) + 1u) * 4u;
+        const uint amask = uint(size - 1u), rows = h + (tail ? 1u : 0u);
+        if (!cpp_row_copies || (bpp != 1u && bpp != 2u && bpp != 4u)) return false;
+        for (uint y = 0; y < rows; ++y) {
+            const uint n = (y < h ? w : tail) * bpp, sa = (src + y * sp) & amask, da = (dst + y * dp) & amask;
+            if (((sa | da) & (bpp - 1u)) != 0u || uint64_t(sa) + n > size || uint64_t(da) + n > size) return false;
+        }
+        const auto wait = [&r](const uint8_t* pages, uint a, uint n, bool write) {
+            for (uint pg = a >> 12; pg <= (a + n - 1u) >> 12; ++pg)
+                if (r.hz->active && ((pages[pg >> 3] >> (pg & 7u)) & 1u) != 0u) hazard_drain(r.hz, write);
+        };
+        auto* ram8 = reinterpret_cast<uint8_t*>(r.d);
+        auto* copy8 = reinterpret_cast<uint8_t*>(r.copy);
+        for (uint y = 0; y < rows; ++y) {
+            const uint n = (y < h ? w : tail) * bpp, sa = (src + y * sp) & amask, da = (dst + y * dp) & amask;
+            if (!n) continue;
+            if (r.hz->active) {
+                wait(r.hz->pages, sa, n, false);
+                if (bpp != 4u) wait(r.hz->pages, da, n, false);   // (a narrow pixel's dword is read first)
+                wait(r.hz->read_pages, da, n, true);
+            }
+            if (and_ == 0xFFFFFFFFu && or_ == 0u) {
+                std::memcpy(ram8 + da, ram8 + sa, n);
+            } else {
+                for (uint i = 0; i < n; i += bpp) {
+                    uint v = 0;
+                    std::memcpy(&v, ram8 + sa + i, bpp);
+                    v = (v & and_) | or_;
+                    std::memcpy(ram8 + da + i, &v, bpp);
+                }
+            }
+            if (copy8) std::memcpy(copy8 + da, ram8 + da, n);
+        }
+        return true;
+    }
     uint frame_id = 0u;   // (the push constant)
     // The evaluator's working set (pushbuf_parse.glsl EV_*): host memory
     // only, Nv2aCpuPusher::eval_scratch.
@@ -393,6 +437,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->cpp_trap_fill = trap_fill;
         p->cpp_carry_busy = carry_busy;
         p->cpp_carry_resolve_all = carry_resolve_all;
+        p->cpp_row_copies = row_copies;
         p->TEX_EXTENT_BY_FORMAT = tex_extent_by_format;
         p->PROGRAM_SAME = program_same;
         p->main();

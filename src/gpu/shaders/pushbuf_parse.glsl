@@ -927,6 +927,13 @@ void two_d_run(uint lane) { PROF_ZONE(PC_2D);
     // reads every source pixel before it is overwritten (as memmove).
     bool serial = c.y != 0u;
     if (serial && lane != 0u) return;
+#ifdef NV2A_CPP
+    // (C++: plain copies and SRCCOPY blits a row at a time, Parser::cpp_copy_rows.)
+    if (!serial && s_op2d_limit == 0xFFFFFFFFu && (kind == OP2D_COPY || (kind == OP2D_BLIT && op == 3u)) &&
+        cpp_copy_rows(a.x, a.y, a.z, a.w, w, h, c.z, bpp, fmt == 2u ? 0x7FFFu : fmt == 6u ? 0x00FFFFFFu : 0xFFFFFFFFu,
+                      fmt == 3u ? 0x8000u : fmt == 7u ? 0xFF000000u : 0u))
+        return;
+#endif
     bool back = serial && a.y > a.x;
     uint step = serial ? 1u : PARSE_LANES;
     [[dont_unroll]] for (uint k = serial ? 0u : lane; k < n; k += step) {
