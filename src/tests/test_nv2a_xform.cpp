@@ -229,7 +229,7 @@ int main() {
         for (const Run& r : runs) {
             bool ok = true;
             for (uint k = 0; ok && k < r.count; k++) {
-                ok = x.vstate_has(r.method + k * r.step) && x.vs_reg(r.method, k * r.step / 4u) == x.vs_read(r.method + k * r.step);
+                ok = x.vstate_tracks(r.method + k * r.step) && x.vs_reg(r.method, k * r.step / 4u) == x.vs_read(r.method + k * r.step);
                 if (r.step != 4u) continue;
                 auto bits = [](float f) { return floatBitsToUint(f); };
                 if (k + 3u <= r.count) {

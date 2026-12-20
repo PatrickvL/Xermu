@@ -2,7 +2,7 @@
 // nv2a_method_code.glsl, NV_METHOD_CODE) against the rules they come from:
 // which Kelvin methods process_method() / kelvin_method() / ends_batch() /
 // method_done() treat as more than a register write (the general path),
-// which registers are versioned (nv2a_common.glsl vstate_has()), the named
+// whose change makes a vertex state version (nv2a_common.glsl vstate_tracks()), the named
 // attribute methods' dwords (NAMED_ATTRIBUTE) and the two methods whose value
 // the fast path checks.  `--print` prints the table from the rules.
 #include <cstdint>
@@ -91,7 +91,7 @@ struct Codes {
     uint gen_code(uint m) {
         const uint a = named_attribute(m);
         if (a < MC_ATTRS) return a;
-        const bool versioned = vstate_has(m);
+        const bool versioned = vstate_tracks(m);
         if (general(m)) return versioned ? MC_GENERAL_VERSIONED : MC_GENERAL;
         if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
         if (m == NV097_SET_DEPTH_FUNC) return MC_DEPTH_FUNC;
@@ -140,7 +140,7 @@ int main(int argc, char** argv) {
         check((t >= Codes::MC_FAST) == !c.general(m) && (t < Codes::MC_ATTRS) == (Codes::named_attribute(m) < Codes::MC_ATTRS),
               "general / fast / attribute range", m);
         if (t >= Codes::MC_FAST || t == Codes::MC_GENERAL_VERSIONED || t == Codes::MC_GENERAL)
-            check((t >= Codes::MC_VERSIONED || t == Codes::MC_GENERAL_VERSIONED) == c.vstate_has(m), "versioned", m);
+            check((t >= Codes::MC_VERSIONED || t == Codes::MC_GENERAL_VERSIONED) == c.vstate_tracks(m), "versioned", m);
     }
     // The attribute codes are the attribute indexes, each used.
     for (uint i = 0u; i < Codes::MC_ATTRS; ++i) check(used[i] != 0u && Codes::named_attribute(Codes::NAMED_ATTRIBUTE[i].x) == i, "attribute code unused", i);

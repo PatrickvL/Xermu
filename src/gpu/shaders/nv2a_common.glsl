@@ -276,6 +276,18 @@ bool vstate_has(uint method) {
            (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW) ||
            (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F);
 }
+// Whether a write that changes a method register makes a new version: the
+// versioned registers but those the draw's own record holds (alpha test,
+// blend, depth, stencil, colour mask, cull face: DRAW_COPY in
+// pushbuf_parse.glsl), which the shaders read there.  (Their dwords in a
+// version are whatever the registers held when it was made.)
+bool vstate_tracks(uint method) {
+    return vstate_has(method) &&
+           !((method >= NV097_SET_ALPHA_TEST_ENABLE && method <= NV097_SET_DEPTH_TEST_ENABLE) ||
+             method == NV097_SET_STENCIL_TEST_ENABLE ||
+             (method >= NV097_SET_ALPHA_FUNC && method <= NV097_SET_STENCIL_OP_ZPASS) ||
+             method == NV097_SET_CULL_FACE || method == NV097_SET_FRONT_FACE);
+}
 // A versioned method register's dword from its version's vstate_base().
 uint vstate_index(uint method) { return method >> 2; }
 CONST uint VSTATE_CUR_ATTR    = NV097_SET_TRANSFORM_PROGRAM / 4u;   // (as a vstate_index(): 16 x vec4)
@@ -392,7 +404,7 @@ void select_vstate(uint draw) {
     g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
 }
 uint vs_read(uint method) {
-    return vstate_has(method) ? gpu.data[g_vstate_regs + vstate_index(method)] : pg_read(method);
+    return vstate_tracks(method) ? gpu.data[g_vstate_regs + vstate_index(method)] : pg_read(method);
 }
 // Word n after a method the vertex state holds (the register of method
 // + 4 * n: a matrix's elements, a per-stage array's entries), without
