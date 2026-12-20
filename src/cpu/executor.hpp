@@ -1395,6 +1395,7 @@ struct Executor {
     void try_link_trace(Trace* t);
     // True when it patched the slot.
     bool link_slot_to(uint8_t* slot, Trace* to);
+    void arm_inline_cache(uint8_t* slot, uint32_t eip);
     // Exits that link_slot_to declined, with the trace they led to: a loop
     // of traces that never link (a backward edge without a budget check)
     // returns through the run loop on every iteration, and finding the

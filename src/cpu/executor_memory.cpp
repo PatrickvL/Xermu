@@ -93,11 +93,7 @@ void Executor::invalidate_code_page(uint32_t pa) {
             // (a store into its own page) and must not jump on.
             for (int j = 0; j < t->num_links; ++j) {
                 auto& lk = t->links[j];
-                if (lk.linked) {
-                    int32_t zero = 0;
-                    memcpy(lk.jmp_rel32, &zero, 4);
-                    lk.linked = false;
-                }
+                if (lk.linked) lk.unlink();
             }
             t->valid = false;
             gone.push_back(t->guest_eip);
@@ -216,11 +212,7 @@ bool Executor::code_overlaps(uint32_t pa, uint32_t len) const {
 void Executor::drop_trace_links(Trace* t) {
     for (int j = 0; j < t->num_links; ++j) {
         auto& lk = t->links[j];
-        if (lk.linked) {
-            int32_t zero = 0;
-            memcpy(lk.jmp_rel32, &zero, 4);
-            lk.linked = false;
-        }
+        if (lk.linked) lk.unlink();
     }
     t->valid = false;
 }

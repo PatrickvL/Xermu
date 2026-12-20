@@ -608,11 +608,7 @@ void Executor::unlink_all() {
         Trace& t = arena.pool[i];
         for (int j = 0; j < t.num_links; ++j) {
             auto& lk = t.links[j];
-            if (lk.linked) {
-                int32_t zero = 0;
-                memcpy(lk.jmp_rel32, &zero, 4);
-                lk.linked = false;
-            }
+            if (lk.linked) lk.unlink();
         }
     }
 }
@@ -680,7 +676,7 @@ void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
 void Executor::try_link_trace(Trace* t) {
     for (int i = 0; i < t->num_links; ++i) {
         auto& lk = t->links[i];
-        if (lk.linked) continue;
+        if (lk.linked || lk.ic) continue;   // (an inline cache links at its first exit)
 
         // Backward edges (loops) may only be linked through a budget-checked
         // slot, which still returns to the run loop after ctx.link_budget
@@ -731,7 +727,7 @@ bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
         if (lk.jmp_rel32 != slot) continue;
-        if (lk.linked || lk.target_eip != to->guest_eip) return false;
+        if (lk.linked || lk.ic || lk.target_eip != to->guest_eip) return false;
         if (lk.target_eip <= from->guest_eip && !lk.budgeted) return false;
         if (is_hooked(lk.target_eip)) return false;
         Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
@@ -740,6 +736,34 @@ bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
         return true;
     }
     return false;
+}
+
+// Arm the inline cache of the dynamic exit whose slot is `slot` with `eip`,
+// the target the IBTC lookup just took from it (emit_exit_dynamic).  It
+// then takes that target exactly when the lookup would, to the same trace:
+// linking it changes no dispatch.  A target the IBTC does not hold: the
+// exit is noted again.
+void Executor::arm_inline_cache(uint8_t* slot, uint32_t eip) {
+    Trace* from = arena.containing(slot);
+    if (!from || !from->valid) return;
+    for (int i = 0; i < from->num_links; ++i) {
+        auto& lk = from->links[i];
+        if (lk.jmp_rel32 != slot || !lk.ic || lk.linked) continue;
+        GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
+        if (ent.eip != eip || !ent.host) return;   // (a miss: noted again at its next exit)
+        Emitter::patch_rel32(lk.ic + Trace::IC_MISS, ctx.indirect_exit);
+        Trace* to = tcache.lookup(eip);
+        if (!to || to->host_code != ent.host) return;
+        const GuestContext::IbtcEntry* at = &ent;
+        const uint32_t disp = 0u - eip;
+        memcpy(lk.ic + Trace::IC_ENTRY, &at, 8);
+        memcpy(lk.ic + Trace::IC_TAG, &disp, 4);
+        Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
+        memcpy(lk.ic, &disp, 4);
+        lk.target_eip = eip;
+        lk.linked = true;
+        return;
+    }
 }
 
 // Before invalidating a trace, unlink every trace that has a JMP patched
@@ -756,10 +780,7 @@ void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
             if (!lk.linked) continue;
             for (uint32_t eip : eips) {
                 if (lk.target_eip != eip) continue;
-                // Reset JMP rel32 to 0: fall through to the exit stub.
-                int32_t zero = 0;
-                memcpy(lk.jmp_rel32, &zero, 4);
-                lk.linked = false;
+                lk.unlink();   // (falls through to the exit stub)
                 break;
             }
         }
@@ -1863,6 +1884,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (tf_step) boundary_flags_ |= BOUNDARY_TF | BOUNDARY_TF_TRAP;
         dispatch_trace(&ctx, t->host_code);
         MmioMap::tl_time = nullptr;
+        if (ctx.ic_site) {
+            arm_inline_cache(ctx.ic_site, ctx.ic_eip);
+            ctx.ic_site = nullptr;
+        }
         if (dispatch_bias_) {
             ctx.cycles_left += dispatch_bias_;
             dispatch_bias_ = 0;

@@ -47,7 +47,7 @@ struct Trace {
 
     bool links_to_self() const {
         for (int i = 0; i < num_links; ++i)
-            if (links[i].target_eip == guest_eip) return true;
+            if (!links[i].ic && links[i].target_eip == guest_eip) return true;
         return false;
     }
 
@@ -59,13 +59,39 @@ struct Trace {
         bool     linked     = false;   // true if patched to a real target
         bool     budgeted   = false;   // preceded by a link-budget check, so
                                        // it may be linked even backwards
+        // A dynamic exit's inline cache (emit_exit_dynamic), else null: the
+        // disp32 of its compare, -target_eip once armed (IC_UNSET before);
+        // from there IC_MISS bytes on, the rel32 of its jump for other
+        // targets, IC_ENTRY the address of the target's IBTC entry, IC_TAG
+        // the disp32 of the compare with that entry's EIP.
+        uint8_t* ic         = nullptr;
+
+        // Back to falling through to the exit (an inline cache unarmed, as
+        // emitted: no target or entry matches).
+        void unlink() {
+            const int32_t zero = 0, unset = IC_UNSET;
+            if (ic) {
+                const void* never = &ic_never;
+                memcpy(ic, &unset, 4);
+                memcpy(ic + IC_MISS, &zero, 4);
+                memcpy(ic + IC_ENTRY, &never, 8);
+                memcpy(ic + IC_TAG, &unset, 4);
+            }
+            memcpy(jmp_rel32, &zero, 4);
+            linked = false;
+        }
     };
+    static constexpr int32_t IC_UNSET = 1;   // matches target ~0u only
+    static constexpr uint32_t ic_never = 0;  // the IBTC entry EIP of an unarmed cache
+    static constexpr int     IC_MISS  = 7;
+    static constexpr int     IC_ENTRY = IC_MISS + 4 + 17 + 11 + 5 + 2;
+    static constexpr int     IC_TAG   = IC_ENTRY + 8 + 3 + 2;
     LinkSlot links[MAX_LINKS] = {};
     int      num_links = 0;
 
-    void add_link(uint8_t* patch_site, uint32_t target, bool budgeted) {
+    void add_link(uint8_t* patch_site, uint32_t target, bool budgeted, uint8_t* ic) {
         if (num_links < MAX_LINKS)
-            links[num_links++] = { patch_site, target, false, budgeted };
+            links[num_links++] = { patch_site, target, false, budgeted, ic };
     }
 
     // Where each guest instruction's host code starts, in guest order:

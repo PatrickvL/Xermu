@@ -864,7 +864,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         for (int i = start; i < e.num_pending_links; ++i)
             t->add_link(e.pending_links[i].patch_site,
                          e.pending_links[i].target_eip,
-                         e.pending_links[i].budgeted);
+                         e.pending_links[i].budgeted,
+                         e.pending_links[i].ic);
     }
 
     return t;

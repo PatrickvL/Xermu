@@ -351,6 +351,11 @@ struct alignas(16) GuestContext {
     // The guest EIP of the store a page-straddling cold stub runs a copy of
     // (emit_cold_stubs), while it runs; 0 otherwise.  A #GP there takes it.
     uint32_t  cold_store_eip   = 0;
+    // A dynamic exit whose inline cache is not armed yet went to the IBTC
+    // lookup (emit_exit_dynamic): its slot and target, for the run loop to
+    // arm it with; null when none since the run loop last looked.
+    uint8_t*  ic_site          = nullptr;
+    uint32_t  ic_eip           = 0;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

@@ -81,6 +81,7 @@ struct Emitter {
         uint8_t* patch_site;
         uint32_t target_eip;
         bool     budgeted;
+        uint8_t* ic;   // Trace::LinkSlot::ic
     };
     static constexpr int MAX_PENDING_LINKS = 4;
     PendingLink pending_links[MAX_PENDING_LINKS] = {};
@@ -97,9 +98,9 @@ struct Emitter {
         if (sites) sites->push_back(Trace::MemSite::make(host_off, plen, rmw));
     }
 
-    void add_pending_link(uint8_t* site, uint32_t target, bool budgeted = false) {
+    void add_pending_link(uint8_t* site, uint32_t target, bool budgeted = false, uint8_t* ic = nullptr) {
         if (num_pending_links < MAX_PENDING_LINKS)
-            pending_links[num_pending_links++] = { site, target, budgeted };
+            pending_links[num_pending_links++] = { site, target, budgeted, ic };
     }
 
     Emitter(uint8_t* b, size_t c) : buf(b), pos(0), cap(c) {}
@@ -352,40 +353,55 @@ inline void emit_write_next_eip_gpreg(Emitter& e, uint8_t gp_idx) {
 // crossed in a trace is then taken at that trace's end whether the next trace
 // is linked or not, so link state (which code-cache flushes reset) does not
 // move interrupts.
-inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
-    const bool budgeted = e.link_back_edges && (target <= e.trace_eip || e.cycle_time);
-    uint8_t* out = nullptr;
-    emit_charge_cycles(e, e.cyc_exit);
-    if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + e.cyc_exit;
-    if (budgeted && e.cycle_time) {
+// The check in front of a budgeted slot; returns its JRCXZ's rel8 (out).
+inline uint8_t* emit_link_check(Emitter& e) {
+    x64::mov(e, x64::R9, x64::RCX);
+    if (e.cycle_time) {
         const int32_t left_hi = (int32_t)offsetof(GuestContext, cycles_left) + 4;
-        x64::mov(e, x64::R9, x64::RCX);
         if (e.bmi2 && e.cyc_exit)     // the charge left cycles_left in R10:
             x64::rorx64(e, x64::RCX, x64::R10, 32);   // no reload of the store
         else
             x64::mov(e, x64::ECX, x64::mem(x64::R13, left_hi));
         x64::lea(e, x64::ECX, x64::mem(x64::RCX, 1));
-        x64::jrcxz(e); out = e.cur() - 1;                          // JRCXZ out
-        x64::mov(e, x64::RCX, x64::R9);
-    } else if (budgeted) {
+        x64::jrcxz(e);                                             // JRCXZ out
+    } else {
         const uint32_t budget = (uint32_t)offsetof(GuestContext, link_budget);
-        x64::mov(e, x64::R9, x64::RCX);
         x64::mov(e, x64::ECX, x64::mem(x64::R13, budget));
-        x64::jrcxz(e); out = e.cur() - 1;                          // JRCXZ out
+        x64::jrcxz(e);                                             // JRCXZ out
+        uint8_t* out = e.cur() - 1;
         x64::lea(e, x64::ECX, x64::mem(x64::RCX, -1));
         x64::mov(e, x64::mem(x64::R13, budget), x64::ECX);
         x64::mov(e, x64::RCX, x64::R9);
+        return out;
     }
+    uint8_t* out = e.cur() - 1;
+    x64::mov(e, x64::RCX, x64::R9);
+    return out;
+}
+
+// Not linked (yet): tell the run loop which slot this exit is.
+//     mov r10, slot ; mov [r13+exit_slot], r10
+// Returns where the slot's address goes (its imm64).
+inline uint8_t* emit_note_exit_slot(Emitter& e, uint8_t* slot,
+                                    int32_t field = (int32_t)offsetof(GuestContext, exit_slot)) {
+    x64::movabs(e, x64::R10, (uint64_t)(uintptr_t)slot);
+    uint8_t* imm = e.cur() - 8;
+    x64::mov(e, x64::mem(x64::R13, field), x64::R10);
+    return imm;
+}
+
+inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
+    const bool budgeted = e.link_back_edges && (target <= e.trace_eip || e.cycle_time);
+    emit_charge_cycles(e, e.cyc_exit);
+    if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + e.cyc_exit;
+    uint8_t* out = budgeted ? emit_link_check(e) : nullptr;
     x64::jmp32(e);  // rel32 = 0 -> falls through to the fallback exit
     uint8_t* patch_site = e.cur() - 4;
     if (budgeted) {
         *out = (uint8_t)(e.cur() - out - 1);
         x64::mov(e, x64::RCX, x64::R9);                            // out:
     }
-    // Not linked (yet): tell the run loop which slot this exit is.
-    //     mov r10, patch_site ; mov [r13+exit_slot], r10
-    x64::movabs(e, x64::R10, (uint64_t)(uintptr_t)patch_site);
-    x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, exit_slot)), x64::R10);
+    emit_note_exit_slot(e, patch_site);
     e.add_pending_link(patch_site, target, budgeted);
     return patch_site;
 }
@@ -401,16 +417,62 @@ inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
 }
 
 // Leave the trace for the target in ctx->next_eip (guest registers saved
-// and still live): through the indirect branch cache when available, which
-// jumps straight to the target's trace if it is cached, else RET.
+// and still live), through the indirect branch cache when available.  An
+// inline cache in front takes the exit's usual target through a budgeted
+// link slot, without the flags, a register reload or an indirect jump, and
+// exactly when the cache's lookup would take it there: the target and that
+// target's cache entry match, no stop is pending, the budget lasts.  All
+// else goes to the lookup, which decides as without this cache:
+//     mov r9, rcx ; mov ecx, [r13+next_eip] ; lea ecx, [rcx-target] ; jrcxz hit
+//     jmp miss                    ; the lookup once armed (rel32 0 until then)
+//     mov r10, slot ; mov [r13+ic_site], r10       ; unarmed: note the exit
+//     mov ecx, [r13+next_eip] ; mov [r13+ic_eip], ecx ; jmp lookup
+//   hit: mov r11, &ibtc[target] ; mov ecx, [r11] ; lea ecx, [rcx-target]
+//     jrcxz tag ; jmp lookup
+//   tag: mov ecx, [r13+stop_reason] ; jrcxz go ; jmp lookup
+//   go:  mov rcx, r9 ; <link check> ; jmp rel32 (slot) ; out: jmp lookup
+// The run loop arms a noted exit with the target the lookup took
+// (Executor::arm_inline_cache); unarmed, its target compare matches only ~0u
+// and its entry compare nothing (Trace::ic_never).
 inline void emit_exit_dynamic(Emitter& e) {
     emit_charge_cycles(e, e.cyc_exit);
-    if (e.indirect_exit) {
-        x64::jmp32(e);
-        Emitter::patch_rel32(e.cur() - 4, e.indirect_exit);
-    } else {
+    if (!e.indirect_exit) {
         x64::ret(e);
+        return;
     }
+    using namespace x64;
+    auto to_lookup = [&] { jmp32(e); Emitter::patch_rel32(e.cur() - 4, e.indirect_exit); };
+    auto lea_disp32 = [&] { e.emit8(0x8D); e.emit8(0x89); e.emit32(uint32_t(Trace::IC_UNSET)); };  // LEA ECX, [RCX+disp32]
+    mov(e, R9, RCX);
+    mov(e, ECX, mem(R13, CTX_NEXT_EIP));
+    lea_disp32();
+    uint8_t* ic = e.cur() - 4;
+    jrcxz(e); uint8_t* hit = e.cur() - 1;                          // JRCXZ hit
+    jmp32(e);                                                      // JMP miss
+    assert(e.cur() - 4 == ic + Trace::IC_MISS);
+    uint8_t* slot_imm = emit_note_exit_slot(e, nullptr, (int32_t)offsetof(GuestContext, ic_site));
+    mov(e, ECX, mem(R13, CTX_NEXT_EIP));
+    mov(e, mem(R13, (int32_t)offsetof(GuestContext, ic_eip)), ECX);
+    to_lookup();
+    *hit = (uint8_t)(e.cur() - hit - 1);
+    movabs(e, R11, (uint64_t)(uintptr_t)&Trace::ic_never);        // hit:
+    assert(e.cur() - 8 == ic + Trace::IC_ENTRY);
+    mov(e, ECX, mem(R11, 0));
+    lea_disp32();
+    assert(e.cur() - 4 == ic + Trace::IC_TAG);
+    jrcxz(e, 5);
+    to_lookup();
+    mov(e, ECX, mem(R13, CTX_STOP_REASON));                        // tag:
+    jrcxz(e, 5);
+    to_lookup();
+    mov(e, RCX, R9);                                               // go:
+    uint8_t* out = emit_link_check(e);
+    jmp32(e);
+    uint8_t* slot = e.cur() - 4;
+    *out = (uint8_t)(e.cur() - out - 1);
+    to_lookup();                                                   // out:
+    memcpy(slot_imm, &slot, 8);
+    e.add_pending_link(slot, ~0u, true, ic);
 }
 
 inline void emit_epilog_dynamic(Emitter& e, uint8_t eip_gp_idx) {
