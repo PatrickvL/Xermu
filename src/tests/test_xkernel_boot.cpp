@@ -365,6 +365,7 @@ int main(int argc, char** argv) {
     std::vector<Panel> panel;
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0, tlb_entries = 0;
+    systems::xbox::Board board = systems::xbox::Board::Auto;
     long long boot_unix = 0;   // --boot-time
     const char* ram_dump = nullptr;   // --ram-dump
     systems::xbox::VideoEncoder encoder = systems::xbox::VideoEncoder::Conexant;
@@ -396,6 +397,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--board") && i + 1 < argc) {
+            if (!systems::xbox::parse_board(argv[++i], board)) { fprintf(stderr, "bad --board\n"); return 2; }
+        }
         else if (!strcmp(argv[i], "--boot-time") && i + 1 < argc) boot_unix = strtoll(argv[++i], nullptr, 10);
         else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
@@ -463,6 +467,7 @@ int main(int argc, char** argv) {
     cfg.kernel_path = kernel;
     cfg.xbe_path = xbe;
     cfg.dvd_path = dvd;
+    cfg.board = board;
     cfg.options.video_encoder = encoder;
     cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
     if (!systems::xbox::boot_xkernel(sys, cfg)) return 1;

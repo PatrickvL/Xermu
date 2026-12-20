@@ -136,12 +136,12 @@ struct PciState {
         config[0][0][3][0x6D] = 0x08;
 
         // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
-        // Revision 0xD4: the MCPX of board revisions 1.1-1.4 (xboxdevwiki
-        // Xboxen Info; 1.0 reads 0xB2); the SMC reports the 1.1's "P05". Those boards have no internal USB
-        // hub, as the controllers attach here (directly at root ports), and
-        // the kernel derives XboxHardwareInfo's hub flag from this revision
-        // (set up to 0xB3). Planned follow-up: model the 1.0's internal hub
-        // and offer 1.0 again.
+        // Revision: the board's (board_profiles.hpp, set by xbox_apply_board);
+        // 0xD4, the MCPX of boards 1.1-1.4, until then.  The kernel derives
+        // XboxHardwareInfo's hub flag from it (set up to 0xB3, the 1.0's
+        // 0xB2).  Boards after 1.0 have no internal USB hub, as the
+        // controllers attach here (directly at root ports); the 1.0's hub is
+        // not modelled yet.
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xD4);
         config[0][1][0][pci_cfg::HEADER_TYPE] = 0x80;
         define_bar(0, 1, 0, 0, 0x8001, 0x100);           // ACPI block, I/O 0x8000

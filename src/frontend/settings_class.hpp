@@ -53,6 +53,7 @@ inline const SettingInfo kSettingInfo[] = {
     {"pusher", "Push buffer parser", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(pusher)},
     {"device_threads", "Device threads", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(device_threads)},
     {"record_input", "Record controller input", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(record_input)},
+    {"board", "Console board", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(board)},
     {"video_encoder", "Video encoder", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(video_encoder)},
     {"dvd", "DVD drive", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(dvd_path)},
     {"hdd", "Hard disk image", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(hdd_image)},

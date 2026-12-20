@@ -119,6 +119,11 @@ struct BootConfig {
     // 1-9): 0 keeps the EEPROM's own (English without one).
     int language = 0;
     XboxOptions options;           // machine options (RAM size, device threads)
+    // The console board setting (Auto or a board); resolved at boot into
+    // options.board (choose_board).  board_carried: options.board is the
+    // first image's, kept over a relaunch (the board never changes in a run).
+    Board board = Board::Auto;
+    bool board_carried = false;
     // Title updates (title_updates.hpp); XERMU_TITLE_UPDATES makes the default.
     xbe::TitleUpdatePolicy title_updates = xbe::title_update_policy_from_env();
     // A relaunch (HalReturnToFirmware with a launch path, HLE): the image's
@@ -794,6 +799,59 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
     memset(key, 0, sizeof key);
 }
 
+// The board this boot shows (resolve_board), logged with where it came
+// from: `bios_kernel` the real BIOS's kernel build, `xdk` the title's, `own`
+// the kernel's own build (0: unknown).  A relaunch keeps the first image's.
+template <typename Say>
+BoardChoice choose_board(const BootConfig& cfg, uint16_t bios_kernel, uint16_t xdk, uint16_t own, Say&& say) {
+    if (cfg.board_carried) return cfg.options.board;
+    const BoardChoice c = resolve_board(cfg.board, bios_kernel, xdk, own);
+    char from[64] = "no hint";
+    switch (c.source) {
+    case BoardSource::Manual: snprintf(from, sizeof from, "set"); break;
+    case BoardSource::Bios: snprintf(from, sizeof from, "BIOS kernel %u", bios_kernel); break;
+    case BoardSource::Title: snprintf(from, sizeof from, "title XDK %u -> kernel %u", xdk, c.kernel_build); break;
+    case BoardSource::Kernel: snprintf(from, sizeof from, "kernel %u", own); break;
+    case BoardSource::Default: break;
+    }
+    const BoardProfile& b = board_profile(c.board);
+    const BoardProfile& w = board_profile(c.wanted);
+    char msg[320];
+    if (c.board != c.wanted)
+        snprintf(msg, sizeof msg, "[board] %s -> %s board -> %s (%s)", from, w.key, b.key, w.missing ? w.missing : "");
+    else
+        snprintf(msg, sizeof msg, "[board] %s -> %s board%s%s", from, b.key, b.missing ? "; partly supported: " : "",
+                 b.missing ? b.missing : "");
+    say(msg);
+    if (bios_kernel && xdk > bios_kernel) {
+        snprintf(msg, sizeof msg, "[board] note: the title's XDK %u is newer than the BIOS kernel %u", xdk, bios_kernel);
+        say(msg);
+    }
+    return c;
+}
+
+// The XDK build of the XBE a guest-kernel boot runs (xbe_kernel_build):
+// cfg.xbe_path's, else the disc's default.xbe; 0 when unknown.
+inline uint16_t boot_xdk_build(const BootConfig& cfg) {
+    if (!cfg.xbe_path.empty()) {
+        const std::vector<uint8_t> d = read_file_to_vec(cfg.xbe_path);
+        return xbe_kernel_build(d.data(), d.size());
+    }
+    std::string disc = cfg.dvd_path.empty() ? cfg.xiso_path : cfg.dvd_path;
+    std::string name = "/default.xbe";
+    if (const std::string dir = archive_xbe_folder(disc); !dir.empty()) {
+        name = "/" + vfs::filename(disc);
+        disc = dir;
+    }
+    xbe::XisoImage xiso;
+    xbe::XisoImage::Entry e;
+    std::string err;
+    if (disc.empty() || !xiso.open(disc, err) || !xiso.lookup(name, e) || e.dir) return 0;
+    std::vector<uint8_t> head(size_t(e.size < 0x10000 ? e.size : 0x10000));
+    head.resize(xiso.read(e, 0, head.data(), head.size()));
+    return xbe_kernel_build(head.data(), head.size());
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -906,6 +964,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // XERMU_CYCLE_TIME=0 turns it off.
     XboxOptions options = cfg.options;
     options.cycle_time = true;
+    options.board = choose_board(cfg, 0, xbe_kernel_build(xbe_data.data(), xbe_data.size()), xbe::HLE_KERNEL_VERSION.build, say);
+    xbe::hle_kernel_build = options.board.kernel_build ? options.board.kernel_build : xbe::HLE_KERNEL_VERSION.build;
     sys.hw = xbox_setup(*sys.exec, options);
     // Community game patches the user enabled (game_patch_boot.hpp), applied
     // to the bytes read, never to the file; off while online.
@@ -1416,6 +1476,11 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     // XERMU_CYCLE_TIME=0 turns it off.
     XboxOptions options = cfg.options;
     options.cycle_time = true;
+    {   // A known BIOS fixes the board by its kernel build.
+        const std::vector<uint8_t> bios = read_file_to_vec(cfg.bios_path);
+        const KnownImage* k = bios.empty() ? nullptr : known_image(bios.data(), bios.size());
+        options.board = choose_board(cfg, k ? k->kernel_build : 0, 0, 0, say);
+    }
     sys.hw = xbox_setup(*sys.exec, options);
     // PRAMIN as the hardware maps it (the last MB of RAM, top down), as for
     // the guest kernels: the kernel in flash writes instance memory through
@@ -2487,7 +2552,10 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // ---- Xbox hardware (MMIO, PIC, PIT, SMBus, NV2A, etc.) ----
-    sys.hw = xbox_setup(*sys.exec, cfg.options);
+    XboxOptions options = cfg.options;
+    options.board = choose_board(cfg, 0, boot_xdk_build(cfg), 0, say);
+    options.board.kernel_build = 0;   // nboxkrnl reports its own version
+    sys.hw = xbox_setup(*sys.exec, options);
 
     // ---- Keys ----
     nbox.keys = nboxkrnl::default_keys();

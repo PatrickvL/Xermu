@@ -16,6 +16,8 @@
 
 #define XK_BOOT_MAGIC   0x49424B58u   // "XKBI"
 #define XK_BOOT_VERSION 1u
+// The kernel build oxkrnl reports by default (XboxKrnlVersion): a late retail kernel.
+#define XK_KERNEL_BUILD 5838u
 
 // XkBootInfo.flags
 #define XK_BOOT_HAVE_KEYS 0x1u        // eeprom_key/cert_key are valid
@@ -32,7 +34,8 @@ typedef struct XkBootInfo {
     uint32_t ram_size;       // bytes of RAM (64 or 128 MB); 0 = probe
     uint32_t xbe_pa;         // physical address of the raw XBE file; 0 = none
     uint32_t xbe_size;       // its size in bytes
-    uint32_t reserved;
+    uint16_t kernel_build;   // the build XboxKrnlVersion reports (a title's era); 0 = the kernel's own
+    uint16_t reserved;
     uint8_t  eeprom_key[16]; // what the 2BL passes on a real boot
     uint8_t  cert_key[16];
     char     xbe_path[256];  // NT path of the XBE, e.g. \Device\CdRom0\default.xbe

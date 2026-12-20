@@ -352,6 +352,7 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
         say("[xkernel] unsupported RAM size");
         return false;
     }
+    options.board = choose_board(cfg, 0, boot_xdk_build(cfg), XK_KERNEL_BUILD, say);
     sys.hw = xbox_setup(*sys.exec, options);
     Executor& exec = *sys.exec;
     // PRAMIN as the hardware maps it: the kernel tells D3D where instance
@@ -400,6 +401,7 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     info.ram_size = exec.ram_size;
     info.xbe_pa = xbe.empty() ? 0 : xbe_pa;
     info.xbe_size = (uint32_t)xbe.size();
+    info.kernel_build = options.board.kernel_build;   // the title's era (choose_board); 0: its own
     // XERMU_XKERNEL_LAUNCH_PATH names the XBE elsewhere, e.g.
     // \Device\Harddisk0\Partition1\default.xbe: nxdk programs map D: to
     // the XBE's directory and some write their logs there.

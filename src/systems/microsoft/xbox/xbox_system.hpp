@@ -12,6 +12,7 @@
 #include "ram_mirror.hpp"
 #include "pci.hpp"
 #include "pci_bars.hpp"
+#include "board_profiles.hpp"
 #include "smbus.hpp"
 #include "eeprom.hpp"
 #include "chips.hpp"
@@ -145,8 +146,12 @@ struct XboxOptions {
     // Host networking for the NIC: off (no cable) or the user-mode NAT.
     // XERMU_NET=nat in the environment makes NAT the default.
     NetworkMode network = network_mode_from_env();
-    // The video encoder on the SMBus (smbus.hpp): Conexant at 0x45, as most
-    // boards, Focus at 0x6A or Xcalibur at 0x70.
+    // The console board (board_profiles.hpp), as resolve_board chose it:
+    // its MCPX and NV2A revisions, SMC version and video encoder.
+    BoardChoice board;
+    // The video encoder on the SMBus (smbus.hpp), when it overrides the
+    // board's: Conexant at 0x45, Focus at 0x6A or Xcalibur at 0x70.
+    bool video_encoder_custom = false;
     VideoEncoder video_encoder = VideoEncoder::Conexant;
     // The AV pack in the AV connector (SMC AV_PACK, chip::pic16lc_smc::AVPACK_*): HDTV
     // component, as xemu's default.
@@ -229,6 +234,7 @@ struct XboxHardware {
     // The video standard and PAL-60 as asked (XboxOptions) and as in effect
     // in the SMBus EEPROM (xbox_apply_video_standard; never Auto).
     VideoStandard video_standard_requested = VideoStandard::Auto;
+    BoardChoice board;   // the board it shows (XboxOptions::board): kept for a relaunch
     bool          pal60_requested = false;
     VideoStandard video_standard = VideoStandard::NtscM;
     bool          pal60 = false;
@@ -554,6 +560,18 @@ inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
     FlashState::write(pa, val, size, &static_cast<XboxHardware*>(user)->flash);
 }
 
+// The board's values in the devices that show them: the MCPX revision in
+// PCI 0:1.0, the NV2A revision in PMC_BOOT_0 (and its BOOT_42 mirror), the
+// SMC's PIC version string.  Once, at setup.
+inline void xbox_apply_board(XboxHardware* hw, Board board) {
+    const BoardProfile& b = board_profile(board);
+    hw->pci.config[0][1][0][pci_cfg::REVISION] = b.mcpx_revision;
+    const uint32_t boot_0 = (pmc::NV2A_CHIP_ID & ~0xFFu) | b.gpu_revision;
+    hw->nv2a.pmc_regs[pmc::BOOT_0 / 4] = boot_0;
+    hw->nv2a.pmc_regs[pmc::BOOT_42 / 4] = boot_0;
+    hw->smbus.smc.version = b.smc_version;
+}
+
 inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {
     auto* hw = new XboxHardware();
     hw->device_threads = opts.device_threads;
@@ -735,7 +753,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->smbus.irq = hw->pic.irq_line(11);
     hw->smbus.eeprom.clock = &hw->device_time;   // the EEPROM's write cycle
     hw->smbus.eeprom.clock_hz = DEVICE_TICKS_PER_SECOND;
-    hw->smbus.encoder.part = opts.video_encoder;
+    xbox_apply_board(hw, opts.board.board);
+    hw->board = opts.board;
+    hw->smbus.encoder.part = opts.video_encoder_custom ? opts.video_encoder : board_profile(opts.board.board).encoder;
     hw->smbus.encoder.written = hw_encoder_written;
     hw->smbus.encoder.written_user = hw;
     hw->video_standard_requested = opts.video_standard;

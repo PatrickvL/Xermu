@@ -75,11 +75,13 @@ enum class KnownKind : uint8_t {
     key_mcpx11,      // the 4817+ boot key: not supported yet
 };
 
-// A known item: its SHA-256 (hex, lower case), name and kind.
+// A known item: its SHA-256 (hex, lower case), name and kind; a BIOS's
+// kernel build (the board it fixes: board_profiles.hpp), 0 for the rest.
 struct KnownImage {
     const char* sha256_hex;
     const char* name;
     KnownKind   kind = KnownKind::other;
+    uint16_t    kernel_build = 0;
 };
 
 // Hashes of known keys and ROMs (only the hashes; never the data).
@@ -91,13 +93,13 @@ inline constexpr KnownImage KNOWN_IMAGES[] = {
     {"060fa6ed08b83ae12725872456d8eba275a1293116d89a0991237ee2680ecc91", "MCPX 1.1-era (4817+) boot key", KnownKind::key_mcpx11},
     {"e99e3a772bf5f5d262786aee895664eb96136196e37732fe66e14ae062f20335", "MCPX 1.0 boot ROM", KnownKind::mcpx10_rom},
     {"c5824ad228be6513b252fb25822cbacb45faad97fef628febfa1f81fb003c4f6", "MCPX 1.1 boot ROM", KnownKind::mcpx11_rom},
-    {"2bda1753b6e535af95fa9d7f7c6b1ce746f4de3f470856814e63a72d94bcb3b8", "retail BIOS 3944", KnownKind::bios},
-    {"6053cec50eea1f246ae830c31a4d0ddc75a0fcc1530c168e125a8995433b65fa", "retail BIOS 4034", KnownKind::bios},
-    {"db0587bce6f4708fdc2a07757470495652f85da7e12cc772db1bf45627cf5099", "retail BIOS 4817", KnownKind::bios_mcpx11},
-    {"f8b77144401dd403d79a2cb370c141a69db47c5eddf28ab63414e538f03310b6", "retail BIOS 5101", KnownKind::bios_mcpx11},
-    {"d4873903998fa997307bba3183a2f408558ec11c1f9da9a78bee021082d5c9b5", "retail BIOS 5530", KnownKind::bios_mcpx11},
-    {"fcde15fdefeb8b585758e8068626ef7fcb4fff3d44b5bcc9c7e7c6bae2df800a", "retail BIOS 5713", KnownKind::bios_mcpx11},
-    {"148d279bdaa85f54f823722d55ea50eece78fc8a537e7d1efeea653b5201481f", "retail BIOS 5838", KnownKind::bios_mcpx11},
+    {"2bda1753b6e535af95fa9d7f7c6b1ce746f4de3f470856814e63a72d94bcb3b8", "retail BIOS 3944", KnownKind::bios, 3944},
+    {"6053cec50eea1f246ae830c31a4d0ddc75a0fcc1530c168e125a8995433b65fa", "retail BIOS 4034", KnownKind::bios, 4034},
+    {"db0587bce6f4708fdc2a07757470495652f85da7e12cc772db1bf45627cf5099", "retail BIOS 4817", KnownKind::bios_mcpx11, 4817},
+    {"f8b77144401dd403d79a2cb370c141a69db47c5eddf28ab63414e538f03310b6", "retail BIOS 5101", KnownKind::bios_mcpx11, 5101},
+    {"d4873903998fa997307bba3183a2f408558ec11c1f9da9a78bee021082d5c9b5", "retail BIOS 5530", KnownKind::bios_mcpx11, 5530},
+    {"fcde15fdefeb8b585758e8068626ef7fcb4fff3d44b5bcc9c7e7c6bae2df800a", "retail BIOS 5713", KnownKind::bios_mcpx11, 5713},
+    {"148d279bdaa85f54f823722d55ea50eece78fc8a537e7d1efeea653b5201481f", "retail BIOS 5838", KnownKind::bios_mcpx11, 5838},
 };
 inline constexpr const char* KNOWN_RC4_KEY_RETAIL = "MCPX 1.0 retail 2BL RC4 key";
 

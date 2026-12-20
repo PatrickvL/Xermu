@@ -193,6 +193,9 @@ static constexpr uint32_t KIMAGE_USED      = 0x4000u;      // SizeOfImage
 // version fields): a late retail kernel.
 struct KernelVersion { uint16_t major, minor, build, qfe; };
 static constexpr KernelVersion HLE_KERNEL_VERSION = { 1, 0, 5838, 1 };
+// The build XboxKrnlVersion reports in this run: the title's era when the
+// board choice set one (choose_board), else HLE_KERNEL_VERSION's.
+inline uint16_t hle_kernel_build = HLE_KERNEL_VERSION.build;
 
 // Where the image goes in RAM: its top KIMAGE_SIZE bytes.
 inline uint32_t kernel_image_pa(uint32_t ram_size) { return ram_size - KIMAGE_SIZE; }

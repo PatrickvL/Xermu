@@ -388,11 +388,11 @@ SMBus transaction (auto-complete with status bit 4 set).
   — game region (NTSC-NA), serial number, MAC address, video standard
   (NTSC-M), language (English), DVD region.  Byte read and byte write.
 - **SMC (PIC16LC)** at address 0x10: system management controller stub.
-  Reports version ("P05" = retail 1.1), tray state (closed), CPU/MB
+  Reports the board's version (5.18a; "P05" = retail 1.1 by default), tray state (closed), CPU/MB
   temperatures, AV pack (HDTV, 0x01 as in xemu).  Write commands silently accepted.
-- **Video encoder**: one of Conexant CX25871 (0x45, the default), Focus
-  FS454 (0x6A) or Xcalibur (0x70), chosen by `XboxOptions::video_encoder`
-  (the frontend's `video_encoder = conexant|focus|xcalibur`).  The one
+- **Video encoder**: one of Conexant CX25871 (0x45), Focus FS454 (0x6A) or
+  Xcalibur (0x70): the board's (5.18a), unless `XboxOptions::video_encoder_custom`
+  picks one (the frontend's `video_encoder_custom = board|conexant|focus|xcalibur`).  The one
   present is a 256-byte register file as in xemu (byte, word, send/receive
   and block-read protocols); the absent two do not acknowledge: status bit
   2 (protocol error) instead of the done bit.
@@ -625,6 +625,40 @@ Hardware-only unknowns (not measured on a console; untested):
 2. **Which level is the even field.** The phase of the pin against the
    encoder's first field [Xermu: the bit is set on odd vblank counts; D3D
    then reports the even field].
+
+#### 5.18a Console boards
+
+`board_profiles.hpp` holds the retail boards 1.0, 1.1, 1.2, 1.3, 1.4, 1.5,
+1.6 and 1.6b as one table. Each row has the MCPX revision (PCI 0:1.0), the
+SMC's PIC version string, the video encoder, the NV2A revision (PMC_BOOT_0's
+low byte), whether it has an internal USB hub, the MCPX boot ROM generation,
+and the retail kernels it shipped with. Sources: xboxdevwiki "Xboxen Info"
+(console records) and "Hardware Revisions". Only the MCPX revision, SMC
+version and NV2A revision of 1.0, 1.1, 1.2, 1.3, 1.4 and 1.6 come from
+console records; everything else is unverified. 1.5 is a copy of 1.4 (the
+wiki says no 1.5 board has been confirmed), and 1.6b a copy of 1.6.
+`xbox_apply_board` writes one board into the devices at setup. Reads then go
+through the normal config-space, register and SMBus paths.
+
+`resolve_board` makes the choice; `choose_board` logs it (`[board] ...`). In
+order:
+
+1. A manual board (setting `board`, capture `--board`).
+2. A known real BIOS: its kernel build (`KnownImage::kernel_build`) gives the
+   board.
+3. Under the HLE kernel or oxkrnl: the title's XDK, read from the XBE header's
+   XBOXKRNL library build. The newest retail kernel at or below it gives both
+   the board and the `XboxKrnlVersion` build those kernels report.
+4. The kernel's own build.
+5. The default board, 1.1.
+
+Auto skips the boards Xermu supports only in part. A 1.0 becomes a 1.1,
+because the internal USB hub is not modelled. Under the HLE kernel and
+oxkrnl, a 1.4, 1.5 or 1.6 becomes a 1.3, because those kernels program
+only the Conexant encoder and the display filter decodes only the
+Conexant. A manual board is used as set; the Settings row says what it
+lacks. The board never changes within a run: a relaunch keeps the first
+image's board.
 
 #### 5.19 XBE Loader ✅
 

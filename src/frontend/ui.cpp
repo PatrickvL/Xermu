@@ -9,6 +9,7 @@
 #include "frontend/patch_db.hpp"
 #include "vfs/vfs.hpp"
 #include "frontend/settings_class.hpp"
+#include "systems/microsoft/xbox/board_profiles.hpp"
 
 #include "imgui.h"
 #include "imgui_internal.h"   // GImGui: the focused row (row_end)
@@ -502,6 +503,60 @@ void section_emulation(UiState& ui) {
         ImGui::EndDisabled();
     }
     row_end();
+
+    {   // The console board: Auto or one of the table's (board_profiles.hpp).
+        namespace sx = systems::xbox;
+        static std::string tip;
+        sx::Board sel = sx::Board::Auto;
+        sx::parse_board(s.board.c_str(), sel);
+        const sx::Board shown = sel != sx::Board::Auto ? sel
+                                : ui.board_running >= 0 ? sx::Board(ui.board_running) : sx::DEFAULT_BOARD;
+        const sx::BoardProfile& b = sx::board_profile(shown);
+        static const char* const enc[] = {"Conexant", "Focus", "Xcalibur"};
+        char vals[400];
+        snprintf(vals, sizeof vals,
+                 "%s%s board: MCPX revision 0x%02X%s, SMC %s%s, NV2A revision 0x%02X%s, %s encoder, %s, MCPX %s boot ROM, "
+                 "kernels %u-%u.",
+                 sel == sx::Board::Auto ? (ui.board_running >= 0 ? "Running: the " : "Without a hint: the ") : "The ",
+                 b.key, b.mcpx_revision, b.verified & sx::BOARD_MCPX ? "" : " (unverified)", b.smc_version,
+                 b.verified & sx::BOARD_SMC ? "" : " (unverified)", b.gpu_revision,
+                 b.verified & sx::BOARD_GPU ? "" : " (unverified)", enc[int(b.encoder)],
+                 b.internal_usb_hub ? "internal USB hub" : "no internal USB hub", b.boot_rom == 10 ? "1.0" : "1.1",
+                 b.first_kernel, b.last_kernel);
+        tip = std::string("The console board the machine shows the guest.  Auto: a real BIOS's kernel decides; "
+                          "under the HLE kernel and oxkrnl, the title's XDK (which also sets the kernel version "
+                          "they report), skipping boards Xermu supports only in part.  ") +
+              vals + (b.missing ? std::string("  Partly supported: ") + b.missing + "." : std::string()) +
+              "  Applies when a title starts.";
+        row(ui, "board", "Console board", tip.c_str());
+        int i = int(sel);
+        auto item = [](void*, int k) -> const char* {
+            return k == 0 ? "Auto" : systems::xbox::board_key(systems::xbox::Board(k));
+        };
+        if (ImGui::Combo("##board", &i, item, nullptr, int(std::size(sx::BOARD_PROFILES)) + 1)) {
+            s.board = sx::board_key(sx::Board(i));
+            ui.act.settings_changed = true;
+        }
+        if (sel != sx::Board::Auto && b.missing) {
+            ImGui::SameLine();
+            ImGui::TextColored(kDim, "partly supported");
+        }
+        row_end();
+
+        row(ui, "video_encoder", "Video encoder", "The video encoder on the board's SMBus: the board's own (Conexant "
+                                 "on 1.0-1.3, Focus on 1.4 and 1.5, Xcalibur on 1.6), or a custom one.  The HLE kernel "
+                                 "and oxkrnl program only the Conexant.  Applies when a title starts.");
+        static const char* const encs[] = {"The board's", "Conexant", "Focus", "Xcalibur"};
+        static const char* const keys[] = {"board", "conexant", "focus", "xcalibur"};
+        int e = 0;
+        for (int k = 0; k < 4; ++k)
+            if (s.video_encoder == keys[k]) e = k;
+        if (ImGui::Combo("##video_encoder", &e, encs, 4)) {
+            s.video_encoder = keys[e];
+            ui.act.settings_changed = true;
+        }
+        row_end();
+    }
 
     row(ui, "render_scale", "Render scale", "Internal render-target pixels per console pixel.  Not visible yet: the picture is shown "
                         "from the frame buffer in RAM, at the console's resolution.  The picture's size in the "

@@ -128,12 +128,15 @@ inline void carry_persisted_memory(const xbe::XbeHeap& heap, const Executor& exe
 
 // The next boot after an HLE title's relaunch: the plan, carrying what a
 // reboot keeps (the persisted pages and saved frame buffer of a quick
-// reboot, the EEPROM's user settings) from the machine that asked.  Used by
-// the frontend and xermu_capture.
+// reboot, the EEPROM's user settings) and the board it showed (the board
+// never changes in a run) from the machine that asked.  Used by the
+// frontend and xermu_capture.
 inline RelaunchPlan plan_relaunch_carrying(const xbe::XbeHeap& heap, const Executor& exec,
-                                           const BootConfig& session) {
+                                           const BootConfig& session, const BoardChoice& board) {
     RelaunchPlan plan = plan_relaunch(heap.relaunch, heap.fs, session);
     if (plan.ok) {
+        plan.cfg.options.board = board;
+        plan.cfg.board_carried = true;
         carry_persisted_memory(heap, exec, heap.relaunch.routine, plan.cfg);
         carry_saved_settings(heap, plan.cfg);
     }

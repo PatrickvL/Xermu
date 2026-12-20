@@ -124,6 +124,7 @@ namespace {
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key, hdd;
     bool hdd_raw = false;   // --hdd-format raw
+    systems::xbox::Board board = systems::xbox::Board::Auto;   // --board
     std::vector<std::string> dashboards;
     std::set<uint32_t> capture_at;
     uint32_t capture_every_ms = 0;   // --capture-every-ms
@@ -189,6 +190,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--mcpx" && (v = next())) o.mcpx = v;   // its MCPX boot ROM
         else if (a == "--rc4-key" && (v = next())) o.rc4_key = v;   // or its 2BL key
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
+        else if (a == "--board" && (v = next())) { if (!systems::xbox::parse_board(v, o.board)) return false; }   // auto, 1.0 ... 1.6b
         else if (a == "--av-pack" && (v = next())) {
             if (!chip::pic16lc_smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
         }
@@ -561,6 +563,8 @@ int capture_main(int argc, char** argv) {
             "  A BIOS boot without --hdd uses retail_disk.qcow2 in that directory\n"
             "  (--hdd-format raw: retail_disk.img), made on first boot; --hdd :memory:\n"
             "  holds the disk in RAM.  --hdd IMG: a raw or qcow2 image.\n"
+            "  --board auto|1.0|1.1|1.2|1.3|1.4|1.5|1.6|1.6b: the console board (auto: from\n"
+            "  the BIOS kernel or the title's XDK; board_profiles.hpp).\n"
             "  --dashboard PATH (repeatable): a folder or archive with dashboards; a hard\n"
             "  disk without one gets the highest version found.\n"
             "  Guest debugging (hex values; logged to stderr):\n"
@@ -620,6 +624,7 @@ int capture_main(int argc, char** argv) {
     cfg.dvd_path = opt.dvd;
     cfg.dashboards = opt.dashboards;
     cfg.hdd_path = opt.hdd;
+    cfg.board = opt.board;
     cfg.hdd_raw = opt.hdd_raw;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
@@ -870,7 +875,7 @@ int capture_main(int argc, char** argv) {
             // boots, as in the frontend (relaunch.hpp), and the run goes on.
             if (sys.hle_heap.relaunch.pending) {
                 end = "relaunch";
-                const systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, cfg);
+                const systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, cfg, sys.hw->board);
                 const bool follow = plan.ok && !xkernel && relaunch_count < 16;
                 fprintf(stderr, "%s%s\n", plan.message.c_str(),
                         plan.ok && !follow ? " (not followed by the capture)" : "");

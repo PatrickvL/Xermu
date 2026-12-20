@@ -32,9 +32,9 @@ static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch regist
 // SMC response values
 // SMC_VERSION reads the PIC version string a character at a time; writing
 // the register sets the index (xemu's SMC, xboxdevwiki "PIC version
-// string").  "P05": the PIC of retail board 1.1 (xboxdevwiki Xboxen Info),
-// the board the MCPX revision 0xD4 (pci.hpp), NV2A revision A3 (nv2a.hpp) and
-// the default Conexant encoder describe together.
+// string").  The board's string (Pic16lcSmc::version, set from the board
+// table); this one until then: "P05", the PIC of retail board 1.1
+// (xboxdevwiki Xboxen Info).
 static constexpr char    PIC_VERSION[4]   = "P05";
 // TRAY_STATE values (xemu's SMC_REG_TRAYSTATE_*)
 static constexpr uint8_t TRAY_OPEN        = 0x10;
@@ -106,6 +106,7 @@ struct Pic16lcSmc {
     uint8_t led_states  = 0x01; // default: green
     uint8_t scratch     = 0;
     uint8_t ver_index   = 0;    // next PIC version string character
+    const char* version = pic16lc_smc::PIC_VERSION;   // the board's (3 characters)
     uint8_t reset_eject = 0;
     // Events: reported (reason latched, EXTSMI# pulsed) once the guest has
     // enabled them; INTERRUPT_REASON reads and clears the latch.
@@ -163,7 +164,7 @@ struct Pic16lcSmc {
     uint8_t read(uint8_t cmd) {
         switch (cmd) {
         case pic16lc_smc::SMC_VERSION: {
-            const uint8_t c = uint8_t(pic16lc_smc::PIC_VERSION[ver_index % 3]);
+            const uint8_t c = uint8_t(version[ver_index % 3]);
             ver_index = uint8_t((ver_index + 1) % 3);
             return c;
         }

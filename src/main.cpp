@@ -1555,6 +1555,8 @@ struct App {
             const int pack = frontend::av_pack_index(settings.av_pack);
             cfg.options.av_pack = frontend::kAvPacks[pack < 0 ? 0 : pack].smc;
         }
+        if (!systems::xbox::parse_board(settings.board.c_str(), cfg.board)) cfg.board = systems::xbox::Board::Auto;
+        cfg.options.video_encoder_custom = settings.video_encoder != "board";
         cfg.options.video_encoder = settings.video_encoder == "focus"      ? systems::xbox::VideoEncoder::Focus
                                     : settings.video_encoder == "xcalibur" ? systems::xbox::VideoEncoder::Xcalibur
                                                                            : systems::xbox::VideoEncoder::Conexant;
@@ -1839,12 +1841,13 @@ struct App {
         h += std::string("# xermu: ") + XERMU_VERSION + ", recorded " + date + "\n";
         const std::string ram = std::to_string(sys.hw ? sys.hw->ram_size >> 20 : 64);
         const std::string av = settings.av_pack == "rf" ? "rfu" : settings.av_pack;
+        const std::string& board = settings.board;   // (auto resolves the same again)
         h += std::string("# settings: device threads off, GPU model ") + (gpu_model ? gpu_model : "sync") +
              ", pusher " + pusher + ", IDE timing " + ide + ", RAM " + ram + " MB, AV pack " + av +
              ", video standard " + settings.video_standard + ", boot time " + (boot_time ? boot_time : "host") + "\n";
         h += std::string("# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=") + (boot_time ? boot_time : "") +
              (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher +
-             " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --av-pack " + av +
+             " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --board " + board + " --av-pack " + av +
              " --video-standard " + settings.video_standard + video_modes_args(settings) + " --input-script <this file> '" +
              launched + "'\n";
         if (!recorder.open(path, h)) {
@@ -1972,7 +1975,7 @@ struct App {
         // A quick reboot keeps the pages the title persisted and its saved
         // frame buffer (the next title's loading screen), and any reboot the
         // EEPROM's user settings; nothing else.
-        systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, last.cfg);
+        systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, last.cfg, sys.hw->board);
         sys.hle_heap.relaunch.pending = false;
         log(plan.message.c_str());
         if (!plan.ok) {
@@ -3769,6 +3772,7 @@ int main(int argc, char** argv) {
                         app.sys.hw->smbus.smc.av_pack == chip::pic16lc_smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
+        ui.board_running = app.state != AppState::Menu && app.sys.hw ? int(app.sys.hw->board.board) : -1;
         ui.status = app.status;
         // The Network section's status line and restart hint (only while it can show).
         if (ui.show_settings) {

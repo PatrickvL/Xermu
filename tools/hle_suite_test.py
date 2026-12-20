@@ -84,7 +84,9 @@ def main():
             env['XERMU_KEY_BIOS'] = key_bios
         else:
             env.setdefault('XERMU_STUB_PUBKEY', '1')
-        run = subprocess.run([runner, '--guest-seconds', '600', '--run-steps', '100000000', xbe],
+        # XERMU_SUITE_ARGS: more runner arguments (e.g. --board 1.0)
+        run = subprocess.run([runner, '--guest-seconds', '600', '--run-steps', '100000000']
+                             + os.environ.get('XERMU_SUITE_ARGS', '').split() + [xbe],
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     finally:
         shutil.rmtree(hdd, ignore_errors=True)

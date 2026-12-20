@@ -8,7 +8,7 @@
 
 // ---- System information exports -------------------------------------------------
 
-extern "C" XBOX_KRNL_VERSION XboxKrnlVersion = {1, 0, 5838, 1};
+extern "C" XBOX_KRNL_VERSION XboxKrnlVersion = {1, 0, XK_KERNEL_BUILD, 1};
 XK_EXPORT_DATA(XboxKrnlVersion);
 
 extern "C" XBOX_HARDWARE_INFO XboxHardwareInfo = {0, 0xA2, 0xD3, 0, 0};   // filled from PCI at boot
@@ -71,6 +71,8 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[boot] boot info: %s\n", xk_quick_reboot_pending() ? "from the quick reboot"
                                          : bi                       ? "from the loader"
                                                                     : "none (defaults)");
+    // The kernel build the title's era asks for (the loader's board choice).
+    if (bi && bi->kernel_build) XboxKrnlVersion.Build = bi->kernel_build;
     if (bi && (bi->flags & XK_BOOT_HAVE_KEYS)) {
         memcpy(XboxEEPROMKey, bi->eeprom_key, 16);
         memcpy(XboxCERTKey, bi->cert_key, 16);

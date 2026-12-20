@@ -28,6 +28,7 @@ namespace systems::inline microsoft::xbox {
 
 namespace pmc {
 static constexpr uint32_t BOOT_0    = 0x000;   // chip ID (NV2A derivative)
+static constexpr uint32_t BOOT_42   = 0x044;   // its mirror
 static constexpr uint32_t INTR_0    = 0x100;   // master interrupt status (computed)
 static constexpr uint32_t INTR_EN   = 0x140;   // master interrupt enable
 static constexpr uint32_t ENABLE    = 0x200;   // subsystem enable
@@ -41,8 +42,8 @@ static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
 // Xboxen Info; dumped on a 1.0 by ergo720 for nxbx).  The X-code table of the early BIOSes picks the core
 // PLL by this low byte: A1 gets 191.67 MHz (NVPLL 0x00011701), others
 // 233.33 MHz (0x00011C01), which pbkit (nxdk) requires.  XboxHardwareInfo's
-// GpuRevision is this low byte; with the MCPX revision 0xD4 (pci.hpp) and the
-// SMC's "P05" it describes a 1.1 board.
+// GpuRevision is this low byte: the board's (board_profiles.hpp, set by
+// xbox_apply_board; 1.6 boards read D3).
 static constexpr uint32_t NV2A_CHIP_ID     = 0x02A000A3;
 
 // PMC_INTR_0 bit assignments (per xemu / NV2A hardware docs)
@@ -681,7 +682,7 @@ struct Nv2aState {
 
     Nv2aState() {
         pmc_regs[pmc::BOOT_0 / 4]             = pmc::NV2A_CHIP_ID;
-        pmc_regs[0x044 / 4]                   = pmc::NV2A_CHIP_ID; // BOOT_42 mirror
+        pmc_regs[pmc::BOOT_42 / 4]            = pmc::NV2A_CHIP_ID; // BOOT_0 mirror
         pmc_regs[pmc::ENABLE / 4]             = pmc::ENABLE_MASK;  // all subsystems enabled
         pbus_regs[pbus::FBIO_RAM / 4]         = pbus::FBIO_DDR_SDRAM;
         // The ratio a booted Xbox runs PTIMER at (1 reg-time unit per ns; the value

@@ -199,6 +199,7 @@ int main(int argc, char** argv) {
     uint64_t max_steps = 10'000'000;
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
     uint32_t ram_mb = 0;       // Xbox modes: guest RAM (64/128/256 MB; 0 = default)
+    systems::xbox::Board board = systems::xbox::Board::Auto;   // Xbox modes: --board
     systems::xbox::IdeTiming ide_timing = systems::xbox::ide_timing_from_env();   // --ide-timing / XERMU_IDE_TIMING
     systems::xbox::VideoStandard video_standard = systems::xbox::video_standard_from_env();   // --video-standard / XERMU_VIDEO_STANDARD
     bool pal60 = systems::xbox::pal60_from_env();                                    // --pal60 / XERMU_PAL60
@@ -222,6 +223,12 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
+            argi += 2;
+        } else if (strcmp(argv[argi], "--board") == 0 && argi + 1 < argc) {
+            if (!systems::xbox::parse_board(argv[argi + 1], board)) {
+                fprintf(stderr, "bad --board %s (auto, 1.0 ... 1.6b)\n", argv[argi + 1]);
+                return 2;
+            }
             argi += 2;
         } else if (strcmp(argv[argi], "--video-standard") == 0 && argi + 1 < argc) {
             if (!systems::xbox::video_standard_from_name(argv[argi + 1], video_standard)) {
@@ -315,6 +322,7 @@ int main(int argc, char** argv) {
     // ---- LLE boot mode (uses shared bootstrap) ----
     if (bios_mode) {
         systems::xbox::BootConfig cfg;
+        cfg.board = board;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -419,6 +427,7 @@ int main(int argc, char** argv) {
     // ---- nboxkrnl boot mode ----
     if (nboxkrnl_mode && argi < argc) {
         systems::xbox::BootConfig cfg;
+        cfg.board = board;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -473,6 +482,7 @@ int main(int argc, char** argv) {
     // ---- LLE-kernel mode (xboxkrnl.exe + XBE) ----
     if (kernel_path && argi < argc) {
         systems::xbox::BootConfig cfg;
+        cfg.board = board;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;
@@ -513,6 +523,7 @@ int main(int argc, char** argv) {
         const bool looks_xiso = !looks_xbe && (in_archive || xbe::XisoImage::is_xiso(arg));   // booted directly
         if (looks_xbe || looks_xiso) {
             systems::xbox::BootConfig cfg;
+            cfg.board = board;
             cfg.options.ram_size = ram_mb << 20;
             cfg.options.ide_timing = ide_timing;
             cfg.options.video_standard = video_standard;
@@ -599,6 +610,7 @@ int main(int argc, char** argv) {
     bool is_xbe = (file_size >= 4 && memcmp(buf.data(), "XBEH", 4) == 0) || is_xiso;
     if (is_xbe && xbox_mode) {
         systems::xbox::BootConfig cfg;
+        cfg.board = board;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
         cfg.options.video_standard = video_standard;

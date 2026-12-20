@@ -1,5 +1,6 @@
 // settings.cpp — settings file (see settings.hpp).
 #include "frontend/settings.hpp"
+#include "systems/microsoft/xbox/board_profiles.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/display_options.hpp"
 #include "frontend/host_env.hpp"
@@ -82,7 +83,10 @@ std::string settings_to_text(const Settings& s) {
     o << "pusher = " << s.pusher << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
     o << "record_input = " << fmt_bool(s.record_input) << "\n";
-    o << "video_encoder = " << s.video_encoder << "\n";
+    o << "# board: auto (from the BIOS kernel or the title's XDK) or 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.6b\n";
+    o << "board = " << s.board << "\n";
+    o << "# video_encoder_custom: board (the board's), conexant, focus or xcalibur\n";
+    o << "video_encoder_custom = " << s.video_encoder << "\n";
     o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
     o << "av_pack = " << s.av_pack << "\n";
     o << "# video_standard: auto (the imported EEPROM's, else NTSC-M), ntsc-m, ntsc-j, pal-i, pal-m; pal60 with pal-i\n";
@@ -231,10 +235,16 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
             else if (key == "record_input") good = parse_bool(v, s.record_input);
-            else if (key == "video_encoder") {
-                if (v == "conexant" || v == "focus" || v == "xcalibur") s.video_encoder = std::string(v);
-                else good = false;
+            else if (key == "board") {
+                systems::xbox::Board b;
+                good = systems::xbox::parse_board(std::string(v).c_str(), b);
+                if (good) s.board = std::string(v);
             }
+            else if (key == "video_encoder_custom") {
+                good = v == "board" || v == "conexant" || v == "focus" || v == "xcalibur";
+                if (good) s.video_encoder = std::string(v);
+            }
+            else if (key == "video_encoder") {}   // before the board setting: the encoder follows the board now
             else if (key == "dvd") s.dvd_path = std::string(v);
             else if (key == "hdd") s.hdd_image = std::string(v);
             else if (key == "hdd_format") {

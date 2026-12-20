@@ -657,7 +657,7 @@ inline void init_kernel_data(uint8_t* ram) {
 
     // XboxKrnlVersion
     const uint16_t ver[4] = { HLE_KERNEL_VERSION.major, HLE_KERNEL_VERSION.minor,
-                              HLE_KERNEL_VERSION.build, HLE_KERNEL_VERSION.qfe };
+                              hle_kernel_build, HLE_KERNEL_VERSION.qfe };
     memcpy(ram + KDATA_XboxKrnlVersion(), ver, 8);
 
     // LaunchDataPage: NULL (no launch data)

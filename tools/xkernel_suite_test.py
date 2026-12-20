@@ -74,7 +74,9 @@ def main():
             env['XERMU_KEY_BIOS'] = key_bios
         else:
             env.setdefault('XERMU_STUB_PUBKEY', '1')
-        run = subprocess.run([test, '--xbe', xbe, '--steps', '20000000000'] + extra,
+        # XERMU_SUITE_ARGS: more arguments (e.g. --board 1.0)
+        run = subprocess.run([test, '--xbe', xbe, '--steps', '20000000000'] + extra
+                             + os.environ.get('XERMU_SUITE_ARGS', '').split(),
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode == 77:
         return 77
