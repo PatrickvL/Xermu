@@ -1197,12 +1197,16 @@ void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
     if (dr != COPY_NONE) {
         uint draw = dr & ~COPY_IMM;
         uint s = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, e = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
+#ifdef NV2A_CPP
+        cpp_draw_copy(s, e, (dr & COPY_IMM) != 0u);   // (the loop below, its written blocks marked by run)
+#else
         [[dont_unroll]] for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
             uint c = s_draw_copy[f], to = c & 0xFFFFu;
             if (to == DS_IMM_ATTR_MASK && (dr & COPY_IMM) != 0u) continue;
             uint dst = (to & DRAW_COPY_EXT) != 0u ? e + (to & ~DRAW_COPY_EXT) : s + to;
             gpu.data[dst] = s_reg[c >> 16];
         }
+#endif
     }
     uint n = s_copy4_n;
     for (uint k = 0u; k < n; k++) {

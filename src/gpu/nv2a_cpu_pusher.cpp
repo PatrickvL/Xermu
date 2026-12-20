@@ -263,6 +263,23 @@ struct Parser {
         std::memcpy(d + gpu.data.delta, s_reg + size_t(src4) * 4u, size_t(n4) * 16u);
         for (uint i = 0u; i < n4; i++) mark(gpu.data.w, size_t(dst4 + i) * 4u);
     }
+    // A draw's queued copy: the registers of s_draw_copy[] into its state
+    // (st) and extension (ex) records.  (An immediate draw's DS_IMM_ATTR_MASK
+    // dword is emit_draw()'s; its block is written either way.)
+    void cpp_draw_copy(uint st, uint ex, bool immediate) {
+        uint* const d = gpu.data.s;
+        const ptrdiff_t delta = gpu.data.delta;
+        for (uint f = 0u; f < DRAW_COPY_N + DRAW_COPY_TAIL; f++) {
+            const uint c = s_draw_copy[f], to = c & 0xFFFFu;
+            if (to == DS_IMM_ATTR_MASK && immediate) continue;
+            const uint dst = (to & DRAW_COPY_EXT) != 0u ? ex + (to & ~DRAW_COPY_EXT) : st + to;
+            d[dst] = d[dst + delta] = s_reg[c >> 16];
+        }
+        for (const uint16_t* r = cpp_record_runs; r[1] != 0u; r += 2) {
+            const uint dst = (r[0] & DRAW_COPY_EXT) != 0u ? ex + (r[0] & ~DRAW_COPY_EXT) : st + r[0];
+            mark(gpu.data.w, dst); mark(gpu.data.w, dst + r[1] - 1u);
+        }
+    }
     bool cpp_reuse_records(uint draw, uint kind) {
         const bool reuse = draw != 0u && cpp_reuse_at == draw && cpp_reuse_kind == kind && s_copy_draw == COPY_NONE;
         cpp_reuse_at = cpp_record_reuse && kind != 3u ? draw + 1u : 0u;
