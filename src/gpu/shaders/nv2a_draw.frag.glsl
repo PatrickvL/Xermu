@@ -1294,12 +1294,16 @@ vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
 }
 
-// The source colour the blender sees on an undithered 16-bit surface:
-// the 8-bit colour cut to the surface's channel depth (the bits below
-// cleared, not replicated).  The blend is then rounded to 8 bits and
-// truncated by surface_quantize().  Fits every pixel of the blended
-// Surface format X1R5G5B5 quads (source x alpha over 0).  32-bit surfaces
-// blend the full 8-bit colour; dithered 16-bit ones blend_dithered().
+// The source and destination operands the blender sees on an undithered
+// 16-bit surface: the 8-bit colour cut to the surface's channel depth
+// (the bits below cleared, not replicated).  The blend is then rounded to
+// 8 bits and truncated by surface_quantize().  Fits every pixel of the
+// blended Surface format X1R5G5B5 quads (source x alpha over 0); with the
+// destination operand read so, the six failing 16-bit Blend_surface
+// *_Add_SrcA_* pages pass.  A DST_COLOR factor reads the destination as
+// stored, its low bits replicated (Surface_format DstExpand_*: DST_COLOR,
+// ZERO with source 0x80 stores 16 from 31).  32-bit surfaces blend the
+// full 8-bit colour; dithered 16-bit ones blend_dithered().
 vec4 blend_source(vec4 c, uint fmt) {
     if (fmt > 3u) return c;
     uvec3 c8 = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
@@ -1480,7 +1484,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
                     src = blend_dithered(d12, color, dst, k, sfmt, sp);
                 } else {
                     color = bsrc;
-                    src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), dst, blend_factor(d12.z, color, dst, k));
+                    src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), blend_source(dst, sfmt), blend_factor(d12.z, color, dst, k));
                 }
             }
             src = surface_quantize(src, sfmt, sp, dither && !blending);
