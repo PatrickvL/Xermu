@@ -92,7 +92,7 @@ uvec4 ds4(uint field) { return gpu4.v[(DRAW_STATE_DW + g_draw * DRAW_STATE_DWORD
 layout(constant_id = 0) const uint SC_RASTER = 0u;
 const uint RK_TWO_SIDE = 0x2u;      // back colours (SET_TWO_SIDE_LIGHT_EN)
 const uint RK_LINE_SMOOTH = 0x4u;   // SET_LINE_SMOOTH_ENABLE
-const uint RK_POLY_SMOOTH = 0x8u;   // SET_POLY_SMOOTH_ENABLE
+const uint RK_POLY_SMOOTH = 0x8u;   // SET_POLY_SMOOTH_ENABLE, or multisample off on an AA surface
 const uint RK_SMOOTHING = 0x10u;    // SET_SMOOTHING_CONTROL != 0
 const uint RK_WINDOW_CLIP = 0x20u;  // the window clip can fail
 const uint RK_STIPPLE = 0x40u;      // SET_STIPPLE_CONTROL
@@ -1572,28 +1572,31 @@ bool window_clip_pass(uvec2 sp) {
     return NV_TEST(vs_read(NV097_SET_WINDOW_CLIP_TYPE), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE) ? !inside : inside;
 }
 
-// Polygon smoothing (SET_POLY_SMOOTH_ENABLE, multisample off): the number
-// of 8 sample points inside the triangle, vertices on the 1/16 pixel grid
-// (floor), top left edge rule; samples (2i, 6i mod 16) / 16 from the pixel's
-// corner.  Fitted to the Smoothing_control NoMS PS row, not a verified
-// hardware rule.
-uint poly_smooth_count(ivec2 pc) {
+// The triangle of the polygon smoothing and the multisample-off coverage
+// (v_psa, v_psc: its vertices on the 1/16 pixel grid, floor) covers point p
+// (1/16 pixels), top left edge rule.
+bool ps_inside(ivec2 p) {
     ivec2 a = ivec2(v_psa.xy), b = ivec2(v_psa.zw), c = ivec2(v_psc.xy);
     int area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
     if (area < 0) { ivec2 t = b; b = c; c = t; }
-    uint n = 0u;
-    for (int i = 0; i < 8; i++) {
-        ivec2 p = pc * 16 + ivec2(2 * i, (6 * i) % 16);
-        bool in_ = true;
-        for (int e = 0; e < 3; e++) {
-            ivec2 u = e == 0 ? a : e == 1 ? b : c, v = e == 0 ? b : e == 1 ? c : a;
-            ivec2 d = v - u;
-            int E = d.x * (p.y - u.y) - d.y * (p.x - u.x);
-            bool tl = (d.y == 0 && d.x > 0) || d.y < 0;
-            in_ = in_ && (E > 0 || (E == 0 && tl));
-        }
-        n += in_ ? 1u : 0u;
+    bool in_ = true;
+    for (int e = 0; e < 3; e++) {
+        ivec2 u = e == 0 ? a : e == 1 ? b : c, v = e == 0 ? b : e == 1 ? c : a;
+        ivec2 d = v - u;
+        int E = d.x * (p.y - u.y) - d.y * (p.x - u.x);
+        bool tl = (d.y == 0 && d.x > 0) || d.y < 0;
+        in_ = in_ && (E > 0 || (E == 0 && tl));
     }
+    return in_;
+}
+
+// Polygon smoothing (SET_POLY_SMOOTH_ENABLE, multisample off): the number
+// of 8 sample points of pixel pc inside the triangle, samples (2i, 6i mod
+// 16) / 16 from the pixel's corner.  Fitted to the Smoothing_control NoMS
+// PS row, not a verified hardware rule.
+uint poly_smooth_count(ivec2 pc) {
+    uint n = 0u;
+    for (int i = 0; i < 8; i++) n += ps_inside(pc * 16 + ivec2(2 * i, (6 * i) % 16)) ? 1u : 0u;
     return n;
 }
 
@@ -1836,11 +1839,18 @@ void main() {
     if (rk(RK_STIPPLE) && prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
     if (rk(RK_SMOOTHING)) smoothing_control(sp, color, live);
     if (rk(RK_POLY_SMOOTH) && v_psc.z > 0.0) {
-        uint cnt = poly_smooth_count(ivec2(sp));
-        // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
-        // research, raddad772: probe px_r18 polygons 6-8: 1F 3F 5F .. FF).
-        color.a *= float(32u * cnt - 1u) / 255.0;
-        if (cnt == 0u) live = false;
+        // In pixels: every sample of an anti-aliased surface's pixel alike
+        // (Smoothing_control MultisampleEdges NoMS, NoMS PS rows).
+        ivec2 pc = ivec2(sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u));
+        if (v_psc.w == 0.0) {
+            uint cnt = poly_smooth_count(pc);
+            // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
+            // research, raddad772: probe px_r18 polygons 6-8: 1F 3F 5F .. FF).
+            color.a *= float(32u * cnt - 1u) / 255.0;
+            if (cnt == 0u) live = false;
+        } else if (!ps_inside(pc * 16 + 8)) {
+            live = false;   // multisample off: the pixel's centre
+        }
     }
     uint zkind = e28.w, control0 = e28.z;
     // (The snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK.)

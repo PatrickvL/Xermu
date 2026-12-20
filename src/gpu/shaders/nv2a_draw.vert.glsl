@@ -417,11 +417,13 @@ void main() {
     bool zfixed = (vs_read(NV097_SET_CONTROL0) & (NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) | NV_PLACE(NV097_SET_CONTROL0_Z_FORMAT))) == 0u;   // not w-buffered, not float zeta
     bool zexact = prim >= 5u && !fill_line && !fill_point && zfixed;
     bool zpoint = prim == 1u && zfixed;
-    // Polygon smoothing: the triangle's coverage in the fragment shader
-    // needs all three vertices (see where v_psa is set).
-    bool psmooth = prim >= 5u && !fill_line && !fill_point &&
-                   vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u &&
-                   (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
+    // Polygon smoothing, and triangles on anti-aliased surfaces with
+    // SET_SMOOTHING_CONTROL's multisample enable [3:0] off (every sample
+    // takes the coverage of its pixel's centre): the triangle's coverage in
+    // the fragment shader needs all three vertices (see where v_psa is set).
+    bool ms_off = (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
+    bool tri = prim >= 5u && !fill_line && !fill_point;
+    bool psmooth = tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || aa.x > 1.0);
     // Cylinder wrap of u (SET_TEXTURE_ADDRESS bit 4; stage t's in bit t
     // here): a triangle's u takes the short way around, so every vertex
     // needs the other two (see where the texture outputs are written).
@@ -589,22 +591,28 @@ void main() {
         }
     }
 
-    // Polygon smoothing, in samples (render target pixels / scale; the
-    // Smoothing_control NoMS PS row is the same on 1 x 1, 2 x 1 and 2 x 2
-    // surfaces): the vertices snapped to 1/16 sample (floor) for the
-    // fragment shader's 8 sample coverage, and the triangle grown by a
-    // pixel at each edge so that every pixel with a sample inside gets a
-    // fragment (its attributes and z extrapolated from the triangle's).
+    // Polygon smoothing and the multisample-off coverage, in pixels (the
+    // Smoothing_control MultisampleEdges NoMS and NoMS PS rows: every sample
+    // of a pixel alike, the NoMS PS row the same on 1 x 1, 2 x 1 and 2 x 2
+    // surfaces): the vertices snapped to 1/16 pixel (floor) for the
+    // fragment shader's coverage test, and the triangle grown by a pixel at
+    // each edge so that every sample of a pixel with a tested point inside
+    // gets a fragment (its attributes and z extrapolated from the
+    // triangle's).  Only with every w positive and finite: Vulkan clips a
+    // triangle with a vertex behind the eye, whose x / w says nothing.
     float zown = screen.z;
-    if (psmooth && extra == 2u && !fill_cull) {
+    vec3 ws = vec3(screen.w, tri_s0.w, tri_s1.w);
+    if (psmooth && extra == 2u && !fill_cull && all(greaterThan(ws, vec3(0.0))) && all(lessThan(ws, vec3(1e30)))) {
         vec2 P[3];
-        P[k] = screen.xy * aa; P[(k + 1u) % 3u] = tri_s0.xy * aa; P[(k + 2u) % 3u] = tri_s1.xy * aa;
+        P[k] = screen.xy; P[(k + 1u) % 3u] = tri_s0.xy; P[(k + 2u) % 3u] = tri_s1.xy;
         vec2 m = max(max(abs(P[0]), abs(P[1])), abs(P[2]));
         float cr = (P[1].x - P[0].x) * (P[2].y - P[0].y) - (P[2].x - P[0].x) * (P[1].y - P[0].y);
         if (max(m.x, m.y) < 100000.0 && cr != 0.0) {
             vec2 S0 = floor(P[0] * 16.0), S1 = floor(P[1] * 16.0), S2 = floor(P[2] * 16.0);
             v_psa = vec4(S0, S1);
-            v_psc = vec4(S2, 1.0, 0.0);
+            // v_psc.w: 0 polygon smoothing (a coverage count), 1 the pixel's
+            // centre only.
+            v_psc = vec4(S2, 1.0, vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u ? 0.0 : 1.0);
             vec2 cur = P[k], prv = P[(k + 2u) % 3u], nxt = P[(k + 1u) % 3u];
             vec2 d1 = normalize(cur - prv), d2 = normalize(nxt - cur);
             float sg = cr > 0.0 ? 1.0 : -1.0;
@@ -615,17 +623,15 @@ void main() {
             // The attributes of the grown vertex: the triangle's own,
             // extrapolated (perspective-correct unless CONTROL0
             // TEXTURE_PERSPECTIVE_ENABLE is off, flat colours kept).
-            vec2 q = screen.xy + off / aa, p0 = tri_s0.xy, p1 = tri_s1.xy;
-            float den = (p0.x - cur.x / aa.x) * (p1.y - cur.y / aa.y) - (p1.x - cur.x / aa.x) * (p0.y - cur.y / aa.y);
-            vec2 c0 = cur / aa;
+            vec2 q = screen.xy + off, p0 = tri_s0.xy, p1 = tri_s1.xy;
+            float den = (p0.x - cur.x) * (p1.y - cur.y) - (p1.x - cur.x) * (p0.y - cur.y);
+            vec2 c0 = cur;
             vec2 dq = q - c0;
             float l0 = (dq.x * (p1.y - c0.y) - (p1.x - c0.x) * dq.y) / den;
             float l1 = ((p0.x - c0.x) * dq.y - dq.x * (p0.y - c0.y)) / den;
             vec3 lam = vec3(1.0 - l0 - l1, l0, l1);
             bool ps_persp = NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE);
-            vec3 ws = vec3(screen.w, tri_s0.w, tri_s1.w);
-            bool wok = all(greaterThan(ws, vec3(0.0))) && all(lessThan(ws, vec3(1e30)));
-            if (den != 0.0 && wok && abs(l0) < 1e4 && abs(l1) < 1e4) {
+            if (den != 0.0 && abs(l0) < 1e4 && abs(l1) < 1e4) {
                 vec3 iw = ps_persp ? lam / ws : lam;
                 float isum = ps_persp ? iw.x + iw.y + iw.z : 1.0;
                 if (isum > 0.0) {
@@ -667,13 +673,12 @@ void main() {
     // left, top right, bottom left, bottom right samples), CENTER_CORNER_2
     // (0, 0) left and (½, ½) right: half a sample before the sample's
     // centre where Vulkan rasterizes, so triangles shift by half a sample.
-    // (CENTER_CORNER_2's left sample keeps the right one's y, and with
-    // SET_SMOOTHING_CONTROL's multisample enable off the samples are not
-    // tested at the pixel's centre: both measured too slow in the fragment
-    // shader.)  Lines and points keep their own fitted rules (Line_width
+    // (CENTER_CORNER_2's left sample keeps the right one's y: measured too
+    // slow in the fragment shader.  With SET_SMOOTHING_CONTROL's
+    // multisample enable off the fragment shader tests the pixel's centre,
+    // see v_psc.)  Lines and points keep their own fitted rules (Line_width
     // AntiAliasedSurface and Smoothed_line_coverage AA2x1 / AA2x2 move away
     // from hardware with the shift).
-    bool tri = prim >= 5u && !fill_line && !fill_point;
     vec2 ss = tri ? (aa - 1.0) * 0.5 * float(max(scale, 1u)) : vec2(0.0);
     vec3 ndc = vec3((screen.x * sc.x + ss.x) * (2.0 / float(rt_width)) - 1.0,
                     (screen.y * sc.y + ss.y) * (2.0 / float(rt_height)) - 1.0,

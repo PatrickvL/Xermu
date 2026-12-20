@@ -90,7 +90,10 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     uint32_t k = 1;
     if (ext[38] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
     if (reg(NV097_SET_LINE_SMOOTH_ENABLE)) k |= 0x4u;
-    if (reg(NV097_SET_POLY_SMOOTH_ENABLE)) k |= 0x8u;
+    // Polygon smoothing, or an anti-aliased surface with the multisample
+    // enable off: the coverage test (nv2a_draw.vert.glsl v_psc).
+    if (reg(NV097_SET_POLY_SMOOTH_ENABLE) || (NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
+                                              (reg(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u)) k |= 0x8u;
     if (reg(NV097_SET_SMOOTHING_CONTROL)) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
     // rectangle spans all 12 bits of both axes.
