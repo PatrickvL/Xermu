@@ -1360,6 +1360,7 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             hi = std::min<uint64_t>(hi, ram_bytes);
             if (arena_masks && ((arena_masks[d] >> i) & 1u)) {
                 if (!watch || (arena_valid[i] && lo >= arena_lo[i] && hi <= arena_hi[i])) continue;
+                if (vtx_snap && vtx_snap->covers(lo, hi)) continue;
                 arena_lo[i] = arena_valid[i] ? std::min(arena_lo[i], lo) : lo;
                 arena_hi[i] = arena_valid[i] ? std::max(arena_hi[i], hi) : hi;
                 arena_valid[i] = true;

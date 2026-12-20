@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 
 namespace systems::inline microsoft::xbox {
 
@@ -61,6 +62,49 @@ struct Nv2aVertexArena {
         uint64_t attrs_odd = 0;                   // ... left on guest RAM: index range unknown / out of bounds
         uint64_t bytes = 0, spans = 0, reused = 0;
         uint32_t max_batch_bytes = 0;
+        uint64_t snap_copies = 0;    // copies taken from the kick's snapshot
+        uint64_t snap_partial = 0;   // copies a snapshot span covers in part (the rest from RAM)
+        uint64_t snap_hazard = 0;    // attributes left on RAM (any cause) that a snapshot span overlaps
+        // (Nv2aLagModelT, the CPU thread) the kicks' snapshots: bytes, spans
+        // left watched (GPU writes or the cap), bytes held at most.
+        uint64_t snap_bytes = 0, snap_left = 0, snap_peak = 0;
+    };
+
+    // The vertex spans a kick's methods read, as they were at the kick
+    // (Nv2aLagModelT::snapshot_vertex): the fill takes their bytes from here,
+    // the rest from guest RAM.  The storage is kept for the next kick.
+    struct Snapshot {
+        struct Span { uint32_t lo, hi, off; };
+        std::vector<Span>    spans;
+        std::vector<uint8_t> data;   // (its size: the storage held)
+        uint32_t             used = 0;
+        void clear() { spans.clear(); used = 0; }
+        bool covers(uint64_t lo, uint64_t hi) const {
+            for (const Span& s : spans)
+                if (s.lo <= lo && hi <= s.hi) return true;
+            return false;
+        }
+        bool overlaps(uint32_t lo, uint32_t hi) const {
+            for (const Span& s : spans)
+                if (lo < s.hi && s.lo < hi) return true;
+            return false;
+        }
+        // RAM [lo, hi) into dst: a span's bytes where one covers them, else
+        // guest RAM.  Returns 1: one span covered it all, 2: spans covered a
+        // part, 0: none.
+        int copy(uint8_t* dst, const uint8_t* ram, uint32_t lo, uint32_t hi) const {
+            for (const Span& s : spans)
+                if (s.lo <= lo && hi <= s.hi) { std::memcpy(dst, data.data() + s.off + (lo - s.lo), hi - lo); return 1; }
+            std::memcpy(dst, ram + lo, hi - lo);
+            int any = 0;
+            for (const Span& s : spans) {
+                const uint32_t a = std::max(lo, s.lo), b = std::min(hi, s.hi);
+                if (a >= b) continue;
+                std::memcpy(dst + (a - lo), data.data() + s.off + (a - s.lo), b - a);
+                any = 2;
+            }
+            return any;
+        }
     };
 
     // The bytes of the arena attribute i of record `ds` fetches per vertex
@@ -100,13 +144,25 @@ struct Nv2aVertexArena {
     // `gpu_writes(lo, hi)`: true if GPU passes queued or about to run may
     // write guest RAM [lo, hi) (those attributes stay on RAM).
     // Every draw's mask is written (0: all on RAM), also to `masks_out`
-    // (draws dwords) when given.  Returns the data dwords used (the texture
+    // (draws dwords) when given.  `snap`: the kick's snapshot the bytes are
+    // taken from where it has them (else all from `ram`).  Returns the data dwords used (the texture
     // cache's snapshots follow them: Nv2aTexCache::Snapshots).
     template <class GpuWrites>
     static uint32_t fill(uint32_t* out, uint32_t* data, uint32_t data_dwords, const uint32_t* state, uint32_t draws,
                          const uint8_t* ram, uint32_t ram_bytes, GpuWrites&& gpu_writes, Stats& st,
-                         uint32_t* masks_out = nullptr) {
+                         uint32_t* masks_out = nullptr, const Snapshot* snap = nullptr) {
         draws = std::min(draws, MAX_DRAWS);
+        auto copy = [&](uint32_t* dst, uint64_t start, uint64_t n) {
+            if (!snap) { std::memcpy(dst, ram + start, size_t(n) * 4u); return; }
+            const int c = snap->copy(reinterpret_cast<uint8_t*>(dst), ram, uint32_t(start), uint32_t(start + n * 4u));
+            st.snap_copies += c == 1;
+            st.snap_partial += c == 2;
+        };
+        // An attribute [lo, hi) left on RAM: its bytes may have changed since
+        // the snapshot (its pages were not watched).
+        auto left = [&](uint64_t lo, uint64_t hi) {
+            if (snap && snap->overlaps(uint32_t(lo & (ram_bytes - 1)), uint32_t(std::min<uint64_t>(hi, ram_bytes)))) ++st.snap_hazard;
+        };
         ++st.batches;
         uint32_t used = 0;   // data dwords
         // The spans copied so far in this batch, most recent first (a draw
@@ -125,6 +181,7 @@ struct Nv2aVertexArena {
             const bool arrays = kind == 0 || kind == 1;
             const bool known = arrays && vertex_range(state, ds, vlo, vhi);
             if (arrays) ++st.draws;
+            if (arrays && !known && snap && !snap->spans.empty()) ++st.snap_hazard;
             // Interleaved arrays (the attributes' ranges overlap): their union
             // is copied once, and each attribute takes its part below.
             if (known) {
@@ -149,7 +206,7 @@ struct Nv2aVertexArena {
                 const uint64_t n = (uhi - ulo) >> 2, start = ulo & mask;
                 if (!have && n <= data_dwords - used && start + (uhi - ulo) <= ram_bytes &&
                     !gpu_writes(uint32_t(start), uint32_t(start + (uhi - ulo)))) {
-                    std::memcpy(data + used, ram + start, size_t(n) * 4u);
+                    copy(data + used, start, n);
                     recent[next] = Span{ulo, uhi, used};
                     next = (next + 1) % RECENT;
                     nrecent = std::min(nrecent + 1, RECENT);
@@ -167,7 +224,7 @@ struct Nv2aVertexArena {
                 const uint64_t hi = uint64_t(base) + uint64_t(vhi) * stride + attr_bytes(fmt);
                 const uint64_t lo4 = lo & ~uint64_t(3), hi4 = (hi + 3) & ~uint64_t(3);
                 // (The fetch computes its address in 32 bits.)
-                if (hi4 > 0x100000000ull) { ++st.attrs_odd; continue; }
+                if (hi4 > 0x100000000ull) { ++st.attrs_odd; left(0, ram_bytes); continue; }
                 uint32_t off = ~0u;   // the copy's first dword (lo4's)
                 for (uint32_t k = 0; k < nrecent; ++k) {
                     const Span& sp = recent[(next + RECENT - 1 - k) % RECENT];
@@ -177,15 +234,15 @@ struct Nv2aVertexArena {
                     ++st.reused;
                 } else {
                     const uint64_t n = (hi4 - lo4) >> 2;
-                    if (n > data_dwords - used) { ++st.attrs_full; continue; }
+                    if (n > data_dwords - used) { ++st.attrs_full; left(lo4, hi4); continue; }
                     // The fetch masks each dword's address to the RAM size
                     // (ram_read32): a range that wraps at the RAM's end stays
                     // on RAM.  Else the copy starts at lo4 & mask.
                     const uint64_t start = lo4 & mask;
-                    if (start + (hi4 - lo4) > ram_bytes) { ++st.attrs_odd; continue; }
-                    if (gpu_writes(uint32_t(start), uint32_t(start + (hi4 - lo4)))) { ++st.attrs_hazard; continue; }
+                    if (start + (hi4 - lo4) > ram_bytes) { ++st.attrs_odd; left(0, ram_bytes); continue; }
+                    if (gpu_writes(uint32_t(start), uint32_t(start + (hi4 - lo4)))) { ++st.attrs_hazard; left(start, start + (hi4 - lo4)); continue; }
                     off = used;
-                    std::memcpy(data + off, ram + start, size_t(n) * 4u);
+                    copy(data + off, start, n);
                     used += uint32_t(n);
                     st.bytes += n * 4u;
                     ++st.spans;

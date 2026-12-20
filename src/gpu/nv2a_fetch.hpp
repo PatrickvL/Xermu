@@ -107,6 +107,7 @@ struct Nv2aKickReads {
     static constexpr uint64_t MERGE = 64 * 1024;
     struct Range { uint32_t lo, hi; };
     std::vector<Range> vertex, surfaces;
+    bool other = false;   // methods of other classes (the 2D engine's RAM writes are not noted)
     struct Tex { uint32_t fmt, off, ctl1, pal, rect; };
     std::vector<Tex> textures;
     uint64_t span_lo[16] = {}, span_hi[16] = {};
@@ -139,6 +140,7 @@ struct Nv2aKickReads {
     void begin_walk(uint32_t mask) {
         ram_mask = mask;
         vertex.clear(); surfaces.clear(); textures.clear();
+        other = false;
         for (bool& v : span_valid) v = false;
         for (bool& v : last_tex_valid) v = false;
     }
@@ -384,6 +386,7 @@ struct Nv2aStallScanner {
                 d = pb(get);
             }
             const bool kelvin = cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE;
+            if (reads && !kelvin && method != NV_SET_OBJECT) reads->other = true;
             if (!prefetch && !note_all && kelvin && method == NV097_FLIP_STALL && flip_stalled(surface)) {   // FLIP_STALL waits
                 stall = FLIP;
                 if (flip_fill) { prefetch = true; continue; }

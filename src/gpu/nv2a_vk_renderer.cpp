@@ -2117,11 +2117,14 @@ void Nv2aVkRenderer::destroy() {
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
-                    "largest batch %u KB\n", vertex_arena_on ? "" : " (off)",
+                    "largest batch %u KB; kick snapshots %llu MB (spans left watched %llu, storage peak %llu KB), "
+                    "copies from them %llu (partly %llu), covered but left on RAM %llu\n", vertex_arena_on ? "" : " (off)",
                     (unsigned long long)a.batches, (unsigned long long)a.draws, (unsigned long long)a.attrs,
                     (unsigned long long)a.attrs_full, (unsigned long long)a.attrs_hazard, (unsigned long long)a.attrs_odd,
                     (unsigned long long)(a.bytes >> 20), (unsigned long long)a.spans, (unsigned long long)a.reused,
-                    a.max_batch_bytes >> 10);
+                    a.max_batch_bytes >> 10, (unsigned long long)(a.snap_bytes >> 20), (unsigned long long)a.snap_left,
+                    (unsigned long long)(a.snap_peak >> 10), (unsigned long long)a.snap_copies,
+                    (unsigned long long)a.snap_partial, (unsigned long long)a.snap_hazard);
         if (defer_stats.deferred || defer_stats.drained || defer_stats.refused)
             xlog::print(xlog::Level::info, "[nv2a_vk] deferred render end: renders %llu, left in flight %llu, "
                         "drained (refused %llu) %llu; other threads' GPU waits %llu\n",
@@ -3491,7 +3494,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         const ArenaData& data = arena_data[state_slot];
         const uint32_t used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords, host_state, draws, guest_ram, ram_bytes,
-                                                    arena_writes, arena_stats, arena_masks);
+                                                    arena_writes, arena_stats, arena_masks, arena_snap);
         arena_masks_set = true;
         // The texture decodes' source snapshots after the vertex data.
         if (snapshots_on) {
@@ -3525,6 +3528,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         texcache.snap = {};   // (arena_fill() sets it)
         const uint64_t full0 = arena_stats.attrs_full, snap_full0 = texcache.stats.snapshot_full;
         const bool arena = cpu_pusher && arena_fill(host_state, draws);
+        if (!arena && arena_snap && !arena_snap->spans.empty()) ++arena_stats.snap_hazard;   // (all on RAM)
         const uint32_t* masks = arena ? arena_masks : nullptr;
         texcache.surf = { &Nv2aVkRenderer::surface_source, this };
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
@@ -3557,8 +3561,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 zeta_pa = c->batch_zeta[0];
                 zeta_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * c->batch_zeta[1] + sw * bpp;
             }
+            texcache.vtx_snap = arena_snap;
             texcache.watch_sources(host_state, draws, ram_bytes,
                                    color_pa, color_bytes, zeta_pa, zeta_bytes, true, masks);
+            texcache.vtx_snap = nullptr;
             own_reads = (color_bytes ? 2 : 0) + (zeta_bytes ? 2 : 0);
         }
         // Whether the batch's draws read RAM of pool entry k (its textures,

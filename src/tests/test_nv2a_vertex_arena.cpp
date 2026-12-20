@@ -7,6 +7,8 @@
 // same fetch read from guest RAM when the arena was filled, also after the RAM
 // has changed since.  Attributes the arena leaves on RAM (no room, GPU writes,
 // a range that wraps at the RAM's end) are counted, and their masks are 0.
+// With a kick snapshot (Nv2aVertexArena::Snapshot) of random RAM ranges that
+// change before the fill, the arena still holds the bytes of the snapshot.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -189,8 +191,10 @@ void fetch(Xform& x, uint d, uint s, uint out[16][4]) {
         for (uint c = 0; c < 4; ++c) out[i][c] = floatBitsToUint(x.v_regs[i][c]);
 }
 
-void run(uint trials, uint data_dwords, bool hazard) {
-    Rng r{0x9E3779B97F4A7C15ull ^ (uint64_t(data_dwords) << 8) ^ (hazard ? 1u : 0u)};
+void run(uint trials, uint data_dwords, bool hazard, bool snapshot = false) {
+    Rng r{0x9E3779B97F4A7C15ull ^ (uint64_t(data_dwords) << 8) ^ (hazard ? 1u : 0u) ^ (snapshot ? 2u : 0u)};
+    Nv2aVertexArena::Snapshot snap;
+    uint64_t snap_copies = 0;
     g_state[Xform::CTL_RAM_SIZE] = RAM_BYTES;
     uint* arena = g_state.data() + Xform::VARENA_DW;
     g_data.assign(data_dwords, 0);
@@ -211,10 +215,26 @@ void run(uint trials, uint data_dwords, bool hazard) {
         // The arena, with GPU writes on a random 64 KB area when asked.
         const uint wlo = r.below(RAM_BYTES), whi = wlo + 0x10000u;
         auto writes = [&](uint32_t lo, uint32_t hi) { return hazard && lo < whi && hi > wlo; };
+        // The kick's snapshot of a few ranges, which change in RAM before
+        // the fill (stores after the kick).
+        snap.clear();
+        uint8_t* ram8 = reinterpret_cast<uint8_t*>(g_ram.data());
+        for (uint n = snapshot ? 1 + r.below(6) : 0, lo = r.below(RAM_BYTES / 8); n; --n) {
+            const uint hi = std::min<uint>(lo + 1 + r.below(RAM_BYTES / 8), RAM_BYTES);
+            if (snap.data.size() < snap.used + (hi - lo)) snap.data.resize(snap.used + (hi - lo));
+            std::memcpy(snap.data.data() + snap.used, ram8 + lo, hi - lo);
+            snap.spans.push_back({lo, hi, snap.used});
+            snap.used += hi - lo;
+            for (uint b = lo; b < hi; ++b) ram8[b] ^= 0x5Au;
+            if (hi >= RAM_BYTES) break;
+            lo = hi + r.below(RAM_BYTES / 8);
+            if (lo >= RAM_BYTES) break;
+        }
         Nv2aVertexArena::Stats st;
         uint32_t masks[Nv2aVertexArena::MAX_DRAWS];
         Nv2aVertexArena::fill(arena, g_data.data(), data_dwords, g_state.data(), draws,
-                              reinterpret_cast<const uint8_t*>(g_ram.data()), RAM_BYTES, writes, st, masks);
+                              ram8, RAM_BYTES, writes, st, masks, snapshot ? &snap : nullptr);
+        snap_copies += st.snap_copies + st.snap_partial;
         // The RAM changes after the fill: the arena keeps what was read.
         for (uint& w : g_ram) w = ~w * 2654435761u;
         x = make();
@@ -252,6 +272,7 @@ void run(uint trials, uint data_dwords, bool hazard) {
     if (data_dwords < 4096 && total.attrs_full == 0) { std::printf("FAIL no 'no room' case\n"); ++g_fail; }
     if (hazard && total.attrs_hazard == 0) { std::printf("FAIL no GPU-write case\n"); ++g_fail; }
     if (total.attrs_odd == 0) { std::printf("FAIL no wrapping case\n"); ++g_fail; }
+    if (snapshot && snap_copies == 0) { std::printf("FAIL nothing copied from the snapshot\n"); ++g_fail; }
 }
 
 } // namespace
@@ -262,6 +283,7 @@ int main() {
     run(60, Nv2aVertexArena::MIN_DATA_DWORDS, false);
     run(60, 2048, false);   // a small arena: some attributes stay on RAM
     run(60, Nv2aVertexArena::MIN_DATA_DWORDS, true);
+    run(60, Nv2aVertexArena::MIN_DATA_DWORDS, false, true);
     if (g_fail) { std::printf("%d failures\n", g_fail); return 1; }
     std::printf("vertex arena: all passed\n");
     return 0;

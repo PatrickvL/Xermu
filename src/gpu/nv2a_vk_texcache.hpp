@@ -56,6 +56,7 @@
 
 #include <volk.h>
 #include <cstdint>
+#include "nv2a_vertex_arena.hpp"
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -253,6 +254,10 @@ struct Nv2aTexCache {
     // The batch loads pool entry `entry` (its target no longer holds what
     // the jobs found): their decodes read guest RAM.
     void surface_reloaded(uint32_t entry);
+    // The render thread's job's kick snapshot (Nv2aLagModelT::snapshot_
+    // vertex): arena attributes it covers are not watched (no parse reads
+    // their RAM any more).
+    const Nv2aVertexArena::Snapshot* vtx_snap = nullptr;
     // The RAM pages draw [0, draws) read: the textures it samples (and their
     // palettes), the ranges its vertex arrays fetch, and the batch's colour
     // and zeta surfaces ([color_pa, +color_bytes), [zeta_pa, +zeta_bytes)),

@@ -532,6 +532,9 @@ struct Nv2aLagModelT {
     // (Executor::guard_gpu_pending; set with the deferred render end).
     void (*guard_pending)(void* exec, uint32_t pa, uint32_t size) = nullptr;
     void*             guard_pending_user = nullptr;
+    // Whether any page of [pa, pa + size) has a GPU write guard
+    // (Executor::gpu_write_guarded; set with guard_pending).
+    bool (*guarded)(void* exec, uint32_t pa, uint32_t size) = nullptr;
 
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
@@ -554,6 +557,8 @@ struct Nv2aLagModelT {
         bool     trap_fill = false, carry_busy = false;
         uint32_t predicted = 0;   // the scanner's stop, and its state there
         uint32_t s_get = 0, s_pm = 0, s_pc = 0, s_subr = 0, s_surface = 0, s_qcount = 0, s_cls[8] = {};
+        Nv2aVertexArena::Snapshot snap;   // (snapshot_vertex; the fill reads it)
+        std::vector<Nv2aKickReads::Range> surfaces;   // its kick's (Nv2aKickReads::surfaces; snapshot_vertex)
         // Out (the render thread; final once marked READY, Nv2aVkRenderer::ready_hook):
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
@@ -577,6 +582,9 @@ struct Nv2aLagModelT {
     Nv2aRenderWorker worker;
     bool threaded = false;
     std::vector<Job*> free_jobs;   // (CPU thread)
+    static constexpr uint64_t SNAP_CAP = 32ull << 20;   // the jobs' snapshot storage, at most
+    uint64_t snap_held = 0;          // (CPU thread) the jobs' snapshot storage
+    bool     snap_after_other = false;   // a kick of other classes posted, its work maybe not done
     std::deque<std::pair<uint64_t, Job*>> retired;   // committed, still running: job_seq, job (CPU thread)
     Job*     rt_job = nullptr;     // the job the render thread runs
     // The render thread's: a job disagreed with the scanner; from then on
@@ -780,8 +788,10 @@ struct Nv2aLagModelT {
     }
     // The fetch's pages (Nv2aKickReads), watched now, on the CPU thread at
     // the kick (watch_kick_reads).
-    void watch_kicked() {
+    // `snap`: the job's; the vertex spans it takes are not watched.
+    void watch_kicked(Nv2aVertexArena::Snapshot* snap) {
         const auto t0 = std::chrono::steady_clock::now();
+        if (snap) snapshot_vertex(*snap);
         const uint64_t n = watch_kick_reads(r, kick_reads, true);
         if (!n) return;
         // (A guest read there before the job's results: its GPU work first,
@@ -791,6 +801,71 @@ struct Nv2aLagModelT {
         nv->s0.lag_kick_watches.add(n);
         nv->s0.lag_kick_watch_ns.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t0).count()));
+    }
+    // The kick's vertex spans (Nv2aKickReads::vertex) copied into `s`, as
+    // the parse would read them: stores after the kick wait for the parse
+    // when watched, so the bytes are the same.  Left watched: spans its own
+    // surfaces may write, or pages with GPU write guards (earlier kicks'
+    // surfaces, the 2D engine's are not noted: none after a kick with other
+    // classes, until no GPU work is left), the surfaces of the kicks whose
+    // jobs may still run (the render thread lifts their pending guards
+    // before its own guards replace them), and what passes SNAP_CAP.
+    void snapshot_vertex(Nv2aVertexArena::Snapshot& s) {
+        s.clear();
+        if constexpr (requires { r->arena_stats; r->ram_mirror; r->vertex_arena_on; }) {
+            auto& v = kick_reads.vertex;
+            if (kick_reads.other) snap_after_other = true;
+            if (snap_after_other) {
+                if (kick_reads.other || jobs_pending() || r->gpu_pending_mt()) return;
+                snap_after_other = false;
+            }
+            if (!guarded || v.empty() || !r->vertex_arena_on || r->ram_mirror || !r->guest_ram) return;
+            // (One span per attribute: interleaved ones overlap.  As whole
+            // dwords, as the fill copies them.)
+            for (auto& x : v) { x.lo &= ~3u; x.hi = uint32_t(std::min<uint64_t>((uint64_t(x.hi) + 3) & ~uint64_t(3), r->ram_bytes)); }
+            std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.lo < b.lo; });
+            size_t m = 0;
+            for (size_t i = 1; i < v.size(); ++i) {
+                if (v[i].lo <= v[m].hi) v[m].hi = std::max(v[m].hi, v[i].hi);
+                else v[++m] = v[i];
+            }
+            v.resize(m + 1);
+            auto& st = r->arena_stats;
+            auto hits = [](const std::vector<Nv2aKickReads::Range>& sfs, const Nv2aKickReads::Range& x) {
+                for (const auto& sf : sfs)
+                    if (x.lo < sf.hi && sf.lo < x.hi) return true;
+                return false;
+            };
+            auto in_flight = [&](const Nv2aKickReads::Range& x) {
+                for (const Pending& pe : pending)
+                    if (pe.job && !pe.taken && hits(pe.job->surfaces, x)) return true;
+                for (const auto& rj : retired)
+                    if (hits(rj.second->surfaces, x)) return true;
+                return false;
+            };
+            size_t keep = 0;
+            for (const auto& x : v) {
+                const uint32_t n = x.hi - x.lo;
+                bool take = n && x.hi <= r->ram_bytes && !guarded(guard_pending_user, x.lo, n) &&
+                            !hits(kick_reads.surfaces, x) && !in_flight(x);
+                if (take && s.used + uint64_t(n) > s.data.size()) {
+                    const uint64_t want = s.used + uint64_t(n), other = snap_held - s.data.size();
+                    take = other + want <= SNAP_CAP;
+                    if (take) {
+                        const uint64_t grow = std::min(std::max(want, uint64_t(s.data.size()) * 2), SNAP_CAP - other);
+                        s.data.resize(size_t(grow));
+                        snap_held = other + grow;
+                    }
+                }
+                if (!take) { v[keep++] = x; ++st.snap_left; continue; }
+                std::memcpy(s.data.data() + s.used, r->guest_ram + x.lo, n);
+                s.spans.push_back({x.lo, x.hi, s.used});
+                s.used += n;
+                st.snap_bytes += n;
+            }
+            v.resize(keep);
+            st.snap_peak = std::max(st.snap_peak, snap_held);
+        }
     }
     bool kick_watch_ready() {
         if constexpr (requires { r->texcache.ram_watch; }) return r->texcache.ram_watch.watch_gpu != nullptr;
@@ -920,7 +995,8 @@ struct Nv2aLagModelT {
 
     // 1. The fetch, on the CPU thread, at this device time: the scanner's
     // walk from its state, the dwords read into `out`.  Returns the stop.
-    uint32_t fetch(const Nv2aVkRenderer::PusherRegs& p, Nv2aFetchSource& out, bool trap_fill) {
+    uint32_t fetch(const Nv2aVkRenderer::PusherRegs& p, Nv2aFetchSource& out, bool trap_fill,
+                   Nv2aVertexArena::Snapshot* snap = nullptr) {
         Nv2aStallScanner::Env env;
         env.ram = r->guest_ram;
         env.ram_mask = r->ram_bytes - 1;
@@ -941,7 +1017,7 @@ struct Nv2aLagModelT {
         if (note) {
             scan.reads = nullptr;
             kick_reads.end_walk();
-            watch_kicked();
+            watch_kicked(snap);
         }
         nv->s0.lag_fetched.add(out.words.size());
         return predicted;
@@ -1047,7 +1123,8 @@ struct Nv2aLagModelT {
         j->carry_busy = !pending.empty();
         j->ready = false;
         const uint32_t get0 = get;
-        j->predicted = fetch(j->p, j->src, trap_fill);
+        j->predicted = fetch(j->p, j->src, trap_fill, &j->snap);
+        j->surfaces.assign(kick_reads.surfaces.begin(), kick_reads.surfaces.end());
         j->s_get = scan.get; j->s_pm = scan.pm; j->s_pc = scan.pc; j->s_subr = scan.subr;
         j->s_surface = scan.surface; j->s_qcount = scan.qcount;
         for (int i = 0; i < 8; ++i) j->s_cls[i] = scan.cls[i];
@@ -1076,7 +1153,9 @@ struct Nv2aLagModelT {
         const PfifoControlBlock* c = r->ctl();
         const uint32_t methods0 = c->stat_methods, batches0 = c->stat_batches;
         rt_job = &j;
+        if constexpr (requires { r->arena_snap; }) r->arena_snap = &j.snap;
         pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy);
+        if constexpr (requires { r->arena_snap; }) r->arena_snap = nullptr;
         rt_job = nullptr;
         c = r->ctl();
         nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
@@ -1108,8 +1187,9 @@ struct Nv2aLagModelT {
     }
     void free_job(Job* j) {
         j->fences.clear();
-        if (free_jobs.size() < 16) free_jobs.push_back(j);
-        else delete j;
+        if (free_jobs.size() < 16) { free_jobs.push_back(j); return; }
+        snap_held -= j->snap.data.size();
+        delete j;
     }
 
     static void commit_event(void* u, uint64_t s) {
@@ -1270,6 +1350,7 @@ struct PusherSync {
                 renderer->note_reads = reads_exec;
                 lag->guard_pending = pending_exec;
                 lag->guard_pending_user = const_cast<void*>(exec_ptr);
+                lag->guarded = guarded_exec;
                 renderer->defer_drain = true;
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=0: off)%s%s\n",
@@ -1294,6 +1375,7 @@ struct PusherSync {
     void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
     void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
+    bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
     // The RAM update_display latches (the scanout's framebuffer, the
     // overlay's input), made readable before the frontend takes the
     // renderer lock for it: guarded pages wait here (RendererLock).
@@ -1420,6 +1502,11 @@ struct PusherSync {
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };
+        guarded_exec = [](void* x, uint32_t pa, uint32_t size) {
+            for (uint32_t p = pa >> 12; p <= (pa + size - 1) >> 12; ++p)
+                if (static_cast<Exec*>(x)->gpu_write_guarded(p << 12)) return true;
+            return false;
+        };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).
         if (Nv2aS0Stats::store_stats_on()) {

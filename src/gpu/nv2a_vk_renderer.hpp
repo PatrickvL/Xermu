@@ -1060,6 +1060,7 @@ struct Nv2aVkRenderer {
         return reinterpret_cast<uint32_t*>(slot_base(s) + GpuBufferLayout::TOTAL_SIZE);
     }
     Nv2aVertexArena::Stats arena_stats;
+    const Nv2aVertexArena::Snapshot* arena_snap = nullptr;   // the render thread's job's (Nv2aLagModelT::snapshot_vertex)
     uint32_t arena_masks[GpuBufferLayout::MAX_DRAWS] = {};   // the last fill's (host copy)
     bool arena_masks_set = false;                           // some slot's masks may be non-zero
     std::vector<uint8_t> arena_wr_pages;                    // the batch's own GPU writes (4 KB pages)
