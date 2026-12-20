@@ -60,7 +60,12 @@ uint s_reg_source(uint i) { return i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (
 // depend on a store loop at the end of the dispatch.  (Without this,
 // BumpEarth on llvmpipe lost all register writes: half the draws, none
 // drawn.)  The stores need no wait, so the walk stays as fast.
-void s_set(uint i, uint v) { s_reg[i] = v; gpu.data[s_reg_source(i)] = v; }
+void s_set(uint i, uint v) {
+#ifdef NV2A_CPP
+    if (s_reg[i] != v && cpp_record_reg[i] != 0u) cpp_reuse_at = 0u;   // (see Parser::cpp_reuse_records)
+#endif
+    s_reg[i] = v; gpu.data[s_reg_source(i)] = v;
+}
 
 // The state buffer as vec4s, for bulk copies (vertex state snapshots):
 // four dwords per access instead of one.  (Aliases binding 0; offsets are
@@ -1276,6 +1281,12 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
 
     uint s = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
     uint e = DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS;
+#ifdef NV2A_CPP
+    // (C++: a draw with the record registers of the one before it copies that draw's records.)
+    bool reuse = cpp_reuse_records(draw_idx, kind);
+#else
+    const bool reuse = false;
+#endif
     gpu.data[e + EXT_VSTATE] = snapshot_vstate();
     if (carry_program()) gpu.data[e + EXT_VPROG] = snapshot_vprog();
     gpu.data[s + DS_STREAM_COUNT] = stream_count;
@@ -1286,28 +1297,30 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     // leaves it out for immediate draws)
     if (kind == 3u) gpu.data[s + DS_IMM_ATTR_MASK] = gpu.data[CTL_IMM_ATTR_MASK];   // KIND_IMMEDIATE
     uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
-    gpu.data[e + EXT_ZETA_KIND]      = zk;
-    gpu.data[e + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
-                                       (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
-    // The texture records of the stages the fragment shader samples (shader
-    // stage mode not NONE): the layout of each stage's texture, from the
-    // registers the draw's snapshot copies.
-    if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
-        uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
-        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
-            if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
-            uint m = t * NV097_TEXTURE_STRIDE;
-            NvTexRec r = nv_texrec(nv_tex_setup(pg_read(NV097_SET_TEXTURE_FORMAT + m), pg_read(NV097_SET_TEXTURE_OFFSET + m),
-                                                pg_read(NV097_SET_TEXTURE_CONTROL1 + m), pg_read(NV097_SET_TEXTURE_PALETTE + m),
-                                                pg_read(NV097_SET_TEXTURE_IMAGE_RECT + m)));
-            uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
-            uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
-            for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
+    if (!reuse) {
+        gpu.data[e + EXT_ZETA_KIND]      = zk;
+        gpu.data[e + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
+                                           (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
+        // The texture records of the stages the fragment shader samples (shader
+        // stage mode not NONE): the layout of each stage's texture, from the
+        // registers the draw's snapshot copies.
+        if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
+            uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+            for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
+                if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
+                uint m = t * NV097_TEXTURE_STRIDE;
+                NvTexRec r = nv_texrec(nv_tex_setup(pg_read(NV097_SET_TEXTURE_FORMAT + m), pg_read(NV097_SET_TEXTURE_OFFSET + m),
+                                                    pg_read(NV097_SET_TEXTURE_CONTROL1 + m), pg_read(NV097_SET_TEXTURE_PALETTE + m),
+                                                    pg_read(NV097_SET_TEXTURE_IMAGE_RECT + m)));
+                uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
+                uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
+                for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
+            }
         }
+        s_copy_draw = draw_idx | (kind == 3u ? COPY_IMM : 0u);
+        g_copies_pending = true;
     }
     g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES + 1u;
-    s_copy_draw = draw_idx | (kind == 3u ? COPY_IMM : 0u);
-    g_copies_pending = true;
     carry_note_draw(draw_idx, stream_count);
     attr_carry_note_draw(draw_idx, kind, stream_count);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||

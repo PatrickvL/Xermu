@@ -86,6 +86,7 @@ enum ProfDw : int { PD_HEADER, PD_STATE, PD_PAYLOAD, PD_SIDE, PD_N };
 struct Prof {
     bool on = [] { const char* e = std::getenv("XERMU_PUSHER_PROFILE"); return e && *e == '1'; }();
     uint64_t cyc[PC_N] = {}, dw[PD_N] = {}, draws = 0, dispatches = 0, prog_runs = 0, carry_resolves = 0;
+    uint64_t reused = 0;                               // draws that copied the previous draw's records
     uint64_t vreg_versions = 0, vconst_versions = 0;   // vertex state versions copied
     double ns = 0;
     int cur = PC_SETUP;
@@ -122,8 +123,9 @@ void prof_print() {
     for (uint64_t c : g_prof.cyc) tot += c;
     if (!tot) return;
     char line[640];
-    int n = std::snprintf(line, sizeof line, "[cpu-pusher-profile] %.1f ms in %llu dispatches, %llu draws:", g_prof.ns * 1e-6,
-                          (unsigned long long)g_prof.dispatches, (unsigned long long)g_prof.draws);
+    int n = std::snprintf(line, sizeof line, "[cpu-pusher-profile] %.1f ms in %llu dispatches, %llu draws (%llu copied the draw before):",
+                          g_prof.ns * 1e-6, (unsigned long long)g_prof.dispatches, (unsigned long long)g_prof.draws,
+                          (unsigned long long)g_prof.reused);
     for (int i = 0; i < PC_N && n < int(sizeof line); ++i)
         n += std::snprintf(line + n, sizeof line - n, " %s %.1f", cn[i], g_prof.ns * 1e-6 * double(g_prof.cyc[i]) / double(tot));
     n += std::snprintf(line + n, sizeof line - n, " | vertex state versions: registers %llu, constants %llu",
@@ -234,6 +236,47 @@ struct Parser {
         }
     };
     struct Ram { RamData d; } ram;
+    // A draw's records (state, extension, texture) hold the registers in
+    // cpp_record_reg[] (by s_reg index) besides the fields emit_draw()
+    // writes per draw.  While none of those registers changes, the next
+    // draw of the same kind copies the previous draw's records instead of
+    // building them: the same dwords with the same values.  cpp_reuse_at is
+    // that draw's index (0: none); cpp_record_runs the dwords of the state
+    // and extension records the registers fill, as {first dword, count}
+    // runs (extension: | DRAW_COPY_EXT; ends at count 0).  Immediate draws,
+    // whose record leaves a register out, take no part.
+    const uint8_t* cpp_record_reg = nullptr;
+    const uint16_t* cpp_record_runs = nullptr;
+    bool cpp_record_reuse = true;
+    uint cpp_reuse_at = 0u, cpp_reuse_kind = 0u, cpp_reused = 0u;
+    void cpp_copy_down(uint dst, uint n, uint back) {   // n dwords at dst from those `back` before (n <= a block)
+        uint* d = gpu.data.s + dst;
+        std::memcpy(d, d - back, n * 4u);
+        std::memcpy(d + gpu.data.delta, d - back, n * 4u);
+        mark(gpu.data.w, dst); mark(gpu.data.w, dst + n - 1u);
+    }
+    bool cpp_reuse_records(uint draw, uint kind) {
+        const bool reuse = draw != 0u && cpp_reuse_at == draw && cpp_reuse_kind == kind && s_copy_draw == COPY_NONE;
+        cpp_reuse_at = cpp_record_reuse && kind != 3u ? draw + 1u : 0u;
+        cpp_reuse_kind = kind;
+        if (!reuse) return false;
+        cpp_reused++;
+        PROF_COUNT(reused++);
+        const uint st = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, ex = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
+        for (const uint16_t* r = cpp_record_runs; r[1] != 0u; r += 2) {
+            if ((r[0] & DRAW_COPY_EXT) != 0u) cpp_copy_down(ex + (r[0] & ~DRAW_COPY_EXT), r[1], DRAW_EXT_DWORDS);
+            else cpp_copy_down(st + r[0], r[1], DRAW_STATE_DWORDS);
+        }
+        if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
+            const uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+            for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
+                if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
+                const uint dst = TEXREC_DW + (draw * 4u + t) * TEXREC_DWORDS;
+                cpp_copy_down(dst, TEXREC_LEVEL + ((gpu.data.s[dst - 4u * TEXREC_DWORDS] >> 8) & 0xFu), 4u * TEXREC_DWORDS);
+            }
+        }
+        return true;
+    }
     // A queued 2D copy or SRCCOPY blit a row at a time, where two_d_run()'s
     // pixel loop gives the same bytes: aligned pixels in rows that do not
     // wrap at the RAM's end (the caller: no overlap, no tile limit).
@@ -360,16 +403,32 @@ static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the eval
 // first use.
 struct ConstTables {
     uint draw_copy[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL];
+    uint8_t record_reg[Parser::S_REGS];   // Parser::cpp_record_reg
+    uint16_t record_runs[2u * (Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL + 3u)];   // Parser::cpp_record_runs
 };
 const ConstTables& const_tables(Parser& p) {
     static const ConstTables t = [&p] {
         ConstTables c = {};
+        std::vector<bool> filled(Parser::DRAW_COPY_EXT + Parser::DRAW_EXT_DWORDS);
         for (uint f = 0u; f < Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL; f++) {
             uvec2 e = f < Parser::DRAW_COPY_N
                 ? p.draw_copy_entry(f)
                 : uvec2(Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].x,
                         Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].y / 4u);
             c.draw_copy[f] = e.x | (e.y << 16);
+            c.record_reg[e.y] = 1;
+            filled[e.x] = true;
+        }
+        // (EXT_ZETA_KIND and EXT_TWO_SIDE_LIGHT: emit_draw()'s, from these registers.)
+        for (uint m : {NV097_SET_SURFACE_FORMAT, NV097_SET_TWO_SIDE_LIGHT_EN,
+                       NV097_SET_ZPASS_PIXEL_COUNT_ENABLE})
+            c.record_reg[m / 4u] = 1;
+        filled[Parser::DRAW_COPY_EXT | Parser::EXT_ZETA_KIND] = filled[Parser::DRAW_COPY_EXT | Parser::EXT_TWO_SIDE_LIGHT] = true;
+        uint16_t* run = c.record_runs;
+        for (uint to = 0u; to < filled.size(); to++) {
+            if (!filled[to]) continue;
+            if (to != 0u && filled[to - 1u] && to != Parser::DRAW_COPY_EXT) { run[-1]++; continue; }
+            *run++ = uint16_t(to); *run++ = 1;
         }
         return c;
     }();
@@ -438,9 +497,13 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->cpp_carry_busy = carry_busy;
         p->cpp_carry_resolve_all = carry_resolve_all;
         p->cpp_row_copies = row_copies;
+        p->cpp_record_reg = const_tables(*p).record_reg;
+        p->cpp_record_runs = const_tables(*p).record_runs;
+        p->cpp_record_reuse = record_reuse;
         p->TEX_EXTENT_BY_FORMAT = tex_extent_by_format;
         p->PROGRAM_SAME = program_same;
         p->main();
+        records_reused += p->cpp_reused;
         p->~Parser();
     }
     if (prof) {

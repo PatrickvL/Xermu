@@ -109,6 +109,95 @@ struct Side {
     std::vector<uint8_t> ram = std::vector<uint8_t>(RAM_BYTES);
 };
 
+// A draw with the record registers of the draw before it copies that draw's
+// records (Nv2aCpuPusher::record_reuse): a push buffer of array, indexed and
+// immediate draws, with and without register writes between them, must leave
+// the same state buffer and the same written blocks with it and without.
+int record_reuse_same() {
+    Pb pb;
+    Rng r;
+    r.s = 0x2468ACE1u;
+    pb.m(0x0208, {0x00000128});
+    pb.m(0x020C, {0x0A000A00});
+    pb.m(0x0200, {640u << 16, 480u << 16});
+    pb.m(0x0214, {0x00200000});
+    pb.m(0x1760, {0x42});                                        // SET_VERTEX_DATA_ARRAY_FORMAT[0]: 4 floats
+    pb.m(0x1720, {0x00300000});                                  // SET_VERTEX_DATA_ARRAY_OFFSET[0]
+    pb.m(0x1B00, {0x00340000, 0x07890629});                      // SET_TEXTURE_OFFSET / FORMAT, stage 0
+    pb.m(0x1B80, {0x00380000, 0x06670C2D});                      // stage 2
+    for (uint32_t batch = 0; batch < 60; ++batch) {
+        pb.m(0x0210, {0x00100000u + (batch % 3) * 0x40000u});    // SET_SURFACE_COLOR_OFFSET (a batch end)
+        const uint32_t draws = 1 + r.next() % 24;
+        for (uint32_t k = 0; k < draws; ++k) {
+            switch (r.next() % 12) {
+            case 0: pb.m(0x0300 + 4 * (r.next() % 24), {r.next() & 0xFFu}); break;        // render state
+            case 1: pb.m(0x1B00, {0x00340000u + (r.next() % 3) * 0x1000u}); break;        // a texture's offset (or the same)
+            case 2: pb.m(0x1E70, {(r.next() & 1u) | ((r.next() % 2) * 3u << 10)}); break; // SET_SHADER_STAGE_PROGRAM
+            case 3: pb.m(0x1EA4, {96u}); pb.m(0x0B80, {r.next(), r.next(), r.next(), r.next()}); break;   // a constant
+            case 4: pb.m(0x0208, {0x00000128}); break;                                    // a record register, unchanged
+            case 5: pb.m((r.next() & 1u) != 0u ? 0x17C4 : 0x17CC, {r.next() & 1u}); break; // SET_TWO_SIDE_LIGHT_EN / SET_ZPASS_PIXEL_COUNT_ENABLE
+            case 6: pb.m(0x181C, {fbits(float(r.next() % 3))}); break;                    // SET_EYE_VECTOR
+            default: break;
+            }
+            pb.m(0x17FC, {5u + r.next() % 2});                   // SET_BEGIN_END: triangles or a strip
+            const uint32_t kind = r.next() % 10;
+            if (kind == 0) {
+                for (uint32_t v = 0; v < 3; ++v)
+                    pb.m(0x1518, {fbits(float(r.next() % 640)), fbits(float(r.next() % 480)), fbits(0.5f), fbits(1.0f)});
+            } else if (kind == 1) {
+                pb.m(0x1800, {(r.next() % 16) | (r.next() % 16) << 16, (r.next() % 16) | (r.next() % 16) << 16}, false);   // ARRAY_ELEMENT16
+            } else {
+                pb.m(0x1810, {(2u + r.next() % 6) << 24 | r.next() % 64}, false);         // DRAW_ARRAYS
+            }
+            pb.m(0x17FC, {0});
+        }
+    }
+    Side side[2];
+    std::vector<uint32_t> state[2];
+    for (uint32_t i = 0; i < 2; ++i) {
+        state[i].resize(STATE_DWORDS);
+        Nv2aVkRenderer::power_on_state(state[i].data());
+        set_refresh(side[i].p);
+        side[i].p.track_writes(true);
+        side[i].p.record_reuse = i == 0;
+        std::memcpy(side[i].ram.data() + PB_START, pb.d.data(), pb.d.size() * 4);
+        PfifoControlBlock* c = ctl_of(state[i].data());
+        c->dma_put = PB_START + uint32_t(pb.d.size()) * 4;
+        c->dma_get = PB_START;
+        c->dma_base = 0;
+        c->ram_size = RAM_BYTES;
+        c->dma_limit = 0xFFFFFFFFu;
+        c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
+        c->status = 1;
+    }
+    int bad = 0;
+    uint32_t dispatches = 0;
+    while (ctl_of(state[0].data())->status == 1 && dispatches < 10000 && !bad) {
+        for (uint32_t i = 0; i < 2; ++i) {
+            ctl_of(state[i].data())->loop_budget = 0;
+            ctl_of(state[i].data())->dirty_count = 0;
+            side[i].p.dispatch(state[i].data(), side[i].ram.data(), RAM_BYTES, 0);
+        }
+        ++dispatches;
+        if (state[0] != state[1] || side[0].p.written != side[1].p.written) {
+            uint32_t first = 0;
+            while (first < STATE_DWORDS && state[0][first] == state[1][first]) ++first;
+            std::printf("FAIL record reuse, dispatch %u: the state buffer or its written blocks differ (first dword %u)\n",
+                        dispatches, first);
+            ++bad;
+        }
+    }
+    const PfifoControlBlock* c = ctl_of(state[0].data());
+    std::printf("record reuse: %u draws in %u dispatches, %u copied the draw before, %u without it\n", c->stat_draws,
+                dispatches, side[0].p.records_reused, side[1].p.records_reused);
+    if (!bad && (c->dma_get != c->dma_put || c->stat_draws < 500 || side[0].p.records_reused < c->stat_draws / 4 ||
+                 side[0].p.records_reused > c->stat_draws * 3 / 4 || side[1].p.records_reused != 0)) {
+        std::printf("FAIL record reuse: the push buffer did not exercise it\n");
+        ++bad;
+    }
+    return bad;
+}
+
 } // namespace
 
 int main() {
@@ -310,6 +399,7 @@ int main() {
             std::printf("texture records: %u words of 2 stages, %u wrong\n", rec_words, rec_wrong);
         }
     }
+    bad += record_reuse_same();
     std::printf(bad ? "nv2a_state_slots: FAILED\n" : "nv2a_state_slots: OK\n");
     return bad ? 1 : 0;
 }
