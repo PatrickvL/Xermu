@@ -1146,8 +1146,9 @@ add_executable(test_stop_request src/tests/test_stop_request.cpp src/core/stop_r
 target_include_directories(test_stop_request PRIVATE src)
 target_link_libraries(test_stop_request PRIVATE xermu_vfs zlibstatic)
 xermu_warnings(test_stop_request)
+# POSIX only: the driver sends SIGTERM and runs the test binary itself.
 find_package(Python3 COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
+if(Python3_Interpreter_FOUND AND NOT WIN32)
     add_test(NAME stop_request COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/stop_request_test.py
              $<TARGET_FILE:test_stop_request>)
     set_tests_properties(stop_request PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
