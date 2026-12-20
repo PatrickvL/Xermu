@@ -16,13 +16,19 @@
 //   - A register combiner input naming a register that does not exist there
 //     (Emusyne hardware research, raddad772: px_c8; NSOURCE DATA_ERROR read
 //     on a console).
-//   - A texture offset only 64-byte aligned, and a texture pitch that is
-//     not a multiple of 64 bytes (XODK, MIT, results recorded on a 1.6
-//     console: "NV097_SET_TEXTURE_OFFSET \"invalid data\" for 0x...240 on a
-//     1.6", src/graphics/gpu/memory.cpp; "a 4-byte pitch is \"invalid data\"
-//     on a 1.6", src/engines/sdl3/render/sdl_render_nv2a.cpp, which also
-//     says the pitch of a swizzled texture is refused alike).  The surface
-//     pitch is not checked: no recorded result.
+//   - A texture offset only 64-byte aligned (XODK, MIT, results recorded
+//     on a 1.6 console: "NV097_SET_TEXTURE_OFFSET \"invalid data\" for
+//     0x...240 on a 1.6", src/graphics/gpu/memory.cpp), and a texture pitch
+//     that is not a multiple of 8 bytes.  The pitch rule is the loosest
+//     that fits both recorded results: XODK's "a 4-byte pitch is \"invalid
+//     data\" on a 1.6" (src/engines/sdl3/render/sdl_render_nv2a.cpp), and
+//     abaire's console goldens that render textures given pitches of 8, 16
+//     and 32 bytes, swizzled and linear (nxdk_pgraph_tests
+//     Texture_signed_component_tests: 16x16 DXT1 at 8, A1R5G5B5 at 32, Y8
+//     at 16; Texture_border_color: 8x8 SZ_A8 and LU_A8 at 8).  XODK's
+//     multiple of 64 refuses those.  Unsettled: nxdk_low_level_nv2a_tests
+//     PR #22 measures pitch 80.  The surface pitch is not checked: no
+//     recorded result.
 // NSOURCE bits as nouveau names them (nvkm/engine/gr/regs.h,
 // NV03_PGRAPH_NSOURCE_*; nv20.c's interrupt handler decodes them with
 // nv04_gr_nsource).  DATA_ERROR for the refused value: envytools' hardware
@@ -69,11 +75,11 @@ NV2A_MERR_FN uint nv_combiner_input_error(uint m, uint d) {
 }
 
 // The NSOURCE a texture offset or pitch raises (0: none): offsets 128-byte
-// aligned, pitches multiples of 64 bytes.
+// aligned, pitches multiples of 8 bytes.
 NV2A_MERR_FN uint nv_alignment_error(uint m, uint d) {
     uint k = (m - NV097_SET_TEXTURE_OFFSET) & (NV097_TEXTURE_STRIDE - 1u);   // (a texture stage's method)
     uint bad = k == 0u ? d % 128u :
-               k == NV097_SET_TEXTURE_CONTROL1 - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH) % 64u : 0u;
+               k == NV097_SET_TEXTURE_CONTROL1 - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH) % 8u : 0u;
     return bad != 0u ? nv_nsource_data_error() : 0u;
 }
 

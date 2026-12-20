@@ -264,7 +264,7 @@ void method_error_case() {
     m1(0, 0x0AC4, 0x0E200000u);   // stage 1 color A = V1+R0: refused (DATA_ERROR)
     m1(0, NV097_SET_TEXTURE_OFFSET, 0x00012080u);                 // 128-byte aligned: taken
     m1(0, NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1), 0x00012240u);   // 64-byte aligned: refused (DATA_ERROR)
-    m1(0, NV097_SET_TEXTURE_CONTROL1, 64u << 16);                 // pitch 64: taken
+    m1(0, NV097_SET_TEXTURE_CONTROL1, 8u << 16);                  // pitch 8: taken (console goldens)
     m1(0, NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2), 4u << 16);    // pitch 4: refused (DATA_ERROR)
     const uint32_t blit_at = uint32_t(4 * pb.size());
     m1(1, 0x0000, 0x33);    // NV062 on subchannel 1
@@ -297,7 +297,7 @@ void method_error_case() {
     step(2u, NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1), 0x00012240u, 8 * 8, "method error: a 64-byte aligned texture offset traps (DATA_ERROR)");
     step(2u, NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2), 4u << 16, 8 * 10, "method error: a texture pitch of 4 traps (DATA_ERROR)");
     check(rig.state[NV097_SET_TEXTURE_OFFSET / 4] == 0x00012080u && rig.state[NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1) / 4] == 0u &&
-          rig.state[NV097_SET_TEXTURE_CONTROL1 / 4] == 64u << 16 && rig.state[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2) / 4] == 0u,
+          rig.state[NV097_SET_TEXTURE_CONTROL1 / 4] == 8u << 16 && rig.state[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2) / 4] == 0u,
           "method error: refused offsets and pitches are not stored, aligned ones are", 0, 0);
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
     rig.src.clear();
