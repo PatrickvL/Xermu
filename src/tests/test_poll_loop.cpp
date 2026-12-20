@@ -6,11 +6,12 @@
 // KeStallExecutionProcessor (pushfd / cli / in, the last value and a wrap
 // count stored in memory, popfd), and a loop that counts its iterations in
 // memory (never the same state twice: runs as written), and a wait on a RAM
-// word the device tick writes (no port: the at_head proof).  Each with free
+// word the device tick writes (no port: the at_head proof), and one on a word
+// that changes every eighth tick only (skipped again right after each tick).  Each with free
 // port reads and with reads that take device time (Executor::io_cost): the
 // skip counts their time too.
 //
-// usage: test_poll_loop [case]  (case 0-4: that loop shape only; none: all).
+// usage: test_poll_loop [case]  (case 0-5: that loop shape only; none: all).
 // CI runs one test per case: under Rosetta 2 all of them together take
 // about 90 s, near its 120 s per test.
 
@@ -40,7 +41,7 @@ void check(bool ok, const char* what) {
 }
 
 uint64_t g_ticks;   // the device clock
-uint8_t* g_ram;     // the tick also counts in RAM at 0x3010 (a pointer the guest waits on)
+uint8_t* g_ram;     // the tick also counts in RAM at 0x3010 (a pointer the guest waits on), in eighths at 0x3014
 uint32_t timer_read(uint16_t port, unsigned size, void*) {
     const uint32_t v = uint32_t(g_ticks * 5) >> ((port & 3) * 8);
     return size >= 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
@@ -59,7 +60,12 @@ Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t i
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     g_ticks = 0;
     g_ram = e->ram;
-    e->tick_fn = [](void*) { ++g_ticks; std::memcpy(g_ram + 0x3010, &g_ticks, 4); };
+    e->tick_fn = [](void*) {
+        ++g_ticks;
+        const uint64_t eighths = g_ticks / 8;
+        std::memcpy(g_ram + 0x3010, &g_ticks, 4);
+        std::memcpy(g_ram + 0x3014, &eighths, 4);
+    };
     e->tick_period = 1024;
     e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr, io_cost);
     e->add_pure_io_read(0x8008, 4);
@@ -128,6 +134,12 @@ int main(int argc, char** argv) {
         { "a wait loop on RAM the device tick writes",
           { 0xA1, 0x10, 0x30, 0x00, 0x00, 0x83, 0xC0, 0x03, 0x8B, 0x0D, 0x10, 0x30, 0x00, 0x00, 0x39, 0xC1,
             0x72, 0xF6, 0x43, 0xEB, 0xEB },
+          true },
+        // A wait on RAM that most ticks leave as it was:
+        // top: mov eax, [0x3014]
+        // l:   cmp [0x3014], eax ; je l ; inc ebx ; jmp top
+        { "a wait loop on RAM that changes every eighth tick",
+          { 0xA1, 0x14, 0x30, 0x00, 0x00, 0x39, 0x05, 0x14, 0x30, 0x00, 0x00, 0x74, 0xF8, 0x43, 0xEB, 0xF0 },
           true },
     };
     const int n_cases = int(sizeof cases / sizeof cases[0]);

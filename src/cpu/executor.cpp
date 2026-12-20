@@ -1309,6 +1309,13 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         uint64_t  skip_dsteps = 0, skip_path = 0;
         uint32_t  skip_dticks = 0;
     } poll;
+    // The last skip of a wait loop on RAM (the spin heuristics below): where
+    // it left the loop and the proven iteration's steps and instructions.
+    struct RamWaitSkip {
+        uint32_t eip = 0, gp[8] = {}, eflags = 0, epoch = 0, tick_epoch = 0;
+        bool     vif = false, valid = false;
+        uint64_t per = 0, path = 0;
+    } ram_skip;
     // Anchors: an IN of a pure port (add_pure_io_read), or a CLI / STI,
     // the latter only under a guest kernel (an HLE kernel has no idle loop
     // of its own, and its titles keep the stops free of the check).
@@ -1410,6 +1417,40 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         poll.at    = now;
         poll.seq   = 0;
         poll.seq_n = 0;
+    };
+    // Under a guest kernel, nothing that could end a wait loop on RAM pending
+    // (see the skip in the spin heuristics below).
+    auto ram_wait_may_skip = [&] {
+        return !hle_handler && poll_fast_forward && tick_period &&
+               !device_events_pending_.load(std::memory_order_acquire) &&
+               !(irq_check ? irq_check(irq_user) : pending_irq != 0);
+    };
+    // Counts the iterations (of `per` steps) of the wait loop at ctx.eip that
+    // fit before the next device tick and the step limit as run, after a
+    // proof that one repeats (with `again`, running the last skip's
+    // instructions); notes the skip in ram_skip.
+    auto ram_wait_skip = [&](uint64_t per, bool again) {
+        const uint64_t room = uint64_t(tick_period) > tick_counter + per ? tick_period - tick_counter - per : 0;
+        uint64_t n = room / per;
+        if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per) : 0;
+        if (!n) {
+            if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
+            return false;
+        }
+        if (!poll_iteration_repeats(ctx.eip, true) || (again && poll_path_ != ram_skip.path)) return false;
+        steps        += n * per;
+        tick_counter += uint32_t(n * per);
+        poll_skipped += n;
+        ram_skip.eip = ctx.eip;
+        std::memcpy(ram_skip.gp, ctx.gp, sizeof ram_skip.gp);
+        ram_skip.eflags     = ctx.eflags;
+        ram_skip.vif        = ctx.virtual_if;
+        ram_skip.epoch      = ff_epoch_;
+        ram_skip.tick_epoch = ff_tick_epoch_;
+        ram_skip.per        = per;
+        ram_skip.path       = poll_path_;
+        ram_skip.valid      = true;
+        return true;
     };
     while (!ctx.halted) {
         if (yield_pending) {
@@ -1902,7 +1943,29 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (!spin_fast_forward) {
             // no spin heuristics
         } else if (ctx.eip == eip) {
-            if (spin_eip == eip) {
+            // Back at the start of a wait loop on RAM that was skipped up to
+            // the device tick since, in the state the skip left, with that
+            // tick all that changed: a proof that runs the skipped
+            // iterations' instructions from what memory holds now skips again
+            // at once, instead of after SPIN_THRESHOLD more iterations run
+            // one per dispatch (as the polling skip after a tick, poll_point).
+            bool reskipped = false;
+            if (ram_skip.valid && ram_skip.eip == eip && ff_tick_epoch_ != ram_skip.tick_epoch) {
+                reskipped = ff_epoch_ - ram_skip.epoch == ff_tick_epoch_ - ram_skip.tick_epoch && !linked_iterations &&
+                            (!ctx.cycle_time || cycles == ram_skip.per) && ctx.eflags == ram_skip.eflags &&
+                            ctx.virtual_if == ram_skip.vif && std::memcmp(ctx.gp, ram_skip.gp, sizeof ram_skip.gp) == 0 &&
+                            ram_wait_may_skip() && ram_wait_skip(ram_skip.per, true);
+                ram_skip.valid = reskipped;
+                if (reskipped) {
+                    t->compute_streak = 0;
+                    spin_eip   = eip;
+                    spin_count = 0;
+                    spin_iters = 0;
+                }
+            }
+            if (reskipped) {
+                // (skipped again)
+            } else if (spin_eip == eip) {
                 ++spin_count;
                 spin_iters += 1 + linked_iterations;
                 if (spin_count == SPIN_THRESHOLD - 1)
@@ -1989,23 +2052,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // dispatch boundary once published (device_events.hpp), so
                     // nothing is skipped while one is pending.  Device threads'
                     // direct RAM writes race as DMA does, with or without it.
-                    if (!handled && !hle_handler && poll_fast_forward && changed == 0 && !stores &&
-                        use.reads && tick_period && !device_events_pending_.load(std::memory_order_acquire) &&
-                        !(irq_check ? irq_check(irq_user) : pending_irq != 0)) {
-                        const uint64_t per  = ctx.cycle_time ? std::max<uint64_t>(1, cycles) : 1;
-                        const uint64_t room = uint64_t(tick_period) > tick_counter + per
-                                            ? tick_period - tick_counter - per : 0;
-                        uint64_t n = room / per;
-                        if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per) : 0;
-                        if (!n) {
-                            if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
-                        } else if (poll_iteration_repeats(eip, true)) {
-                            steps        += n * per;
-                            tick_counter += uint32_t(n * per);
-                            poll_skipped += n;
-                            handled = true;
-                        }
-                    }
+                    if (!handled && changed == 0 && !stores && use.reads && ram_wait_may_skip())
+                        handled = ram_wait_skip(ctx.cycle_time ? std::max<uint64_t>(1, cycles) : 1, false);
                     if (!handled) {
                         // Unrecognized loop pattern.
                         // In HLE/XBE mode (hle_handler set), yield to run_step
