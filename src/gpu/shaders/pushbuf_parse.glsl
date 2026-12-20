@@ -1207,7 +1207,11 @@ void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
     uint n = s_copy4_n;
     for (uint k = 0u; k < n; k++) {
         uvec4 q = s_copy4[k];
+#ifdef NV2A_CPP
+        cpp_copy4(q.x, q.y, q.z);   // (the loop below as two block copies)
+#else
         [[dont_unroll]] for (uint i = lane; i < q.z; i += PARSE_LANES) gpu4.data4[q.x + i] = s_reg4(q.y + i);
+#endif
     }
     two_d_run(lane);
 }

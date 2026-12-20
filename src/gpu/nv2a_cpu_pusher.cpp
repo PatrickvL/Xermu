@@ -255,6 +255,14 @@ struct Parser {
         std::memcpy(d + gpu.data.delta, d - back, n * 4u);
         mark(gpu.data.w, dst); mark(gpu.data.w, dst + n - 1u);
     }
+    // A queued copy4(): n4 quads of the register file at quad src4 to the
+    // state buffer at quad dst4.
+    void cpp_copy4(uint dst4, uint src4, uint n4) {
+        uint* d = gpu.data.s + size_t(dst4) * 4u;
+        std::memcpy(d, s_reg + size_t(src4) * 4u, size_t(n4) * 16u);
+        std::memcpy(d + gpu.data.delta, s_reg + size_t(src4) * 4u, size_t(n4) * 16u);
+        for (uint i = 0u; i < n4; i++) mark(gpu.data.w, size_t(dst4 + i) * 4u);
+    }
     bool cpp_reuse_records(uint draw, uint kind) {
         const bool reuse = draw != 0u && cpp_reuse_at == draw && cpp_reuse_kind == kind && s_copy_draw == COPY_NONE;
         cpp_reuse_at = cpp_record_reuse && kind != 3u ? draw + 1u : 0u;
