@@ -569,14 +569,15 @@ void carry_begin_dispatch() {
 }
 
 // At each draw: its first buffer, the batch's value buffer and the outputs
-// its program leaves unwritten.  If it writes oFog, its last six vertices
+// its program leaves unwritten that the state reads (the draw's vertices
+// take those from the buffers).  If it writes oFog, its last six vertices
 // own their buffers (a vertex that does not write it leaves its buffer as
 // it was; the fixed function writes it, but is only modelled for the
 // SPEC_ALPHA / FOG_X generators).
 void carry_note_draw(uint draw_idx, uint stream_count) {
     bool program = carry_program();
-    uint unwritten = carry_unwritten();
-    if (carry_reads() != 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
+    uint unwritten = carry_unwritten(), reads = carry_reads();
+    if (reads != 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
     // SET_TRANSFORM_PROGRAM_CXT_WRITE_EN: the draw's program writes constants (what the
     // vertex shader tests read back through PGRAPH RDI): noted for cxt_write_resolve().
     if (program && pg_read(NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN) != 0u &&
@@ -589,7 +590,7 @@ void carry_note_draw(uint draw_idx, uint stream_count) {
         }
     }
     uint base = gpu.data[CTL_CARRY_SLOT];
-    gpu.data[DRAW_CARRY_DW + draw_idx] = base | (gpu.data[CTL_CARRY_PARITY] << 3) | (unwritten << 16);
+    gpu.data[DRAW_CARRY_DW + draw_idx] = base | (gpu.data[CTL_CARRY_PARITY] << 3) | (reads << 16);
     uint n = stream_count;
     uint gen = pg_read(NV097_SET_FOG_GEN_MODE_P);
     if (program ? unwritten == 0u : gen == 0u || gen > 3u)
@@ -1817,8 +1818,6 @@ void kelvin_method(uint method, uint d, uint addr) {
         return;
     }
     if (evaluator_method(method, d)) return;
-    // A depth function outside NEVER..ALWAYS is ignored: the old one stays.
-    if (method == NV097_SET_DEPTH_FUNC && (d < NV097_SET_DEPTH_FUNC_V_NEVER || d > NV097_SET_DEPTH_FUNC_V_ALWAYS)) return;
     // Window clip rectangles: writing rectangle i sets rectangles i..7.
     if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL_END) {
         uint first = method & ~0x1Fu;
@@ -2523,7 +2522,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
                     pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
                 } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
-                    // (see kelvin_method(): an invalid depth function is ignored)
+                    // (a depth function outside NEVER..ALWAYS is ignored: the old one stays)
                     if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
                     pg_write(method, d);
                 }

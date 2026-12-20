@@ -367,7 +367,7 @@ vec4 transform_vertex(uint draw, uint s) {
     bool program = xf_program(draw);
     // Outputs the program does not write carry over from the vertex six
     // before (the parser's carry_* functions): slot [2:0], value buffer
-    // [3], the outputs to take [31:16].
+    // [3], the outputs to take [31:16] (those the state reads).
     uint carry = gpu.data[DRAW_CARRY_DW + draw];
     if (program && (carry >> 16) != 0u) {
         uint b = CTL_CARRY_VALUES + (((carry >> 3) & 1u) * 6u + ((carry & 7u) + s) % 6u) * 64u;
