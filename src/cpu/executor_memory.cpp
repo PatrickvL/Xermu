@@ -575,14 +575,20 @@ void Executor::watch_ram_pages_locked(uint32_t first, uint32_t last, uint32_t& r
     }
 }
 
-void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
+void Executor::watch_ram_writes(uint32_t pa, uint32_t size) { watch_ram_marked(pa, size, GPU_FULL); }
+void Executor::watch_ram_gen(uint32_t pa, uint32_t size) { watch_ram_marked(pa, size, GPU_FULL_GEN); }
+
+void Executor::watch_ram_marked(uint32_t pa, uint32_t size, uint8_t mark) {
     if (!size || pa >= ram_size) return;
     if (size > ram_size - pa) size = ram_size - pa;
     const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    // (A reader other than the vertex fetch: a store waits for the GPU.)
-    for (uint32_t n = first; n <= last; ++n)
-        if (!ram_gpu_full_[n].load(std::memory_order_relaxed)) ram_gpu_full_[n].store(1, std::memory_order_relaxed);
+    // (A reader other than the vertex fetch: a store waits for the GPU;
+    // GPU_FULL_GEN only while kick_watch_gap.)
+    for (uint32_t n = first; n <= last; ++n) {
+        const uint8_t f = ram_gpu_full_[n].load(std::memory_order_relaxed);
+        if (f != GPU_FULL && (mark == GPU_FULL || !f)) ram_gpu_full_[n].store(mark, std::memory_order_relaxed);
+    }
     uint32_t run_first = 0, run_count = 0;
     watch_ram_pages_locked(first, last, run_first, run_count);
     protect_views_run(run_first, run_count, false);

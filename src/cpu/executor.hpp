@@ -961,6 +961,11 @@ struct Executor {
     // protected).  A cache keeps the generations of its pages and re-checks
     // only what changed.  Thread-safe.
     void watch_ram_writes(uint32_t pa, uint32_t size);
+    // The same for a cache that only needs the generations (the NV2A texture
+    // cache): no GPU reader is implied, so a store waits for pending GPU work
+    // only while kick_watch_gap is set (or another watch marks the page).
+    void watch_ram_gen(uint32_t pa, uint32_t size);
+    void watch_ram_marked(uint32_t pa, uint32_t size, uint8_t mark);   // (the two above: ram_gpu_full_ mark)
     // A host copy of RAM (the NV2A renderer's mirror without
     // VK_EXT_external_memory_host): the pages [0, pages) written since
     // gen[n] was taken (all with `all`) are watched again (not as GPU reads),
@@ -970,8 +975,7 @@ struct Executor {
     // Watched for a reader on the GPU: a store waits for its pending work.
     bool gpu_read_watched(uint32_t pa) const {
         const uint32_t n = pa >> 12;
-        return ram_write_watched(pa) && (ram_gpu_full_[n].load(std::memory_order_relaxed) ||
-                                         ram_gpu_read_[n].load(std::memory_order_relaxed));
+        return ram_write_watched(pa) && (gpu_full(n) || ram_gpu_read_[n].load(std::memory_order_relaxed));
     }
     uint32_t ram_write_gen(uint32_t pa) const {
         const uint32_t n = pa >> 12;
@@ -1070,8 +1074,7 @@ struct Executor {
     void gpu_flush_timed(uint32_t kind, uint32_t pa = 0, uint32_t size = 0);
     bool gpu_page_vertex_only(uint32_t pa) const {
         const uint32_t n = pa >> 12;
-        return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 &&
-               !ram_gpu_full_[n].load(std::memory_order_relaxed);
+        return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 && !gpu_full(n);
     }
     // With gpu_flush_inline: the flush for a store into a vertex-only page
     // (gpu_page_vertex_only); unset: gpu_flush.
@@ -1080,6 +1083,16 @@ struct Executor {
     static constexpr uint8_t GPU_READ = 1, GPU_READ_LISTED = 2;   // ram_gpu_read_ (0: not marked)
     std::atomic<uint8_t>  ram_gpu_read_[MAX_GUEST_RAM_SIZE / 4096] = {};
     std::atomic<uint8_t>  ram_gpu_full_[MAX_GUEST_RAM_SIZE / 4096] = {};   // (sticky) a reader other than the vertex fetch
+    static constexpr uint8_t GPU_FULL = 1, GPU_FULL_GEN = 2;   // ram_gpu_full_: watch_ram_writes, watch_ram_gen only
+    // Whether the renderer's kick watch may miss what pending work reads
+    // (default: yes).  While it may, pages with only a generation watch count
+    // as GPU-read ones; once every pending kick watches its own reads
+    // (Nv2aLagModelT::fetch clears it), they need no GPU flush.
+    std::atomic<bool>     kick_watch_gap{true};
+    bool gpu_full(uint32_t n) const {
+        const uint8_t f = ram_gpu_full_[n].load(std::memory_order_relaxed);
+        return f == GPU_FULL || (f == GPU_FULL_GEN && kick_watch_gap.load(std::memory_order_relaxed));
+    }
     std::vector<uint32_t> gpu_lifted_;   // marked pages lifted since the last rearm (under ram_watch_mutex_)
     std::vector<uint32_t> gpu_rearm_;    // (rearm_gpu_reads(): the list being re-armed)
     // A C helper on the CPU thread about to store into [pa, pa + size) of

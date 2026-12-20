@@ -535,6 +535,9 @@ struct Nv2aLagModelT {
     // Whether any page of [pa, pa + size) has a GPU write guard
     // (Executor::gpu_write_guarded; set with guard_pending).
     bool (*guarded)(void* exec, uint32_t pa, uint32_t size) = nullptr;
+    // The kick watch may miss pending reads (Executor::kick_watch_gap; set
+    // with guard_pending).
+    void (*kick_gap)(void* exec, bool on) = nullptr;
 
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
@@ -585,6 +588,7 @@ struct Nv2aLagModelT {
     static constexpr uint64_t SNAP_CAP = 32ull << 20;   // the jobs' snapshot storage, at most
     uint64_t snap_held = 0;          // (CPU thread) the jobs' snapshot storage
     bool     snap_after_other = false;   // a kick of other classes posted, its work maybe not done
+    bool     walk_gap = true;            // a kick the walk did not note in full posted, its work maybe not done
     std::deque<std::pair<uint64_t, Job*>> retired;   // committed, still running: job_seq, job (CPU thread)
     Job*     rt_job = nullptr;     // the job the render thread runs
     // The render thread's: a job disagreed with the scanner; from then on
@@ -1019,6 +1023,14 @@ struct Nv2aLagModelT {
             kick_reads.end_walk();
             watch_kicked(snap);
         }
+        // Every pending job's reads watched by its own kick: then the texture
+        // cache's generation watches (Executor::watch_ram_gen) need no GPU
+        // flush.  Not after a kick unwatched or with methods of other
+        // classes (the 2D engine's reads are not noted), until no GPU work
+        // is left.
+        if (!note || kick_reads.other) walk_gap = true;
+        else if (walk_gap && !jobs_pending() && !r->gpu_pending_mt()) walk_gap = false;
+        if (kick_gap) kick_gap(guard_pending_user, walk_gap);
         nv->s0.lag_fetched.add(out.words.size());
         return predicted;
     }
@@ -1351,6 +1363,7 @@ struct PusherSync {
                 lag->guard_pending = pending_exec;
                 lag->guard_pending_user = const_cast<void*>(exec_ptr);
                 lag->guarded = guarded_exec;
+                lag->kick_gap = kick_gap_exec;
                 renderer->defer_drain = true;
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=0: off)%s%s\n",
@@ -1376,6 +1389,7 @@ struct PusherSync {
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
     void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
     bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
+    void (*kick_gap_exec)(void* exec, bool on) = nullptr;                      // (Executor::kick_watch_gap)
     // The RAM update_display latches (the scanout's framebuffer, the
     // overlay's input), made readable before the frontend takes the
     // renderer lock for it: guarded pages wait here (RendererLock).
@@ -1502,6 +1516,7 @@ struct PusherSync {
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };
+        kick_gap_exec = [](void* x, bool on) { static_cast<Exec*>(x)->kick_watch_gap.store(on, std::memory_order_relaxed); };
         guarded_exec = [](void* x, uint32_t pa, uint32_t size) {
             for (uint32_t p = pa >> 12; p <= (pa + size - 1) >> 12; ++p)
                 if (static_cast<Exec*>(x)->gpu_write_guarded(p << 12)) return true;

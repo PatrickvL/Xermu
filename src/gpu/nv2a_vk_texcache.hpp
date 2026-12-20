@@ -80,9 +80,10 @@ struct Nv2aTexCache {
 
     bool enabled = false;          // XERMU_TEXCACHE=1 and the buffers exist
 
-    // The guest RAM write watch (Executor::watch_ram_writes / ram_write_gen
+    // The guest RAM write watch (Executor::watch_ram_gen / ram_write_gen
     // by guest physical address); none: hashing only.  XERMU_TEXCACHE_WATCH=0
-    // ignores it.
+    // ignores it.  (Generations only: what pending draws read is watched
+    // at their kick, watch_kick_reads.)
     struct RamWatch {
         void* user = nullptr;
         void (*watch)(void* user, uint32_t pa, uint32_t size) = nullptr;
@@ -103,11 +104,11 @@ struct Nv2aTexCache {
     };
     RamWatch ram_watch;
     bool use_watch = true;
-    // The watch of an Executor (watch_ram_writes, ram_write_gen).
+    // The watch of an Executor (watch_ram_gen, ram_write_gen).
     template <class Exec> static RamWatch ram_watch_of(Exec& exec) {
         RamWatch w;
         w.user = &exec;
-        w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
+        w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_gen(pa, size); };
         w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
         w.watched = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_watched(pa); };
         w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };

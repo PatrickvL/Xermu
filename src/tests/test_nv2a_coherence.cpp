@@ -122,6 +122,40 @@ void test_executor_flush() {
     check(st.flushes == 1, "no second flush for the same kick");
 }
 
+// A page with only the texture cache's generation watch (watch_ram_gen):
+// a store waits for pending GPU work only while kick_watch_gap is set (the
+// kick watch incomplete); another watch on the page makes it wait anyway.
+void test_executor_gen_watch() {
+    std::printf("Executor: a generation-only watch flushes only while the kick watch is incomplete\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    int flushes = 0;
+    exec->gpu_flush_wanted = [](void*) { return true; };
+    exec->gpu_flush = [](void* user) { ++*static_cast<int*>(user); };
+    exec->gpu_flush_user = &flushes;
+    exec->watch_ram_gen(0x200000u, 0x10u);
+    check(exec->gpu_read_watched(0x200000u), "by default (kick watch incomplete): as a GPU-read page");
+    exec->gpu_flush_before_store(0x200000u, 4u);
+    check(flushes == 1, "and a store there flushes");
+    exec->kick_watch_gap.store(false);
+    exec->watch_ram_gen(0x200000u, 0x10u);
+    check(exec->ram_write_watched(0x200000u) && !exec->gpu_read_watched(0x200000u), "kick watch complete: generations only");
+    const uint32_t g = exec->ram_write_gen(0x200000u);
+    exec->gpu_flush_before_store(0x200000u, 4u);
+    check(flushes == 1, "no flush for it");
+    exec->phys[0x200004u] = 1;   // (a host store: the generation moves)
+    check(exec->ram_write_gen(0x200000u) != g, "the store still bumps the generation");
+    exec->watch_ram_gen(0x201000u, 0x10u);
+    exec->watch_ram_writes(0x201000u, 0x10u);
+    exec->watch_ram_gen(0x201000u, 0x10u);
+    check(exec->gpu_read_watched(0x201000u), "a full watch on the page stays full");
+    exec->gpu_flush_before_store(0x201000u, 4u);
+    check(flushes == 2, "and flushes");
+}
+
 // The GPU write guards (Executor::guard_gpu_writes, the deferred render
 // end): every access, from any thread, host code included, waits for the
 // guarded serial first; other protection changes keep the guard.
@@ -515,6 +549,7 @@ void test_gpu_pending_guards() {
 int main() {
     test_watch_sources();
     test_executor_flush();
+    test_executor_gen_watch();
     test_gpu_write_guards();
     test_gpu_write_guards_paged();
     test_gpu_owned_guards();
