@@ -483,20 +483,19 @@ bool emit_handler_flagmem(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_enter(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
-                        GuestContext* /*ctx*/, bool save_flags) {
+                        GuestContext* /*ctx*/, bool /*save_flags*/) {
     // ops[0] = imm16 (allocation size), ops[1] = imm8 (nesting level)
     if (insn.operand_count_visible < 2) return false;
     uint32_t alloc_size = (uint32_t)(uint16_t)ops[0].imm.value.u;
     uint32_t nesting    = (uint32_t)(uint8_t)ops[1].imm.value.u;
 
-    if (save_flags) emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, alloc_size);
     emit_ccall_arg2_imm(e, nesting);
-    emit_call_abs(e, reinterpret_cast<void*>(enter_helper));
+    emit_call_abs_keep_flags(e, reinterpret_cast<void*>(enter_helper));
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
     return true;
 }
@@ -506,14 +505,13 @@ bool emit_handler_enter(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_rdtsc(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                        GuestContext* /*ctx*/, bool save_flags) {
-    if (save_flags) emit_save_flags(e);
+                        GuestContext* /*ctx*/, bool /*save_flags*/) {
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, e.cyc_pre);                         // the time of this instruction
-    emit_call_abs(e, reinterpret_cast<void*>(rdtsc_helper));  // sets ctx EAX, EDX
+    emit_call_abs_keep_flags(e, reinterpret_cast<void*>(rdtsc_helper));  // sets ctx EAX, EDX
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     return true;
 }
 
@@ -523,13 +521,12 @@ bool emit_handler_rdtsc(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // ---------------------------------------------------------------------------
 bool emit_handler_xlatb(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                        GuestContext* /*ctx*/, bool save_flags) {
-    if (save_flags) emit_save_flags(e);
+                        GuestContext* /*ctx*/, bool /*save_flags*/) {
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
-    emit_call_abs(e, reinterpret_cast<void*>(xlatb_helper));  // merges AL into ctx
+    emit_call_abs_keep_flags(e, reinterpret_cast<void*>(xlatb_helper));  // merges AL into ctx
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
     return true;
 }
@@ -565,30 +562,29 @@ void emit_push_imm32(Emitter& e, uint32_t value) {
 // ---------------------------------------------------------------------------
 // A 16-bit stack form (operand-size prefix): fn(ctx, arg) moves ESP by 2.
 // Rare in 32-bit code, so a helper call.
-static void emit_stack16_call(Emitter& e, void* fn, uint32_t arg, bool save_flags) {
-    if (save_flags) emit_save_flags(e);
+static void emit_stack16_call(Emitter& e, void* fn, uint32_t arg) {
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, arg);
-    emit_call_abs(e, fn);
+    emit_call_abs_keep_flags(e, fn);
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
 }
 
 bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
                        const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
-                       GuestContext* /*ctx*/, bool save_flags) {
+                       GuestContext* /*ctx*/, bool /*save_flags*/) {
     // PUSH imm16 / PUSH r16: a word, ESP - 2.
     if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         emit_stack16_call(e, reinterpret_cast<void*>(push16_helper),
-                          (uint32_t)(uint16_t)ops[0].imm.value.u, save_flags);
+                          (uint32_t)(uint16_t)ops[0].imm.value.u);
         return true;
     }
     if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
         uint8_t reg = 0;
         if (!guest_reg_enc(ops[0].reg.value, reg)) return false;  // segment registers
-        emit_stack16_call(e, reinterpret_cast<void*>(push16_reg_helper), reg, save_flags);
+        emit_stack16_call(e, reinterpret_cast<void*>(push16_reg_helper), reg);
         return true;
     }
 
@@ -607,12 +603,11 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
         // generic fastmem_op path would incorrectly store host RSP.
         // Delegate to a C helper that reads/writes ctx->gp[GP_ESP].
         if (reg_enc == GP_ESP) {
-            if (save_flags) emit_save_flags(e);
             emit_save_all_gp(e);
             emit_ccall_arg0_ctx(e);
-            emit_call_abs(e, reinterpret_cast<void*>(push_esp_helper));
+            emit_call_abs_keep_flags(e, reinterpret_cast<void*>(push_esp_helper));
             emit_load_all_gp(e);
-            if (save_flags) emit_restore_flags(e);
+            emit_restore_kept_flags(e);
             emit_helper_fault_check(e);
             return true;
         }
@@ -656,12 +651,12 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
                       const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
-                      GuestContext* /*ctx*/, bool save_flags) {
+                      GuestContext* /*ctx*/, bool /*save_flags*/) {
     // POP r16: a word into the low half, ESP + 2.
     if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
         uint8_t reg = 0;
         if (!guest_reg_enc(ops[0].reg.value, reg)) return false;  // segment registers
-        emit_stack16_call(e, reinterpret_cast<void*>(pop16_reg_helper), reg, save_flags);
+        emit_stack16_call(e, reinterpret_cast<void*>(pop16_reg_helper), reg);
         return true;
     }
     // POP r32
@@ -673,12 +668,11 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
         // generic fastmem_op path would incorrectly load into host RSP.
         // On real x86, POP ESP sets ESP = [old ESP] (the +4 is overwritten).
         if (reg_enc == GP_ESP) {
-            if (save_flags) emit_save_flags(e);
             emit_save_all_gp(e);
             emit_ccall_arg0_ctx(e);
-            emit_call_abs(e, reinterpret_cast<void*>(pop_esp_helper));
+            emit_call_abs_keep_flags(e, reinterpret_cast<void*>(pop_esp_helper));
             emit_load_all_gp(e);
-            if (save_flags) emit_restore_flags(e);
+            emit_restore_kept_flags(e);
             emit_helper_fault_check(e);
             return true;
         }
@@ -736,14 +730,13 @@ bool emit_handler_push_imm(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& insn,
                          const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                         GuestContext* /*ctx*/, bool save_flags) {
-    if (save_flags) emit_save_flags(e);
+                         GuestContext* /*ctx*/, bool /*save_flags*/) {
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, insn.operand_width / 8);
-    emit_call_abs(e, reinterpret_cast<void*>(pushad_helper));
+    emit_call_abs_keep_flags(e, reinterpret_cast<void*>(pushad_helper));
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
     return true;
 }
@@ -753,14 +746,13 @@ bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                        GuestContext* /*ctx*/, bool save_flags) {
-    if (save_flags) emit_save_flags(e);
+                        GuestContext* /*ctx*/, bool /*save_flags*/) {
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, insn.operand_width / 8);
-    emit_call_abs(e, reinterpret_cast<void*>(popad_helper));
+    emit_call_abs_keep_flags(e, reinterpret_cast<void*>(popad_helper));
     emit_load_all_gp(e);
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
     return true;
 }
@@ -799,23 +791,22 @@ bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // ---------------------------------------------------------------------------
 bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& insn,
                          const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                         GuestContext* /*ctx*/, bool save_flags) {
+                         GuestContext* /*ctx*/, bool /*save_flags*/) {
     // PUSHFW (66 9C) pushes a word: ESP - 2.
     const bool word = insn.mnemonic == ZYDIS_MNEMONIC_PUSHF;
     // Capture EFLAGS → R14D
     x64::pushfq(e);
     x64::pop(e, x64::R14);
 
-    if (save_flags) emit_save_flags(e);
 
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);             // arg0 = ctx
     emit_ccall_arg1_pa(e);              // arg1 = R14D (captured EFLAGS)
-    emit_call_abs(e, word ? reinterpret_cast<void*>(pushfw_helper)
+    emit_call_abs_flags_dead(e, word ? reinterpret_cast<void*>(pushfw_helper)
                           : reinterpret_cast<void*>(pushfd_helper));
     emit_load_all_gp(e);
 
-    if (save_flags) emit_restore_flags(e);
+    emit_restore_kept_flags(e);
     emit_helper_fault_check(e);
     return true;
 }

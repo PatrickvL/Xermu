@@ -925,10 +925,13 @@ inline void emit_call_abs_flags_dead(Emitter& e, const void* target) {
 // emit_call_abs_flags_dead), then SAHF for SF ZF AF PF CF and ADD AL,7F for
 // OF, as emit_unpark_flags.  Guest RAX is parked in R15 meanwhile; R9 is
 // clobbered.  The guest registers must be loaded.
-inline void emit_set_flags_from_r14(Emitter& e) {
+inline void emit_df_from_r14(Emitter& e) {
     e.emit8(0x41); e.emit8(0x0F); e.emit8(0xBA); e.emit8(0xE6); e.emit8(10);   // bt r14d, 10
     e.emit8(0x73); e.emit8(0x01);                                              // jnc +1
     e.emit8(0xFD);                                                             // std
+}
+inline void emit_set_flags_from_r14(Emitter& e) {
+    emit_df_from_r14(e);
     x64::xchg(e, x64::RAX, x64::R15);                                          // park guest RAX
     e.emit8(0x44); e.emit8(0x89); e.emit8(0xF0);                               // mov eax, r14d
     e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);                               // mov r9d, r14d
@@ -939,6 +942,21 @@ inline void emit_set_flags_from_r14(Emitter& e) {
     x64::add_al(e, 0x7F);                                                      // OF = AL
     x64::sahf(e);                                                              // SF ZF AF PF CF = AH
     x64::xchg(e, x64::RAX, x64::R15);
+}
+
+// A C helper call for an instruction that leaves the guest's flags as they
+// were, without PUSHFQ/POPFQ around it (POPFQ is slow): RFLAGS into R14
+// (callee-saved, so kept over the call), the call with DF clear.  Once the
+// guest registers are loaded again, emit_restore_kept_flags puts DF back,
+// and the status flags where they are live after the instruction.
+inline void emit_call_abs_keep_flags(Emitter& e, const void* target) {
+    x64::pushfq(e);
+    x64::pop(e, x64::R14);
+    emit_call_abs_flags_dead(e, target);
+}
+inline void emit_restore_kept_flags(Emitter& e) {
+    if (e.flags_live_out) emit_set_flags_from_r14(e);
+    else emit_df_from_r14(e);
 }
 
 // ---------------------------------------------------------------------------
