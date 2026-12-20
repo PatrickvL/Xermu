@@ -9,13 +9,20 @@
 // The includer provides the record buffer as vxf.data[] (dwords), and
 // o_regs (nv2a_vsh.glsl).
 //
-// Buffer: [draw] = the draw's first record (written by the pass), then the
-// records.  A record (VXF_RECORD_DWORDS): screen position, oD0, oD1, oB0,
+// Buffer: [draw] = the draw's header (written by the pass), then the
+// records.  Header: the record of the draw's stream vertex 0; or, with
+// VXF_BY_INDEX, of its vertex index 0 (less that bit, modulo 2^31): an
+// indexed draw whose indices repeat has one record per vertex of its index
+// range, and stream vertex s reads the record of its index.  A record (VXF_RECORD_DWORDS): screen position, oD0, oD1, oB0,
 // oB1 (after specular_outputs()), tex0..tex3, then (oFog.x, point size).
 // ---------------------------------------------------------------------------
 
 CONST uint VXF_HEADER_DWORDS = MAX_DRAWS;
 CONST uint VXF_RECORD_DWORDS = 40u;
+
+CONST uint VXF_BY_INDEX = 0x80000000u;
+// The record of vertex v (a stream vertex, or a vertex index) under a header.
+uint vxf_record(uint header, uint v) { return (header + v) & ~VXF_BY_INDEX; }
 
 uint vxf_record_dw(uint rec) { return VXF_HEADER_DWORDS + rec * VXF_RECORD_DWORDS; }
 

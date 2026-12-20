@@ -151,7 +151,11 @@ uint fill_edge(uint draw, uint prim, uint e) {
 layout(set = 0, binding = 5) readonly buffer VxfBuffer { uint data[]; } vxf;
 #include "nv2a_vxf.glsl"
 float g_vxf_psize;
-vec4 vxf_transform(uint draw, uint s) { return vxf_load(vxf.data[draw] + s, g_vxf_psize); }
+vec4 vxf_transform(uint draw, uint s) {
+    uint header = vxf.data[draw];
+    if ((header & VXF_BY_INDEX) != 0u) s = gpu.data[SCRATCH_DW + ds(draw, DS_FIRST) + s];
+    return vxf_load(vxf_record(header, s), g_vxf_psize);
+}
 #define TRANSFORM_VERTEX(draw, s) vxf_transform(draw, s)
 #define SPECULAR_OUTPUTS(program)
 #define POINT_SIZE(program) g_vxf_psize

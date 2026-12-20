@@ -599,7 +599,7 @@ struct Nv2aVkRenderer {
     bool             opt_xf_split = true;
     VkPipeline       vxf_class_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
     std::atomic<int> vxf_full_state{0};
-    struct XfStats { uint64_t class_draws[3] = {}, waits = 0; double wait_seconds = 0; } xf_stats;
+    struct XfStats { uint64_t class_draws[3] = {}, waits = 0, stream_vertices = 0, vertices = 0; double wait_seconds = 0; } xf_stats;
     // The full pipelines' builds: 0 building, 1 ready, 2 failed (release;
     // the handle may be read once it is not 0).
     std::atomic<int> draw_full_state[2] = { 0, 0 };
@@ -660,6 +660,8 @@ struct Nv2aVkRenderer {
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
     std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)
+    struct VxfDraw { uint32_t count, index_base; bool by_index; };
+    std::vector<VxfDraw> vxf_draws;          // (record_vxf scratch: each draw's records)
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,
     // started by init() (the GLSL parser's only when it is used, see

@@ -1455,10 +1455,12 @@ void Nv2aVkRenderer::fs_stop() {
     if (opt_xf_split && (xf_stats.class_draws[0] || xf_stats.class_draws[1] || xf_stats.class_draws[2]))
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
-                    "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s)\n",
+                    "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
+                    "%llu vertices transformed for %llu stream vertices\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
                     (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
-                    xf_stats.wait_seconds);
+                    xf_stats.wait_seconds, (unsigned long long)xf_stats.vertices,
+                    (unsigned long long)xf_stats.stream_vertices);
     if (lean_stats.lean_draws || lean_stats.waits)
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] lean pipeline: %llu draws with it, %llu with the full uber pipeline, %llu waits for "
@@ -2309,9 +2311,30 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     if (continued && !vxf_open_ok) return false;
     const uint32_t from = range.first + (continued ? 1u : 0u);
     if (from >= end) return true;   // only the continued draw: its records are ready
+    // Each draw's records: one per stream vertex; or, for an indexed draw
+    // whose index range is at least an eighth smaller than its index count,
+    // one per vertex of that range (nv2a_vxf.glsl: VXF_BY_INDEX).  Not with
+    // outputs carried over from earlier vertices: those go by the stream
+    // position.
+    const auto* state = reinterpret_cast<const uint32_t*>(base);
+    const uint32_t* carry = state + GpuBufferLayout::DRAW_CMD_OFFSET / 4 + GpuBufferLayout::MAX_DRAWS * 4;
+    vxf_draws.resize(end - from);
     uint64_t total = 0;
-    for (uint32_t i = from; i < end; ++i)
-        if (cmds[i].instance_count) total += snaps[cmds[i].first_instance].stream_vertex_count;
+    for (uint32_t i = from; i < end; ++i) {
+        VxfDraw& d = vxf_draws[i - from];
+        d = {};
+        if (!cmds[i].instance_count) continue;
+        const uint32_t draw = cmds[i].first_instance;
+        d.count = snaps[draw].stream_vertex_count;
+        xf_stats.stream_vertices += d.count;
+        uint32_t lo, hi;
+        if (snaps[draw].draw_kind == 1u && (carry[draw] >> 16) == 0u &&
+            Nv2aVertexArena::vertex_range(state, reinterpret_cast<const uint32_t*>(&snaps[draw]), lo, hi) &&
+            uint64_t(hi - lo + 1u) * 8u <= uint64_t(d.count) * 7u)
+            d = { hi - lo + 1u, lo, true };
+        xf_stats.vertices += d.count;
+        total += d.count;
+    }
     if (vxf_used + total > vxf_records) { vxf_open_ok = false; return false; }
     // Each draw's pass pipeline: its transform class's, or the one with
     // both parts (a lit vertex program; every draw without the split),
@@ -2342,18 +2365,21 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
         }
         if (st != 1) { vxf_open_ok = false; return false; }   // (its build failed: the full vertex shader draws)
     }
-    // One dispatch per draw (its stream vertices), records in draw order;
-    // invocation 0 writes the draw's first record into the header.
+    // One dispatch per draw (its stream vertices, or its index range's),
+    // records in draw order; invocation 0 writes the draw's header.
     VkPipeline bound = VK_NULL_HANDLE;
     uint32_t first = vxf_used;
     for (uint32_t i = from; i < end; ++i) {
         if (!cmds[i].instance_count) continue;
-        const uint32_t draw = cmds[i].first_instance, n = snaps[draw].stream_vertex_count;
+        const uint32_t draw = cmds[i].first_instance, n = vxf_draws[i - from].count;
+        const VxfDraw& d = vxf_draws[i - from];
         if (VkPipeline q = vxf_draw_pipes[i - from] ? vxf_draw_pipes[i - from] : vxf_pipeline; q != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, q);
             bound = q;
         }
-        PushConstants vpc = { draw, first, n, 0 };
+        constexpr uint32_t BY_INDEX = 0x80000000u;   // (nv2a_vxf.glsl VXF_BY_INDEX)
+        const uint32_t header = d.by_index ? (first - d.index_base) | BY_INDEX : first;
+        PushConstants vpc = { draw, header, n, d.index_base };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
         vkCmdDispatch(cmd, std::max((n + 63) / 64, 1u), 1, 1);
         first += n;

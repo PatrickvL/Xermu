@@ -655,6 +655,36 @@ int main() {
         std::printf("sums: %llu, %u differ from the term-by-term sum\n", sums, differ);
         if (differ) g_fail++;
     }
+    // Records by vertex index (nv2a_vxf.glsl VXF_BY_INDEX): the pre-transform pass fetches an indexed
+    // draw's vertex by its index (g_fetch_by_index) as the stream vertex with that index, and a stream
+    // vertex's record under such a header is its index's, also when the header wraps below zero.
+    {
+        Xform x = make();
+        const uint dsb = Xform::DRAW_STATE_DW, ix[6] = { 5u, 2u, 7u, 2u, 5u, 3u }, first = 40u;
+        g_state[dsb + Xform::DS_DRAW_KIND] = 1u;
+        g_state[dsb + Xform::DS_FIRST] = first;
+        g_state[dsb + Xform::DS_ATTR_FORMAT] = 2u | 4u << 4 | 16u << 8;
+        g_state[dsb + Xform::DS_ATTR_OFFSET] = 0x2000u;
+        for (uint v = 0; v < 8u; v++)
+            for (uint c = 0; c < 4u; c++) ramf(0x2000u + v * 16u + c * 4u, float(v * 4u + c) + 0.5f);
+        for (uint s = 0; s < 6u; s++) g_state[Xform::SCRATCH_DW + first + s] = ix[s];
+        uint bad = 0;
+        for (uint s = 0; s < 6u; s++) {
+            x.g_fetch_by_index = false;
+            x.fetch_vertex(0u, s);
+            const vec4 by_stream = x.v_regs[0];
+            x.g_fetch_by_index = true;
+            x.fetch_vertex(0u, ix[s]);
+            if (std::memcmp(&by_stream, &x.v_regs[0], sizeof by_stream) != 0 || by_stream.x != float(ix[s] * 4u) + 0.5f) bad++;
+            for (uint rec : { 100u, 1u }) {   // the range's first record; index base 2
+                const uint header = (rec - 2u) | Xform::VXF_BY_INDEX;
+                if (x.vxf_record(header, ix[s]) != rec + ix[s] - 2u) bad++;
+            }
+            if (x.vxf_record(100u, s) != 100u + s) bad++;
+        }
+        if (bad) { std::printf("FAIL records by vertex index: %u\n", bad); g_fail++; }
+        g_state[dsb + Xform::DS_DRAW_KIND] = g_state[dsb + Xform::DS_FIRST] = 0u;
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }

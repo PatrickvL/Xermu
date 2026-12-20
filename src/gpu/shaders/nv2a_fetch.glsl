@@ -122,7 +122,10 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
     return decode_attribute(fmt, addr);
 }
 
-// Fetches stream vertex `s` of a draw into v_regs.
+// Fetches stream vertex `s` of a draw into v_regs; with g_fetch_by_index,
+// `s` is an indexed draw's vertex index itself (the pre-transform pass over
+// an index range, nv2a_vxf.glsl).
+bool g_fetch_by_index = false;
 void fetch_vertex(uint draw, uint s) {
     uint kind = ds(draw, DS_DRAW_KIND);
     uint first = ds(draw, DS_FIRST);
@@ -130,7 +133,7 @@ void fetch_vertex(uint draw, uint s) {
     if (kind == 0u) {
         vertex = first + s;
     } else if (kind == 1u) {
-        vertex = gpu.data[SCRATCH_DW + first + s];   // the index
+        if (!g_fetch_by_index) vertex = gpu.data[SCRATCH_DW + first + s];   // the index
     }
     if (kind == 3u) {
         // Immediate mode: the attributes as SET_VERTEX_DATA* left them.
