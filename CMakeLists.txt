@@ -343,6 +343,7 @@ set(COMMON_SOURCES
     src/cpu/privileged.cpp
     src/cpu/fault_handler.cpp
     src/cpu/log.cpp
+    src/core/stop_request.cpp
 )
 
 # The JIT emits x86-64 code.  On other hosts (doc/design/arm64-host.md) the core
@@ -1138,6 +1139,19 @@ target_include_directories(test_qcow2 PRIVATE src)
 target_link_libraries(test_qcow2 PRIVATE xermu_vfs zlibstatic)
 xermu_warnings(test_qcow2)
 add_test(NAME qcow2 COMMAND test_qcow2)
+
+# A stop request (SIGTERM) during hard disk writes ends the process cleanly
+# and leaves a consistent qcow2 image and FATX volume (core/stop_request.hpp).
+add_executable(test_stop_request src/tests/test_stop_request.cpp src/core/stop_request.cpp src/cpu/log.cpp)
+target_include_directories(test_stop_request PRIVATE src)
+target_link_libraries(test_stop_request PRIVATE xermu_vfs zlibstatic)
+xermu_warnings(test_stop_request)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME stop_request COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/stop_request_test.py
+             $<TARGET_FILE:test_stop_request>)
+    set_tests_properties(stop_request PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 
 # Dashboard versions and choice on synthetic XBEs (media/dashboard.cpp).
 add_executable(test_dashboard src/tests/test_dashboard.cpp)

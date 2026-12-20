@@ -113,26 +113,6 @@ private:
     size_t size_ = 0;
 };
 
-// A fresh FATX volume of `bytes` at `off`: the superblock (16 KiB
-// clusters, the root directory at cluster 1), a FAT (16-bit entries under
-// 65525 clusters, else 32-bit; padded to 4 KiB) with the media entry and
-// the root's chain end, and an empty root directory, written to a zeroed
-// disk (only these bytes).
-inline bool fatx_format(vfs::BlockDisk& disk, uint64_t off, uint64_t bytes, uint32_t volume_id) {
-    constexpr uint32_t CLUSTER = 16384, HEADER = 0x1000;
-    const uint32_t superblock[4] = {0x58544146u /* 'FATX' */, volume_id, CLUSTER / 512, 1};
-    const uint64_t clusters = (bytes - HEADER) / CLUSTER;
-    const bool fat32 = clusters >= 65525;
-    const uint64_t fat_bytes = (clusters * (fat32 ? 4 : 2) + 0xFFF) & ~0xFFFull;
-    const uint32_t fat32_head[2] = {0xFFFFFFF8u, 0xFFFFFFFFu};
-    const uint16_t fat16_head[2] = {0xFFF8, 0xFFFF};
-    const std::vector<uint8_t> root(CLUSTER, 0xFF);
-    return disk.write(off, superblock, sizeof superblock) &&
-           (fat32 ? disk.write(off + HEADER, fat32_head, sizeof fat32_head)
-                  : disk.write(off + HEADER, fat16_head, sizeof fat16_head)) &&
-           disk.write(off + HEADER + fat_bytes, root.data(), root.size());
-}
-
 inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
     constexpr uint32_t PARTS = 5, FIRST_LBA = 8, DATA_SECTORS = 512 * 2048;
     constexpr uint32_t SHELL_SECTORS = uint32_t(retail_hdd_partition(2).length / 512);

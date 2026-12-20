@@ -44,6 +44,7 @@
 // settings take the D-pad.
 // ---------------------------------------------------------------------------
 
+#include "core/stop_request.hpp"
 #include "xermu_version.h"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/hle/relaunch.hpp"
@@ -3156,6 +3157,12 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // SIGTERM, SIGINT, SIGHUP, console close: quit through the cleanup below
+    // (after SDL_Init: these replace SDL's handlers). The guard, declared
+    // before the App, tells a waiting console handler once the App is gone.
+    xermu::install_stop_handlers();
+    struct StopFinished { ~StopFinished() { xermu::stop_finished(); } } stop_finished_guard;
+
     // Settings: the platform's config dir unless --config.
     App app;
     app.panel.app = &app;
@@ -3874,7 +3881,7 @@ int main(int argc, char** argv) {
         app.poll_dashboards();
         if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
         app.bios_poll();
-        if (act.quit || app.quit_requested) quit = true;
+        if (act.quit || app.quit_requested || xermu::stop_requested()) quit = true;
         if (act.fullscreen) want_fullscreen = true;
         if (act.pause) app.toggle_pause();
         if (act.menu_pause) {
@@ -4130,6 +4137,7 @@ int main(int argc, char** argv) {
     }
 
     // Cleanup
+    xermu::log_stop_request();
     app.end_recording(app.rec_us(), "no picture");   // a quit that drew no last frame
     app.library_scan.cancel();   // ends at its next archive
     app.cancel_unpack();         // ends at its next file
@@ -4143,6 +4151,11 @@ int main(int argc, char** argv) {
     app.gamepads.clear();
     vkDeviceWaitIdle(vk.device);
     app.nv2a_renderer.destroy();
+    // The machine, then its hard disk (a qcow2 image writes what it gathered
+    // and returns its reservation): before the early exit below can skip it.
+    app.sys.shutdown();
+    app.title_disk.disk.reset();
+    app.title_disk.file.close();
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
@@ -4155,6 +4168,7 @@ int main(int argc, char** argv) {
     // So does an unpack still decoding a file.
     if (!app.library_scan.wait(500) || app.unpack_running() || app.unpack_thread.joinable()) {
         std::fflush(nullptr);
+        xermu::stop_finished();
         std::_Exit(exit_code);
     }
     return exit_code;

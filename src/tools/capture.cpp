@@ -116,6 +116,7 @@
 #include <string>
 #include <vector>
 #include "temp_hdd.hpp"
+#include "core/stop_request.hpp"
 #include "guest_debug.hpp"
 
 namespace {
@@ -540,6 +541,11 @@ bool write_rgb_png(const std::string& path, uint32_t w, uint32_t h, const std::v
 
 // Shared by xermu_capture and `xermu --headless`.
 int capture_main(int argc, char** argv) {
+    // SIGTERM, SIGINT, SIGHUP, console close: the run ends through its normal end
+    // (end=stop), which closes the hard disk; the guard releases a waiting
+    // console handler once everything here is gone.
+    xermu::install_stop_handlers();
+    struct StopFinished { ~StopFinished() { xermu::stop_finished(); } } stop_finished_guard;
     Options opt;
     if (!parse_args(argc, argv, opt)) {
         fprintf(stderr,
@@ -903,6 +909,7 @@ int capture_main(int argc, char** argv) {
             printf("[capture] progress step=%u guest=%.3f seconds=%.2f frames=%llu\n", step, guest, secs,
                    (unsigned long long)shown_frames);
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
+        if (xermu::stop_requested()) { end = "stop"; break; }   // SIGTERM etc.: the clean end below
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
     if (!sys.hw) {   // a relaunch that did not boot: no machine left to report on
@@ -911,7 +918,8 @@ int capture_main(int argc, char** argv) {
         fflush(stdout);
         return 1;
     }
-    if (!captured_last) capture("_last");
+    xermu::log_stop_request();
+    if (!captured_last && !xermu::stop_requested()) capture("_last");
     pusher_sync.lag_stop();   // (the render thread: its jobs are done, the counters below final)
 
     auto* c = renderer.ctl();
