@@ -721,7 +721,10 @@ bool Executor::stack_countdown(const uint8_t* c, uint32_t len, int8_t& disp) {
 // through, in whichever trace) to `to`, just looked up or built at its
 // target and so known to be current, under the rules of try_link_trace.
 bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
-    if (to->self_check || to->countdown == 2) return false;   // never linked into
+    // Linked already (an unlinked slot's rel32 is 0): no search for its trace.
+    int32_t rel;
+    memcpy(&rel, slot, 4);
+    if (rel || to->self_check || to->countdown == 2) return false;   // (never linked into)
     Trace* from = arena.containing(slot);
     if (!from || !from->valid) return false;
     for (int i = 0; i < from->num_links; ++i) {
