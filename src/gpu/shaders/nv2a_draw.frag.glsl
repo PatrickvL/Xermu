@@ -142,6 +142,14 @@ float signed8_raw(float c) {
     float x = round(c * 255.0);
     return (x >= 128.0 ? x - 256.0 : x) / 127.5;
 }
+// A signed channel's texel byte (0-255), its s / 127.5 undone: the clamped
+// -1 is 0x80, not 0x81 (Texture_signed_component_tests DotST,
+// DotSTHiLoHemiSigned, BumpEnvDecode and BumpEnvLuminance: signed 0x80
+// reads as unsigned 0x80).
+vec4 texel_byte(vec4 c) {
+    vec4 x = mix(floor(c * 127.5 + 0.5), vec4(-128.0), lessThanEqual(c, vec4(-1.0)));
+    return mix(x, x + 256.0, lessThan(x, vec4(0.0)));
+}
 
 // Y16 (G:B) and YB16YA16 (YA = G:B, YB = A:R) texels as the filter sees
 // them: 16-bit integers, two's complement when the high byte's channel is
@@ -804,6 +812,9 @@ float g_depth_value = 0.0;
 // the HILO modes take (HI, LO) as the texture gave them (signed per its
 // filter): 4 = (HI, LO, 1), 5-7 = hemisphere, (HI, LO, sqrt(1 - HI² - LO²)).
 vec3 dot_map(uint m, vec4 c, uint stage) {
+    // (Its signed channels: SET_TEXTURE_FILTER [28] A, [29] R, [30] G, [31] B.)
+    uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
+    bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
     if (m == 4u) {
         // HILO_1 on a 32-bit texel takes the decoded channels as HI = A:R
         // and LO = G:B, / 65536 (Pixel_shader DotZW_HILO_*: the word
@@ -816,11 +827,8 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
             // filtered as 16-bit values, Bump_map R16B16 pages.)
             // The bytes are read unsigned whatever the sign flags (Bump_map
             // R16B16 Gs / As quadrants read as Gu / Au): a signed channel's
-            // x * 127.5 goes back to its byte.
-            uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
-            bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
-            vec4 xs = floor(c * 127.5 + 0.5);
-            vec4 x = mix(c * 255.0, mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg), xr = round(x);
+            // channel goes back to its byte.
+            vec4 x = mix(c * 255.0, texel_byte(c), sg), xr = round(x);
             vec4 b = mix(x, xr, lessThan(abs(x - xr), vec4(1.0 / 1024.0)));
             return vec3((b.a * 256.0 + b.r) / 65536.0, (b.g * 256.0 + b.b) / 65536.0, 1.0);
         }
@@ -834,10 +842,7 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         // Pixel_shader DotZW_HILOHemi_*, A8R8G8B8 and YB16YA16 alike).
         uint f = NV_GET(ds(g_draw, DS_TEX_FORMAT + stage), NV097_SET_TEXTURE_FORMAT_COLOR);
         if (f == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_YB16YA16 || f == NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_YB16YA16 || nv_fmt_bytes4(f)) {
-            uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
-            bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
-            vec4 xs = floor(c * 127.5 + 0.5);
-            vec4 b = mix(round(c * 255.0), mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg);
+            vec4 b = mix(round(c * 255.0), texel_byte(c), sg);
             int hi = int(b.a * 256.0 + b.r), lo = int(b.g * 256.0 + b.b);
             hi -= hi >= 32768 ? 65536 : 0;
             lo -= lo >= 32768 ? 65536 : 0;
@@ -847,15 +852,8 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
     }
     // The byte mappings read the texel bytes whatever the input's sign
     // flags (Texture signed component tests DotST: the RSIGNED rows read
-    // as the unsigned ones): undo the signed conversion (x * 127.5, an exact
-    // half up, as -1 is the clamped 0x80; 0x80
-    // comes back as 0x81).
-    uint sm = NV_GET(ds(g_draw, DS_TEX_FILTER + stage), NV097_SET_TEXTURE_FILTER_SIGNED);
-    for (uint i = 0u; i < 3u; i++) {
-        if ((sm & (2u << i)) == 0u) continue;
-        float x = floor(c[i] * 127.5 + 0.5);
-        c[i] = (x < 0.0 ? x + 256.0 : x) / 255.0;
-    }
+    // as the unsigned ones): undo the signed conversion.
+    c = mix(c, texel_byte(c) / 255.0, sg);
     if (m == 0u) return c.rgb;
     vec3 x = round(c.rgb * 255.0);
     if (m == 1u) return (x - 128.0) / 127.0;
@@ -869,11 +867,11 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
 // (SET_TEXTURE_FILTER); an unsigned channel is filtered as unsigned and
 // wraps at 0x80 (Texture signed component tests BumpEnvDecode: with a
 // 0.25 matrix 0x7F, 0x80, 0x81, 0xFF move the lookup by +63.5, -64,
-// -63.5, -0.5 texels; BumpEnvFiltered).  (A signed channel arrives as
-// x / 127.5 clamped at -1: 0x80 reads as 0x81.)
+// -63.5, -0.5 texels; BumpEnvFiltered).  A signed channel goes back to its
+// byte (BumpEnvDecode: the signed rows read as the unsigned ones, 0x80 too).
 float bump_channel(uint input_stage, uint chan_bit, float c) {
-    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return floor(c * 127.5 + 0.5) / 128.0;
-    float x = round(c * 255.0);
+    bool sg = (ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u;
+    float x = sg ? texel_byte(vec4(c)).x : round(c * 255.0);
     return (x >= 128.0 ? x - 256.0 : x) / 128.0;
 }
 
@@ -942,10 +940,8 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             // (BumpEnvLuminance: the U and R rows read the same).
             if (mode == 7u) {
                 float lr = src.r;
-                if (NV_TEST(ds(g_draw, DS_TEX_FILTER + in_stage), NV097_SET_TEXTURE_FILTER_RSIGNED)) {
-                    float x = floor(lr * 127.5 + 0.5);
-                    lr = (x < 0.0 ? x + 256.0 : x) / 255.0;
-                }
+                if (NV_TEST(ds(g_draw, DS_TEX_FILTER + in_stage), NV097_SET_TEXTURE_FILTER_RSIGNED))
+                    lr = texel_byte(vec4(lr)).x / 255.0;
                 lum = lr * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
             }
             break;
