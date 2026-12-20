@@ -44,6 +44,7 @@ layout(location = 12) flat out float v_wslope;   // polygon offset slope of the 
 // units (flat, the same at all three vertices) and the vertex's z minus it
 // (small, so interpolating it keeps the fraction).  v_zok: 1 when used.
 layout(location = 11, component = 1) noperspective out float v_zlo;
+layout(location = 11, component = 2) noperspective out float v_wneg;   // > 0: a triangle with a vertex of w < 0 (TEXTURE_PERSPECTIVE_ENABLE off)
 layout(location = 12, component = 1) flat out float v_zhi;
 layout(location = 12, component = 2) flat out float v_zok;
 layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE_PERSPECTIVE_ENABLE off)
@@ -695,6 +696,14 @@ void main() {
     gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0)   // (culled: off screen)
                 : persp ? vec4(ndc * w, w) : vec4(ndc, 1.0);
     v_rw = 1.0 / w;
+    // Texture perspective off: a triangle with a vertex behind the eye
+    // (w < 0) draws nothing (Texture_perspective_enable TexPerspective_*:
+    // the triangle with the w = -0.5 corner is not drawn, the one with
+    // w = 0 is; W_param w_neg_strip).  Drawn with w = 1, Vulkan does not
+    // clip it.  Linear, so that every fragment inside such a triangle sees
+    // a positive weight (the fragment shader drops it); one on the edge
+    // opposite the vertex sees 0.
+    v_wneg = tri && !persp && screen.w < 0.0 ? 1.0 : 0.0;
     v_zn = zn;
     v_wslope = -1.0;   // (no triangle slope: derivatives)
     float zref = k == 0u || zpoint ? zown : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;

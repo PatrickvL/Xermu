@@ -64,6 +64,7 @@ layout(location = 10) in vec2 v_point;    // point sprite coordinate
 layout(location = 11) noperspective in float v_zn;
 layout(location = 12) flat in float v_wslope;   // polygon offset slope of the triangle (vertex shader), -1: none
 layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
+layout(location = 11, component = 2) noperspective in float v_wneg;   // > 0: a triangle with a vertex of w < 0 (vertex shader)
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
 layout(location = 13, component = 1) noperspective in vec2 v_lsmooth;   // smoothed lines (vertex shader)
@@ -1810,7 +1811,7 @@ void main() {
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(x + EXT_CULL_FACE) >> 2];
-    bool live = !g_clip_kill && !uncovered;
+    bool live = !g_clip_kill && !uncovered && !(v_wneg > 0.0);
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
