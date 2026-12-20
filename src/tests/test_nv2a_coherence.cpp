@@ -448,12 +448,77 @@ void test_gpu_write_guards_paged() {
     check(exec->vwin_fault_in(0x400010u, true, pa) == F::mapped && exec->vwin_mapped(0x400000u, true), "then maps again");
 }
 
+// Pending guards (Executor::GPU_PENDING, the surfaces a kick stores, set at
+// the kick): a CPU-thread read runs the pending jobs first; a job's own
+// guard then takes over (its serial is waited for), and the pages no job
+// guarded are lifted at once.  Another thread's access lifts only the run of
+// pending pages around its page.
+void test_gpu_pending_guards() {
+    std::printf("Executor: a kick's surfaces wait for its jobs before any access\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct Jobs {
+        Executor* exec = nullptr;
+        std::vector<uint8_t> bits;
+        std::atomic<int> flushes{0}, waits{0};
+        std::atomic<uint64_t> done{0};
+        // (The jobs ran: their GPU work on page 0x601000 is done, page
+        // 0x602000's left in flight, guarded with serial 9.)
+        static void flush(void* u) {
+            auto* j = static_cast<Jobs*>(u);
+            j->flushes.fetch_add(1);
+            std::fill(j->bits.begin(), j->bits.end(), 0);
+            j->bits[0x602000u >> 15] |= uint8_t(1u << ((0x602000u >> 12) & 7));
+            j->exec->guard_gpu_writes(j->bits.data(), j->exec->ram_size >> 12, 9);
+        }
+        static bool wanted(void* u) { return static_cast<Jobs*>(u)->flushes.load() == 0; }
+        static void wait(void* u, uint64_t serial) {
+            auto* j = static_cast<Jobs*>(u);
+            j->waits.fetch_add(1);
+            if (j->done.load() < serial) j->done.store(serial);
+        }
+    } jobs;
+    jobs.exec = exec.get();
+    jobs.bits.assign((exec->ram_size >> 12) / 8 + 1, 0);
+    exec->gpu_flush_wanted = &Jobs::wanted;
+    exec->gpu_flush = &Jobs::flush;
+    exec->gpu_flush_user = &jobs;
+    exec->gpu_guard_wait = &Jobs::wait;
+    exec->gpu_guard_user = &jobs;
+    std::memcpy(exec->phys + 0x601010u, "\x77\x77\x77\x77", 4);   // (as the GPU will have written it)
+    exec->guard_gpu_pending(0x601000u, 0x3000u);
+    exec->guard_gpu_pending(0x608000u, 0x2000u);
+    check(exec->gpu_write_guarded(0x601000u) && exec->gpu_write_guarded(0x603FFFu) && exec->gpu_write_guarded(0x609000u) &&
+          !exec->gpu_write_guarded(0x604000u), "the kick's surface pages, no others");
+    uint32_t v = 0;
+    std::thread t([&] {   // (a device thread)
+        Executor::tl_device_thread = true;
+        uint32_t w;
+        std::memcpy(&w, exec->phys + 0x609000u, 4);
+        v = w;
+    });
+    t.join();
+    check(jobs.flushes == 0 && !exec->gpu_write_guarded(0x608000u) && !exec->gpu_write_guarded(0x609000u) &&
+          exec->gpu_write_guarded(0x601000u), "another thread's access lifts its run only, without running the jobs");
+    std::memcpy(&v, exec->phys + 0x601010u, 4);   // (this thread: the CPU's)
+    check(jobs.flushes == 1 && v == 0x77777777u, "a read runs the jobs first, then reads");
+    check(!exec->gpu_write_guarded(0x601000u) && !exec->gpu_write_guarded(0x603000u) && exec->gpu_write_guarded(0x602000u),
+          "pages no job guarded are lifted; the job's guard stays");
+    std::memcpy(&v, exec->phys + 0x602000u, 4);
+    check(jobs.waits == 1 && jobs.done == 9 && !exec->gpu_write_guarded(0x602000u), "the job's guard: its serial is waited for");
+    check(exec->gpu_guards_.load() == 0 && exec->gpu_pending_faults.load() == 2, "no guard left; two pending faults");
+}
+
 int main() {
     test_watch_sources();
     test_executor_flush();
     test_gpu_write_guards();
     test_gpu_write_guards_paged();
     test_gpu_owned_guards();
+    test_gpu_pending_guards();
     test_gpu_read_serials();
     test_ram_copy_changed();
     test_write_back_changed();

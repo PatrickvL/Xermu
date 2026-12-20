@@ -274,7 +274,12 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         xlog::print(xlog::Level::trace, "%s\n", line.c_str());
     }
     const uint32_t s0_get = p.dma_get, s0_methods = r.ctl()->stat_methods, s0_batches = r.ctl()->stat_batches;
+    // The sync model, on the CPU thread: a guard the render's own RAM reads
+    // meet must not run the pusher again inside it (Nv2aState::write_flush).
+    const bool was_syncing = nv.pusher_syncing;
+    if (!nv.pusher_input) nv.pusher_syncing = true;
     r.render(p);
+    if (!nv.pusher_input) nv.pusher_syncing = was_syncing;
     s0_after_run(r, nv, p, s0_get, s0_methods, s0_batches);
     if (trace) {
         auto* c = r.ctl();
@@ -453,11 +458,15 @@ inline uint64_t render_lag_ticks() {
 //     job may still read the page (inside the fault handler, without
 //     leaving the trace: only a host wait);
 //   - rdi: a PGRAPH RDI access (the live vertex constants are the parser's
-//     state): all jobs.
+//     state): all jobs;
+//   - surface: any access to the surfaces a kick's draws and clears store,
+//     from the kick until the job's own guard takes over (Executor::
+//     guard_gpu_pending; Vertex_shader_rounding_tests RenderTarget copies
+//     its render target with the CPU right after the draw): all jobs.
 // Not covered, as design 3.3 / 4 say: RAM a job reads for the first time
-// (no watch yet) or writes (2D results, surface stores) races with a guest
-// that touches it before the job's effects are committed, i.e. without
-// waiting for the GPU through any register or fence.
+// (no watch yet) or the 2D engine writes races with a guest that touches it
+// before the job's effects are committed, i.e. without waiting for the GPU
+// through any register or fence.
 // The pages a kick's methods will read (Nv2aKickReads), watched: a CPU
 // store there before the draws are parsed runs them first.  `parse_ok`:
 // what the parse copies (vertex arrays into the vertex arena; textures
@@ -518,6 +527,11 @@ struct Nv2aLagModelT {
     std::mutex*       lock = nullptr;    // the frontend's renderer lock (PusherSync::lock)
     uint64_t          lag = render_lag_ticks();
     bool              gpu_cost = false;   // the GPU time model (XERMU_GPU_MODEL=cost): commits at its end
+    // The surfaces a kick's draws and clears store, guarded against every
+    // access at the kick until the job's own guard takes over
+    // (Executor::guard_gpu_pending; set with the deferred render end).
+    void (*guard_pending)(void* exec, uint32_t pa, uint32_t size) = nullptr;
+    void*             guard_pending_user = nullptr;
 
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
@@ -770,6 +784,10 @@ struct Nv2aLagModelT {
         const auto t0 = std::chrono::steady_clock::now();
         const uint64_t n = watch_kick_reads(r, kick_reads, true);
         if (!n) return;
+        // (A guest read there before the job's results: its GPU work first,
+        // as the console's GPU would be done; Executor::guard_gpu_pending.)
+        if (guard_pending)
+            for (const auto& v : kick_reads.surfaces) guard_pending(guard_pending_user, v.lo, v.hi - v.lo);
         nv->s0.lag_kick_watches.add(n);
         nv->s0.lag_kick_watch_ns.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - t0).count()));
@@ -1250,6 +1268,8 @@ struct PusherSync {
                 renderer->guard_user = const_cast<void*>(exec_ptr);
                 renderer->guard_writes = guard_exec;
                 renderer->note_reads = reads_exec;
+                lag->guard_pending = pending_exec;
+                lag->guard_pending_user = const_cast<void*>(exec_ptr);
                 renderer->defer_drain = true;
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=0: off)%s%s\n",
@@ -1273,6 +1293,7 @@ struct PusherSync {
     bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
+    void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
     // The RAM update_display latches (the scanout's framebuffer, the
     // overlay's input), made readable before the frontend takes the
     // renderer lock for it: guarded pages wait here (RendererLock).
@@ -1363,6 +1384,8 @@ struct PusherSync {
             kick_scan.reads = nullptr;
             kick_notes.end_walk();
             watch_kick_reads(&r, kick_notes, false);
+            if (pending_exec)   // (as Nv2aLagModelT::watch_kicked)
+                for (const auto& v : kick_notes.surfaces) pending_exec(const_cast<void*>(exec_ptr), v.lo, v.hi - v.lo);
         }
     }
     // CPU stores into pages the renderer's draws read run the pending push
@@ -1396,6 +1419,7 @@ struct PusherSync {
             static_cast<Exec*>(x)->note_gpu_reads(bits, pages, serial);
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
+        pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };
         // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
         // store watch (Nv2aState::s0_kick, s0_pb_store).
         if (Nv2aS0Stats::store_stats_on()) {

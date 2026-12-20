@@ -359,6 +359,21 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
     if (!s) return false;
     gpu_guard_faults.fetch_add(1, std::memory_order_relaxed);
     for (;;) {
+        if (s == GPU_PENDING) {
+            // The CPU thread: the jobs posted so far run (their guards replace
+            // this one); then every page none of them guarded is lifted.
+            const auto t0 = std::chrono::steady_clock::now();
+            if (!tl_device_thread && gpu_flush_wanted && gpu_flush_wanted(gpu_flush_user)) gpu_flush(gpu_flush_user);
+            std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+            const uint64_t now = ram_gpu_guard_[n].load(std::memory_order_acquire);
+            if (now == GPU_PENDING) lift_gpu_pending(tl_device_thread ? n : ~0u);
+            gpu_pending_faults.fetch_add(1, std::memory_order_relaxed);
+            gpu_pending_ns.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - t0).count()), std::memory_order_relaxed);
+            if (now == GPU_PENDING || !now) return true;
+            s = now;
+            continue;
+        }
         if (s == GPU_OWNED) {                  // (the owner writes it back first)
             gpu_owned_writeback(gpu_guard_user, n << 12);
             s = ram_gpu_guard_[n].load(std::memory_order_acquire);
@@ -388,25 +403,68 @@ bool Executor::gpu_guard_just_lifted(uint32_t pa, bool write) {
     return true;
 }
 
-void Executor::lift_gpu_guards(uint64_t done) {
+// Every guarded page `lift(guard)` accepts gets back the protection its
+// other watches want, one host call per run of pages with the same
+// protection; caller holds ram_watch_mutex_.
+template <class F> static void lift_guards_if(Executor& x, uint32_t first_word, uint32_t end_word, F&& lift) {
     uint32_t run_first = 0, run_count = 0;
     int run_mode = 0;
-    auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, run_mode); run_count = 0; };
-    for (uint32_t w = 0; w < RAM_PAGES / 64; ++w)
-        for (uint64_t v = gpu_guard_bits_[w]; v; v &= v - 1) {
+    auto flush = [&] { if (run_count) x.protect_views_run_raw(run_first, run_count, run_mode); run_count = 0; };
+    for (uint32_t w = first_word; w < end_word; ++w)
+        for (uint64_t v = x.gpu_guard_bits_[w]; v; v &= v - 1) {
             const uint32_t n = w * 64 + uint32_t(std::countr_zero(v));
-            if (ram_gpu_guard_[n].load(std::memory_order_acquire) > done) continue;   // (later work)
-            ram_gpu_guard_[n].store(0, std::memory_order_release);
-            gpu_guard_bits_[w] &= ~(uint64_t(1) << (n % 64));
-            gpu_guards_.fetch_sub(1, std::memory_order_acq_rel);
+            if (!lift(n, x.ram_gpu_guard_[n].load(std::memory_order_acquire))) continue;
+            x.ram_gpu_guard_[n].store(0, std::memory_order_release);
+            x.gpu_guard_bits_[w] &= ~(uint64_t(1) << (n % 64));
+            x.gpu_guards_.fetch_sub(1, std::memory_order_acq_rel);
             const uint32_t p = n << 12;
-            const int mode = (is_code_page(p) && !is_self_check_page(p)) || ram_write_watched(p) || watch_armed(p) ? 0 : 1;
+            const int mode = (x.is_code_page(p) && !x.is_self_check_page(p)) || x.ram_write_watched(p) || x.watch_armed(p) ? 0 : 1;
             if (run_count && n == run_first + run_count && mode == run_mode) { ++run_count; continue; }
             flush();
             run_first = n;
             run_count = 1;
             run_mode = mode;
         }
+    flush();
+}
+
+void Executor::lift_gpu_guards(uint64_t done) {
+    lift_guards_if(*this, 0, RAM_PAGES / 64, [&](uint32_t, uint64_t g) { return g <= done; });   // (not later work)
+}
+
+void Executor::lift_gpu_pending(uint32_t n) {
+    if (n == ~0u) {
+        lift_guards_if(*this, 0, RAM_PAGES / 64, [](uint32_t, uint64_t g) { return g == GPU_PENDING; });
+        return;
+    }
+    // (The run of pending pages around n: a job's own reads of its surface
+    // meet them all, one host call instead of a fault per page.)
+    uint32_t lo = n, hi = n;
+    while (lo && ram_gpu_guard_[lo - 1].load(std::memory_order_relaxed) == GPU_PENDING) --lo;
+    while (hi + 1 < RAM_PAGES && ram_gpu_guard_[hi + 1].load(std::memory_order_relaxed) == GPU_PENDING) ++hi;
+    lift_guards_if(*this, lo / 64, hi / 64 + 1, [lo, hi](uint32_t m, uint64_t g) { return m >= lo && m <= hi && g == GPU_PENDING; });
+}
+
+void Executor::guard_gpu_pending(uint32_t pa, uint32_t size) {
+    if (!gpu_flush || !size || pa >= ram_size) return;
+    if (size > ram_size - pa) size = ram_size - pa;
+    const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    uint32_t run_first = 0, run_count = 0;
+    auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
+    for (uint32_t n = first; n <= last; ++n) {
+        if (is_code_page(n << 12)) continue;   // (code pages keep their own protection)
+        uint64_t none = 0;
+        if (!ram_gpu_guard_[n].compare_exchange_strong(none, GPU_PENDING, std::memory_order_acq_rel)) continue;
+        gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
+        gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
+        gpu_guard_pages_set.fetch_add(1, std::memory_order_relaxed);
+        vwin_unmap_page_locked(n);
+        if (run_count && n == run_first + run_count) { ++run_count; continue; }
+        flush();
+        run_first = n;
+        run_count = 1;
+    }
     flush();
 }
 

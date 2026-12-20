@@ -1135,6 +1135,16 @@ struct Executor {
     // then waits for that serial as for any guard.  The owner must never
     // access such a page itself.  A lift (lift_gpu_guards) keeps them.
     static constexpr uint64_t GPU_OWNED = ~uint64_t(0);
+    // A guard set before the GPU work exists: GPU_PENDING (guard_gpu_pending),
+    // the surfaces a push buffer kick's draws and clears store, set at the
+    // kick, before the render thread runs them.  An access on the CPU thread
+    // runs the pending jobs first (gpu_flush): the jobs' own guards then
+    // replace it (wait for their serial), and the pages no job guarded are
+    // lifted, all at once.  Another thread's access (the render thread loading
+    // the job's surface) lifts the run of pending pages around its page.
+    static constexpr uint64_t GPU_PENDING = ~uint64_t(0) - 1;
+    void guard_gpu_pending(uint32_t pa, uint32_t size);
+    std::atomic<uint64_t> gpu_pending_faults{0}, gpu_pending_ns{0};   // accesses that met one; their time
     void (*gpu_owned_writeback)(void* user, uint32_t pa) = nullptr;   // (gpu_guard_user)
     // Guest RAM [pa, pa + size) is about to be read through something that
     // cannot take the fault (a host system call): guarded pages first.
@@ -1157,6 +1167,9 @@ struct Executor {
     // protection its other watches want, one host call per run of pages
     // with the same protection; caller holds ram_watch_mutex_.
     void lift_gpu_guards(uint64_t done);
+    // The same for the GPU_PENDING guards (only the run of them around page n,
+    // when not ~0u).
+    void lift_gpu_pending(uint32_t n = ~0u);
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary

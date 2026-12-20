@@ -948,8 +948,9 @@ int capture_main(int argc, char** argv) {
                (unsigned long long)renderer.arena_grows, (unsigned long long)renderer.arena_full_batches);
     }
     if (sys.exec->gpu_guard_pages_set.load())
-        printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one\n",
-               (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load());
+        printf("[capture] GPU write guards: %llu pages guarded, %llu accesses met one (%llu a kick's pending one, %.1f ms)\n",
+               (unsigned long long)sys.exec->gpu_guard_pages_set.load(), (unsigned long long)sys.exec->gpu_guard_faults.load(),
+               (unsigned long long)sys.exec->gpu_pending_faults.load(), double(sys.exec->gpu_pending_ns.load()) * 1e-6);
     {
         std::string k;
         for (int i = 0; i < 8; ++i)
