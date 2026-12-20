@@ -382,12 +382,15 @@ inline uint8_t* emit_link_check(Emitter& e) {
 // Not linked (yet): tell the run loop which slot this exit is.
 //     mov r10, slot ; mov [r13+exit_slot], r10
 // Returns where the slot's address goes (its imm64).
-inline uint8_t* emit_note_exit_slot(Emitter& e, uint8_t* slot,
-                                    int32_t field = (int32_t)offsetof(GuestContext, exit_slot)) {
+inline uint8_t* emit_note_exit_slot(Emitter& e, uint8_t* slot, int32_t field) {
     x64::movabs(e, x64::R10, (uint64_t)(uintptr_t)slot);
     uint8_t* imm = e.cur() - 8;
     x64::mov(e, x64::mem(x64::R13, field), x64::R10);
     return imm;
+}
+// (An overload, not a default argument: MSVC refuses offsetof there, C2587.)
+inline uint8_t* emit_note_exit_slot(Emitter& e, uint8_t* slot) {
+    return emit_note_exit_slot(e, slot, (int32_t)offsetof(GuestContext, exit_slot));
 }
 
 inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
