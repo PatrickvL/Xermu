@@ -40,7 +40,9 @@ static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
 // BOOT_0: NV2A revision A3, as a retail 1.0 console reads it (dumped by
 // ergo720 for nxbx).  The X-code table of the early BIOSes picks the core
 // PLL by this low byte: A1 gets 191.67 MHz (NVPLL 0x00011701), others
-// 233.33 MHz (0x00011C01), which pbkit (nxdk) requires.
+// 233.33 MHz (0x00011C01), which pbkit (nxdk) requires.  XboxHardwareInfo's
+// GpuRevision is this low byte, the 1.0 value, while the MCPX revision (pci.hpp)
+// is that of boards 1.1-1.4; no public log gives the GPU revision of 1.1-1.5.
 static constexpr uint32_t NV2A_CHIP_ID     = 0x02A000A3;
 
 // PMC_INTR_0 bit assignments (per xemu / NV2A hardware docs)
