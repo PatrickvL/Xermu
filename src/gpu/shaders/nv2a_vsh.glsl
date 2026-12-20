@@ -71,7 +71,8 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     // c[a0.x + 60] with a0.x -61 to -71).
     else if (rel && (abs(a0) > 0x10000 || int(c) + a0 < 0)) x = vec4(0.0f);
     else                x = vsh_const(uint(int(c) + (rel ? a0 : 0)));
-    x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
+    if (swz != NV_VSH_SWZ_XYZW)
+        x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
     // Negation flips the sign bit only: denormals and NaN payloads survive
     // (Vertex_shader_exceptional_MOV MOV_neg_*: -den = 0x80400000,
     // -0x7F800001 = 0xFF800001); a float negate may flush them.
@@ -112,7 +113,8 @@ float hw_mul1(float a, float b) {
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
     int e = int(ea + eb) - 127;   // the product's exponent is e or e + 1
-    if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253) return hw_mul_wide(a, b);
+    if (ea == 0u || eb == 0u) return 0.0f;   // (a zero or denormal operand, as hw_mul_wide() has it)
+    if (ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253) return hw_mul_wide(a, b);
     // Normal operands and product: a · b rounded to nearest is the
     // truncated product or one unit above it, above when the exact
     // product's low 32 bits fall short of the rounded mantissa's (shifted
@@ -126,35 +128,40 @@ float hw_mul1(float a, float b) {
 vec4 hw_mul(vec4 a, vec4 b) {
     return vec4(hw_mul1(a.x, b.x), hw_mul1(a.y, b.y), hw_mul1(a.z, b.z), hw_mul1(a.w, b.w));
 }
-// Sum of the terms t (unused ones 0).
+// A sum's result from s, the terms' sum in units of 2^-28 of the largest
+// term's leading bit (exponent field emax), truncated to 24 bits.
+// Overflow saturates at ±MAX (ADD MAX + MAX), a denormal result flushes to
+// zero (1.5·2^-126 - 2^-126).
+float hw_sum_result(int s, uint emax) {
+    if (s == 0) return 0.0f;
+    uint a = uint(abs(s));
+    int msb = findMSB(a), re = int(emax) + msb - 28;
+    if (re >= 255) return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
+    if (re <= 0) return 0.0f;
+    uint m = (a << uint(max(23 - msb, 0))) >> uint(max(msb - 23, 0));
+    return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | (uint(re) << 23) | (m & 0x7FFFFFu));
+}
+// Sum of the terms t (unused ones 0).  A term in those units is below 2^29
+// (0 when 2^29 or more below the largest; denormals count as zero).
 float hw_sum(vec4 t) {
     uvec4 u = floatBitsToUint(t);
     uvec4 e = (u >> 23) & 0xFFu;
     if (any(equal(e, uvec4(0xFFu)))) return canon_nan(t.x + t.y + t.z + t.w);
-    // (denormals count as zero)
     uint emax = max(max(e.x, e.y), max(e.z, e.w));
-    if (emax == 0u) return 0.0f;
-    int s = 0;
-    for (uint i = 0u; i < 4u; i++) {
-        uint d = emax - e[i];
-        if (e[i] == 0u || d > 28u) continue;
-        // In units of 2^-28 of the largest term's leading bit: < 2^29 each.
-        int m = int((((u[i] & 0x7FFFFFu) | 0x800000u) << 5) >> d);
-        s += (u[i] >> 31) != 0u ? -m : m;
-    }
-    if (s == 0) return 0.0f;
-    uint a = uint(abs(s));
-    int msb = findMSB(a);
-    if (msb > 23) a &= ~((1u << uint(msb - 23)) - 1u);   // truncate to 24 bits
-    // The result's exponent: overflow saturates at ±MAX (ADD MAX + MAX),
-    // a denormal result flushes to zero (1.5·2^-126 - 2^-126).
-    int re = int(emax) - 155 + msb + 127;
-    if (re >= 255) return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
-    if (re <= 0) return 0.0f;
-    float r = ldexp(float(a), int(emax) - 155);
-    return s < 0 ? -r : r;
+    ivec4 m = ivec4((((u & 0x7FFFFFu) | 0x800000u) << uvec4(5u)) >> min(uvec4(emax) - e, uvec4(29u)));
+    m = mix(m, ivec4(0), equal(e, uvec4(0u)));
+    m = mix(m, ivec4(-m), lessThan(floatBitsToInt(t), ivec4(0)));
+    return hw_sum_result(m.x + m.y + m.z + m.w, emax);
 }
-float hw_add1(float a, float b) { return hw_sum(vec4(a, b, 0.0f, 0.0f)); }
+float hw_add1(float a, float b) {
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
+    uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
+    if (ea == 0xFFu || eb == 0xFFu) return canon_nan(a + b);
+    uint emax = max(ea, eb);
+    int ma = ea == 0u ? 0 : int((((ua & 0x7FFFFFu) | 0x800000u) << 5) >> min(emax - ea, 29u));
+    int mb = eb == 0u ? 0 : int((((ub & 0x7FFFFFu) | 0x800000u) << 5) >> min(emax - eb, 29u));
+    return hw_sum_result(((ua >> 31) != 0u ? -ma : ma) + ((ub >> 31) != 0u ? -mb : mb), emax);
+}
 vec4 hw_add(vec4 a, vec4 b) {
     return vec4(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z), hw_add1(a.w, b.w));
 }
@@ -306,10 +313,16 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         uint a_swz = NV_GET(w[1u], NV_VSH_W1_A_SWZ);
         uint b_swz = NV_GET(w[2u], NV_VSH_W2_B_SWZ);
         uint c_swz = NV_GET(w[2u], NV_VSH_W2_C_SWZ);
-        vec4 A = operand(NV_GET(w[2u], NV_VSH_W2_A_MUX), NV_GET(w[2u], NV_VSH_W2_A_R), vidx, cidx, rel, NV_GET(w[1u], NV_VSH_W1_A_NEG), a_swz);
-        vec4 B = operand(NV_GET(w[2u], NV_VSH_W2_B_MUX), NV_GET(w[2u], NV_VSH_W2_B_R), vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_B_NEG), b_swz);
-        uint c_r = (NV_GET(w[2u], NV_VSH_W2_C_R_HIGH) << 2) | NV_GET(w[3u], NV_VSH_W3_C_R_LOW);
-        vec4 C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
+        // Only the operands the instruction's operations read (the ILU's is C).
+        vec4 A = vec4(0.0f), B = vec4(0.0f), C = vec4(0.0f);
+        if (((NV_VSH_MAC_READS_A >> mac) & 1u) != 0u)
+            A = operand(NV_GET(w[2u], NV_VSH_W2_A_MUX), NV_GET(w[2u], NV_VSH_W2_A_R), vidx, cidx, rel, NV_GET(w[1u], NV_VSH_W1_A_NEG), a_swz);
+        if (((NV_VSH_MAC_READS_B >> mac) & 1u) != 0u)
+            B = operand(NV_GET(w[2u], NV_VSH_W2_B_MUX), NV_GET(w[2u], NV_VSH_W2_B_R), vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_B_NEG), b_swz);
+        if (((NV_VSH_MAC_READS_C >> mac) & 1u) != 0u || ilu != 0u) {
+            uint c_r = (NV_GET(w[2u], NV_VSH_W2_C_R_HIGH) << 2) | NV_GET(w[3u], NV_VSH_W3_C_R_LOW);
+            C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
+        }
 
         vec4 m = vec4(0.0f);
         switch (mac) {

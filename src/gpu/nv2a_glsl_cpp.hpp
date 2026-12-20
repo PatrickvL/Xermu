@@ -72,7 +72,11 @@ struct vec4 : gvec<float, 4> {
 struct uvec2 : gvec<uint, 2> { using gvec::gvec; constexpr uvec2(gvec<uint, 2> v) : gvec(v) {} };
 struct uvec3 : gvec<uint, 3> { using gvec::gvec; constexpr uvec3(gvec<uint, 3> v) : gvec(v) {} };
 struct uvec4 : gvec<uint, 4> { using gvec::gvec; constexpr uvec4(gvec<uint, 4> v) : gvec(v) {} };
-struct ivec4 : gvec<int, 4> { using gvec::gvec; constexpr ivec4(gvec<int, 4> v) : gvec(v) {} };
+struct ivec4 : gvec<int, 4> {
+    using gvec::gvec;
+    constexpr ivec4(gvec<int, 4> v) : gvec(v) {}
+    constexpr explicit ivec4(gvec<unsigned, 4> v) : gvec(int(v.x), int(v.y), int(v.z), int(v.w)) {}
+};
 
 // Componentwise operators: vector op vector, vector op scalar.
 #define GLSL_BINOP(OP)                                                                              \

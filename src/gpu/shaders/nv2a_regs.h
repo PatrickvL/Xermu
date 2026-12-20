@@ -634,6 +634,12 @@
 #define NV_VSH_MAC_SLT                               11u
 #define NV_VSH_MAC_SGE                               12u
 #define NV_VSH_MAC_ARL                               13u
+// The MAC operations (bit = operation code) that read operand A, B, C; and
+// the swizzle that leaves an operand as it is (xyzw).
+#define NV_VSH_MAC_READS_A                           0x3FFEu
+#define NV_VSH_MAC_READS_B                           0x1FF4u
+#define NV_VSH_MAC_READS_C                           0x0018u
+#define NV_VSH_SWZ_XYZW                              0x1Bu
 #define NV_VSH_ILU_NOP                               0u
 #define NV_VSH_ILU_MOV                               1u
 #define NV_VSH_ILU_RCP                               2u

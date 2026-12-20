@@ -553,7 +553,7 @@ int main() {
             if (got != want && differ++ < 8u) std::printf("FAIL mul %08X * %08X: %08X, want %08X\n", ua, ub, got, want);
             pairs++;
         };
-        for (uint ea = 1u; ea < 255u; ea++)
+        for (uint ea = 0u; ea < 256u; ea++)
             for (uint k = 0; k < 64u; k++) {
                 const uint eb = k < 8u ? 127u - ea + k - 4u : next() % 256u;   // sums near 0 and 254 too
                 const uint ma = k & 1u ? 0x7FFFFFu - (next() & 7u) : next() & 0x7FFFFFu;
@@ -562,6 +562,98 @@ int main() {
             }
         for (uint n = 0; n < 2000000u; n++) one(next(), next());
         if (differ) { std::printf("FAIL mul: %u of %u pairs differ\n", differ, pairs); g_fail++; }
+    }
+    // The sums (hw_sum(), hw_add1()) equal the term-by-term description they were written from
+    // (ref_sum() below: each term truncated to 2^-28 of the largest one's leading bit, added, the
+    // result truncated to 24 bits by a scaled conversion), bit for bit: every pair and every four
+    // of the edge operands (zeros, denormals, the normal range's ends, infinities, NaNs, values a
+    // unit apart, cancelling pairs), exponents up to 34 apart with random and tie mantissas, and
+    // random bits.
+    {
+        Xform x = make();
+        auto ref_sum = [](vec4 t) -> float {
+            const uvec4 u = floatBitsToUint(t);
+            const uint e[4] = { (u.x >> 23) & 0xFFu, (u.y >> 23) & 0xFFu, (u.z >> 23) & 0xFFu, (u.w >> 23) & 0xFFu };
+            const uint ub[4] = { u.x, u.y, u.z, u.w };
+            for (uint i = 0u; i < 4u; i++)
+                if (e[i] == 0xFFu) {
+                    const float r = t.x + t.y + t.z + t.w;
+                    return (floatBitsToUint(r) & 0x7FFFFFFFu) > 0x7F800000u ? uintBitsToFloat(0x7FFFFFFFu) : r;
+                }
+            const uint emax = std::max(std::max(e[0], e[1]), std::max(e[2], e[3]));
+            if (emax == 0u) return 0.0f;
+            int64_t sum = 0;
+            for (uint i = 0u; i < 4u; i++) {
+                const uint d = emax - e[i];
+                if (e[i] == 0u || d > 28u) continue;
+                const int64_t m = (((ub[i] & 0x7FFFFFu) | 0x800000u) << 5) >> d;
+                sum += (ub[i] >> 31) != 0u ? -m : m;
+            }
+            if (sum == 0) return 0.0f;
+            uint a = static_cast<uint>(sum < 0 ? -sum : sum);
+            int msb = 31;
+            while (!(a >> msb)) msb--;
+            if (msb > 23) a &= ~((1u << (msb - 23)) - 1u);
+            const int re = static_cast<int>(emax) - 155 + msb + 127;
+            if (re >= 255) return uintBitsToFloat((sum < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
+            if (re <= 0) return 0.0f;
+            const float r = std::ldexp(static_cast<float>(a), static_cast<int>(emax) - 155);
+            return sum < 0 ? -r : r;
+        };
+        uint rng = 0x2468ACEu, differ = 0;
+        unsigned long long sums = 0;
+        auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng; };
+        auto four = [&](uint a, uint b, uint c, uint d) {
+            const vec4 t(uintBitsToFloat(a), uintBitsToFloat(b), uintBitsToFloat(c), uintBitsToFloat(d));
+            const uint got = floatBitsToUint(x.hw_sum(t)), want = floatBitsToUint(ref_sum(t));
+            if (got != want && differ++ < 8u) std::printf("FAIL sum %08X %08X %08X %08X: %08X, want %08X\n", a, b, c, d, got, want);
+            sums++;
+        };
+        auto two = [&](uint a, uint b) {
+            const uint got = floatBitsToUint(x.hw_add1(uintBitsToFloat(a), uintBitsToFloat(b)));
+            const uint want = floatBitsToUint(ref_sum(vec4(uintBitsToFloat(a), uintBitsToFloat(b), 0.0f, 0.0f)));
+            if (got != want && differ++ < 8u) std::printf("FAIL add %08X %08X: %08X, want %08X\n", a, b, got, want);
+            sums++;
+            four(a, b, 0u, 0u);
+        };
+        std::vector<uint> edge;
+        for (uint m : { 0x00000000u, 0x00000001u, 0x007FFFFFu, 0x00800000u, 0x00800001u, 0x00FFFFFFu, 0x01000000u,
+                        0x3F7FFFFFu, 0x3F800000u, 0x3F800001u, 0x3FC00000u, 0x40000000u, 0x4B000000u, 0x4D800000u,
+                        0x7E800000u, 0x7EFFFFFFu, 0x7F000000u, 0x7F7FFFFEu, 0x7F7FFFFFu, 0x7F800000u, 0x7F800001u,
+                        0x7FC00000u, 0x7FFFFFFFu }) {
+            edge.push_back(m);
+            edge.push_back(m | 0x80000000u);
+        }
+        for (uint a : edge)
+            for (uint b : edge) {
+                two(a, b);
+                for (uint c : edge)
+                    for (uint d : edge) four(a, b, c, d);
+            }
+        for (uint ea = 0u; ea < 256u; ea++)
+            for (uint k = 0; k < 4096u; k++) {
+                // The second term up to 34 exponents below or above; mantissas random, all ones less a few
+                // units, or a few units (borrows and carries across the truncated bits).
+                const uint eb = (ea + 34u - k % 69u) & 0xFFu;
+                auto mant = [&](uint how) { return how == 0u ? 0x7FFFFFu - (next() & 7u) : how == 1u ? next() & 7u : next() & 0x7FFFFFu; };
+                const uint a = (next() & 0x80000000u) | ea << 23 | mant((k / 69u) % 3u);
+                const uint b = (next() & 0x80000000u) | eb << 23 | mant((k / 207u) % 3u);
+                two(a, b);
+                four(a, b, (next() & 0x80000000u) | ((ea + next() % 60u - 30u) & 0xFFu) << 23 | mant(next() % 3u),
+                     (next() & 0x80000000u) | ((eb + next() % 60u - 30u) & 0xFFu) << 23 | mant(next() % 3u));
+                four(a, a ^ 0x80000000u, b, (b ^ 0x80000000u) + (next() & 3u) - 1u);   // cancelling pairs
+            }
+        for (uint n = 0; n < 4000000u; n++) {
+            // Random bits, the exponents within 32 of the first one's.
+            const uint a = next(), ea = (a >> 23) & 0xFFu;
+            auto near = [&] { return (next() & 0x807FFFFFu) | ((ea + next() % 64u - 32u) & 0xFFu) << 23; };
+            const uint b = near(), c = near(), d = near();
+            two(a, b);
+            four(a, b, c, d);
+            two(next(), next());
+        }
+        std::printf("sums: %llu, %u differ from the term-by-term sum\n", sums, differ);
+        if (differ) g_fail++;
     }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
