@@ -137,7 +137,7 @@ struct PciState {
 
         // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
         // Revision 0xD4: the MCPX of board revisions 1.1-1.4 (xboxdevwiki
-        // Xboxen Info; 1.0 reads 0xB2). Those boards have no internal USB
+        // Xboxen Info; 1.0 reads 0xB2); the SMC reports the 1.1's "P05". Those boards have no internal USB
         // hub, as the controllers attach here (directly at root ports), and
         // the kernel derives XboxHardwareInfo's hub flag from this revision
         // (set up to 0xB3). Planned follow-up: model the 1.0's internal hub

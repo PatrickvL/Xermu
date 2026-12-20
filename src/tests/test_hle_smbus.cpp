@@ -22,13 +22,13 @@ int main() {
     s.eeprom.data[0x58] = 0x42;
     uint32_t v = 0;
 
-    // SMC (0x20/0x21): the PIC version string ("P01") a character per read
+    // SMC (0x20/0x21): the PIC version string ("P05") a character per read
     // after its index is reset, scratch register written then read.
     v = 0;
     CHECK(hle_smbus_transact(&s, 0x20, chip::pic16lc_smc::SMC_VERSION, false, true, &v) == OK);
     for (int i = 0; i < 4; ++i) {
         CHECK(hle_smbus_transact(&s, 0x21, chip::pic16lc_smc::SMC_VERSION, false, false, &v) == OK);
-        CHECK(v == uint32_t("P01P"[i]));
+        CHECK(v == uint32_t("P05P"[i]));
     }
     v = 0x5A;
     CHECK(hle_smbus_transact(&s, 0x20, chip::pic16lc_smc::SCRATCH, false, true, &v) == OK);

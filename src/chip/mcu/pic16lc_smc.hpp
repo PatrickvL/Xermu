@@ -32,8 +32,10 @@ static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch regist
 // SMC response values
 // SMC_VERSION reads the PIC version string a character at a time; writing
 // the register sets the index (xemu's SMC, xboxdevwiki "PIC version
-// string").  "P01": the v1.0 retail PIC.
-static constexpr char    PIC_VERSION[4]   = "P01";
+// string").  "P05": the PIC of retail board 1.1 (xboxdevwiki Xboxen Info),
+// the board the MCPX revision 0xD4 (pci.hpp), NV2A revision A3 (nv2a.hpp) and
+// the default Conexant encoder describe together.
+static constexpr char    PIC_VERSION[4]   = "P05";
 // TRAY_STATE values (xemu's SMC_REG_TRAYSTATE_*)
 static constexpr uint8_t TRAY_OPEN        = 0x10;
 static constexpr uint8_t TRAY_NO_MEDIA    = 0x40;  // closed, no disc

@@ -81,7 +81,7 @@ void test_smbus() {
     s.irq = {};
 
     // A cycle runs only on a CONTROL write with the start bit (i2c-amd756:
-    // cycle type first, then type | start); the PIC version string ("P01")
+    // cycle type first, then type | start); the PIC version string ("P05")
     // advances once per cycle, its index reset by a write.
     {
         SmbusState s3;
@@ -100,7 +100,7 @@ void test_smbus() {
         smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
         CHECK(c == '0');
         smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
-        CHECK(c == '1');
+        CHECK(c == '5');
         smb_read(s3, SmbusState::DEV_SMC, chip::pic16lc_smc::SMC_VERSION, &c);
         CHECK(c == 'P');
     }

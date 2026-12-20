@@ -388,7 +388,7 @@ SMBus transaction (auto-complete with status bit 4 set).
   — game region (NTSC-NA), serial number, MAC address, video standard
   (NTSC-M), language (English), DVD region.  Byte read and byte write.
 - **SMC (PIC16LC)** at address 0x10: system management controller stub.
-  Reports version (0xD0 = v1.0 retail), tray state (closed), CPU/MB
+  Reports version ("P05" = retail 1.1), tray state (closed), CPU/MB
   temperatures, AV pack (HDTV, 0x01 as in xemu).  Write commands silently accepted.
 - **Video encoder**: one of Conexant CX25871 (0x45, the default), Focus
   FS454 (0x6A) or Xcalibur (0x70), chosen by `XboxOptions::video_encoder`
