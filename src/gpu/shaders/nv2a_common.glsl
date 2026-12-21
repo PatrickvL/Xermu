@@ -192,6 +192,8 @@ CONST uint CTL_CXT_COUNT      = CTL_DW + 3667; // see PfifoControlBlock::cxt_cou
 CONST uint CTL_CXT_LIST       = CTL_DW + 3668; // [128][2]: draw, stream vertices
 CONST uint CTL_DMA_ERROR      = CTL_DW + 3924; // see PfifoControlBlock::dma_error
 CONST uint CTL_GPU_COST       = CTL_DW + 3925; // see PfifoControlBlock::gpu_cost
+CONST uint GPU_COST_ESTIMATE  = 1;    // CTL_GPU_COST: draws priced by the surface clip's area
+CONST uint GPU_COST_COUNTS    = 2;    // and by the pixels the GPU counts (EXT_COST_*)
 // DMA pusher errors (NV_PFIFO_CACHE1_DMA_STATE [31:29], envytools).
 CONST uint DMA_ERROR_CALL_SUBR_ACTIVE  = 1u;
 CONST uint DMA_ERROR_RET_SUBR_INACTIVE = 3u;
@@ -356,6 +358,13 @@ CONST uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
 CONST uint EXT_INDEX_MIN      = 64;   // indexed draws: smallest / largest stream
 CONST uint EXT_INDEX_MAX      = 65;   // vertex index (MIN > MAX: none)
 CONST uint EXT_VPROG          = 66;   // program draws: their vertex program version
+// The GPU time model's pixel counts (CTL_GPU_COST = GPU_COST_COUNTS): the
+// parse writes the draw's rates (nv2a_cost.glsl, 1/1024 ns a pixel) and
+// zeroes the counts, the fragment shader (OPT_COST) counts its pixels.
+CONST uint EXT_COST_TEX       = 67;   // texturing, per pixel textured
+CONST uint EXT_COST_ROP       = 68;   // the ROP, per pixel written
+CONST uint EXT_COST_KILLED    = 69;   // pixels textured, then failed the alpha test
+CONST uint EXT_COST_PASSED    = 70;   // pixels past the alpha, depth and stencil tests
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {

@@ -13,6 +13,7 @@
 #include <semaphore>
 #include "cpu/log.hpp"
 #include "gpu/gpu_fault.hpp"
+#include "gpu/nv2a_glsl_cpp.hpp"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -1323,6 +1324,7 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     fk.sc[Nv2aFsKey::OPT_ISUM_BYTES] = opt_isum_bytes ? 1u : 0u;
     fk.sc[Nv2aFsKey::OPT_TEXREC] = opt_texrec ? 1u : 0u;
     fk.sc[Nv2aFsKey::OPT_LEAN] = lean ? 1u : 0u;   // (the lean pipeline: the uber key but for this)
+    fk.sc[Nv2aFsKey::OPT_COST] = gpu_cost ? 1u : 0u;
     VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
     for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
@@ -3003,6 +3005,50 @@ void Nv2aVkRenderer::write_back_dirty() {
     }
 }
 
+namespace glsl {
+struct Cost {   // (nv2a_cost.glsl as C++)
+#define CONST static constexpr
+#include "gpu/shaders/nv2a_cost.glsl"
+#undef CONST
+};
+} // namespace glsl
+
+// The batch just drawn, its passes done (GPU_COST_COUNTS): each draw's
+// pixels the fragment shader counted, at the rates the parse wrote in its
+// extension record (nv2a_cost.glsl), on the modelled clock, and on the
+// timestamps the batch logged after each draw (Nv2aFenceWrite::draw).
+// Texturing is priced on the pixels past the depth test or killed by the
+// alpha test: those a failed depth test rejects are taken as culled before
+// they are textured (gl_depth_culling on a console: 75 ms back to front,
+// 6.3 front to back; not modelled per tile).
+void Nv2aVkRenderer::cost_pixels(uint32_t draws, size_t fence0) {
+    constexpr uint32_t EXT_COST_TEX = 67, EXT_COST_ROP = 68, EXT_COST_KILLED = 69, EXT_COST_PASSED = 70;   // (nv2a_common.glsl)
+    const uint32_t* ext = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(state_ptr) +
+                                                            GpuBufferLayout::DRAW_EXT_OFFSET);
+    cost_prefix.resize(size_t(draws) + 1);
+    glsl::Cost model;
+    uint64_t sum = 0;
+    for (uint32_t d = 0; d < draws; ++d, ext += GpuBufferLayout::DRAW_EXT_DWORDS) {
+        cost_prefix[d] = sum;
+        sum += model.nv_cost_ns(ext[EXT_COST_KILLED] + ext[EXT_COST_PASSED], ext[EXT_COST_TEX]) +
+               model.nv_cost_ns(ext[EXT_COST_PASSED], ext[EXT_COST_ROP]);
+    }
+    cost_prefix[draws] = sum;
+    if (!sum) return;
+    PfifoControlBlock* c = ctl();
+    const uint64_t end = (uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo) + sum;
+    c->ptimer_lo = uint32_t(end);
+    c->ptimer_hi = uint32_t(end >> 32);
+    if (!cpu_parser.fence_log) return;
+    std::vector<Nv2aFenceWrite>& log = *cpu_parser.fence_log;
+    for (size_t i = fence0; i < log.size(); ++i) {
+        Nv2aFenceWrite& f = log[i];
+        f.ns += cost_prefix[std::min(f.draw, draws)];
+        if (f.kind == Nv2aFenceWrite::TIME_LO) f.value = uint32_t(f.ns) & NV_PLACE(NV_PTIMER_TIME_0_NSEC);
+        if (f.kind == Nv2aFenceWrite::TIME_HI) f.value = uint32_t(f.ns >> 32);
+    }
+}
+
 void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (!device || !guest_ram || gpu_fault::device_lost()) return;
     // (The frontend starts a title once the pipelines are ready; headless
@@ -3043,7 +3089,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         c->ptimer_lo = regs.ptimer_lo;
         c->ptimer_hi = regs.ptimer_hi;
     }
-    c->gpu_cost    = gpu_cost ? 1u : 0u;
+    // (The pixels counted: the batches one at a time, each priced once drawn.)
+    const bool cost_counts = gpu_cost && cpu_pusher && raster;
+    c->gpu_cost    = cost_counts ? PfifoControlBlock::GPU_COST_COUNTS : gpu_cost ? PfifoControlBlock::GPU_COST_ESTIMATE : 0u;
     // The parser's loop budget: the time-adapted one, and no more than a
     // driver's own limit (llvmpipe).
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
@@ -3247,7 +3295,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // occlusion count, the texture cache's host image changes (its hash of
     // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
-    const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster;
+    const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster && !cost_counts;
     group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, GROUP_BATCHES) : 0;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
@@ -3842,6 +3890,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             c->loop_budget = 0;
             auto t_parse = profiler.now();
             const auto t_measure = measure_cpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            const size_t fence0 = cpu_parser.fence_log ? cpu_parser.fence_log->size() : 0;
             // Copy mode: the parser reads the mirror, as the GPU passes do
             // (it holds what they wrote this render), and its RAM writes go
             // to the mirror and to guest RAM.
@@ -3863,8 +3912,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             ++parses;
             const uint32_t draws = raster_work();
             s0_parsed(draws != ~0u);
-            if (draws != ~0u)
+            if (draws != ~0u) {
                 raster_parts(draws, [](uint32_t) { return 0u; });
+                if (cost_counts) cost_pixels(draws, fence0);
+            }
             if (slotted) slot_serial[state_slot] = cur_serial();
             trace_submit(parses - 1);
         }

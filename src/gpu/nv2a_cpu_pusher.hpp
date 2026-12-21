@@ -18,8 +18,18 @@ namespace systems::inline microsoft::xbox {
 struct Nv2aFetchSource;   // nv2a_fetch.hpp
 
 // A guest RAM write of a fence (semaphore release, notifier, report) the
-// parser logged instead of making (Nv2aCpuPusher::fence_log).
-struct Nv2aFenceWrite { uint32_t addr, value; };
+// parser logged instead of making (Nv2aCpuPusher::fence_log), with the
+// modelled GPU clock there (the GPU time model: the write becomes visible
+// once PTIMER reaches it) and the draws of its batch before it (whose
+// counted pixels Nv2aVkRenderer::cost_pixels adds to the clock later, and
+// to a timestamp's value).
+struct Nv2aFenceWrite {
+    enum Kind : uint32_t { PLAIN, TIME_LO, TIME_HI };
+    uint32_t addr, value;
+    uint32_t draw = 0;
+    Kind     kind = PLAIN;
+    uint64_t ns = 0;
+};
 
 struct Nv2aCpuPusher {
     // One parser dispatch, as one vkCmdDispatch of pushbuf_parse.comp with

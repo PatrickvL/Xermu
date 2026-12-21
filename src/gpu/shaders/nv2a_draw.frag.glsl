@@ -109,6 +109,13 @@ const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surf
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 
+// Specialization constant 15 (Nv2aFsKey::OPT_COST, a renderer switch: the
+// GPU time model, XERMU_GPU_MODEL=cost): each draw's pixels are counted in
+// its extension record, at the occlusion count's sample (the top left of
+// its scale x scale block): those the alpha test kills (EXT_COST_KILLED:
+// textured, not written) and those past all tests (EXT_COST_PASSED).
+layout(constant_id = 15) const bool OPT_COST = false;
+
 // A8R8G8B8 → (r, g, b, a).
 vec4 unpack_color(uint c) {
     return vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24) / 255.0;
@@ -1461,6 +1468,8 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
     if (rk(RK_ZPASS_COUNT) && live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
         all(equal(sp * max(scale, 1u), uvec2(p))))
         atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
+    if (OPT_COST && live && all(equal(sp * max(scale, 1u), uvec2(p))))
+        atomicAdd(gpu_rw.data[x + EXT_COST_PASSED], 1u);
     if (live) {
         uint mask = d16.w;   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
         bvec4 wm = bvec4(NV_TEST(mask, NV097_SET_COLOR_MASK_RED_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE),
@@ -1826,6 +1835,7 @@ void main() {
         uint cf = e28.x;
         if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
     }
+    bool alpha_live = live;   // (OPT_COST)
     if (rk(RK_ALPHA_TEST) && gpu.data[x + EXT_ALPHA_TEST] != 0u &&
         !compare(gpu.data[x + EXT_ALPHA_FUNC], uint(round(color.a * 255.0)),
                  gpu.data[x + EXT_ALPHA_REF] & 0xFFu))
@@ -1836,6 +1846,8 @@ void main() {
     // at all at scale 1).
     uvec2 sp = uvec2(p);
     if (scale > 1u) sp /= scale;
+    if (OPT_COST && alpha_live && !live && all(equal(sp * max(scale, 1u), uvec2(p))))
+        atomicAdd(gpu_rw.data[x + EXT_COST_KILLED], 1u);
     if (rk(RK_WINDOW_CLIP) && !window_clip_pass(sp)) live = false;
     if (rk(RK_STIPPLE) && prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
     if (rk(RK_SMOOTHING)) smoothing_control(sp, color, live);

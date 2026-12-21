@@ -609,6 +609,7 @@ int capture_main(int argc, char** argv) {
     systems::xbox::Nv2aVkRenderer renderer;
     renderer.render_scale = opt.scale;
     renderer.cpu_puller = systems::xbox::Nv2aState::gpu_model_lag();
+    renderer.gpu_cost = systems::xbox::Nv2aState::gpu_model_cost();
     renderer.set_present_params(systems::xbox::present_params_for(systems::xbox::PresentPreset::Raw));   // the frame buffer 1:1
     if (!init_vulkan(vk, opt.device) ||
         !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.caps)) {

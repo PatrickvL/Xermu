@@ -336,8 +336,12 @@ struct PfifoControlBlock {
     uint32_t dma_error;                       // 3924
     // The GPU time model on (XERMU_GPU_MODEL=cost; CPU -> GPU): the parser
     // adds each draw's and clear's modelled time (nv2a_cost.glsl) to
-    // ptimer_lo / hi, which then hold the modelled GPU clock.
+    // ptimer_lo / hi, which then hold the modelled GPU clock.  0 = off,
+    // GPU_COST_ESTIMATE, or GPU_COST_COUNTS: the draws' pixel parts are the
+    // renderer's, from the pixels the fragment shader counts
+    // (Nv2aVkRenderer::cost_pixels).
     uint32_t gpu_cost;                        // 3925
+    static constexpr uint32_t GPU_COST_ESTIMATE = 1, GPU_COST_COUNTS = 2;   // (nv2a_common.glsl)
     uint32_t reserved_list[170];              // 3926..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
@@ -950,6 +954,8 @@ struct Nv2aVkRenderer {
     // The GPU time model (XERMU_GPU_MODEL=cost, the lag model's CPU parser):
     // the control block's PTIMER is the modelled GPU clock, which each
     // render() starts at the later of its own value and the input's PTIMER.
+    // Set before init(): the draw pipelines then count the pixels the model
+    // prices (nv2a_draw.frag.glsl OPT_COST).
     bool gpu_cost = false;
     static const char* pusher_mode_name(PusherMode m) {
         return m == PusherMode::Cpu ? "cpu" : m == PusherMode::Gpu ? "gpu" : "auto";
@@ -1131,6 +1137,9 @@ struct Nv2aVkRenderer {
     // Run the GPU pusher over [dma_get, dma_put) and everything it draws.
     // Blocking.  Updates regs.dma_get / subroutine / ref.
     void render(PusherRegs& regs);
+    // The GPU time model's pixel part of the batch just drawn (counted).
+    void cost_pixels(uint32_t draws, size_t fence0);
+    std::vector<uint64_t> cost_prefix;   // (cost_pixels: per draw, the batch's pixel time before it)
     static void regs_from_ctl(PusherRegs& regs, const PfifoControlBlock* c) {   // (render()'s results)
         regs.pgraph_surface = c->pgraph_surface;
         regs.trapped    = c->trap_pending != 0;

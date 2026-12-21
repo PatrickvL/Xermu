@@ -19,8 +19,10 @@
 // The split of a pass between texturing and the ROP is not measured: one
 // trilinear unit is taken as 1.5 ns a pixel, the rest of each pass is the
 // ROP's; three units lie halfway between two and four (not measured).
-// Not modelled: Z-cull and depth-test rejection, per-draw set-up, the
-// vertex program's length, texture formats and sizes.
+// Not modelled: per-draw set-up, the vertex program's length, texture
+// formats and sizes; Z-cull and depth-test rejection only where the
+// renderer counts the pixels (GPU_COST_COUNTS, Nv2aVkRenderer::cost_pixels:
+// a pixel failing the depth test is neither textured nor written).
 // ---------------------------------------------------------------------------
 
 // A vertex: the NV2A's two vertex units at 233 MHz, four clocks a vertex
@@ -60,7 +62,7 @@ uint nv_cost_clear_ns(uint pixels, bool color, bool zeta) {
     return nv_cost_ns(pixels, (color ? 548u : 0u) + (zeta ? 548u : 0u));
 }
 
-// The pixels a draw covers, first estimate: the surface clip's `area` for
+// The pixels a draw covers, first estimate (GPU_COST_ESTIMATE): the surface clip's `area` for
 // two triangles or more (full-screen passes), half of it for one, none for
 // points and lines (no geometry is known to the parser).
 uint nv_cost_draw_pixels(uint area, uint triangles) {

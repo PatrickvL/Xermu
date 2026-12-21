@@ -11,7 +11,9 @@
 // Index ranges:
 //   0        RASTER: the seldom used parts of the fragment's path the draw
 //            can reach (nv2a_raster_key(); nv2a_draw.frag.glsl SC_RASTER)
-//   1 - 15   reserved (render-perf)
+//   1 - 14   reserved (render-perf)
+//   15       OPT_COST: the GPU time model counts the draws' pixels (a
+//            renderer switch, as 21)
 //   16       TC_ON: the texture cache's paths compiled in (texcache)
 //   17 - 20  per texture stage: the sample-path class word (texcache,
 //            nv2a_tex_stage_key)
@@ -47,6 +49,7 @@ inline bool nv2a_tex_lean_ok(uint32_t) { return false; }
 struct Nv2aFsKey {
     static constexpr uint32_t COUNT = 69;
     static constexpr uint32_t RASTER = 0;
+    static constexpr uint32_t OPT_COST = 15;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
     static constexpr uint32_t OPT_ISUM_BYTES = 21;

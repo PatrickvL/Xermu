@@ -573,6 +573,7 @@ struct Nv2aLagModelT {
         bool     taken = false;   // the job's results moved here (commit_due)
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
+        size_t   fences_done = 0;     // (the GPU time model: those made before the run's end)
         Job*     job = nullptr;   // the render thread: its results, once job_seq is done
         uint64_t job_seq = 0;
     };
@@ -1219,27 +1220,36 @@ struct Nv2aLagModelT {
         // The GPU time model: each run commits once the modelled GPU has
         // finished it, the runs in order (a later run's event that fired
         // meanwhile left it to this loop).
+        // Its fence writes become visible one by one, each once the
+        // modelled GPU has reached it; the rest of its effects at its end.
         while (!m->pending.empty() && m->pending.front().due <= m->now()) {
             Pending& pe = m->pending.front();
             m->take(pe, false);
-            const uint64_t due = m->gpu_due(pe);
+            m->make_fences(pe, m->nv->ptimer_raw_ns());
+            const uint64_t due = m->gpu_due(pe, pe.e.gpu_end_ns);
             if (due > m->now()) {
-                pe.due = due;
+                pe.due = pe.fences_done < pe.fences.size() ? std::min(due, m->gpu_due(pe, pe.fences[pe.fences_done].ns)) : due;
                 m->update_busy();
-                m->events->post(due, &Nv2aLagModelT::commit_event, m, pe.seq);
+                m->events->post(pe.due, &Nv2aLagModelT::commit_event, m, pe.seq);
                 return;
             }
             m->commit_front(false);
         }
     }
-    // The device time the modelled GPU finishes run `pe`: once PTIMER, as
-    // the guest reads it, has reached the run's end (its rate is the
+    // The device time the modelled GPU reaches `ns` in run `pe`: once
+    // PTIMER, as the guest reads it, has reached it (its rate is the
     // guest's NUMERATOR / DENOMINATOR: the ticks to go are re-checked then).
-    uint64_t gpu_due(const Pending& pe) const {
+    uint64_t gpu_due(const Pending& pe, uint64_t ns) const {
         const uint64_t pt = nv->ptimer_raw_ns();
-        if (pe.e.gpu_end_ns <= pt) return pe.due;
-        const uint64_t ns = pe.e.gpu_end_ns - pt;
-        return std::max(pe.due, now() + 1 + ns * DEVICE_TICKS_PER_SECOND / 1'000'000'000u);
+        if (ns <= pt) return pe.due;
+        return std::max(pe.due, now() + 1 + (ns - pt) * DEVICE_TICKS_PER_SECOND / 1'000'000'000u);
+    }
+    // Run `pe`'s fence writes up to the modelled time `ns` (all: ~0).
+    void make_fences(Pending& pe, uint64_t ns) {
+        for (; pe.fences_done < pe.fences.size() && pe.fences[pe.fences_done].ns <= ns; ++pe.fences_done) {
+            const Nv2aFenceWrite& f = pe.fences[pe.fences_done];
+            if (r->guest_ram && f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
+        }
     }
     // The job's results into `pe`, once final (a barrier: once it is done,
     // since the pusher's state is reloaded from the parser's).  The job may
@@ -1263,9 +1273,7 @@ struct Nv2aLagModelT {
         // The guest's INCREMENTs since the run apply on top of the flip
         // counters it left.
         for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);
-        if (r->guest_ram)
-            for (const Nv2aFenceWrite& f : pe.fences)
-                if (f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
+        make_fences(pe, ~0ull);
         apply_pusher_effects(n, pe.e);
         n.s0.lag_commits.add();
         if (early) n.s0.lag_commits_early.add();

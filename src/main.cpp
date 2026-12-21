@@ -3356,6 +3356,7 @@ int main(int argc, char** argv) {
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
     systems::xbox::Nv2aVkRenderer::pusher_mode_from_name(app.settings.pusher.c_str(), app.nv2a_renderer.pusher_mode);
     app.nv2a_renderer.cpu_puller = systems::xbox::Nv2aState::gpu_model_lag();
+    app.nv2a_renderer.gpu_cost = systems::xbox::Nv2aState::gpu_model_cost();
     if (!vk.caps.supported) {
         xlog::print(xlog::Level::error, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
     } else if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,

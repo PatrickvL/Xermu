@@ -366,9 +366,15 @@ struct Parser {
         if (pb_src && pb_src->read(g, v)) return v;
         return ram_read32(b + g);
     }
-    void fence_write32_(uint a, uint v) {
-        if (fence_log) { fence_log->push_back(Nv2aFenceWrite{a & ram_mask(), v}); return; }
-        ram_write32(a, v);
+    void fence_write32_(uint a, uint v, Nv2aFenceWrite::Kind kind = Nv2aFenceWrite::PLAIN) {
+        if (!fence_log) { ram_write32(a, v); return; }
+        const uint d = gpu.data[CTL_DRAW_COUNT], hi = gpu.data[CTL_PTIMER_HI], lo = gpu.data[CTL_PTIMER_LO];
+        fence_log->push_back(Nv2aFenceWrite{a & ram_mask(), v, d < MAX_DRAWS ? d : uint(MAX_DRAWS), kind,
+                                            uint64_t(hi) << 32 | lo});
+    }
+    void fence_write_time(uint a) {
+        fence_write32_(a, gpu.data[CTL_PTIMER_LO] & NV_PLACE(NV_PTIMER_TIME_0_NSEC), Nv2aFenceWrite::TIME_LO);
+        fence_write32_(a + 4u, gpu.data[CTL_PTIMER_HI], Nv2aFenceWrite::TIME_HI);
     }
 
     // GLSL's barriers and atomics: one lane.
