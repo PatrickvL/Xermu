@@ -10,6 +10,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include "nv2a_draw_record.hpp"
 #include "shaders/nv2a_regs.h"
 
 namespace systems::inline microsoft::xbox {
@@ -17,8 +18,7 @@ namespace systems::inline microsoft::xbox {
 // The state buffer's layout (GpuBufferLayout, nv2a_common.glsl; the
 // renderer asserts these against GpuBufferLayout).
 struct Nv2aXfLayout {
-    static constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 80;
-    static constexpr uint32_t EXT_VSTATE = 0, EXT_TRANSFORM_MODE = 13;
+    static constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = nv2a_rec::DRAW_EXT_DWORDS;
     static constexpr uint32_t VSTATE_DW = 0x600000 / 4, MAX_VSTATE = 256;
     static constexpr uint32_t VSTATE_FIRST_METHOD = NV097_SET_COMBINER_ALPHA_ICW + 4 * NV097_COMBINER_STAGES;   // 0x0280
     static constexpr uint32_t VSTATE_REG_DWORDS = (NV097_SET_COMBINER_COLOR_OCW - VSTATE_FIRST_METHOD) / 4;     // 1776
@@ -29,8 +29,8 @@ struct Nv2aXfLayout {
 inline uint32_t nv2a_xf_class(const uint32_t* state, uint32_t draw) {
     using L = Nv2aXfLayout;
     const uint32_t* ext = state + L::DRAW_EXT_DW + size_t(draw) * L::DRAW_EXT_DWORDS;
-    if ((ext[L::EXT_TRANSFORM_MODE] & 3u) != 2u) return 2u;
-    const uint32_t version = ext[L::EXT_VSTATE] & 0xFFFFu;
+    if ((ext[nv2a_rec::EXT_TRANSFORM_MODE] & 3u) != 2u) return 2u;
+    const uint32_t version = ext[nv2a_rec::EXT_VSTATE] & 0xFFFFu;
     if (version >= L::MAX_VSTATE) return 3u;
     // (nv2a_common.glsl vstate_base() + vstate_index(): a dword per method from 0x0280.)
     const uint32_t* regs = state + L::VSTATE_DW + size_t(version) * L::VSTATE_REG_DWORDS;

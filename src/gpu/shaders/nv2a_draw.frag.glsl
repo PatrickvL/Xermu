@@ -1501,7 +1501,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             bool dither = rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
             // (The snapshot's dwords 12-15: SET_BLEND_ENABLE, _FUNC_SFACTOR, _FUNC_DFACTOR, _EQUATION.)
-            uvec4 d12 = rk(RK_BLEND) ? ds4(12u) : uvec4(0u);
+            uvec4 d12 = rk(RK_BLEND) ? ds4(DS_BLEND_ENABLE) : uvec4(0u);
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
@@ -1888,7 +1888,7 @@ void main() {
     }
     uint zkind = e28.w, control0 = e28.z;
     // (The snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK.)
-    uvec4 d16 = ds4(16u);
+    uvec4 d16 = ds4(DS_DEPTH_TEST);
     bool depth_test = rk(RK_DEPTH_TEST) && d16.x != 0u && zkind != 0u;
     bool stencil_test = rk(RK_STENCIL) && gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
@@ -1899,7 +1899,7 @@ void main() {
     uint z = depth_test ? test_depth(zkind, control0) : 0u;
     uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
-    vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, 12u) == 0u ? color
+    vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, DS_BLEND_ENABLE) == 0u ? color
               : blend_source(color, sfmt);
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();

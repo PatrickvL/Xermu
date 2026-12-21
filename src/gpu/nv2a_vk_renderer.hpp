@@ -112,7 +112,7 @@ struct GpuBufferLayout {
     static constexpr uint32_t ROWS_DRAWN_SIZE      = 4 * 4096;
 
     static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
-    static constexpr uint32_t DRAW_EXT_DWORDS      = 80;
+    static constexpr uint32_t DRAW_EXT_DWORDS      = nv2a_rec::DRAW_EXT_DWORDS;
     static constexpr uint32_t DRAW_EXT_SIZE        = 1024 * DRAW_EXT_DWORDS * 4;   // 1024 × 320 B
 
     static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;

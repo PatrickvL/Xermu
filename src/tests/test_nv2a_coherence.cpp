@@ -47,10 +47,9 @@ bool check(bool ok, const char* what) {
 
 // The draw state / extension record offsets (nv2a_common.glsl).
 constexpr uint32_t STATE_BYTES = 0x100000;
-constexpr uint32_t DS_DW = 0x20000 / 4, DS_DWORDS = 128;
-constexpr uint32_t EXT_DW = 0xC0000 / 4, EXT_DWORDS = 80;
-constexpr uint32_t DS_STREAM_COUNT = 89, DS_ATTR_FORMAT = 73, DS_ATTR_OFFSET = 110;
-constexpr uint32_t DS_DRAW_KIND = 126, DS_FIRST = 127, EXT_INDEX_MIN = 64, EXT_INDEX_MAX = 65;
+using namespace systems::xbox::nv2a_rec;
+constexpr uint32_t DS_DW = 0x20000 / 4, DS_DWORDS = DRAW_STATE_DWORDS;
+constexpr uint32_t EXT_DW = 0xC0000 / 4, EXT_DWORDS = DRAW_EXT_DWORDS;
 
 void set_draw(std::vector<uint32_t>& state, uint32_t d, uint32_t kind, uint32_t first, uint32_t count,
               uint32_t attr_base, uint32_t attr_format) {

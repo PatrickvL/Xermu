@@ -91,12 +91,7 @@ struct Xform {
 static_assert(Xform::VARENA_DW * 4u == 0x8D0000u, "the arena follows the state");
 static_assert(Xform::VARENA_MASK_DW - Xform::VARENA_DW == Nv2aVertexArena::MASK_DW &&
               Xform::VARENA_BASE_DW - Xform::VARENA_DW == Nv2aVertexArena::BASE_DW &&
-              Xform::DS_ATTR_FORMAT == Nv2aVertexArena::DS_ATTR_FORMAT &&
-              Xform::DS_STREAM_COUNT == Nv2aVertexArena::DS_STREAM_COUNT &&
-              Xform::DS_ATTR_OFFSET == Nv2aVertexArena::DS_ATTR_OFFSET &&
-              Xform::DS_DRAW_KIND == Nv2aVertexArena::DS_DRAW_KIND && Xform::DS_FIRST == Nv2aVertexArena::DS_FIRST &&
               Xform::DRAW_STATE_DW == Nv2aVertexArena::DRAW_STATE_DW &&
-              Xform::DRAW_STATE_DWORDS == Nv2aVertexArena::DRAW_STATE_DWORDS &&
               Xform::SCRATCH_DW == Nv2aVertexArena::SCRATCH_DW && Xform::MAX_SCRATCH == Nv2aVertexArena::MAX_SCRATCH,
               "nv2a_vertex_arena.hpp mirrors the shaders' layout");
 

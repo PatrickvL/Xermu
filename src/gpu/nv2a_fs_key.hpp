@@ -103,14 +103,15 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // height] in surface samples (the batch's surface clip), or null (none).
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
                                 const uint32_t* scissor = nullptr) {
+    using namespace nv2a_rec;
     if (!regs) return 0;
     const auto reg = [regs](uint32_t method) { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
     uint32_t k = 1;
-    if (ext[38] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
+    if (ext[EXT_TWO_SIDE_LIGHT] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
     if (reg(NV097_SET_LINE_SMOOTH_ENABLE)) k |= 0x4u;
     // Polygon smoothing, or an anti-aliased surface with the multisample
     // enable off: the coverage test (nv2a_draw.vert.glsl v_psc).
-    if (reg(NV097_SET_POLY_SMOOTH_ENABLE) || (NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
+    if (reg(NV097_SET_POLY_SMOOTH_ENABLE) || (NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
                                               (reg(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u)) k |= 0x8u;
     if (reg(NV097_SET_SMOOTHING_CONTROL)) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
@@ -121,7 +122,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (!clip) {
         clip = true;
         const bool sc = scissor && scissor[2] && scissor[3];
-        const uint32_t aa = NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+        const uint32_t aa = NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
         const uint32_t ax = aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2 ||
                             aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? 1u : 0u;
         const uint32_t ay = aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? 1u : 0u;
@@ -139,15 +140,15 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (clip) k |= 0x20u;
     if (reg(NV097_SET_STIPPLE_CONTROL)) k |= 0x40u;
     if (reg(NV097_SET_LOGIC_OP_ENABLE)) k |= 0x80u;
-    if (NV_GET(ext[30], NV097_SET_CONTROL0_COLOR_SPACE_CONVERT)) k |= 0x100u;   // ext[30]: CONTROL0
-    if (ext[18] && ext[31] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
+    if (NV_GET(ext[EXT_CONTROL0], NV097_SET_CONTROL0_COLOR_SPACE_CONVERT)) k |= 0x100u;
+    if (ext[EXT_STENCIL_TEST] && ext[EXT_ZETA_KIND] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
     if (reg(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) | reg(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
         reg(NV097_SET_POLYGON_OFFSET_FILL_ENABLE)) k |= 0x400u;
-    if (ext[38] & 2u) k |= 0x800u;                                  // SET_ZPASS_PIXEL_COUNT_ENABLE
-    if (ext[15]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
-    if (ds[16] && ext[31]) k |= 0x2000u;                            // depth test, a zeta
-    if (ds[12]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
-    if (reg(NV097_SET_DITHER_ENABLE) && NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
+    if (ext[EXT_TWO_SIDE_LIGHT] & 2u) k |= 0x800u;                                  // SET_ZPASS_PIXEL_COUNT_ENABLE
+    if (ext[EXT_ALPHA_TEST]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
+    if (ds[DS_DEPTH_TEST] && ext[EXT_ZETA_KIND]) k |= 0x2000u;                            // depth test, a zeta
+    if (ds[DS_BLEND_ENABLE]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
+    if (reg(NV097_SET_DITHER_ENABLE) && NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
     return k;
 }
 
@@ -166,20 +167,20 @@ inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool t
         // Snapshot dwords (nv2a_common.glsl DS_*): 20 COMBINER_CONTROL, 21 /
         // 29 / 37 / 45 + s colour / alpha input and output words, 108 / 109
         // the final combiner's.  Only the stages in use count.
-        const uint32_t control = ds[20];
+        const uint32_t control = ds[nv2a_rec::DS_COMBINER_CONTROL];
         uint32_t stages = control & 0xFFu;
         stages = stages < 1 ? 1 : stages > 8 ? 8 : stages;
         k.sc[Nv2aFsKey::COMB_ON] = 1;
         k.sc[Nv2aFsKey::COMB_STAGES] = stages;
         k.sc[Nv2aFsKey::COMB_CONTROL] = control;
         for (uint32_t s = 0; s < stages; ++s) {
-            k.sc[Nv2aFsKey::COMB_CICW + s] = ds[21 + s];
-            k.sc[Nv2aFsKey::COMB_COCW + s] = ds[29 + s];
-            k.sc[Nv2aFsKey::COMB_AICW + s] = ds[37 + s];
-            k.sc[Nv2aFsKey::COMB_AOCW + s] = ds[45 + s];
+            k.sc[Nv2aFsKey::COMB_CICW + s] = ds[nv2a_rec::DS_COLOR_ICW + s];
+            k.sc[Nv2aFsKey::COMB_COCW + s] = ds[nv2a_rec::DS_COLOR_OCW + s];
+            k.sc[Nv2aFsKey::COMB_AICW + s] = ds[nv2a_rec::DS_ALPHA_ICW + s];
+            k.sc[Nv2aFsKey::COMB_AOCW + s] = ds[nv2a_rec::DS_ALPHA_OCW + s];
         }
-        k.sc[Nv2aFsKey::COMB_CW0] = ds[108];
-        k.sc[Nv2aFsKey::COMB_CW1] = ds[109];
+        k.sc[Nv2aFsKey::COMB_CW0] = ds[nv2a_rec::DS_SPEC_FOG_CW0];
+        k.sc[Nv2aFsKey::COMB_CW1] = ds[nv2a_rec::DS_SPEC_FOG_CW1];
     }
     return k;
 }

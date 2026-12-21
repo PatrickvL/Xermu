@@ -33,6 +33,8 @@
 #include <cstring>
 #include <vector>
 
+#include "nv2a_draw_record.hpp"
+
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aVertexArena {
@@ -43,9 +45,7 @@ struct Nv2aVertexArena {
     static constexpr uint32_t MIN_DATA_DWORDS = 1u << 20;   // 4 MB
 
     // The draw state record fields read (nv2a_common.glsl).
-    static constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
-    static constexpr uint32_t DS_ATTR_FORMAT = 73, DS_STREAM_COUNT = 89, DS_ATTR_OFFSET = 110;
-    static constexpr uint32_t DS_DRAW_KIND = 126, DS_FIRST = 127;
+    static constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4;
     static constexpr uint32_t SCRATCH_DW = 0x200000 / 4, MAX_SCRATCH = 1u << 20;
 
     // On unless XERMU_VK_VERTEX_ARENA=0 (off: the draws read guest RAM).
@@ -120,6 +120,7 @@ struct Nv2aVertexArena {
     // or unknown.  Arrays: [first, first + count - 1]; indexed: the smallest
     // and largest of its indices in the vertex scratch.
     static bool vertex_range(const uint32_t* state, const uint32_t* ds, uint32_t& lo, uint32_t& hi) {
+        using namespace nv2a_rec;
         const uint32_t kind = ds[DS_DRAW_KIND], first = ds[DS_FIRST], count = ds[DS_STREAM_COUNT];
         if (!count) return false;
         if (kind == 0) {
@@ -169,6 +170,7 @@ struct Nv2aVertexArena {
         // whose range lies inside one takes it again: the same bytes, copied
         // at the same point).
         constexpr uint32_t RECENT = 32;
+        using namespace nv2a_rec;
         struct Span { uint64_t lo, hi; uint32_t off; };
         Span recent[RECENT];
         uint32_t nrecent = 0, next = 0;

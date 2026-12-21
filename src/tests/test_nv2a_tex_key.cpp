@@ -27,13 +27,12 @@ namespace {
 
 long g_bad = 0, g_tests = 0, g_lean = 0, g_lean_sampled = 0;
 
-constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65, EXT_TEX_ADDRESS = 8,
-                   EXT_SHADER_STAGES = 12;
+using namespace systems::xbox::nv2a_rec;
 
 // am: SET_TEXTURE_ADDRESS (U [3:0], V [11:8], P [19:16]); host: the texture has a host image.
 uint32_t key(uint32_t mode, uint32_t fmt, uint32_t c0, uint32_t filt, unsigned stage = 0, bool host = false,
              uint32_t am = 0x10101u) {
-    uint32_t ds[128] = {}, ext[80] = {};
+    uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
     ds[DS_TEX_FORMAT + stage] = fmt;
     ds[DS_TEX_CONTROL0 + stage] = c0;
     ds[DS_TEX_FILTER + stage] = filt;
@@ -254,7 +253,7 @@ void window_clip() {
     using namespace systems::xbox;
     static uint32_t regs[Nv2aXfLayout::VSTATE_REG_DWORDS];
     const auto reg = [](uint32_t method) -> uint32_t& { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
-    uint32_t ds[128] = {}, ext[80] = {};
+    uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
     const uint32_t sc[4] = {0, 0, 640, 480};
     struct Case { const char* what; uint32_t h, v, type, aa; const uint32_t* scissor; bool bit; };
     const Case cs[] = {
@@ -275,7 +274,7 @@ void window_clip() {
         reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * 3) = c.h;
         reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * 3) = c.v;
         reg(NV097_SET_WINDOW_CLIP_TYPE) = c.type;
-        ds[0] = c.aa << 12;   // SET_SURFACE_FORMAT ANTI_ALIASING
+        ds[DS_SURFACE_FORMAT] = c.aa << 12;   // SET_SURFACE_FORMAT ANTI_ALIASING
         ++g_tests;
         if (((nv2a_raster_key(ds, ext, regs, c.scissor) & 0x20u) != 0u) != c.bit) { std::printf("FAIL window clip: %s\n", c.what); ++g_bad; }
     }

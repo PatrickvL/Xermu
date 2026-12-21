@@ -404,7 +404,8 @@ int main() {
                     continue;
                 }
                 // DS_TEX_OFFSET 53, DS_TEX_FORMAT 57, DS_TEX_IMAGE_RECT 69; EXT_TEX_CONTROL1 4, EXT_TEX_PALETTE 34.
-                const glsl::TexDecode::NvTex tx = layout.nv_tex_setup(ds[57 + t], ds[53 + t], ext[4 + t], ext[34 + t], ds[69 + t]);
+                const glsl::TexDecode::NvTex tx = layout.nv_tex_setup(ds[nv2a_rec::DS_TEX_FORMAT + t], ds[nv2a_rec::DS_TEX_OFFSET + t], ext[nv2a_rec::EXT_TEX_CONTROL1 + t],
+                                                                          ext[nv2a_rec::EXT_TEX_PALETTE + t], ds[nv2a_rec::DS_TEX_IMAGE_RECT + t]);
                 const glsl::TexDecode::NvTexRec want = layout.nv_texrec(tx);
                 if (tx.levels != (t == 0 ? 9u : 7u) || tx.cube != (t == 2)) ++rec_wrong;
                 for (uint32_t i = 0; i < 5 + tx.levels; ++i, ++rec_words) if (rec[i] != want.w[i]) ++rec_wrong;

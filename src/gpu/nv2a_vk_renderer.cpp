@@ -1015,7 +1015,7 @@ VkDescriptorSet Nv2aVkRenderer::stage_set_for(uint32_t draw) {
     uint32_t slot[4], smp[4];
     uint64_t key = 0;
     for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
-        const uint32_t am = ext[8 + t], u = am & 15u, v = (am >> 8) & 15u;   // (EXT_TEX_ADDRESS, nv2a_common.glsl)
+        const uint32_t am = ext[nv2a_rec::EXT_TEX_ADDRESS + t], u = am & 15u, v = (am >> 8) & 15u;
         const bool ok = u >= 1 && u <= 3 && v >= 1 && v <= 3;
         slot[t] = ok ? texcache.host_slot(draw, t) : Nv2aTexCache::NONE;
         smp[t] = slot[t] != Nv2aTexCache::NONE ? (u - 1) * 3 + (v - 1) : 0u;
@@ -1571,7 +1571,7 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     const uint32_t host_mask = texcache.host_images ? texcache.host_mask(draw) : 0u;
     // (The draw's vertex state version's registers, as the shaders' vs_read().)
-    const uint32_t version = ext[0] & 0xFFFFu;
+    const uint32_t version = ext[nv2a_rec::EXT_VSTATE] & 0xFFFFu;
     const uint32_t* regs = version < 256u ? reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::VSTATE_OFFSET) +
                                                 size_t(version) * GpuBufferLayout::VSTATE_REG_DWORDS
                                           : nullptr;
@@ -2460,7 +2460,8 @@ void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c, uint32_
 // kernel's data, for every batch.)
 bool Nv2aVkRenderer::batch_may_write_color(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws,
                                            uint32_t cf) {
-    constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128, DS_COLOR_MASK = 19;
+    using namespace nv2a_rec;
+    constexpr uint32_t DRAW_STATE_DW = GpuBufferLayout::DRAW_STATE_OFFSET / 4;
     if (cf == 8u) return true;
     const uint32_t clears = std::min(c->clear[0], PfifoControlBlock::CLEAR_SLOTS);
     for (uint32_t n = 0; n < clears; ++n)
@@ -3030,7 +3031,7 @@ struct Cost {   // (nv2a_cost.glsl as C++)
 // they are textured (gl_depth_culling on a console: 75 ms back to front,
 // 6.3 front to back; not modelled per tile).
 void Nv2aVkRenderer::cost_pixels(uint32_t draws, size_t fence0) {
-    constexpr uint32_t EXT_COST_TEX = 67, EXT_COST_ROP = 68, EXT_COST_KILLED = 69, EXT_COST_PASSED = 70;   // (nv2a_common.glsl)
+    using namespace nv2a_rec;
     const uint32_t* ext = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(state_ptr) +
                                                             GpuBufferLayout::DRAW_EXT_OFFSET);
     cost_prefix.resize(size_t(draws) + 1);
@@ -3369,7 +3370,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // Whether a draw of the batch just parsed counts ZPASS pixels (the draw
     // fragment shader's atomic on the slot's CTL zpass_count).
     auto batch_counts_zpass = [&](uint32_t draws) {
-        constexpr uint32_t EXT_TWO_SIDE_LIGHT = 38;   // nv2a_common.glsl: [1] SET_ZPASS_PIXEL_COUNT_ENABLE
+        using nv2a_rec::EXT_TWO_SIDE_LIGHT;   // [1] SET_ZPASS_PIXEL_COUNT_ENABLE
         const uint8_t* rs = read_state();
         const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(rs + GpuBufferLayout::DRAW_CMD_OFFSET);
         const uint32_t* ext = reinterpret_cast<const uint32_t*>(rs + GpuBufferLayout::DRAW_EXT_OFFSET);

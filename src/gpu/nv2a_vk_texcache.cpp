@@ -15,19 +15,15 @@
 #include "texbufselftest.comp.glsl.h"
 #include "filterselftest.comp.glsl.h"
 
+#include "nv2a_draw_record.hpp"
 #include "nv2a_texdecode_cpp.hpp"
 
 namespace systems::inline microsoft::xbox {
 namespace {
 
 // Draw state snapshot / extension record fields (nv2a_common.glsl).
-constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
-constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 80;
-constexpr uint32_t DS_TEX_OFFSET = 53, DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_IMAGE_RECT = 69;
-constexpr uint32_t DS_ATTR_FORMAT = 73, DS_STREAM_COUNT = 89, DS_ATTR_OFFSET = 110;
-constexpr uint32_t DS_DRAW_KIND = 126, DS_FIRST = 127;
-constexpr uint32_t EXT_TEX_CONTROL1 = 4, EXT_TEX_PALETTE = 34;
-constexpr uint32_t EXT_INDEX_MIN = 64, EXT_INDEX_MAX = 65;
+using namespace nv2a_rec;   // (the record fields and sizes, nv2a_draw_record.hpp)
+constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_EXT_DW = 0xC0000 / 4;
 
 using NvTex = glsl::TexDecode::NvTex;
 glsl::TexDecode g_layout;   // (layout only: no RAM)

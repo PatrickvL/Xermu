@@ -429,8 +429,8 @@ vec4 transform_vertex(uint draw, uint s) {
         // centre; hardware, Screen_z_precision
         // ScreenZ_FixedFunction_Assumptions: z offset 1000 adds 1000 to the
         // depth word, z scale 16777215 changes nothing.)
-        SET_XYZ(screen, XYZ(screen) + vec3(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u)),
-                                           uintBitsToFloat(ds(draw, 6u))));
+        SET_XYZ(screen, XYZ(screen) + vec3(uintBitsToFloat(ds(draw, DS_VIEWPORT_OFFSET)), uintBitsToFloat(ds(draw, DS_VIEWPORT_OFFSET + 1u)),
+                                           uintBitsToFloat(ds(draw, DS_VIEWPORT_OFFSET + 2u))));
         if (!lighting) {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
