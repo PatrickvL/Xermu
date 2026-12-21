@@ -337,7 +337,7 @@ int main() {
     if (!bad) {
         Pb q;
         std::vector<uint32_t> methods;
-        const Nv2aSlotLayout layout = nv2a_slot_layout([](uint32_t) { return false; });
+        const Nv2aSlotLayout layout = nv2a_slot_layout();
         for (uint32_t m = 0; m < 0x2000; m += 4)
             if (layout.method[m / 4] >= VS_FIRST_SLOT && layout.method[m / 4] < VS_FIRST_SLOT + VS_SLOTS) methods.push_back(m);
         for (uint32_t m : methods) q.m(m, {fbits(float(m))});

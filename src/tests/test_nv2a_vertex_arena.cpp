@@ -15,6 +15,7 @@
 #include <vector>
 #include "gpu/nv2a_glsl_cpp.hpp"
 #include "gpu/nv2a_vertex_arena.hpp"
+#include "gpu/nv2a_xf_class.hpp"
 
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunknown-attributes"
@@ -88,7 +89,7 @@ struct Xform {
 #include "gpu/shaders/nv2a_xform_draw.glsl"
 };
 
-static_assert(Xform::VARENA_DW * 4u == 0x8D0000u, "the arena follows the state");
+static_assert(Xform::VARENA_DW == Nv2aXfLayout::STATE_END_DW, "the arena follows the state");
 static_assert(Xform::VARENA_MASK_DW - Xform::VARENA_DW == Nv2aVertexArena::MASK_DW &&
               Xform::VARENA_BASE_DW - Xform::VARENA_DW == Nv2aVertexArena::BASE_DW &&
               Xform::DRAW_STATE_DW == Nv2aVertexArena::DRAW_STATE_DW &&

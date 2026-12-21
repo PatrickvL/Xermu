@@ -224,7 +224,6 @@ CONST uint MAX_SCRATCH        = 1u << 20;
 CONST uint VSTATE_DW          = 0x600000 / 4;
 CONST uint MAX_VSTATE         = 256;
 CONST uint VSTATE_REG_DWORDS  = VS_SLOTS + 64u;
-CONST uint VSTATE_REG_ROOM    = 1776u;   // the region's room per register version (more than it takes)
 uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS; }   // register version v
 // Constant versions are paged: a version is a table of VCONST_PAGES page
 // numbers (VSTATE_PTAB_DW, VSTATE_PTAB_DWORDS each), a page 16 constants
@@ -232,7 +231,7 @@ uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS; }   // regi
 // page of MAX_VSTATE versions).  A new version copies only the pages that
 // changed since the previous one (a title updating a few constants per
 // draw copied all 192 for each).
-CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_ROOM;
+CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
 CONST uint VSTATE_CONST_DWORDS = 768;
 CONST uint VCONST_PAGES       = 12u;
 CONST uint VCONST_PAGE_DWORDS = 64u;
@@ -240,16 +239,15 @@ CONST uint VSTATE_PTAB_DW     = VSTATE_CONST_DW + MAX_VSTATE * VSTATE_CONST_DWOR
 CONST uint VSTATE_PTAB_DWORDS = 16u;
 // Per-draw texture records (nv2a_texlayout.glsl nv_texrec()): TEXREC_DWORDS
 // (20) dwords per stage, four stages per draw, after the vertex state.
-CONST uint TEXREC_DW          = VSTATE_PTAB_DW + MAX_VSTATE * VSTATE_PTAB_DWORDS;   // (byte 0x880000)
+CONST uint TEXREC_DW          = VSTATE_PTAB_DW + MAX_VSTATE * VSTATE_PTAB_DWORDS;
 CONST uint TEXREC_DWORDS      = 20u;
 CONST uint TEXREC_STRIDE      = 4u;    // a cube face's stride
 CONST uint TEXREC_LEVEL       = 5u;    // + level: its address (face 0)
-// The vertex arena (nv2a_vertex_arena.hpp), after the state (byte 0x8D0000
-// of a slot): per draw a mask of the attributes taken from it and their
+// The vertex arena (nv2a_vertex_arena.hpp), after the state: per draw a mask of the attributes taken from it and their
 // bases; the copied vertex array bytes are binding 9's (varena).  Only the
 // draws' fetch reads it (NV2A_VERTEX_ARENA), never the parser, and the
 // texture decodes (NV2A_TEXCACHE_DECODE) their snapshots.
-CONST uint VARENA_DW          = TEXREC_DW + MAX_DRAWS * 4u * TEXREC_DWORDS;   // (byte 0x8D0000)
+CONST uint VARENA_DW          = TEXREC_DW + MAX_DRAWS * 4u * TEXREC_DWORDS;
 CONST uint VARENA_MASK_DW     = VARENA_DW;
 CONST uint VARENA_BASE_DW     = VARENA_DW + MAX_DRAWS;
 // Dword of constant i (0..191) of the version whose page table is at `tab`.
@@ -457,7 +455,6 @@ void ram_write32(uint addr, uint v) {
 // expand the way a DAC does: 0 → 0, max → 255.
 uint expand5(uint v) { return (v << 3) | (v >> 2); }
 uint expand6(uint v) { return (v << 2) | (v >> 4); }
-uint expand4(uint v) { return (v << 4) | v; }
 
 // An n-bit unsigned normalized value as float (vertex attribute bytes and
 // shorts): v / (2^n - 1) rounded toward zero, never above it (1 <= n <= 16;

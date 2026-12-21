@@ -48,13 +48,13 @@
 //                         and inline vertex data, copied out of the push
 //                         buffer so that a primitive split over several
 //                         method commands stays one draw
-//   [0x600000..0x880000)  Vertex state versions: copies of the vertex
+//   [0x600000..0x79F000)  Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
-//                         current attributes: 256 × up to 1776 dwords; vertex
+//                         current attributes: 256 × 876 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
-//   [0x880000..0x8D0000)  Per-draw texture records (1024 × 4 stages × 80 B):
+//   [0x79F000..0x7EF000)  Per-draw texture records (1024 × 4 stages × 80 B):
 //                         each sampled stage's texture layout, worked out by
 //                         the parser for the draw fragment shader
 // All offsets are mirrored in the shaders.
@@ -122,12 +122,10 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
     static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
-    // 256 versions: registers (room for 1776 dwords each; a version takes
-    // VSTATE_REG_DWORDS), constant pages (768), constant page tables (16),
-    // see nv2a_common.glsl.
+    // 256 versions: registers (VSTATE_REG_DWORDS), constant pages (768),
+    // constant page tables (16), see nv2a_common.glsl.
     static constexpr uint32_t VSTATE_REG_DWORDS    = Nv2aXfLayout::VSTATE_REG_DWORDS;
-    static constexpr uint32_t VSTATE_SIZE          = 256 * (Nv2aXfLayout::VSTATE_REG_ROOM + 768 + 16) * 4;
-    static_assert(VSTATE_REG_DWORDS <= Nv2aXfLayout::VSTATE_REG_ROOM);
+    static constexpr uint32_t VSTATE_SIZE          = (Nv2aXfLayout::TEXREC_DW - Nv2aXfLayout::VSTATE_DW) * 4;
 
     // Per-draw texture records: 4 stages × 20 dwords (nv2a_texlayout.glsl).
     static constexpr uint32_t TEXREC_OFFSET        = VSTATE_OFFSET + VSTATE_SIZE;
@@ -145,7 +143,6 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::IMMEDIATE_OFFSET == 0x110000 &&
               GpuBufferLayout::SCRATCH_OFFSET == 0x200000 &&
               GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
-              GpuBufferLayout::TEXREC_OFFSET == 0x880000 &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
 // The vertex arena's map follows each slot's state (nv2a_common.glsl VARENA_*).
 // The state buffer's batch-local areas (dwords; Nv2aStateSlots::set_local):
@@ -156,7 +153,7 @@ inline constexpr Nv2aCpuPusher::Range STATE_LOCAL_AREAS[] = {
     { GpuBufferLayout::DRAW_EXT_OFFSET / 4, GpuBufferLayout::DRAW_EXT_SIZE / 4 },
     { GpuBufferLayout::VSTATE_OFFSET / 4, (GpuBufferLayout::VSTATE_SIZE + GpuBufferLayout::TEXREC_SIZE) / 4 },
 };
-static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
+static_assert(GpuBufferLayout::TOTAL_SIZE == Nv2aXfLayout::STATE_END_DW * 4 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
               Nv2aVertexArena::MAP_BYTES == GpuBufferLayout::MAX_DRAWS * 17 * 4,
               "the vertex arena's layout is mirrored in the shaders");
 

@@ -48,7 +48,7 @@ layout(constant_id = 2) const bool PROGRAM_SAME = true;
 // all the time, and the per-draw copies read it: in shared memory for the
 // dispatch (loaded at its start, stored back at its end).  The walk is
 // latency bound, and the copies then need no global memory barrier after
-// the parser's register writes.  (7.75 KB, and 6 KB of method tables:
+// the parser's register writes.  (7.3 KB, and the 4 KB method table:
 // Vulkan guarantees 16 KB of shared memory.)
 CONST uint S_ATTR = ATTR_SLOT;            // CUR_ATTR_DW - PGRAPH_DW
 CONST uint S_CONST = METHOD_REG_SLOTS;    // VS_CONST_DW: 192 vec4
@@ -145,6 +145,12 @@ bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
 uvec2 batch_color_range, batch_zeta_range;
 // The live vertex state differs from the batch's latest version.
 bool vstate_regs_dirty, vstate_consts_dirty;
+// A current attribute's component (a new vertex state version only when it changes).
+void attr_set(uint i, uint v) {
+    if (s_reg[i] == v) return;
+    vstate_regs_dirty = true;
+    s_set(i, v);
+}
 // The batch's vertex program versions (VPROG_DW), and whether the live
 // program differs from the latest.
 uint g_vprog_count = 0u;
@@ -653,7 +659,7 @@ void cxt_write_resolve() {
     for (uint k = 0u; k < n; k++) {
         uint draw = gpu.data[CTL_CXT_LIST + k * 2u], count = min(gpu.data[CTL_CXT_LIST + k * 2u + 1u], 4096u);
         uint v = dext(draw, EXT_VSTATE);
-        g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+        g_vstate_regs = vstate_base(v & 0xFFFFu);
         g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
         for (uint s = 0u; s < count; s++) {
             fetch_vertex(draw, s);
@@ -702,7 +708,6 @@ void attr_carry_resolve(uint mask) { PROF_ZONE(PC_ATTR);
     mask &= pending;
     if (mask == 0u) return;
     gpu.data[CTL_ATTR_CARRY_MASK] = pending & ~mask;
-    vstate_regs_dirty = true;
     [[dont_unroll]] for (uint i = 0u; i < 16u; i++) {
         if ((mask & (1u << i)) == 0u) continue;
         uint src = gpu.data[CTL_ATTR_CARRY + i];
@@ -711,7 +716,7 @@ void attr_carry_resolve(uint mask) { PROF_ZONE(PC_ATTR);
         uint vertex = kind == 0u ? first + s : kind == 1u ? gpu.data[SCRATCH_DW + first + s] : s;
         g_work += 16u;
         vec4 v = fetch_attribute(draw, i, vertex, kind, first);
-        for (uint c = 0u; c < 4u; c++) s_set(S_ATTR + i * 4u + c, floatBitsToUint(v[c]));
+        for (uint c = 0u; c < 4u; c++) attr_set(S_ATTR + i * 4u + c, floatBitsToUint(v[c]));
     }
 }
 
@@ -1420,24 +1425,23 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     imm_attr_touch(a);
     uint b = S_ATTR + a * 4u;
     if (k == 0u)
-        for (uint c = 1u; c < 4u; c++) s_set(b + c, floatBitsToUint(c == 3u ? 1.0f : 0.0f));
+        for (uint c = 1u; c < 4u; c++) attr_set(b + c, floatBitsToUint(c == 3u ? 1.0f : 0.0f));
     uint last;
     if (kind == 0u) {
-        s_set(b + k, d);
+        attr_set(b + k, d);
         last = comps - 1u;
     } else if (kind == 1u || kind == 3u) {
         // NORMAL3S (kind 3) decodes as S1, the other shorts as they are
         // (Emusyne hardware research, raddad772: tx_current).
         int lo = int(d << 16) >> 16, hi = int(d) >> 16;
-        s_set(b + 2u * k, floatBitsToUint(kind == 3u ? nv_s1_to_float(lo) : float(lo)));
-        if (2u * k + 1u < comps) s_set(b + 2u * k + 1u, floatBitsToUint(kind == 3u ? nv_s1_to_float(hi) : float(hi)));
+        attr_set(b + 2u * k, floatBitsToUint(kind == 3u ? nv_s1_to_float(lo) : float(lo)));
+        if (2u * k + 1u < comps) attr_set(b + 2u * k + 1u, floatBitsToUint(kind == 3u ? nv_s1_to_float(hi) : float(hi)));
         last = (comps + 1u) / 2u - 1u;
     } else {
         for (uint c = 0u; c < 4u; c++)
-            s_set(b + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
+            attr_set(b + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
         last = 0u;
     }
-    vstate_regs_dirty = true;
     if (k == last && a == 0u) immediate_vertex();
 }
 
@@ -1780,9 +1784,8 @@ void kelvin_method(uint method, uint d, uint addr) {
     if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB_END) {
         uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
         imm_attr_touch(a);
-        vstate_regs_dirty = true;
         for (uint c = 0u; c < 4u; c++)
-            s_set(S_ATTR + a * 4u + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
+            attr_set(S_ATTR + a * 4u + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
         pg_write(method, d);
         if (a == 0u) immediate_vertex();
         return;
@@ -2448,7 +2451,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     } else {
                         gpu.data[CTL_PENDING_COUNT] += NV_GET(d, NV097_DRAW_ARRAYS_COUNT) + 1u;
                     }
-                } else if ((mc == MC_CHECKED || mc == MC_CHECKED_VERSIONED) && nv_method_value_error(method, d) != 0u) {
+                } else if (mc == MC_CHECKED && nv_method_value_error(method, d) != 0u) {
                     pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
                 } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
                     // (a depth function outside NEVER..ALWAYS is ignored: the old one stays)

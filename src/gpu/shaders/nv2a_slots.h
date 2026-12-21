@@ -18,8 +18,8 @@
 #define VS_SLOTS 812u
 #define ATTR_SLOT 1020u
 #define ATTR_VS 812u
-#define SINK_SLOT 1211u
-#define METHOD_REG_SLOTS 1212u
+#define SINK_SLOT 1108u
+#define METHOD_REG_SLOTS 1112u
 
 // Slots between two lights' blocks (SET_LIGHT, SET_BACK_LIGHT); a texture
 // stage's register (the stages follow each other).

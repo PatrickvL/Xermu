@@ -3,7 +3,7 @@
 // slot list (gpu/nv2a_slot_table.hpp) and the rules the codes come from:
 // which Kelvin methods process_method() / kelvin_method() / ends_batch() /
 // method_done() treat as more than a register write (the general path),
-// whose change makes a vertex state version (vstate_tracks() below), the named
+// whose change makes a vertex state version (a slot in its block), the named
 // attribute methods' dwords (NAMED_ATTRIBUTE) and the two methods whose value
 // the fast path checks.  `--print` prints the table from the rules.
 #include <cstdint>
@@ -60,33 +60,6 @@ struct Codes {
 #include "gpu/shaders/nv2a_common.glsl"
 #include "gpu/shaders/nv2a_method_code.glsl"
 
-    // The methods whose register a vertex state version held when a version
-    // was the method range itself (0x0280..0x1E40).
-    bool vstate_has(uint method) {
-        return (method >= NV097_SET_COMBINER_ALPHA_ICW + 4u * NV097_COMBINER_STAGES && method < NV097_SET_TRANSFORM_PROGRAM) ||
-               (method >= NV097_SET_LIGHT && method < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS)) ||
-               (method >= NV097_SET_TEXTURE_BORDER_COLOR &&
-                method < NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, NV097_TEXTURE_STAGES) &&
-                ((method - NV097_SET_TEXTURE_BORDER_COLOR) & (NV097_TEXTURE_STRIDE - 1u)) == 0u) ||
-               method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL ||
-               (method >= NV097_SET_BACK_LIGHT && method < NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS)) ||
-               (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_TWO_SIDE_LIGHT_EN) ||
-               (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW) ||
-               (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F);
-    }
-    // Whether a write that changes a method's register makes a new vertex
-    // state version: those methods but the alpha test, blend, depth, stencil,
-    // colour mask and cull face ones.  (More than the registers the vertex
-    // state block holds, nv2a_slots.h: some are in the draw's records, some
-    // nothing reads.)
-    bool vstate_tracks(uint method) {
-        return vstate_has(method) &&
-               !((method >= NV097_SET_ALPHA_TEST_ENABLE && method <= NV097_SET_DEPTH_TEST_ENABLE) ||
-                 method == NV097_SET_STENCIL_TEST_ENABLE ||
-                 (method >= NV097_SET_ALPHA_FUNC && method <= NV097_SET_STENCIL_OP_ZPASS) ||
-                 method == NV097_SET_CULL_FACE || method == NV097_SET_FRONT_FACE);
-    }
-
     // A method the general path takes: object, notifier, flip, semaphore
     // and surface methods, uploads, vertices, draws (but DRAW_ARRAYS),
     // reports, clears, the evaluator (the CPU parser reports it), state that
@@ -117,10 +90,14 @@ struct Codes {
         }
         return MC_ATTRS;
     }
+    // Whether a write that changes a method's register makes a new vertex
+    // state version: its slot is in the version's block.
+    const Nv2aSlotLayout lay = nv2a_slot_layout();
+    bool in_version(uint m) const { const uint s = lay.method[m / 4u]; return s >= lay.vs_first && s < lay.vs_end; }
     uint gen_code(uint m) {
         const uint a = named_attribute(m);
         if (a < MC_ATTRS) return MC_ATTR;
-        const bool versioned = vstate_tracks(m);
+        const bool versioned = in_version(m);
         if (general(m)) return versioned ? MC_GENERAL_VERSIONED : MC_GENERAL;
         if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
         if (m == NV097_SET_DEPTH_FUNC) return MC_DEPTH_FUNC;
@@ -128,12 +105,8 @@ struct Codes {
             (m & ~0x1Fu) == NV097_SET_COMBINER_ALPHA_ICW || (m & ~0x1Fu) == NV097_SET_COMBINER_COLOR_ICW ||
             m == NV097_SET_COMBINER_SPECULAR_FOG_CW0 || m == NV097_SET_COMBINER_SPECULAR_FOG_CW1 ||
             (((m - NV097_SET_TEXTURE_OFFSET) % NV097_TEXTURE_STRIDE == 0u || (m - NV097_SET_TEXTURE_CONTROL1) % NV097_TEXTURE_STRIDE == 0u) &&
-                m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES)) return versioned ? MC_CHECKED_VERSIONED : MC_CHECKED;
+                m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES)) return MC_CHECKED;   // (none is in a vertex state version: checked below)
         return versioned ? MC_VERSIONED : MC_PLAIN;
-    }
-    bool gen_versioned(uint m) {
-        const uint g = gen_code(m);
-        return g == MC_GENERAL_VERSIONED || g == MC_VERSIONED || g == MC_CHECKED_VERSIONED;
     }
     // The entry: the attribute's index, or the code and the method's slot.
     uint gen_entry(uint m, const Nv2aSlotLayout& l) {
@@ -157,7 +130,7 @@ using namespace systems::xbox;
 
 int main(int argc, char** argv) {
     Codes c;
-    const Nv2aSlotLayout l = nv2a_slot_layout([&c](uint m) { return c.gen_versioned(m); });
+    const Nv2aSlotLayout& l = c.lay;
     if (argc > 1 && std::strcmp(argv[1], "--print") == 0) {
         for (uint w = 0u; w < 1024u; ++w) {
             const uint v = c.gen_entry(w * 8u, l) | c.gen_entry(w * 8u + 4u, l) << 16;
@@ -182,7 +155,8 @@ int main(int argc, char** argv) {
         check((t >= Codes::MC_FAST) == !c.general(m) && (t == Codes::MC_ATTR) == (Codes::named_attribute(m) < Codes::MC_ATTRS),
               "general / fast / attribute range", m);
         if (t >= Codes::MC_FAST || t == Codes::MC_GENERAL_VERSIONED || t == Codes::MC_GENERAL)
-            check((t >= Codes::MC_VERSIONED || t == Codes::MC_GENERAL_VERSIONED) == c.vstate_tracks(m), "versioned", m);
+            check((t >= Codes::MC_VERSIONED || t == Codes::MC_GENERAL_VERSIONED) == c.in_version(m), "versioned", m);
+        check(t != Codes::MC_CHECKED || !c.in_version(m), "a checked method in a vertex state version", m);
     }
     // The attribute codes are the attribute indexes, each used.
     for (uint i = 0u; i < Codes::MC_ATTRS; ++i) check(attr[i] != 0u && Codes::named_attribute(Codes::NAMED_ATTRIBUTE[i].x) == i, "attribute code unused", i);

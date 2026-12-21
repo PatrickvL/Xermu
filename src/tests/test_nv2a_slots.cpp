@@ -36,7 +36,7 @@ using uint = uint32_t;
 uint table_entry(uint m) { return (NV_METHOD_CODE[m >> 3] >> ((m & 4u) << 2)) & 0xFFFFu; }
 bool versioned(uint m) {
     const uint c = table_entry(m) >> MC_SHIFT;
-    return c == MC_GENERAL_VERSIONED || c == MC_VERSIONED || c == MC_CHECKED_VERSIONED;
+    return c == MC_GENERAL_VERSIONED || c == MC_VERSIONED;
 }
 uint table_slot(uint m) { const uint e = table_entry(m); return e < MC_ATTRS ? uint(SINK_SLOT) : e & MC_SLOT_MASK; }
 
@@ -74,7 +74,7 @@ void print_header(const Nv2aSlotLayout& l) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    const Nv2aSlotLayout l = nv2a_slot_layout(versioned);
+    const Nv2aSlotLayout l = nv2a_slot_layout();
     if (argc > 1 && std::strcmp(argv[1], "--print") == 0) { print_header(l); return 0; }
     int bad = 0;
     const auto check = [&bad](bool ok, const char* what, const char* name = "") {
@@ -90,6 +90,11 @@ int main(int argc, char** argv) {
               "nv2a_slots.h differs from the list (test_nv2a_slots --print):", NV2A_SLOTS[i].name);
     for (uint m = 0; m < NV2A_METHODS; m++)
         if (table_slot(m * 4u) != l.method[m]) { check(false, "nv2a_method_code.glsl's slots differ from the list (test_nv2a_method_code --print)"); break; }
+    // A write makes a vertex state version exactly when its slot is in the version's block.
+    for (uint m = 0; m < NV2A_METHODS; m++)
+        if (table_entry(m * 4u) >= MC_ATTRS && versioned(m * 4u) != (l.method[m] >= l.vs_first && l.method[m] < l.vs_end)) {
+            check(false, "nv2a_method_code.glsl: a versioned code outside the vertex state block, or a plain one inside"); break;
+        }
     // The record: registers inside it, off each other and off the per-draw fields.
     std::vector<uint8_t> used(l.slots, 0);
     using namespace nv2a_rec;
@@ -126,7 +131,7 @@ int main(int argc, char** argv) {
     // Four-word reads.
     check(l.vs_first % 4u == 0u && l.rec_ext % 4u == 0u && l.attr % 4u == 0u && l.slots % 4u == 0u &&
           NV097_SET_WINDOW_CLIP_HORIZONTAL_VS % 4u == 0u && NV097_SET_WINDOW_CLIP_VERTICAL_VS % 4u == 0u, "a block or a quadruple is not aligned");
-    std::printf("test_nv2a_slots: %u names, %u methods stored in %u slots (%u unread, version %u dwords): %s (%d failures)\n",
-                NV2A_SLOT_NAMES, stored, l.slots, l.sink - l.unread, l.attr + 64u - l.vs_first, bad ? "FAILED" : "all passed", bad);
+    std::printf("test_nv2a_slots: %u names, %u methods stored in %u slots (version %u dwords): %s (%d failures)\n",
+                NV2A_SLOT_NAMES, stored, l.slots, l.attr + 64u - l.vs_first, bad ? "FAILED" : "all passed", bad);
     return bad ? 1 : 0;
 }

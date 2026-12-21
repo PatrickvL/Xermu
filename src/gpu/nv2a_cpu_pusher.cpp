@@ -27,6 +27,7 @@
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_fetch.hpp"
 #include "nv2a_glsl_cpp.hpp"
+#include "nv2a_xf_class.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -399,6 +400,9 @@ struct Parser {
 #include "shaders/pushbuf_parse.glsl"
 };
 static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the evaluator's working set");
+static_assert(Parser::VSTATE_DW == Nv2aXfLayout::VSTATE_DW && Parser::VSTATE_REG_DWORDS == Nv2aXfLayout::VSTATE_REG_DWORDS &&
+              Parser::TEXREC_DW == Nv2aXfLayout::TEXREC_DW && Parser::VARENA_DW == Nv2aXfLayout::STATE_END_DW,
+              "the shaders' state layout is the renderer's");
 
 // The Kelvin methods Xermu does not implement: of the evaluator
 // (higher-order patches and curves, which D3D's DrawRectPatch /

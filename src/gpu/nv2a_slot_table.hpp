@@ -21,9 +21,6 @@
 //                          the version's order (then the current
 //                          attributes): a version is a copy of the block;
 //   the parser's own       registers only the parser reads;
-//   unread                 versioned methods nothing reads by name: the
-//                          parser compares a write with the value stored,
-//                          to tell whether the vertex state changed;
 //   the sink               one slot for every other method's value.
 //
 // Nothing on a hot path looks a slot or a method up in this table; its
@@ -162,16 +159,13 @@ constexpr uint32_t NV2A_SLOT_NAMES = sizeof(NV2A_SLOTS) / sizeof(NV2A_SLOTS[0]);
 constexpr uint32_t NV2A_METHODS = 0x2000 / 4;   // Kelvin method dwords
 
 // The layout the list gives: each entry's slot, the blocks' bounds, and
-// every method's slot.  `versioned(method)`: the parser compares a write
-// of the method with its stored value (nv2a_method_code.glsl: the
-// *_VERSIONED codes), so it needs a slot of its own.
+// every method's slot.
 struct Nv2aSlotLayout {
     uint32_t entry[NV2A_SLOT_NAMES];
-    uint32_t rec_ext, rec_end, vs_first, vs_end, attr, parser, unread, sink, slots;
+    uint32_t rec_ext, rec_end, vs_first, vs_end, attr, parser, sink, slots;
     uint16_t method[NV2A_METHODS];
 };
-template <class Versioned>
-Nv2aSlotLayout nv2a_slot_layout(Versioned versioned) {
+inline Nv2aSlotLayout nv2a_slot_layout() {
     constexpr uint32_t NONE = 0xFFFF;
     Nv2aSlotLayout l = {};
     for (uint16_t& m : l.method) m = NONE;
@@ -197,9 +191,6 @@ Nv2aSlotLayout nv2a_slot_layout(Versioned versioned) {
         if (NV2A_SLOTS[i].kind == Nv2aSlot::PARSER) { place(i, next); next += NV2A_SLOTS[i].count * NV2A_SLOTS[i].stages; }
     for (uint32_t i = 0; i < NV2A_SLOT_NAMES; i++)
         if (NV2A_SLOTS[i].kind == Nv2aSlot::ALIAS) l.entry[i] = l.entry[NV2A_SLOTS[i].at] + NV2A_SLOTS[i].of_i;
-    l.unread = next;
-    for (uint32_t m = 0; m < NV2A_METHODS; m++)
-        if (l.method[m] == NONE && versioned(m * 4u)) l.method[m] = uint16_t(next++);
     l.sink = next++;
     for (uint32_t i = 0; i < NV2A_SLOT_NAMES; i++)   // (stage 0's bump environment)
         if (NV2A_SLOTS[i].kind == Nv2aSlot::BUMP)
