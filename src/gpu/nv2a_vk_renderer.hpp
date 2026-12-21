@@ -537,6 +537,15 @@ struct Nv2aVkRenderer {
     // parts is transformed once, in its first), and whether the draw the
     // last part ended in has its records.
     uint32_t         vxf_used       = 0;
+    // The records' buffer holds a header region per state slot (binding 5
+    // starts at the slot's: a batch's headers stay while a later batch of
+    // the same submission writes its own), then the records, which a slot
+    // numbers from its own region's end.  vxf_next: the first free dword
+    // after the records of the batches recorded in the open submission.
+    static constexpr uint32_t VXF_HEADER_DWORDS = GpuBufferLayout::MAX_DRAWS, VXF_RECORD_DWORDS = 40;   // (nv2a_vxf.glsl)
+    static constexpr uint32_t VXF_HEADERS = MAX_STATE_SLOTS + 1;
+    uint64_t         vxf_next       = 0;
+    bool             vxf_keep       = false;           // the next batch's records follow vxf_next
     bool             vxf_open_ok    = false;
 
     // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = colour
@@ -736,6 +745,31 @@ struct Nv2aVkRenderer {
     // waited for at once).  cmd_render is the slot being recorded.
     static constexpr uint32_t SUBMIT_SLOTS = Nv2aVkProfiler::SLOTS;
     VkCommandBuffer  cmd_slots[SUBMIT_SLOTS]  = {};
+    // Job groups (CPU parser, state slots, deferred render ends, a
+    // timeline semaphore): while another job waits behind the running one
+    // (more_hook), a batch's raster passes are recorded and its submission
+    // left open; the next batches' passes follow in the same command
+    // buffer, and their vertex pre-transform passes go into cmd_pre, which
+    // the submission runs first, with no barrier between them (none reads
+    // another's records): the GPU runs them side by side.  A serial taken
+    // while a group is open is the one its submission will get; waits on it
+    // through the timeline semaphore return once that is done.  The
+    // submission goes (close_group) at the end of the last waiting job's
+    // render, before a batch that cannot join, before this thread waits for
+    // an earlier submission, when another thread starts a GPU wait
+    // (mt_waits), and before anything but a deferring parse.
+    VkCommandBuffer  cmd_pre[SUBMIT_SLOTS]    = {};
+    VkCommandBuffer  cmd_vxf        = VK_NULL_HANDLE;   // where record_iteration puts the pre-transform (none: its own)
+    uint32_t         group_n        = 0;                // batches in the open submission (0: none open)
+    uint32_t         group_iters    = 0;                // record_iteration() calls in it
+    uint32_t         group_max      = 0;                // (0: off)
+    bool             group_pre      = false;            // its cmd_pre is in use
+    uint32_t         rec_iter       = 0;                // the profiler iteration of the batch being recorded
+    bool           (*more_hook)(void* user) = nullptr;  // (parsed_user) another job waits behind the running one
+    uint64_t         group_stats[3] = {};               // submissions with a group, their batches, close_group() calls
+    uint64_t         group_waits    = 0;                // mt_waits when the group opened: a wait from another thread closes it
+    bool             raster_marked_ = false;            // (the recording submission's)
+    uint32_t         ts_base_       = 0;
     VkFence          slot_fences[SUBMIT_SLOTS] = {};
     VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;
     VkFence          frame_fence      = VK_NULL_HANDLE;   // (the recording slot's)
@@ -1249,6 +1283,9 @@ private:
         DrawRange range;
     };
     RenderFlight flights_[SUBMIT_SLOTS];
+    bool submit_slot_(uint32_t s, uint32_t kind);
+    void end_submission(uint32_t s, uint32_t kind, uint32_t taken, const DrawRange* range);
+    void close_group();
     uint64_t sub_serial_[SUBMIT_SLOTS] = {};          // the submission slots' serials
     uint32_t next_slot_ = 0;
     uint64_t slot_serial_[MAX_STATE_SLOTS] = {};      // each state slot's last submission

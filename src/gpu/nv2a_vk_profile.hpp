@@ -79,7 +79,7 @@ struct Nv2aVkProfiler {
         VkQueryPoolCreateInfo qi = {};
         qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = iters * (PHASES + 1) + 2;   // + the submission's first and last command
+        qi.queryCount = iters * (PHASES + 1) + 4;   // + the submission's first and last command, + mark_pre()'s two
         // One set of pools per submission slot (submissions in flight, see
         // Nv2aVkRenderer::SUBMIT_SLOTS).
         for (uint32_t k = 0; k < SLOTS; ++k)
@@ -136,9 +136,20 @@ struct Nv2aVkProfiler {
         ts_pool = ts_pools[slot];
         stats_pool = stats_pools[slot];
         submit_iters = slot_iters[slot] = n < iters ? n : iters;
-        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1) + 2);
+        slot_pre[slot] = false;
+        cur_slot = slot;
+        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1) + 4);
         if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1));
+    }
+    // The iterations a submission wrote, when begin_submit() could not tell.
+    void set_iters(uint32_t slot, uint32_t n) { if (on()) slot_iters[slot % SLOTS] = n < iters ? n : iters; }
+    // Around vertex pre-transform passes recorded ahead of the submission's
+    // iterations (end = 0 before them, 1 after): their time counts as VXF.
+    void mark_pre(VkCommandBuffer cmd, uint32_t end) {
+        if (!on()) return;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1) + 2 + end);
+        slot_pre[cur_slot] = true;
     }
     // After the submission's last command.
     void end_commands(VkCommandBuffer cmd) {
@@ -179,6 +190,11 @@ struct Nv2aVkProfiler {
             }
         window.iterations += iters;
         window.submits += 1;
+        uint64_t pre[2];
+        if (slot_pre[slot] &&
+            vkGetQueryPoolResults(device, tsp, this->iters * (PHASES + 1) + 2, 2, sizeof pre, pre, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+            window.gpu_ns[VXF] += double((pre[1] - pre[0]) & tick_mask) * ns_per_tick;
         uint64_t span[2];
         if (vkGetQueryPoolResults(device, tsp, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
@@ -303,6 +319,8 @@ private:
     uint32_t    iters      = 0;
     uint32_t    submit_iters = 0;
     uint32_t    slot_iters[SLOTS] = {};
+    bool     slot_pre[SLOTS] = {};   // mark_pre() wrote the slot's two queries
+    uint32_t cur_slot = 0;
     float       ns_per_tick = 1.0f;
     uint64_t    tick_mask  = ~0ull;
     Totals      window, total, at_render;

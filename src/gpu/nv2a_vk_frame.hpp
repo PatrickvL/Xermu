@@ -653,6 +653,12 @@ struct Nv2aLagModelT {
             rr.parsed_hook = [](void* u) { static_cast<Nv2aLagModelT*>(u)->worker.mark_running(); };
             // (And once its results are final: what the commit waits for.)
             rr.ready_hook = [](void* u, const Nv2aVkRenderer::PusherRegs& p) { static_cast<Nv2aLagModelT*>(u)->ready(p); };
+            // (Whether another job waits behind the running one: its batches may join this one's submission.)
+            if constexpr (requires { rr.more_hook; })
+                rr.more_hook = [](void* u) {
+                    auto* m = static_cast<Nv2aLagModelT*>(u);
+                    return m->worker.on_worker_thread() && m->worker.posted() > m->worker.done() + 1;
+                };
         }
     }
     // Finish the queued jobs and end the render thread (before the renderer
@@ -662,6 +668,7 @@ struct Nv2aLagModelT {
         worker.stop();
         if (r) {
             r->parsed_hook = nullptr; r->ready_hook = nullptr; r->parsed_user = nullptr;
+            if constexpr (requires { r->more_hook; }) r->more_hook = nullptr;
             r->wait_gpu_idle_mt();   // (deferred render ends: their GPU work)
             r->defer_drain = false;
         }
