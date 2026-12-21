@@ -69,10 +69,22 @@ struct Nv2aFsKey {
             if (i != TC_ON && sc[i] != 0) return false;
         return true;
     }
+    // (Four independent multiply chains over dword pairs, then mixed: a
+    // quarter of one chain's latency.  Any COUNT.)
     size_t hash() const {
-        uint64_t h = 1469598103934665603ull;
-        for (uint32_t v : sc) { h ^= v; h *= 1099511628211ull; }
-        return size_t(h ^ (h >> 32));
+        constexpr uint64_t K = 0x9E3779B97F4A7C15ull;
+        uint64_t h[4] = {K, K + 1, K + 2, K + 3};
+        uint32_t i = 0;
+        for (; i + 8 <= COUNT; i += 8)
+            for (uint32_t j = 0; j < 4; ++j) {
+                uint64_t v;
+                std::memcpy(&v, sc + i + 2 * j, sizeof v);
+                h[j] = (h[j] ^ v) * K;
+            }
+        for (; i < COUNT; ++i) h[i & 3] = (h[i & 3] ^ sc[i]) * K;
+        uint64_t r = h[0] ^ (h[1] << 16 | h[1] >> 48) ^ (h[2] << 32 | h[2] >> 32) ^ (h[3] << 48 | h[3] >> 16);
+        r = (r ^ (r >> 29)) * K;
+        return size_t(r ^ (r >> 32));
     }
 };
 struct Nv2aFsKeyHash { size_t operator()(const Nv2aFsKey& k) const { return k.hash(); } };

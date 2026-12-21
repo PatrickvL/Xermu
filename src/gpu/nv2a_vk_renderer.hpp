@@ -648,6 +648,10 @@ struct Nv2aVkRenderer {
     bool fs_on = false, fs_sync = false;
     Nv2aFsAxes fs_axes;
     std::unordered_map<Nv2aFsKey, std::unique_ptr<FsVariant>, Nv2aFsKeyHash> fs_variants;
+    // The variant of the latest key looked up (null: none, or evicted since):
+    // a draw with the same key as the one before skips the lookup.
+    Nv2aFsKey fs_last_key;
+    FsVariant* fs_last = nullptr;
     std::vector<VkPipeline> fs_retired;
     std::mutex fs_mu;
     std::condition_variable fs_cv;

@@ -184,19 +184,25 @@ struct Nv2aVertexArena {
             if (arrays && !known && snap && !snap->spans.empty()) ++st.snap_hazard;
             // Interleaved arrays (the attributes' ranges overlap): their union
             // is copied once, and each attribute takes its part below.
+            // The enabled attributes (format with components; the others
+            // take the current value): the bytes each fetch reads, [lo4,
+            // hi4) as whole dwords.
+            struct Attr { uint32_t i, base; uint64_t lo4, hi4; };
+            Attr attr[16];
+            uint32_t n_attr = 0;
+            for (uint32_t i = 0; known && i < 16; ++i) {
+                const uint32_t fmt = ds[DS_ATTR_FORMAT + i];
+                if (((fmt >> 4) & 0xFu) == 0u) continue;
+                const uint32_t stride = fmt >> 8, base = ds[DS_ATTR_OFFSET + i] & 0x0FFFFFFFu;
+                attr[n_attr++] = Attr{i, base, (uint64_t(base) + uint64_t(vlo) * stride) & ~uint64_t(3),
+                                      (uint64_t(base) + uint64_t(vhi) * stride + attr_bytes(fmt) + 3) & ~uint64_t(3)};
+            }
             if (known) {
                 uint64_t ulo = ~0ull, uhi = 0, sum = 0;
-                uint32_t n_attr = 0;
-                for (uint32_t i = 0; i < 16; ++i) {
-                    const uint32_t fmt = ds[DS_ATTR_FORMAT + i];
-                    if (((fmt >> 4) & 0xFu) == 0u) continue;
-                    const uint64_t b = ds[DS_ATTR_OFFSET + i] & 0x0FFFFFFFu, stride = fmt >> 8;
-                    const uint64_t lo4 = (b + uint64_t(vlo) * stride) & ~uint64_t(3);
-                    const uint64_t hi4 = (b + uint64_t(vhi) * stride + attr_bytes(fmt) + 3) & ~uint64_t(3);
-                    ulo = std::min(ulo, lo4);
-                    uhi = std::max(uhi, hi4);
-                    sum += hi4 - lo4;
-                    ++n_attr;
+                for (uint32_t a = 0; a < n_attr; ++a) {
+                    ulo = std::min(ulo, attr[a].lo4);
+                    uhi = std::max(uhi, attr[a].hi4);
+                    sum += attr[a].hi4 - attr[a].lo4;
                 }
                 bool have = n_attr < 2 || uhi - ulo > sum || uhi > 0x100000000ull;
                 for (uint32_t k = 0; !have && k < nrecent; ++k) {
@@ -215,14 +221,9 @@ struct Nv2aVertexArena {
                     ++st.spans;
                 }
             }
-            for (uint32_t i = 0; known && i < 16; ++i) {
-                const uint32_t fmt = ds[DS_ATTR_FORMAT + i];
-                if (((fmt >> 4) & 0xFu) == 0u) continue;   // the current value
-                const uint32_t stride = fmt >> 8, base = ds[DS_ATTR_OFFSET + i] & 0x0FFFFFFFu;
-                // The bytes the fetch reads: [lo, hi), as whole dwords.
-                const uint64_t lo = uint64_t(base) + uint64_t(vlo) * stride;
-                const uint64_t hi = uint64_t(base) + uint64_t(vhi) * stride + attr_bytes(fmt);
-                const uint64_t lo4 = lo & ~uint64_t(3), hi4 = (hi + 3) & ~uint64_t(3);
+            for (uint32_t a = 0; a < n_attr; ++a) {
+                const uint32_t i = attr[a].i, base = attr[a].base;
+                const uint64_t lo4 = attr[a].lo4, hi4 = attr[a].hi4;
                 // (The fetch computes its address in 32 bits.)
                 if (hi4 > 0x100000000ull) { ++st.attrs_odd; left(0, ram_bytes); continue; }
                 uint32_t off = ~0u;   // the copy's first dword (lo4's)

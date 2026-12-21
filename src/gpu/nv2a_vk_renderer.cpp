@@ -1478,6 +1478,7 @@ void Nv2aVkRenderer::fs_stop() {
         for (VkPipeline p : fs_retired) vkDestroyPipeline(device, p, nullptr);
     }
     fs_variants.clear();
+    fs_last = nullptr;
     fs_retired.clear();
 }
 
@@ -1578,27 +1579,31 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     for (unsigned t = 0; t < 4; ++t)
         if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
     ++fs_tick;
-    auto it = fs_variants.find(key);
-    if (it == fs_variants.end()) {
-        // A new key: retire the least recently used variant beyond the
-        // bound (only a finished one: the worker may hold the others).
-        if (fs_variants.size() >= FS_VARIANT_MAX) {
-            auto lru = fs_variants.end();
-            for (auto j = fs_variants.begin(); j != fs_variants.end(); ++j)
-                if (!j->second->busy() &&
-                    (lru == fs_variants.end() || j->second->last_use < lru->second->last_use)) lru = j;
-            if (lru != fs_variants.end()) {
-                for (auto& q : lru->second->pipe)
-                    if (VkPipeline p = q.load()) fs_retired.push_back(p);
-                fs_variants.erase(lru);
-                ++fs_stats.evicted;
+    if (!fs_last || key != fs_last_key) {
+        auto it = fs_variants.find(key);
+        if (it == fs_variants.end()) {
+            // A new key: retire the least recently used variant beyond the
+            // bound (only a finished one: the worker may hold the others).
+            if (fs_variants.size() >= FS_VARIANT_MAX) {
+                auto lru = fs_variants.end();
+                for (auto j = fs_variants.begin(); j != fs_variants.end(); ++j)
+                    if (!j->second->busy() &&
+                        (lru == fs_variants.end() || j->second->last_use < lru->second->last_use)) lru = j;
+                if (lru != fs_variants.end()) {
+                    for (auto& q : lru->second->pipe)
+                        if (VkPipeline p = q.load()) fs_retired.push_back(p);
+                    fs_variants.erase(lru);
+                    ++fs_stats.evicted;
+                }
             }
+            it = fs_variants.emplace(key, std::make_unique<FsVariant>()).first;
+            ++fs_stats.keys;
+            fs_stats.max_live = std::max<uint64_t>(fs_stats.max_live, fs_variants.size());
         }
-        it = fs_variants.emplace(key, std::make_unique<FsVariant>()).first;
-        ++fs_stats.keys;
-        fs_stats.max_live = std::max<uint64_t>(fs_stats.max_live, fs_variants.size());
+        fs_last_key = key;
+        fs_last = it->second.get();
     }
-    FsVariant& v = *it->second;
+    FsVariant& v = *fs_last;
     v.last_use = fs_tick;
     if (VkPipeline p = fs_variant_pipeline(v, key, vxf)) return p;
     return uber_pipeline_for(draw, vxf);
