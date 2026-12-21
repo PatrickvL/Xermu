@@ -1435,26 +1435,28 @@ inline void lle_eeprom_before_read(void* user) {
 // boot_lle — load BIOS (+ optional MCPX) and enter via reset vector.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
-// Put cfg.dvd_path in the DVD drive (primary IDE slave): a disc image, a
-// disc in an archive, or a game folder (systems::xbox::media::open_disc).  False if there
-// is none.
+// Put cfg.dvd_path, else the title's disc (cfg.xiso_path: an archived title
+// too), in the DVD drive (primary IDE slave): a disc image, a disc in an
+// archive, or a game folder (systems::xbox::media::open_disc), its files
+// read in place.  False if there is none.
 template <typename Say>
 inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
-    if (cfg.dvd_path.empty()) return true;
+    const std::string& path = cfg.dvd_path.empty() ? cfg.xiso_path : cfg.dvd_path;
+    if (path.empty()) return true;
     AtaDevice& dvd = sys.hw->ide.dvd;
     char msg[1024];
     systems::xbox::media::Disc disc;
     std::string err;
-    if (!systems::xbox::media::open_disc(cfg.dvd_path, disc, err)) {
-        snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s: %s", cfg.dvd_path.c_str(), err.c_str());
+    if (!systems::xbox::media::open_disc(path, disc, err)) {
+        snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s: %s", path.c_str(), err.c_str());
         say(msg);
         return false;
     }
     // Enabled game patches for the disc's XBEs, served over the image
     // (game_patch_boot.hpp): a guest kernel reads them through ATAPI.
     dvd.insert_disc(patch_disc_image(disc.image, say, &sys.patch_video_modes));
-    snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", cfg.dvd_path.c_str(),
-             disc.source != cfg.dvd_path ? " -> " : "", disc.source != cfg.dvd_path ? disc.source.c_str() : "",
+    snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", path.c_str(),
+             disc.source != path ? " -> " : "", disc.source != path ? disc.source.c_str() : "",
              disc.built ? "Xbox disc built from the folder"
              : dvd.xbox_disc ? (dvd.image_offset ? "Xbox disc, full dump" : "Xbox disc") : "not an Xbox disc",
              dvd.disc_sectors());
