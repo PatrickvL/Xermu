@@ -17,6 +17,7 @@
 // (Nv2aCpuPusher::fetch): in some runs the fetched RAM is overwritten
 // before the parser runs, which must change nothing.  Its fence writes are
 // logged, not made (Nv2aCpuPusher::fence_log).  No GPU: the CPU parser only.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -332,8 +333,11 @@ void kick_reads_case() {
     k.method(0x1B00, 0x00300000u, dma);             // texture 0: offset, enabled
     k.method(0x1B04, 0x00110C00u | (6u << 8) | (2u << 4) | 0x0u, dma);
     k.method(0x1B0C, 0x40000000u, dma);
-    k.method(0x17FC, 5, dma);
+    k.method(0x1808, 4u, dma);
+    k.method(0x17FC, 0, dma);
     k.method(0x17FC, 5, dma);                       // (the same texture again: once)
+    k.method(0x1808, 4u, dma);
+    k.method(0x17FC, 0, dma);
     k.end_walk();
     check(k.vertex.size() == 1 && k.vertex[0].lo == 0x00200000u + 2 * 16 && k.vertex[0].hi == 0x00200000u + 7 * 16 + 16,
           "kick reads: indexed draw", 0, 0);
@@ -346,10 +350,78 @@ void kick_reads_case() {
     k.method(0x1810, 0u, dma);
     k.end_walk();
     check(k.vertex.size() == 2, "kick reads: distant arrays apart", 0, 0);
+    // Surfaces: a depth-tested draw notes its zeta surface once it has
+    // vertices; a BEGIN / END without any draws nothing.
+    k.begin_walk((64u << 20) - 1);
+    k.method(NV097_SET_CONTEXT_DMA_COLOR, 1u, dma);
+    k.method(NV097_SET_CONTEXT_DMA_ZETA, 1u, dma);
+    k.method(NV097_SET_SURFACE_CLIP_HORIZONTAL, 64u << 16, dma);   // 64 x 64
+    k.method(NV097_SET_SURFACE_CLIP_VERTICAL, 64u << 16, dma);
+    k.method(NV097_SET_SURFACE_FORMAT, 0x128u, dma);   // A8R8G8B8, Z24S8, pitch
+    k.method(NV097_SET_SURFACE_PITCH, (256u << 16) | 256u, dma);
+    k.method(NV097_SET_SURFACE_COLOR_OFFSET, 0x00400000u, dma);
+    k.method(NV097_SET_SURFACE_ZETA_OFFSET, 0x00500000u, dma);
+    k.method(NV097_SET_DEPTH_TEST_ENABLE, 1u, dma);
+    k.method(0x17FC, 5, dma);
+    k.method(0x17FC, 0, dma);
+    check(k.surfaces.empty(), "kick reads: a draw without vertices reads no surface", 0, 0);
+    k.method(0x17FC, 5, dma);
+    k.method(0x1810, 0u, dma);
+    k.method(0x17FC, 0, dma);
+    k.end_walk();
+    check(std::any_of(k.surfaces.begin(), k.surfaces.end(), [](const Nv2aKickReads::Range& r) { return r.lo == 0x00500000u; }), "kick reads: a depth-tested draw reads its zeta surface", 0, 0);
+}
+
+// The scanner behind a flip stall: the methods it fetches into CACHE1 are
+// noted once, in order; when they run, not again (a clear then would see
+// the zeta offset set after it).
+void queued_reads_case() {
+    std::vector<uint8_t> ram(1u << 20, 0);
+    constexpr uint32_t PB = 0x80000;
+    uint32_t at = PB;
+    auto put = [&](uint32_t method, uint32_t d) {   // one method, subchannel 0
+        const uint32_t hdr = (1u << 18) | method;
+        std::memcpy(&ram[at], &hdr, 4); std::memcpy(&ram[at + 4], &d, 4);
+        at += 8;
+    };
+    put(NV097_SET_CONTEXT_DMA_ZETA, 1u);
+    put(NV097_SET_SURFACE_CLIP_HORIZONTAL, 64u << 16);
+    put(NV097_SET_SURFACE_CLIP_VERTICAL, 64u << 16);
+    put(NV097_SET_SURFACE_FORMAT, 0x128u);           // A8R8G8B8, Z24S8, pitch
+    put(NV097_SET_SURFACE_PITCH, (256u << 16) | 256u);
+    put(NV097_SET_SURFACE_ZETA_OFFSET, 0x00040000u);
+    put(NV097_FLIP_STALL, 0u);
+    put(NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_ZETA));
+    put(NV097_SET_SURFACE_ZETA_OFFSET, 0u);          // (after the clear)
+    Nv2aStallScanner sc;
+    sc.flip_fill = true;
+    Nv2aKickReads k;
+    std::vector<uint32_t> pg(0x2000, 0);
+    k.init(pg.data());
+    Nv2aStallScanner::Env env;
+    env.ram = ram.data();
+    env.ram_mask = uint32_t(ram.size() - 1);
+    env.base = PB;
+    env.put = at - PB;
+    sc.reads = &k;
+    k.begin_walk(env.ram_mask);
+    const uint32_t first = sc.run(env, nullptr);
+    k.end_walk();
+    bool zero = false, zeta = false;
+    for (const auto& r : k.surfaces) { zero |= r.lo == 0; zeta |= r.lo == 0x00040000u; }
+    check(first == Nv2aStallScanner::FLIP && zeta && !zero, "queued reads: noted behind the flip stall", 0, 0);
+    sc.surface = NV_SET(NV_SET(sc.surface, NV_PGRAPH_SURFACE_MODULO_3D, 2u), NV_PGRAPH_SURFACE_WRITE_3D, 1u);   // released
+    k.begin_walk(env.ram_mask);
+    sc.run(env, nullptr);
+    k.end_walk();
+    zero = false;
+    for (const auto& r : k.surfaces) zero |= r.lo == 0;
+    check(!zero, "queued reads: not noted again when they run", 0, 0);
 }
 
 int main() {
     kick_reads_case();
+    queued_reads_case();
     method_error_case();
     fixed_case(false);
     fixed_case(true);

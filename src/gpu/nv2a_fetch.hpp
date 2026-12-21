@@ -98,7 +98,7 @@ struct Nv2aKickReads {
     uint32_t tex_off[4] = {}, tex_fmt[4] = {}, tex_ctl0[4] = {}, tex_ctl1[4] = {}, tex_rect[4] = {}, tex_pal[4] = {};
     uint32_t dma_color = 0, dma_zeta = 0, clip_h = 0, clip_v = 0, surf_fmt = 0, surf_pitch = 0, color_off = 0, zeta_off = 0;
     uint32_t color_mask = 0, depth_test = 0, stencil_test = 0;
-    bool in_draw = false, idx_any = false;
+    bool in_draw = false, idx_any = false;   // in_draw: begun, its textures and surfaces not noted yet
     uint32_t idx_min = 0, idx_max = 0;
     // This walk's output.  Vertex ranges: one span per attribute, extended
     // while the next range lies within MERGE bytes of it (else the span is
@@ -212,7 +212,17 @@ struct Nv2aKickReads {
         if (dma_zeta && zeta && (zk == NV097_SET_SURFACE_FORMAT_ZETA_Z16 || zk == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8))
             add(dma_base(dma_zeta) + zeta_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_ZETA));
     }
+    // A method that gives a draw vertices (an upper bound of the parser's:
+    // every immediate-mode attribute counts, not only the position).
+    static bool vertex_input(uint32_t m) {
+        return (m >= NV097_SET_VERTEX3F && m < NV097_SET_NORMAL3F) || m == NV097_ARRAY_ELEMENT16 || m == NV097_ARRAY_ELEMENT32 ||
+               m == NV097_DRAW_ARRAYS || m == NV097_INLINE_ARRAY || (m >= NV097_SET_VERTEX_DATA2F_M && m < NV097_SET_TEXTURE_OFFSET);
+    }
     template <class DmaBase> void method(uint32_t m, uint32_t d, DmaBase&& dma_base) {
+        // A draw reads its textures and surfaces once it has vertices: one
+        // without (BEGIN, END) draws nothing, as in the parser, whose zeta
+        // test then leaves the zeta surface alone.
+        if (in_draw && vertex_input(m)) { in_draw = false; draw_starts(dma_base); }
         constexpr uint32_t attr_off0 = NV097_SET_VERTEX_DATA_ARRAY_OFFSET, attr_fmt0 = NV097_SET_VERTEX_DATA_ARRAY_FORMAT;
         constexpr uint32_t tex0 = NV097_SET_TEXTURE_OFFSET;
         if (m >= attr_off0 && m < NV097_ATTR(attr_off0, NV097_VERTEX_ATTRIBUTES)) { attr_off[(m - attr_off0) / 4] = d; return; }
@@ -246,7 +256,7 @@ struct Nv2aKickReads {
             surfaces_used(dma_base, NV_TEST(d, NV097_CLEAR_SURFACE_COLOR), NV_TEST(d, NV097_CLEAR_SURFACE_ZETA));
             break;
         case NV097_SET_BEGIN_END:
-            if (d != 0u) { in_draw = true; idx_any = false; draw_starts(dma_base); break; }
+            if (d != 0u) { in_draw = true; idx_any = false; break; }
             if (idx_any) vertices(idx_min, idx_max);
             in_draw = false; idx_any = false;
             break;
@@ -287,7 +297,7 @@ struct Nv2aStallScanner {
     // CTL_2D S2D_FORMAT and BLT_OP), followed from power-on like the
     // parser's (not resynced: neither changes outside these methods).
     uint32_t fmt2d = 0, op2d = 0;
-    struct Entry { uint32_t mw, d; };   // method | subchannel << 13, data
+    struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
     // (Set: the walk notes the RAM the methods it passes will read.)
@@ -336,17 +346,20 @@ struct Nv2aStallScanner {
             return v;
         };
         bool prefetch = trap_fill;
+        bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
         uint64_t walked = 0;
         for (;;) {
             if (++walked > max_dwords) return MORE;
             uint32_t method, subch, d;
             const bool queued = !prefetch && qcount != 0;
+            bool noted = false;
             if (queued) {
                 const Entry& en = q[qhead];
                 method = en.mw & NV_DMA_CMD_METHOD_OFFSET;
                 subch = NV_GET(en.mw, NV_DMA_CMD_SUBCHANNEL);
                 d = en.d;
+                noted = en.noted;
             } else {
                 if (prefetch && qcount == CACHE1_DEPTH) break;
                 if (get > e.dma_limit) { if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
@@ -400,11 +413,22 @@ struct Nv2aStallScanner {
                 --pc;
                 if ((pm & NV_DMA_CMD_NON_INCREASING) == 0u) pm = (pm & ~NV_DMA_CMD_METHOD_OFFSET) | ((method + 4u) & NV_DMA_CMD_METHOD_OFFSET);   // increasing
                 if (prefetch) {
-                    q[(qhead + qcount) % CACHE1_DEPTH] = Entry{method | NV_FIELD(NV_DMA_CMD_SUBCHANNEL, subch), d};
-                    ++qcount;
-                    // (Behind a trap: run as soon as it is released; their
-                    // RAM is noted now too, and again when they run.)
+                    // (Behind a stall: run as soon as it is released, so
+                    // their RAM is noted now, after the entries queued
+                    // before them; not again when they run, which would
+                    // note them in the state of the methods after them.)
+                    if (reads && !queue_noted) {
+                        queue_noted = true;
+                        for (uint32_t i = 0; i < qcount; ++i) {
+                            Entry& en = q[(qhead + i) % CACHE1_DEPTH];
+                            const uint32_t m = en.mw & NV_DMA_CMD_METHOD_OFFSET, c = cls[NV_GET(en.mw, NV_DMA_CMD_SUBCHANNEL)];
+                            if (!en.noted && (c == 0u || c == NV20_KELVIN_PRIMITIVE) && m != NV_SET_OBJECT) note_reads(e, m, en.d);
+                            en.noted = true;
+                        }
+                    }
                     if (reads && kelvin && method != NV_SET_OBJECT) note_reads(e, method, d);
+                    q[(qhead + qcount) % CACHE1_DEPTH] = Entry{method | NV_FIELD(NV_DMA_CMD_SUBCHANNEL, subch), d, reads != nullptr};
+                    ++qcount;
                     continue;
                 }
             }
@@ -424,7 +448,7 @@ struct Nv2aStallScanner {
                 }
                 continue;
             }
-            if (reads) note_reads(e, method, d);
+            if (reads && !noted) note_reads(e, method, d);
             switch (method) {
             case NV097_SET_FLIP_READ: surface = NV_SET(surface, NV_PGRAPH_SURFACE_READ_3D, d); break;
             case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, d); break;
