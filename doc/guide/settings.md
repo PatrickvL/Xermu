@@ -191,6 +191,10 @@ the window checks each patch against the title's XBE and shows its notes,
 author, source and licence. **Settings → Patches → Enabled** lists the
 patches enabled, per title, to remove one.
 
+ETM trainers (Cheats & trainers) can be fetched the same way; one turned on
+for a game runs before the game starts, under HLE and the open kernel (see
+[tools/patches/README.md](../../tools/patches/README.md#trainers-etm)).
+
 Nothing is applied unless you enable it, and only to the XBE the patch was
 made for. Patches are off while the network is on (see
 [fair play](#fair-play-online)). Every kernel gets them. The on-screen effect

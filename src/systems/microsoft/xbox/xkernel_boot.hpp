@@ -361,7 +361,8 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     sys.hw->nv2a.pramin_reversed = true;
     sys.hw->nv2a.pramin_top = exec.ram_size;
     load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
-    if (!attach_dvd_image(sys, cfg, say)) return false;
+    vfs::FilePtr served_disc;
+    if (!attach_dvd_image(sys, cfg, say, &served_disc)) return false;
 
     pe::LoadResult krnl = pe::load_pe(exec.ram, exec.ram_size, cfg.kernel_path.c_str(), xkernel::CONTIGUOUS_VA);
     if (!krnl.ok) {
@@ -372,7 +373,8 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     const uint32_t kernel_end_pa = krnl.image_base - xkernel::CONTIGUOUS_VA + krnl.image_size;
 
     // The XBE, if any, below the top of RAM; the boot information below it.
-    std::vector<uint8_t> xbe;
+    std::vector<uint8_t> xbe, trainer;
+    const xbe::patches::Planner planner(xbe::patches::default_patch_dir());
     if (!cfg.xbe_path.empty()) {
         xbe = read_file_to_vec(cfg.xbe_path);
         if (xbe.empty()) {
@@ -382,18 +384,28 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
         }
         // The enabled game patches for it (game_patch_boot.hpp); the disc's
         // own XBEs are patched in the DVD drive (attach_dvd_image).
-        apply_game_patches(xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say, &sys.patch_video_modes);
+        apply_game_patches(planner, xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say, &sys.patch_video_modes);
     }
+    // The trainer for the XBE the kernel starts: this one, else the disc's
+    // default.xbe (as served, patched).
+    const std::vector<uint8_t> launch_xbe = xbe.empty() ? disc_default_xbe(served_disc) : std::vector<uint8_t>();
+    const std::vector<uint8_t>& lx = xbe.empty() ? launch_xbe : xbe;
+    const uint32_t launch_entry = xbe::xbe_entry_point(lx.data(), lx.size());
+    if (launch_entry) trainer = game_trainer(planner, lx, launch_entry, say);
     // The video modes the applied patches need (the disc's, from
     // attach_dvd_image, and this XBE's), now that load_eeprom has run.
     apply_patch_video_modes(sys, say);
     const uint32_t xbe_pa = (exec.ram_size - xkernel::TOP_RESERVE - (uint32_t)xbe.size()) & ~0xFFFu;
     const uint32_t info_pa = xbe_pa - 0x1000;
-    if (xbe.size() > exec.ram_size / 2 || info_pa < kernel_end_pa) {
+    // The trainer's blob (game_trainer) below it: the kernel keeps those
+    // pages and starts the title there.
+    const uint32_t trainer_pa = info_pa - ((uint32_t(trainer.size()) + 0xFFFu) & ~0xFFFu);
+    if (xbe.size() > exec.ram_size / 2 || trainer_pa < kernel_end_pa) {
         say("[xkernel] the XBE does not fit in RAM");
         return false;
     }
     if (!xbe.empty()) memcpy(exec.ram + xbe_pa, xbe.data(), xbe.size());
+    if (!trainer.empty()) memcpy(exec.ram + trainer_pa, trainer.data(), trainer.size());
 
     XkBootInfo info{};
     info.magic = XK_BOOT_MAGIC;
@@ -402,7 +414,10 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     info.ram_size = exec.ram_size;
     info.xbe_pa = xbe.empty() ? 0 : xbe_pa;
     info.xbe_size = (uint32_t)xbe.size();
-    info.kernel_build = options.board.kernel_build;   // the title's era (choose_board); 0: its own
+    info.kernel_build = options.board.kernel_build;
+    info.pre_entry_pa = trainer.empty() ? 0 : trainer_pa;
+    info.pre_entry_size = uint32_t(trainer.size());
+    info.pre_entry_for = launch_entry;   // the title's era (choose_board); 0: its own
     // XERMU_XKERNEL_LAUNCH_PATH names the XBE elsewhere, e.g.
     // \Device\Harddisk0\Partition1\default.xbe: nxdk programs map D: to
     // the XBE's directory and some write their logs there.

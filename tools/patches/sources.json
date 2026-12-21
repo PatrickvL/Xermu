@@ -15,6 +15,18 @@
       "author": ""
     },
     {
+      "id": "etm-trainers",
+      "kind": "fetch",
+      "format": "etm",
+      "url": "https://archive.org/details/ETMTrainers",
+      "archive": "ETMTrainers",
+      "maintainer": "Internet Archive item 'Xbox Original ETM Trainers' (uploaded 2017-09-21)",
+      "license": "none stated",
+      "license_note": "No license or rights field. Trainers by scene groups and authors (Team Evox-T, Team Xored, xboxtrainers.net and others), each credited in the trainer's text. x86 code that runs in the emulated console before the game; fetched file by file over HTTPS (archive.org/download/ETMTrainers/<name>, list from archive.org/metadata/ETMTrainers) and checked against the item's SHA-1. Use for personal emulation only; do not redistribute.",
+      "contents": "About 3,000 .etm trainers (Cheats & trainers), several per game (region, option count, version); each names the title IDs it is for.",
+      "author": ""
+    },
+    {
       "id": "jayxbox-patch-hub",
       "kind": "reference",
       "format": "jmp",

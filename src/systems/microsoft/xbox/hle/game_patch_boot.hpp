@@ -16,6 +16,10 @@
 //  * nboxkrnl reads host files through its I/O channel (nboxkrnl_io.hpp),
 //    which serves a patched copy of an XBE opened from the DVD device.
 //
+// A trainer (trainer.hpp) is no XBE patch: game_trainer() gives the blob
+// the kernel starts the title's main thread at, HLE (bootstrap.hpp) and
+// oxkrnl (xkernel_boot.hpp: XkBootInfo.pre_entry_pa) alike.
+//
 // Nothing changes on disk.  In online play only presentation patches apply
 // (widescreen, HD resolution); the boot log names the others.
 // ---------------------------------------------------------------------------
@@ -46,6 +50,35 @@ inline int apply_game_patches(const xbe::patches::Planner& planner, std::vector<
 template <class Say>
 inline int apply_game_patches(std::vector<uint8_t>& xbe, const std::string& name, Say&& say, int* video_modes = nullptr) {
     return apply_game_patches(xbe::patches::Planner(xbe::patches::default_patch_dir()), xbe, name, say, video_modes);
+}
+
+// The trainer blob (trainer_blob) for this XBE, whose entry point is
+// `entry`: the trainer picked for its title, with the options chosen;
+// empty for none.  One trainer at a time: of several picked, the first.
+template <class Say>
+inline std::vector<uint8_t> game_trainer(const xbe::patches::Planner& planner, const std::vector<uint8_t>& xbe, uint32_t entry,
+                                         Say&& say) {
+    namespace xp = xbe::patches;
+    if (planner.db().empty() || !planner.may_apply(xp::xbe_title_id(xbe))) return {};
+    const std::vector<xp::Enabled> list = planner.plan(xbe, online_session_active(), say, true);
+    for (size_t i = 1; i < list.size(); ++i) say(("[trainer] one trainer at a time: not loaded " + list[i].path).c_str());
+    if (list.empty()) return {};
+    const xp::Enabled& en = list[0];
+    std::string data, err;
+    xp::Trainer t;
+    if (!xp::read_text(planner.dir() + "/" + en.path, data) ||
+        !xp::parse_trainer(reinterpret_cast<const uint8_t*>(data.data()), data.size(), t, err)) {
+        say(("[trainer] cannot load " + en.path + (err.empty() ? "" : ": " + err)).c_str());
+        return {};
+    }
+    std::vector<bool> on(t.labels.size());
+    for (size_t i = 0; i < on.size(); ++i)
+        on[i] = std::find(en.sel.disable.begin(), en.sel.disable.end(), t.labels[i]) == en.sel.disable.end();
+    char msg[160];
+    snprintf(msg, sizeof msg, "[trainer] %s: %zu of %zu options on, from ", t.name.c_str(),
+             size_t(std::count(on.begin(), on.end(), true)), on.size());
+    say((msg + en.path).c_str());
+    return xp::trainer_blob(t, on, entry);
 }
 
 // A file with some byte ranges replaced, and optionally more bytes past
@@ -134,6 +167,19 @@ inline std::vector<DiscXbe> disc_xbes(const xbe::XisoImage& iso) {
         }
     }
     std::sort(out.begin(), out.end(), [](const DiscXbe& a, const DiscXbe& b) { return a.path < b.path; });
+    return out;
+}
+
+// A disc's default.xbe (empty when it has none or no XDVDFS volume).
+inline std::vector<uint8_t> disc_default_xbe(vfs::FilePtr image) {
+    xbe::XisoImage iso;
+    xbe::XisoImage::Entry e;
+    std::string err;
+    std::vector<uint8_t> out;
+    if (!image || !iso.open(std::move(image), "disc", err) || !iso.lookup("default.xbe", e) || e.dir || e.size > (256u << 20))
+        return out;
+    out.resize(e.size);
+    if (iso.read(e, 0, out.data(), out.size()) != out.size()) out.clear();
     return out;
 }
 

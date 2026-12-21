@@ -285,6 +285,7 @@ void xk_quick_reboot() {
     bi.flags &= ~XK_BOOT_SELFTEST;
     bi.ram_size = xk_ram_size();
     bi.xbe_pa = bi.xbe_size = 0;   // from the media now
+    bi.pre_entry_pa = bi.pre_entry_size = bi.pre_entry_for = 0;   // it was for that boot
     memcpy(bi.xbe_path, path, strlen(path) + 1);
     ++g_keep.reboots;
     g_keep.pending = 1;

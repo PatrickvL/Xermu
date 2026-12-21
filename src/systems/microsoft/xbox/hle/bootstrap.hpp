@@ -851,6 +851,24 @@ inline uint16_t boot_xdk_build(const BootConfig& cfg, xbe::XisoImage& xiso) {
     return xbe_kernel_build(head.data(), head.size());
 }
 
+// Where the title's main thread starts: its entry point, or the blob of
+// the trainer picked for it (game_trainer) in memory of its own, kept for
+// good (the allocator's, as the trainer's own loader would take it).
+template <class Say>
+inline uint32_t hle_title_start(XboxSystem& sys, const xbe::patches::Planner& planner, const std::vector<uint8_t>& xbe_data,
+                                Say&& say) {
+    std::vector<uint8_t> blob = game_trainer(planner, xbe_data, sys.xbe_info.entry_point, say);
+    if (blob.empty()) return sys.xbe_info.entry_point;
+    blob.resize((blob.size() + 0xFFFu) & ~0xFFFu, 0);
+    const uint32_t pa = sys.hle_heap.alloc(uint32_t(blob.size()));
+    if (!pa) {
+        say("[trainer] no memory for the trainer: not loaded");
+        return sys.xbe_info.entry_point;
+    }
+    sys.exec->load_guest(pa, blob.data(), blob.size());
+    return sys.hle_heap.contiguous_va(pa, uint32_t(blob.size()));
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -968,7 +986,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw = xbox_setup(*sys.exec, options);
     // Community game patches the user enabled (game_patch_boot.hpp), applied
     // to the bytes read, never to the file; off while online.
-    apply_game_patches(xbe_data, std::filesystem::path(xbe_path).filename().string(), say, &sys.patch_video_modes);
+    const xbe::patches::Planner patch_planner(xbe::patches::default_patch_dir());
+    apply_game_patches(patch_planner, xbe_data, std::filesystem::path(xbe_path).filename().string(), say, &sys.patch_video_modes);
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an
@@ -1078,7 +1097,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->ctx.eflags = 0x0000'0202;
     sys.exec->ctx.gs_base = 0;
     xbe::ps_create_thread(sys.hle_heap, *sys.exec,
-                          xbe::PendingThread{sys.xbe_info.entry_point, 0, STACK_RESERVE,
+                          xbe::PendingThread{hle_title_start(sys, patch_planner, xbe_data, say), 0, STACK_RESERVE,
                                              xbe::xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr)},
                           false);
 
@@ -1445,7 +1464,7 @@ inline void lle_eeprom_before_read(void* user) {
 // archive, or a game folder (systems::xbox::media::open_disc), its files
 // read in place.  False if there is none.
 template <typename Say>
-inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say, vfs::FilePtr* served = nullptr) {
     const std::string& path = cfg.dvd_path.empty() ? cfg.xiso_path : cfg.dvd_path;
     if (path.empty()) return true;
     AtaDevice& dvd = sys.hw->ide.dvd;
@@ -1459,7 +1478,9 @@ inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
     }
     // Enabled game patches for the disc's XBEs, served over the image
     // (game_patch_boot.hpp): a guest kernel reads them through ATAPI.
-    dvd.insert_disc(patch_disc_image(disc.image, say, &sys.patch_video_modes));
+    vfs::FilePtr image = patch_disc_image(disc.image, say, &sys.patch_video_modes);
+    if (served) *served = image;
+    dvd.insert_disc(std::move(image));
     snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", path.c_str(),
              disc.source != path ? " -> " : "", disc.source != path ? disc.source.c_str() : "",
              disc.built ? "Xbox disc built from the folder"

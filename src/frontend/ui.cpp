@@ -1921,6 +1921,7 @@ const char* format_name(xp::Format f) {
     case xp::Format::Jmp: return "JMP";
     case xp::Format::Ips: return "IPS";
     case xp::Format::Bps: return "BPS";
+    case xp::Format::Etm: return "ETM";
     default: return "?";
     }
 }
@@ -2012,7 +2013,7 @@ void patches_categories(UiState& ui, PatchUi& p) {
 // Patches' second page: where patches come from (fetch, import).
 void patches_sources(UiState& ui, PatchUi& p) {
     begin_block("Community patches (widescreen, 720p, 480p, frame rate, fixes) applied to a title's XBE as it "
-                "starts, never to the file.  They are their authors' work and come without a license: Xermu ships "
+                "starts, never to the file, and trainers run before the game.  They are their authors' work and come without a license: Xermu ships "
                 "none; fetch or import them for your own use.");
     {
         ImGui::TextUnformatted("Folder:");
@@ -2056,10 +2057,11 @@ void patches_sources(UiState& ui, PatchUi& p) {
                 ImGui::BeginDisabled(p.fetcher.running());
                 if (ImGui::Button(st ? "Update" : "Fetch") || scripted("patches:fetch=" + id, !p.fetcher.running())) {
                     p.fetcher.start(p.db.dir, *known);
-                    p.status = std::string("Fetching ") + known->name + " with git...";
+                    p.status = std::string("Fetching ") + known->name + (*known->archive ? " over HTTPS..." : " with git...");
                 }
                 ImGui::EndDisabled();
-                ImGui::SetItemTooltip("Downloads it with git (a shallow clone) into the patch folder");
+                ImGui::SetItemTooltip(*known->archive ? "Downloads its files over HTTPS (curl) into the patch folder"
+                                                      : "Downloads it with git (a shallow clone) into the patch folder");
             }
             if (st) {
                 if (known) ImGui::SameLine();
@@ -2080,7 +2082,7 @@ void patches_sources(UiState& ui, PatchUi& p) {
         ImGui::EndTable();
     }
     if (ImGui::Button("Import archive...") || scripted("patches:import archive")) ui.act.import_patch_archive = true;
-    ImGui::SetItemTooltip("A .zip / .7z you downloaded (e.g. a repository's \"Download ZIP\"): its .jmp, .ips and .bps files are copied");
+    ImGui::SetItemTooltip("A .zip / .7z you downloaded (e.g. a repository's \"Download ZIP\"): its .jmp, .ips, .bps and .etm files are copied");
     ImGui::SameLine();
     if (ImGui::Button("Import folder...") || scripted("patches:import folder")) ui.act.import_patch_folder = true;
     ImGui::SameLine();

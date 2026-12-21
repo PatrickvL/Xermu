@@ -700,14 +700,14 @@ inline bool read_text(const std::string& path, std::string& out) {
     return true;
 }
 
-enum class Format : uint8_t { Unknown, Jmp, Ips, Bps };
+enum class Format : uint8_t { Unknown, Jmp, Ips, Bps, Etm };   // Etm: a trainer (trainer.hpp), not an XBE patch
 
 inline Format format_of(const std::string& path, const std::string& head) {
     if (head.compare(0, 5, "PATCH") == 0) return Format::Ips;
     if (head.compare(0, 4, "BPS1") == 0) return Format::Bps;
     if (head.find("Magic Patch") != std::string::npos) return Format::Jmp;
     const std::string ext = lower(path.substr(path.find_last_of('.') == std::string::npos ? path.size() : path.find_last_of('.')));
-    return ext == ".jmp" ? Format::Jmp : Format::Unknown;
+    return ext == ".jmp" ? Format::Jmp : ext == ".etm" ? Format::Etm : Format::Unknown;
 }
 
 // The console video modes a patch needs to show (the EEPROM's VideoFlags
@@ -743,6 +743,7 @@ inline int apply_list(std::vector<uint8_t>& xbe, const std::string& xbe_name, co
         Loaded l{&en, absolute ? en.path : dir + "/" + en.path, {}, Format::Unknown};
         if (!read_text(l.path, l.data)) { say(("[patch] cannot read " + l.path).c_str()); continue; }
         l.fmt = format_of(l.path, l.data.substr(0, 64));
+        if (l.fmt == Format::Etm) continue;   // a trainer runs, it patches nothing here (game_patch_boot.hpp)
         if (l.fmt == Format::Unknown) { say(("[patch] not a JMP, IPS or BPS patch: " + l.path).c_str()); continue; }
         todo.push_back(std::move(l));
     }

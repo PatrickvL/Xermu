@@ -4,7 +4,8 @@
 // settings and per-title window (ui.cpp).
 //
 // The patch directory (xbe::patches::default_patch_dir()) holds
-//   sources/<id>/          a source's files: a git clone, or an import
+//   sources/<id>/          a source's files: a git clone, an archive.org
+//                          item's files (fetched one by one), or an import
 //   sources/<id>.source    where they came from: key=value lines (name, url,
 //                          license, license_note, commit, fetched, origin)
 //   patches.ini            which patches apply (game_patch_rules.hpp)
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -40,8 +42,18 @@ struct KnownSource {
     const char* license;
     const char* license_note;
     const char* author;    // the author of all its patches, "" when each names its own
+    const char* archive;   // an archive.org item: its files over HTTPS (curl), not git; "" none
 };
 const std::vector<KnownSource>& known_sources();
+
+// An archive.org item, from its metadata (archive.org/metadata/<item>):
+// the server holding it, its directory there, its files.
+struct ArchiveFile { std::string name, sha1; uint64_t size = 0; };
+struct ArchiveItem { std::string server, dir; std::vector<ArchiveFile> files; };
+ArchiveItem archive_item(std::string_view metadata_json);
+// `name` as a file name every host file system takes (others' characters
+// replaced); "" when it cannot be one (a path, nothing left).
+std::string safe_file_name(const std::string& name);
 
 struct SourceState {
     std::string id, name, url, license, license_note, commit, fetched, origin;
@@ -117,7 +129,9 @@ int import_path(const std::string& dir, const std::string& path, std::string& er
 // Removes a source's files and its .source record.
 bool remove_source(const std::string& dir, const std::string& id, std::string& err);
 
-// Fetches or updates a known source with git on a thread of its own.
+// Fetches or updates a known source on a thread of its own: git clones a
+// repository; an archive.org item's patch files come one by one over HTTPS
+// (curl), each checked against the item's SHA-1.
 class Fetcher {
 public:
     ~Fetcher();

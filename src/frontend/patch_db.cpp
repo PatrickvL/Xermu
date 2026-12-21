@@ -1,6 +1,7 @@
 // patch_db.cpp — the user's game patch database (patch_db.hpp).
 #include "frontend/patch_db.hpp"
 #include "frontend/paths.hpp"
+#include "systems/microsoft/xbox/sha1.hpp"
 #include "vfs/file.hpp"
 #include "vfs/vfs.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
@@ -43,11 +44,16 @@ const std::vector<KnownSource>& known_sources() {
          "https://github.com/JayYardley/Xbox-Magic-Patches-by-Jay.git", "none stated",
          "Patches by many authors, each credited in its file name and author= line; collected and converted to .JMP "
          "by JayYardley. No license: for your own use, do not redistribute.",
-         ""},
+         "", ""},
         {"icup321-xbox-graphical-patches", "icup321's Xbox Graphical Patches",
          "https://github.com/icup321/XboxGraphicalPatches", "https://github.com/icup321/XboxGraphicalPatches.git",
          "none stated", "16:9, 480p and 60 FPS patches as IPS / BPS by icup321. No license: for your own use, do not redistribute.",
-         "icup321"},
+         "icup321", ""},
+        {"etm-trainers", "ETM trainers (Internet Archive)", "https://archive.org/details/ETMTrainers", "", "none stated",
+         "About 3,000 .etm trainers (Cheats & trainers) by scene groups (Team Evox-T, Team Xored, and others), each credited in "
+         "the trainer.  Trainers are x86 code that runs in the emulated console before the game.  No license: for your own use, "
+         "do not redistribute.",
+         "", "ETMTrainers"},
     };
     return list;
 }
@@ -268,8 +274,7 @@ std::vector<Candidate> for_title(const Database& db, uint32_t title_id, const st
     std::vector<Candidate> out;
     std::vector<std::string> names = {title};
     for (const PatchEntry& p : db.patches)
-        if (p.fmt == Format::Jmp && title_id && p.title_id == title_id &&
-            std::find(names.begin(), names.end(), p.game) == names.end())
+        if (p.fmt == Format::Jmp && p.made_for(title_id) && std::find(names.begin(), names.end(), p.game) == names.end())
             names.push_back(p.game);
     auto named = [&](const std::string& g) {
         return std::any_of(names.begin(), names.end(), [&](const std::string& n) { return names_match(n, g); });
@@ -278,8 +283,8 @@ std::vector<Candidate> for_title(const Database& db, uint32_t title_id, const st
     if (xbe && !xbe->empty()) crc = crc32(xbe->data(), xbe->size());
     for (size_t i = 0; i < db.patches.size(); ++i) {
         const PatchEntry& p = db.patches[i];
-        if (p.fmt == Format::Jmp) {
-            if (title_id && p.title_id == title_id) out.push_back({int(i), Match::TitleId});
+        if (p.fmt == Format::Jmp || p.fmt == Format::Etm) {
+            if (p.made_for(title_id)) out.push_back({int(i), Match::TitleId});
         } else if (p.fmt == Format::Bps && crc && p.crc && p.source_size == xbe->size() &&
                    (*crc == *p.crc || original_cert_fields(*xbe, *crc, *p.crc))) {
             out.push_back({int(i), Match::Crc});
@@ -295,6 +300,14 @@ ApplyResult try_patch(const Database& db, const PatchEntry& p, const std::vector
     ApplyResult r;
     std::string data;
     if (!read_bytes(path_from_utf8(db.dir) / path_from_utf8(p.rel), data)) { r.message = "cannot read the patch file"; return r; }
+    if (p.fmt == Format::Etm) {
+        Trainer t;
+        r.applied = parse_trainer(reinterpret_cast<const uint8_t*>(data.data()), data.size(), t, r.message) &&
+                    t.made_for(xbe_title_id(xbe));
+        if (r.applied) r.message = "a trainer for this title: it checks the release itself when it runs";
+        else if (r.message.empty()) r.message = "a trainer for other titles";
+        return r;
+    }
     std::vector<uint8_t> copy = xbe;
     if (p.fmt == Format::Jmp) {
         JmpFile f;
@@ -383,7 +396,7 @@ TitlePlan plan_for_id(const Database& db, uint32_t title_id, bool online) {
     const TitleChoices& t = db.choices.title(title_id);
     for (size_t i = 0; i < db.patches.size(); ++i) {
         const PatchEntry& e = db.patches[i];
-        if (e.fmt == Format::Jmp && e.title_id == title_id) cands.push_back({int(i), Match::TitleId});
+        if (e.made_for(title_id)) cands.push_back({int(i), Match::TitleId});
         else if (t.names(e.rel)) cands.push_back({int(i), Match::Name});
     }
     return plan_title(db, db.choices, std::move(cands), title_id, online);
@@ -450,7 +463,7 @@ int import_path(const std::string& dir, const std::string& path, std::string& er
     }
     if (!patches) {
         force_remove_all(tmp);
-        err = "no .jmp, .ips or .bps files in " + path;
+        err = "no .jmp, .ips, .bps or .etm files in " + path;
         return -1;
     }
     force_remove_all(dest);
@@ -477,6 +490,260 @@ bool remove_source(const std::string& dir, const std::string& id, std::string& e
     return true;
 }
 
+namespace {
+
+// A minimal JSON reader: enough for archive.org's metadata (strings,
+// skipped values), bounded in depth.
+struct Json {
+    std::string_view s;
+    size_t i = 0;
+    void ws() { while (i < s.size() && std::isspace((unsigned char)s[i])) ++i; }
+    bool lit(char c) {
+        ws();
+        if (i >= s.size() || s[i] != c) return false;
+        ++i;
+        return true;
+    }
+    static void utf8(std::string& o, uint32_t cp) {
+        if (cp < 0x80) { o += char(cp); return; }
+        if (cp < 0x800) { o += char(0xC0 | cp >> 6); }
+        else {
+            if (cp < 0x10000) { o += char(0xE0 | cp >> 12); }
+            else { o += char(0xF0 | cp >> 18); o += char(0x80 | (cp >> 12 & 0x3F)); }
+            o += char(0x80 | (cp >> 6 & 0x3F));
+        }
+        o += char(0x80 | (cp & 0x3F));
+    }
+    bool hex4(uint32_t& v) {
+        if (i + 4 > s.size()) return false;
+        v = 0;
+        for (int k = 0; k < 4; ++k) {
+            const char c = s[i++];
+            const int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (d < 0) return false;
+            v = v << 4 | uint32_t(d);
+        }
+        return true;
+    }
+    bool str(std::string& out) {
+        out.clear();
+        if (!lit('"')) return false;
+        while (i < s.size()) {
+            const char c = s[i++];
+            if (c == '"') return true;
+            if (c != '\\') { out += c; continue; }
+            if (i >= s.size()) return false;
+            const char e = s[i++];
+            uint32_t cp = 0, lo = 0;
+            switch (e) {
+            case 'n': out += '\n'; break;
+            case 't': out += '\t'; break;
+            case 'r': out += '\r'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'u':
+                if (!hex4(cp)) return false;
+                if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                    i += 2;
+                    if (!hex4(lo) || lo < 0xDC00 || lo >= 0xE000) return false;
+                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                }
+                utf8(out, cp);
+                break;
+            default: out += e; break;
+            }
+        }
+        return false;
+    }
+    // Any value; `text` gets a string's contents or a literal's text.
+    bool value(std::string* text = nullptr, int depth = 0) {
+        ws();
+        if (depth > 32 || i >= s.size()) return false;
+        std::string t;
+        if (s[i] == '"') {
+            if (!str(t)) return false;
+            if (text) *text = std::move(t);
+            return true;
+        }
+        if (s[i] == '{' || s[i] == '[') {
+            const char close = s[i] == '{' ? '}' : ']';
+            const bool object = s[i++] == '{';
+            if (lit(close)) return true;
+            do {
+                if (object && (!str(t) || !lit(':'))) return false;
+                if (!value(nullptr, depth + 1)) return false;
+            } while (lit(','));
+            return lit(close);
+        }
+        const size_t b = i;
+        while (i < s.size() && (std::isalnum((unsigned char)s[i]) || s[i] == '-' || s[i] == '+' || s[i] == '.')) ++i;
+        if (text) text->assign(s.substr(b, i - b));
+        return i > b;
+    }
+};
+
+std::string percent_encode(const std::string& s) {
+    std::string o;
+    for (unsigned char c : s) {
+        if (std::isalnum(c) || c == '-' || c == '.' || c == '_' || c == '~') { o += char(c); continue; }
+        char b[4];
+        snprintf(b, sizeof b, "%%%02X", c);
+        o += b;
+    }
+    return o;
+}
+
+// A path in a curl config line: quoted, '\' and '"' escaped.
+std::string curl_quoted(const std::string& s) {
+    std::string o = "\"";
+    for (char c : s) {
+        if (c == '\\' || c == '"') o += '\\';
+        o += c;
+    }
+    return o + "\"";
+}
+
+std::string sha1_hex(const std::string& data) {
+    sha1_detail::SHA1_CTX ctx;
+    sha1_detail::sha1_init(&ctx);
+    sha1_detail::sha1_update(&ctx, reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    uint8_t d[20];
+    sha1_detail::sha1_final(&ctx, d);
+    std::string o;
+    char b[3];
+    for (uint8_t v : d) { snprintf(b, sizeof b, "%02x", v); o += b; }
+    return o;
+}
+
+const char* const kCurlHttps[] = {"curl", "-sS", "-f", "-L", "--proto", "=https", "--proto-redir", "=https", "--retry", "2"};
+
+// An archive.org item's patch files into `tmp`, each checked against the
+// item's SHA-1.  The number kept; -1 with `msg` when nothing could be.
+int fetch_archive_item(const std::string& item, const fs::path& tmp, const fs::path& log, std::string& msg) {
+    const fs::path meta = tmp / ".metadata.json", list = tmp / ".files.curl";
+    std::vector<std::string> args(std::begin(kCurlHttps), std::end(kCurlHttps));
+    args.insert(args.end(), {"--max-time", "120", "-o", path_to_utf8(meta), "https://archive.org/metadata/" + item});
+    const int rc = run_process(args, log);
+    std::string json;
+    if (rc != 0 || !read_bytes(meta, json)) {
+        msg = rc < 0 ? "curl is not installed." : "cannot read the item's file list (curl exit " + std::to_string(rc) + "); see " + path_to_utf8(log);
+        return -1;
+    }
+    ArchiveItem ai = archive_item(json);
+    // From the server holding the item when the metadata names a plausible
+    // one: archive.org/download/ redirects there, and answers far slower.
+    auto plain = [](const std::string& s, const char* extra) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [&](char c) { return std::isalnum((unsigned char)c) || std::strchr(extra, c); });
+    };
+    const std::string base = plain(ai.server, ".-") && ai.server.size() > 12 && ai.server.compare(ai.server.size() - 12, 12, ".archive.org") == 0 && ai.dir[0] == '/' &&
+                                     plain(ai.dir, "/._-") && ai.dir.find("..") == std::string::npos
+                                 ? "https://" + ai.server + ai.dir + "/"
+                                 : "https://archive.org/download/" + item + "/";
+    std::vector<std::pair<ArchiveFile, fs::path>> want;
+    std::set<std::string> taken;   // case-insensitive file systems
+    std::string cfg;
+    for (ArchiveFile& f : ai.files) {
+        std::string local = safe_file_name(f.name);
+        if (local.empty() || f.name.find('/') != std::string::npos || format_from_name(local) == Format::Unknown ||
+            f.size > (1u << 20) || f.sha1.size() != 40)
+            continue;
+        while (!taken.insert(lower(local)).second) local.insert(local.rfind('.'), "~");
+        const fs::path out = tmp / path_from_utf8(local);
+        cfg += "url = \"" + base + percent_encode(f.name) + "\"\noutput = " +
+               curl_quoted(path_to_utf8(out)) + "\n";
+        want.push_back({std::move(f), out});
+    }
+    if (want.empty()) { msg = "the item lists no patch files"; return -1; }
+    {
+        std::ofstream c(list, std::ios::binary | std::ios::trunc);
+        c << cfg;
+    }
+    args.assign(std::begin(kCurlHttps), std::end(kCurlHttps));
+    args.insert(args.end(), {"--no-progress-meter", "--parallel", "--parallel-max", "8", "-K", path_to_utf8(list)});
+    run_process(args, log);   // a failed file shows below
+    int kept = 0;
+    std::error_code ec;
+    for (const auto& [f, out] : want) {
+        std::string data;
+        if (read_bytes(out, data) && data.size() == f.size && sha1_hex(data) == lower(f.sha1)) ++kept;
+        else fs::remove(out, ec);
+    }
+    fs::remove(meta, ec);
+    fs::remove(list, ec);
+    msg = std::to_string(kept) + " files";
+    if (kept < int(want.size())) msg += ", " + std::to_string(int(want.size()) - kept) + " failed (see " + path_to_utf8(log) + ")";
+    if (!kept) return -1;
+    if (kept == int(want.size())) fs::remove(log, ec);
+    return kept;
+}
+
+// A repository's shallow clone into `tmp`, at `commit`; false with `msg`.
+bool fetch_git(const std::string& git, const std::string& url, const fs::path& tmp, const fs::path& log, std::string& commit,
+               std::string& msg) {
+    const int rc = run_process({"git", "clone", "--depth", "1", "--quiet", git, path_to_utf8(tmp)}, log);
+    if (rc == 0) {
+        commit = git_head(tmp);
+        msg = std::to_string(count_patches(tmp)) + " patches at " + commit.substr(0, 12);
+        return true;
+    }
+    msg = rc < 0 ? "git is not installed. Download the ZIP from " + url + " and use Import archive."
+                 : "git clone failed (exit " + std::to_string(rc) + "); see " + path_to_utf8(log);
+    return false;
+}
+
+} // namespace
+
+ArchiveItem archive_item(std::string_view metadata_json) {
+    Json j{metadata_json};
+    ArchiveItem item;
+    std::vector<ArchiveFile>& out = item.files;
+    if (!j.lit('{') || j.lit('}')) return item;
+    std::string key, v;
+    do {
+        if (!j.str(key) || !j.lit(':')) return {};
+        if (key != "files") {
+            if (!j.value(&v)) return {};
+            if (key == "server") item.server = v;
+            else if (key == "dir") item.dir = v;
+            continue;
+        }
+        if (!j.lit('[')) return {};
+        if (j.lit(']')) continue;
+        do {
+            ArchiveFile f;
+            if (!j.lit('{')) return {};
+            if (!j.lit('}')) {
+                do {
+                    if (!j.str(key) || !j.lit(':') || !j.value(&v)) return {};
+                    if (key == "name") f.name = v;
+                    else if (key == "sha1") f.sha1 = v;
+                    else if (key == "size") f.size = std::strtoull(v.c_str(), nullptr, 10);
+                } while (j.lit(','));
+                if (!j.lit('}')) return {};
+            }
+            out.push_back(std::move(f));
+        } while (j.lit(','));
+        if (!j.lit(']')) return {};
+    } while (j.lit(','));
+    return item;
+}
+
+std::string safe_file_name(const std::string& name) {
+    if (name.find_first_of("/\\") != std::string::npos) return {};
+    std::string o;
+    for (unsigned char c : name)
+        o += std::isalnum(c) || (c && std::strchr(" ._-()[]+,'&!#~", c)) ? char(c) : '_';
+    while (!o.empty() && (o.back() == '.' || o.back() == ' ')) o.pop_back();
+    while (!o.empty() && (o[0] == '.' || o[0] == ' ')) o.erase(0, 1);
+    if (o.size() > 120) o.erase(0, o.size() - 120);   // keeps the extension
+    // Windows' device names, with any extension.
+    const std::string stem = lower(o.substr(0, o.find('.')));
+    static const char* const devices[] = {"con", "prn", "aux", "nul"};
+    const bool device = std::any_of(std::begin(devices), std::end(devices), [&](const char* d) { return stem == d; }) ||
+                        (stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) && std::isdigit((unsigned char)stem[3]));
+    return device ? "_" + o : o;
+}
+
 Fetcher::~Fetcher() {
     if (thread_.joinable()) thread_.detach();   // a clone in progress ends with the process
 }
@@ -488,20 +755,25 @@ bool Fetcher::start(const std::string& dir, const KnownSource& src) {
     job->id = src.id;
     job_ = job;
     const std::string id = src.id, name = src.name, url = src.url, git = src.git, license = src.license,
-                      note = src.license_note, author = src.author;
-    thread_ = std::thread([job, dir, id, name, url, git, license, note, author] {
+                      note = src.license_note, author = src.author, item = src.archive;
+    thread_ = std::thread([job, dir, id, name, url, git, license, note, author, item] {
         const fs::path src_root = path_from_utf8(dir) / "sources", dest = src_root / id, tmp = src_root / (id + ".fetching");
         const fs::path log = src_root / (id + ".log");
         std::error_code ec;
         fs::create_directories(src_root, ec);
         force_remove_all(tmp);
-        const int rc = run_process({"git", "clone", "--depth", "1", "--quiet", git, path_to_utf8(tmp)}, log);
-        if (rc != 0) {
-            force_remove_all(tmp);
-            job->message = rc < 0 ? "git is not installed. Download the ZIP from " + url + " and use Import archive."
-                                  : "git clone failed (exit " + std::to_string(rc) + "); see " + path_to_utf8(log);
+        std::string commit, got;
+        bool ok;
+        if (!item.empty()) {
+            fs::create_directories(tmp, ec);
+            ok = fetch_archive_item(item, tmp, log, got) >= 0;
         } else {
-            const std::string commit = git_head(tmp);
+            ok = fetch_git(git, url, tmp, log, commit, got);
+        }
+        if (!ok) {
+            force_remove_all(tmp);
+            job->message = got;
+        } else {
             force_remove_all(dest);
             fs::rename(tmp, dest, ec);
             if (ec) {
@@ -509,10 +781,11 @@ bool Fetcher::start(const std::string& dir, const KnownSource& src) {
             } else {
                 write_kv(src_root / (id + ".source"),
                          {{"name", name}, {"url", url}, {"license", license}, {"license_note", note}, {"author", author},
-                          {"commit", commit}, {"fetched", now_iso()}, {"origin", "git " + git}});
+                          {"commit", commit}, {"fetched", now_iso()},
+                          {"origin", item.empty() ? "git " + git : "https archive.org/download/" + item}});
                 job->ok = true;
-                job->message = name + ": " + std::to_string(count_patches(dest)) + " patches at " + commit.substr(0, 12);
-                fs::remove(log, ec);
+                job->message = name + ": " + got;
+                if (item.empty()) fs::remove(log, ec);
             }
         }
         job->finished.store(true);

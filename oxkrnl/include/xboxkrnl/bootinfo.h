@@ -44,10 +44,24 @@ typedef struct XkBootInfo {
     // `size` has none.
     uint8_t  public_key[284];
     uint8_t  reserved2[4];
+    // Code to start the launch XBE's main thread at instead of its entry
+    // point, which it jumps to when done (a trainer's loader), for the XBE
+    // whose entry point is `pre_entry_for` (handed over or read from the
+    // disc); the kernel keeps its pages for good.  A loader that passes a
+    // smaller `size` has none.
+    uint32_t pre_entry_pa;   // physical address; 0 = none
+    uint32_t pre_entry_size;
+    uint32_t pre_entry_for;
+    uint32_t reserved3;
 } XkBootInfo;
 
+// The size of the loader's pre-entry code, 0 for none.
+static inline uint32_t xk_pre_entry_size(const XkBootInfo* bi) {
+    return bi && bi->size >= sizeof(XkBootInfo) && bi->pre_entry_pa ? bi->pre_entry_size : 0;
+}
+
 #ifdef __cplusplus
-static_assert(sizeof(XkBootInfo) == 0x260, "XkBootInfo layout");
+static_assert(sizeof(XkBootInfo) == 0x270, "XkBootInfo layout");
 #else
-_Static_assert(sizeof(XkBootInfo) == 0x260, "XkBootInfo layout");
+_Static_assert(sizeof(XkBootInfo) == 0x270, "XkBootInfo layout");
 #endif

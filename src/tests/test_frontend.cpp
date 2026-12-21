@@ -1353,6 +1353,25 @@ static void test_patch_db(const std::filesystem::path& base) {
     namespace pdb = frontend::patches;
     using xbe::patches::Format;
     CHECK(pdb::name_from_file("Rayman Arena (16-9 Widescreen Patch).ips") == "Rayman Arena");
+    {   // archive.org metadata: the files' name, size and SHA-1; escapes; other keys skipped; bad JSON gives none.
+        const pdb::ArchiveItem it = pdb::archive_item(
+            R"({"created":1,"server":"ia8.us.archive.org","dir":"/20/items/X","files":[{"name":"A \"q\" p1.etm","size":"245","sha1":"0123456789abcdef0123456789abcdef01234567",)"
+            R"("md5":"x","nested":{"a":[1,2,{"b":null}]}},{"name":"Caf\u00e9 \ud83d\ude00.ETM","size":"7"},{}],"metadata":{"title":"T"},"is_dark":false})");
+        const std::vector<pdb::ArchiveFile>& f = it.files;
+        CHECK(it.server == "ia8.us.archive.org" && it.dir == "/20/items/X");
+        CHECK(f.size() == 3 && f[0].name == "A \"q\" p1.etm" && f[0].size == 245 && f[0].sha1.size() == 40);
+        CHECK(f[1].name == "Caf\xC3\xA9 \xF0\x9F\x98\x80.ETM" && f[1].size == 7 && f[1].sha1.empty() && f[2].name.empty());
+        CHECK(pdb::archive_item("").files.empty() && pdb::archive_item("{\"files\":[{\"name\":\"x\"").files.empty());
+        CHECK(pdb::archive_item(std::string(200, '[')).files.empty());
+        const std::string deep = "{\"a\":" + std::string(100, '[') + std::string(100, ']') + ",\"files\":[{\"name\":\"y\"}]}";
+        CHECK(pdb::archive_item(deep).files.empty());   // nesting past the bound: rejected, not recursed into
+        CHECK(pdb::safe_file_name("Halo 2 [plus13] (NTSCPAL) (v1.5).etm") == "Halo 2 [plus13] (NTSCPAL) (v1.5).etm");
+        CHECK(pdb::safe_file_name("a:b?c*.etm") == "a_b_c_.etm" && pdb::safe_file_name(" ..x.etm. ") == "x.etm");
+        CHECK(pdb::safe_file_name("../x.etm").empty() && pdb::safe_file_name("a\\b.etm").empty() && pdb::safe_file_name("...").empty());
+        CHECK(pdb::safe_file_name("CON.etm") == "_CON.etm" && pdb::safe_file_name("lpt1.ETM") == "_lpt1.ETM" &&
+              pdb::safe_file_name("console.etm") == "console.etm");
+        CHECK(pdb::safe_file_name(std::string(300, 'a') + ".etm").size() == 120);
+    }
     std::string kind;
     pdb::name_from_file("Sonic Heroes (16-9 Widescreen Patch).bps", &kind);
     CHECK(kind == "16-9 Widescreen Patch");

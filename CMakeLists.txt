@@ -648,7 +648,7 @@ xermu_warnings(test_online_session)
 
 add_executable(test_game_patches src/tests/test_game_patches.cpp)
 target_include_directories(test_game_patches PRIVATE src src/cpu)
-target_link_libraries(test_game_patches PRIVATE xermu_xbox_media)
+target_link_libraries(test_game_patches PRIVATE xermu_xbox_media xermu_cpu)
 xermu_warnings(test_game_patches)
 
 add_executable(test_title_updates src/tests/test_title_updates.cpp)

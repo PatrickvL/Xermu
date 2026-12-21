@@ -499,6 +499,14 @@ inline uint32_t decode_xor(uint32_t encoded, uint32_t retail_key, uint32_t debug
     return encoded ^ retail_key;
 }
 
+// The decoded entry point of an XBE file (0 if it is too short).
+inline uint32_t xbe_entry_point(const uint8_t* file_data, size_t file_size) {
+    if (file_size < sizeof(ImageHeader)) return 0;
+    ImageHeader h;
+    memcpy(&h, file_data, sizeof h);
+    return decode_xor(h.entry_point, XOR_EP_RETAIL, XOR_EP_DEBUG, h.base_address, h.base_address + h.size_of_image);
+}
+
 // Load an XBE file into guest RAM and resolve kernel imports.
 // `file_data` points to the entire .xbe file contents, `file_size` is its length.
 // `ram` is the guest RAM pointer (`ram_size` bytes).

@@ -13,7 +13,8 @@ over the library), closing it over the library returns there, the restart
 confirmation, and networked play (forced: the menus don't pause, Pause is
 off).  The game patches: Settings > Patches' categories and a title's Game
 patches window (mouse and gamepad), checked in its summary line, in
-patches.ini and in the boot log.  Under HLE also input recording's end pictures: a title recorded,
+patches.ini and in the boot log; a trainer turned on in the library's
+Patches cell, loaded at the launch (boot log).  Under HLE also input recording's end pictures: a title recorded,
 another launched over it, powered off, launched again, then Xermu quit;
 each recording gets a "# end:" line, and its <stem>.png unless powered off.
 
@@ -306,6 +307,23 @@ def xbe_ids(xbe):
     return tid, name, data
 
 
+def etm(code, texts, tids):
+    """A trainer (.etm, src/systems/microsoft/xbox/hle/trainer.hpp): header,
+    code (the entry), title IDs, option bytes, text table, strings."""
+    f = bytearray(0x23) + code
+    tid_at = len(f)
+    f += b''.join(struct.pack('<I', t) for t in tids + [0])
+    opt_at = len(f)
+    f += bytes(max(len(texts) - 2, 0))
+    table = len(f)
+    f += bytes(4 * (len(texts) + 1))
+    for i, t in enumerate(texts):
+        struct.pack_into('<I', f, table + 4 * i, len(f))
+        f += t.encode() + b'\0'
+    struct.pack_into('<IHIIIII', f, 0, len(f), 1, 0x23, opt_at, table, tid_at, 0x23)
+    return bytes(f)
+
+
 def check_patches(xermu, work, xbe, iso):
     """The game patches UI: a patch folder with two rival widescreen
     patches, a fix and a frame rate patch for the title (each rewriting
@@ -333,6 +351,8 @@ def check_patches(xermu, work, xbe, iso):
     jmp('UI {Widescreen} (B) [uitest].JMP', 'test', 0x104)
     jmp('UI {Misc} (Fix) [uitest].JMP', 'Cutscene Bars Fix', 0x108)
     jmp('UI {Misc} (FPS) [uitest].JMP', '60 FPS', 0x10C)
+    with open(os.path.join(src, 'UI p1.etm'), 'wb') as f:
+        f.write(etm(b'\xC3', ['UI +1', 'Trainer By uitest', 'Nothing'], [tid]))
     with open(os.path.join(work, 'xermu_p.ini'), 'w') as f:
         f.write(f'[library]\ndir = {lib}\n')
     lines = [
@@ -368,6 +388,9 @@ def check_patches(xermu, work, xbe, iso):
         'click libpatch:widescreen:2', 'expect patchini pick widescreen = sources/uitest/UI {Widescreen} (B) [uitest].JMP',
         'expect libpatches Widescreen, Frame rate, Fix',
         'click libpatch:reset', 'expect libpatches Widescreen, Frame rate', 'click libpatch:close',
+        # A trainer (Cheats & trainers: never automatic) turned on for the game.
+        f'click libpatch:{title}', 'click libpatch:cheats:1', 'expect patchini on = sources/uitest/UI p1.etm',
+        'expect libpatches Widescreen, Frame rate, Cheat', 'click libpatch:close',
         # The library's columns: File shown (saved), sorted by it both ways.
         'click library:column=file', 'expect setting columns title,region,patches,last,file',
         'click library:sort=file', 'expect libfirst A.iso', 'click library:sort=file desc', 'expect libfirst Patched.iso',
@@ -392,6 +415,9 @@ def check_patches(xermu, work, xbe, iso):
     if r.returncode != 0:
         print('\n'.join(out[-40:]))
         print(f'patches run: xermu exited with {r.returncode}')
+        return False
+    if not any('[trainer] UI +1: 1 of 1 options on' in l for l in out):
+        print('patches run: the trainer was not loaded')
         return False
     applied = [l for l in out if '[patch] applied' in l]
     off = [l for l in out if '[patch] not applied' in l]

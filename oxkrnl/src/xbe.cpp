@@ -193,7 +193,7 @@ bool xk_file_exists(const char* path) {
     return h != nullptr;
 }
 
-bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
+bool load_launch_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
     g_boot_flags = bi ? bi->flags : 0;
     KeInitializeEvent(&g_section_lock, 1, 1);
     g_xbe_memory = nullptr;
@@ -222,6 +222,16 @@ bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
     bool ok = load_xbe(src, path, launch);
     NtClose(src.file);
     return ok;
+}
+
+bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
+    if (!load_launch_xbe(bi, launch)) return false;
+    // The loader's code for this XBE (a trainer) runs first, then jumps to its entry.
+    if (xk_pre_entry_size(bi) && launch->entry == bi->pre_entry_for) {
+        launch->entry = reinterpret_cast<ULONG>(xk_pa_ptr<UCHAR>(bi->pre_entry_pa));
+        xk_printf("[xe] the title starts at the loader's pre-entry code, %08x\n", launch->entry);
+    }
+    return true;
 }
 
 namespace {

@@ -264,12 +264,14 @@ void xk_mm_init(const XkBootInfo* bi) {
     // above it at the top of the first 64 MB (MmClaimGpuInstanceMemory; with
     // 128 MB its second copy at the top of RAM too, as on a development
     // kit), the boot information and the XBE it points to, and after a quick
-    // reboot the memory the last image persisted, where it was.
+    // reboot the memory the last image persisted, where it was; the
+    // loader's pre-entry code, which the title runs (a trainer keeps hooks
+    // there).
     struct Range {
         ULONG pa, size;
         bool has(ULONG pfn) const { return pfn * XK_PAGE_SIZE + XK_PAGE_SIZE > pa && pfn * XK_PAGE_SIZE < pa + size; }
     };
-    Range fixed[6], holes[8];
+    Range fixed[7], holes[8];
     ULONG n_fixed = 0, n_holes = 0;
     fixed[n_fixed++] = {0, 0x10000};
     fixed[n_fixed++] = {XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size()};
@@ -279,6 +281,7 @@ void xk_mm_init(const XkBootInfo* bi) {
     if (bi) {
         fixed[n_fixed++] = {(ULONG)bi - XK_CONTIGUOUS_VA, sizeof(XkBootInfo)};
         if (bi->xbe_pa && bi->xbe_size) fixed[n_fixed++] = {bi->xbe_pa, bi->xbe_size};
+        if (xk_pre_entry_size(bi)) fixed[n_fixed++] = {bi->pre_entry_pa, xk_pre_entry_size(bi)};
     }
     // The self-test's sections (.xkt_*) go back unless it runs.
     if (!(bi && (bi->flags & XK_BOOT_SELFTEST))) {

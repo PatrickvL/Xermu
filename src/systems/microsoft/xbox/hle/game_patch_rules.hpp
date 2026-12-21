@@ -33,6 +33,7 @@
 // earlier releases moves in once (each patch "Always on for this game").
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/hle/game_patches.hpp"
+#include "systems/microsoft/xbox/hle/trainer.hpp"
 
 #include <array>
 #include <filesystem>
@@ -145,7 +146,7 @@ inline Format format_from_name(const std::string& file) {
     const std::string n = lower(file);
     const size_t dot = n.rfind('.');
     const std::string ext = dot == std::string::npos ? "" : n.substr(dot);
-    return ext == ".jmp" ? Format::Jmp : ext == ".ips" ? Format::Ips : ext == ".bps" ? Format::Bps : Format::Unknown;
+    return ext == ".jmp" ? Format::Jmp : ext == ".ips" ? Format::Ips : ext == ".bps" ? Format::Bps : ext == ".etm" ? Format::Etm : Format::Unknown;
 }
 
 // The game name an IPS / BPS file name gives ("Rayman Arena (16-9
@@ -173,12 +174,18 @@ struct PatchEntry {
     Format      fmt = Format::Unknown;
     Category    cat = Category::Other;
     std::string game, region, author, kind, notes, version;
-    uint32_t    title_id = 0;   // JMP: from version=; 0 unknown
+    uint32_t    title_id = 0;   // JMP: from version=; ETM: its first title; 0 unknown
+    std::vector<uint32_t> title_ids;   // ETM: the titles it is for
     std::optional<uint32_t> crc;    // JMP: the XBE's CRC32 it expects; BPS: its source's
     uint64_t    source_size = 0;    // BPS
     std::vector<std::string> records;          // JMP record names
     std::vector<bool>        records_default;  // on by default ([-] off)
     std::string source;         // source id (the folder below sources/)
+    // A JMP or a trainer made for this title (which checks the XBE itself).
+    bool made_for(uint32_t tid) const {
+        return tid && ((fmt == Format::Jmp && title_id == tid) ||
+                       (fmt == Format::Etm && std::find(title_ids.begin(), title_ids.end(), tid) != title_ids.end()));
+    }
 };
 
 // One patch file (`path`, `rel` below the patch directory); false when it
@@ -212,6 +219,19 @@ inline bool read_entry(const std::filesystem::path& path, const std::string& rel
             e.records_default.push_back(!r.default_off);
         }
         e.cat = categorize(e.kind, e.notes, "", e.records);   // a JMP's folder names its author
+        return true;
+    }
+    if (e.fmt == Format::Etm) {
+        Trainer t;
+        std::string err;
+        if (!parse_trainer(reinterpret_cast<const uint8_t*>(data.data()), data.size(), t, err)) return false;
+        e.game = e.kind = t.name;
+        e.author = t.credits;
+        e.title_id = t.title_ids[0];
+        e.title_ids = t.title_ids;
+        e.records = t.labels;
+        e.records_default.assign(t.labels.size(), true);   // the trainer turned on: all its options
+        e.cat = Category::Cheats;
         return true;
     }
     e.game = name_from_file(e.file, &e.kind);
@@ -518,24 +538,23 @@ public:
     const std::vector<PatchEntry>& db() const { return db_; }
     const Choices& choices() const { return ch_; }
 
-    // Whether a patch might be for `title_id` (headers only): a JMP for it,
-    // any BPS (its CRC decides), or one picked for it.
+    // Whether a patch might be for `title_id` (headers only): a JMP or a
+    // trainer for it, any BPS (its CRC decides), or one picked for it.
     bool may_apply(uint32_t title_id) const {
         if (ch_.titles.count(title_id)) return true;
-        return std::any_of(db_.begin(), db_.end(), [&](const PatchEntry& e) {
-            return (e.fmt == Format::Jmp && e.title_id && e.title_id == title_id) || e.fmt == Format::Bps;
-        });
+        return std::any_of(db_.begin(), db_.end(), [&](const PatchEntry& e) { return e.made_for(title_id) || e.fmt == Format::Bps; });
     }
 
-    // The candidates for this XBE, verified ones first: JMPs for its title
-    // id, BPSs made from it, and patches picked for it in patches.ini.
+    // The candidates for this XBE, verified ones first: JMPs and trainers
+    // for its title id, BPSs made from it, and patches picked for it in
+    // patches.ini.
     std::vector<Candidate> candidates(const std::vector<uint8_t>& xbe, std::vector<const PatchEntry*>* entries = nullptr) const {
         const uint32_t tid = xbe_title_id(xbe);
         const TitleChoices& t = ch_.title(tid);
         std::optional<uint32_t> crc;
         std::vector<std::pair<Candidate, const PatchEntry*>> list;
         for (const PatchEntry& e : db_) {
-            bool verified = e.fmt == Format::Jmp && e.title_id && e.title_id == tid;
+            bool verified = e.made_for(tid);
             if (e.fmt == Format::Bps && e.crc && e.source_size == xbe.size()) {
                 if (!crc) crc = crc32(xbe.data(), xbe.size());
                 verified = *crc == *e.crc || original_cert_fields(xbe, *crc, *e.crc);
@@ -552,9 +571,10 @@ public:
     }
 
     // What applies to this XBE, as the apply list (a rival group is tried
-    // in order until one applies).  `say` gets the patches off online.
+    // in order until one applies): its XBE patches, or with `trainers` its
+    // trainers.  `say` gets the patches off online.
     template <class Say>
-    std::vector<Enabled> plan(const std::vector<uint8_t>& xbe, bool online, Say&& say) const {
+    std::vector<Enabled> plan(const std::vector<uint8_t>& xbe, bool online, Say&& say, bool trainers = false) const {
         const uint32_t tid = xbe_title_id(xbe);
         std::vector<const PatchEntry*> entries;
         const std::vector<Candidate> cands = candidates(xbe, &entries);
@@ -562,6 +582,7 @@ public:
         const TitleChoices& t = ch_.title(tid);
         std::vector<Enabled> out;
         for (size_t i = 0; i < cands.size(); ++i) {
+            if ((entries[i]->fmt == Format::Etm) != trainers) continue;
             if (d[i].why == Why::Online) say(("[patch] " + short_label(*entries[i]) + " " + kOnlineOff + ": " + cands[i].rel).c_str());
             if (d[i].use == Use::Off) continue;
             Enabled en;

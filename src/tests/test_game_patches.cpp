@@ -1,5 +1,7 @@
-// test_game_patches.cpp — the .JMP parser and applier (src/systems/microsoft/xbox/hle/game_patches.hpp)
-// and the rules of which patches a title gets (game_patch_rules.hpp).
+// test_game_patches.cpp — the .JMP parser and applier (src/systems/microsoft/xbox/hle/game_patches.hpp),
+// the rules of which patches a title gets (game_patch_rules.hpp) and trainers (trainer.hpp).
+#include "cpu/executor.hpp"
+#include "test_executor.hpp"
 #include "systems/microsoft/xbox/hle/game_patches.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_rules.hpp"
@@ -593,6 +595,217 @@ static void test_rules() {
     fs::remove_all(tmp, ec);
 }
 
+// ------------------------------- Trainers ----------------------------------
+
+// A synthetic .etm as the real ones are laid out: header, code at 0x23
+// (the entry), title IDs, option bytes, text table, strings.
+static std::vector<uint8_t> make_etm(const std::vector<uint8_t>& code, const std::vector<std::string>& texts,
+                                     const std::vector<uint32_t>& tids) {
+    std::vector<uint8_t> f(0x23, 0);
+    auto put = [&](size_t at, uint32_t v) { std::memcpy(f.data() + at, &v, 4); };
+    auto add32 = [&](uint32_t v) { f.insert(f.end(), {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)}); };
+    f[4] = 1;
+    put(0x06, 0x23);
+    put(0x16, 0x23);
+    f.insert(f.end(), code.begin(), code.end());
+    put(0x12, uint32_t(f.size()));
+    for (uint32_t t : tids) add32(t);
+    add32(0);
+    put(0x0A, uint32_t(f.size()));
+    f.resize(f.size() + (texts.size() > 2 ? texts.size() - 2 : 0), 0);
+    put(0x0E, uint32_t(f.size()));
+    const size_t table = f.size();
+    f.resize(f.size() + 4 * (texts.size() + 1), 0);
+    for (size_t i = 0; i < texts.size(); ++i) {
+        put(table + 4 * i, uint32_t(f.size()));
+        f.insert(f.end(), texts[i].begin(), texts[i].end());
+        f.push_back(0);
+    }
+    put(0, uint32_t(f.size()));
+    return f;
+}
+
+static void test_trainer_parse() {
+    printf("trainers: .etm header, labels, option bytes, title IDs; bad files\n");
+    const std::vector<uint8_t> code = {0xC3};
+    const std::vector<uint8_t> f = make_etm(code, {"Game +2", "Trainer By Someone", "Inf Lives", "Inf\x01" "Ammo"}, {0x4D530064u, 0x4D530065u});
+    Trainer t;
+    std::string err;
+    CHECK(parse_trainer(f, t, err));
+    CHECK(t.name == "Game +2" && t.credits == "Trainer By Someone");
+    CHECK(t.labels == (std::vector<std::string>{"Inf Lives", "Inf?Ammo"}));
+    CHECK(t.title_ids == (std::vector<uint32_t>{0x4D530064u, 0x4D530065u}) && t.made_for(0x4D530065u) && !t.made_for(1));
+    CHECK(t.entry == 0x23 && t.options == 0x23 + 1 + 12 && t.image == f);
+    // Trailing bytes past the declared length are not the trainer's.
+    std::vector<uint8_t> g = f;
+    g.push_back(0xEE);
+    CHECK(parse_trainer(g, t, err) && t.image == f);
+    // Bad files: each one rejected, none read out of bounds.
+    auto bad = [&](std::vector<uint8_t> b, const char* why) {
+        Trainer u;
+        std::string e;
+        const bool ok = parse_trainer(b, u, e);
+        if (ok || e.empty()) printf("  (bad file accepted: %s)\n", why);
+        CHECK(!ok && !e.empty());
+    };
+    auto set32 = [](std::vector<uint8_t> b, size_t at, uint32_t v) { std::memcpy(b.data() + at, &v, 4); return b; };
+    bad({}, "empty");
+    bad(std::vector<uint8_t>(f.begin(), f.begin() + 0x19), "truncated header");
+    bad(std::vector<uint8_t>(f.begin(), f.end() - 1), "truncated body (length says more)");
+    bad(set32(f, 0, 0x10), "length below the header");
+    bad(set32(f, 4, 2), "version 2");
+    bad(set32(f, 0x0A, uint32_t(f.size())), "options outside");
+    bad(set32(f, 0x0E, uint32_t(f.size()) - 2), "text table at the end");
+    bad(set32(f, 0x12, 0xFFFFFFF0u), "title IDs outside");
+    bad(set32(f, 0x16, 0x10), "entry in the header");
+    bad(set32(f, 0x16, uint32_t(f.size())), "entry outside");
+    {   // A text offset outside, an unterminated string, an unterminated table.
+        uint32_t table;
+        std::memcpy(&table, f.data() + 0x0E, 4);
+        bad(set32(f, table + 4, 0x7FFFFFFF), "text outside");
+        std::vector<uint8_t> u = f;
+        u.back() = 'x';
+        bad(u, "string unterminated");
+        std::vector<uint8_t> v(f.begin(), f.begin() + table + 8);
+        v = set32(v, 0, uint32_t(v.size()));
+        bad(v, "table unterminated");
+    }
+    bad(make_etm(code, {"No IDs"}, {}), "no title ID");
+    bad(make_etm(code, {}, {1}), "no name");
+    {   // More labels than the file has bytes for option bytes.
+        std::vector<uint8_t> h = make_etm(code, {"N", "C", "a", "b"}, {1});
+        bad(set32(h, 0x0A, uint32_t(h.size()) - 1), "option bytes past the end");
+    }
+    // Every truncation of a good file fails cleanly.
+    for (size_t n = 0; n < f.size(); ++n) {
+        Trainer u;
+        std::string e;
+        CHECK(!parse_trainer(f.data(), n, u, e));
+    }
+}
+
+// The blob on the CPU: the stub calls the trainer with EBP = EDX = its
+// address, the trainer patches code that already ran (the JIT must drop
+// its translation), and the title's entry starts with the registers,
+// flags and stack it had.
+static void test_trainer_run() {
+    printf("trainers: the start stub on the CPU; the trainer's patch of translated code takes effect\n");
+    constexpr uint32_t F = 0x3000, MAIN = 0x1000, ENTRY = 0x1100, BLOB = 0x6000, STACK = 0x8'0000;
+    // Trainer: mov [0x5000], edx; mov [0x5004], ebp; cmp byte [ebp+opt], 0; je +7; mov byte [F+1], 2; ret
+    const std::vector<uint8_t> code0 = {0x89, 0x15, 0x00, 0x50, 0x00, 0x00, 0x89, 0x2D, 0x04, 0x50, 0x00, 0x00,
+                                        0x80, 0x7D, 0x00, 0x00, 0x74, 0x07, 0xC6, 0x05, 0x01, 0x30, 0x00, 0x00, 0x02, 0xC3};
+    const std::vector<uint8_t> probe = make_etm(code0, {"T", "C", "Patch F"}, {1});
+    Trainer t;
+    std::string err;
+    CHECK(parse_trainer(probe, t, err));
+    std::vector<uint8_t> code = code0;
+    code[14] = uint8_t(t.options);   // cmp byte [ebp + options], 0
+    CHECK(parse_trainer(make_etm(code, {"T", "C", "Patch F"}, {1}), t, err));
+    for (bool on : {true, false}) {
+        const std::vector<uint8_t> blob = trainer_blob(t, {on}, ENTRY);
+        CHECK(blob.size() == kTrainerStub + t.image.size() && blob[kTrainerStub + t.options] == (on ? 1 : 0));
+        MmioMap mmio;
+        auto stub_read = [](uint32_t, unsigned, void*) -> uint32_t { return 0; };
+        auto stub_write = [](uint32_t, uint32_t, unsigned, void*) {};
+        mmio.add(GUEST_RAM_SIZE, ~0u - GUEST_RAM_SIZE, stub_read, stub_write);
+        auto exec = make_test_executor();
+        CHECK(exec->init(&mmio));
+        const uint8_t f[] = {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3};   // mov eax, 1; ret
+        // call F; mov [0x4000], eax; mov ebx, 0x12345678; mov esi, 0x9ABCDEF0; std; jmp BLOB
+        const uint8_t main_[] = {0xE8, 0xFB, 0x1F, 0x00, 0x00, 0xA3, 0x00, 0x40, 0x00, 0x00, 0xBB, 0x78, 0x56, 0x34, 0x12,
+                                 0xBE, 0xF0, 0xDE, 0xBC, 0x9A, 0xFD, 0xE9, 0xE6, 0x4F, 0x00, 0x00};
+        // ENTRY: pushfd; pop dword [0x400C]; mov [0x4008], ebx; mov [0x4010], esi; mov [0x4014], esp; cld; call F; mov [0x4004], eax; ret
+        const uint8_t entry[] = {0x9C, 0x8F, 0x05, 0x0C, 0x40, 0x00, 0x00, 0x89, 0x1D, 0x08, 0x40, 0x00, 0x00, 0x89, 0x35,
+                                 0x10, 0x40, 0x00, 0x00, 0x89, 0x25, 0x14, 0x40, 0x00, 0x00, 0xFC, 0xE8, 0xE1, 0x1E, 0x00,
+                                 0x00, 0xA3, 0x04, 0x40, 0x00, 0x00, 0xC3};
+        exec->load_guest(F, f, sizeof f);
+        exec->load_guest(MAIN, main_, sizeof main_);
+        exec->load_guest(ENTRY, entry, sizeof entry);
+        exec->load_guest(BLOB, blob.data(), blob.size());
+        exec->ctx.gp[GP_ESP] = STACK;
+        const uint32_t sentinel = 0xFFFFFFFFu;
+        std::memcpy(exec->ram + STACK, &sentinel, 4);
+        exec->ctx.eflags = 0x202;
+        exec->run(MAIN, 100'000);
+        auto rd = [&](uint32_t a) { uint32_t v; std::memcpy(&v, exec->ram + a, 4); return v; };
+        CHECK(rd(0x4000) == 1);                    // F before the trainer
+        CHECK(rd(0x4004) == (on ? 2u : 1u));       // F after it: patched only with the option on
+        CHECK(rd(0x5000) == BLOB + kTrainerStub && rd(0x5004) == BLOB + kTrainerStub);   // EDX = EBP = the trainer
+        CHECK(rd(0x4008) == 0x12345678u && rd(0x4010) == 0x9ABCDEF0u);   // registers kept
+        CHECK((rd(0x400C) & 0x400) != 0);          // DF as the title left it (the stub's cld undone)
+        CHECK(rd(0x4014) == STACK);                // the stack as at the jump
+        exec->destroy();
+    }
+}
+
+// Trainers in the patch directory: matched by title ID, never automatic,
+// one picked for the game gives its blob with the options chosen; off in
+// online play; never an XBE patch.
+static void test_trainer_rules() {
+    printf("trainers: matched by title ID, picked per game, options, online off\n");
+    namespace fs = std::filesystem;
+    using namespace systems::xbox;
+    const uint32_t tid = 0x4D530064u;
+    const fs::path tmp = fs::temp_directory_path() / ("xermu_test_trainers_" + std::to_string(::time(nullptr)) + "_" + std::to_string(rand()));
+    fs::create_directories(tmp / "sources" / "etm");
+    auto write = [&](const char* name, const std::vector<uint8_t>& d) {
+        std::ofstream(tmp / "sources" / "etm" / name, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size()));
+    };
+    write("Game p2.etm", make_etm({0xC3}, {"Game +2", "Trainer By X", "Inf Lives", "Inf Ammo"}, {0x11110001u, tid}));
+    write("Other p1.etm", make_etm({0xC3}, {"Other +1", "Trainer By Y", "Inf Gold"}, {0x22220002u}));
+    write("Broken.etm", std::vector<uint8_t>(10, 0));
+    const std::vector<uint8_t> x = make_xbe(tid);
+    const std::string rel = "sources/etm/Game p2.etm";
+    std::vector<std::string> said;
+    auto say = [&](const char* m) { said.push_back(m); };
+    {
+        const Planner pl(tmp.string());
+        CHECK(pl.db().size() == 2);   // the broken one is no entry
+        const PatchEntry& e = pl.db()[0];
+        CHECK(e.fmt == Format::Etm && e.cat == Category::Cheats && e.game == "Game +2" && e.author == "Trainer By X");
+        CHECK(e.made_for(tid) && e.made_for(0x11110001u) && !e.made_for(0x22220002u));
+        CHECK(e.records == (std::vector<std::string>{"Inf Lives", "Inf Ammo"}) && e.records_default == (std::vector<bool>{true, true}));
+        CHECK(pl.may_apply(tid) && !pl.may_apply(0x33330003u));
+        const std::vector<Candidate> c = pl.candidates(x);
+        CHECK(c.size() == 1 && c[0].rel == rel && c[0].verified);
+        CHECK(pl.plan(x, false, say, true).empty());                 // never automatic
+        CHECK(game_trainer(pl, x, 0x11000, say).empty());
+    }
+    // Picked for the game, one option off.
+    Choices ch;
+    ch.titles[tid].patch[rel] = Override::On;
+    ch.titles[tid].records[rel].disable = {"Inf Ammo"};
+    std::string err;
+    CHECK(save_choices(tmp.string(), ch, err));
+    {
+        const Planner pl(tmp.string());
+        CHECK(pl.plan(x, false, say).empty());                       // not an XBE patch
+        std::vector<uint8_t> y = x;
+        CHECK(apply_list(y, "default.xbe", tmp.string(), pl.plan(y, false, say, true), say) == 0 && y == x);
+        said.clear();
+        const std::vector<uint8_t> blob = game_trainer(pl, x, 0x11000, say);
+        Trainer t;
+        CHECK(parse_trainer(std::vector<uint8_t>(blob.begin() + kTrainerStub, blob.end()), t, err));
+        CHECK(blob.size() == kTrainerStub + t.image.size());
+        CHECK(blob[kTrainerStub + t.options] == 1 && blob[kTrainerStub + t.options + 1] == 0);
+        uint32_t entry;
+        std::memcpy(&entry, blob.data() + 25, 4);
+        CHECK(entry == 0x11000);
+        CHECK(!said.empty() && said.back().find("1 of 2 options on") != std::string::npos);
+        // Another title's XBE gets nothing.
+        CHECK(game_trainer(pl, make_xbe(0x22220002u), 0x11000, say).empty());
+        // Online play: off, and said so.
+        OnlineSession online;
+        online.begin();
+        said.clear();
+        CHECK(game_trainer(pl, x, 0x11000, say).empty());
+        CHECK(!said.empty() && said[0].find(kOnlineOff) != std::string::npos);
+        online.end();
+    }
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+}
+
 int main() {
     test_parse();
     test_apply();
@@ -602,6 +815,9 @@ int main() {
     test_video_modes();
     test_targets();
     test_rules();
+    test_trainer_parse();
+    test_trainer_run();
+    test_trainer_rules();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");
     return 0;
