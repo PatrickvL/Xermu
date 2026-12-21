@@ -55,10 +55,11 @@ static constexpr uint32_t MMIO_COST_PCI_WRITE = IO_STEPS_PER_US * 6 / 100;   // 
 //                    (active - 1) << 4 | (recovery - 1)
 //   0x5C             address setup, 2 bits (setup - 1) at (3 - dn) * 2
 //   0x5E + (1 - ch)  8-bit timing (the other registers), as drive timing
-// dn = channel * 2 + device.  Power-up values as the VIA VT82C586B / AMD-756
-// data sheets give for this block (0xA8 drive timing, 0xFF address setup
-// and 8-bit timing: 720 ns and 1.08 us cycles, slower than ATA PIO mode 0);
-// not checked on an MCPX.  A 32-bit data access is two 16-bit cycles.
+// dn = channel * 2 + device.  Start values as the boot leaves them
+// (xboxkrnl/pci_boot.hpp; a retail 1.6 and a Chihiro read the same): drive
+// timing 0x20 (PIO mode 4, 120 ns), address setup and 8-bit timing 0xFF
+// (4 clocks; 1.08 us task file cycles).  Power-up values not measured.  A
+// 32-bit data access is two 16-bit cycles.
 static constexpr uint32_t IDE_TIMING     = 0x50;
 static constexpr uint32_t IDE_PCI_STEPS  = 88;    // ~120 ns
 static constexpr uint32_t PCI_CLOCK_STEPS = 22;   // 30 ns (33.3 MHz) = 21.99 steps
@@ -75,15 +76,14 @@ inline uint32_t ide_pio_cost(const uint8_t* cfg, int channel, int device, bool d
 // SET FEATURES transfer mode 0x40 | n): its cycle (ATA: 120, 80, 60, 45, 30,
 // 20, 15 ns for modes 0-6, 16.7-133 MB/s), or the controller's UDMA timing
 // for the drive when that is enabled and slower.  The controller's byte is
-// at config 0x50 + 0x10 + (3 - dn) (Linux pata_amd, nVidia parts): 0x03 off
-// (the power-up value), else 0xC0 | v with v from amd_cyc2udma: 2, 1, 0, 4,
+// at config 0x50 + 0x10 + (3 - dn) (Linux pata_amd, nVidia parts): 0x03 off,
+// else 0xC0 | v (the boot: 0xC0, mode 2) with v from amd_cyc2udma: 2, 1, 0, 4,
 // 5, 6, 7 for modes 0-6 (3: a cycle slower than mode 0, taken as 135 ns).
 // Otherwise multiword DMA, timed by the controller's drive timing register
 // (as PIO data, ide_pio_cost) and no faster than the drive's multiword mode
 // (0x20 | n: 480, 150, 120 ns); no DMA mode selected counts as multiword
-// mode 0.  Power-up timing: 600 ns a word (3.3 MB/s).  Not modelled: the
-// drive's own speed (seek, rotation, the DVD's media read rate) and
-// per-command overhead.
+// mode 0.  Not modelled: the drive's own speed (seek, rotation, the DVD's
+// media read rate) and per-command overhead.
 inline uint32_t ide_dma_word_ns(const uint8_t* cfg, int channel, int device, uint8_t xfer_mode) {
     static const uint32_t udma_ns[8]  = { 120, 80, 60, 45, 30, 20, 15, 15 };
     static const uint32_t ctl_udma_ns[8] = { 60, 80, 120, 135, 45, 30, 20, 15 };   // by v

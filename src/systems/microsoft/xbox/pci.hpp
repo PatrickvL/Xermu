@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "xbox_constants.hpp"
+#include "../../../../oxkrnl/include/xboxkrnl/pci_boot.hpp"
 
 namespace systems::inline microsoft::xbox {
 
@@ -211,13 +212,16 @@ struct PciState {
         set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xB1);
         define_bar(0, 9, 0, 4, 0xFF61, 0x10);
         set_irq(0, 9, 0, 14, 1);
-        // PIO timing registers at power-up (io_timing.hpp ide_pio_cost):
-        // drive timing 0xA8 each, address setup 0xFF, 8-bit timing 0xFF.
-        std::memset(config[0][9][0] + 0x58, 0xA8, 4);
-        config[0][9][0][0x5C] = 0xFF;
-        config[0][9][0][0x5E] = config[0][9][0][0x5F] = 0xFF;
-        // Ultra DMA timing per drive (io_timing.hpp ide_dma_word_ns): off.
-        std::memset(config[0][9][0] + 0x60, 0x03, 4);
+        // Timing registers (io_timing.hpp) as the boot leaves them
+        // (xboxkrnl/pci_boot.hpp): primary channel on, PIO mode 4 data
+        // timing and Ultra DMA mode 2 for every drive; address setup and
+        // 8-bit timing at the slowest, 0xFF, which the boot keeps.  Read so
+        // on a retail 1.6 and a Chihiro.
+        uint8_t* ide = config[0][9][0];
+        ide[xboxkrnl::IDE_CONFIG] = xboxkrnl::IDE_CONFIG_PRIMARY;
+        memcpy(ide + xboxkrnl::IDE_DRIVE_TIMING, &xboxkrnl::IDE_DRIVE_TIMING_BOOT, 4);
+        ide[xboxkrnl::IDE_ADDRESS_SETUP] = ide[xboxkrnl::IDE_8BIT_TIMING] = ide[xboxkrnl::IDE_8BIT_TIMING + 1] = 0xFF;
+        memcpy(ide + xboxkrnl::IDE_UDMA_TIMING, &xboxkrnl::IDE_UDMA_TIMING_BOOT, 4);
 
         // --- 0:1e.0: AGP bridge (type 1 header) to bus 1 ---
         set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xB1);
@@ -244,6 +248,8 @@ struct PciState {
         define_bar(1, 0, 0, 0, NV2A_BASE, NV2A_SIZE);                   // registers
         define_bar(1, 0, 0, 1, NV2A_APERTURE_BASE | 8, NV2A_APERTURE_SIZE); // RAM aperture, prefetchable
         set_irq(1, 0, 0, 3, 1);
+        // AGP command as the boot leaves it (xboxkrnl/pci_boot.hpp).
+        memcpy(config[1][0][0] + xboxkrnl::NV2A_AGP_COMMAND, &xboxkrnl::NV2A_AGP_COMMAND_BOOT, 4);
 
         // Command registers as a title finds them: the MCPX, the X-codes
         // and the kernel leave decoding enabled (HLE runs no firmware, so

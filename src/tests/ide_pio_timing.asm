@@ -3,13 +3,13 @@
 ; timing registers give (io_timing.hpp ide_pio_cost; PCI 0:9 config 0x50+).
 ;
 ; Requires --xbox mode.  PM timer (3.375 MHz) ticks over 1000 accesses:
-;   1. data port 0x1F0, power-up drive timing (setup 4, active 11,
-;      recovery 9 PCI clocks + the PCI transaction: 0.84 us):  2780..2950
-;   2. status port 0x1F7, power-up 8-bit timing (4 + 16 + 16: 1.2 us):
+;   1. data port 0x1F0, the boot's drive timing (setup 4, active 3,
+;      recovery 1 PCI clocks + the PCI transaction: 0.36 us):  1190..1290
+;   2. status port 0x1F7, the boot's 8-bit timing (4 + 16 + 16: 1.2 us):
 ;                                                              3980..4150
 ;   3. data port after programming drive 0 for PIO mode 4 as Linux does
 ;      (0x5B = 0x20: active 3, recovery 1; setup 1: 0.27 us):    880..960
-;   4. device 1 selected: its own (power-up) drive timing again: 2780..2950
+;   4. device 1 selected: its own drive timing (setup 4) again: 1190..1290
 ; ===========================================================================
 
 %include "harness.inc"
@@ -56,7 +56,7 @@ start:
     out dx, al
 
     TIME_READS 0x1F0, ax
-    ASSERT_RANGE esi, 2780, 2950
+    ASSERT_RANGE esi, 1190, 1290
 
     TIME_READS 0x1F7, al
     ASSERT_RANGE esi, 3980, 4150
@@ -83,7 +83,7 @@ start:
     mov al, 0xB0            ; device 1
     out dx, al
     TIME_READS 0x1F0, ax
-    ASSERT_RANGE esi, 2780, 2950
+    ASSERT_RANGE esi, 1190, 1290
     mov dx, 0x1F6
     mov al, 0xA0
     out dx, al

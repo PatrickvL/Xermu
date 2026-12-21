@@ -4,6 +4,8 @@
 // space, and returning to firmware.  Real registers only.
 #include "kernel.h"
 
+#include <xboxkrnl/pci_boot.hpp>
+
 namespace {
 
 constexpr USHORT PIC1_CMD = 0x20, PIC1_DATA = 0x21, PIC2_CMD = 0xA0, PIC2_DATA = 0xA1;
@@ -15,6 +17,11 @@ constexpr USHORT PCI_ADDR = 0xCF8, PCI_DATA = 0xCFC;
 constexpr USHORT PIT_COUNT_1MS = 1125;
 
 UCHAR g_mask1 = 0xFB, g_mask2 = 0xFF;   // all masked but the cascade line
+
+void pci_write32(ULONG bus, ULONG dev, ULONG fn, ULONG reg, ULONG v) {
+    outl(PCI_ADDR, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xFC));
+    outl(PCI_DATA, v);
+}
 
 }  // namespace
 
@@ -35,6 +42,9 @@ void xk_hal_init() {
     outb(PIT_CMD, 0x34);
     outb(PIT_CH0, PIT_COUNT_1MS & 0xFF);
     outb(PIT_CH0, PIT_COUNT_1MS >> 8);
+
+    // The NV2A's AGP command as the stock boot programs it (pci_boot.hpp).
+    pci_write32(1, 0, 0, xboxkrnl::NV2A_AGP_COMMAND, xboxkrnl::NV2A_AGP_COMMAND_BOOT);
 }
 
 void xk_pic_unmask(ULONG irq) {
@@ -55,11 +65,6 @@ void xk_pic_eoi(ULONG irq) {
 ULONG xk_pci_read32(ULONG bus, ULONG dev, ULONG fn, ULONG reg) {
     outl(PCI_ADDR, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xFC));
     return inl(PCI_DATA);
-}
-
-static void pci_write32(ULONG bus, ULONG dev, ULONG fn, ULONG reg, ULONG v) {
-    outl(PCI_ADDR, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | (reg & 0xFC));
-    outl(PCI_DATA, v);
 }
 
 void xk_pci_log_devices() {

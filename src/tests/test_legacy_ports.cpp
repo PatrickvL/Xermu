@@ -350,6 +350,10 @@ void test_pci_layout() {
     CHECK((cfg_rd(*p, 0, 30, 0, 0x18) & 0xFFFFFF) == 0x010100);
     CHECK(cfg_rd(*p, 0, 30, 0, 0x58) == 0xFFFFFFFFu && cfg_rd(*p, 0, 30, 0, 0xFC) == 0xFFFFFFFFu);
     CHECK(cfg_rd(*p, 0, 0, 0, 0x84) == 0x03FFFFFFu);          // host bridge: last RAM address
+    // IDE timing and NV2A AGP command as the boot leaves them (both dumps).
+    CHECK(cfg_rd(*p, 0, 9, 0, 0x50) == 0x2 && cfg_rd(*p, 0, 9, 0, 0x58) == 0x20202020u &&
+          cfg_rd(*p, 0, 9, 0, 0x5C) == 0xFFFF00FFu && cfg_rd(*p, 0, 9, 0, 0x60) == 0xC0C0C0C0u);
+    CHECK(cfg_rd(*p, 1, 0, 0, 0x4C) == 0x114u);
     // At 128 MB (a Chihiro's dump): RAM top and the aperture window follow.
     auto q = std::make_unique<PciState>();
     q->init_xbox_devices(128u << 20);

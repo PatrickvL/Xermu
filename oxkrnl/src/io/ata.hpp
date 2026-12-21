@@ -17,4 +17,4 @@ bool AtaReadSectors(ULONG lba, ULONG count, void* buffer);
 bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer);
 bool AtaFlushCache();              // FLUSH CACHE: the drive's write cache to the media
 bool AtaIdentify(USHORT* words);   // IDENTIFY DEVICE, 256 words
-void AtaSelectTransferModes();     // at init: each drive's fastest Ultra DMA mode
+void AtaSelectTransferModes();     // at init: PIO mode 4, Ultra DMA up to mode 2

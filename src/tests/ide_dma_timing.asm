@@ -8,8 +8,8 @@
 ; start to its IRQ bit.  The reads follow each other (LBA 0, 128, 256), so
 ; the drive's mechanics (ide.hpp: half a revolution before the first, the
 ; media's 1.43 ms each) stay below the bus time:
-;   1. no DMA mode selected, power-up drive timing (600 ns a word):
-;      19.7 ms                                              65000..68000
+;   1. no DMA mode selected: multiword DMA mode 0 paces (480 ns a word;
+;      the boot's drive timing, 120 ns, is faster): 15.7 ms  52000..54500
 ;   2. after SET FEATURES Ultra DMA mode 2 (60 ns a word): 1.97 ms
 ;                                                            6400..6900
 ;   3. the controller's UDMA timing for drive 0 (config 0x63) set to mode 0
@@ -46,7 +46,7 @@ start:
 
     xor ebx, ebx
     call read_dma
-    ASSERT_RANGE esi, 65000, 68000
+    ASSERT_RANGE esi, 52000, 54500
 
     ; SET FEATURES, transfer mode: Ultra DMA mode 2.
     mov dx, 0x1F6

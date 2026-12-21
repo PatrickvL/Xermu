@@ -24,6 +24,8 @@
 #include "idex.hpp"
 #include "iop.hpp"
 
+#include <xboxkrnl/pci_boot.hpp>
+
 extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, void* buffer, ULONG length,
                                               BOOLEAN write);
 
@@ -197,19 +199,18 @@ void IdexInitializeChannel()
 	KeInitializeDpc(&channel.FinishDpc, (void*)IdexUnusedDpc, &channel);
 	KeInitializeTimerEx(&channel.Timer, 0 /*NotificationTimer*/);
 	KeInitializeEvent(&g_channel_lock, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, true);
-	// PIO mode 4 timing for both drives in the IDE controller (PCI 0:9.0,
-	// the AMD-756-style timing block at 0x50), as Linux's pata_amd programs
-	// it: data port active 3 / recovery 1 clocks (0x20) in 0x5B (master)
-	// and 0x5A (slave), the primary channel's 8-bit (task file) timing in
-	// 0x5F likewise, address setup 1 clock (field 0) in 0x5C.  At power up
-	// the registers give the slowest timing, which every remaining PIO
-	// access (task file, ATAPI packets, IDENTIFY) would pay.
-	UCHAR data_timing = 0x20;
-	HalReadWritePCISpace(0, 9, 0x5B, &data_timing, 1, true);
-	HalReadWritePCISpace(0, 9, 0x5A, &data_timing, 1, true);
-	HalReadWritePCISpace(0, 9, 0x5F, &data_timing, 1, true);
-	UCHAR setup = 0;   // all four drives' fields (the secondary channel has none)
-	HalReadWritePCISpace(0, 9, 0x5C, &setup, 1, true);
+	// The IDE controller's timing as the stock boot programs it
+	// (xboxkrnl/pci_boot.hpp): the primary channel on, PIO mode 4 data
+	// timing and Ultra DMA mode 2 for every drive; address setup and 8-bit
+	// (task file) timing stay at the slowest.
+	UCHAR config;
+	HalReadWritePCISpace(0, 9, xboxkrnl::IDE_CONFIG, &config, 1, false);
+	config |= xboxkrnl::IDE_CONFIG_PRIMARY;
+	HalReadWritePCISpace(0, 9, xboxkrnl::IDE_CONFIG, &config, 1, true);
+	ULONG timing = xboxkrnl::IDE_DRIVE_TIMING_BOOT;
+	HalReadWritePCISpace(0, 9, xboxkrnl::IDE_DRIVE_TIMING, &timing, 4, true);
+	timing = xboxkrnl::IDE_UDMA_TIMING_BOOT;
+	HalReadWritePCISpace(0, 9, xboxkrnl::IDE_UDMA_TIMING, &timing, 4, true);
 }
 
 bool IdexAcquireChannel()

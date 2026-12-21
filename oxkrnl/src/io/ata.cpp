@@ -15,10 +15,12 @@
 // otherwise; PIO commands poll.  A buffer that is not word aligned or has
 // a page without a physical address falls back to PIO (READ/WRITE SECTORS,
 // a DRQ block per 512-byte sector).  At init each drive on the channel gets
-// its fastest Ultra DMA mode (AtaSelectTransferModes); only the emulated
-// drives have run this so far.
+// the stock boot's transfer modes (AtaSelectTransferModes); only the
+// emulated drives have run this so far.
 #include "ata.hpp"
 #include "idex.hpp"
+
+#include <xboxkrnl/pci_boot.hpp>
 
 namespace {
 
@@ -286,24 +288,17 @@ bool AtaFlushCache()
 
 // ---- Transfer modes ------------------------------------------------------------------
 //
-// As Linux negotiates them (libata, pata_amd for the nForce IDE the MCPX
-// is, 10de:01bc, a UDMA/100 part): IDENTIFY (PACKET) DEVICE, the highest
-// Ultra DMA mode in word 88 (valid with word 53 bit 2) up to mode 5, SET
-// FEATURES 0x03 (transfer mode) 0x40 | n, and the controller's UDMA timing
-// byte for the drive at 0x60 + (3 - drive) in the 0x50 timing block:
-// 0xC0 (enable, UDMA clock) | the cycle code pata_amd's timing_setup
-// computes with clock 3 (UDMA cycle in 15 ns units through its
-// amd_cyc2udma table; mode 5 as one unit).  Which modes the retail kernel
-// selects is not known.
-extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, void* buffer, ULONG length,
-                                             BOOLEAN write);
-
+// As the stock boot sets them (xboxkrnl/pci_boot.hpp): each drive to PIO
+// mode 4 and Ultra DMA mode 2 (SET FEATURES 0x03), the controller's timing
+// for them set in IdexInitializeChannel.  Ultra DMA only where IDENTIFY
+// (PACKET) DEVICE word 88 offers it (valid with word 53 bit 2), at most
+// mode 2; whether the stock kernel checks this is not known.
 namespace {
 
 constexpr UCHAR CMD_IDENTIFY_PACKET = 0xA1;
 constexpr UCHAR CMD_SET_FEATURES    = 0xEF;
 constexpr UCHAR SF_TRANSFER_MODE    = 0x03;
-constexpr UCHAR UDMA_TIMING[6] = { 0xC2, 0xC1, 0xC0, 0xC4, 0xC5, 0xC6 };   // modes 0-5
+constexpr int MAX_UDMA_MODE         = xboxkrnl::ATA_XFER_UDMA2 & 7;
 
 // Select drive `device` (0 master, 1 slave) and wait for it.
 bool SelectDrive(int device)
@@ -319,8 +314,19 @@ bool SelectDrive(int device)
 	return WaitNotBusy();
 }
 
-// The drive's fastest Ultra DMA mode, set; -1 if none (no drive, no word 88,
-// or the drive refused).
+bool SetTransferMode(int device, UCHAR mode)
+{
+	if (!SelectDrive(device)) {
+		return false;
+	}
+	outb(REG_FEATURES, SF_TRANSFER_MODE);
+	outb(REG_SECTCOUNT, mode);
+	outb(REG_COMMAND, CMD_SET_FEATURES);
+	return WaitNotBusy() && !(inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF));
+}
+
+// PIO mode 4 and the drive's Ultra DMA mode up to 2, set; that mode, or -1
+// if none (no drive, no word 88, or the drive refused).
 int SelectUdma(int device, UCHAR identify)
 {
 	USHORT w[256];
@@ -332,25 +338,15 @@ int SelectUdma(int device, UCHAR identify)
 		return -1;
 	}
 	insw(REG_DATA, w, 256);
+	SetTransferMode(device, xboxkrnl::ATA_XFER_PIO4);
 	if (!(w[53] & 0x0004) || !(w[88] & 0x003F)) {
 		return -1;
 	}
-	int mode = 5;
+	int mode = MAX_UDMA_MODE;
 	while (!(w[88] & (1u << mode))) {
 		--mode;
 	}
-	if (!SelectDrive(device)) {
-		return -1;
-	}
-	outb(REG_FEATURES, SF_TRANSFER_MODE);
-	outb(REG_SECTCOUNT, (UCHAR)(0x40 | mode));
-	outb(REG_COMMAND, CMD_SET_FEATURES);
-	if (!WaitNotBusy() || (inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF))) {
-		return -1;
-	}
-	UCHAR timing = UDMA_TIMING[mode];
-	HalReadWritePCISpace(0, 9, 0x60 + (3 - device), &timing, 1, true);
-	return mode;
+	return SetTransferMode(device, (UCHAR)(0x40 | mode)) ? mode : -1;
 }
 
 }  // namespace
