@@ -690,6 +690,10 @@ static void test_trainer_parse() {
 // flags and stack it had.
 static void test_trainer_run() {
     printf("trainers: the start stub on the CPU; the trainer's patch of translated code takes effect\n");
+#if !defined(__x86_64__) && !defined(_M_X64)
+    // Runs guest code; hosts without the x86-64 backend (doc/design/arm64-host.md) cannot.
+    printf("  [skip] no CPU backend on this host\n");
+#else
     constexpr uint32_t F = 0x3000, MAIN = 0x1000, ENTRY = 0x1100, BLOB = 0x6000, STACK = 0x8'0000;
     // Trainer: mov [0x5000], edx; mov [0x5004], ebp; cmp byte [ebp+opt], 0; je +7; mov byte [F+1], 2; ret
     const std::vector<uint8_t> code0 = {0x89, 0x15, 0x00, 0x50, 0x00, 0x00, 0x89, 0x2D, 0x04, 0x50, 0x00, 0x00,
@@ -736,6 +740,7 @@ static void test_trainer_run() {
         CHECK(rd(0x4014) == STACK);                // the stack as at the jump
         exec->destroy();
     }
+#endif
 }
 
 // Trainers in the patch directory: matched by title ID, never automatic,
