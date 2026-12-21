@@ -61,6 +61,7 @@ layout(location = 7) flat in uint v_draw_idx;
 layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
+layout(location = 10, component = 2) in vec2 v_org;   // the colour origin's full channels (vertex shader)
 layout(location = 11) noperspective in float v_zn;
 layout(location = 12) flat in float v_wslope;   // polygon offset slope of the triangle (vertex shader), -1: none
 layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
@@ -1761,8 +1762,12 @@ void main() {
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (g_d0[DS_PRIMITIVE] <= 4u) front_facing = true;   // points and lines
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
-    regs[4] = q8c(back_colors ? v_bcolor0 : v_color0);
-    regs[5] = q8c(back_colors ? v_bcolor1 : v_color1);
+    // The second vertex's channels of 255: one step high (v_org).
+    uint org = v_org.y > 0.0 ? uint(round(v_org.x / v_org.y)) >> (back_colors ? 8u : 0u) : 0u;
+    vec4 org0 = vec4(uvec4(org, org >> 1u, org >> 2u, org >> 3u) & 1u) / 255.0;
+    vec4 org1 = vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u) / 255.0;
+    regs[4] = q8c((back_colors ? v_bcolor0 : v_color0) + org0);
+    regs[5] = q8c((back_colors ? v_bcolor1 : v_color1) + org1);
     uint prim = g_d0[DS_PRIMITIVE];
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).

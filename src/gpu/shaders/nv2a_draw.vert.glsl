@@ -38,6 +38,10 @@ layout(location = 7) flat out uint v_draw_idx;
 layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
+// A triangle's second vertex: the colour channels of it that are 255
+// (bits 0-3 D0, 4-7 D1, 8-11 B0, 12-15 B1, rgba) times its weight, and its
+// weight (1 at that vertex, 0 at the others); the fragment shader divides.
+layout(location = 10, component = 2) out vec2 v_org;
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
 layout(location = 12) flat out float v_wslope;   // polygon offset slope of the triangle (w_offset_slope, zslope), -1: none
 // Exact depth (see main): the triangle's reference z, floored, in zeta
@@ -759,6 +763,20 @@ void main() {
         bool two_side = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u;
         if (two_side && g_fill_back) { v_color0 = v_bcolor0; v_color1 = v_bcolor1; }
         v_bcolor0 = v_color0; v_bcolor1 = v_color1;
+    }
+    // The rasteriser's colour origin (inferred, Alpha_func): a triangle's
+    // colours are interpolated from its second vertex with the gradients of
+    // the 8-bit values; a channel of 255 (FF) there reads as 256, so the
+    // whole triangle is one step high in it (AlphaRampOrder_X*), while 129
+    // adds nothing visible (AlphaFunc*_Enabled's 0.495 - 0.505 rectangle).
+    // Triangles in Xermu's list order; flat shading interpolates nothing.
+    v_org = vec2(0.0, line || point ? 1.0 : 0.0);
+    if (tri && !flat_shade && k == 1u) {
+        vec4 c[4] = vec4[4](v_color0, v_color1, v_bcolor0, v_bcolor1);
+        uint bits = 0u;
+        [[unroll]] for (int r = 0; r < 4; r++)
+            [[unroll]] for (int ch = 0; ch < 4; ch++) bits |= (c[r][ch] >= 254.5 / 255.0 ? 1u : 0u) << (r * 4 + ch);
+        v_org = vec2(float(bits), 1.0);
     }
     // Vertex programs: oFog.x, except that the RADIAL fog generator gives
     // a huge distance (FogGen_VS-*-radial: fully fogged in every mode).
