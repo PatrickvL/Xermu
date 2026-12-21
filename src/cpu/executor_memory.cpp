@@ -521,6 +521,10 @@ void Executor::protect_views_pages(uint32_t first, uint32_t count, int mode, uin
 }
 
 void Executor::lift_view_locked(uint32_t n, uint64_t host) {
+    // A GPU write guard keeps every view of the page without access until
+    // the GPU's write lands (protect_views leaves it so): the store, run
+    // again, waits for it in gpu_guard_fault.
+    if (ram_gpu_guard_[n].load(std::memory_order_acquire)) { protect_views(uint32_t(n) << 12, true); return; }
     // The views of page n that for_each_view protects one call each, and
     // the one whose page `host` is in.
     const platform::AliasedWindow& w = fastmem_window;

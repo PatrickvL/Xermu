@@ -999,7 +999,8 @@ struct Executor {
     // A store to `host` in watched page n: that view writable, the others
     // read-only until a store through them (or the next protection change),
     // noted in ram_ro_views_ (RO_PARTIAL: lifted so).  A host address in no
-    // view of the page (another mapping, or unknown): every view, as before.
+    // view of the page (another mapping, or unknown), or a page the GPU
+    // write guards: every view, as before (a guarded one keeps no access).
     void lift_view_locked(uint32_t n, uint64_t host);
     static constexpr uint16_t RO_PARTIAL = 0x8000;
     static_assert(VIEW_PHYS < 15, "view bits below RO_PARTIAL");

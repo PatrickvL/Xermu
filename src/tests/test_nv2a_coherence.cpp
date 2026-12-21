@@ -546,6 +546,33 @@ void test_gpu_pending_guards() {
     check(exec->gpu_guards_.load() == 0 && exec->gpu_pending_faults.load() == 2, "no guard left; two pending faults");
 }
 
+// A store that lifts a RAM watch on a page a GPU write guard took meanwhile
+// (the flush before the store ran a kick that writes the page): the lift
+// leaves the guard, so the store waits for the GPU's write and lands after it.
+void test_watch_lift_keeps_guard() {
+    std::printf("Executor: a watch lifted on a guarded page keeps the guard\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct Gpu {
+        std::atomic<int> waits{0};
+        static void wait(void* u, uint64_t) { static_cast<Gpu*>(u)->waits.fetch_add(1); }
+    } gpu;
+    exec->gpu_guard_wait = &Gpu::wait;
+    exec->gpu_guard_user = &gpu;
+    constexpr uint32_t pa = 0x700000u;
+    exec->watch_ram_writes(pa, 16);
+    std::vector<uint8_t> bits((exec->ram_size >> 12) / 8 + 1, 0);
+    bits[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7));
+    check(exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, 9), "guarded");
+    check(exec->ram_watch_written(pa, nullptr, false, uint64_t(uintptr_t(exec->phys + pa))), "the store lifts the watch");
+    check(exec->gpu_write_guarded(pa), "the guard stays");
+    std::memcpy(exec->phys + pa, "\x88\x88\x88\x88", 4);
+    check(gpu.waits == 1, "the store waits for the GPU first");
+}
+
 int main() {
     test_watch_sources();
     test_executor_flush();
@@ -554,6 +581,7 @@ int main() {
     test_gpu_write_guards_paged();
     test_gpu_owned_guards();
     test_gpu_pending_guards();
+    test_watch_lift_keeps_guard();
     test_gpu_read_serials();
     test_ram_copy_changed();
     test_write_back_changed();
