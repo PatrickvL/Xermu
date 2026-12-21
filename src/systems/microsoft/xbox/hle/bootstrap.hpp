@@ -803,13 +803,15 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
 // from: `bios_kernel` the real BIOS's kernel build, `xdk` the title's, `own`
 // the kernel's own build (0: unknown).  A relaunch keeps the first image's.
 template <typename Say>
-BoardChoice choose_board(const BootConfig& cfg, uint16_t bios_kernel, uint16_t xdk, uint16_t own, Say&& say) {
+BoardChoice choose_board(const BootConfig& cfg, uint16_t bios_kernel, uint16_t xdk, uint16_t own, Say&& say,
+                         uint8_t boot_rom = 0) {
     if (cfg.board_carried) return cfg.options.board;
-    const BoardChoice c = resolve_board(cfg.board, bios_kernel, xdk, own);
+    const BoardChoice c = resolve_board(cfg.board, bios_kernel, xdk, own, boot_rom);
     char from[64] = "no hint";
     switch (c.source) {
     case BoardSource::Manual: snprintf(from, sizeof from, "set"); break;
     case BoardSource::Bios: snprintf(from, sizeof from, "BIOS kernel %u", bios_kernel); break;
+    case BoardSource::BootRom: snprintf(from, sizeof from, "MCPX %s boot ROM", boot_rom == 10 ? "1.0" : "1.1"); break;
     case BoardSource::Title: snprintf(from, sizeof from, "title XDK %u -> kernel %u", xdk, c.kernel_build); break;
     case BoardSource::Kernel: snprintf(from, sizeof from, "kernel %u", own); break;
     case BoardSource::Default: break;
@@ -1479,10 +1481,17 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     // XERMU_CYCLE_TIME=0 turns it off.
     XboxOptions options = cfg.options;
     options.cycle_time = true;
-    {   // A known BIOS fixes the board by its kernel build.
+    {   // A known BIOS fixes the board by its kernel build, a known MCPX ROM by its generation.
         const std::vector<uint8_t> bios = read_file_to_vec(cfg.bios_path);
         const KnownImage* k = bios.empty() ? nullptr : known_image(bios.data(), bios.size());
-        options.board = choose_board(cfg, k ? k->kernel_build : 0, 0, 0, say);
+        uint8_t boot_rom = 0;
+        if (!cfg.mcpx_path.empty()) {
+            const std::vector<uint8_t> rom = read_file_to_vec(cfg.mcpx_path);
+            const KnownImage* m = rom.empty() ? nullptr : known_image(rom.data(), rom.size());
+            if (m && m->kind == KnownKind::mcpx10_rom) boot_rom = 10;
+            if (m && m->kind == KnownKind::mcpx11_rom) boot_rom = 11;
+        }
+        options.board = choose_board(cfg, k ? k->kernel_build : 0, 0, 0, say, boot_rom);
     }
     sys.hw = xbox_setup(*sys.exec, options);
     // PRAMIN as the hardware maps it (the last MB of RAM, top down), as for

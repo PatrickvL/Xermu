@@ -44,7 +44,6 @@ struct BoardProfile {
     const char* missing;        // what Xermu lacks for it; nullptr: nothing
 };
 
-inline constexpr const char* MISSING_HUB = "the internal USB hub of a 1.0 board is not modelled";
 inline constexpr const char* MISSING_FOCUS =
     "the HLE kernel and oxkrnl do not program the Focus encoder, and its output filter is not decoded";
 inline constexpr const char* MISSING_XCALIBUR =
@@ -52,7 +51,7 @@ inline constexpr const char* MISSING_XCALIBUR =
 
 inline constexpr BoardProfile BOARD_PROFILES[] = {
     {Board::R1_0, "1.0", 0xB2, "P01", VideoEncoder::Conexant, 0xA3, true, 10, 3944, 4627,
-     BOARD_MCPX | BOARD_SMC | BOARD_GPU, MISSING_HUB},
+     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
     {Board::R1_1, "1.1", 0xD4, "P05", VideoEncoder::Conexant, 0xA3, false, 11, 4817, 4972,
      BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
     {Board::R1_2, "1.2", 0xD4, "P11", VideoEncoder::Conexant, 0xA3, false, 11, 5101, 5713,
@@ -129,7 +128,7 @@ inline uint16_t xbe_kernel_build(const uint8_t* d, size_t n) {
 }
 
 // Where Auto's board comes from (BoardChoice::source).
-enum class BoardSource : uint8_t { Manual, Bios, Title, Kernel, Default };
+enum class BoardSource : uint8_t { Manual, Bios, BootRom, Title, Kernel, Default };
 
 struct BoardChoice {
     Board board = DEFAULT_BOARD;
@@ -142,10 +141,13 @@ struct BoardChoice {
 // board; the real BIOS's kernel build (`bios_kernel`); under the HLE kernel
 // or oxkrnl the title's XDK (`xdk`: its XBOXKRNL library build), which also
 // sets the kernel version they report; the kernel's own build (`own_kernel`);
-// the default.  Auto skips boards Xermu supports only in part: under a
-// real BIOS only the 1.0 (no hub model: a 1.1); under the HLE kernel or
-// oxkrnl also the Focus and Xcalibur boards (their encoders: a 1.3).
-constexpr BoardChoice resolve_board(Board setting, uint16_t bios_kernel, uint16_t xdk, uint16_t own_kernel) {
+// the default.  A known MCPX boot ROM (`boot_rom`: 10 or 11, 0 none) then
+// holds Auto to the boards of its generation: the 1.0 ROM a 1.0 board, the
+// 1.1 ROM a later one.  Under the HLE kernel or oxkrnl Auto skips the boards
+// Xermu supports only in part, the Focus and Xcalibur boards (their
+// encoders: a 1.3).
+constexpr BoardChoice resolve_board(Board setting, uint16_t bios_kernel, uint16_t xdk, uint16_t own_kernel,
+                                    uint8_t boot_rom = 0) {
     BoardChoice c;
     if (setting != Board::Auto) {
         c.board = c.wanted = setting;
@@ -165,9 +167,12 @@ constexpr BoardChoice resolve_board(Board setting, uint16_t bios_kernel, uint16_
     } else {
         c.wanted = DEFAULT_BOARD;
     }
+    if (boot_rom && board_profile(c.wanted).boot_rom != boot_rom) {
+        c.wanted = boot_rom == 10 ? Board::R1_0 : Board::R1_1;
+        c.source = BoardSource::BootRom;
+    }
     c.board = c.wanted;
-    if (c.board == Board::R1_0) c.board = Board::R1_1;
-    else if (!bios_kernel && board_profile(c.board).encoder != VideoEncoder::Conexant) c.board = Board::R1_3;
+    if (!bios_kernel && board_profile(c.board).encoder != VideoEncoder::Conexant) c.board = Board::R1_3;
     return c;
 }
 

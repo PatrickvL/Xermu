@@ -139,9 +139,9 @@ struct PciState {
         // Revision: the board's (board_profiles.hpp, set by xbox_apply_board);
         // 0xD4, the MCPX of boards 1.1-1.4, until then.  The kernel derives
         // XboxHardwareInfo's hub flag from it (set up to 0xB3, the 1.0's
-        // 0xB2).  Boards after 1.0 have no internal USB hub, as the
-        // controllers attach here (directly at root ports); the 1.0's hub is
-        // not modelled yet.
+        // 0xB2): the 1.0's controllers are behind its internal USB hub
+        // (XboxHardware::internal_hub), the later boards' at USB0's root
+        // ports.
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xD4);
         config[0][1][0][pci_cfg::HEADER_TYPE] = 0x80;
         define_bar(0, 1, 0, 0, 0x8001, 0x100);           // ACPI block, I/O 0x8000

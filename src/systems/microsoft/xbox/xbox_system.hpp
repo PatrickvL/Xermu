@@ -248,6 +248,9 @@ struct XboxHardware {
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
     std::unique_ptr<XboxController> controllers[XBOX_PAD_PORTS];
+    // The 1.0 board's internal hub on USB0 root port 1, the controllers
+    // behind it (xbox_apply_board); null on the other boards.
+    std::unique_ptr<device::usb::Tusb2046Hub> internal_hub;
     Ac97State   ac97;
     SurroundTap surround;   // host 5.1 output from the GP's rings (presentation only)
     FlashState  flash;
@@ -421,18 +424,25 @@ inline void nvnet_irq_callback(void* user, bool level) {
     else       pic->lower_irq(NVNET_IRQ);
 }
 
-// Plug in (or pull) the controller of port `port` (0-3).  Controller ports
-// 1-4 are USB0 root ports 3, 4, 1 and 2, as wired on the motherboard.
+// Controller port `port`'s USB port (0-3): controller ports 1-4 are
+// USB0 root ports 3, 4, 1 and 2 as wired on the motherboard, on a 1.0 board
+// those of its internal hub (xboxdevwiki "USB").
+inline void xbox_pad_plug(XboxHardware* hw, int port, device::usb::UsbDevice* d) {
+    static constexpr uint32_t kUsbPort[XBOX_PAD_PORTS] = {2, 3, 0, 1};
+    if (hw->internal_hub) hw->internal_hub->attach(int(kUsbPort[port]), d);
+    else hw->usb0.attach(kUsbPort[port], d);
+}
+
+// Plug in (or pull) the controller of port `port` (0-3).
 inline void xbox_pad_set_connected(XboxHardware* hw, int port, bool connected) {
-    static constexpr uint32_t kRootPort[XBOX_PAD_PORTS] = {2, 3, 0, 1};
     if (port < 0 || port >= XBOX_PAD_PORTS) return;
     hw->pads[port].connected = connected;
     if (connected == (hw->controllers[port] != nullptr)) return;
     if (connected) {
         hw->controllers[port] = std::make_unique<XboxController>(&hw->pads[port]);
-        hw->usb0.attach(kRootPort[port], &hw->controllers[port]->hub);
+        xbox_pad_plug(hw, port, &hw->controllers[port]->hub);
     } else {
-        hw->usb0.attach(kRootPort[port], nullptr);
+        xbox_pad_plug(hw, port, nullptr);
         hw->controllers[port].reset();
     }
 }
@@ -577,7 +587,7 @@ inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
 
 // The board's values in the devices that show them: the MCPX revision in
 // PCI 0:1.0, the NV2A revision in PMC_BOOT_0 (and its BOOT_42 mirror), the
-// SMC's PIC version string.  Once, at setup.
+// SMC's PIC version string, the 1.0's internal USB hub.  Once, at setup.
 inline void xbox_apply_board(XboxHardware* hw, Board board) {
     const BoardProfile& b = board_profile(board);
     hw->pci.config[0][1][0][pci_cfg::REVISION] = b.mcpx_revision;
@@ -585,6 +595,12 @@ inline void xbox_apply_board(XboxHardware* hw, Board board) {
     hw->nv2a.pmc_regs[pmc::BOOT_0 / 4] = boot_0;
     hw->nv2a.pmc_regs[pmc::BOOT_42 / 4] = boot_0;
     hw->smbus.smc.version = b.smc_version;
+    if (b.internal_usb_hub != (hw->internal_hub != nullptr)) {   // (controllers plugged in move along)
+        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (hw->controllers[p]) xbox_pad_plug(hw, p, nullptr);
+        hw->internal_hub.reset(b.internal_usb_hub ? new device::usb::Tusb2046Hub : nullptr);
+        hw->usb0.attach(0, hw->internal_hub.get());
+        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (hw->controllers[p]) xbox_pad_plug(hw, p, &hw->controllers[p]->hub);
+    }
 }
 
 inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {

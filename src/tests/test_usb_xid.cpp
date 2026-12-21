@@ -340,6 +340,55 @@ static void bus_time() {
     w(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER);
 }
 
+// A hub behind a hub (the 1.0 board: its internal TUSB2046 hub on root port
+// 1, the controller's own hub on the TUSB2046's port 3, the pad behind
+// that): each tier enumerates at address 0 once the port above it is reset.
+static void two_tiers() {
+    XboxPadInput pad;
+    pad.connected = true;
+    XboxController ctrl(&pad);
+    device::usb::Tusb2046Hub board_hub;
+    board_hub.attach(2, &ctrl.hub);                            // controller port 1 = hub port 3
+    hc.attach(0, &board_hub);
+    set_reg(chip::ohci::RH_PORT_STATUS0, 0x10);                // SetPortReset
+    CHECK(reg(chip::ohci::RH_PORT_STATUS0) & chip::ohci::PS_PES);
+    set_reg(chip::ohci::HCCA, HCCA);
+    set_reg(chip::ohci::CONTROL, chip::ohci::CTRL_HCFS_OPER | chip::ohci::CTRL_CLE);
+    uint32_t got = 0;
+    // Configure the hub at address 0 as `addr`; check its IDs and ports.
+    auto hub = [&](uint8_t addr, uint8_t vid_lo, uint8_t pid_lo, uint8_t ports) {
+        CHECK(get_descriptor(0, device::usb::DT_DEVICE, 18, &got) == 0);
+        CHECK(got == 18 && ram[BUF + 8 + 4] == 0x09 && ram[BUF + 8 + 8] == vid_lo && ram[BUF + 8 + 10] == pid_lo);
+        const uint8_t a[8] = {0x00, device::usb::SET_ADDRESS, addr, 0, 0, 0, 0, 0};
+        CHECK(control(0, a) == 0);
+        const uint8_t c[8] = {0x00, device::usb::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0};
+        CHECK(control(addr, c) == 0);
+        const uint8_t d[8] = {0xA0, device::usb::GET_DESCRIPTOR, 0, device::usb::DT_HUB, 0, 0, 8, 0};
+        CHECK(control(addr, d, &got) == 0 && ram[BUF + 8 + 2] == ports);
+    };
+    // Power and reset port `port` of the hub at `addr`: enabled.
+    auto port_on = [&](uint8_t addr, uint8_t port) {
+        const uint8_t pw[8] = {0x23, device::usb::SET_FEATURE, device::usb::Hub::F_PORT_POWER, 0, port, 0, 0, 0};
+        CHECK(control(addr, pw) == 0);
+        const uint8_t rs[8] = {0x23, device::usb::SET_FEATURE, device::usb::Hub::F_PORT_RESET, 0, port, 0, 0, 0};
+        CHECK(control(addr, rs) == 0);
+        const uint8_t st[8] = {0xA3, device::usb::GET_STATUS, 0, 0, port, 0, 4, 0};
+        CHECK(control(addr, st, &got) == 0 && (ram[BUF + 8] & device::usb::Hub::PS_ENABLE));
+    };
+    hub(3, 0x51, 0x46, 4);                                     // 0451:2046, 4 ports
+    port_on(3, 3);
+    hub(4, 0x5E, 0x88, 3);                                     // 045E:0288, 3 ports
+    port_on(4, 1);
+    CHECK(get_descriptor(0, device::usb::DT_DEVICE, 18, &got) == 0);
+    CHECK(ram[BUF + 8 + 8] == 0x5E && ram[BUF + 8 + 10] == 0x02);   // the pad, 045E:0202
+    const uint8_t a[8] = {0x00, device::usb::SET_ADDRESS, 5, 0, 0, 0, 0, 0};
+    CHECK(control(0, a) == 0);
+    pad.buttons = XPAD_START;
+    const uint8_t r[8] = {0xA1, 0x01, 0x00, 0x01, 0, 0, 20, 0};   // HID GET_REPORT (input)
+    CHECK(control(5, r, &got) == 0 && got == 20 && ram[BUF + 8 + 2] == 0x10);
+    hc.attach(0, nullptr);
+}
+
 int main() {
     hc.init(4);
     hc.mem = {ram.data(), (uint32_t)ram.size()};
@@ -516,6 +565,7 @@ int main() {
     hc.attach(2, nullptr);
     CHECK((reg(chip::ohci::RH_PORT_STATUS0 + 8) & (chip::ohci::PS_CCS | chip::ohci::PS_PES | chip::ohci::PS_CSC)) == chip::ohci::PS_CSC);
 
+    two_tiers();
     frame_timing();
     bus_time();
 

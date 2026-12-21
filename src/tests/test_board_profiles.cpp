@@ -49,9 +49,9 @@ int main() {
     CHECK(board_of_kernel(5838) == Board::R1_6);
 
     // Auto under the HLE kernel / oxkrnl: the title's era, sets the kernel
-    // version; 1.0 -> 1.1 (hub), Focus / Xcalibur boards -> 1.3.
+    // version; Focus / Xcalibur boards -> 1.3.
     BoardChoice c = resolve_board(Board::Auto, 0, 4361, 5838);
-    CHECK(c.board == Board::R1_1 && c.wanted == Board::R1_0 && c.kernel_build == 4036 && c.source == BoardSource::Title);
+    CHECK(c.board == Board::R1_0 && c.wanted == Board::R1_0 && c.kernel_build == 4036 && c.source == BoardSource::Title);
     c = resolve_board(Board::Auto, 0, 4831, 5838);
     CHECK(c.board == Board::R1_1 && c.wanted == Board::R1_1 && c.kernel_build == 4817);
     c = resolve_board(Board::Auto, 0, 5558, 5838);
@@ -62,11 +62,18 @@ int main() {
     CHECK(c.board == Board::R1_3 && c.kernel_build == 0 && c.source == BoardSource::Kernel);
     c = resolve_board(Board::Auto, 0, 0, 0);
     CHECK(c.board == DEFAULT_BOARD && c.source == BoardSource::Default);
-    // Under a real BIOS: faithful, but for the 1.0's hub; the XDK does not count.
+    // Under a real BIOS: faithful; the XDK does not count.
     c = resolve_board(Board::Auto, 5838, 4627, 0);
     CHECK(c.board == Board::R1_6 && c.kernel_build == 0 && c.source == BoardSource::Bios);
     c = resolve_board(Board::Auto, 4034, 0, 0);
-    CHECK(c.board == Board::R1_1 && c.wanted == Board::R1_0);
+    CHECK(c.board == Board::R1_0 && c.wanted == Board::R1_0);
+    // A known MCPX ROM holds Auto to its generation (an unknown BIOS: the default 1.1).
+    c = resolve_board(Board::Auto, 0, 0, 0, 10);
+    CHECK(c.board == Board::R1_0 && c.source == BoardSource::BootRom);
+    c = resolve_board(Board::Auto, 3944, 0, 0, 11);
+    CHECK(c.board == Board::R1_1 && c.source == BoardSource::BootRom);
+    c = resolve_board(Board::Auto, 3944, 0, 0, 10);
+    CHECK(c.board == Board::R1_0 && c.source == BoardSource::Bios);
     // A manual board stays as set.
     c = resolve_board(Board::R1_0, 5838, 5849, 5838);
     CHECK(c.board == Board::R1_0 && c.source == BoardSource::Manual && c.kernel_build == 0);

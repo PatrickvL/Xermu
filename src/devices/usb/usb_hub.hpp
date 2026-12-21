@@ -8,16 +8,20 @@
 namespace device::usb {
 
 // ================================ Hub ======================================
-// The controller's internal hub: a full-speed, bus-powered 3-port hub with
-// ganged power switching; the status-change endpoint (1 IN) reports a
-// bitmap (bit 0 hub, bit n port n) and NAKs while nothing changed.
+// A full-speed, bus-powered hub of up to 4 ports with ganged power
+// switching; the status-change endpoint (1 IN) reports a bitmap (bit 0 hub,
+// bit n port n) and NAKs while nothing changed.  As built: the controller's
+// internal 3-port hub (045E:0288).  Hubs nest (find(), frame(), reset()
+// reach the devices behind a hub behind a hub).
 
 struct Hub : UsbDevice {
-    static constexpr int kPorts = 3;
+    static constexpr int kMaxPorts = 4;
     struct Port {
         UsbDevice* dev = nullptr;
         uint16_t status = 0, change = 0;
-    } ports[kPorts];
+    } ports[kMaxPorts];
+    int nports = 3;
+    const uint8_t* device_desc = kDevice;   // 18 bytes
 
     // wPortStatus / wPortChange bits
     static constexpr uint16_t PS_CONNECTION = 0x0001, PS_ENABLE = 0x0002, PS_SUSPEND = 0x0004,
@@ -59,25 +63,25 @@ struct Hub : UsbDevice {
     UsbDevice* find(uint8_t addr) override {
         if (addr == address) return this;
         if (!configuration) return nullptr;
-        for (Port& p : ports)
-            if (p.dev && (p.status & PS_ENABLE))
-                if (UsbDevice* d = p.dev->find(addr)) return d;
+        for (int i = 0; i < nports; ++i)
+            if (ports[i].dev && (ports[i].status & PS_ENABLE))
+                if (UsbDevice* d = ports[i].dev->find(addr)) return d;
         return nullptr;
     }
     void frame() override {
-        for (Port& p : ports) if (p.dev && (p.status & PS_ENABLE)) p.dev->frame();
+        for (int i = 0; i < nports; ++i) if (ports[i].dev && (ports[i].status & PS_ENABLE)) ports[i].dev->frame();
     }
 
 protected:
     int descriptor(uint8_t type, uint8_t, uint8_t* data, int max) override {
-        if (type == usb::DT_DEVICE) return usb_put(data, max, kDevice, sizeof(kDevice));
+        if (type == usb::DT_DEVICE) return usb_put(data, max, device_desc, sizeof(kDevice));
         if (type == usb::DT_CONFIG) return usb_put(data, max, kConfig, sizeof(kConfig));
         return -1;
     }
     int hub_descriptor(uint8_t* data, int max) const {
-        // 3 ports; ganged power switching, global over-current; power on to
-        // good 50 ms; no removable-device bits set; port power mask.
-        const uint8_t d[9] = {9, usb::DT_HUB, kPorts, 0x00, 0x00, 25, 50, 0x00, 0xFF};
+        // The ports; ganged power switching, global over-current; power on
+        // to good 50 ms; no removable-device bits set; port power mask.
+        const uint8_t d[9] = {9, usb::DT_HUB, uint8_t(nports), 0x00, 0x00, 25, 50, 0x00, 0xFF};
         return usb_put(data, max, d, sizeof(d));
     }
     int control(const uint8_t s[8], uint8_t* data, int len) override {
@@ -93,7 +97,7 @@ protected:
             if (req == usb::CLEAR_FEATURE || req == usb::SET_FEATURE) return 0;
             return -1;
         }
-        if (recip != usb::RECIP_OTHER || index < 1 || index > kPorts) return -1;
+        if (recip != usb::RECIP_OTHER || index < 1 || index > nports) return -1;
         Port& p = ports[index - 1];
         switch (req) {
         case usb::GET_STATUS: {
@@ -149,11 +153,30 @@ protected:
         len = 0;
         if (ep != 1 || !configuration) return UsbStatus::stall;
         uint8_t bits = 0;
-        for (int i = 0; i < kPorts; ++i) if (ports[i].change) bits |= (uint8_t)(1u << (i + 1));
+        for (int i = 0; i < nports; ++i) if (ports[i].change) bits |= (uint8_t)(1u << (i + 1));
         if (!bits) return UsbStatus::nak;
         if (max >= 1) { buf[0] = bits; len = 1; }
         return UsbStatus::ack;
     }
+};
+
+// The 1.0 board's internal hub (its USB daughterboard, part U2: a TI
+// TUSB2046B, xboxdevwiki "Motherboard"), on USB0 root port 1 (xboxdevwiki
+// "USB").  4 ports; without its optional EEPROM it enumerates as TI's
+// general-purpose hub, 0451:2046 (TUSB2046B datasheet SLLS413L, usb.ids).
+// Not measured on a console, taken from the controller's hub: bcdDevice,
+// whether an EEPROM sets another VID / PID, bus or self power and ganged or
+// per-port switching (BUSPWR, GANGED pins), the power-on-to-good time and
+// the status endpoint's interval.  The chip's speed-detect erratum
+// (xboxdevwiki "Motherboard") is not modelled.
+struct Tusb2046Hub : Hub {
+    static constexpr uint8_t kDevice2046[18] = {
+        18, usb::DT_DEVICE, 0x10, 0x01,   // USB 1.1
+        0x09, 0x00, 0x00, 0x08,           // hub class; EP0 8 bytes
+        0x51, 0x04, 0x46, 0x20,           // 0451:2046
+        0x00, 0x01, 0, 0, 0, 1,
+    };
+    Tusb2046Hub() { nports = 4; device_desc = kDevice2046; }
 };
 
 } // namespace device::usb
