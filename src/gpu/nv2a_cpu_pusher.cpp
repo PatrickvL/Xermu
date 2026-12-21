@@ -297,7 +297,7 @@ struct Parser {
             else cpp_copy_down(st + r[0], r[1], DRAW_STATE_DWORDS);
         }
         if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
-            const uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+            const uint stages = pg_slot(NV097_SET_SHADER_STAGE_PROGRAM_SLOT);
             for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
                 if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
                 const uint dst = TEXREC_DW + (draw * 4u + t) * TEXREC_DWORDS;
@@ -449,8 +449,7 @@ const ConstTables& const_tables(Parser& p) {
         for (uint f = 0u; f < Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL; f++) {
             uvec2 e = f < Parser::DRAW_COPY_N
                 ? p.draw_copy_entry(f)
-                : uvec2(Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].x,
-                        Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N].y / 4u);
+                : Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N];
             c.draw_copy[f] = e.x | (e.y << 16);
             c.record_reg[e.y] = 1;
             filled[e.x] = true;
@@ -464,9 +463,9 @@ const ConstTables& const_tables(Parser& p) {
             *cr++ = Parser::CopyRun{uint16_t(to), uint16_t(src), 1u};
         }
         // (EXT_ZETA_KIND and EXT_TWO_SIDE_LIGHT: emit_draw()'s, from these registers.)
-        for (uint m : {NV097_SET_SURFACE_FORMAT, NV097_SET_TWO_SIDE_LIGHT_EN,
-                       NV097_SET_ZPASS_PIXEL_COUNT_ENABLE})
-            c.record_reg[m / 4u] = 1;
+        for (uint slot : {NV097_SET_SURFACE_FORMAT_SLOT, NV097_SET_TWO_SIDE_LIGHT_EN_SLOT,
+                          NV097_SET_ZPASS_PIXEL_COUNT_ENABLE_SLOT})
+            c.record_reg[slot] = 1;
         filled[Parser::DRAW_COPY_EXT | Parser::EXT_ZETA_KIND] = filled[Parser::DRAW_COPY_EXT | Parser::EXT_TWO_SIDE_LIGHT] = true;
         uint16_t* run = c.record_runs;
         for (uint to = 0u; to < filled.size(); to++) {

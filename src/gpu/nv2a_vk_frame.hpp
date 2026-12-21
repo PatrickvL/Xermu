@@ -288,29 +288,29 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
                     p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error, c->zpass_count);
         if (trace >= 2) {
             const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
-            auto f = [&](uint32_t m) { float v; memcpy(&v, &pg[m / 4], 4); return v; };
+            auto f = [&](uint32_t slot) { float v; memcpy(&v, &pg[slot], 4); return v; };
             xlog::print(xlog::Level::trace, "[gpu-pusher]   surf fmt=%08X pitch=%08X color=%08X zeta=%08X clip=%08X/%08X"
                                             " clear=%08X zclear=%08X\n",
-                        pg[NV097_SET_SURFACE_FORMAT / 4], pg[NV097_SET_SURFACE_PITCH / 4],
-                        pg[NV097_SET_SURFACE_COLOR_OFFSET / 4], pg[NV097_SET_SURFACE_ZETA_OFFSET / 4],
-                        pg[NV097_SET_SURFACE_CLIP_HORIZONTAL / 4], pg[NV097_SET_SURFACE_CLIP_VERTICAL / 4],
-                        pg[NV097_SET_COLOR_CLEAR_VALUE / 4], pg[NV097_SET_ZSTENCIL_CLEAR_VALUE / 4]);
+                        pg[NV097_SET_SURFACE_FORMAT_SLOT], pg[NV097_SET_SURFACE_PITCH_SLOT],
+                        pg[NV097_SET_SURFACE_COLOR_OFFSET_SLOT], pg[NV097_SET_SURFACE_ZETA_OFFSET_SLOT],
+                        pg[NV097_SET_SURFACE_CLIP_HORIZONTAL_SLOT], pg[NV097_SET_SURFACE_CLIP_VERTICAL_SLOT],
+                        pg[NV097_SET_COLOR_CLEAR_VALUE_SLOT], pg[NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT]);
             xlog::print(xlog::Level::trace, "[gpu-pusher]   depth en=%u func=%X mask=%u stencil en=%u blend en=%u %X/%X eq=%X"
                                             " alphatest en=%u func=%X ref=%u cull en=%u face=%X front=%X light=%u spec=%u"
                                             " fog en=%u xform=%X shaderstages=%08X vp scale %g %g %g off %g %g %g zclip %g..%g\n",
-                        pg[NV097_SET_DEPTH_TEST_ENABLE / 4], pg[NV097_SET_DEPTH_FUNC / 4], pg[NV097_SET_DEPTH_MASK / 4],
-                        pg[NV097_SET_STENCIL_TEST_ENABLE / 4], pg[NV097_SET_BLEND_ENABLE / 4],
-                        pg[NV097_SET_BLEND_FUNC_SFACTOR / 4],
-                        pg[NV097_SET_BLEND_FUNC_DFACTOR / 4], pg[NV097_SET_BLEND_EQUATION / 4],
-                        pg[NV097_SET_ALPHA_TEST_ENABLE / 4], pg[NV097_SET_ALPHA_FUNC / 4], pg[NV097_SET_ALPHA_REF / 4],
-                        pg[NV097_SET_CULL_FACE_ENABLE / 4],
-                        pg[NV097_SET_CULL_FACE / 4], pg[NV097_SET_FRONT_FACE / 4], pg[NV097_SET_LIGHTING_ENABLE / 4],
-                        pg[NV097_SET_SPECULAR_ENABLE / 4], pg[NV097_SET_FOG_ENABLE / 4],
-                        pg[NV097_SET_TRANSFORM_EXECUTION_MODE / 4],
-                        pg[NV097_SET_SHADER_STAGE_PROGRAM / 4], f(NV097_SET_VIEWPORT_SCALE),
-                        f(NV097_SET_VIEWPORT_SCALE_Y), f(NV097_SET_VIEWPORT_SCALE_Z), f(NV097_SET_VIEWPORT_OFFSET),
-                        f(NV097_SET_VIEWPORT_OFFSET_Y), f(NV097_SET_VIEWPORT_OFFSET_Z), f(NV097_SET_CLIP_MIN),
-                        f(NV097_SET_CLIP_MAX));
+                        pg[NV097_SET_DEPTH_TEST_ENABLE_SLOT], pg[NV097_SET_DEPTH_FUNC_SLOT], pg[NV097_SET_DEPTH_MASK_SLOT],
+                        pg[NV097_SET_STENCIL_TEST_ENABLE_SLOT], pg[NV097_SET_BLEND_ENABLE_SLOT],
+                        pg[NV097_SET_BLEND_FUNC_SFACTOR_SLOT],
+                        pg[NV097_SET_BLEND_FUNC_DFACTOR_SLOT], pg[NV097_SET_BLEND_EQUATION_SLOT],
+                        pg[NV097_SET_ALPHA_TEST_ENABLE_SLOT], pg[NV097_SET_ALPHA_FUNC_SLOT], pg[NV097_SET_ALPHA_REF_SLOT],
+                        pg[NV097_SET_CULL_FACE_ENABLE_SLOT],
+                        pg[NV097_SET_CULL_FACE_SLOT], pg[NV097_SET_FRONT_FACE_SLOT], pg[NV097_SET_LIGHTING_ENABLE_SLOT],
+                        pg[NV097_SET_SPECULAR_ENABLE_SLOT], pg[NV097_SET_FOG_ENABLE_SLOT],
+                        pg[NV097_SET_TRANSFORM_EXECUTION_MODE_SLOT],
+                        pg[NV097_SET_SHADER_STAGE_PROGRAM_SLOT], f(NV097_SET_VIEWPORT_SCALE_SLOT),
+                        f(NV097_SET_VIEWPORT_SCALE_Y_SLOT), f(NV097_SET_VIEWPORT_SCALE_Z_SLOT), f(NV097_SET_VIEWPORT_OFFSET_SLOT),
+                        f(NV097_SET_VIEWPORT_OFFSET_Y_SLOT), f(NV097_SET_VIEWPORT_OFFSET_Z_SLOT), f(NV097_SET_CLIP_MIN_SLOT),
+                        f(NV097_SET_CLIP_MAX_SLOT));
             // Texture stages: offset, format, CONTROL0, filter (NV097_TEX()).
             for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)
                 xlog::print(xlog::Level::trace, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,

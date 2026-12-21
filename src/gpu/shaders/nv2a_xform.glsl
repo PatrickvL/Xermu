@@ -60,29 +60,33 @@ uint xf_draw_class(uint draw) {
 
 // ===================== Fixed-function lighting =============================
 // PGRAPH state, read from the method registers (the parser ends a batch
-// before any of it changes).  Light i's block is at 0x1000 + i·0x80.
+// before any of it changes).  Light i's block is LIGHT_SLOT_STRIDE slots
+// from light 0's; its registers, in slots from the block's start:
 
-CONST uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
-           LIGHT_HALF_VECTOR = 0x28u, LIGHT_DIRECTION = 0x34u, LIGHT_SPOT_FALLOFF = 0x40u,
-           LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
+CONST uint LIGHT_AMBIENT = 0u, LIGHT_DIFFUSE = 3u, LIGHT_SPECULAR = 6u,
+           LIGHT_HALF_VECTOR = 10u, LIGHT_DIRECTION = 13u, LIGHT_SPOT_FALLOFF = 16u,
+           LIGHT_SPOT_DIRECTION = 19u, LIGHT_POSITION = 23u, LIGHT_ATTENUATION = 26u;
 
-float pg_float(uint method) { return uintBitsToFloat(vs_read(method)); }
+#define pg_float(m) uintBitsToFloat(vs_slot(m##_SLOT))
 // Vectors of consecutive vertex state words (matrix rows, light and
-// material parameters, planes): one vstate_index() for the vector, its
-// words follow each other.  Only for methods the vertex state holds, the
+// material parameters, planes): the vector's first slot, its words
+// follow each other.  Only for methods the vertex state holds, the
 // whole vector in one run (test_nv2a_xform checks every vector read here).
-vec3 pg_vec3(uint method) {
-    uint i = g_vstate_regs + vstate_index(method);
+vec3 vs_vec3(uint s) {
+    uint i = g_vstate_regs + s;
     return vec3(uintBitsToFloat(gpu.data[i]), uintBitsToFloat(gpu.data[i + 1u]), uintBitsToFloat(gpu.data[i + 2u]));
 }
-vec4 pg_vec4(uint method) {
-    uint i = g_vstate_regs + vstate_index(method);
+vec4 vs_vec4(uint s) {
+    uint i = g_vstate_regs + s;
     return vec4(uintBitsToFloat(gpu.data[i]), uintBitsToFloat(gpu.data[i + 1u]), uintBitsToFloat(gpu.data[i + 2u]),
                 uintBitsToFloat(gpu.data[i + 3u]));
 }
 
-// Row j of the matrix at `method` (out[j] = dot(v, row j)).
-vec4 pg_row(uint method, uint j) { return pg_vec4(method + j * 16u); }
+#define pg_vec3(m) vs_vec3(m##_SLOT)
+#define pg_vec4(m) vs_vec4(m##_SLOT)
+
+// Row j of matrix n (16 slots each) from the one named (out[j] = dot(v, row j)).
+#define pg_row(m, n, j) vs_vec4(m##_SLOT + (n) * 16u + (j) * 4u)
 
 // Material colour source (SET_COLOR_MATERIAL, 2 bits each: emission [1:0],
 // ambient [3:2], diffuse [5:4], specular [7:6]): 0 = material, 1 = vertex
@@ -115,8 +119,8 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
         sum += w;
         vec4 p;
         vec3 q;
-        for (uint j = 0u; j < 4u; j++) p[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0 + m * 64u, j));
-        for (uint j = 0u; j < 3u; j++) q[j] = dot(normal, XYZ(pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 + m * 64u, j)));
+        for (uint j = 0u; j < 4u; j++) p[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0, m, j));
+        for (uint j = 0u; j < 3u; j++) q[j] = dot(normal, XYZ(pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, m, j)));
         ep += w * p;
         n += w * q;
     }
@@ -133,7 +137,7 @@ vec3 eye_normal(vec3 normal) { return g_eye_normal; }
 // lighting (the normal negated; SET_BACK_SCENE_AMBIENT_COLOR,
 // SET_BACK_MATERIAL_*, SET_SPECULAR_PARAMS_BACK, the lights' back colours
 // at 0x0C00 + i·64).
-CONST uint LIGHT_LOCAL_RANGE = 0x24u;
+CONST uint LIGHT_LOCAL_RANGE = 9u;
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              OUT(vec4) d0, OUT(vec4) d1) {
     // The back side's sources are SET_COLOR_MATERIAL [15:8] (from the
@@ -141,8 +145,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     uint cm = vs_read(NV097_SET_COLOR_MATERIAL) >> (back ? 8u : 0u);
     uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
     uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
-    vec3 scene = pg_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR : NV097_SET_SCENE_AMBIENT_COLOR);
-    vec3 emission = pg_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION : NV097_SET_MATERIAL_EMISSION);
+    vec3 scene = vs_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT : NV097_SET_SCENE_AMBIENT_COLOR_SLOT);
+    vec3 emission = vs_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION_SLOT : NV097_SET_MATERIAL_EMISSION_SLOT);
     float alpha = diffuse_src == 0u ? (back ? pg_float(NV097_SET_BACK_MATERIAL_ALPHA) : pg_float(NV097_SET_MATERIAL_ALPHA))
                 : diffuse_src == 2u ? specular.w : diffuse.w;
     // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
@@ -157,8 +161,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     // unnormalised normals push N·H past MechAssault's pole, and without
     // SEPARATE_SPECULAR the negative specular darkens the diffuse it is
     // added to).  Only x <= -L and the unlit side give 0.
-    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK : NV097_SET_SPECULAR_PARAMS;
-    vec3 sp = pg_vec3(spm), sp2 = pg_vec3(spm + 12u);
+    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK_SLOT : NV097_SET_SPECULAR_PARAMS_SLOT;
+    vec3 sp = vs_vec3(spm), sp2 = vs_vec3(spm + 3u);
 
     vec4 ep = eye_position(position);
     vec3 p = XYZ(ep) / ep.w;
@@ -190,8 +194,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     [[dont_unroll]] for (uint i = 0u; i < 8u; i++) {
         uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
         if (kind == 0u) continue;
-        uint l = NV097_LIGHT_N(NV097_SET_LIGHT, i);
-        uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
+        uint l = NV097_SET_LIGHT_SLOT + i * LIGHT_SLOT_STRIDE;
+        uint lc = back ? NV097_SET_BACK_LIGHT_SLOT + i * BACK_LIGHT_SLOT_STRIDE : l;   // the light's colours
         float att = 1.0, spot = 1.0, ndl, ndh;
         bool half_built = false;   // the half vector comes from the light unit
         if (kind == 1u) {
@@ -203,16 +207,16 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             // clamped at 0 (Emusyne hardware research, raddad772: tx_spec2,
             // every curve within 1 of 255; "infinite H -z N +n": N·H < 0
             // still lights where the curve is positive there).
-            vec3 dir = pg_vec3(l + LIGHT_DIRECTION);
+            vec3 dir = vs_vec3(l + LIGHT_DIRECTION);
             ndl = max(dot(n, dir), 0.0);
-            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : dot(n, pg_vec3(l + LIGHT_HALF_VECTOR));
+            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : dot(n, vs_vec3(l + LIGHT_HALF_VECTOR));
             half_built = local_eye;
         } else {
-            vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
+            vec3 vp = vs_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
-            if (!(d <= uintBitsToFloat(vs_reg(NV097_SET_LIGHT, (i * NV097_LIGHT_STRIDE + LIGHT_LOCAL_RANGE) / 4u)))) continue;   // LOCAL_RANGE
+            if (!(d <= uintBitsToFloat(vs_at(l + LIGHT_LOCAL_RANGE)))) continue;   // LOCAL_RANGE
             vp = normalize(vp);
-            vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
+            vec3 a = vs_vec3(l + LIGHT_ATTENUATION);
             att = 1.0f / (a.x + a.y * d + a.z * d * d);
             ndl = max(dot(n, vp), 0.0);
             ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
@@ -229,8 +233,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                 // gives an infinite factor (FoFixed_0_0_0: the colours
                 // saturate where the light's colour is not 0, like
                 // AtFixed_0_0_0).
-                vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
-                vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
+                vec4 sd = vs_vec4(l + LIGHT_SPOT_DIRECTION);
+                vec3 sf = vs_vec3(l + LIGHT_SPOT_FALLOFF);
                 float sv = min(dot(XYZ(sd), vp) + sd.w, 1.0f);
                 float den = hw_mad1(sf.y, sv, sf.z);
                 bool lit = sv > 0.0f && sv > -sf.x && den >= 0.0f;
@@ -251,9 +255,9 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
-        c0 += hw_scale3(pg_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att));
-        c0 += hw_scale3(pg_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att));
-        c1 += hw_scale3(pg_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att));
+        c0 += hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att));
+        c0 += hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att));
+        c1 += hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.w);   // (SPECULAR_ENABLE: see specular_outputs())
@@ -286,7 +290,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
         float m = 2.0f * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0f) * (r.z + 1.0f));
         vec2 sphere = m > 0.0f ? XY(r) / m + 0.5f : vec2(0.5f);
         for (uint c = 0u; c < 4u; c++) {
-            vec4 plane = pg_vec4(NV097_TEX(NV097_SET_TEXGEN_PLANE_S, t) + c * 16u);
+            vec4 plane = pg_row(NV097_SET_TEXGEN_PLANE_S, t, c);
             switch (gen[c]) {
             case NV097_SET_TEXGEN_S_V_EYE_LINEAR: tc[c] = dot(ep, plane); break;
             case NV097_SET_TEXGEN_S_V_OBJECT_LINEAR: tc[c] = dot(position, plane); break;
@@ -299,7 +303,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     }
     if (vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) != 0u) {
         vec4 o;
-        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_TEX(NV097_SET_TEXTURE_MATRIX0, t), j));
+        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0, t, j));
         tc = o;
     }
     return tc;
@@ -394,7 +398,7 @@ vec4 transform_vertex(uint draw, uint s) {
         bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
         vec4 src = skinned ? g_eye_pos : v_regs[0];
         for (uint j = 0u; j < 4u; j++) {
-            uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
+            uint b = g_vstate_regs + NV097_SET_COMPOSITE_MATRIX_SLOT + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
             // The vertex programs' MAC (hw_dot4: truncated products and

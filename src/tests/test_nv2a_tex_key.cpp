@@ -252,7 +252,7 @@ void lean_words() {
 void window_clip() {
     using namespace systems::xbox;
     static uint32_t regs[Nv2aXfLayout::VSTATE_REG_DWORDS];
-    const auto reg = [](uint32_t method) -> uint32_t& { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
+    const auto reg = [](uint32_t slot) -> uint32_t& { return regs[slot - Nv2aXfLayout::VSTATE_FIRST]; };
     uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
     const uint32_t sc[4] = {0, 0, 640, 480};
     struct Case { const char* what; uint32_t h, v, type, aa; const uint32_t* scissor; bool bit; };
@@ -270,10 +270,10 @@ void window_clip() {
         {"all 12 bits, no scissor", 0xFFFu << 16, 0xFFFu << 16, 0, 0, nullptr, false},
     };
     for (const Case& c : cs) {
-        for (uint32_t i = 0; i < 8; ++i) { reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * i) = 0; reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * i) = 0; }
-        reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * 3) = c.h;
-        reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * 3) = c.v;
-        reg(NV097_SET_WINDOW_CLIP_TYPE) = c.type;
+        for (uint32_t i = 0; i < 8; ++i) { reg(NV097_SET_WINDOW_CLIP_HORIZONTAL_SLOT + i) = 0; reg(NV097_SET_WINDOW_CLIP_VERTICAL_SLOT + i) = 0; }
+        reg(NV097_SET_WINDOW_CLIP_HORIZONTAL_SLOT + 3) = c.h;
+        reg(NV097_SET_WINDOW_CLIP_VERTICAL_SLOT + 3) = c.v;
+        reg(NV097_SET_WINDOW_CLIP_TYPE_SLOT) = c.type;
         ds[DS_SURFACE_FORMAT] = c.aa << 12;   // SET_SURFACE_FORMAT ANTI_ALIASING
         ++g_tests;
         if (((nv2a_raster_key(ds, ext, regs, c.scissor) & 0x20u) != 0u) != c.bit) { std::printf("FAIL window clip: %s\n", c.what); ++g_bad; }

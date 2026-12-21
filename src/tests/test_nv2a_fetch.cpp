@@ -301,8 +301,8 @@ void method_error_case() {
           "method error: the refused combiner input is not stored, the valid one is", 0, 0);
     step(2u, NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1), 0x00012240u, 8 * 8, "method error: a 64-byte aligned texture offset traps (DATA_ERROR)");
     step(2u, NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2), 4u << 16, 8 * 10, "method error: a texture pitch of 4 traps (DATA_ERROR)");
-    check(rig.state[NV097_SET_TEXTURE_OFFSET / 4] == 0x00012080u && rig.state[NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1) / 4] == 0u &&
-          rig.state[NV097_SET_TEXTURE_CONTROL1 / 4] == 8u << 16 && rig.state[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2) / 4] == 0u,
+    check(rig.state[NV097_SET_TEXTURE_OFFSET_SLOT] == 0x00012080u && rig.state[TEX_SLOT(NV097_SET_TEXTURE_OFFSET, 1)] == 0u &&
+          rig.state[NV097_SET_TEXTURE_CONTROL1_SLOT] == 8u << 16 && rig.state[TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, 2)] == 0u,
           "method error: refused offsets and pitches are not stored, aligned ones are", 0, 0);
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
     step(0x200u, NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_COLOR), clear_at + 8 * 2,

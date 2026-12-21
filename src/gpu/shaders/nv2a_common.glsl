@@ -58,6 +58,7 @@ layout(set = 0, binding = 9) readonly buffer VarenaBuffer { uint d[]; } varena;
 
 // NV2A method offsets, classes and fields (C++ and every shader).
 #include "nv2a_regs.h"
+#include "nv2a_slots.h"
 
 // State buffer layout, in dwords.
 CONST uint PGRAPH_DW      = 0;
@@ -292,9 +293,15 @@ bool vstate_tracks(uint method) {
              (method >= NV097_SET_ALPHA_FUNC && method <= NV097_SET_STENCIL_OP_ZPASS) ||
              method == NV097_SET_CULL_FACE || method == NV097_SET_FRONT_FACE);
 }
-// A versioned method register's dword from its version's vstate_base().
-uint vstate_index(uint method) { return method >> 2; }
-CONST uint VSTATE_CUR_ATTR    = NV097_SET_TRANSFORM_PROGRAM / 4u;   // (as a vstate_index(): 16 x vec4)
+// A register's slot: its dword in the register file and, for a versioned
+// one, from its version's vstate_base().  A method named in the source has
+// its slot as NAME_SLOT (nv2a_slots.h), which the accessors below append
+// to the name they are given (pg_read(NV097_SET_X) reads slot
+// NV097_SET_X_SLOT; an argument that is not one name does not compile);
+// method_slot() is for a method known only at run time (the parser's
+// stores, tests).
+uint method_slot(uint method) { return method >> 2; }
+CONST uint VSTATE_CUR_ATTR    = NV097_SET_TRANSFORM_PROGRAM_SLOT;   // (16 x vec4)
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
@@ -330,8 +337,10 @@ uvec2 aa_factor(uint surface_format) {
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
 #ifndef NV2A_PG_READ_DEFINED   // (the parser reads its copy in shared memory)
-uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
+uint pg_slot(uint s) { return gpu.data[PGRAPH_DW + s]; }
 #endif
+#define pg_read(m) pg_slot(m##_SLOT)
+#define pg_read_n(m, n) pg_slot(m##_SLOT + (n))   // entry n of the array at m
 
 #ifndef NV2A_WRITABLE
 // Draw shaders: the vertex state version of the draw being shaded.
@@ -344,14 +353,16 @@ void select_vstate(uint draw) {
     select_vstate_versions(dext(draw, EXT_VSTATE));
     g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
 }
-uint vs_read(uint method) {
-    return vstate_tracks(method) ? gpu.data[g_vstate_regs + vstate_index(method)] : pg_read(method);
-}
-// Word n after a method the vertex state holds (the register of method
-// + 4 * n: a matrix's elements, a per-stage array's entries), without
-// vs_read()'s test that the method is versioned.
+// A slot of the vertex state version (no test that it is versioned), and
+// a register's: from the version when its changes make one, else from the
+// register file.
+uint vs_at(uint s) { return gpu.data[g_vstate_regs + s]; }
+uint vs_slot(uint s) { return vstate_tracks(s * 4u) ? vs_at(s) : pg_slot(s); }
+#define vs_read(m) vs_slot(m##_SLOT)
+// Word n after a method the vertex state holds (a matrix's elements, an
+// array's entries), without vs_read()'s test that the method is versioned.
 // (test_nv2a_xform checks every run the shaders read this way.)
-uint vs_reg(uint method, uint n) { return gpu.data[g_vstate_regs + vstate_index(method) + n]; }
+#define vs_reg(m, n) vs_at(m##_SLOT + (n))
 
 // Fog: x = t + b − 1.5 for t = fog distance · SET_FOG_PARAMS scale and b
 // the SET_FOG_PARAMS bias, rounded down to 1/4096.

@@ -35,6 +35,7 @@
 
 #include "nv2a_ramht.hpp"
 #include "shaders/nv2a_regs.h"
+#include "shaders/nv2a_slots.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -129,12 +130,12 @@ struct Nv2aKickReads {
             tex_rect[t] = pg[NV097_TEX(NV097_SET_TEXTURE_IMAGE_RECT, t) / 4];
             tex_pal[t] = pg[NV097_TEX(NV097_SET_TEXTURE_PALETTE, t) / 4];
         }
-        dma_color = pg[NV097_SET_CONTEXT_DMA_COLOR / 4]; dma_zeta = pg[NV097_SET_CONTEXT_DMA_ZETA / 4];
-        clip_h = pg[NV097_SET_SURFACE_CLIP_HORIZONTAL / 4]; clip_v = pg[NV097_SET_SURFACE_CLIP_VERTICAL / 4];
-        surf_fmt = pg[NV097_SET_SURFACE_FORMAT / 4]; surf_pitch = pg[NV097_SET_SURFACE_PITCH / 4];
-        color_off = pg[NV097_SET_SURFACE_COLOR_OFFSET / 4]; zeta_off = pg[NV097_SET_SURFACE_ZETA_OFFSET / 4];
-        color_mask = pg[NV097_SET_COLOR_MASK / 4]; depth_test = pg[NV097_SET_DEPTH_TEST_ENABLE / 4];
-        stencil_test = pg[NV097_SET_STENCIL_TEST_ENABLE / 4];
+        dma_color = pg[NV097_SET_CONTEXT_DMA_COLOR_SLOT]; dma_zeta = pg[NV097_SET_CONTEXT_DMA_ZETA_SLOT];
+        clip_h = pg[NV097_SET_SURFACE_CLIP_HORIZONTAL_SLOT]; clip_v = pg[NV097_SET_SURFACE_CLIP_VERTICAL_SLOT];
+        surf_fmt = pg[NV097_SET_SURFACE_FORMAT_SLOT]; surf_pitch = pg[NV097_SET_SURFACE_PITCH_SLOT];
+        color_off = pg[NV097_SET_SURFACE_COLOR_OFFSET_SLOT]; zeta_off = pg[NV097_SET_SURFACE_ZETA_OFFSET_SLOT];
+        color_mask = pg[NV097_SET_COLOR_MASK_SLOT]; depth_test = pg[NV097_SET_DEPTH_TEST_ENABLE_SLOT];
+        stencil_test = pg[NV097_SET_STENCIL_TEST_ENABLE_SLOT];
         in_draw = false; idx_any = false;
     }
     void begin_walk(uint32_t mask) {

@@ -53,7 +53,7 @@ CONST uint S_ATTR = 2048u;            // CUR_ATTR_DW - PGRAPH_DW
 CONST uint S_CONST = 2048u + 64u;     // VS_CONST_DW: 192 vec4
 CONST uint S_REGS = S_CONST + 768u;
 shared uint s_reg[S_REGS];
-uint pg_read(uint method) { return s_reg[method / 4u]; }
+uint pg_slot(uint s) { return s_reg[s]; }
 uint s_reg_source(uint i) { return i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (i - S_CONST); }
 // Register writes go to both: llvmpipe's loop limiter (see CTL_LOOP_BUDGET)
 // can end every loop after the parse early, so the state buffer must not
@@ -198,7 +198,7 @@ bool g_array_mask_ok = false;
 uint g_array_mask = 0u;
 
 void pg_write(uint method, uint value) {
-    s_set(method / 4u, value);
+    s_set(method_slot(method), value);
     if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM)
         g_samples_known = false;
     if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u) g_array_mask_ok = false;
@@ -209,7 +209,7 @@ uint array_attributes() {
     if (!g_array_mask_ok) {
         uint m = 0u;
         for (uint i = 0u; i < 16u; i++)
-            if (NV_GET(pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u), NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE) != 0u) m |= 1u << i;
+            if (NV_GET(pg_read_n(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i), NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE) != 0u) m |= 1u << i;
         g_array_mask = m;
         g_array_mask_ok = true;
     }
@@ -271,7 +271,7 @@ void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     g_work += 4096u;
     for (uint i = 0u; i < 16u; i++) v_regs[i] = vec4(0.0f);
     for (uint c = 0u; c < 4u; c++)
-        v_regs[0][c] = uintBitsToFloat(pg_read(NV097_SET_TRANSFORM_DATA + c * 4u));
+        v_regs[0][c] = uintBitsToFloat(pg_read_n(NV097_SET_TRANSFORM_DATA, c));
     for (uint i = 0u; i < 12u; i++) r_regs[i] = vec4(0.0f);
     for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0f, 0.0f, 0.0f, 1.0f);
     r_regs[12] = o_regs[0];   // r12 is oPos (nv2a_xform.glsl transform_vertex())
@@ -429,21 +429,21 @@ uint snapshot_vstate() {
     if (nr >= MAX_VSTATE) { vstate_regs_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (vstate_regs_dirty || nr == 0u) {
-        // (Each register at its method's dword: vstate_index().)
+        // (Each register at its slot.)
         uint dst = vstate_base(nr);
         copy4(dst + VSTATE_FIRST, VSTATE_FIRST, (NV097_SET_TRANSFORM_PROGRAM - VSTATE_FIRST_METHOD) / 16u);
-        copy4(dst + NV097_SET_LIGHT / 4u, NV097_SET_LIGHT / 4u, 256u / 4u);
+        copy4(dst + NV097_SET_LIGHT_SLOT, NV097_SET_LIGHT_SLOT, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
         for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
-            gpu.data[dst + NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t) / 4u] = pg_read(NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, t));
-        gpu.data[dst + NV097_SET_ZMIN_MAX_CONTROL / 4u] = pg_read(NV097_SET_ZMIN_MAX_CONTROL);
-        gpu.data[dst + NV097_SET_SMOOTHING_CONTROL / 4u] = pg_read(NV097_SET_SMOOTHING_CONTROL);
-        copy4(dst + NV097_SET_BACK_LIGHT / 4u, NV097_SET_BACK_LIGHT / 4u, 128u / 4u);
-        copy4(dst + NV097_SET_BACK_SCENE_AMBIENT_COLOR / 4u, NV097_SET_BACK_SCENE_AMBIENT_COLOR / 4u, 8u / 4u);
-        copy4(dst + NV097_SET_SPECULAR_FOG_FACTOR / 4u, NV097_SET_SPECULAR_FOG_FACTOR / 4u, 8u / 4u);
-        gpu.data[dst + NV097_SET_LOGIC_OP / 4u] = pg_read(NV097_SET_LOGIC_OP);
-        gpu.data[dst + NV097_SET_STIPPLE_CONTROL / 4u] = pg_read(NV097_SET_STIPPLE_CONTROL);
-        copy4(dst + NV097_SET_STIPPLE_PATTERN / 4u, NV097_SET_STIPPLE_PATTERN / 4u, 32u / 4u);
+            gpu.data[dst + TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t)] = pg_slot(TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t));
+        gpu.data[dst + NV097_SET_ZMIN_MAX_CONTROL_SLOT] = pg_read(NV097_SET_ZMIN_MAX_CONTROL);
+        gpu.data[dst + NV097_SET_SMOOTHING_CONTROL_SLOT] = pg_read(NV097_SET_SMOOTHING_CONTROL);
+        copy4(dst + NV097_SET_BACK_LIGHT_SLOT, NV097_SET_BACK_LIGHT_SLOT, 128u / 4u);
+        copy4(dst + NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT, NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT, 8u / 4u);
+        copy4(dst + NV097_SET_SPECULAR_FOG_FACTOR_SLOT, NV097_SET_SPECULAR_FOG_FACTOR_SLOT, 8u / 4u);
+        gpu.data[dst + NV097_SET_LOGIC_OP_SLOT] = pg_read(NV097_SET_LOGIC_OP);
+        gpu.data[dst + NV097_SET_STIPPLE_CONTROL_SLOT] = pg_read(NV097_SET_STIPPLE_CONTROL);
+        copy4(dst + NV097_SET_STIPPLE_PATTERN_SLOT, NV097_SET_STIPPLE_PATTERN_SLOT, 32u / 4u);
         nr++;
         PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
@@ -640,7 +640,7 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
         g_vsh_program = VS_PROGRAM_DW;
         g_vsh_draw = false;
     } else {
-        uint gen = gpu.data[g_vstate_regs + vstate_index(NV097_SET_FOG_GEN_MODE_P)];
+        uint gen = gpu.data[g_vstate_regs + NV097_SET_FOG_GEN_MODE_P_SLOT];
         o_regs[5].x = gen == 0u ? clamp(v_regs[4].w, 0.0f, 1.0f) : v_regs[5].x;
     }
     for (uint o = 0u; o < 16u; o++) {
@@ -732,61 +732,61 @@ void attr_carry_note_draw(uint draw_idx, uint kind, uint stream_count) {
 }
 
 // The registers a draw's state snapshot copies, as runs of {destination
-// (DRAW_COPY_EXT: in its DRAW_EXT record), source method, count, source
-// stride in bytes}.  The other fields are written by emit_draw().
+// (DRAW_COPY_EXT: in its DRAW_EXT record), source slot, count, source
+// stride in slots}.  The other fields are written by emit_draw().
 CONST uint DRAW_COPY_EXT = 0x100u;
 CONST uint DRAW_COPY_RUNS = 47u;
 CONST_ARRAY(uvec4, DRAW_COPY, DRAW_COPY_RUNS)
-    uvec4(DS_SURFACE_FORMAT, NV097_SET_SURFACE_FORMAT, 1u, 4u),
-    uvec4(DS_STIPPLE_CONTROL, NV097_SET_STIPPLE_CONTROL, 1u, 4u),
-    uvec4(DS_ZMIN_MAX_CONTROL, NV097_SET_ZMIN_MAX_CONTROL, 1u, 4u),
-    uvec4(DS_VIEWPORT_OFFSET, NV097_SET_VIEWPORT_OFFSET, 4u, 4u),
-    uvec4(DS_VIEWPORT_SCALE, NV097_SET_VIEWPORT_SCALE, 4u, 4u),
-    uvec4(DS_BLEND_ENABLE, NV097_SET_BLEND_ENABLE, 1u, 4u),
-    uvec4(DS_BLEND_SFACTOR, NV097_SET_BLEND_FUNC_SFACTOR, 2u, 4u),               // S, D factors
-    uvec4(DS_BLEND_EQUATION, NV097_SET_BLEND_EQUATION, 1u, 4u),
-    uvec4(DS_DEPTH_TEST, NV097_SET_DEPTH_TEST_ENABLE, 1u, 4u),
-    uvec4(DS_DEPTH_FUNC, NV097_SET_DEPTH_FUNC, 1u, 4u),
-    uvec4(DS_DEPTH_MASK, NV097_SET_DEPTH_MASK, 1u, 4u),
-    uvec4(DS_COLOR_MASK, NV097_SET_COLOR_MASK, 1u, 4u),
-    uvec4(DS_COMBINER_CONTROL, NV097_SET_COMBINER_CONTROL, 1u, 4u),
-    uvec4(DS_COLOR_ICW, NV097_SET_COMBINER_COLOR_ICW, 8u, 4u),
-    uvec4(DS_COLOR_OCW, NV097_SET_COMBINER_COLOR_OCW, 8u, 4u),
-    uvec4(DS_ALPHA_ICW, NV097_SET_COMBINER_ALPHA_ICW, 8u, 4u),
-    uvec4(DS_ALPHA_OCW, NV097_SET_COMBINER_ALPHA_OCW, 8u, 4u),
-    uvec4(DS_FACTOR0, NV097_SET_COMBINER_FACTOR0, 8u, 4u),
-    uvec4(DS_FACTOR1, NV097_SET_COMBINER_FACTOR1, 8u, 4u),
-    uvec4(DS_TEX_OFFSET, NV097_SET_TEXTURE_OFFSET, 4u, 64u),
-    uvec4(DS_TEX_FORMAT, NV097_SET_TEXTURE_FORMAT, 4u, 64u),
-    uvec4(DS_TEX_CONTROL0, NV097_SET_TEXTURE_CONTROL0, 4u, 64u),
-    uvec4(DS_TEX_FILTER, NV097_SET_TEXTURE_FILTER, 4u, 64u),
-    uvec4(DS_TEX_IMAGE_RECT, NV097_SET_TEXTURE_IMAGE_RECT, 4u, 64u),
-    uvec4(DS_ATTR_FORMAT, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16u, 4u),
-    uvec4(DS_ATTR_OFFSET, NV097_SET_VERTEX_DATA_ARRAY_OFFSET, 16u, 4u),
-    uvec4(DS_FOG_COLOR, NV097_SET_FOG_COLOR, 1u, 4u),
-    uvec4(DS_SPEC_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 2u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_CONTROL1, NV097_SET_TEXTURE_CONTROL1, 4u, 64u),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_ADDRESS, NV097_SET_TEXTURE_ADDRESS, 4u, 64u),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_PALETTE, NV097_SET_TEXTURE_PALETTE, 4u, 64u),
-    uvec4(DRAW_COPY_EXT | EXT_SHADER_STAGES, NV097_SET_SHADER_STAGE_PROGRAM, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_POLYGON_MODE, NV097_SET_FRONT_POLYGON_MODE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_TRANSFORM_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_PROGRAM_START, NV097_SET_TRANSFORM_PROGRAM_START, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_ALPHA_TEST, NV097_SET_ALPHA_TEST_ENABLE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_ALPHA_FUNC, NV097_SET_ALPHA_FUNC, 2u, 4u),         // func, ref
-    uvec4(DRAW_COPY_EXT | EXT_STENCIL_TEST, NV097_SET_STENCIL_TEST_ENABLE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_STENCIL_MASK, NV097_SET_STENCIL_MASK, 7u, 4u),     // mask, func .. op zpass
-    uvec4(DRAW_COPY_EXT | EXT_BLEND_COLOR, NV097_SET_BLEND_COLOR, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_CULL_ENABLE, NV097_SET_CULL_FACE_ENABLE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_CULL_FACE, NV097_SET_CULL_FACE, 2u, 4u),           // cull face, front face
-    uvec4(DRAW_COPY_EXT | EXT_CONTROL0, NV097_SET_CONTROL0, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_SPEC_FOG_FACTOR, NV097_SET_SPECULAR_FOG_FACTOR, 2u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_CLIP_PLANE_MODE, NV097_SET_SHADER_CLIP_PLANE_MODE, 1u, 4u),
-    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, NV097_TEX(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT, 1u), 18u, 4u),  // (see draw_copy_source)
-    uvec4(DRAW_COPY_EXT | EXT_DOT_MAPPING, NV097_SET_DOT_RGBMAPPING, 2u, 4u) CONST_ARRAY_END;   // dot mapping, stage input
+    uvec4(DS_SURFACE_FORMAT, NV097_SET_SURFACE_FORMAT_SLOT, 1u, 1u),
+    uvec4(DS_STIPPLE_CONTROL, NV097_SET_STIPPLE_CONTROL_SLOT, 1u, 1u),
+    uvec4(DS_ZMIN_MAX_CONTROL, NV097_SET_ZMIN_MAX_CONTROL_SLOT, 1u, 1u),
+    uvec4(DS_VIEWPORT_OFFSET, NV097_SET_VIEWPORT_OFFSET_SLOT, 4u, 1u),
+    uvec4(DS_VIEWPORT_SCALE, NV097_SET_VIEWPORT_SCALE_SLOT, 4u, 1u),
+    uvec4(DS_BLEND_ENABLE, NV097_SET_BLEND_ENABLE_SLOT, 1u, 1u),
+    uvec4(DS_BLEND_SFACTOR, NV097_SET_BLEND_FUNC_SFACTOR_SLOT, 2u, 1u),               // S, D factors
+    uvec4(DS_BLEND_EQUATION, NV097_SET_BLEND_EQUATION_SLOT, 1u, 1u),
+    uvec4(DS_DEPTH_TEST, NV097_SET_DEPTH_TEST_ENABLE_SLOT, 1u, 1u),
+    uvec4(DS_DEPTH_FUNC, NV097_SET_DEPTH_FUNC_SLOT, 1u, 1u),
+    uvec4(DS_DEPTH_MASK, NV097_SET_DEPTH_MASK_SLOT, 1u, 1u),
+    uvec4(DS_COLOR_MASK, NV097_SET_COLOR_MASK_SLOT, 1u, 1u),
+    uvec4(DS_COMBINER_CONTROL, NV097_SET_COMBINER_CONTROL_SLOT, 1u, 1u),
+    uvec4(DS_COLOR_ICW, NV097_SET_COMBINER_COLOR_ICW_SLOT, 8u, 1u),
+    uvec4(DS_COLOR_OCW, NV097_SET_COMBINER_COLOR_OCW_SLOT, 8u, 1u),
+    uvec4(DS_ALPHA_ICW, NV097_SET_COMBINER_ALPHA_ICW_SLOT, 8u, 1u),
+    uvec4(DS_ALPHA_OCW, NV097_SET_COMBINER_ALPHA_OCW_SLOT, 8u, 1u),
+    uvec4(DS_FACTOR0, NV097_SET_COMBINER_FACTOR0_SLOT, 8u, 1u),
+    uvec4(DS_FACTOR1, NV097_SET_COMBINER_FACTOR1_SLOT, 8u, 1u),
+    uvec4(DS_TEX_OFFSET, NV097_SET_TEXTURE_OFFSET_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DS_TEX_FORMAT, NV097_SET_TEXTURE_FORMAT_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DS_TEX_CONTROL0, NV097_SET_TEXTURE_CONTROL0_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DS_TEX_FILTER, NV097_SET_TEXTURE_FILTER_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DS_TEX_IMAGE_RECT, NV097_SET_TEXTURE_IMAGE_RECT_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DS_ATTR_FORMAT, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT, 16u, 1u),
+    uvec4(DS_ATTR_OFFSET, NV097_SET_VERTEX_DATA_ARRAY_OFFSET_SLOT, 16u, 1u),
+    uvec4(DS_FOG_COLOR, NV097_SET_FOG_COLOR_SLOT, 1u, 1u),
+    uvec4(DS_SPEC_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_SLOT, 2u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_CONTROL1, NV097_SET_TEXTURE_CONTROL1_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_ADDRESS, NV097_SET_TEXTURE_ADDRESS_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_PALETTE, NV097_SET_TEXTURE_PALETTE_SLOT, 4u, TEX_SLOT_STRIDE),
+    uvec4(DRAW_COPY_EXT | EXT_SHADER_STAGES, NV097_SET_SHADER_STAGE_PROGRAM_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_POLYGON_MODE, NV097_SET_FRONT_POLYGON_MODE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_TRANSFORM_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_PROGRAM_START, NV097_SET_TRANSFORM_PROGRAM_START_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_ALPHA_TEST, NV097_SET_ALPHA_TEST_ENABLE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_ALPHA_FUNC, NV097_SET_ALPHA_FUNC_SLOT, 2u, 1u),         // func, ref
+    uvec4(DRAW_COPY_EXT | EXT_STENCIL_TEST, NV097_SET_STENCIL_TEST_ENABLE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_STENCIL_MASK, NV097_SET_STENCIL_MASK_SLOT, 7u, 1u),     // mask, func .. op zpass
+    uvec4(DRAW_COPY_EXT | EXT_BLEND_COLOR, NV097_SET_BLEND_COLOR_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_CULL_ENABLE, NV097_SET_CULL_FACE_ENABLE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_CULL_FACE, NV097_SET_CULL_FACE_SLOT, 2u, 1u),           // cull face, front face
+    uvec4(DRAW_COPY_EXT | EXT_CONTROL0, NV097_SET_CONTROL0_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_SPEC_FOG_FACTOR, NV097_SET_SPECULAR_FOG_FACTOR_SLOT, 2u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_CLIP_PLANE_MODE, NV097_SET_SHADER_CLIP_PLANE_MODE_SLOT, 1u, 1u),
+    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, TEX_SLOT(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT, 1u), 18u, 1u),  // (see draw_copy_source)
+    uvec4(DRAW_COPY_EXT | EXT_DOT_MAPPING, NV097_SET_DOT_RGBMAPPING_SLOT, 2u, 1u) CONST_ARRAY_END;   // dot mapping, stage input
 CONST uint DRAW_COPY_N = 178u;   // (the sum of the counts)
 
-// Entry `f` of the copy: {destination, source dword in the register file}.
+// Entry `f` of the copy: {destination, source slot of the register file}.
 uvec2 draw_copy_entry(uint f) {
     uint base = 0u;
     uvec2 r = uvec2(0xFFFFFFFFu);
@@ -795,10 +795,10 @@ uvec2 draw_copy_entry(uint f) {
         if (f >= base && f < base + g.z) {
             uint j = f - base;
             uint src = g.y + j * g.w;
-            // Bump-env matrices: six per stage, 64 bytes apart.
+            // Bump-env matrices: six per stage, a stage apart.
             if ((g.x & ~DRAW_COPY_EXT) == EXT_BUMP_ENV && (g.x & DRAW_COPY_EXT) != 0u)
-                src = g.y + (j / 6u) * 64u + (j % 6u) * 4u;
-            r = uvec2(g.x + j, src / 4u);
+                src = g.y + (j / 6u) * TEX_SLOT_STRIDE + j % 6u;
+            r = uvec2(g.x + j, src);
         }
         base += g.z;
     }
@@ -807,10 +807,10 @@ uvec2 draw_copy_entry(uint f) {
 // The remaining fields that are not runs.
 CONST uint DRAW_COPY_TAIL = 4u;
 CONST_ARRAY(uvec2, DRAW_COPY_TAIL_E, DRAW_COPY_TAIL)
-    uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC),
-    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR_Y),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR_Z) CONST_ARRAY_END;
+    uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC_SLOT),
+    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR_SLOT),
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR_Y_SLOT),
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR_Z_SLOT) CONST_ARRAY_END;
 
 // ===================== 2D objects ==========================================
 // The NV04-style 2D classes beside Kelvin: surfaces 2D (0x42 / 0x62: the
@@ -1197,7 +1197,7 @@ void draw_copy_init(uint lane) {
 #else
     for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
         uvec2 c = f < DRAW_COPY_N ? draw_copy_entry(f)
-                                  : uvec2(DRAW_COPY_TAIL_E[f - DRAW_COPY_N].x, DRAW_COPY_TAIL_E[f - DRAW_COPY_N].y / 4u);
+                                  : DRAW_COPY_TAIL_E[f - DRAW_COPY_N];
         s_draw_copy[f] = c.x | (c.y << 16);
     }
 #endif
@@ -1344,10 +1344,9 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
             uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
             for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
                 if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
-                uint m = t * NV097_TEXTURE_STRIDE;
-                NvTexRec r = nv_texrec(nv_tex_setup(pg_read(NV097_SET_TEXTURE_FORMAT + m), pg_read(NV097_SET_TEXTURE_OFFSET + m),
-                                                    pg_read(NV097_SET_TEXTURE_CONTROL1 + m), pg_read(NV097_SET_TEXTURE_PALETTE + m),
-                                                    pg_read(NV097_SET_TEXTURE_IMAGE_RECT + m)));
+                NvTexRec r = nv_texrec(nv_tex_setup(pg_slot(TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)),
+                                                    pg_slot(TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_PALETTE, t)),
+                                                    pg_slot(TEX_SLOT(NV097_SET_TEXTURE_IMAGE_RECT, t))));
                 uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
                 uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
                 for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
@@ -1383,7 +1382,7 @@ void flush_pending() {
         // Inline vertices: packed enabled attributes, in attribute order.
         uint stride = 0u;
         for (uint i = 0u; i < 16u; i++) {
-            uint fmt = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u);
+            uint fmt = pg_read_n(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i);
             uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
             if (comps == 0u) continue;
             uint bytes = (type == 0u || type == 4u) ? 4u          // UB: 4 bytes
@@ -1878,7 +1877,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL_END) {
         uint first = method & ~0x1Fu;
         for (uint m = method; m < first + 32u; m += 4u) {
-            if (pg_read(m) != d) vstate_regs_dirty = true;
+            if (pg_slot(method_slot(m)) != d) vstate_regs_dirty = true;
             pg_write(m, d);
         }
         return;
@@ -2034,7 +2033,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         if (xf_light_w(method)) s_set(S_CONST + xd, d);
         const_dirty((xd - 1u) / 4u);
     }
-    if (mc == MC_GENERAL_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
+    if (mc == MC_GENERAL_VERSIONED && pg_slot(method_slot(method)) != d) vstate_regs_dirty = true;
     pg_write(method, d);
 }
 
@@ -2163,13 +2162,12 @@ uint tex_extent(uint fmt, uint rect, uint ctl1) {
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
-        uint stage = t * NV097_TEXTURE_STRIDE;
         if (((modes >> (t * 5u)) & 0x1Fu) == 0u ||
-            !NV_TEST(pg_read(NV097_SET_TEXTURE_CONTROL0 + stage), NV097_SET_TEXTURE_CONTROL0_ENABLE))
+            !NV_TEST(pg_slot(TEX_SLOT(NV097_SET_TEXTURE_CONTROL0, t)), NV097_SET_TEXTURE_CONTROL0_ENABLE))
             continue;
-        uint lo = pg_read(NV097_SET_TEXTURE_OFFSET + stage) & ram_mask();
-        uint bytes = tex_extent(pg_read(NV097_SET_TEXTURE_FORMAT + stage), pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage),
-                                pg_read(NV097_SET_TEXTURE_CONTROL1 + stage));
+        uint lo = pg_slot(TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)) & ram_mask();
+        uint bytes = tex_extent(pg_slot(TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_IMAGE_RECT, t)),
+                                pg_slot(TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, t)));
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
             return true;
@@ -2216,7 +2214,7 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // (render to texture switches both, one method at a time).
     if ((method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET) ||
         method == NV097_SET_CONTEXT_DMA_COLOR || method == NV097_SET_CONTEXT_DMA_ZETA)
-        return pg_read(method) != d ? BE_SURFACE : 0u;
+        return pg_slot(method_slot(method)) != d ? BE_SURFACE : 0u;
     if (method == NV097_CLEAR_SURFACE) return BE_CLEAR;
     // The occlusion count is the draws': they are drawn before it is read
     // or cleared.
@@ -2578,7 +2576,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
                 } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
                     // (a depth function outside NEVER..ALWAYS is ignored: the old one stays)
-                    if (mc >= MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
+                    if (mc >= MC_VERSIONED && pg_slot(method_slot(method)) != d) vstate_regs_dirty = true;
                     pg_write(method, d);
                 }
                 continue;

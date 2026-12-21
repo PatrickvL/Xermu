@@ -167,7 +167,7 @@ int main() {
         attributes(0, v, 5);
         g_state[ext + Xform::EXT_TRANSFORM_MODE] = NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);   // fixed function, privileged range
         Xform x = make();
-        uint m = x.vstate_base(0u) + x.vstate_index(NV097_SET_COMPOSITE_MATRIX);
+        uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_SLOT;
         setf(m + 0u, 2.0f); setf(m + 5u, 3.0f); setf(m + 10u, 1.0f); setf(m + 15u, 1.0f);
         setf(dsb + 4u, 100.0f); setf(dsb + 5u, 50.0f);
         x.select_vstate(0u);
@@ -229,16 +229,17 @@ int main() {
         for (const Run& r : runs) {
             bool ok = true;
             for (uint k = 0; ok && k < r.count; k++) {
-                ok = x.vstate_tracks(r.method + k * r.step) && x.vs_reg(r.method, k * r.step / 4u) == x.vs_read(r.method + k * r.step);
+                ok = x.vstate_tracks(r.method + k * r.step) &&
+                     x.vs_at(x.method_slot(r.method) + k * r.step / 4u) == x.vs_slot(x.method_slot(r.method + k * r.step));
                 if (r.step != 4u) continue;
                 auto bits = [](float f) { return floatBitsToUint(f); };
                 if (k + 3u <= r.count) {
-                    vec3 v = x.pg_vec3(r.method + k * 4u);
-                    for (uint c = 0; c < 3u; c++) ok = ok && bits(v[c]) == x.vs_read(r.method + (k + c) * 4u);
+                    vec3 v = x.vs_vec3(x.method_slot(r.method) + k);
+                    for (uint c = 0; c < 3u; c++) ok = ok && bits(v[c]) == x.vs_slot(x.method_slot(r.method + (k + c) * 4u));
                 }
                 if (k + 4u <= r.count) {
-                    vec4 v = x.pg_vec4(r.method + k * 4u);
-                    for (uint c = 0; c < 4u; c++) ok = ok && bits(v[c]) == x.vs_read(r.method + (k + c) * 4u);
+                    vec4 v = x.vs_vec4(x.method_slot(r.method) + k);
+                    for (uint c = 0; c < 4u; c++) ok = ok && bits(v[c]) == x.vs_slot(x.method_slot(r.method + (k + c) * 4u));
                 }
             }
             if (!ok) { std::printf("FAIL vertex state run %s\n", r.what); g_fail++; }
@@ -248,7 +249,7 @@ int main() {
         const uint quads[] = {NV097_SET_WINDOW_CLIP_HORIZONTAL, NV097_SET_WINDOW_CLIP_VERTICAL};
         for (uint m : quads)
             for (uint v = 0; v < 3u; v++)
-                if ((x.vstate_base(v) + x.vstate_index(m)) % 4u != 0u) { std::printf("FAIL vertex state quadruple %x\n", m); g_fail++; }
+                if ((x.vstate_base(v) + x.method_slot(m)) % 4u != 0u) { std::printf("FAIL vertex state quadruple %x\n", m); g_fail++; }
     }
     // 5. The vertex state's layout: a register version's block holds the
     //    register of every versioned method at dword method / 4 from
@@ -291,8 +292,8 @@ int main() {
             if (x.vstate_has(m) != (o != 0xFFFFFFFFu)) { bad++; continue; }
             if (o == 0xFFFFFFFFu) continue;
             versioned++;
-            const uint i = x.vstate_index(m);
-            if (i != x.vstate_index(m & ~3u) || i < first || i - first >= n || (i >= attr && i < attr + 64u)) { bad++; continue; }
+            const uint i = x.method_slot(m);
+            if (i != x.method_slot(m & ~3u) || i < first || i - first >= n || (i >= attr && i < attr + 64u)) { bad++; continue; }
             if (owner[i - first] == 0xFFFFFFFFu) owner[i - first] = o;
             else if (owner[i - first] != o) bad++;
         }
@@ -333,7 +334,7 @@ int main() {
     //       the same screen position, point size and outputs, bit for bit.
     {
         Xform x = make();
-        const uint lit_dw = x.vstate_base(0u) + x.vstate_index(NV097_SET_LIGHTING_ENABLE);
+        const uint lit_dw = x.vstate_base(0u) + NV097_SET_LIGHTING_ENABLE_SLOT;
         if (!x.vstate_has(NV097_SET_LIGHTING_ENABLE)) { std::printf("FAIL LIGHTING_ENABLE not versioned\n"); g_fail++; }
         g_state[ext + Xform::EXT_VSTATE] = 0u;
         uint decisions = 0, bad = 0;
@@ -366,7 +367,7 @@ int main() {
                         const uint e = Xform::DRAW_EXT_DW + draw * Xform::DRAW_EXT_DWORDS;
                         g_state[e + Xform::EXT_TRANSFORM_MODE] = mode;
                         g_state[e + Xform::EXT_VSTATE] = version | 0x30000u;   // (constants version 3)
-                        const uint dw = x.vstate_base(version & 255u) + x.vstate_index(NV097_SET_LIGHTING_ENABLE);
+                        const uint dw = x.vstate_base(version & 255u) + NV097_SET_LIGHTING_ENABLE_SLOT;
                         g_state[dw] = lit;
                         const uint want = version >= Xform::MAX_VSTATE && mode == 2u ? 3u : x.xf_draw_class(draw);
                         if (nv2a_xf_class(g_state.data(), draw) != want) bad++;
@@ -387,7 +388,7 @@ int main() {
             if (k == 3u) return uintBitsToFloat(0x00000001u);
             return (float(next() % 20001u) - 10000.0f) / 512.0f;
         };
-        const uint m = x.vstate_base(0u) + x.vstate_index(NV097_SET_COMPOSITE_MATRIX);
+        const uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_SLOT;
         for (uint n = 0; n < 4000u; n++) {
             vec4 v[5];
             for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
@@ -396,10 +397,10 @@ int main() {
             g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);
             g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
             g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
-            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_SPECULAR_ENABLE)] = (n >> 2) & 1u;
-            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_LIGHT_CONTROL)] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
-            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_POINT_PARAMS_ENABLE)] = (n >> 5) & 1u;
-            g_state[x.vstate_base(0u) + x.vstate_index(NV097_SET_POINT_SIZE)] = next() & 0x1FFu;
+            g_state[x.vstate_base(0u) + NV097_SET_SPECULAR_ENABLE_SLOT] = (n >> 2) & 1u;
+            g_state[x.vstate_base(0u) + NV097_SET_LIGHT_CONTROL_SLOT] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
+            g_state[x.vstate_base(0u) + NV097_SET_POINT_PARAMS_ENABLE_SLOT] = (n >> 5) & 1u;
+            g_state[x.vstate_base(0u) + NV097_SET_POINT_SIZE_SLOT] = next() & 0x1FFu;
             for (uint i = 0; i < 16u; i++) setf(m + i, rf());
             struct Out { vec4 screen; float psize; vec4 o[16]; } out[2];
             for (uint k = 0; k < 2u; k++) {
@@ -486,8 +487,8 @@ int main() {
         Xform x = make();
         x.select_vstate(0u);
         auto put = [&](uint m, uint v) {
-            if (x.vstate_has(m)) g_state[x.g_vstate_regs + x.vstate_index(m)] = v;
-            else g_state[Xform::PGRAPH_DW + m / 4u] = v;
+            if (x.vstate_has(m)) g_state[x.g_vstate_regs + x.method_slot(m)] = v;
+            else g_state[Xform::PGRAPH_DW + x.method_slot(m)] = v;
         };
         struct Case { uint mode; float d, scale; uint want; };
         const uint E = NV097_SET_FOG_MODE_V_EXP, E2 = NV097_SET_FOG_MODE_V_EXP2, L = NV097_SET_FOG_MODE_V_LINEAR;
