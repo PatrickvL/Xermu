@@ -212,7 +212,7 @@ struct alignas(16) GuestContext {
     uint32_t  overlay_ram  = 0;
     uint32_t  remap_va     = 0;        // Executor::set_identity_remap
     uint32_t  remap_size   = 0;        //   (0: none; its pages: remap_map)
-    uint32_t  reserved_    = 0;        // keeps the CTX_ASM_* offsets
+    uint32_t  cache_flushes = 0;       // INVD/WBINVD count (CachedStores)
     bool      link_back_edges = false; // budgeted linking of loop back-edges
                                        // (off while the spin heuristics,
                                        // which need loops to exit, are on)

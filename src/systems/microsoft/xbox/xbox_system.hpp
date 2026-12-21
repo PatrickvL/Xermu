@@ -21,6 +21,7 @@
 #include "core/device_events.hpp"
 #include "online_session.hpp"
 #include "cpu/executor.hpp"
+#include "cpu/cached_stores.hpp"
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
@@ -251,6 +252,8 @@ struct XboxHardware {
     SurroundTap surround;   // host 5.1 output from the GP's rings (presentation only)
     FlashState  flash;
     McpxRom     mcpx_rom;
+    cpu_cache::CachedStores flash_cache;   // the CPU's cached stores into the flash's window
+    const GuestContext* cpu = nullptr;     // the CPU, for its cache state
     RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
     PciBarMap   bars;       // where the BAR devices decode (pci_bars.hpp)
@@ -543,8 +546,7 @@ inline uint64_t xbox_guest_tsc(void* user) {
 // The flash's window: the flash, and the MCPX ROM over its top while it
 // shows.  Bit 1 of the LPC bridge's register 0x80 hides the ROM until the
 // next reset (xboxdevwiki, Boot Process).
-inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
-    auto* hw = static_cast<XboxHardware*>(user);
+inline uint32_t bios_device_read(uint32_t pa, unsigned size, XboxHardware* hw) {
     if (hw->mcpx_rom.loaded && pa >= McpxRom::BASE && pa - McpxRom::BASE + size <= McpxRom::SIZE) {
         if (hw->pci.config[0][1][0][0x80] & 2) {
             hw->mcpx_rom.loaded = false;
@@ -556,8 +558,21 @@ inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
     }
     return FlashState::read(pa, size, &hw->flash);
 }
+// The CPU's cache keeps stores into a write-back range (CachedStores); the
+// chip sees only the others (its commands).
+inline uint32_t bios_read(uint32_t pa, unsigned size, void* user) {
+    auto* hw = static_cast<XboxHardware*>(user);
+    return hw->flash_cache.read(*hw->cpu, pa, size, bios_device_read(pa, size, hw));
+}
 inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
-    FlashState::write(pa, val, size, &static_cast<XboxHardware*>(user)->flash);
+    auto* hw = static_cast<XboxHardware*>(user);
+    auto fill = [hw](uint32_t base, uint8_t* line) {
+        for (uint32_t i = 0; i < cpu_cache::CachedStores::LINE; i += 4) {
+            const uint32_t v = bios_device_read(base + i, 4, hw);
+            memcpy(line + i, &v, 4);
+        }
+    };
+    if (!hw->flash_cache.write(*hw->cpu, pa, val, size, fill)) FlashState::write(pa, val, size, &hw->flash);
 }
 
 // The board's values in the devices that show them: the MCPX revision in
@@ -588,6 +603,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.io_cost_default = IO_COST_LPC;
 
     hw->ram = exec.phys;   // devices: physical addresses (Executor::phys)
+    hw->cpu = &exec.ctx;
     hw->ram_size = exec.ram_size;
 
     // The RAM mirror, where it does not overlap RAM (256 MB of RAM covers

@@ -930,8 +930,13 @@ void Executor::handle_privileged() {
 
     case ZYDIS_MNEMONIC_WBINVD:
     case ZYDIS_MNEMONIC_INVD:
+        // Empties the caches: the stores they kept for devices that ignore
+        // writes are lost (CachedStores).
+        ++ctx.cache_flushes;
+        ctx.eip += insn.length;
+        return;
     case ZYDIS_MNEMONIC_LMSW:
-        // Stub: ignore cache/task state instructions
+        // Stub: ignore task state instructions
         ctx.eip += insn.length;
         return;
 

@@ -1368,6 +1368,12 @@ add_executable(test_board_profiles src/tests/test_board_profiles.cpp)
 target_include_directories(test_board_profiles PRIVATE src)
 xermu_warnings(test_board_profiles)
 add_test(NAME board_profiles COMMAND test_board_profiles)
+
+# The CPU's cached stores into a device that ignores writes (cached_stores.hpp).
+add_executable(test_cached_stores src/tests/test_cached_stores.cpp)
+target_include_directories(test_cached_stores PRIVATE src)
+xermu_warnings(test_cached_stores)
+add_test(NAME cached_stores COMMAND test_cached_stores)
 add_executable(test_pci_bars src/tests/test_pci_bars.cpp)
 target_include_directories(test_pci_bars PRIVATE src src/cpu)
 target_link_libraries(test_pci_bars PRIVATE xermu_cpu)
