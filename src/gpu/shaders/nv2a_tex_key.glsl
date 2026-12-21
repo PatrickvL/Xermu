@@ -30,6 +30,11 @@
 //          stage point-samples at no LOD).
 //   [13]   anisotropic filtering (CONTROL0 [5:4] != 0): several taps per
 //          level.
+//   [14]   the generic filter class is the 2D convolution at every LOD
+//          (MAG CONVOLUTION_2D_LOD0 with MIN the same, or a linear format,
+//          which filters with MAG only; not a 3D texture): level 0 through
+//          the kernel, none of the other filters' paths.
+//   [15]   with [14]: the kernel is GAUSSIAN_3 (else QUINCUNX).
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -58,6 +63,8 @@ CONST uint TK_CKEY         = 0x400u;
 CONST uint TK_SIGNED       = 0x800u;
 CONST uint TK_LINEAR       = 0x1000u;
 CONST uint TK_ANISO        = 0x2000u;
+CONST uint TK_CONV         = 0x4000u;
+CONST uint TK_CONV_GAUSS   = 0x8000u;
 
 // The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
 // its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
@@ -101,6 +108,10 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else k = TK_FILT_LEVELS2;
 
     uint w = m | (f << TK_FMT_SHIFT) | (k << TK_FILT_SHIFT);
+    // The convolution at every LOD (a linear texture filters with MAG
+    // only), of a 2D texture: its kernel.
+    if (magf == 4u && (minf == 7u || nv_fmt_linear(cf)) && dims != 3u)
+        w |= ((filt >> 13) & 7u) == 2u ? TK_CONV | TK_CONV_GAUSS : TK_CONV;
     if ((c0 & 3u) != 0u) w |= TK_CKEY;
     if ((filt >> 28) != 0u) w |= TK_SIGNED;
     if (((c0 >> 4) & 3u) != 0u) w |= TK_ANISO;

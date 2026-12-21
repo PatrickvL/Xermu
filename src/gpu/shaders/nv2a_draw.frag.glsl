@@ -280,6 +280,7 @@ int address(int c, int size, uint mode) {
 // S < 2^24).
 bool g_tex_isum = false;
 bool g_tex_vseq = false;   // the volume filter's three rounded steps (sample_level())
+bool g_tex_conv2d = false; // the stage is keyed as the 2D convolution (class bit 14)
 // Specialization constant 21 (the renderer's XERMU_VK_ISUM_BYTES, default
 // on): the integer filter sums the texels' bytes as decoded (fetch()'s
 // want_bytes), not their float values rounded back to bytes.
@@ -302,7 +303,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     uint base = TC_ON && g_tex.crec != TC_NONE ? cached_level_base(face, level) : stage_level_base(face, level);
     ivec3 is = ivec3(s);
     uvec3 ss = level_size(level);
-    bool vol = g_tex.d.dims == 3u && !g_tex.shadow;
+    bool vol = !g_tex_conv2d && g_tex.d.dims == 3u && !g_tex.shadow;
     vec3 q = linear ? p - 0.5 : p;
     // A point-sampled interpolated coordinate exactly on a texel boundary
     // in y takes the larger texel (Point_params SmoothOn_*_FF's
@@ -716,6 +717,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     bool magnify = lod <= 0.0 || g_tex.d.lin;
     // CONVOLUTION_2D_LOD0 (MIN 7 / MAG 4): level 0 through the kernel.
     uint conv = TK_HAS_FILT_GENERIC && (magnify ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
+    // (A stage keyed for it, class bit 14: always, its kernel the key's.)
+    g_tex_conv2d = (TK_WORD[t] & TK_CONV) != 0u;
+    if (g_tex_conv2d) conv = (TK_WORD[t] & TK_CONV_GAUSS) != 0u ? 2u : 1u;
     // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
     uint l0 = 0u, l1 = 0u, nlev = 1u;
     float lf = 0.0;
@@ -737,6 +741,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // Filter classes 1 and 2 read one level (two levels of a one-level
     // texture are level 0 twice, the second with weight 0).
     if (!TK_HAS_LEVELS2) { nlev = 1u; l1 = l0; lf = 0.0; }
+    if (g_tex_conv2d) { nlev = 1u; l0 = 0u; l1 = 0u; lf = 0.0; }   // (level 0, as found above)
     g_tex_isum = linear && conv == 0u &&
                  (host || (dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u && g_tex.d.dims != 3u));
     g_tex_vseq = linear && conv == 0u && !host && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
