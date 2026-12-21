@@ -1255,6 +1255,12 @@ vec4 blend_factor(uint f, vec4 s, vec4 d, vec4 k) {
     }
 }
 
+// Factor f for source s, given its value f0 for a source of the same alpha:
+// only the source colour factors differ.
+vec4 blend_factor_of(uint f, vec4 f0, vec4 s) {
+    return f == NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR ? s : f == NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_COLOR ? 1.0 - s : f0;
+}
+
 // A colour term as an 8-bit two's complement value (0x80 .. 0xFF negative).
 vec4 signed_byte(vec4 v) {
     vec4 b = round(clamp(v, 0.0, 1.0) * 255.0);
@@ -1338,8 +1344,9 @@ vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
     vec4 s0 = vec4(round(clamp(c.rgb, 0.0, 1.0) * 255.0) / 255.0, c.a * (255.0 / 256.0));
     vec4 dm = vec4((floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep) + 0.5) * fstep / 255.0, dst.a);
     vec4 s1 = vec4(s0.rgb + fstep / 255.0, s0.a);
-    vec3 lo = blend(d12.w, s0, blend_factor(d12.y, s0, dm, k), dm, blend_factor(d12.z, s0, dm, k)).rgb * 255.0;
-    vec3 hi = blend(d12.w, s1, blend_factor(d12.y, s1, dm, k), dm, blend_factor(d12.z, s1, dm, k)).rgb * 255.0;
+    vec4 sf = blend_factor(d12.y, s0, dm, k), df = blend_factor(d12.z, s0, dm, k);
+    vec3 lo = blend(d12.w, s0, sf, dm, df).rgb * 255.0;
+    vec3 hi = blend(d12.w, s1, blend_factor_of(d12.y, sf, s1), dm, blend_factor_of(d12.z, df, s1)).rgb * 255.0;
     bool reads_dst = d12.z != 0u || (d12.y >= NV097_SET_BLEND_FUNC_SFACTOR_V_DST_ALPHA && d12.y <= NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA_SATURATE);
     uint x = reads_dst ? sp.x ^ 1u : sp.x;
     uint gbits = fmt == 3u ? 6u : 5u;
@@ -1495,7 +1502,8 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
-                if (dither && sfmt <= 3u) {
+                // (A keyed draw's RK_DITHER16 says which blend it takes.)
+                if (g_rk != 0u ? (g_rk & RK_DITHER16) != 0u : dither && sfmt <= 3u) {
                     src = blend_dithered(d12, color, dst, k, sfmt, sp);
                 } else {
                     color = bsrc;
