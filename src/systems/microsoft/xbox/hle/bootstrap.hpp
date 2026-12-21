@@ -830,7 +830,9 @@ BoardChoice choose_board(const BootConfig& cfg, uint16_t bios_kernel, uint16_t x
 
 // The XDK build of the XBE a guest-kernel boot runs (xbe_kernel_build):
 // cfg.xbe_path's, else the disc's default.xbe; 0 when unknown.
-inline uint16_t boot_xdk_build(const BootConfig& cfg) {
+// `xiso` stays open after: a disc in an archive then keeps what was decoded
+// of it for the drive that attaches it next (attach_dvd_image).
+inline uint16_t boot_xdk_build(const BootConfig& cfg, xbe::XisoImage& xiso) {
     if (!cfg.xbe_path.empty()) {
         const std::vector<uint8_t> d = read_file_to_vec(cfg.xbe_path);
         return xbe_kernel_build(d.data(), d.size());
@@ -841,7 +843,6 @@ inline uint16_t boot_xdk_build(const BootConfig& cfg) {
         name = "/" + vfs::filename(disc);
         disc = dir;
     }
-    xbe::XisoImage xiso;
     xbe::XisoImage::Entry e;
     std::string err;
     if (disc.empty() || !xiso.open(disc, err) || !xiso.lookup(name, e) || e.dir) return 0;
@@ -2563,7 +2564,8 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
 
     // ---- Xbox hardware (MMIO, PIC, PIT, SMBus, NV2A, etc.) ----
     XboxOptions options = cfg.options;
-    options.board = choose_board(cfg, 0, boot_xdk_build(cfg), 0, say);
+    xbe::XisoImage disc;
+    options.board = choose_board(cfg, 0, boot_xdk_build(cfg, disc), 0, say);
     options.board.kernel_build = 0;   // nboxkrnl reports its own version
     sys.hw = xbox_setup(*sys.exec, options);
 

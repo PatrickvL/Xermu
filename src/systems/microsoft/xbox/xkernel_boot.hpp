@@ -352,7 +352,8 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
         say("[xkernel] unsupported RAM size");
         return false;
     }
-    options.board = choose_board(cfg, 0, boot_xdk_build(cfg), XK_KERNEL_BUILD, say);
+    xbe::XisoImage disc;   // open until the drive has it
+    options.board = choose_board(cfg, 0, boot_xdk_build(cfg, disc), XK_KERNEL_BUILD, say);
     sys.hw = xbox_setup(*sys.exec, options);
     Executor& exec = *sys.exec;
     // PRAMIN as the hardware maps it: the kernel tells D3D where instance
