@@ -207,6 +207,9 @@ struct UiState {
     // The controller menu (Guide, or Back + Start): the running bar's and
     // the library's actions in big buttons, reachable with a gamepad.
     bool  show_quick_menu = false;
+    int   lib_sort_col = -1;                           // the library's sort (library_columns.hpp LibCol; -1 none)
+    bool  lib_sort_desc = false;
+    std::string lib_first;                             // the Library section's first title's path, as sorted
     bool  patches_db_dirty = false;                    // the patch folder changed (import): read it again
     bool  show_shortcuts = false;                      // the shortcut list (draw_shortcuts)
     bool  focus_library = false;                       // give the selected title the nav focus once

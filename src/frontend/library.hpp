@@ -31,6 +31,9 @@ struct TitleEntry {
     std::string title;         // certificate title, else the folder / file name
     std::string folder;        // name of the XBE's directory
     uint32_t    title_id = 0;
+    uint32_t    region = 0;    // the certificate's game region (1 NTSC-U, 2 NTSC-J, 4 PAL); 0 unknown
+    uint16_t    xdk = 0;       // the XDK build it was linked with (xbe_kernel_build); 0 unknown
+    uint64_t    size = 0;      // its image or archive in bytes; 0 unknown (a game folder)
     bool        valid = false; // an XBE header was read, or (in a solid archive, where
                                // that would decode the game) its default.xbe is listed
     bool        available = true; // its file (or its archive) is on disk
@@ -38,6 +41,11 @@ struct TitleEntry {
 
 // One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
+
+// After a title in an archive started (its default.xbe decoded into the
+// disc cache): its entry read again, headers too, and kept in the archive
+// cache (library.tsv) for the next scans.
+TitleEntry learn_entry(const std::string& path);
 
 // Whether a title's file is on disk (for a path in an archive: the archive
 // file), and whether a library folder is.  Nothing is opened.

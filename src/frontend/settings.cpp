@@ -77,6 +77,9 @@ std::string settings_to_text(const Settings& s) {
     o << "\n[library]\n";
     for (const auto& d : s.library_dirs) o << "dir = " << d << "\n";
     for (const auto& r : s.recent) o << "recent = " << r << "\n";
+    o << "columns = " << s.library_columns << "\n";
+    o << "\n[history]\n";   // played = <last start, Unix time> <seconds played> <path>
+    for (const PlayRecord& r : s.played) o << "played = " << r.last << " " << r.seconds << " " << r.path << "\n";
     o << "\n[system]\n";
     o << "ram_mb = " << s.ram_mb << "\n";
     o << "render_scale = " << s.render_scale << "\n";
@@ -222,6 +225,20 @@ bool settings_from_text(std::string_view text, Settings& s) {
             } else if (key == "recent") {
                 if (!recent_seen) { s.recent.clear(); recent_seen = true; }
                 if (!v.empty() && s.recent.size() < Settings::kMaxRecent) s.recent.emplace_back(v);
+            } else if (key == "columns") {
+                s.library_columns = std::string(v);
+            }
+        } else if (section == "history") {
+            if (key == "played") {
+                PlayRecord r;
+                const std::string line_s(v);
+                char* end = nullptr;
+                r.last = std::strtoll(line_s.c_str(), &end, 10);
+                r.seconds = std::strtoull(end, &end, 10);
+                while (*end == ' ') ++end;
+                r.path = end;
+                if (r.path.empty() || play_record(s, r.path)) good = false;
+                else s.played.push_back(std::move(r));
             }
         } else if (section == "system") {
             if (key == "ram_mb") good = parse_int(v, s.ram_mb);
@@ -441,6 +458,24 @@ void settings_add_recent(Settings& s, const std::string& path) {
     s.recent.erase(std::remove(s.recent.begin(), s.recent.end(), path), s.recent.end());
     s.recent.insert(s.recent.begin(), path);
     if (s.recent.size() > Settings::kMaxRecent) s.recent.resize(Settings::kMaxRecent);
+}
+
+void settings_played(Settings& s, const std::string& path, int64_t now) {
+    if (path.empty()) return;
+    for (PlayRecord& r : s.played)
+        if (r.path == path) { r.last = now; return; }
+    s.played.push_back({path, now, 0});
+}
+
+void settings_add_play_time(Settings& s, const std::string& path, uint64_t seconds) {
+    for (PlayRecord& r : s.played)
+        if (r.path == path) r.seconds += seconds;
+}
+
+const PlayRecord* play_record(const Settings& s, const std::string& path) {
+    for (const PlayRecord& r : s.played)
+        if (r.path == path) return &r;
+    return nullptr;
 }
 
 std::vector<std::string> suggested_library_dirs(const std::string& home) {

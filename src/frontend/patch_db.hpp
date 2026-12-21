@@ -102,6 +102,13 @@ TitlePlan plan_title(const Database& db, const xbe::patches::Choices& ch, std::v
 // The one-line summary (xbe::patches::summary) of a plan.
 std::string plan_summary(const Database& db, const TitlePlan& plan);
 
+// A title's plan from its title ID alone (the library's Patches column):
+// the JMPs for it and the patches picked for it; nothing read from disk,
+// so a JMP made for another release of the title counts as fitting.
+TitlePlan plan_for_id(const Database& db, uint32_t title_id, bool online);
+// The short form of a plan's patches: their categories ("Widescreen, Fix").
+std::string plan_short(const TitlePlan& plan);
+
 // Imports the patch files (.jmp, .ips, .bps and text notes) of a folder or
 // an archive (VFS path) as source "import-<name>"; never anything else (no
 // XBEs).  Returns the number of patch files copied, -1 with `err`.

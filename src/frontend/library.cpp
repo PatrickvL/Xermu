@@ -1,6 +1,7 @@
 // library.cpp — title library scan and search (see library.hpp).
 #include "frontend/library.hpp"
 #include "frontend/paths.hpp"
+#include "systems/microsoft/xbox/board_profiles.hpp"
 #include "systems/microsoft/xbox/hle/ucs2.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/media/disc.hpp"
@@ -42,7 +43,7 @@ bool has_xiso_ext(const fs::path& p) {
 // on the archive's identity (path, size, time): its discs, and each disc's
 // entry, so a rescan decodes nothing again.
 //   D <identity> <disc path>...      (tab separated)
-//   T <identity> <valid> <title id> <title>
+//   T <identity> <valid> <title id> <title> [<region> <xdk>]
 struct ArchiveCache {
     std::map<std::string, std::vector<std::string>> discs;
     std::map<std::string, TitleEntry> titles;
@@ -64,11 +65,15 @@ struct ArchiveCache {
                 p = t + 1;
             }
             if (col.size() >= 2 && col[0] == "D") discs[col[1]].assign(col.begin() + 2, col.end());
-            else if (col.size() == 5 && col[0] == "T") {
+            else if ((col.size() == 5 || col.size() == 7) && col[0] == "T") {
                 TitleEntry e;
                 e.valid = col[2] == "1";
                 e.title_id = (uint32_t)std::strtoul(col[3].c_str(), nullptr, 16);
                 e.title = col[4];
+                if (col.size() == 7) {
+                    e.region = (uint32_t)std::strtoul(col[5].c_str(), nullptr, 16);
+                    e.xdk = (uint16_t)std::strtoul(col[6].c_str(), nullptr, 10);
+                }
                 titles[col[1]] = e;
             }
         }
@@ -87,7 +92,8 @@ struct ArchiveCache {
         for (const auto& [id, e] : titles) {
             char tid[16];
             snprintf(tid, sizeof tid, "%08x", unsigned(e.title_id));
-            f << "T\t" << id << '\t' << (e.valid ? "1" : "0") << '\t' << tid << '\t' << e.title << '\n';
+            f << "T\t" << id << '\t' << (e.valid ? "1" : "0") << '\t' << tid << '\t' << e.title << '\t' << std::hex << e.region
+              << std::dec << '\t' << e.xdk << '\n';
         }
         dirty = false;
     }
@@ -187,11 +193,21 @@ TitleEntry missing_entry(const std::string& path) {
     return e;
 }
 
-TitleEntry make_entry(const std::string& xbe_path) {
+namespace {
+
+// make_entry; `learn`: after a start, the headers read whatever the archive
+// costs (its default.xbe is in the disc cache by then), never from the cache.
+TitleEntry read_entry(const std::string& xbe_path, bool learn) {
     TitleEntry e;
     e.path = xbe_path;
     const bool in_archive = vfs::is_archive_path(xbe_path);
     const fs::path p = path_from_utf8(xbe_path);
+    {   // the image or archive file (a game folder's XBE: unknown)
+        std::error_code ec;
+        const fs::path real = path_from_utf8(vfs::parse_path(xbe_path).real_path);
+        if (in_archive || has_xiso_ext(real) || has_archive_ext(real)) e.size = fs::file_size(real, ec);
+        if (ec) e.size = 0;
+    }
     // The folder the title is in (an archive's name for its root).
     std::string trimmed = xbe_path;
     while (in_archive && !trimmed.empty() && trimmed.back() == '/') trimmed.pop_back();
@@ -203,12 +219,13 @@ TitleEntry make_entry(const std::string& xbe_path) {
     std::string id;
     if (in_archive || vfs::is_archive_extension(vfs::extension(xbe_path))) {
         id = vfs::identity(xbe_path);
-        if (g_archive_cache) {
+        if (g_archive_cache && !learn) {
             auto it = g_archive_cache->titles.find(id);
             if (it != g_archive_cache->titles.end()) {
                 TitleEntry c = it->second;
                 c.path = e.path;
                 c.folder = e.folder;
+                c.size = e.size;
                 return c;
             }
         }
@@ -220,7 +237,7 @@ TitleEntry make_entry(const std::string& xbe_path) {
     // game).  Then the folder or archive names the title, and the title ID
     // stays unknown until it is launched.  A disc image in an archive is
     // never read here (its default.xbe may be anywhere in it).
-    if (in_archive) {
+    if (in_archive && !learn) {
         constexpr uint64_t MAX_SCAN_DECODE = 32ull << 20;
         const bool image = has_xiso_ext(path_from_utf8(trimmed)) && vfs::extension(trimmed) != ".xbe";
         std::string member;   // the XBE a read would reach
@@ -248,10 +265,11 @@ TitleEntry make_entry(const std::string& xbe_path) {
     const bool xbe_in_archive = in_archive && vfs::extension(xbe_path) == ".xbe";
     const bool is_iso = !xbe_in_archive && (has_xiso_ext(p) || in_archive || vfs::is_archive_extension(vfs::extension(xbe_path)));
     std::string err;
+    const vfs::Access access = learn ? vfs::Access::Random : vfs::Access::Scan;
     if (is_iso) {
-        if (!iso.open(xbe_path, err, vfs::Access::Scan) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
+        if (!iso.open(xbe_path, err, access) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
     } else {
-        file = xbe_in_archive ? vfs::open(xbe_path, err, vfs::Access::Scan) : vfs::FilePtr(vfs::HostFile::open(xbe_path));
+        file = xbe_in_archive ? vfs::open(xbe_path, err, access) : vfs::FilePtr(vfs::HostFile::open(xbe_path));
     }
     auto read_at = [&](uint64_t off, void* buf, size_t len) {
         if (is_iso) return iso_xbe.size && iso.read(iso_xbe, off, buf, len) == len;
@@ -259,16 +277,21 @@ TitleEntry make_entry(const std::string& xbe_path) {
     };
 
     // XBE image header: magic "XBEH" at 0, base address at 0x104,
-    // certificate address at 0x118; certificate: title ID at 8, the
-    // UCS-2 title (40 characters) at 0x0C (xbe_loader.hpp).
-    uint8_t hdr[0x11C] = {};
+    // certificate address at 0x118, the kernel library's version entry at
+    // 0x168 (in the first page: xbe_kernel_build); certificate: title ID at
+    // 8, the UCS-2 title (40 characters) at 0x0C, game region at 0xA0
+    // (xbe_loader.hpp).
+    uint8_t hdr[0x1000] = {};
     auto rd32 = [](const uint8_t* b) { uint32_t v; memcpy(&v, b, 4); return v; };
-    if (read_at(0, hdr, sizeof hdr) && rd32(hdr) == 0x48454258u) {
+    if (read_at(0, hdr, 0x178) && rd32(hdr) == 0x48454258u) {
         e.valid = true;
         const uint32_t base = rd32(hdr + 0x104), cert_va = rd32(hdr + 0x118);
-        uint8_t cert[0x0C + 80] = {};
+        const uint32_t headers = std::min<uint32_t>(rd32(hdr + 0x108), sizeof hdr);
+        if (headers > 0x178 && read_at(0x178, hdr + 0x178, headers - 0x178)) e.xdk = systems::xbox::xbe_kernel_build(hdr, headers);
+        uint8_t cert[0xA4] = {};
         if (cert_va > base && read_at(cert_va - base, cert, sizeof cert)) {
             e.title_id = rd32(cert + 8);
+            e.region = rd32(cert + 0xA0);
             uint16_t name[40];
             memcpy(name, cert + 0x0C, sizeof name);
             e.title = xbe::ucs2_to_utf8(name, 40);
@@ -283,6 +306,20 @@ TitleEntry make_entry(const std::string& xbe_path) {
         e.title = lowered(stem) == "default" && !e.folder.empty() ? e.folder : stem;
     }
     if (!id.empty() && g_archive_cache) { g_archive_cache->titles[id] = e; g_archive_cache->dirty = true; }
+    return e;
+}
+
+} // namespace
+
+TitleEntry make_entry(const std::string& xbe_path) { return read_entry(xbe_path, false); }
+
+TitleEntry learn_entry(const std::string& path) {
+    ArchiveCache cache;
+    cache.load();
+    g_archive_cache = &cache;
+    TitleEntry e = read_entry(path, true);
+    cache.save();
+    g_archive_cache = nullptr;
     return e;
 }
 

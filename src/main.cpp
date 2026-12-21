@@ -1241,10 +1241,28 @@ struct App {
     // How far the machine got, for the log: emulated seconds against wall
     // seconds since it started running.
     std::chrono::steady_clock::time_point run_started{};
+    std::string play_path;   // the running title's path in the play history
+    // A title in an archive, after its first start: what the scan could not
+    // read without decoding the game (title ID, region, XDK) read now, and
+    // kept for the next scans (library.cpp learn_entry).
+    void learn_title(const std::string& path) {
+        auto it = std::find_if(library.begin(), library.end(), [&](const frontend::TitleEntry& e) { return e.path == path; });
+        if (it == library.end() || (it->title_id && it->region) ||
+            !(vfs::is_archive_path(path) || vfs::is_archive_extension(vfs::extension(path))))
+            return;
+        frontend::TitleEntry fresh = frontend::learn_entry(path);
+        if (!fresh.valid || !fresh.title_id) return;
+        fresh.folder = it->folder;
+        *it = std::move(fresh);
+    }
     void log_run_time() {
         if (!sys.hw || run_started == std::chrono::steady_clock::time_point{}) return;
         const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
         const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_started).count();
+        if (!play_path.empty()) {   // the library's Play time
+            frontend::settings_add_play_time(settings, play_path, uint64_t(wall));
+            mark_settings();
+        }
         char msg[160];
         snprintf(msg, sizeof msg, "[ui] The title ran %.1f s of emulated time in %.1f s", double(dev) / double(systems::xbox::DEVICE_TICKS_PER_SECOND), wall);
         log(msg);
@@ -1776,6 +1794,9 @@ struct App {
                                         : l.cfg.xbe_path.empty() ? l.cfg.xiso_path : std::string();
         if (!relaunch && !recent_path.empty()) {
             frontend::settings_add_recent(settings, recent_path);
+            frontend::settings_played(settings, recent_path, int64_t(std::time(nullptr)));
+            play_path = recent_path;
+            learn_title(recent_path);
             resolve_recent();
             save_settings();
         }
@@ -2990,6 +3011,10 @@ struct ScriptHost : frontend::UiScriptHost {
             const std::string sum = frontend::patches_window_summary();
             detail = sum.empty() ? "no Game patches window" : "summary \"" + sum + "\"";
             return arg == "closed" ? sum.empty() : !sum.empty() && sum.find(arg) != std::string::npos;
+        }
+        if (what == "libfirst") {   // TEXT: the Library section's first title (as sorted) has TEXT in its path
+            detail = "first \"" + app.ui.lib_first + "\"";
+            return !app.ui.lib_first.empty() && app.ui.lib_first.find(arg) != std::string::npos;
         }
         if (what == "patchini") {   // LINE in patches.ini (the patch choices), as saved
             std::string text;

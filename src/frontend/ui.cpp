@@ -6,7 +6,9 @@
 #include "frontend/host_env.hpp"
 #include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
+#include "frontend/library_columns.hpp"
 #include "frontend/patch_db.hpp"
+#include "systems/microsoft/xbox/board_profiles.hpp"
 #include "vfs/vfs.hpp"
 #include "frontend/settings_class.hpp"
 #include "systems/microsoft/xbox/board_profiles.hpp"
@@ -19,7 +21,9 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <ctime>
 #include <iterator>
+#include <map>
 
 namespace frontend {
 
@@ -1356,6 +1360,135 @@ void section_hotkeys(UiState& ui) {
 
 } // namespace
 
+namespace {
+
+std::string library_patches(UiState& ui, uint32_t title_id);   // the Patches column (below, with the patch windows)
+
+// What the library's columns need once per frame.
+struct LibContext {
+    UiState& ui;
+    int64_t now;
+    std::map<std::string, const PlayRecord*> played;
+    systems::xbox::Board board = systems::xbox::Board::Auto;
+};
+
+LibContext lib_context(UiState& ui) {
+    LibContext c{ui, int64_t(std::time(nullptr)), {}, systems::xbox::Board::Auto};
+    for (const PlayRecord& r : ui.settings->played) c.played[r.path] = &r;
+    if (!systems::xbox::parse_board(ui.settings->board.c_str(), c.board)) c.board = systems::xbox::Board::Auto;
+    return c;
+}
+
+// A cell: its text and sort key.
+LibKey lib_cell(LibContext& c, LibCol col, const TitleEntry& e) {
+    auto it = c.played.find(e.path);
+    const PlayRecord* pr = it == c.played.end() ? nullptr : it->second;
+    switch (col) {
+    case LibCol::Title: return {e.title, 0};
+    case LibCol::Region: return {region_text(e.region), 0};
+    case LibCol::Patches: return {library_patches(c.ui, e.title_id), 0};
+    case LibCol::LastPlayed: return {last_played_text(pr ? pr->last : 0, c.now), pr ? pr->last : 0};
+    case LibCol::Id: return {community_id(e.title_id), 0};
+    case LibCol::Xdk: return {e.xdk ? std::to_string(e.xdk) : kUnknown, e.xdk};
+    case LibCol::Board: {
+        if (c.board == systems::xbox::Board::Auto && !e.xdk) return {kUnknown, 0};
+        const systems::xbox::BoardChoice b = systems::xbox::resolve_board(c.board, 0, e.xdk, 0);
+        return {std::string(systems::xbox::board_profile(b.board).key) + (c.board == systems::xbox::Board::Auto ? " (Auto)" : ""), 0};
+    }
+    case LibCol::PlayTime: return {play_time_text(pr ? pr->seconds : 0), pr ? int64_t(pr->seconds) : 0};
+    case LibCol::Size: return {size_text(e.size), int64_t(e.size)};
+    case LibCol::File: {   // the image or archive file; a game folder's name
+        const std::string file = path_to_utf8(path_from_utf8(vfs::parse_path(e.path).real_path).filename());
+        return {vfs::extension(file) == ".xbe" || vfs::extension(file) == ".XBE" ? e.folder : file, 0};
+    }
+    }
+    return {};
+}
+
+// The rows of each section (Recent, Library) sorted by the header's choice.
+void sort_sections(std::vector<Row>& rows, LibContext& c) {
+    const UiState& ui = c.ui;
+    if (ui.lib_sort_col < 0 || (ui.lib_sort_col == int(LibCol::Title) && !ui.lib_sort_desc)) return;   // title order already
+    for (size_t a = 0; a < rows.size();) {
+        if (!rows[a].entry) { ++a; continue; }
+        size_t b = a;
+        while (b < rows.size() && rows[b].entry) ++b;
+        std::vector<Row> part(rows.begin() + long(a), rows.begin() + long(b));
+        sort_lib_rows(part, LibCol(ui.lib_sort_col), ui.lib_sort_desc, [&](const Row& r) { return lib_cell(c, LibCol(ui.lib_sort_col), *r.entry); });
+        std::copy(part.begin(), part.end(), rows.begin() + long(a));
+        a = b;
+    }
+}
+
+// The table's columns: the chosen ones in their order, then the others
+// (hidden; the header's right-click menu shows them).  The table's id
+// follows the choice, so a changed choice declares them afresh.
+std::vector<LibCol> lib_columns_declared(const Settings& s) {
+    std::vector<LibCol> cols = parse_lib_cols(s.library_columns);
+    for (int i = 0; i < kLibColCount; ++i)
+        if (std::find(cols.begin(), cols.end(), LibCol(i)) == cols.end()) cols.push_back(LibCol(i));
+    return cols;
+}
+
+void lib_setup_columns(const UiState& ui, const std::vector<LibCol>& decl, size_t shown) {
+    for (size_t i = 0; i < decl.size(); ++i) {
+        const LibCol c = decl[i];
+        ImGuiTableColumnFlags f = i < shown ? 0 : ImGuiTableColumnFlags_DefaultHide;
+        if (c == LibCol::Title) f |= ImGuiTableColumnFlags_NoHide;
+        if (int(c) == ui.lib_sort_col) f |= ImGuiTableColumnFlags_DefaultSort | (ui.lib_sort_desc ? ImGuiTableColumnFlags_PreferSortDescending : 0);
+        const bool stretch = c == LibCol::Title || c == LibCol::Patches || c == LibCol::File;
+        const float w = c == LibCol::Title ? 2.5f : stretch ? 1.0f : px(c == LibCol::Region || c == LibCol::LastPlayed || c == LibCol::Board ? 110 : 80);
+        ImGui::TableSetupColumn(kLibCols[int(c)].label, f | (stretch ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed), w,
+                                ImGuiID(c));
+    }
+}
+
+// After the header: the sort picked, and the columns shown and their order
+// (saved when changed).
+void lib_read_columns(UiState& ui, const std::vector<LibCol>& decl) {
+    if (ImGuiTableSortSpecs* sp = ImGui::TableGetSortSpecs(); sp && sp->SpecsDirty) {
+        ui.lib_sort_col = sp->SpecsCount ? int(sp->Specs[0].ColumnUserID) : -1;
+        ui.lib_sort_desc = sp->SpecsCount && sp->Specs[0].SortDirection == ImGuiSortDirection_Descending;
+        sp->SpecsDirty = false;
+    }
+    const ImGuiTable* t = ImGui::GetCurrentTable();
+    std::vector<std::pair<int, LibCol>> shown;
+    for (size_t i = 0; i < decl.size(); ++i)
+        if (ImGui::TableGetColumnFlags(int(i)) & ImGuiTableColumnFlags_IsEnabled) shown.push_back({t->Columns[int(i)].DisplayOrder, decl[i]});
+    std::sort(shown.begin(), shown.end());
+    std::vector<LibCol> cols;
+    for (const auto& [order, c] : shown) cols.push_back(c);
+    // The scripted test: "library:sort=<id>[ desc]" as a header click,
+    // "library:column=<id>" as the header menu's toggle.
+    for (size_t i = 0; i < decl.size(); ++i) {
+        const std::string sort = "library:sort=" + std::string(kLibCols[int(decl[i])].id);
+        if (scripted(sort)) ImGui::TableSetColumnSortDirection(int(i), ImGuiSortDirection_Ascending, false);
+        if (scripted(sort + " desc")) ImGui::TableSetColumnSortDirection(int(i), ImGuiSortDirection_Descending, false);
+        if (decl[i] != LibCol::Title && scripted("library:column=" + std::string(kLibCols[int(decl[i])].id))) {
+            auto at = std::find(cols.begin(), cols.end(), decl[i]);
+            if (at == cols.end()) cols.push_back(decl[i]);
+            else cols.erase(at);
+        }
+    }
+    const std::string now = format_lib_cols(cols);
+    if (now != ui.settings->library_columns) {
+        ui.settings->library_columns = now;
+        ui.act.settings_changed = true;
+    }
+}
+
+// A row's cells after the title.
+void lib_draw_cells(LibContext& c, const std::vector<LibCol>& decl, const TitleEntry& e) {
+    for (size_t i = 0; i < decl.size(); ++i) {
+        if (decl[i] == LibCol::Title || !ImGui::TableSetColumnIndex(int(i))) continue;
+        const LibKey k = lib_cell(c, decl[i], e);
+        ImGui::TextUnformatted(k.text.c_str());
+        if (decl[i] == LibCol::Id && e.title_id && ImGui::IsItemHovered()) ImGui::SetTooltip("%08X", e.title_id);
+    }
+}
+
+} // namespace
+
 void draw_library(UiState& ui) {
     const Settings& s = *ui.settings;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1470,6 +1603,11 @@ void draw_library(UiState& ui) {
     }
 
     std::vector<Row> rows = build_rows(ui);
+    LibContext lib = lib_context(ui);
+    sort_sections(rows, lib);
+    ui.lib_first.clear();   // the Library section's first title (the scripted test)
+    for (size_t i = 0; i + 1 < rows.size(); ++i)
+        if (!rows[i].entry && std::string_view(rows[i].header) == "Library" && rows[i + 1].entry) ui.lib_first = rows[i + 1].entry->path;
     std::vector<int> selectable;
     for (size_t i = 0; i < rows.size(); ++i)
         if (rows[i].entry) selectable.push_back(int(i));
@@ -1479,19 +1617,24 @@ void draw_library(UiState& ui) {
     if (enter && nsel) launch(ui, *rows[size_t(selectable[size_t(ui.selected)])].entry);
 
     const float footer = ImGui::GetFrameHeightWithSpacing() * (ui.extra_boots.empty() ? 1.0f : 2.0f) + 4;
-    if (ImGui::BeginTable("titles", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
-                                       ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuterH,
+    const std::vector<LibCol> decl = lib_columns_declared(s);
+    const size_t shown_cols = parse_lib_cols(s.library_columns).size();
+    const int title_col = int(std::find(decl.begin(), decl.end(), LibCol::Title) - decl.begin());
+    const std::string table_id = "titles##" + s.library_columns;
+    if (ImGui::BeginTable(table_id.c_str(), int(decl.size()),
+                          ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp |
+                              ImGuiTableFlags_BordersOuterH | ImGuiTableFlags_Sortable | ImGuiTableFlags_SortTristate |
+                              ImGuiTableFlags_Hideable | ImGuiTableFlags_Reorderable,
                           ImVec2(0, ImGui::GetContentRegionAvail().y - footer))) {
         ImGui::TableSetupScrollFreeze(0, 1);
-        ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch, 2.5f);
-        ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("Title ID", ImGuiTableColumnFlags_WidthFixed, px(80));
+        lib_setup_columns(ui, decl, shown_cols);
         ImGui::TableHeadersRow();
+        lib_read_columns(ui, decl);
         int sel_index = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
             const Row& r = rows[i];
             ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
+            ImGui::TableSetColumnIndex(title_col);
             if (!r.entry) {
                 ImGui::TextColored(kAccent, "%s", r.header);
                 continue;
@@ -1524,10 +1667,7 @@ void draw_library(UiState& ui) {
             if (ImGui::IsItemFocused() && ui.gamepad_mode && !overlay_open && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false))
                 open_patches(ui, e);
             if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
-            ImGui::TableSetColumnIndex(1);
-            ImGui::TextUnformatted(e.folder.c_str());
-            ImGui::TableSetColumnIndex(2);
-            if (e.title_id) ImGui::Text("%08X", e.title_id);
+            lib_draw_cells(lib, decl, e);
             if (dim) ImGui::PopStyleColor();
             ImGui::PopID();
             if (sel && (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)))
@@ -1536,7 +1676,7 @@ void draw_library(UiState& ui) {
         }
         if (rows.empty()) {
             ImGui::TableNextRow();
-            ImGui::TableSetColumnIndex(0);
+            ImGui::TableSetColumnIndex(title_col);
             if (s.library_dirs.empty())
                 ImGui::TextColored(kWarn, "No library folders.  Add one under Settings > General, or open an XBE.");
             else if (ui.library->empty() && ui.scan.active)
@@ -1674,6 +1814,9 @@ struct PatchUi {
     std::vector<int>            check_ok;// 1 applies, 0 does not, -1 not checked
     pdb::TitlePlan plan;
     std::string    summary;
+    // The library's Patches column, per title ID (cleared when a choice or the database changes).
+    std::map<uint32_t, std::string> shorts;
+    bool           shorts_online = false;
 };
 
 PatchUi& pui() {
@@ -1684,6 +1827,7 @@ PatchUi& pui() {
 void patches_reload(PatchUi& p) {
     p.db = pdb::scan();
     p.loaded = true;
+    p.shorts.clear();
 }
 
 xp::TitleChoices& title_choices(PatchUi& p) { return p.db.choices.titles[p.entry.title_id]; }
@@ -1717,6 +1861,7 @@ void patches_commit(PatchUi& p, UiState& ui) {
         p.db.choices.titles.erase(it);
     std::string err;
     if (!pdb::save_choices(p.db, err)) ui.notify("Patches: " + err);
+    p.shorts.clear();
     if (p.open) {
         patches_check(p);
         patches_replan(p, ui);
@@ -2073,6 +2218,17 @@ bool patches_category(UiState& ui, PatchUi& p, xp::Category c) {
     return changed;
 }
 
+} // namespace
+
+namespace {
+std::string library_patches(UiState& ui, uint32_t title_id) {
+    PatchUi& p = pui();
+    if (!p.loaded) patches_reload(p);
+    if (p.shorts_online != ui.network_on) { p.shorts.clear(); p.shorts_online = ui.network_on; }
+    auto [it, fresh] = p.shorts.try_emplace(title_id);
+    if (fresh) it->second = pdb::plan_short(pdb::plan_for_id(p.db, title_id, ui.network_on));
+    return it->second;
+}
 } // namespace
 
 void open_patches(UiState& ui, const TitleEntry& e) { patches_open_for(ui, e); }

@@ -13,6 +13,7 @@
 #include "frontend/ui.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/library.hpp"
+#include "frontend/library_columns.hpp"
 #include "frontend/network.hpp"
 #include "frontend/host_env.hpp"
 #include "frontend/file_browser.hpp"
@@ -1602,6 +1603,56 @@ static void test_boot_files(const std::filesystem::path& dir) {
     CHECK(identify_boot_file(path_to_utf8(root / "bios" / "rc4_key.bin"), t, n) != nullptr);
 }
 
+// The library's columns (library_columns.hpp) and the play history.
+static void test_library_columns() {
+    printf("=== library columns ===\n");
+    CHECK(format_lib_cols(parse_lib_cols(kDefaultLibCols)) == "title,region,patches,last");
+    CHECK(format_lib_cols(parse_lib_cols("size, id,bogus,size")) == "title,size,id");   // Title kept, unknown and repeats dropped
+    CHECK(format_lib_cols(parse_lib_cols("region,title")) == "region,title");           // its place kept
+    CHECK(region_text(1) == "NTSC-U" && region_text(2) == "NTSC-J" && region_text(4) == "PAL");
+    CHECK(region_text(5) == "NTSC-U/PAL" && region_text(7) == "All" && region_text(0x80000007u) == "All" && region_text(0) == "-");
+    CHECK(community_id(0x4D530004u) == "MS-004" && community_id(0x45410013u) == "EA-019" && community_id(0) == "-");
+    CHECK(community_id(0xFFFF100Du) == "FFFF100D");
+    CHECK(play_time_text(0).empty() && play_time_text(30) == "< 1 min" && play_time_text(45 * 60) == "45 min");
+    CHECK(play_time_text(2 * 3600 + 5 * 60 + 9) == "2 h 05 min");
+    CHECK(size_text(0) == "-" && size_text(512ull << 20) == "512 MB" && size_text(4617089843ull) == "4.3 GB");
+    std::tm noon{};
+    noon.tm_year = 126; noon.tm_mon = 11; noon.tm_mday = 21; noon.tm_hour = 12; noon.tm_isdst = -1;
+    const int64_t now = int64_t(std::mktime(&noon)), day = 86400;
+    CHECK(last_played_text(0, now).empty());
+    CHECK(last_played_text(now - 3600, now) == "Today" && last_played_text(now - day, now) == "Yesterday");
+    CHECK(last_played_text(now - 3 * day, now) == "3 days ago" && last_played_text(now - 20 * day, now) == "2 weeks ago");
+    CHECK(last_played_text(now - 100 * day, now) == "3 months ago" && last_played_text(now - 800 * day, now) == "2 years ago");
+
+    // Sorting: numbers or text (case ignored), unknown last both ways, ties in order.
+    struct R { const char* name; int64_t n; };
+    std::vector<R> rows = {{"b", 5}, {"-", 0}, {"A", 9}, {"c", 5}};
+    auto key = [](const R& r) { return LibKey{r.name, r.n}; };
+    sort_lib_rows(rows, LibCol::Size, false, key);
+    CHECK(std::string(rows[0].name) == "b" && std::string(rows[1].name) == "c" && std::string(rows[2].name) == "A" && rows[3].n == 0);
+    sort_lib_rows(rows, LibCol::Size, true, key);
+    CHECK(std::string(rows[0].name) == "A" && std::string(rows[1].name) == "b" && std::string(rows[2].name) == "c" && rows[3].n == 0);
+    sort_lib_rows(rows, LibCol::Region, false, key);
+    CHECK(std::string(rows[0].name) == "A" && std::string(rows[2].name) == "c" && std::string(rows[3].name) == "-");
+    sort_lib_rows(rows, LibCol::Region, true, key);
+    CHECK(std::string(rows[0].name) == "c" && std::string(rows[2].name) == "A" && std::string(rows[3].name) == "-");
+
+    // The play history and the column choice in the settings file.
+    Settings s;
+    settings_played(s, "/g/a.iso", 1000);
+    settings_add_play_time(s, "/g/a.iso", 90);
+    settings_played(s, "/g/b c.iso", 2000);
+    settings_played(s, "/g/a.iso", 3000);
+    settings_add_play_time(s, "/g/a.iso", 30);
+    s.library_columns = "title,size,last";
+    Settings t;
+    CHECK(settings_from_text(settings_to_text(s), t));
+    CHECK(t.played.size() == 2 && t.library_columns == "title,size,last");
+    const PlayRecord* a = play_record(t, "/g/a.iso");
+    const PlayRecord* b = play_record(t, "/g/b c.iso");
+    CHECK(a && a->last == 3000 && a->seconds == 120 && b && b->last == 2000 && b->seconds == 0 && !play_record(t, "/g/x.iso"));
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -1614,6 +1665,7 @@ int main() {
     test_mapper();
     test_routes();
     test_settings(dir);
+    test_library_columns();
     test_library(dir);
     test_network(dir);
     test_log_config();

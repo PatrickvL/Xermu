@@ -318,6 +318,7 @@ def check_patches(xermu, work, xbe, iso):
     lib = os.path.join(work, 'lib')
     os.makedirs(lib, exist_ok=True)
     shutil.copyfile(iso, os.path.join(lib, 'Patched.iso'))
+    shutil.copyfile(iso, os.path.join(lib, 'A.iso'))   # the library's columns: a second copy to sort
     title = name or 'Patched'
     pdir = os.path.join(work, 'patches')
     src = os.path.join(pdir, 'sources', 'uitest')
@@ -359,7 +360,14 @@ def check_patches(xermu, work, xbe, iso):
         'expect patches Widescreen, Frame rate (from Settings)',
         'pad button b down', 'wait 0.3', 'pad button b up', 'expect patches closed',
         'pad detach',
+        # The library's columns: File shown (saved), sorted by it both ways.
+        'click library:column=file', 'expect setting columns title,region,patches,last,file',
+        'click library:sort=file', 'expect libfirst A.iso', 'click library:sort=file desc', 'expect libfirst Patched.iso',
         f'launch {os.path.join(lib, "Patched.iso")}', 'expect state running within 90', 'wait 2',
+        # Last played: the one played first either way (never played sorts last).
+        'key F9', 'expect state menu within 60',
+        'click library:sort=last desc', 'expect libfirst Patched.iso', 'click library:sort=last', 'expect libfirst Patched.iso',
+        'click library:sort=file', 'expect libfirst A.iso',
         'quit',
     ]
     with open(os.path.join(work, 'patches.txt'), 'w') as f:

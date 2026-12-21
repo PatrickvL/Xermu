@@ -116,11 +116,20 @@ inline int av_pack_index(std::string_view id) {
     return -1;
 }
 
+// A title's play history (the library's Last played and Play time).
+struct PlayRecord {
+    std::string path;          // as in the recent list
+    int64_t     last = 0;      // when it last started (Unix time)
+    uint64_t    seconds = 0;   // how long it ran, in all
+};
+
 struct Settings {
     // Library
     std::vector<std::string> library_dirs;
     std::vector<std::string> recent;        // XBE paths, most recent first
     static constexpr size_t kMaxRecent = 10;
+    std::vector<PlayRecord> played;         // [history]: every title started
+    std::string library_columns = "title,region,patches,last";   // library_columns.hpp, in order
 
     // System (applied when a title starts, render_scale when Xermu starts)
     int  ram_mb = 128;
@@ -260,6 +269,12 @@ bool settings_save(const std::string& path, const Settings& s);
 
 // Put `path` first in the recent list (deduplicated, capped).
 void settings_add_recent(Settings& s, const std::string& path);
+
+// The play history: a start at `now`, `seconds` more of play; a title's
+// record (nullptr: never played).
+void settings_played(Settings& s, const std::string& path, int64_t now);
+void settings_add_play_time(Settings& s, const std::string& path, uint64_t seconds);
+const PlayRecord* play_record(const Settings& s, const std::string& path);
 
 // First run: library folders worth suggesting under `home`, those that
 // exist (e.g. ~/Xbox/Games).

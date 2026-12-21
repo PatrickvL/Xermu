@@ -48,7 +48,10 @@
 //                             patches:patch:<category id>:<n>=settings|on|off, patches:pick:<category id>:<n>
 //                             (n: the category's n-th patch), patches:reset, patches:close
 //   expect also: patches <text>|closed (the Game patches window's summary has it; none open),
-//                             patchini <line> (a line of patches.ini, as written)
+//                             patchini <line> (a line of patches.ini, as written),
+//                             libfirst <text> (the library section's first title, as sorted, has it in its path)
+//   click widgets also: library:sort=<column id>[ desc] (a header click), library:column=<column id>
+//                             (the header menu's toggle; ids: library_columns.hpp)
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
 //                             settings:Restart now, settings:tab=Hotkeys,
 //                             hotkey:<action id>[_alt] (start recording it)

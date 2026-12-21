@@ -377,6 +377,29 @@ std::string plan_summary(const Database& db, const TitlePlan& plan) {
     return summary(on, off);
 }
 
+TitlePlan plan_for_id(const Database& db, uint32_t title_id, bool online) {
+    std::vector<Candidate> cands;
+    if (!title_id) return {};
+    const TitleChoices& t = db.choices.title(title_id);
+    for (size_t i = 0; i < db.patches.size(); ++i) {
+        const PatchEntry& e = db.patches[i];
+        if (e.fmt == Format::Jmp && e.title_id == title_id) cands.push_back({int(i), Match::TitleId});
+        else if (t.names(e.rel)) cands.push_back({int(i), Match::Name});
+    }
+    return plan_title(db, db.choices, std::move(cands), title_id, online);
+}
+
+std::string plan_short(const TitlePlan& plan) {
+    std::string out;
+    for (int k = 0; k < kCategoryCount; ++k)
+        for (size_t i = 0; i < plan.cands.size(); ++i)
+            if (plan.active[i] && int(plan.rules[i].cat) == k) {
+                out += (out.empty() ? "" : ", ") + std::string(kCategories[k].one);
+                break;
+            }
+    return out;
+}
+
 int import_path(const std::string& dir, const std::string& path, std::string& err) {
     auto wanted = [](const std::string& rel) {
         const std::string name = lower(vfs::filename(rel)), ext = lower(vfs::extension(rel));
