@@ -76,8 +76,9 @@ void cases() {
     expect("NEAREST_MIPMAP_LINEAR levels", key(1, fmt_word(A8R8G8B8, 2, 4, false), EN, filt_word(5, 1)),
            word(2, 1, 3));
     // A linear format has one level whatever the format's level count.
+    // (Bit 16: a linear format.)
     expect("LU_A8R8G8B8 trilinear filter", key(1, fmt_word(LU_A8R8G8B8, 2, 4, false), EN, filt_word(6, 2)),
-           word(2, 1, 2) | L);
+           word(2, 1, 2) | L | 0x10000u);
     expect("convolution mag", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 4)), word(2, 1, 0));
     expect("convolution min", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(7, 2)), word(2, 1, 0));
     // Bit 14: the convolution at every LOD; bit 15: its GAUSSIAN_3 kernel (FILTER [15:13] = 2).
@@ -87,7 +88,7 @@ void cases() {
     expect("convolution both, gaussian", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(7, 4) | (2u << 13)),
            word(2, 1, 0) | 0xC000u);
     expect("convolution mag, linear format", key(1, fmt_word(LU_A8R8G8B8, 2, 1, false), EN, filt_word(2, 4)),
-           word(2, 1, 0) | 0x4000u);
+           word(2, 1, 0) | 0x14000u);
     expect("convolution both, 3D", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(7, 4)), word(2, 1, 0));
     expect("3D bilinear", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(2, 2)), word(2, 1, 0));
     expect("3D point", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(1, 1)), word(2, 1, 1));
@@ -95,7 +96,7 @@ void cases() {
     expect("PROJECT2D of a cube map", key(1, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2) | L);
     expect("cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L);
     expect("PROJECT3D of a cube map", key(2, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(0, 1, 2) | L);
-    expect("YUY2", key(1, fmt_word(YUY2, 2, 1, false), EN, filt_word(2, 2)), word(2, 5, 2) | L);
+    expect("YUY2", key(1, fmt_word(YUY2, 2, 1, false), EN, filt_word(2, 2)), word(2, 5, 2) | L | 0x10000u);   // (a linear format)
     expect("YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2)), word(2, 2, 2) | L);
     expect("Z24 shadow", key(2, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2)), word(2, 6, 2) | L);
     expect("colour key", key(1, fmt_word(A8R8G8B8, 2, 1, false), EN | 2u, filt_word(2, 2)), word(2, 1, 2) | L | 0x400u);

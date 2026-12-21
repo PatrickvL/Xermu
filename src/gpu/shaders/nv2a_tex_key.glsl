@@ -35,6 +35,9 @@
 //          which filters with MAG only; not a 3D texture): level 0 through
 //          the kernel, none of the other filters' paths.
 //   [15]   with [14]: the kernel is GAUSSIAN_3 (else QUINCUNX).
+//   [16]   a linear format: the texture's sizes need not be powers of two
+//          (every other format's are; a host image stage without the bit
+//          has no path for such sizes).
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -65,6 +68,7 @@ CONST uint TK_LINEAR       = 0x1000u;
 CONST uint TK_ANISO        = 0x2000u;
 CONST uint TK_CONV         = 0x4000u;
 CONST uint TK_CONV_GAUSS   = 0x8000u;
+CONST uint TK_NPOT         = 0x10000u;
 
 // The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
 // its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
@@ -108,6 +112,8 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else k = TK_FILT_LEVELS2;
 
     uint w = m | (f << TK_FMT_SHIFT) | (k << TK_FILT_SHIFT);
+    // A linear format: its sizes need not be powers of two.
+    if (nv_fmt_linear(cf)) w |= TK_NPOT;
     // The convolution at every LOD (a linear texture filters with MAG
     // only), of a 2D texture: its kernel.
     if (magf == 4u && (minf == 7u || nv_fmt_linear(cf)) && dims != 3u)

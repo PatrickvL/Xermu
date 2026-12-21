@@ -417,8 +417,9 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
     if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
     q = clamp(q, vec2(-1073741824.0), vec2(1073741824.0));
     ivec2 i0 = ivec2(floor(q));
-    // (A linear texture's size need not be a power of two: address().)
-    bool npot = any(notEqual(is & (is - 1), ivec2(0)));
+    // (A linear texture's size need not be a power of two: address().  Only
+    // a stage keyed as one, class bit 16, compiles that.)
+    bool npot = (TK_WORD[t] & TK_NPOT) != 0u && any(notEqual(is & (is - 1), ivec2(0)));
     if (!linear) {
         ivec2 a = npot ? ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y))
                        : ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
