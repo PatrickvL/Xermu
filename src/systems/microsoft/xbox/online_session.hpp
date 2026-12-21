@@ -19,9 +19,10 @@
 //    offline too; xermu_capture only online); there is no fast-forward;
 //  * still allows presentation-only enhancements (render scale, and later
 //    upscaling, anti-aliasing and filtering) that change neither guest code
-//    nor guest timing and reveal nothing new.  Planned enhancements that
-//    could give an advantage (widescreen / FOV patches, texture or mesh
-//    replacement packs) are to be disabled while online, with a notice.
+//    nor guest timing and reveal nothing new.  Of the game patches only the
+//    aspect-ratio and HD resolution ones apply (FOV patches do not: a wider
+//    view is an advantage); game_patch_rules.hpp names the rest as off.
+//    Planned texture or mesh replacement packs are to be off as well.
 //
 // A title on disk that is already modified (an XBE whose sections do not
 // match the digests in its headers) gets a warning before it goes online,

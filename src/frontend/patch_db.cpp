@@ -54,19 +54,6 @@ const std::vector<KnownSource>& known_sources() {
 
 namespace {
 
-std::string lower_s(std::string s) {
-    for (char& c : s) c = char(std::tolower((unsigned char)c));
-    return s;
-}
-
-Format format_from_ext(const std::string& file) {
-    const std::string ext = lower_s(fs::path(file).extension().string());
-    if (ext == ".jmp") return Format::Jmp;
-    if (ext == ".ips") return Format::Ips;
-    if (ext == ".bps") return Format::Bps;
-    return Format::Unknown;
-}
-
 bool read_bytes(const fs::path& p, std::string& out) {
     std::ifstream f(p, std::ios::binary);
     if (!f) return false;
@@ -74,18 +61,6 @@ bool read_bytes(const fs::path& p, std::string& out) {
     s << f.rdbuf();
     out = s.str();
     return true;
-}
-
-std::map<std::string, std::string> read_kv(const fs::path& p) {
-    std::map<std::string, std::string> kv;
-    std::ifstream f(p);
-    std::string line;
-    while (std::getline(f, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        const size_t eq = line.find('=');
-        if (eq != std::string::npos && line[0] != '#') kv[line.substr(0, eq)] = line.substr(eq + 1);
-    }
-    return kv;
 }
 
 bool write_kv(const fs::path& p, const std::vector<std::pair<std::string, std::string>>& kv) {
@@ -227,27 +202,12 @@ int count_patches(const fs::path& d) {
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(d, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->path().filename() == ".git") { it.disable_recursion_pending(); continue; }
-        if (it->is_regular_file(ec) && format_from_ext(it->path().filename().string()) != Format::Unknown) ++n;
+        if (it->is_regular_file(ec) && format_from_name(it->path().filename().string()) != Format::Unknown) ++n;
     }
     return n;
 }
 
 } // namespace
-
-std::string name_from_file(const std::string& file, std::string* kind) {
-    std::string stem = fs::path(path_from_utf8(file)).stem().string();
-    const size_t paren = stem.find(" (");
-    if (kind) {
-        *kind = "";
-        if (paren != std::string::npos) {
-            const size_t close = stem.find(')', paren);
-            *kind = stem.substr(paren + 2, close == std::string::npos ? std::string::npos : close - paren - 2);
-        }
-    }
-    std::string name = paren == std::string::npos ? stem : stem.substr(0, paren);
-    while (!name.empty() && std::isspace((unsigned char)name.back())) name.pop_back();
-    return name;
-}
 
 bool names_match(const std::string& a, const std::string& b) {
     std::vector<std::string> wa = words(a), wb = words(b);
@@ -283,7 +243,7 @@ Database scan(const std::string& dir) {
         if (index_of.count(id)) continue;
         SourceState s;
         s.id = id;
-        auto kv = read_kv(src_root / (id + ".source"));
+        auto kv = read_kv(path_to_utf8(src_root / path_from_utf8(id + ".source")));
         s.name = kv.count("name") ? kv["name"] : id;
         s.url = kv["url"];
         s.license = kv.count("license") ? kv["license"] : "unknown";
@@ -295,61 +255,11 @@ Database scan(const std::string& dir) {
         db.sources.push_back(std::move(s));
     }
     std::sort(db.sources.begin(), db.sources.end(), [](const SourceState& a, const SourceState& b) { return a.id < b.id; });
-    for (SourceState& s : db.sources) {
-        const fs::path sd = src_root / path_from_utf8(s.id);
-        const std::string default_author = read_kv(src_root / (s.id + ".source"))["author"];
-        for (auto it = fs::recursive_directory_iterator(sd, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
-            if (it->path().filename() == ".git") { it.disable_recursion_pending(); continue; }
-            if (!it->is_regular_file(ec)) continue;
-            const std::string file = path_to_utf8(it->path().filename());
-            const Format fmt = format_from_ext(file);
-            if (fmt == Format::Unknown) continue;
-            PatchEntry e;
-            e.fmt = fmt;
-            e.file = file;
-            e.source = s.id;
-            e.rel = path_to_utf8(fs::relative(it->path(), root, ec));
-            std::replace(e.rel.begin(), e.rel.end(), '\\', '/');
-            std::string data;
-            if (!read_bytes(it->path(), data)) continue;
-            if (fmt == Format::Jmp) {
-                JmpFile f;
-                std::string err;
-                if (!parse_jmp(data, f, err)) continue;
-                e.game = f.game_title;
-                e.region = f.region;
-                e.author = f.author.empty() ? path_to_utf8(it->path().parent_path().filename()) : f.author;
-                e.notes = f.notes;
-                e.version = f.version;
-                e.title_id = f.title_id.value_or(0);
-                e.crc = f.crc32;
-                const size_t b = file.find('{'), c = file.find('}');
-                if (b != std::string::npos && c != std::string::npos && c > b) e.kind = file.substr(b + 1, c - b - 1);
-                for (const Record& r : f.records) {
-                    if (r.edits.empty()) continue;
-                    e.records.push_back(r.name);
-                    e.records_default.push_back(!r.default_off);
-                }
-                if (e.game.empty()) e.game = name_from_file(file);
-            } else {
-                e.game = name_from_file(file, &e.kind);
-                e.author = default_author;
-                if (fmt == Format::Bps) {
-                    const std::vector<uint8_t> p(data.begin(), data.end());
-                    BpsInfo b;
-                    if (!bps_info(p, b)) continue;
-                    e.crc = b.source_crc;
-                    e.source_size = b.source_size;
-                }
-            }
-            db.patches.push_back(std::move(e));
-            ++s.patches;
-        }
-    }
-    std::sort(db.patches.begin(), db.patches.end(), [](const PatchEntry& a, const PatchEntry& b) {
-        const std::string ga = lower_s(a.game), gb = lower_s(b.game);
-        return ga != gb ? ga < gb : a.rel < b.rel;
-    });
+    db.patches = scan_patches(dir);
+    for (const PatchEntry& e : db.patches)
+        for (SourceState& s : db.sources)
+            if (s.id == e.source) ++s.patches;
+    db.choices = load_choices(dir, db.patches);
     return db;
 }
 
@@ -407,7 +317,7 @@ bool read_title_xbe(const std::string& path, std::vector<uint8_t>& out, std::str
         err = "a title in an archive is checked when it starts";
         return false;
     }
-    const std::string ext = lower_s(vfs::extension(path));
+    const std::string ext = lower(vfs::extension(path));
     if (ext == ".xbe") {
         auto f = vfs::HostFile::open(path);
         if (!f || f->size() > (256u << 20)) { err = "cannot read the XBE"; return false; }
@@ -424,32 +334,53 @@ bool read_title_xbe(const std::string& path, std::vector<uint8_t>& out, std::str
     return true;
 }
 
-std::vector<Enabled> load_enabled(const std::string& dir) {
-    std::string text;
-    if (!read_text(path_to_utf8(path_from_utf8(dir) / "enabled.txt"), text)) return {};
-    return parse_enabled(text);
+bool save_choices(const Database& db, std::string& err) { return xbe::patches::save_choices(db.dir, db.choices, err); }
+
+TitlePlan plan_title(const Database& db, const Choices& ch, std::vector<Candidate> cands, uint32_t title_id, bool online,
+                     const std::vector<int>& fits) {
+    TitlePlan p;
+    std::vector<size_t> order(cands.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_partition(order.begin(), order.end(), [&](size_t i) { return cands[i].how != Match::Name; });
+    std::vector<int> fit;
+    for (size_t i : order) {
+        const PatchEntry& e = db.patches[size_t(cands[i].index)];
+        p.cands.push_back(cands[i]);
+        p.rules.push_back({e.rel, e.cat, cands[i].how != Match::Name});
+        fit.push_back(i < fits.size() ? fits[i] : -1);
+    }
+    p.decisions = resolve(p.rules, ch, title_id, online);
+    p.active.assign(p.cands.size(), false);
+    std::vector<bool> group_done(kCategoryCount, false);
+    for (size_t i = 0; i < p.cands.size(); ++i) {
+        const Use u = p.decisions[i].use;
+        if (u == Use::Off || fit[i] == 0) continue;
+        if (u == Use::FirstFit) {
+            if (group_done[size_t(p.rules[i].cat)]) continue;
+            group_done[size_t(p.rules[i].cat)] = true;
+        }
+        p.active[i] = true;
+    }
+    return p;
 }
 
-bool save_enabled(const std::string& dir, const std::vector<Enabled>& list, std::string& err) {
-    std::error_code ec;
-    fs::create_directories(path_from_utf8(dir), ec);
-    const fs::path p = path_from_utf8(dir) / "enabled.txt", tmp = path_from_utf8(dir) / "enabled.txt.tmp";
-    {
-        std::ofstream f(tmp, std::ios::trunc);
-        if (!f) { err = "cannot write " + path_to_utf8(tmp); return false; }
-        f << "# Game patches Xermu applies to matching titles (Settings > Patches). Off while online.\n";
-        for (const Enabled& e : list) f << format_enabled(e) << '\n';
-        if (!f) { err = "cannot write " + path_to_utf8(tmp); return false; }
-    }
-    fs::rename(tmp, p, ec);
-    if (ec) { err = "cannot replace " + path_to_utf8(p) + ": " + ec.message(); return false; }
-    return true;
+std::string plan_summary(const Database& db, const TitlePlan& plan) {
+    std::vector<SummaryItem> on;
+    std::vector<Category> off;
+    for (int k = 0; k < kCategoryCount; ++k)   // in category order
+        for (size_t i = 0; i < plan.cands.size(); ++i) {
+            const Category c = plan.rules[i].cat;
+            if (int(c) != k) continue;
+            if (plan.decisions[i].why == Why::Online && std::find(off.begin(), off.end(), c) == off.end()) off.push_back(c);
+            if (plan.active[i]) on.push_back({short_label(db.patches[size_t(plan.cands[i].index)]), plan.decisions[i].why});
+        }
+    return summary(on, off);
 }
 
 int import_path(const std::string& dir, const std::string& path, std::string& err) {
     auto wanted = [](const std::string& rel) {
-        const std::string name = lower_s(vfs::filename(rel)), ext = lower_s(vfs::extension(rel));
-        return format_from_ext(name) != Format::Unknown || ext == ".txt" || ext == ".md" || name == "license" || name == "readme";
+        const std::string name = lower(vfs::filename(rel)), ext = lower(vfs::extension(rel));
+        return format_from_name(name) != Format::Unknown || ext == ".txt" || ext == ".md" || name == "license" || name == "readme";
     };
     std::string base = vfs::filename(path);
     while (!base.empty() && (base.back() == '/' || base.back() == '!')) base.pop_back();
@@ -470,7 +401,7 @@ int import_path(const std::string& dir, const std::string& path, std::string& er
         fs::create_directories(out.parent_path(), ec);
         std::ofstream f(out, std::ios::binary | std::ios::trunc);
         f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
-        if (f) { ++files; if (format_from_ext(rel) != Format::Unknown) ++patches; }
+        if (f) { ++files; if (format_from_name(rel) != Format::Unknown) ++patches; }
     };
     const fs::path host = path_from_utf8(path);
     if (!vfs::is_archive_path(path) && fs::is_directory(host, ec)) {

@@ -47,7 +47,7 @@ struct SettingsSectionName { SettingsSection section; const char* name; const ch
 inline constexpr SettingsSectionName kSettingsSections[] = {
     {SettingsSection::Library, "Library", "Games", "The folders the library looks in for your titles."},
     {SettingsSection::Patches, "Patches", nullptr,
-     "Title updates, and community game patches: sources, import, and the ones enabled."},
+     "Title updates, and community game patches: how each category applies, sources and import."},
     {SettingsSection::Display, "Display", "Play", "How the picture is shown on this screen: presets and custom CRT looks."},
     {SettingsSection::Audio, "Audio", nullptr,
      "Output device, volume, the sound in the background, speakers and the console's audio mode."},
@@ -326,6 +326,7 @@ void draw_restart_confirm(UiState& ui);
 void draw_boot_files(UiState& ui);        // UiState::boot_files: the search banner, a hit to confirm, the guided dialog
 void draw_patches(UiState& ui);           // the per-title game patches window (open_patches), and fetch results
 void open_patches(UiState& ui, const TitleEntry& e);
+std::string patches_window_summary();   // the open Game patches window's summary line, "" when closed
 void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)
 
 // The settings window's place: over a visible title the right 65 % of the

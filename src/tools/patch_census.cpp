@@ -9,7 +9,7 @@
 // in an archive) or an .xbe file.  Every XBE on a disc is checked against
 // every patch made for its title (title ID, BPS source CRC, or file name).
 // Output: one tab-separated line per (XBE, patch):
-//   title  xbe  title_id  title_name  patch  match  result  records  message
+//   title  xbe  title_id  title_name  patch  match  result  records  message  category
 // with result applied / failed, or with --all also n/a (the patch has no
 // record for that XBE) and none (no patch for it).  The patch files are
 // only read: nothing is written anywhere.
@@ -86,8 +86,9 @@ void check_xbe(const fp::Database& db, const std::string& title, const std::stri
         const bool na = !r.applied && r.message.rfind("no record of it applies", 0) == 0;
         if (na && !all) continue;
         if (!na) (r.applied ? t.applied : t.failed)++;
-        printf("%s\t%s\t%08X\t%s\t%s\t%s\t%s\t%d\t%s\n", clean(title).c_str(), xbe_path.c_str(), tid, clean(name).c_str(),
-               clean(p.rel).c_str(), match_name(c.how), r.applied ? "applied" : na ? "n/a" : "failed", r.records, clean(r.message).c_str());
+        printf("%s\t%s\t%08X\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n", clean(title).c_str(), xbe_path.c_str(), tid, clean(name).c_str(),
+               clean(p.rel).c_str(), match_name(c.how), r.applied ? "applied" : na ? "n/a" : "failed", r.records, clean(r.message).c_str(),
+               xbe::patches::info(p.cat).id);
     }
 }
 
@@ -164,7 +165,7 @@ int main(int argc, char** argv) {
     }
     const fp::Database db = fp::scan(dir);
     fprintf(stderr, "[census] %zu patches from %zu sources in %s\n", db.patches.size(), db.sources.size(), dir.c_str());
-    printf("title\txbe\ttitle_id\ttitle_name\tpatch\tmatch\tresult\trecords\tmessage\n");
+    printf("title\txbe\ttitle_id\ttitle_name\tpatch\tmatch\tresult\trecords\tmessage\tcategory\n");
     Totals t;
     for (const std::string& p : titles) check_title(db, p, all, t);
     fprintf(stderr, "[census] %d titles (%d unreadable), %d XBEs: %d patch(es) apply, %d do not\n", t.titles, t.unread, t.xbes,

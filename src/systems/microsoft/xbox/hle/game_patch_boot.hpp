@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// game_patch_boot.hpp — the enabled game patches (game_patches.hpp) at boot,
-// for every kernel:
+// game_patch_boot.hpp — a title's game patches (game_patch_rules.hpp decides
+// which) at boot, for every kernel:
 //
 //  * HLE and the open-kernel hand-off (xkernel_boot.hpp) load the XBE
 //    themselves: apply_game_patches() changes the bytes they read.
@@ -16,9 +16,10 @@
 //  * nboxkrnl reads host files through its I/O channel (nboxkrnl_io.hpp),
 //    which serves a patched copy of an XBE opened from the DVD device.
 //
-// Nothing changes on disk, and nothing applies while online.
+// Nothing changes on disk.  In online play only presentation patches apply
+// (widescreen, HD resolution); the boot log names the others.
 // ---------------------------------------------------------------------------
-#include "systems/microsoft/xbox/hle/game_patches.hpp"
+#include "systems/microsoft/xbox/hle/game_patch_rules.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/online_session.hpp"
 #include "vfs/file.hpp"
@@ -32,20 +33,19 @@
 
 namespace systems::inline microsoft::xbox {
 
-// Applies the enabled patches made for this XBE (file name `name`).  Returns
-// how many applied; `say` gets the [patch] lines; `video_modes` (if given)
-// the console video modes they need (video_modes_of_patch) or'ed in.
+// Applies the patches this XBE (file name `name`) gets.  Returns how many
+// applied; `say` gets the [patch] lines; `video_modes` (if given) the
+// console video modes they need (video_modes_of_patch) or'ed in.
+template <class Say>
+inline int apply_game_patches(const xbe::patches::Planner& planner, std::vector<uint8_t>& xbe, const std::string& name, Say&& say,
+                              int* video_modes = nullptr) {
+    if (planner.db().empty() || !planner.may_apply(xbe::patches::xbe_title_id(xbe))) return 0;
+    const std::vector<xbe::patches::Enabled> list = planner.plan(xbe, online_session_active(), say);
+    return list.empty() ? 0 : xbe::patches::apply_list(xbe, name, planner.dir(), list, say, video_modes);
+}
 template <class Say>
 inline int apply_game_patches(std::vector<uint8_t>& xbe, const std::string& name, Say&& say, int* video_modes = nullptr) {
-    const std::string dir = xbe::patches::default_patch_dir();
-    if (xbe::patches::enabled_list(dir).empty()) return 0;
-    if (!xbe::patches::may_apply(dir, xbe::patches::xbe_title_id(xbe))) return 0;
-    std::string why;
-    if (!online_safe_allows("Game patches", &why)) {
-        say(("[patch] " + why).c_str());
-        return 0;
-    }
-    return xbe::patches::apply_enabled(xbe, name, dir, say, video_modes);
+    return apply_game_patches(xbe::patches::Planner(xbe::patches::default_patch_dir()), xbe, name, say, video_modes);
 }
 
 // A file with some byte ranges replaced, and optionally more bytes past
@@ -137,12 +137,13 @@ inline std::vector<DiscXbe> disc_xbes(const xbe::XisoImage& iso) {
     return out;
 }
 
-// The disc image with the enabled patches applied to the XBEs on it;
-// `image` itself when none applies (or it holds no XDVDFS volume).
+// The disc image with its patches applied to the XBEs on it; `image`
+// itself when none applies (or it holds no XDVDFS volume).
 template <class Say>
 inline vfs::FilePtr patch_disc_image(vfs::FilePtr image, Say&& say, int* video_modes = nullptr) {
-    const std::string dir = xbe::patches::default_patch_dir();
-    if (!image || xbe::patches::enabled_list(dir).empty()) return image;
+    if (!image) return image;
+    const xbe::patches::Planner planner(xbe::patches::default_patch_dir());
+    if (planner.db().empty()) return image;
     xbe::XisoImage iso;
     std::string err;
     if (!iso.open(image, "disc", err)) return image;
@@ -157,11 +158,11 @@ inline vfs::FilePtr patch_disc_image(vfs::FilePtr image, Say&& say, int* video_m
         // The header first: the whole file only for a title a patch is for.
         std::vector<uint8_t> head(std::min<size_t>(e.size, 0x4000));
         head.resize(iso.read(e, 0, head.data(), head.size()));
-        if (!xbe::patches::may_apply(dir, xbe::patches::xbe_title_id(head))) continue;
+        if (!planner.may_apply(xbe::patches::xbe_title_id(head))) continue;
         std::vector<uint8_t> orig(e.size);
         if (iso.read(e, 0, orig.data(), orig.size()) != orig.size()) continue;
         std::vector<uint8_t> xb = orig;
-        if (!apply_game_patches(xb, e.name, say, video_modes)) continue;
+        if (!apply_game_patches(planner, xb, e.name, say, video_modes)) continue;
         if (xb.size() == orig.size()) {
             ++patched;
             const uint64_t at = base + uint64_t(e.sector) * SECTOR;

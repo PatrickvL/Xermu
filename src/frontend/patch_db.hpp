@@ -7,13 +7,13 @@
 //   sources/<id>/          a source's files: a git clone, or an import
 //   sources/<id>.source    where they came from: key=value lines (name, url,
 //                          license, license_note, commit, fetched, origin)
-//   enabled.txt            the patches the HLE loader applies (game_patches.hpp)
+//   patches.ini            which patches apply (game_patch_rules.hpp)
 // No source states a license, so nothing of it ships with Xermu: a source is
 // fetched (git, when it is installed) or imported (a folder or an archive
 // the user downloaded) on the user's request, and each patch keeps its
 // source, the source's commit and its license status.
 // ---------------------------------------------------------------------------
-#include "systems/microsoft/xbox/hle/game_patches.hpp"
+#include "systems/microsoft/xbox/hle/game_patch_rules.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -28,6 +28,8 @@ namespace frontend::patches {
 
 using xbe::patches::Enabled;
 using xbe::patches::Format;
+using xbe::patches::PatchEntry;
+using xbe::patches::name_from_file;
 
 // Sources Xermu knows how to fetch (keep in step with tools/patches/sources.json).
 struct KnownSource {
@@ -46,31 +48,15 @@ struct SourceState {
     int patches = 0;
 };
 
-struct PatchEntry {
-    std::string rel;            // path below the patch directory ('/' separated)
-    std::string file;           // its file name
-    Format      fmt = Format::Unknown;
-    std::string game, region, author, kind, notes, version;
-    uint32_t    title_id = 0;   // JMP: from version=; 0 unknown
-    std::optional<uint32_t> crc;    // JMP: the XBE's CRC32 it expects; BPS: its source's
-    uint64_t    source_size = 0;    // BPS
-    std::vector<std::string> records;          // JMP record names
-    std::vector<bool>        records_default;  // on by default ([-] off)
-    std::string source;         // source id (the folder below sources/)
-};
-
 struct Database {
     std::string dir;
     std::vector<SourceState> sources;
     std::vector<PatchEntry>  patches;
+    xbe::patches::Choices    choices;   // patches.ini
 };
 
-// Reads the patch directory (`dir`, default the user's).
+// Reads the patch directory (`dir`, default the user's), and its choices.
 Database scan(const std::string& dir = xbe::patches::default_patch_dir());
-
-// The game name an IPS / BPS file name gives ("Rayman Arena (16-9
-// Widescreen Patch).ips" -> "Rayman Arena") and the kind ("16-9 Widescreen Patch").
-std::string name_from_file(const std::string& file, std::string* kind = nullptr);
 
 // Whether `a` and `b` name the same game: every significant word of the
 // shorter is in the longer (case, punctuation and "the" ignored).
@@ -89,6 +75,9 @@ struct Candidate { int index; Match how; };
 std::vector<Candidate> for_title(const Database& db, uint32_t title_id, const std::string& title,
                                  const std::vector<uint8_t>* xbe);
 
+// Writes db.choices to patches.ini.
+bool save_choices(const Database& db, std::string& err);
+
 // Tries a patch on a copy of `xbe` (as the loader would).
 xbe::patches::ApplyResult try_patch(const Database& db, const PatchEntry& p, const std::vector<uint8_t>& xbe,
                                     const std::string& xbe_name, const Enabled& how);
@@ -97,9 +86,21 @@ xbe::patches::ApplyResult try_patch(const Database& db, const PatchEntry& p, con
 // of an XISO on the host.  Titles in archives are checked at launch only.
 bool read_title_xbe(const std::string& path, std::vector<uint8_t>& out, std::string& err);
 
-// enabled.txt.
-std::vector<Enabled> load_enabled(const std::string& dir);
-bool save_enabled(const std::string& dir, const std::vector<Enabled>& list, std::string& err);
+// A title's patches as the rules see them (game_patch_rules.hpp): the
+// candidates of for_title (verified ones first) and what each gets.
+// `fits` (per candidate, optional): 1 applies to the title's XBE, 0 does
+// not, -1 unknown; a rival "first that applies" then names one patch.
+struct TitlePlan {
+    std::vector<Candidate> cands;
+    std::vector<xbe::patches::Candidate> rules;
+    std::vector<xbe::patches::Decision> decisions;
+    std::vector<bool> active;   // applies when the title starts (as far as known)
+};
+TitlePlan plan_title(const Database& db, const xbe::patches::Choices& ch, std::vector<Candidate> cands, uint32_t title_id,
+                     bool online, const std::vector<int>& fits = {});
+
+// The one-line summary (xbe::patches::summary) of a plan.
+std::string plan_summary(const Database& db, const TitlePlan& plan);
 
 // Imports the patch files (.jmp, .ips, .bps and text notes) of a folder or
 // an archive (VFS path) as source "import-<name>"; never anything else (no

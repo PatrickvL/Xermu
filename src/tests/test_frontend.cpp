@@ -1345,7 +1345,7 @@ static void test_settings_layout() {
 }
 
 // The game patch database (frontend/patch_db.hpp): scan, matching, import,
-// enabled.txt.
+// the rules on a title's patches.
 static void test_patch_db(const std::filesystem::path& base) {
     printf("=== patch database ===\n");
     namespace fs = std::filesystem;
@@ -1408,13 +1408,30 @@ static void test_patch_db(const std::filesystem::path& base) {
     }
     CHECK(pdb::for_title(db, 0x12345678u, "Something Else", &x).empty());
 
-    std::vector<pdb::Enabled> en(1);
-    en[0].path = ips->rel;
-    en[0].title_id = tid;
-    CHECK(pdb::save_enabled(root.string(), en, err));
-    auto back = pdb::load_enabled(root.string());
-    CHECK(back.size() == 1 && back[0].path == ips->rel && back[0].title_id == tid);
-
+    // The rules (game_patch_rules.hpp) on the window's candidates: the
+    // widescreen JMP from Settings, the IPS (by name, unverified) only when
+    // turned on; the summary says so; patches.ini keeps the choice.
+    namespace xp = xbe::patches;
+    CHECK(jmp->cat == xp::Category::Widescreen && ips->cat == xp::Category::Hd);
+    pdb::TitlePlan plan = pdb::plan_title(db, db.choices, c, tid, false, {1, 1});
+    CHECK(plan.cands.size() == 2 && db.patches[size_t(plan.cands[0].index)].fmt == Format::Jmp);   // verified first
+    CHECK(plan.active[0] && !plan.active[1] && plan.decisions[1].why == xp::Why::Settings);   // HD: only when picked
+    CHECK(pdb::plan_summary(db, plan) == "Patches: Widescreen (from Settings)");
+    db.choices.mode[size_t(xp::Category::Hd)] = xp::Mode::Auto;   // automatic: still not an IPS matched by name
+    plan = pdb::plan_title(db, db.choices, c, tid, false, {1, 1});
+    CHECK(!plan.active[1] && plan.decisions[1].why == xp::Why::Unverified);
+    db.choices.mode[size_t(xp::Category::Hd)] = xp::Mode::Pick;
+    db.choices.titles[tid].cat[size_t(xp::Category::Hd)] = xp::Override::On;   // on for this game: still verified ones only
+    plan = pdb::plan_title(db, db.choices, c, tid, false, {1, 1});
+    CHECK(plan.active[0] && !plan.active[1]);
+    db.choices.titles[tid].pick[size_t(xp::Category::Hd)] = ips->rel;          // the IPS picked itself
+    CHECK(pdb::save_choices(db, err));
+    db = pdb::scan(root.string());
+    plan = pdb::plan_title(db, db.choices, pdb::for_title(db, tid, "Rayman Arena", &x), tid, false, {1, 1});
+    CHECK(plan.active[0] && plan.active[1]);
+    CHECK(pdb::plan_summary(db, plan) == "Patches: Widescreen (from Settings); 720p (this game)");
+    plan = pdb::plan_title(db, db.choices, pdb::for_title(db, tid, "Rayman Arena", &x), tid, false, {1, 0});   // the JMP (second by path) does not fit
+    CHECK(!plan.active[0] && pdb::plan_summary(db, plan) == "Patches: 720p (this game)");
     CHECK(pdb::remove_source(root.string(), "import-patch_download", err));
     CHECK(pdb::scan(root.string()).patches.empty());
     CHECK(!pdb::remove_source(root.string(), "../x", err));

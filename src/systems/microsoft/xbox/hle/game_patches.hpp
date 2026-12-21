@@ -33,13 +33,12 @@
 // patch that fails anywhere (an offset past the end, a search that finds
 // nothing) is not applied at all.  A hard-disk or region-free copy, whose
 // certificate's allowed media and region were rewritten, still matches when
-// the rest of the file does (original_cert_fields).  Patches change guest code: they are off
-// while online (online_session.hpp) and nothing is applied unless the user
-// enables it.
+// the rest of the file does (original_cert_fields).  Which patches a title
+// gets, and which are off in online play: game_patch_rules.hpp.
 //
 // None of the sources states a license: Xermu ships no patch data.  The
-// user's own copy lives in the patch directory (tools/patches/patch_db.py
-// fetches it, with each file's source, commit and author in index.json).
+// user's own copy lives in the patch directory (Settings > Patches fetches
+// or imports it).
 // ---------------------------------------------------------------------------
 #include <algorithm>
 #include <cctype>
@@ -646,6 +645,7 @@ struct Enabled {
     std::string path;       // .JMP, .ips or .bps file, relative to the patch directory or absolute
     Selection sel;          // JMP records on / off
     uint32_t title_id = 0;  // the title it was enabled for ("| title=XXXXXXXX"); IPS needs one
+    int group = -1;         // rivals (game_patch_rules.hpp): only the first of a group that applies
 };
 
 // enabled.txt: one patch per line, a path and then "| +name" / "| -name" to
@@ -700,37 +700,6 @@ inline bool read_text(const std::string& path, std::string& out) {
     return true;
 }
 
-// The enabled list: enabled.txt in `dir`, then $XERMU_PATCHES (';' separated).
-inline std::vector<Enabled> enabled_list(const std::string& dir) {
-    std::vector<Enabled> list;
-    std::string text;
-    if (read_text(dir + "/enabled.txt", text)) list = parse_enabled(text);
-    if (const char* e = getenv("XERMU_PATCHES"); e && *e) {
-        std::string s(e);
-        for (char& c : s) if (c == ';') c = '\n';
-        for (Enabled& x : parse_enabled(s)) list.push_back(std::move(x));
-    }
-    return list;
-}
-
-// Whether an enabled patch might be for title `title_id`: one bound to it,
-// a JMP naming it, or a BPS not bound to any title (its CRC32 decides).
-// Cheap (headers only), so that a disc's other XBEs are not read in vain.
-inline bool may_apply(const std::string& dir, uint32_t title_id) {
-    for (const Enabled& en : enabled_list(dir)) {
-        if (en.title_id) { if (en.title_id == title_id) return true; continue; }
-        const bool absolute = !en.path.empty() && (en.path[0] == '/' || (en.path.size() > 1 && en.path[1] == ':'));
-        std::string text;
-        if (!read_text(absolute ? en.path : dir + "/" + en.path, text)) continue;
-        if (text.compare(0, 4, "BPS1") == 0) return true;
-        if (text.find("Magic Patch") == std::string::npos) continue;   // an unbound IPS never applies
-        JmpFile f;
-        std::string err;
-        if (parse_jmp(text, f, err) && (!f.title_id || !*f.title_id || *f.title_id == title_id)) return true;
-    }
-    return false;
-}
-
 enum class Format : uint8_t { Unknown, Jmp, Ips, Bps };
 
 inline Format format_of(const std::string& path, const std::string& head) {
@@ -758,17 +727,15 @@ inline int video_modes_of_patch(const std::string& path) {
     return m;
 }
 
-// Applies the enabled patches (enabled.txt in `dir`, then $XERMU_PATCHES:
-// paths separated by ';') that were made for this XBE: BPS first (it must
-// see the file as released), then JMP and IPS in their order.  Patches for
-// other titles are skipped quietly; `say` gets one line per patch tried.
-// `video_modes` (if given) gets the video modes the applied patches need
+// Applies the patches of `list` (game_patch_rules.hpp's Planner::plan;
+// relative paths below `dir`) that were made for this XBE: BPS first (it
+// must see the file as released), then JMP and IPS in their order; of a
+// group only the first that applies.  `say` gets one line per patch tried;
+// `video_modes` (if given) the video modes the applied patches need
 // (video_modes_of_patch) or'ed in.
 template <class Say>
-inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir, Say&& say,
-                         int* video_modes = nullptr) {
-    const std::vector<Enabled> list = enabled_list(dir);
-    std::string text;
+inline int apply_list(std::vector<uint8_t>& xbe, const std::string& xbe_name, const std::string& dir,
+                      const std::vector<Enabled>& list, Say&& say, int* video_modes = nullptr) {
     struct Loaded { const Enabled* en; std::string path, data; Format fmt; };
     std::vector<Loaded> todo;
     for (const Enabled& en : list) {
@@ -785,8 +752,11 @@ inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name,
     const uint32_t tid = xbe_title_id(xbe);
     std::optional<uint32_t> original_crc;
     bool changed = false;
+    std::vector<int> groups_done;
     for (const Loaded& l : todo) {
         if (l.en->title_id && l.en->title_id != tid) continue;   // enabled for another title
+        const int g = l.en->group;
+        if (g >= 0 && std::find(groups_done.begin(), groups_done.end(), g) != groups_done.end()) continue;   // a rival applied
         ApplyResult r;
         std::string label;
         if (l.fmt == Format::Jmp) {
@@ -813,6 +783,7 @@ inline int apply_enabled(std::vector<uint8_t>& xbe, const std::string& xbe_name,
         if (r.applied) {
             ++applied;
             changed = true;
+            if (g >= 0) groups_done.push_back(g);
             if (video_modes) *video_modes |= video_modes_of_patch(l.en->path);
             say(("[patch] applied " + label + ": " + std::to_string(r.records) + " record(s) from " + l.en->path +
                  (r.message.empty() ? "" : " (" + r.message + ")")).c_str());

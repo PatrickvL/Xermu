@@ -11,7 +11,9 @@ notices and the settings file.  The settings window's place (the right
 65 % over the title, translucent: a screenshot check; the whole window
 over the library), closing it over the library returns there, the restart
 confirmation, and networked play (forced: the menus don't pause, Pause is
-off).  Under HLE also input recording's end pictures: a title recorded,
+off).  The game patches: Settings > Patches' categories and a title's Game
+patches window (mouse and gamepad), checked in its summary line, in
+patches.ini and in the boot log.  Under HLE also input recording's end pictures: a title recorded,
 another launched over it, powered off, launched again, then Xermu quit;
 each recording gets a "# end:" line, and its <stem>.png unless powered off.
 
@@ -293,6 +295,96 @@ def check_record_ends(xermu, work, d1, other):
     return True
 
 
+def xbe_ids(xbe):
+    """(title id, certificate title name) of an XBE."""
+    with open(xbe, 'rb') as f:
+        data = f.read()
+    base, cert = struct.unpack_from('<I', data, 0x104)[0], struct.unpack_from('<I', data, 0x118)[0]
+    at = cert - base
+    tid = struct.unpack_from('<I', data, at + 8)[0]
+    name = data[at + 0x0C:at + 0x0C + 80].decode('utf-16-le', 'replace').split('\0')[0]
+    return tid, name, data
+
+
+def check_patches(xermu, work, xbe, iso):
+    """The game patches UI: a patch folder with two rival widescreen
+    patches, a fix and a frame rate patch for the title (each rewriting
+    bytes the XBE already has, so the title still runs), the library over
+    a folder with the disc.  Settings > Patches' categories, the Game
+    patches window's choices (mouse clicks and the gamepad's X / B), its
+    summary, patches.ini, then a launch: the boot log names the patches
+    applied."""
+    tid, name, data = xbe_ids(xbe)
+    lib = os.path.join(work, 'lib')
+    os.makedirs(lib, exist_ok=True)
+    shutil.copyfile(iso, os.path.join(lib, 'Patched.iso'))
+    title = name or 'Patched'
+    pdir = os.path.join(work, 'patches')
+    src = os.path.join(pdir, 'sources', 'uitest')
+    os.makedirs(src, exist_ok=True)
+
+    def jmp(fname, notes, off):
+        same = data[off:off + 4].hex().upper()
+        with open(os.path.join(src, fname), 'w') as f:
+            f.write(f"#Jay's Magic Patcher\nsystem=Xbox\ngame-title={title}\nregion=Global\nversion={tid:08X}\n"
+                    f"author=uitest\nnotes={notes}\n#Default.xbe - edit\n0x{off:X}:{same}\n")
+    jmp('UI {Widescreen} (A) [uitest].JMP', 'test', 0x100)
+    jmp('UI {Widescreen} (B) [uitest].JMP', 'test', 0x104)
+    jmp('UI {Misc} (Fix) [uitest].JMP', 'Cutscene Bars Fix', 0x108)
+    jmp('UI {Misc} (FPS) [uitest].JMP', '60 FPS', 0x10C)
+    with open(os.path.join(work, 'xermu_p.ini'), 'w') as f:
+        f.write(f'[library]\ndir = {lib}\n')
+    lines = [
+        'wait 2',
+        f'click library:patches={title}',
+        # Defaults: Widescreen and Bug fixes automatic, the first rival used.
+        'expect patches Widescreen, Fix (from Settings)',
+        'click patches:pick:widescreen:2', f'expect patchini pick widescreen = sources/uitest/UI {{Widescreen}} (B) [uitest].JMP',
+        'expect patches Fix (from Settings); Widescreen (this game)',
+        'click patches:cat:widescreen=off', 'expect patchini widescreen = off', 'expect patches Fix (from Settings)',
+        'click patches:cat:framerate=on', 'expect patchini framerate = on',
+        'expect patches Fix (from Settings); Frame rate (this game)',
+        'click patches:patch:bugfixes:1=off', 'expect patches Frame rate (this game)',
+        'click patches:reset', 'expect patches Widescreen, Fix (from Settings)',
+        'click patches:close', 'expect patches closed',
+        # Settings > Patches: frame rate automatic, bug fixes only when picked.
+        'settings', 'click settings:tab=Patches', 'click settings:page=How they apply',
+        'click patches:framerate=Use automatically', 'expect patchini framerate = auto',
+        'click patches:bugfixes=Only for games I pick', 'expect patchini bugfixes = pick',
+        'settings',
+        # The gamepad: X on the library's title opens the window, B closes it.
+        # (the first press puts the UI in gamepad mode, the selection focused; ImGui polls
+        # the pad once a frame, so a button stays down a moment)
+        'pad attach', 'wait 1', 'pad button dpdown down', 'wait 0.3', 'pad button dpdown up', 'wait 1', 'pad button x down', 'wait 0.3', 'pad button x up',
+        'expect patches Widescreen, Frame rate (from Settings)',
+        'pad button b down', 'wait 0.3', 'pad button b up', 'expect patches closed',
+        'pad detach',
+        f'launch {os.path.join(lib, "Patched.iso")}', 'expect state running within 90', 'wait 2',
+        'quit',
+    ]
+    with open(os.path.join(work, 'patches.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0',
+               XERMU_PATCH_DIR=pdir)
+    cmd = [xermu, '--config', os.path.join(work, 'xermu_p.ini'), '--log-level', 'info', '--log-console',
+           '--windowed', '--ui-script', os.path.join(work, 'patches.txt')]
+    r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    out = r.stdout.splitlines()
+    for line in out:
+        if '[ui-script]' in line or '[patch]' in line:
+            print(line)
+    if r.returncode != 0:
+        print('\n'.join(out[-40:]))
+        print(f'patches run: xermu exited with {r.returncode}')
+        return False
+    applied = [l for l in out if '[patch] applied' in l]
+    off = [l for l in out if '[patch] not applied' in l]
+    if len(applied) != 2 or off:   # widescreen A (first rival) and the frame rate patch
+        print(f'patches run: {len(applied)} applied, {len(off)} not, expected 2 and 0')
+        return False
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--xermu', required=True)
@@ -338,6 +430,8 @@ def main():
         print('the settings panel over the title is not the right 65 %, translucent')
         return 1
     if not a.xkernel and not check_record_ends(a.xermu, a.work, d1, other):
+        return 1
+    if not a.xkernel and not check_patches(a.xermu, a.work, xbe, other):
         return 1
     keep = os.environ.get('XERMU_UI_TEST_KEEP_SHOTS')
     if keep:   # the screenshots, for a look

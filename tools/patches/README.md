@@ -2,34 +2,36 @@
 
 **In Xermu:** Settings > Patches fetches a source (with git, when it is
 installed) or imports a folder or archive you downloaded (for example a
-repository's "Download ZIP"). To turn patches on or off for one title,
-right-click it in the library and choose "Game patches..." (gamepad: X).
-That window checks each patch against the title's XBE and shows its notes,
-author, source and license. `patch_db.py` below does the same from the
-command line, using the same folder and files.
+repository's "Download ZIP"). Each patch falls in a category: Widescreen, HD
+resolution, Frame rate, Bug fixes, Translations, Cheats & trainers, or Other
+(the rules: `categorize()` in
+`src/systems/microsoft/xbox/hle/game_patch_rules.hpp`). Settings > Patches
+sets each category to "Use automatically" (every game that has one of its
+patches gets it) or "Only for games I pick". By default Widescreen and Bug
+fixes are automatic. Cheats & trainers and Other are never automatic: Other
+holds patches that need more than the XBE (HDD / FATX file-name fixes,
+downloads) and patches that change the field of view. A game's own choices
+are in the library: right-click it, "Game patches..." (gamepad: X). There
+each category, and each patch of Bug fixes, Cheats and Other, is "As in
+Settings", "Always on for this game" or "Never for this game". Rival patches
+of one category (two widescreen patches) are a single choice; by default the
+first one that applies is used. "Reset to Settings" clears the game's choices.
+The window checks each patch against the title's XBE and shows its notes,
+author, source and license.
 
-Xermu can apply community patches to a title's XBE as it loads (HLE boot),
-without changing the file on disk. The patches are off while the network is on
-(`online_safe_allows`), and nothing is applied unless you enable it.
+"Use automatically" applies only patches that check the XBE they were made
+for (a JMP by title ID and CRC32, a BPS by its source CRC32). An IPS patch
+carries no check, so it applies only to games you turn it on for. In online
+play only Widescreen and HD resolution patches apply. The others show "off in
+online play (fair play)", and the boot log names them.
 
-No source states a license, so Xermu ships no patch data. `patch_db.py`
-fetches the sources listed in `sources.json` into your patch directory
-(`$XERMU_PATCH_DIR`, default `~/.local/share/xermu/patches`) and writes
-`index.json`, recording each patch's source, commit, path, credited author and
-license status.
+The choices are kept in `patches.ini` in the patch directory
+(`$XERMU_PATCH_DIR`, default `~/.local/share/xermu/patches`). An
+`enabled.txt` from earlier versions is moved into it once: each patch it named
+becomes "Always on for this game", and the file is renamed
+`enabled.txt.migrated`.
 
-```sh
-tools/patches/patch_db.py sync                       # fetch / update, rebuild index.json
-tools/patches/patch_db.py list --xbe path/to/default.xbe
-tools/patches/patch_db.py show 470                   # records, notes, provenance
-tools/patches/patch_db.py enable 470                 # adds it to enabled.txt
-tools/patches/patch_db.py enable 283 -x "Limit RAM"  # with a record turned off
-tools/patches/patch_db.py enable 712 --title-id 55530003   # an IPS: name its title
-tools/patches/patch_db.py disable 470
-```
-
-`XERMU_PATCHES="a.JMP;b.JMP"` enables patches for one run without changing
-`enabled.txt`.
+No source states a license, so Xermu ships no patch data.
 
 A patch is applied only to the XBE it was made for. The title ID must match,
 and the CRC32 must match when the patch gives one. Hard-disk or region-free
@@ -41,9 +43,8 @@ some 720p patches need the 128 MB RAM setting.
 
 Formats: Jay's Magic Patch (.JMP), IPS and BPS (`src/systems/microsoft/xbox/hle/game_patches.hpp`).
 A BPS patch checks itself through the CRC32s of its source and target. An IPS
-patch carries no check at all, so it applies only to the title it was enabled
-for (`| title=XXXXXXXX` in enabled.txt; the UI adds it), and the UI marks it
-"unverified".
+patch carries no check at all, so it applies only to a title it was turned on
+for, and the UI marks it "unverified".
 
 Every kernel gets the patches. HLE and the open kernel's XBE hand-off patch
 the XBE as it loads. A guest kernel reading the disc gets the patched XBEs
@@ -59,7 +60,8 @@ This covers HLE and open-kernel boots. BIOS boots and nboxkrnl don't set it
 yet.
 
 `xermu_patch_census [--dir <patch dir>] [--all] <title> ...` (built with the
-tests) lists, tab-separated, which patches apply to which titles (images,
+tests) lists, tab-separated, which patches apply to which titles, with each
+patch's category (images,
 game folders, archives, XBEs), using the same checks as the UI. It only reads.
 From archives it streams the XBEs and caches nothing; an archive that holds a
 disc image is skipped.

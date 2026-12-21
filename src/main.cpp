@@ -2986,6 +2986,17 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = "no line \"" + want + "\" in " + app.settings_path;
             return false;
         }
+        if (what == "patches") {   // TEXT: the Game patches window's summary has TEXT; closed: no window
+            const std::string sum = frontend::patches_window_summary();
+            detail = sum.empty() ? "no Game patches window" : "summary \"" + sum + "\"";
+            return arg == "closed" ? sum.empty() : !sum.empty() && sum.find(arg) != std::string::npos;
+        }
+        if (what == "patchini") {   // LINE in patches.ini (the patch choices), as saved
+            std::string text;
+            xbe::patches::read_text(xbe::patches::choices_path(xbe::patches::default_patch_dir()), text);
+            detail = "no line \"" + arg + "\" in patches.ini";
+            return ("\n" + text).find("\n" + arg + "\n") != std::string::npos;
+        }
         if (what == "avpack") {
             const unsigned want = unsigned(strtoul(arg.c_str(), nullptr, 16));
             const unsigned now = app.sys.hw ? app.sys.hw->smbus.smc.av_pack : 0xFFu;

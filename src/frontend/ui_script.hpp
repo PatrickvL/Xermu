@@ -42,7 +42,13 @@
 //                             section: <name> (the settings section shown))
 //   click widgets also: settings:tab=<section> (its name: Console, Dashboard & BIOS, ...), patches:fetch=<source id>,
 //                             patches:import archive|folder (then a pick),
-//                             library:patches=<title> (its Patches window),
+//                             library:patches=<title> (its Game patches window),
+//                             patches:<category id>=Use automatically|Only for games I pick,
+//                             in the Game patches window: patches:cat:<category id>=settings|on|off,
+//                             patches:patch:<category id>:<n>=settings|on|off, patches:pick:<category id>:<n>
+//                             (n: the category's n-th patch), patches:reset, patches:close
+//   expect also: patches <text>|closed (the Game patches window's summary has it; none open),
+//                             patchini <line> (a line of patches.ini, as written)
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
 //                             settings:Restart now, settings:tab=Hotkeys,
 //                             hotkey:<action id>[_alt] (start recording it)
