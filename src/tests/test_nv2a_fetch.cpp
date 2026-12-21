@@ -273,6 +273,10 @@ void method_error_case() {
     m1(2, 0x0000, 0x66);    // NV09F on subchannel 2
     m1(2, 0x02FC, 2);       //   BLEND_AND
     m1(2, 0x0308, 0x00010001u);   // SIZE: refused (FORMAT_EXCEPTION)
+    const uint32_t clear_at = uint32_t(4 * pb.size());
+    m1(0, NV097_SET_SURFACE_FORMAT, NV_FIELD(NV097_SET_SURFACE_FORMAT_TYPE, NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE) |
+                                    NV_FIELD(NV097_SET_SURFACE_FORMAT_COLOR, NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8));
+    m1(0, NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_COLOR));   // swizzled colour: refused (FORMAT_EXCEPTION)
     m1(0, 0x1D90, 2);
     for (size_t i = 0; i < pb.size(); ++i) rig.w32(PB_BASE + uint32_t(4 * i), pb[i]);
     const uint32_t put = uint32_t(4 * pb.size());
@@ -301,6 +305,9 @@ void method_error_case() {
           rig.state[NV097_SET_TEXTURE_CONTROL1 / 4] == 8u << 16 && rig.state[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2) / 4] == 0u,
           "method error: refused offsets and pitches are not stored, aligned ones are", 0, 0);
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
+    step(0x200u, NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_COLOR), clear_at + 8 * 2,
+         "method error: a clear of a swizzled colour surface traps (FORMAT_EXCEPTION)");
+    check(rig.state[NV097_CLEAR_SURFACE / 4] == 0u, "method error: the refused clear is not stored", 0, 0);
     rig.src.clear();
     const uint32_t st = rig.scan.run(env, &rig.src);
     rig.render(put, get, subr, surface, trapped);

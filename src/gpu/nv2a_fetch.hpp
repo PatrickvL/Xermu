@@ -297,6 +297,9 @@ struct Nv2aStallScanner {
     // CTL_2D S2D_FORMAT and BLT_OP), followed from power-on like the
     // parser's (not resynced: neither changes outside these methods).
     uint32_t fmt2d = 0, op2d = 0;
+    // NV097_SET_SURFACE_FORMAT, for a clear's format exception (followed
+    // from power-on as fmt2d).
+    uint32_t surf_fmt = 0;
     struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
@@ -461,6 +464,10 @@ struct Nv2aStallScanner {
             }
             case NV097_NO_OPERATION:   // with a parameter: a software method trap
                 if (d != 0u && !note_all) { stall = TRAP; prefetch = true; }
+                break;
+            case NV097_SET_SURFACE_FORMAT: surf_fmt = d; break;
+            case NV097_CLEAR_SURFACE:
+                if (nv2a_merr::nv_clear_format_error(surf_fmt, d) && !note_all) { stall = TRAP; prefetch = true; }
                 break;
             default:
                 if (nv2a_merr::nv_method_value_error(method, d) && !note_all) { stall = TRAP; prefetch = true; }

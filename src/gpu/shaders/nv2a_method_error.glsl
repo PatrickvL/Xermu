@@ -29,6 +29,12 @@
 //     multiple of 64 refuses those.  Unsettled: nxdk_low_level_nv2a_tests
 //     PR #22 measures pitch 80.  The surface pitch is not checked: no
 //     recorded result.
+//   - CLEAR_SURFACE on a swizzled colour surface: not supported, the NV2A
+//     raises an exception and does not clear (abaire, maintainer of
+//     nxdk_pgraph_tests, on its PR #445).  Which NSOURCE bit it sets was
+//     not reported: FORMAT_EXCEPTION is assumed, as for the blit's refused
+//     surface format.  A zeta-only clear on a swizzled surface is untested
+//     (cleared as before).
 // NSOURCE bits as nouveau names them (nvkm/engine/gr/regs.h,
 // NV03_PGRAPH_NSOURCE_*; nv20.c's interrupt handler decodes them with
 // nv04_gr_nsource).  DATA_ERROR for the refused value: envytools' hardware
@@ -99,4 +105,11 @@ NV2A_MERR_FN uint nv_method_value_error(uint m, uint d) {
 NV2A_MERR_FN uint nv_blit_format_error(uint op, uint fmt) {
     uint refused = (op == 2u || op == 5u) ? 0xF22u : op == 4u ? 0x822u : 0u;
     return fmt < 32u && ((refused >> fmt) & 1u) != 0u ? nv_nsource_format_exception() : 0u;
+}
+
+// The NSOURCE a CLEAR_SURFACE with flags `flags` raises on surface format
+// `fmt` (NV097_SET_SURFACE_FORMAT) (0: none): a swizzled colour surface.
+NV2A_MERR_FN uint nv_clear_format_error(uint fmt, uint flags) {
+    return NV_IS(fmt, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE) && NV_TEST(flags, NV097_CLEAR_SURFACE_COLOR)
+               ? nv_nsource_format_exception() : 0u;
 }
