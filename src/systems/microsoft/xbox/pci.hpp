@@ -38,6 +38,9 @@ static constexpr uint8_t INTERRUPT_PIN   = 0x3D;
 static constexpr uint8_t PRIMARY_BUS     = 0x18;
 static constexpr uint8_t SECONDARY_BUS   = 0x19;
 static constexpr uint8_t SUBORDINATE_BUS = 0x1A;
+// HEADER_TYPE values
+static constexpr uint8_t HEADER_BRIDGE         = 0x01;
+static constexpr uint8_t HEADER_MULTI_FUNCTION = 0x80;   // bit 7: functions 1-7 may exist
 } // namespace pci_cfg
 
 struct PciState {
@@ -112,28 +115,38 @@ struct PciState {
         memcpy(config[bus][dev][fn] + pci_cfg::SUBSYSTEM_ID, &sid, 2);
     }
 
-    // The Xbox's PCI topology: device numbers, IDs and class codes as in
-    // console lspci dumps and the Xbox kernel test suite's
-    // HalReadWritePCISpace test; BAR sizes from xemu's device models
+    // The Xbox's PCI topology: device numbers, IDs, class codes and header
+    // types as in a retail 1.6's config dump (RadWolfie, kernel 5838) and
+    // the Xbox kernel test suite's HalReadWritePCISpace test; revisions B1
+    // where no console's are known (a board's own: board_profiles.hpp, set
+    // by xbox_apply_board; a Chihiro reads B2 at 0:1.0 and B1 at the other
+    // MCPX functions, a hint for the early boards, not applied to them).  0:0.1 and 0:0.2 read as absent here; on that
+    // console reading them freezes it (not modelled).  BAR sizes from xemu's device models
     // (APU 512 KB, NVNet 1 KB + 8 ports, ACI 4 KB MMIO, ACPI 256 ports);
     // interrupt lines from the MCPX routing register 0x0E065491 (USB0 1,
     // USB1 9, NIC 4, APU 5, ACI 6, IDE 14) and the AGP PIRQ routing (GPU 3).
     // The addresses are the ones the Xbox kernel uses (fixed; relocating a
     // BAR is not modelled yet: writes change only what config reads see).
-    void init_xbox_devices() {
-        // --- 0:0.0: host bridge ---
+    // 'ram_size': the guest RAM (64 MB on a retail console), which two
+    // registers show (a retail 1.6 at 64 MB and a Chihiro at 128 MB agree).
+    void init_xbox_devices(uint32_t ram_size = 64u << 20) {
+        // --- 0:0.0: host bridge; register 0x84: the last RAM address ---
         set_id(0, 0, 0, 0x10DE, 0x02A5, 0x06, 0x00, 0x00, 0xB1);
+        config[0][0][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
+        const uint32_t ram_top = ram_size - 1;
+        memcpy(config[0][0][0] + 0x84, &ram_top, 4);
 
-        // --- 0:0.3: the memory controller's FSB clock register ---
+        // --- 0:0.3: memory controller ---
         // nxdk's QueryPerformanceFrequency reads register 0x6C of 0:0.3
         // (slot 0x60): byte 0 a divider, byte 1 a multiplier of the 16.667
-        // MHz crystal, giving the FSB, 133.33 MHz here (16.667 / 1 x 8).
-        // Only the 8:1 ratio is what the guest decodes; the exact bytes, the
-        // device ID and the other registers are not known (not measured on
-        // a console), so the device ID reads 0.
-        set_id(0, 0, 3, 0x10DE, 0x0000, 0x00, 0x00, 0x00, 0x00);
-        config[0][0][3][0x6C] = 0x01;
-        config[0][0][3][0x6D] = 0x08;
+        // MHz crystal, giving the FSB, 133.33 MHz (16.667 / 1 x 8).  The
+        // registers a retail 1.6 and a Chihiro read alike (meanings unknown
+        // apart from those FSB bytes); the revision and the registers they
+        // differ in: the board's (board_profiles.hpp), else 0.
+        set_id(0, 0, 3, 0x10DE, 0x02A6, 0x05, 0x00, 0x00, 0x00);
+        config[0][0][3][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
+        for (auto [off, v] : {std::pair{0x40, 0xF0F0C0C0u}, {0x68, 0x0000006Cu}, {0x6C, 0x01230801u}})
+            memcpy(config[0][0][3] + off, &v, 4);
 
         // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
         // Revision: the board's (board_profiles.hpp, set by xbox_apply_board);
@@ -143,11 +156,12 @@ struct PciState {
         // (XboxHardware::internal_hub), the later boards' at USB0's root
         // ports.
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xD4);
-        config[0][1][0][pci_cfg::HEADER_TYPE] = 0x80;
+        config[0][1][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
         define_bar(0, 1, 0, 0, 0x8001, 0x100);           // ACPI block, I/O 0x8000
 
         // --- 0:1.1: SMBus controller ---
         set_id(0, 1, 1, 0x10DE, 0x01B4, 0x0C, 0x05, 0x00, 0xB1);
+        config[0][1][1][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
         define_bar(0, 1, 1, 1, 0xC001, 0x10);            // SMBus host, I/O 0xC000
         define_bar(0, 1, 1, 2, 0xC201, 0x20);            // second host (X-codes: 0xC201)
         set_irq(0, 1, 1, 11, 1);
@@ -178,6 +192,20 @@ struct PciState {
         define_bar(0, 6, 0, 1, ACI_NABM_IO | 1u, ACI_NABM_IO_SIZE);
         define_bar(0, 6, 0, 2, ACI_BASE, ACI_SIZE);
         set_irq(0, 6, 0, 6, 1);
+        config[0][6][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
+
+        // --- 0:6.1: AC'97 modem controller (config space only, no device
+        //     behind it): two I/O BARs left unassigned (base 0; their sizes
+        //     are not known, so they take no writes), interrupt pin INTB# ---
+        set_id(0, 6, 1, 0x10DE, 0x01C1, 0x07, 0x03, 0x00, 0xB1);
+        config[0][6][1][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
+        set_bar(0, 6, 1, pci_cfg::BAR0, 1);
+        set_bar(0, 6, 1, pci_cfg::BAR1, 1);
+        set_irq(0, 6, 1, 0, 2);
+
+        // --- 0:8.0: PCI-PCI bridge, bus numbers left 0 (forwards nothing) ---
+        set_id(0, 8, 0, 0x10DE, 0x01B8, 0x06, 0x04, 0x00, 0xB1);
+        config[0][8][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_BRIDGE;
 
         // --- 0:9.0: IDE controller (legacy mode; bus master I/O in BAR4) ---
         set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xB1);
@@ -194,17 +222,22 @@ struct PciState {
         // --- 0:1e.0: AGP bridge (type 1 header) to bus 1 ---
         set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xB1);
         uint8_t* agp = config[0][30][0];
-        agp[pci_cfg::HEADER_TYPE] = 0x01;
+        agp[pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_BRIDGE;
         agp[pci_cfg::PRIMARY_BUS] = 0;
         agp[pci_cfg::SECONDARY_BUS] = 1;
         agp[pci_cfg::SUBORDINATE_BUS] = 1;
-        // Forwarding windows around the GPU's BARs (I/O window closed).
-        // Derived from the BARs below, not read from a console.
+        // Forwarding windows as the retail 1.6 and a Chihiro read them (I/O
+        // window closed; the prefetchable one, the RAM aperture, as large as
+        // the RAM up to the aperture BAR's size); their other header bytes
+        // looked random there and stay 0, and the registers from 0x58 on
+        // read all ones.
         agp[0x1C] = 0xF0; agp[0x1D] = 0x00;                          // I/O base > limit
-        const uint16_t mem_base = 0xFD00, mem_limit = 0xFDF0;        // 0xFD000000-0xFDFFFFFF
-        const uint16_t pf_base  = 0xF000, pf_limit  = 0xF7F0;        // 0xF0000000-0xF7FFFFFF
+        const uint16_t mem_base = 0xFD00, mem_limit = 0xFE70;        // 0xFD000000-0xFE7FFFFF
+        const uint32_t pf_last = NV2A_APERTURE_BASE + (ram_size < NV2A_APERTURE_SIZE ? ram_size : NV2A_APERTURE_SIZE) - 1;
+        const uint16_t pf_base = NV2A_APERTURE_BASE >> 16, pf_limit = uint16_t((pf_last >> 16) & 0xFFF0);
         memcpy(agp + 0x20, &mem_base, 2); memcpy(agp + 0x22, &mem_limit, 2);
         memcpy(agp + 0x24, &pf_base, 2);  memcpy(agp + 0x26, &pf_limit, 2);
+        std::memset(agp + 0x58, 0xFF, 256 - 0x58);
 
         // --- 1:0.0: NV2A GPU ---
         set_id(1, 0, 0, 0x10DE, 0x02A0, 0x03, 0x00, 0x00, 0xA1);

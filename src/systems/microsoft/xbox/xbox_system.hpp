@@ -590,11 +590,12 @@ inline void bios_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
 }
 
 // The board's values in the devices that show them: the MCPX revision in
-// PCI 0:1.0, the NV2A revision in PMC_BOOT_0 (and its BOOT_42 mirror), the
+// PCI 0:1.0 and the config dwords measured on the board, the NV2A revision in PMC_BOOT_0 (and its BOOT_42 mirror), the
 // SMC's PIC version string, the 1.0's internal USB hub.  Once, at setup.
 inline void xbox_apply_board(XboxHardware* hw, Board board) {
     const BoardProfile& b = board_profile(board);
     hw->pci.config[0][1][0][pci_cfg::REVISION] = b.mcpx_revision;
+    for (const PciDword& d : b.pci) memcpy(hw->pci.config[0][d.dev][d.fn] + d.off, &d.value, 4);
     const uint32_t boot_0 = (pmc::NV2A_CHIP_ID & ~0xFFu) | b.gpu_revision;
     hw->nv2a.pmc_regs[pmc::BOOT_0 / 4] = boot_0;
     hw->nv2a.pmc_regs[pmc::BOOT_42 / 4] = boot_0;
@@ -614,7 +615,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.device_commit_fn   = hw_commit_device_events;
     exec.device_commit_user = hw;
 
-    hw->pci.init_xbox_devices();
+    hw->pci.init_xbox_devices(exec.ram_size);
     exec.cycle_time_default = opts.cycle_time;
     exec.init(&hw->mmio);
     hw->bars.attach(&exec, &hw->mmio, &hw->pci);

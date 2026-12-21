@@ -30,6 +30,8 @@ int main() {
     CHECK(board_profile(Board::R1_0).mcpx_revision == 0xB2 && !strcmp(board_profile(Board::R1_0).smc_version, "P01"));
     CHECK(board_profile(Board::R1_1).mcpx_revision == 0xD4 && !strcmp(board_profile(Board::R1_1).smc_version, "P05"));
     CHECK(board_profile(Board::R1_6).mcpx_revision == 0xD5 && board_profile(Board::R1_6).gpu_revision == 0xD3);
+    // Measured PCI config dwords: the retail 1.6 dump only.
+    for (const BoardProfile& p : BOARD_PROFILES) CHECK(p.pci.empty() == (p.board != Board::R1_6));
 
     // XDK -> the newest retail kernel at or below it.
     CHECK(kernel_of_xdk(0) == 0);

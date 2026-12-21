@@ -283,18 +283,28 @@ void test_pci_layout() {
     p->init_xbox_devices();
     // The kernel test suite's HalReadWritePCISpace table.
     struct { int bus, dev, fn; uint32_t id, cls; } devs[] = {
-        {0, 0, 0, 0x02A510DE, 0x0600}, {0, 1, 0, 0x01B210DE, 0x0601}, {0, 1, 1, 0x01B410DE, 0x0C05},
-        {0, 2, 0, 0x01C210DE, 0x0C03}, {0, 3, 0, 0x01C210DE, 0x0C03}, {0, 4, 0, 0x01C310DE, 0x0200},
-        {0, 5, 0, 0x01B010DE, 0x0401}, {0, 6, 0, 0x01B110DE, 0x0401}, {0, 9, 0, 0x01BC10DE, 0x0101},
+        {0, 0, 0, 0x02A510DE, 0x0600}, {0, 0, 3, 0x02A610DE, 0x0500}, {0, 1, 0, 0x01B210DE, 0x0601},
+        {0, 1, 1, 0x01B410DE, 0x0C05}, {0, 2, 0, 0x01C210DE, 0x0C03}, {0, 3, 0, 0x01C210DE, 0x0C03},
+        {0, 4, 0, 0x01C310DE, 0x0200}, {0, 5, 0, 0x01B010DE, 0x0401}, {0, 6, 0, 0x01B110DE, 0x0401},
+        {0, 6, 1, 0x01C110DE, 0x0703}, {0, 8, 0, 0x01B810DE, 0x0604}, {0, 9, 0, 0x01BC10DE, 0x0101},
         {0, 30, 0, 0x01B710DE, 0x0604}, {1, 0, 0, 0x02A010DE, 0x0300},
     };
     for (auto& d : devs) {
         CHECK(cfg_rd(*p, d.bus, d.dev, d.fn, 0) == d.id);
         CHECK(cfg_rd(*p, d.bus, d.dev, d.fn, 8) >> 16 == d.cls);
     }
-    for (int dev : {7, 8, 10, 31}) CHECK(cfg_rd(*p, 0, dev, 0, 0) == 0xFFFFFFFFu);
+    for (int dev : {7, 10, 31}) CHECK(cfg_rd(*p, 0, dev, 0, 0) == 0xFFFFFFFFu);
     CHECK(cfg_rd(*p, 1, 1, 0, 0) == 0xFFFFFFFFu);
-    CHECK((cfg_rd(*p, 0, 1, 0, 0x0C) >> 16 & 0xFF) == 0x80);  // LPC: multi-function
+    // Header types (retail 1.6 dump): multi-function devices 0, 1 and 6, so a
+    // scan that stops at single-function devices finds 0:0.3, 0:1.1, 0:6.1.
+    for (int dev : {0, 1, 6}) CHECK((cfg_rd(*p, 0, dev, 0, 0x0C) >> 16 & 0xFF) == 0x80);
+    for (int dev : {2, 3, 4, 5, 9}) CHECK((cfg_rd(*p, 0, dev, 0, 0x0C) >> 16 & 0xFF) == 0x00);
+    CHECK((cfg_rd(*p, 0, 8, 0, 0x0C) >> 16 & 0xFF) == 0x01);  // PCI bridge
+    CHECK((cfg_rd(*p, 0, 8, 0, 0x18) & 0xFFFFFF) == 0);       // its bus numbers: unassigned
+    CHECK(cfg_rd(*p, 0, 6, 1, 0x10) == 1 && cfg_rd(*p, 0, 6, 1, 0x14) == 1);   // modem: I/O BARs at 0
+    cfg_wr(*p, 0, 6, 1, 0x10, 0xFFFFFFFFu);
+    CHECK(cfg_rd(*p, 0, 6, 1, 0x10) == 1);
+    CHECK((cfg_rd(*p, 0, 6, 1, 0x3C) >> 8 & 0xFF) == 2);      // INTB#
     CHECK((cfg_rd(*p, 0, 1, 0, 8) & 0xFF) == 0xD4);          // LPC: MCPX of boards 1.1-1.4
     CHECK((cfg_rd(*p, 0, 30, 0, 0x0C) >> 16 & 0xFF) == 0x01); // AGP: bridge header
     // Interrupt lines (MCPX routing / AGP PIRQ).
@@ -334,10 +344,16 @@ void test_pci_layout() {
     pci_io_write_cf8(0xCF8, 0x80000000u | (1 << 8) | (1 << 11) | 0x18, 4, p.get());
     pci_io_write_cfc(0xCFC, 0x00, 1, p.get());
     CHECK(cfg_rd(*p, 0, 1, 1, 0x18) == 0xC201u);
-    // The AGP bridge's windows cover the GPU's BARs and are writable.
-    CHECK(cfg_rd(*p, 0, 30, 0, 0x20) == 0xFDF0FD00u);
-    CHECK(cfg_rd(*p, 0, 30, 0, 0x24) == 0xF7F0F000u);
+    // The AGP bridge's windows as the retail 1.6 reads them.
+    CHECK(cfg_rd(*p, 0, 30, 0, 0x20) == 0xFE70FD00u);
+    CHECK(cfg_rd(*p, 0, 30, 0, 0x24) == 0xF3F0F000u);
     CHECK((cfg_rd(*p, 0, 30, 0, 0x18) & 0xFFFFFF) == 0x010100);
+    CHECK(cfg_rd(*p, 0, 30, 0, 0x58) == 0xFFFFFFFFu && cfg_rd(*p, 0, 30, 0, 0xFC) == 0xFFFFFFFFu);
+    CHECK(cfg_rd(*p, 0, 0, 0, 0x84) == 0x03FFFFFFu);          // host bridge: last RAM address
+    // At 128 MB (a Chihiro's dump): RAM top and the aperture window follow.
+    auto q = std::make_unique<PciState>();
+    q->init_xbox_devices(128u << 20);
+    CHECK(cfg_rd(*q, 0, 0, 0, 0x84) == 0x07FFFFFFu && cfg_rd(*q, 0, 30, 0, 0x24) == 0xF7F0F000u);
     // Device-specific registers keep what is written (LPC 0x80: ROM hide).
     cfg_wr(*p, 0, 1, 0, 0x80, 0x2);
     CHECK(cfg_rd(*p, 0, 1, 0, 0x80) == 0x2);

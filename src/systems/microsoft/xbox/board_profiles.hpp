@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 namespace systems::inline microsoft::xbox {
 
@@ -29,6 +30,33 @@ enum class Board : uint8_t { Auto, R1_0, R1_1, R1_2, R1_3, R1_4, R1_5, R1_6, R1_
 
 // BoardProfile::verified bits.
 enum : uint8_t { BOARD_MCPX = 1, BOARD_SMC = 2, BOARD_GPU = 4 };
+
+// A PCI config dword on bus 0 as a console of the board reads it.
+struct PciDword {
+    uint8_t dev, fn, off;
+    uint32_t value;
+};
+
+// The retail 1.6's config dwords where they differ from the default layout
+// (pci.hpp init_xbox_devices), from one console's dump (RadWolfie, kernel
+// 5838): class and revision dwords (0x08), and a memory controller register
+// a Chihiro reads differently (meaning unknown).  The MCPX's own revision
+// (0:1.0) is mcpx_revision.
+inline constexpr PciDword PCI_1_6[] = {
+    {0, 0, 0x08, 0x060000A1},   // host bridge
+    {0, 3, 0x08, 0x050000A1},   // memory controller
+    {0, 3, 0x64, 0x00A08001},
+    {1, 1, 0x08, 0x0C0500D1},   // SMBus
+    {2, 0, 0x08, 0x0C0310D4},   // USB 0
+    {3, 0, 0x08, 0x0C0310D4},   // USB 1
+    {4, 0, 0x08, 0x020000D2},   // NIC
+    {5, 0, 0x08, 0x040100D2},   // APU
+    {6, 0, 0x08, 0x040100D2},   // AC'97
+    {6, 1, 0x08, 0x070300D1},   // AC'97 modem
+    {8, 0, 0x08, 0x060400D2},   // PCI bridge
+    {9, 0, 0x08, 0x01018AD4},   // IDE
+    {30, 0, 0x08, 0x060400A1},  // AGP bridge
+};
 
 struct BoardProfile {
     Board board;
@@ -42,6 +70,7 @@ struct BoardProfile {
     uint16_t first_kernel, last_kernel;   // the retail kernel builds it shipped with
     uint8_t verified;           // BOARD_* fields backed by a console record
     const char* missing;        // what Xermu lacks for it; nullptr: nothing
+    std::span<const PciDword> pci = {};   // measured config dwords; none: the default layout
 };
 
 inline constexpr const char* MISSING_FOCUS =
@@ -61,7 +90,7 @@ inline constexpr BoardProfile BOARD_PROFILES[] = {
      BOARD_MCPX | BOARD_SMC | BOARD_GPU, MISSING_FOCUS},
     {Board::R1_5, "1.5", 0xD4, "P11", VideoEncoder::Focus, 0xA3, false, 11, 5101, 5713, 0, MISSING_FOCUS},
     {Board::R1_6, "1.6", 0xD5, "P2L", VideoEncoder::Xcalibur, 0xD3, false, 11, 5838, 5838,
-     BOARD_MCPX | BOARD_SMC | BOARD_GPU, MISSING_XCALIBUR},
+     BOARD_MCPX | BOARD_SMC | BOARD_GPU, MISSING_XCALIBUR, PCI_1_6},
     {Board::R1_6b, "1.6b", 0xD5, "P2L", VideoEncoder::Xcalibur, 0xD3, false, 11, 5838, 5838, 0, MISSING_XCALIBUR},
 };
 
