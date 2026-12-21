@@ -1965,8 +1965,8 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
     }
 
-    // XERMU_VK_STATE_SLOTS=1..6 (see state_slots).
-    state_slots_max = 6;
+    // XERMU_VK_STATE_SLOTS=1..12 (see state_slots).
+    state_slots_max = MAX_STATE_SLOTS;
     // The integer filter on the texels' decoded bytes (default on; 0: on
     // their float values rounded back, as before).
     if (const char* e = getenv("XERMU_VK_ISUM_BYTES")) opt_isum_bytes = *e != '0';
@@ -3248,7 +3248,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
     const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster;
-    group_max = defer && !wb_only && vxf_records > 1 ? state_slots - 2 : 0;
+    group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, GROUP_BATCHES) : 0;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
         cpu_parser.hazard.active = false;

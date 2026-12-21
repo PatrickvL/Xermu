@@ -40,7 +40,7 @@ struct Nv2aVertexArena {
     static constexpr uint32_t MASK_DW     = 0;
     static constexpr uint32_t BASE_DW     = MAX_DRAWS;
     static constexpr uint32_t MAP_BYTES   = MAX_DRAWS * 17 * 4;
-    static constexpr uint32_t MIN_DATA_DWORDS = 1u << 22;   // 16 MB
+    static constexpr uint32_t MIN_DATA_DWORDS = 1u << 20;   // 4 MB
 
     // The draw state record fields read (nv2a_common.glsl).
     static constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
