@@ -247,6 +247,10 @@ struct Parser {
     // whose record leaves a register out, take no part.
     const uint8_t* cpp_record_reg = nullptr;
     const uint16_t* cpp_record_runs = nullptr;
+    // s_draw_copy[] as runs of consecutive destination and register dwords
+    // (ends at n 0); DS_IMM_ATTR_MASK's dword is a run of its own.
+    struct CopyRun { uint16_t to, src, n; };
+    const CopyRun* cpp_copy_runs = nullptr;
     bool cpp_record_reuse = true;
     uint cpp_reuse_at = 0u, cpp_reuse_kind = 0u, cpp_reused = 0u;
     void cpp_copy_down(uint dst, uint n, uint back) {   // n dwords at dst from those `back` before (n <= a block)
@@ -269,11 +273,11 @@ struct Parser {
     void cpp_draw_copy(uint st, uint ex, bool immediate) {
         uint* const d = gpu.data.s;
         const ptrdiff_t delta = gpu.data.delta;
-        for (uint f = 0u; f < DRAW_COPY_N + DRAW_COPY_TAIL; f++) {
-            const uint c = s_draw_copy[f], to = c & 0xFFFFu;
-            if (to == DS_IMM_ATTR_MASK && immediate) continue;
-            const uint dst = (to & DRAW_COPY_EXT) != 0u ? ex + (to & ~DRAW_COPY_EXT) : st + to;
-            d[dst] = d[dst + delta] = s_reg[c >> 16];
+        for (const CopyRun* c = cpp_copy_runs; c->n != 0u; ++c) {
+            if (c->to == DS_IMM_ATTR_MASK && immediate) continue;
+            uint* const dst = d + ((c->to & DRAW_COPY_EXT) != 0u ? ex + (c->to & ~DRAW_COPY_EXT) : st + c->to);
+            std::memcpy(dst, s_reg + c->src, size_t(c->n) * 4u);
+            std::memcpy(dst + delta, dst, size_t(c->n) * 4u);
         }
         for (const uint16_t* r = cpp_record_runs; r[1] != 0u; r += 2) {
             const uint dst = (r[0] & DRAW_COPY_EXT) != 0u ? ex + (r[0] & ~DRAW_COPY_EXT) : st + r[0];
@@ -436,6 +440,7 @@ struct ConstTables {
     uint draw_copy[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL];
     uint8_t record_reg[Parser::S_REGS];   // Parser::cpp_record_reg
     uint16_t record_runs[2u * (Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL + 3u)];   // Parser::cpp_record_runs
+    Parser::CopyRun copy_runs[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL + 1u];        // Parser::cpp_copy_runs
 };
 const ConstTables& const_tables(Parser& p) {
     static const ConstTables t = [&p] {
@@ -449,6 +454,14 @@ const ConstTables& const_tables(Parser& p) {
             c.draw_copy[f] = e.x | (e.y << 16);
             c.record_reg[e.y] = 1;
             filled[e.x] = true;
+        }
+        Parser::CopyRun* cr = c.copy_runs;
+        for (uint f = 0u; f < Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL; f++) {
+            const uint to = c.draw_copy[f] & 0xFFFFu, src = c.draw_copy[f] >> 16;
+            const bool alone = to == Parser::DS_IMM_ATTR_MASK;
+            if (cr != c.copy_runs && !alone && cr[-1].to != Parser::DS_IMM_ATTR_MASK &&
+                cr[-1].to + cr[-1].n == to && cr[-1].src + cr[-1].n == src) { cr[-1].n++; continue; }
+            *cr++ = Parser::CopyRun{uint16_t(to), uint16_t(src), 1u};
         }
         // (EXT_ZETA_KIND and EXT_TWO_SIDE_LIGHT: emit_draw()'s, from these registers.)
         for (uint m : {NV097_SET_SURFACE_FORMAT, NV097_SET_TWO_SIDE_LIGHT_EN,
@@ -530,6 +543,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->cpp_row_copies = row_copies;
         p->cpp_record_reg = const_tables(*p).record_reg;
         p->cpp_record_runs = const_tables(*p).record_runs;
+        p->cpp_copy_runs = const_tables(*p).copy_runs;
         p->cpp_record_reuse = record_reuse;
         p->TEX_EXTENT_BY_FORMAT = tex_extent_by_format;
         p->PROGRAM_SAME = program_same;

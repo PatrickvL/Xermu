@@ -157,7 +157,7 @@ void const_dirty(uint i) { vstate_consts_dirty = true; g_vconst_dirty_pages |= 1
 
 // The push buffer dword at GET + 4, read ahead with each dword (the walk is
 // latency bound: the read is in flight while the dword before it is
-// processed).  Dropped when the parser writes RAM.
+// processed).  Dropped when the parser writes RAM.  (Not in the C++ build.)
 uint g_la_get = 0xFFFFFFFFu, g_la_val = 0u;
 uint pb_base = 0u;
 // The push buffer dword at GET offset g, and the fence writes (semaphore
@@ -178,10 +178,14 @@ void fence_write_time(uint a) {
 }
 #endif
 uint pb_read(uint g) {
+#ifdef NV2A_CPP
+    return PB_FETCH32(pb_base, g);   // (one lane on the CPU: no fetch latency to hide)
+#else
     uint v = g == g_la_get ? g_la_val : PB_FETCH32(pb_base, g);
     g_la_get = g + 4u;
     g_la_val = PB_FETCH32(pb_base, g + 4u);
     return v;
+#endif
 }
 void pb_ram_written() { g_la_get = 0xFFFFFFFFu; }
 

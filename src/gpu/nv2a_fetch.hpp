@@ -53,8 +53,8 @@ namespace systems::inline microsoft::xbox {
 
 // Push buffer dwords as the fetcher read them, by GET offset (from the push
 // buffer DMA object's base).  The parser's push buffer reads come from here
-// (Nv2aCpuPusher::fetch); a read outside what was fetched (the parser's
-// one-dword read-ahead past the end) falls back to RAM.
+// (Nv2aCpuPusher::fetch); a read outside what was fetched falls back to
+// RAM.
 struct Nv2aFetchSource {
     struct Seg { uint32_t start, first, n; };   // GET offset, index into words, dwords
     std::vector<Seg> segs;
