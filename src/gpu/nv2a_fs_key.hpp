@@ -98,28 +98,27 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // The raster word of a draw (key index RASTER; nv2a_draw.frag.glsl RK_*):
 // bit 0 set, and a part's bit whenever the draw's state lets that part act
 // (a set bit only keeps code in).  ds / ext: the draw's snapshot and
-// extension record; regs: its vertex state version's registers, by slot
-// from VSTATE_FIRST (nv2a_common.glsl vstate_base()), or null (generic).
+// extension record; regs: its vertex state version (a register at its
+// NAME_VS, nv2a_slots.h), or null (generic).
 // scissor: the rectangle the draw's fragments are bound to, [x, y, width,
 // height] in surface samples (the batch's surface clip), or null (none).
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
                                 const uint32_t* scissor = nullptr) {
     using namespace nv2a_rec;
     if (!regs) return 0;
-    const auto reg = [regs](uint32_t slot) { return regs[slot - Nv2aXfLayout::VSTATE_FIRST]; };
     uint32_t k = 1;
     if (ext[EXT_TWO_SIDE_LIGHT] & 1u) k |= 0x2u;                                    // SET_TWO_SIDE_LIGHT_EN
-    if (reg(NV097_SET_LINE_SMOOTH_ENABLE_SLOT)) k |= 0x4u;
+    if (regs[NV097_SET_LINE_SMOOTH_ENABLE_VS]) k |= 0x4u;
     // Polygon smoothing, or an anti-aliased surface with the multisample
     // enable off: the coverage test (nv2a_draw.vert.glsl v_psc).
-    if (reg(NV097_SET_POLY_SMOOTH_ENABLE_SLOT) || (NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
-                                              (reg(NV097_SET_SMOOTHING_CONTROL_SLOT) & 0xFu) == 0u)) k |= 0x8u;
-    if (reg(NV097_SET_SMOOTHING_CONTROL_SLOT)) k |= 0x10u;
+    if (regs[NV097_SET_POLY_SMOOTH_ENABLE_VS] || (NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
+                                              (regs[NV097_SET_SMOOTHING_CONTROL_VS] & 0xFu) == 0u)) k |= 0x8u;
+    if (regs[NV097_SET_SMOOTHING_CONTROL_VS]) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
     // rectangle spans all 12 bits of both axes, or every pixel the scissor
     // lets through ([sx0, sx1] x [sy0, sy1], in the clip's units: a pixel
     // is 2 x 1 or 2 x 2 samples of an anti-aliased surface).
-    bool clip = NV_TEST(reg(NV097_SET_WINDOW_CLIP_TYPE_SLOT), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE);
+    bool clip = NV_TEST(regs[NV097_SET_WINDOW_CLIP_TYPE_VS], NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE);
     if (!clip) {
         clip = true;
         const bool sc = scissor && scissor[2] && scissor[3];
@@ -130,7 +129,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
         const uint32_t sx0 = sc ? scissor[0] >> ax : 0u, sx1 = sc ? (scissor[0] + scissor[2] - 1u) >> ax : 0u;
         const uint32_t sy0 = sc ? scissor[1] >> ay : 0u, sy1 = sc ? (scissor[1] + scissor[3] - 1u) >> ay : 0u;
         for (uint32_t i = 0; i < 8 && clip; ++i) {
-            const uint32_t h = reg(NV097_SET_WINDOW_CLIP_HORIZONTAL_SLOT + i), v = reg(NV097_SET_WINDOW_CLIP_VERTICAL_SLOT + i);
+            const uint32_t h = regs[NV097_SET_WINDOW_CLIP_HORIZONTAL_VS + i], v = regs[NV097_SET_WINDOW_CLIP_VERTICAL_VS + i];
             const uint32_t h0 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN), h1 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
             const uint32_t v0 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMIN), v1 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMAX);
             if ((h0 ^ h1) == 0xFFFu && (h0 == 0 || h1 == 0) && (v0 ^ v1) == 0xFFFu && (v0 == 0 || v1 == 0)) clip = false;
@@ -139,17 +138,17 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
         }
     }
     if (clip) k |= 0x20u;
-    if (reg(NV097_SET_STIPPLE_CONTROL_SLOT)) k |= 0x40u;
-    if (reg(NV097_SET_LOGIC_OP_ENABLE_SLOT)) k |= 0x80u;
+    if (ds[DS_STIPPLE_CONTROL]) k |= 0x40u;
+    if (regs[NV097_SET_LOGIC_OP_ENABLE_VS]) k |= 0x80u;
     if (NV_GET(ext[EXT_CONTROL0], NV097_SET_CONTROL0_COLOR_SPACE_CONVERT)) k |= 0x100u;
     if (ext[EXT_STENCIL_TEST] && ext[EXT_ZETA_KIND] == 2u) k |= 0x200u;                      // stencil test, a Z24S8 zeta
-    if (reg(NV097_SET_POLYGON_OFFSET_POINT_ENABLE_SLOT) | reg(NV097_SET_POLYGON_OFFSET_LINE_ENABLE_SLOT) |
-        reg(NV097_SET_POLYGON_OFFSET_FILL_ENABLE_SLOT)) k |= 0x400u;
+    if (regs[NV097_SET_POLYGON_OFFSET_POINT_ENABLE_VS] | regs[NV097_SET_POLYGON_OFFSET_LINE_ENABLE_VS] |
+        regs[NV097_SET_POLYGON_OFFSET_FILL_ENABLE_VS]) k |= 0x400u;
     if (ext[EXT_TWO_SIDE_LIGHT] & 2u) k |= 0x800u;                                  // SET_ZPASS_PIXEL_COUNT_ENABLE
     if (ext[EXT_ALPHA_TEST]) k |= 0x1000u;                                      // SET_ALPHA_TEST_ENABLE
     if (ds[DS_DEPTH_TEST] && ext[EXT_ZETA_KIND]) k |= 0x2000u;                            // depth test, a zeta
     if (ds[DS_BLEND_ENABLE]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
-    if (reg(NV097_SET_DITHER_ENABLE_SLOT) && NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
+    if (regs[NV097_SET_DITHER_ENABLE_VS] && NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
     return k;
 }
 

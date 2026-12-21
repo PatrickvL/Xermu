@@ -22,7 +22,6 @@
 #define NV2A_WRITABLE
 #define NV2A_CACHED_RAM_MASK
 #define NV2A_RAM_QUALIFIER restrict
-#define NV2A_PG_READ_DEFINED
 #include "nv2a_common.glsl"
 #include "nv2a_dither.glsl"
 #include "nv2a_cost.glsl"
@@ -43,17 +42,21 @@ layout(constant_id = 2) const bool PROGRAM_SAME = true;
 #endif
 
 // ===================== Registers in shared memory ==========================
-// The PGRAPH method registers, the current attributes and the vertex
-// program constants, which the parser reads and writes all the time and the
-// per-draw copies read: in shared memory for the dispatch (loaded at its
-// start, stored back at its end).  The walk is latency bound, and the
-// copies then need no global memory barrier after the parser's register
-// writes.  (11.25 KB: Vulkan guarantees 16 KB of shared memory.)
-CONST uint S_ATTR = 2048u;            // CUR_ATTR_DW - PGRAPH_DW
-CONST uint S_CONST = 2048u + 64u;     // VS_CONST_DW: 192 vec4
+// The register file: the Kelvin registers at their slots (nv2a_slots.h: the
+// open draw record, the vertex state, the current attributes, the parser's
+// own), then the vertex program constants.  The parser reads and writes it
+// all the time, and the per-draw copies read it: in shared memory for the
+// dispatch (loaded at its start, stored back at its end).  The walk is
+// latency bound, and the copies then need no global memory barrier after
+// the parser's register writes.  (7.75 KB, and 6 KB of method tables:
+// Vulkan guarantees 16 KB of shared memory.)
+CONST uint S_ATTR = ATTR_SLOT;            // CUR_ATTR_DW - PGRAPH_DW
+CONST uint S_CONST = METHOD_REG_SLOTS;    // VS_CONST_DW: 192 vec4
 CONST uint S_REGS = S_CONST + 768u;
 shared uint s_reg[S_REGS];
 uint pg_slot(uint s) { return s_reg[s]; }
+#define pg_read(m) pg_slot(m##_SLOT)
+#define pg_read_n(m, n) pg_slot(m##_SLOT + (n))   // entry n of the array at m
 uint s_reg_source(uint i) { return i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (i - S_CONST); }
 // Register writes go to both: llvmpipe's loop limiter (see CTL_LOOP_BUDGET)
 // can end every loop after the parse early, so the state buffer must not
@@ -62,7 +65,7 @@ uint s_reg_source(uint i) { return i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (
 // drawn.)  The stores need no wait, so the walk stays as fast.
 void s_set(uint i, uint v) {
 #ifdef NV2A_CPP
-    if (s_reg[i] != v && cpp_record_reg[i] != 0u) cpp_reuse_at = 0u;   // (see Parser::cpp_reuse_records)
+    if (s_reg[i] != v && i < REC_SLOTS) cpp_reuse_at = 0u;   // (see Parser::cpp_reuse_texture_records)
 #endif
     s_reg[i] = v; gpu.data[s_reg_source(i)] = v;
 }
@@ -92,11 +95,9 @@ uint g_work = 0u;
 // nothing reads the copies before (attr_carry_note_draw() reads the
 // registers).  One draw at most per pass.
 CONST uint MAX_COPY4 = 24u;
-shared uint s_copy_draw;            // draw | COPY_IMM, or COPY_NONE
 shared uint s_copy4_n;
 shared uvec4 s_copy4[MAX_COPY4];    // dst, src, n4 (dword offsets / 4)
 shared uint s_done;
-CONST uint COPY_NONE = 0xFFFFFFFFu, COPY_IMM = 0x80000000u;
 bool g_copies_pending = false;
 
 uvec4 s_reg4(uint i4) { return uvec4(s_reg[i4 * 4u], s_reg[i4 * 4u + 1u], s_reg[i4 * 4u + 2u], s_reg[i4 * 4u + 3u]); }
@@ -105,7 +106,7 @@ uvec4 s_reg4(uint i4) { return uvec4(s_reg[i4 * 4u], s_reg[i4 * 4u + 1u], s_reg[
 // multiples of 4).
 void copy4(uint dst, uint src, uint n4) {
     uint n = s_copy4_n;
-    if (n >= MAX_COPY4) {   // (not reached: 7 per draw)
+    if (n >= MAX_COPY4) {   // (not reached: 3 per draw)
         g_work += n4;
         [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = s_reg4(src / 4u + i);
         return;
@@ -197,12 +198,26 @@ bool g_samples_known = false;   // samples_batch_surface() was false, and still 
 bool g_array_mask_ok = false;
 uint g_array_mask = 0u;
 
-void pg_write(uint method, uint value) {
-    s_set(method_slot(method), value);
+#include "nv2a_method_code.glsl"
+
+// A Kelvin method's entry (its code and its slot in
+// the register file), in shared memory, copied in at the start of each
+// dispatch: a large constant array indexed at run time can cost a copy per
+// use on some drivers.  Half (m / 4) % 2 of word m / 8.
+shared uint s_mcode[1024];
+uint method_entry(uint m) { return (s_mcode[(m >> 3) & 1023u] >> ((m & 4u) << 2)) & 0xFFFFu; }
+// Its slot (SINK_SLOT for a method whose value nothing reads; an entry with
+// a code but MC_ATTR: entry & MC_SLOT_MASK).
+uint method_slot(uint m) { uint e = method_entry(m); return e < MC_ATTRS ? SINK_SLOT : e & MC_SLOT_MASK; }
+
+// Stores a method's value (slot: its method_slot()).
+void pg_write_at(uint slot, uint method, uint value) {
+    s_set(slot, value);
     if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM)
         g_samples_known = false;
     if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u) g_array_mask_ok = false;
 }
+void pg_write(uint method, uint value) { pg_write_at(method_slot(method), method, value); }
 
 // The attributes with an array (SET_VERTEX_DATA_ARRAY_FORMAT size != 0).
 uint array_attributes() {
@@ -244,7 +259,7 @@ void vsh_const_write(uint i, vec4 v, uint mask) {
 #include "nv2a_vsh.glsl"
 
 // Vertex fetch for carry_resolve(): a draw's vertex state version.
-uint g_vstate_regs = VSTATE_DW - VSTATE_FIRST;   // (vstate_base(0))
+uint g_vstate_regs = VSTATE_DW;   // (vstate_base(0))
 vec4 current_attribute(uint i) {
     uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
@@ -253,19 +268,14 @@ vec4 current_attribute(uint i) {
 #include "nv2a_fetch.glsl"
 #include "nv2a_ramht.glsl"
 #include "nv2a_method_error.glsl"
-#include "nv2a_method_code.glsl"
 
-// The method codes (nv2a_method_code.glsl) in shared memory, copied in at the
-// start of each dispatch: a large constant array indexed at run time can
-// land in per-invocation scratch memory on some drivers.
-shared uint s_mcode[512];
+// The method entries' copy.
 void method_code_init(uint lane) {
-    for (uint i = lane; i < 512u; i += PARSE_LANES) s_mcode[i] = NV_METHOD_CODE[i];
-    g_work += (512u + PARSE_LANES - 1u) / PARSE_LANES;
+    for (uint i = lane; i < 1024u; i += PARSE_LANES) s_mcode[i] = NV_METHOD_CODE[i];
+    g_work += (1024u + PARSE_LANES - 1u) / PARSE_LANES;
     memoryBarrierShared(); barrier();
 }
-// A Kelvin method's code: byte (m / 4) % 4 of word m / 16.
-uint method_code(uint m) { return (s_mcode[m >> 4] >> ((m & 0xCu) << 1)) & 0xFFu; }
+
 
 void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     g_work += 4096u;
@@ -429,21 +439,8 @@ uint snapshot_vstate() {
     if (nr >= MAX_VSTATE) { vstate_regs_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (vstate_regs_dirty || nr == 0u) {
-        // (Each register at its slot.)
-        uint dst = vstate_base(nr);
-        copy4(dst + VSTATE_FIRST, VSTATE_FIRST, (NV097_SET_TRANSFORM_PROGRAM - VSTATE_FIRST_METHOD) / 16u);
-        copy4(dst + NV097_SET_LIGHT_SLOT, NV097_SET_LIGHT_SLOT, 256u / 4u);
-        copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
-        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
-            gpu.data[dst + TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t)] = pg_slot(TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t));
-        gpu.data[dst + NV097_SET_ZMIN_MAX_CONTROL_SLOT] = pg_read(NV097_SET_ZMIN_MAX_CONTROL);
-        gpu.data[dst + NV097_SET_SMOOTHING_CONTROL_SLOT] = pg_read(NV097_SET_SMOOTHING_CONTROL);
-        copy4(dst + NV097_SET_BACK_LIGHT_SLOT, NV097_SET_BACK_LIGHT_SLOT, 128u / 4u);
-        copy4(dst + NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT, NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT, 8u / 4u);
-        copy4(dst + NV097_SET_SPECULAR_FOG_FACTOR_SLOT, NV097_SET_SPECULAR_FOG_FACTOR_SLOT, 8u / 4u);
-        gpu.data[dst + NV097_SET_LOGIC_OP_SLOT] = pg_read(NV097_SET_LOGIC_OP);
-        gpu.data[dst + NV097_SET_STIPPLE_CONTROL_SLOT] = pg_read(NV097_SET_STIPPLE_CONTROL);
-        copy4(dst + NV097_SET_STIPPLE_PATTERN_SLOT, NV097_SET_STIPPLE_PATTERN_SLOT, 32u / 4u);
+        // (The vertex state block and the current attributes after it.)
+        copy4(vstate_base(nr), VS_FIRST_SLOT, VSTATE_REG_DWORDS / 4u);
         nr++;
         PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
@@ -640,7 +637,7 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
         g_vsh_program = VS_PROGRAM_DW;
         g_vsh_draw = false;
     } else {
-        uint gen = gpu.data[g_vstate_regs + NV097_SET_FOG_GEN_MODE_P_SLOT];
+        uint gen = gpu.data[g_vstate_regs + NV097_SET_FOG_GEN_MODE_P_VS];
         o_regs[5].x = gen == 0u ? clamp(v_regs[4].w, 0.0f, 1.0f) : v_regs[5].x;
     }
     for (uint o = 0u; o < 16u; o++) {
@@ -730,87 +727,6 @@ void attr_carry_note_draw(uint draw_idx, uint kind, uint stream_count) {
     for (uint m = arrays; m != 0u; m &= m - 1u) gpu.data[CTL_ATTR_CARRY + uint(findLSB(m))] = src;
     gpu.data[CTL_ATTR_CARRY_MASK] |= arrays;
 }
-
-// The registers a draw's state snapshot copies, as runs of {destination
-// (DRAW_COPY_EXT: in its DRAW_EXT record), source slot, count, source
-// stride in slots}.  The other fields are written by emit_draw().
-CONST uint DRAW_COPY_EXT = 0x100u;
-CONST uint DRAW_COPY_RUNS = 47u;
-CONST_ARRAY(uvec4, DRAW_COPY, DRAW_COPY_RUNS)
-    uvec4(DS_SURFACE_FORMAT, NV097_SET_SURFACE_FORMAT_SLOT, 1u, 1u),
-    uvec4(DS_STIPPLE_CONTROL, NV097_SET_STIPPLE_CONTROL_SLOT, 1u, 1u),
-    uvec4(DS_ZMIN_MAX_CONTROL, NV097_SET_ZMIN_MAX_CONTROL_SLOT, 1u, 1u),
-    uvec4(DS_VIEWPORT_OFFSET, NV097_SET_VIEWPORT_OFFSET_SLOT, 4u, 1u),
-    uvec4(DS_VIEWPORT_SCALE, NV097_SET_VIEWPORT_SCALE_SLOT, 4u, 1u),
-    uvec4(DS_BLEND_ENABLE, NV097_SET_BLEND_ENABLE_SLOT, 1u, 1u),
-    uvec4(DS_BLEND_SFACTOR, NV097_SET_BLEND_FUNC_SFACTOR_SLOT, 2u, 1u),               // S, D factors
-    uvec4(DS_BLEND_EQUATION, NV097_SET_BLEND_EQUATION_SLOT, 1u, 1u),
-    uvec4(DS_DEPTH_TEST, NV097_SET_DEPTH_TEST_ENABLE_SLOT, 1u, 1u),
-    uvec4(DS_DEPTH_FUNC, NV097_SET_DEPTH_FUNC_SLOT, 1u, 1u),
-    uvec4(DS_DEPTH_MASK, NV097_SET_DEPTH_MASK_SLOT, 1u, 1u),
-    uvec4(DS_COLOR_MASK, NV097_SET_COLOR_MASK_SLOT, 1u, 1u),
-    uvec4(DS_COMBINER_CONTROL, NV097_SET_COMBINER_CONTROL_SLOT, 1u, 1u),
-    uvec4(DS_COLOR_ICW, NV097_SET_COMBINER_COLOR_ICW_SLOT, 8u, 1u),
-    uvec4(DS_COLOR_OCW, NV097_SET_COMBINER_COLOR_OCW_SLOT, 8u, 1u),
-    uvec4(DS_ALPHA_ICW, NV097_SET_COMBINER_ALPHA_ICW_SLOT, 8u, 1u),
-    uvec4(DS_ALPHA_OCW, NV097_SET_COMBINER_ALPHA_OCW_SLOT, 8u, 1u),
-    uvec4(DS_FACTOR0, NV097_SET_COMBINER_FACTOR0_SLOT, 8u, 1u),
-    uvec4(DS_FACTOR1, NV097_SET_COMBINER_FACTOR1_SLOT, 8u, 1u),
-    uvec4(DS_TEX_OFFSET, NV097_SET_TEXTURE_OFFSET_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DS_TEX_FORMAT, NV097_SET_TEXTURE_FORMAT_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DS_TEX_CONTROL0, NV097_SET_TEXTURE_CONTROL0_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DS_TEX_FILTER, NV097_SET_TEXTURE_FILTER_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DS_TEX_IMAGE_RECT, NV097_SET_TEXTURE_IMAGE_RECT_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DS_ATTR_FORMAT, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT, 16u, 1u),
-    uvec4(DS_ATTR_OFFSET, NV097_SET_VERTEX_DATA_ARRAY_OFFSET_SLOT, 16u, 1u),
-    uvec4(DS_FOG_COLOR, NV097_SET_FOG_COLOR_SLOT, 1u, 1u),
-    uvec4(DS_SPEC_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW0_SLOT, 2u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_CONTROL1, NV097_SET_TEXTURE_CONTROL1_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_ADDRESS, NV097_SET_TEXTURE_ADDRESS_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DRAW_COPY_EXT | EXT_TEX_PALETTE, NV097_SET_TEXTURE_PALETTE_SLOT, 4u, TEX_SLOT_STRIDE),
-    uvec4(DRAW_COPY_EXT | EXT_SHADER_STAGES, NV097_SET_SHADER_STAGE_PROGRAM_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_POLYGON_MODE, NV097_SET_FRONT_POLYGON_MODE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_TRANSFORM_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_PROGRAM_START, NV097_SET_TRANSFORM_PROGRAM_START_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_ALPHA_TEST, NV097_SET_ALPHA_TEST_ENABLE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_ALPHA_FUNC, NV097_SET_ALPHA_FUNC_SLOT, 2u, 1u),         // func, ref
-    uvec4(DRAW_COPY_EXT | EXT_STENCIL_TEST, NV097_SET_STENCIL_TEST_ENABLE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_STENCIL_MASK, NV097_SET_STENCIL_MASK_SLOT, 7u, 1u),     // mask, func .. op zpass
-    uvec4(DRAW_COPY_EXT | EXT_BLEND_COLOR, NV097_SET_BLEND_COLOR_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_CULL_ENABLE, NV097_SET_CULL_FACE_ENABLE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_CULL_FACE, NV097_SET_CULL_FACE_SLOT, 2u, 1u),           // cull face, front face
-    uvec4(DRAW_COPY_EXT | EXT_CONTROL0, NV097_SET_CONTROL0_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_SPEC_FOG_FACTOR, NV097_SET_SPECULAR_FOG_FACTOR_SLOT, 2u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_CLIP_PLANE_MODE, NV097_SET_SHADER_CLIP_PLANE_MODE_SLOT, 1u, 1u),
-    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, TEX_SLOT(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT, 1u), 18u, 1u),  // (see draw_copy_source)
-    uvec4(DRAW_COPY_EXT | EXT_DOT_MAPPING, NV097_SET_DOT_RGBMAPPING_SLOT, 2u, 1u) CONST_ARRAY_END;   // dot mapping, stage input
-CONST uint DRAW_COPY_N = 178u;   // (the sum of the counts)
-
-// Entry `f` of the copy: {destination, source slot of the register file}.
-uvec2 draw_copy_entry(uint f) {
-    uint base = 0u;
-    uvec2 r = uvec2(0xFFFFFFFFu);
-    [[unroll]] for (uint k = 0u; k < DRAW_COPY_RUNS; k++) {
-        uvec4 g = DRAW_COPY[k];
-        if (f >= base && f < base + g.z) {
-            uint j = f - base;
-            uint src = g.y + j * g.w;
-            // Bump-env matrices: six per stage, a stage apart.
-            if ((g.x & ~DRAW_COPY_EXT) == EXT_BUMP_ENV && (g.x & DRAW_COPY_EXT) != 0u)
-                src = g.y + (j / 6u) * TEX_SLOT_STRIDE + j % 6u;
-            r = uvec2(g.x + j, src);
-        }
-        base += g.z;
-    }
-    return r;
-}
-// The remaining fields that are not runs.
-CONST uint DRAW_COPY_TAIL = 4u;
-CONST_ARRAY(uvec2, DRAW_COPY_TAIL_E, DRAW_COPY_TAIL)
-    uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC_SLOT),
-    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR_SLOT),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR_Y_SLOT),
-    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR_Z_SLOT) CONST_ARRAY_END;
 
 // ===================== 2D objects ==========================================
 // The NV04-style 2D classes beside Kelvin: surfaces 2D (0x42 / 0x62: the
@@ -1188,39 +1104,8 @@ void two_d_method(uint subch, uint cls, uint method, uint d) { PROF_ZONE(PC_2D);
     }
 }
 
-// The copy's entries, {destination | source dword << 16}, built by the
-// workgroup at the start of each dispatch (draw_copy_entry() is long).
-shared uint s_draw_copy[DRAW_COPY_N + DRAW_COPY_TAIL];
-void draw_copy_init(uint lane) {
-#ifdef NV2A_CPP
-    cpp_draw_copy_init(lane);   // (a copy of the table below, built once per process)
-#else
-    for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
-        uvec2 c = f < DRAW_COPY_N ? draw_copy_entry(f)
-                                  : DRAW_COPY_TAIL_E[f - DRAW_COPY_N];
-        s_draw_copy[f] = c.x | (c.y << 16);
-    }
-#endif
-    g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES;
-}
-
 // All invocations: the queued copies.
 void cooperative_copies(uint lane) { PROF_ZONE(PC_SNAPSHOT);
-    uint dr = s_copy_draw;
-    if (dr != COPY_NONE) {
-        uint draw = dr & ~COPY_IMM;
-        uint s = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, e = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
-#ifdef NV2A_CPP
-        cpp_draw_copy(s, e, (dr & COPY_IMM) != 0u);   // (the loop below, its written blocks marked by run)
-#else
-        [[dont_unroll]] for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
-            uint c = s_draw_copy[f], to = c & 0xFFFFu;
-            if (to == DS_IMM_ATTR_MASK && (dr & COPY_IMM) != 0u) continue;
-            uint dst = (to & DRAW_COPY_EXT) != 0u ? e + (to & ~DRAW_COPY_EXT) : s + to;
-            gpu.data[dst] = s_reg[c >> 16];
-        }
-#endif
-    }
     uint n = s_copy4_n;
     for (uint k = 0u; k < n; k++) {
         uvec4 q = s_copy4[k];
@@ -1272,14 +1157,10 @@ void cost_draw(uint prim, uint stream_count, uint list_count) {
                                cost_tiled(color_surface_addr()), pg_read(NV097_SET_BLEND_ENABLE) != 0u);
     uint tex = nv_cost_tex_q10(units), pixels = 0u;
     if (gpu.data[CTL_GPU_COST] == GPU_COST_COUNTS) {
-        uint d = gpu.data[CTL_DRAW_COUNT];
-        if (d < MAX_DRAWS) {
-            uint e = DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
-            gpu.data[e + EXT_COST_TEX] = tex;
-            gpu.data[e + EXT_COST_ROP] = rop;
-            gpu.data[e + EXT_COST_KILLED] = 0u;
-            gpu.data[e + EXT_COST_PASSED] = 0u;
-        }
+        s_reg[REC_EXT_SLOT + EXT_COST_TEX] = tex;   // (the open record's: emit_draw() copies it)
+        s_reg[REC_EXT_SLOT + EXT_COST_ROP] = rop;
+        s_reg[REC_EXT_SLOT + EXT_COST_KILLED] = 0u;
+        s_reg[REC_EXT_SLOT + EXT_COST_PASSED] = 0u;
     } else {
         uvec4 r = surface_rect(fmt);
         uint area = r.z > r.x && r.w > r.y ? (r.z - r.x) * (r.w - r.y) : 0u;
@@ -1315,47 +1196,48 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     gpu.data[cmd + 2u] = 0u;
     gpu.data[cmd + 3u] = draw_idx;
 
-    uint s = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
-    uint e = DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS;
+    // The draw's records are the open record (the register file's first
+    // REC_SLOTS slots: the registers the records hold, where the methods
+    // stored them) with the draw's own fields filled in, copied as it is.
+    s_reg[REC_EXT_SLOT + EXT_VSTATE] = snapshot_vstate();
+    s_reg[REC_EXT_SLOT + EXT_VPROG]  = carry_program() ? snapshot_vprog() : 0u;
+    s_reg[DS_STREAM_COUNT] = stream_count;
+    s_reg[DS_PRIMITIVE]    = prim;
+    s_reg[DS_DRAW_KIND]    = kind;
+    s_reg[DS_FIRST]        = first;
+    s_reg[DS_IMM_ATTR_MASK] = kind == 3u ? gpu.data[CTL_IMM_ATTR_MASK] : 0u;   // KIND_IMMEDIATE
+    bool indexed = kind == 1u;                                                // KIND_INDEXED
+    // Indexed: the index range it reads (the pending state's, which the
+    // next append overwrites), for the RAM page watch
+    // (Nv2aTexCache::watch_sources).
+    s_reg[REC_EXT_SLOT + EXT_INDEX_MIN] = indexed ? gpu.data[CTL_PENDING_MIN_INDEX] : 0u;
+    s_reg[REC_EXT_SLOT + EXT_INDEX_MAX] = indexed ? gpu.data[CTL_PENDING_MAX_INDEX] : 0u;
+    uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
+    s_reg[REC_EXT_SLOT + EXT_ZETA_KIND]      = zk;
+    s_reg[REC_EXT_SLOT + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
+                                               (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
+    copy4(DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS, 0u, DRAW_STATE_DWORDS / 4u);
+    copy4(DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS, REC_EXT_SLOT, DRAW_EXT_DWORDS / 4u);
+    // The texture records of the stages the fragment shader samples (shader
+    // stage mode not NONE): the layout of each stage's texture.
 #ifdef NV2A_CPP
-    // (C++: a draw with the record registers of the one before it copies that draw's records.)
-    bool reuse = cpp_reuse_records(draw_idx, kind);
+    // (C++: the previous draw's, while no register of the open record changed.)
+    bool reuse = cpp_reuse_texture_records(draw_idx);
 #else
     const bool reuse = false;
 #endif
-    gpu.data[e + EXT_VSTATE] = snapshot_vstate();
-    if (carry_program()) gpu.data[e + EXT_VPROG] = snapshot_vprog();
-    gpu.data[s + DS_STREAM_COUNT] = stream_count;
-    gpu.data[s + DS_PRIMITIVE]    = prim;
-    gpu.data[s + DS_DRAW_KIND] = kind;
-    gpu.data[s + DS_FIRST]     = first;
-    // (DS_IMM_ATTR_MASK shares the slot of attribute 0's offset: the copy
-    // leaves it out for immediate draws)
-    if (kind == 3u) gpu.data[s + DS_IMM_ATTR_MASK] = gpu.data[CTL_IMM_ATTR_MASK];   // KIND_IMMEDIATE
-    uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
-    if (!reuse) {
-        gpu.data[e + EXT_ZETA_KIND]      = zk;
-        gpu.data[e + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
-                                           (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
-        // The texture records of the stages the fragment shader samples (shader
-        // stage mode not NONE): the layout of each stage's texture, from the
-        // registers the draw's snapshot copies.
-        if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
-            uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
-            for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
-                if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
-                NvTexRec r = nv_texrec(nv_tex_setup(pg_slot(TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)),
-                                                    pg_slot(TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_PALETTE, t)),
-                                                    pg_slot(TEX_SLOT(NV097_SET_TEXTURE_IMAGE_RECT, t))));
-                uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
-                uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
-                for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
-            }
+    if (!reuse && (gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
+        uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+        for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
+            if (((stages >> (t * 5u)) & 0x1Fu) == 0u) continue;
+            NvTexRec r = nv_texrec(nv_tex_setup(pg_slot(TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)),
+                                                pg_slot(TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, t)), pg_slot(TEX_SLOT(NV097_SET_TEXTURE_PALETTE, t)),
+                                                pg_slot(TEX_SLOT(NV097_SET_TEXTURE_IMAGE_RECT, t))));
+            uint dst = TEXREC_DW + (draw_idx * 4u + t) * TEXREC_DWORDS;
+            uint n = TEXREC_LEVEL + ((r.w[0] >> 8) & 0xFu);
+            for (uint i = 0u; i < n; i++) gpu.data[dst + i] = r.w[i];
         }
-        s_copy_draw = draw_idx | (kind == 3u ? COPY_IMM : 0u);
-        g_copies_pending = true;
     }
-    g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES + 1u;
     carry_note_draw(draw_idx, stream_count);
     attr_carry_note_draw(draw_idx, kind, stream_count);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
@@ -1403,16 +1285,7 @@ void flush_pending() {
         stream += 1u;
         gpu.data[CTL_IMM_LOOP] = 0u;
     }
-    uint before = gpu.data[CTL_DRAW_COUNT];
     emit_draw(kind, first, stream, loop_part);
-    // Indexed: its extension record keeps the index range it reads (the
-    // pending state's, which the next append overwrites), for the RAM page
-    // watch (Nv2aTexCache::watch_sources).
-    if (kind == KIND_INDEXED && gpu.data[CTL_DRAW_COUNT] != before && gpu.data[CTL_DRAW_COUNT] <= MAX_DRAWS) {
-        uint e = DRAW_EXT_DW + (gpu.data[CTL_DRAW_COUNT] - 1u) * DRAW_EXT_DWORDS;
-        gpu.data[e + EXT_INDEX_MIN] = gpu.data[CTL_PENDING_MIN_INDEX];
-        gpu.data[e + EXT_INDEX_MAX] = gpu.data[CTL_PENDING_MAX_INDEX];
-    }
     gpu.data[CTL_PENDING_KIND]  = KIND_NONE;
     gpu.data[CTL_PENDING_COUNT] = 0u;
 }
@@ -1570,10 +1443,10 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
 
 // A current-attribute method's word as set_attribute_dword() takes it
 // (attribute, kind, components, word); x = ~0 for any other method (and
-// SET_VERTEX_DATA4UB, kelvin_method()).  mc: its method code.
-uvec4 attribute_word(uint mc, uint method) {
-    if (mc < MC_ATTRS) {   // a named one (NAMED_ATTRIBUTE)
-        uvec4 e = NAMED_ATTRIBUTE[mc];
+// SET_VERTEX_DATA4UB, kelvin_method()).  me: its method entry.
+uvec4 attribute_word(uint me, uint method) {
+    if (me < MC_ATTRS) {   // a named one (NAMED_ATTRIBUTE)
+        uvec4 e = NAMED_ATTRIBUTE[me];
         return uvec4(e.y, e.z, e.w, (method - e.x) / 4u);
     }
     uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;
@@ -1865,8 +1738,8 @@ bool evaluator_method(uint method, uint d) {
 
 void kelvin_method(uint method, uint d, uint addr) {
     // (One set_attribute_dword() call: every call is inlined.)
-    uint mc = method_code(method);
-    uvec4 w = attribute_word(mc, method);
+    uint me = method_entry(method), mc = me >> MC_SHIFT;
+    uvec4 w = attribute_word(me, method);
     if (w.x != ~0u) {
         set_attribute_dword(w.x, w.y, w.z, w.w, d);
         pg_write(method, d);
@@ -1877,8 +1750,9 @@ void kelvin_method(uint method, uint d, uint addr) {
     if (method >= NV097_SET_WINDOW_CLIP_HORIZONTAL && method < NV097_SET_WINDOW_CLIP_VERTICAL_END) {
         uint first = method & ~0x1Fu;
         for (uint m = method; m < first + 32u; m += 4u) {
-            if (pg_slot(method_slot(m)) != d) vstate_regs_dirty = true;
-            pg_write(m, d);
+            uint slot = method_slot(m);
+            if (pg_slot(slot) != d) vstate_regs_dirty = true;
+            pg_write_at(slot, m, d);
         }
         return;
     }
@@ -2033,8 +1907,9 @@ void kelvin_method(uint method, uint d, uint addr) {
         if (xf_light_w(method)) s_set(S_CONST + xd, d);
         const_dirty((xd - 1u) / 4u);
     }
-    if (mc == MC_GENERAL_VERSIONED && pg_slot(method_slot(method)) != d) vstate_regs_dirty = true;
-    pg_write(method, d);
+    uint slot = me & MC_SLOT_MASK;   // (no attribute method comes here)
+    if (mc == MC_GENERAL_VERSIONED && pg_slot(slot) != d) vstate_regs_dirty = true;
+    pg_write_at(slot, method, d);
 }
 
 // The draw requests of a method pass: immediate-mode vertex, flush of the
@@ -2530,7 +2405,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             // methods of a frame only store their register or extend the pending
             // DRAW_ARRAYS range, and the general path (process_method(),
             // kelvin_method()) cost them ~10 times what they need on an Intel Xe.
-            uint mc = !prefetch && kelvin ? method_code(method) : MC_GENERAL;
+            uint me = method_entry(method);   // (one load: the code and the slot)
+            uint mc = !prefetch && kelvin ? me >> MC_SHIFT : MC_GENERAL;
             bool start = false;
             if (mc == MC_DRAW_ARRAYS) {
                 // Extends the pending range, or starts one when none is pending
@@ -2576,8 +2452,9 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
                 } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
                     // (a depth function outside NEVER..ALWAYS is ignored: the old one stays)
-                    if (mc >= MC_VERSIONED && pg_slot(method_slot(method)) != d) vstate_regs_dirty = true;
-                    pg_write(method, d);
+                    uint slot = me & MC_SLOT_MASK;
+                    if (mc >= MC_VERSIONED && pg_slot(slot) != d) vstate_regs_dirty = true;
+                    pg_write_at(slot, method, d);
                 }
                 continue;
             }
@@ -2760,7 +2637,7 @@ void sync_copies(uint lane) {
     memoryBarrierShared(); memoryBarrierBuffer(); barrier();
     if (lane == 0u) {
         if (s_op2d != OP2D_NONE) pb_ram_written();
-        s_copy_draw = COPY_NONE; s_copy4_n = 0u; s_op2d = OP2D_NONE; g_copies_pending = false;
+        s_copy4_n = 0u; s_op2d = OP2D_NONE; g_copies_pending = false;
     }
 }
 
@@ -2769,10 +2646,8 @@ void main() {
     g_ram_mask = gpu.data[CTL_RAM_SIZE] - 1u;
     for (uint i = lane; i < S_REGS; i += PARSE_LANES) s_reg[i] = gpu.data[s_reg_source(i)];
     g_work += (S_REGS + PARSE_LANES - 1u) / PARSE_LANES;
-    draw_copy_init(lane);
-    method_code_init(lane);   // (its barriers order the loads and the copy table)
+    method_code_init(lane);   // (its barriers order the loads)
     if (lane == 0u) {
-        s_copy_draw = COPY_NONE;
         s_copy4_n = 0u;
         s_op2d = OP2D_NONE;
         parse_begin();

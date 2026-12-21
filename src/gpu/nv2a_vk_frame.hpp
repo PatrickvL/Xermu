@@ -56,7 +56,13 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     // PGRAPH registers that mirror method state, complete before a trap is
     // raised (the GPU's method register file is at the state buffer start).
     const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
-    for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i) e.mirrors[i] = pg[pgraph_ctl::METHOD_MIRRORS[i].method / 4];
+    using pgraph_ctl::METHOD_MIRRORS;
+    static constexpr uint32_t MIRROR_SLOTS[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT, NV097_SET_COLOR_CLEAR_VALUE_SLOT,
+                                                 NV097_SET_CLEAR_RECT_HORIZONTAL_SLOT, NV097_SET_CLEAR_RECT_VERTICAL_SLOT };
+    static_assert(std::size(MIRROR_SLOTS) == std::size(METHOD_MIRRORS) && METHOD_MIRRORS[0].method == NV097_SET_ZSTENCIL_CLEAR_VALUE &&
+                  METHOD_MIRRORS[1].method == NV097_SET_COLOR_CLEAR_VALUE && METHOD_MIRRORS[2].method == NV097_SET_CLEAR_RECT_HORIZONTAL &&
+                  METHOD_MIRRORS[3].method == NV097_SET_CLEAR_RECT_VERTICAL, "the mirrored methods' slots, in their order");
+    for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) e.mirrors[i] = pg[MIRROR_SLOTS[i]];
     e.trapped = p.trapped;
     e.trap_addr = p.trap_addr;
     e.trap_data = p.trap_data;
@@ -314,17 +320,17 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             // Texture stages: offset, format, CONTROL0, filter (NV097_TEX()).
             for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)
                 xlog::print(xlog::Level::trace, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
-                            pg[NV097_TEX(NV097_SET_TEXTURE_OFFSET, t) / 4],
-                            pg[NV097_TEX(NV097_SET_TEXTURE_FORMAT, t) / 4],
-                            pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL0, t) / 4],
-                            pg[NV097_TEX(NV097_SET_TEXTURE_FILTER, t) / 4]);
+                            pg[TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)],
+                            pg[TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)],
+                            pg[TEX_SLOT(NV097_SET_TEXTURE_CONTROL0, t)],
+                            pg[TEX_SLOT(NV097_SET_TEXTURE_FILTER, t)]);
             // Vertex arrays: format and offset of each array with a non-zero size.
             std::string va = "[gpu-pusher]   arrays";
             for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i) {
-                uint32_t fmt = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i) / 4];
+                uint32_t fmt = pg[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT + i];
                 if (NV_GET(fmt, NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SIZE)) {
                     char w[48];
-                    snprintf(w, sizeof w, " v%u=%08X@%08X", i, fmt, pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, i) / 4]);
+                    snprintf(w, sizeof w, " v%u=%08X@%08X", i, fmt, pg[NV097_SET_VERTEX_DATA_ARRAY_OFFSET_SLOT + i]);
                     va += w;
                 }
             }
@@ -336,7 +342,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
             const uint32_t* prog = pg + 0xA0000 / 4;
             const float* cst = reinterpret_cast<const float*>(prog + 136 * 4);
-            uint32_t start = std::min<uint32_t>(pg[0x1EA0 / 4], 135);
+            uint32_t start = std::min<uint32_t>(pg[NV097_SET_TRANSFORM_PROGRAM_START_SLOT], 135);
             for (uint32_t s = start; s < 136; ++s) {
                 const uint32_t* w = prog + s * 4;
                 xlog::print(xlog::Level::trace, "[gpu-pusher]   vp[%3u] %08X %08X %08X %08X\n", s, w[0], w[1], w[2], w[3]);

@@ -119,16 +119,16 @@ struct Nv2aKickReads {
 
     void init(const uint32_t* pg) {   // pg: the parser's method registers (dword per method)
         for (uint32_t i = 0; i < NV097_VERTEX_ATTRIBUTES; ++i) {
-            attr_off[i] = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, i) / 4];
-            attr_fmt[i] = pg[NV097_ATTR(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, i) / 4];
+            attr_off[i] = pg[NV097_SET_VERTEX_DATA_ARRAY_OFFSET_SLOT + i];
+            attr_fmt[i] = pg[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT + i];
         }
         for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
-            tex_off[t] = pg[NV097_TEX(NV097_SET_TEXTURE_OFFSET, t) / 4];
-            tex_fmt[t] = pg[NV097_TEX(NV097_SET_TEXTURE_FORMAT, t) / 4];
-            tex_ctl0[t] = pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL0, t) / 4];
-            tex_ctl1[t] = pg[NV097_TEX(NV097_SET_TEXTURE_CONTROL1, t) / 4];
-            tex_rect[t] = pg[NV097_TEX(NV097_SET_TEXTURE_IMAGE_RECT, t) / 4];
-            tex_pal[t] = pg[NV097_TEX(NV097_SET_TEXTURE_PALETTE, t) / 4];
+            tex_off[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_OFFSET, t)];
+            tex_fmt[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_FORMAT, t)];
+            tex_ctl0[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_CONTROL0, t)];
+            tex_ctl1[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_CONTROL1, t)];
+            tex_rect[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_IMAGE_RECT, t)];
+            tex_pal[t] = pg[TEX_SLOT(NV097_SET_TEXTURE_PALETTE, t)];
         }
         dma_color = pg[NV097_SET_CONTEXT_DMA_COLOR_SLOT]; dma_zeta = pg[NV097_SET_CONTEXT_DMA_ZETA_SLOT];
         clip_h = pg[NV097_SET_SURFACE_CLIP_HORIZONTAL_SLOT]; clip_v = pg[NV097_SET_SURFACE_CLIP_VERTICAL_SLOT];

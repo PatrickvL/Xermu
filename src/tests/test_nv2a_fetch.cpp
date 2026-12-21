@@ -295,9 +295,9 @@ void method_error_case() {
         check(ok, what, 0, 0);
     };
     step(2u, 0x176C, 0x10, 8 * 3, "method error: UB_D3D x1 traps (DATA_ERROR)");
-    check(rig.state[0x176C / 4] == 0x42, "method error: the refused format is not stored", 0, 0);
+    check(rig.state[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT + 3] == 0x42, "method error: the refused format is not stored", 0, 0);
     step(2u, 0x0AC4, 0x0E200000u, 8 * 6, "method error: a general combiner input V1+R0 traps (DATA_ERROR)");
-    check(rig.state[0x0AC4 / 4] == 0u && rig.state[0x028C / 4] == 0x01020700u,
+    check(rig.state[NV097_SET_COMBINER_COLOR_ICW_SLOT + 1] == 0u && rig.state[NV097_SET_COMBINER_SPECULAR_FOG_CW0_SLOT + 1] == 0x01020700u,
           "method error: the refused combiner input is not stored, the valid one is", 0, 0);
     step(2u, NV097_TEX(NV097_SET_TEXTURE_OFFSET, 1), 0x00012240u, 8 * 8, "method error: a 64-byte aligned texture offset traps (DATA_ERROR)");
     step(2u, NV097_TEX(NV097_SET_TEXTURE_CONTROL1, 2), 4u << 16, 8 * 10, "method error: a texture pitch of 4 traps (DATA_ERROR)");
@@ -307,7 +307,6 @@ void method_error_case() {
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
     step(0x200u, NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_COLOR), clear_at + 8 * 2,
          "method error: a clear of a swizzled colour surface traps (FORMAT_EXCEPTION)");
-    check(rig.state[NV097_CLEAR_SURFACE / 4] == 0u, "method error: the refused clear is not stored", 0, 0);
     rig.src.clear();
     const uint32_t st = rig.scan.run(env, &rig.src);
     rig.render(put, get, subr, surface, trapped);
@@ -320,8 +319,8 @@ void method_error_case() {
 void kick_reads_case() {
     Nv2aKickReads k;
     std::vector<uint32_t> pg(0x2000, 0);
-    pg[0x1720 / 4 + 3] = 0x00100000u;                 // attribute 3 at 1 MB
-    pg[0x1760 / 4 + 3] = (16u << 8) | (4u << 4) | 2u;   // float4, stride 16
+    pg[NV097_SET_VERTEX_DATA_ARRAY_OFFSET_SLOT + 3] = 0x00100000u;                 // attribute 3 at 1 MB
+    pg[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT + 3] = (16u << 8) | (4u << 4) | 2u;   // float4, stride 16
     k.init(pg.data());
     auto dma = [](uint32_t) { return 0u; };
     k.begin_walk((64u << 20) - 1);

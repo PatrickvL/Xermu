@@ -32,13 +32,13 @@ CONST uint DS_TEX_FILTER      = 65;
 CONST uint DS_TEX_IMAGE_RECT  = 69;
 CONST uint DS_ATTR_FORMAT     = 73;
 CONST uint DS_STREAM_COUNT    = 89;
+CONST uint DS_IMM_ATTR_MASK   = 90;   // immediate draws (no arrays): the attributes their records hold
 CONST uint DS_FACTOR0         = 91;
 CONST uint DS_FACTOR1         = 99;
 CONST uint DS_FOG_COLOR       = 107;
 CONST uint DS_SPEC_FOG_CW0    = 108;
 CONST uint DS_SPEC_FOG_CW1    = 109;
 CONST uint DS_ATTR_OFFSET     = 110;
-CONST uint DS_IMM_ATTR_MASK   = 110;  // immediate draws (no arrays): the attributes their records hold
 CONST uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
 CONST uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
                                       // vertex scratch dword; immediate: first vertex

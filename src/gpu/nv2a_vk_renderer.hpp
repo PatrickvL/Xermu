@@ -50,7 +50,7 @@
 //                         method commands stays one draw
 //   [0x600000..0x880000)  Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
-//                         current attributes: 256 × 1776 dwords; vertex
+//                         current attributes: 256 × up to 1776 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
@@ -122,11 +122,12 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
     static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
-    // 256 versions: registers (1776 dwords: a dword per method of
-    // 0x0280..0x1E40), constant pages (768), constant page tables (16), see
-    // nv2a_common.glsl.
+    // 256 versions: registers (room for 1776 dwords each; a version takes
+    // VSTATE_REG_DWORDS), constant pages (768), constant page tables (16),
+    // see nv2a_common.glsl.
     static constexpr uint32_t VSTATE_REG_DWORDS    = Nv2aXfLayout::VSTATE_REG_DWORDS;
-    static constexpr uint32_t VSTATE_SIZE          = 256 * (VSTATE_REG_DWORDS + 768 + 16) * 4;
+    static constexpr uint32_t VSTATE_SIZE          = 256 * (Nv2aXfLayout::VSTATE_REG_ROOM + 768 + 16) * 4;
+    static_assert(VSTATE_REG_DWORDS <= Nv2aXfLayout::VSTATE_REG_ROOM);
 
     // Per-draw texture records: 4 stages × 20 dwords (nv2a_texlayout.glsl).
     static constexpr uint32_t TEXREC_OFFSET        = VSTATE_OFFSET + VSTATE_SIZE;

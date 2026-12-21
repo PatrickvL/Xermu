@@ -236,23 +236,13 @@ struct Parser {
         }
     };
     struct Ram { RamData d; } ram;
-    // A draw's records (state, extension, texture) hold the registers in
-    // cpp_record_reg[] (by s_reg index) besides the fields emit_draw()
-    // writes per draw.  While none of those registers changes, the next
-    // draw of the same kind copies the previous draw's records instead of
-    // building them: the same dwords with the same values.  cpp_reuse_at is
-    // that draw's index (0: none); cpp_record_runs the dwords of the state
-    // and extension records the registers fill, as {first dword, count}
-    // runs (extension: | DRAW_COPY_EXT; ends at count 0).  Immediate draws,
-    // whose record leaves a register out, take no part.
-    const uint8_t* cpp_record_reg = nullptr;
-    const uint16_t* cpp_record_runs = nullptr;
-    // s_draw_copy[] as runs of consecutive destination and register dwords
-    // (ends at n 0); DS_IMM_ATTR_MASK's dword is a run of its own.
-    struct CopyRun { uint16_t to, src, n; };
-    const CopyRun* cpp_copy_runs = nullptr;
+    // A draw's texture records come from registers of the open record
+    // (the register file's first REC_SLOTS slots).  While none of those
+    // slots changes, the next draw copies the previous draw's texture
+    // records instead of building them: the same dwords with the same
+    // values.  cpp_reuse_at is that draw's index (0: none).
     bool cpp_record_reuse = true;
-    uint cpp_reuse_at = 0u, cpp_reuse_kind = 0u, cpp_reused = 0u;
+    uint cpp_reuse_at = 0u, cpp_reused = 0u;
     void cpp_copy_down(uint dst, uint n, uint back) {   // n dwords at dst from those `back` before (n <= a block)
         uint* d = gpu.data.s + dst;
         std::memcpy(d, d - back, n * 4u);
@@ -267,35 +257,12 @@ struct Parser {
         std::memcpy(d + gpu.data.delta, s_reg + size_t(src4) * 4u, size_t(n4) * 16u);
         for (uint i = 0u; i < n4; i++) mark(gpu.data.w, size_t(dst4 + i) * 4u);
     }
-    // A draw's queued copy: the registers of s_draw_copy[] into its state
-    // (st) and extension (ex) records.  (An immediate draw's DS_IMM_ATTR_MASK
-    // dword is emit_draw()'s; its block is written either way.)
-    void cpp_draw_copy(uint st, uint ex, bool immediate) {
-        uint* const d = gpu.data.s;
-        const ptrdiff_t delta = gpu.data.delta;
-        for (const CopyRun* c = cpp_copy_runs; c->n != 0u; ++c) {
-            if (c->to == DS_IMM_ATTR_MASK && immediate) continue;
-            uint* const dst = d + ((c->to & DRAW_COPY_EXT) != 0u ? ex + (c->to & ~DRAW_COPY_EXT) : st + c->to);
-            std::memcpy(dst, s_reg + c->src, size_t(c->n) * 4u);
-            std::memcpy(dst + delta, dst, size_t(c->n) * 4u);
-        }
-        for (const uint16_t* r = cpp_record_runs; r[1] != 0u; r += 2) {
-            const uint dst = (r[0] & DRAW_COPY_EXT) != 0u ? ex + (r[0] & ~DRAW_COPY_EXT) : st + r[0];
-            mark(gpu.data.w, dst); mark(gpu.data.w, dst + r[1] - 1u);
-        }
-    }
-    bool cpp_reuse_records(uint draw, uint kind) {
-        const bool reuse = draw != 0u && cpp_reuse_at == draw && cpp_reuse_kind == kind && s_copy_draw == COPY_NONE;
-        cpp_reuse_at = cpp_record_reuse && kind != 3u ? draw + 1u : 0u;
-        cpp_reuse_kind = kind;
+    bool cpp_reuse_texture_records(uint draw) {
+        const bool reuse = draw != 0u && cpp_reuse_at == draw;
+        cpp_reuse_at = cpp_record_reuse ? draw + 1u : 0u;
         if (!reuse) return false;
         cpp_reused++;
         PROF_COUNT(reused++);
-        const uint st = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, ex = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
-        for (const uint16_t* r = cpp_record_runs; r[1] != 0u; r += 2) {
-            if ((r[0] & DRAW_COPY_EXT) != 0u) cpp_copy_down(ex + (r[0] & ~DRAW_COPY_EXT), r[1], DRAW_EXT_DWORDS);
-            else cpp_copy_down(st + r[0], r[1], DRAW_STATE_DWORDS);
-        }
         if ((gpu.data[CTL_OPT_OFF] & 1u) == 0u) {
             const uint stages = pg_slot(NV097_SET_SHADER_STAGE_PROGRAM_SLOT);
             for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) {
@@ -403,7 +370,6 @@ struct Parser {
                hz ? hz : no_hazard()}} {}
 
     // ---- The per-dispatch tables, built once ----
-    void cpp_draw_copy_init(uint lane);
     // A Kelvin method Xermu does not implement (it is stored and has no
     // effect): logged at warning level, once per method and run.
     static void cpp_note_unhandled(uint method);
@@ -434,49 +400,6 @@ struct Parser {
 };
 static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the evaluator's working set");
 
-// The table of draw_copy_init(), computed by the source's own functions on
-// first use.
-struct ConstTables {
-    uint draw_copy[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL];
-    uint8_t record_reg[Parser::S_REGS];   // Parser::cpp_record_reg
-    uint16_t record_runs[2u * (Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL + 3u)];   // Parser::cpp_record_runs
-    Parser::CopyRun copy_runs[Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL + 1u];        // Parser::cpp_copy_runs
-};
-const ConstTables& const_tables(Parser& p) {
-    static const ConstTables t = [&p] {
-        ConstTables c = {};
-        std::vector<bool> filled(Parser::DRAW_COPY_EXT + Parser::DRAW_EXT_DWORDS);
-        for (uint f = 0u; f < Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL; f++) {
-            uvec2 e = f < Parser::DRAW_COPY_N
-                ? p.draw_copy_entry(f)
-                : Parser::DRAW_COPY_TAIL_E[f - Parser::DRAW_COPY_N];
-            c.draw_copy[f] = e.x | (e.y << 16);
-            c.record_reg[e.y] = 1;
-            filled[e.x] = true;
-        }
-        Parser::CopyRun* cr = c.copy_runs;
-        for (uint f = 0u; f < Parser::DRAW_COPY_N + Parser::DRAW_COPY_TAIL; f++) {
-            const uint to = c.draw_copy[f] & 0xFFFFu, src = c.draw_copy[f] >> 16;
-            const bool alone = to == Parser::DS_IMM_ATTR_MASK;
-            if (cr != c.copy_runs && !alone && cr[-1].to != Parser::DS_IMM_ATTR_MASK &&
-                cr[-1].to + cr[-1].n == to && cr[-1].src + cr[-1].n == src) { cr[-1].n++; continue; }
-            *cr++ = Parser::CopyRun{uint16_t(to), uint16_t(src), 1u};
-        }
-        // (EXT_ZETA_KIND and EXT_TWO_SIDE_LIGHT: emit_draw()'s, from these registers.)
-        for (uint slot : {NV097_SET_SURFACE_FORMAT_SLOT, NV097_SET_TWO_SIDE_LIGHT_EN_SLOT,
-                          NV097_SET_ZPASS_PIXEL_COUNT_ENABLE_SLOT})
-            c.record_reg[slot] = 1;
-        filled[Parser::DRAW_COPY_EXT | Parser::EXT_ZETA_KIND] = filled[Parser::DRAW_COPY_EXT | Parser::EXT_TWO_SIDE_LIGHT] = true;
-        uint16_t* run = c.record_runs;
-        for (uint to = 0u; to < filled.size(); to++) {
-            if (!filled[to]) continue;
-            if (to != 0u && filled[to - 1u] && to != Parser::DRAW_COPY_EXT) { run[-1]++; continue; }
-            *run++ = uint16_t(to); *run++ = 1;
-        }
-        return c;
-    }();
-    return t;
-}
 // The Kelvin methods Xermu does not implement: of the evaluator
 // (higher-order patches and curves, which D3D's DrawRectPatch /
 // DrawTriPatch send), those whose meaning is not known (pushbuf_parse.glsl
@@ -498,10 +421,6 @@ void Parser::cpp_note_unhandled(uint method) {
     if (seen.fetch_or(1u << i, std::memory_order_relaxed) & (1u << i)) return;
     xlog::print(xlog::Level::warning, "[nv2a] unhandled method 0x%04X%s%s (not implemented; logged once)\n", method,
                 *name ? " NV097_" : "", name);
-}
-
-void Parser::cpp_draw_copy_init(uint) {
-    std::memcpy(s_draw_copy, const_tables(*this).draw_copy, sizeof s_draw_copy);
 }
 
 } // namespace
@@ -540,9 +459,6 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->cpp_carry_busy = carry_busy;
         p->cpp_carry_resolve_all = carry_resolve_all;
         p->cpp_row_copies = row_copies;
-        p->cpp_record_reg = const_tables(*p).record_reg;
-        p->cpp_record_runs = const_tables(*p).record_runs;
-        p->cpp_copy_runs = const_tables(*p).copy_runs;
         p->cpp_record_reuse = record_reuse;
         p->TEX_EXTENT_BY_FORMAT = tex_extent_by_format;
         p->PROGRAM_SAME = program_same;

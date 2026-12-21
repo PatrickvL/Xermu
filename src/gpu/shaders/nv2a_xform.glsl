@@ -67,7 +67,7 @@ CONST uint LIGHT_AMBIENT = 0u, LIGHT_DIFFUSE = 3u, LIGHT_SPECULAR = 6u,
            LIGHT_HALF_VECTOR = 10u, LIGHT_DIRECTION = 13u, LIGHT_SPOT_FALLOFF = 16u,
            LIGHT_SPOT_DIRECTION = 19u, LIGHT_POSITION = 23u, LIGHT_ATTENUATION = 26u;
 
-#define pg_float(m) uintBitsToFloat(vs_slot(m##_SLOT))
+#define pg_float(m) uintBitsToFloat(vs_at(m##_VS))
 // Vectors of consecutive vertex state words (matrix rows, light and
 // material parameters, planes): the vector's first slot, its words
 // follow each other.  Only for methods the vertex state holds, the
@@ -82,11 +82,11 @@ vec4 vs_vec4(uint s) {
                 uintBitsToFloat(gpu.data[i + 3u]));
 }
 
-#define pg_vec3(m) vs_vec3(m##_SLOT)
-#define pg_vec4(m) vs_vec4(m##_SLOT)
+#define pg_vec3(m) vs_vec3(m##_VS)
+#define pg_vec4(m) vs_vec4(m##_VS)
 
 // Row j of matrix n (16 slots each) from the one named (out[j] = dot(v, row j)).
-#define pg_row(m, n, j) vs_vec4(m##_SLOT + (n) * 16u + (j) * 4u)
+#define pg_row(m, n, j) vs_vec4(m##_VS + (n) * 16u + (j) * 4u)
 
 // Material colour source (SET_COLOR_MATERIAL, 2 bits each: emission [1:0],
 // ambient [3:2], diffuse [5:4], specular [7:6]): 0 = material, 1 = vertex
@@ -145,8 +145,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     uint cm = vs_read(NV097_SET_COLOR_MATERIAL) >> (back ? 8u : 0u);
     uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
     uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
-    vec3 scene = vs_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR_SLOT : NV097_SET_SCENE_AMBIENT_COLOR_SLOT);
-    vec3 emission = vs_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION_SLOT : NV097_SET_MATERIAL_EMISSION_SLOT);
+    vec3 scene = vs_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR_VS : NV097_SET_SCENE_AMBIENT_COLOR_VS);
+    vec3 emission = vs_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION_VS : NV097_SET_MATERIAL_EMISSION_VS);
     float alpha = diffuse_src == 0u ? (back ? pg_float(NV097_SET_BACK_MATERIAL_ALPHA) : pg_float(NV097_SET_MATERIAL_ALPHA))
                 : diffuse_src == 2u ? specular.w : diffuse.w;
     // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
@@ -161,7 +161,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     // unnormalised normals push N·H past MechAssault's pole, and without
     // SEPARATE_SPECULAR the negative specular darkens the diffuse it is
     // added to).  Only x <= -L and the unlit side give 0.
-    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK_SLOT : NV097_SET_SPECULAR_PARAMS_SLOT;
+    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK_VS : NV097_SET_SPECULAR_PARAMS_VS;
     vec3 sp = vs_vec3(spm), sp2 = vs_vec3(spm + 3u);
 
     vec4 ep = eye_position(position);
@@ -194,8 +194,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     [[dont_unroll]] for (uint i = 0u; i < 8u; i++) {
         uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
         if (kind == 0u) continue;
-        uint l = NV097_SET_LIGHT_SLOT + i * LIGHT_SLOT_STRIDE;
-        uint lc = back ? NV097_SET_BACK_LIGHT_SLOT + i * BACK_LIGHT_SLOT_STRIDE : l;   // the light's colours
+        uint l = NV097_SET_LIGHT_VS + i * LIGHT_SLOT_STRIDE;
+        uint lc = back ? NV097_SET_BACK_LIGHT_VS + i * BACK_LIGHT_SLOT_STRIDE : l;   // the light's colours
         float att = 1.0, spot = 1.0, ndl, ndh;
         bool half_built = false;   // the half vector comes from the light unit
         if (kind == 1u) {
@@ -398,7 +398,7 @@ vec4 transform_vertex(uint draw, uint s) {
         bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
         vec4 src = skinned ? g_eye_pos : v_regs[0];
         for (uint j = 0u; j < 4u; j++) {
-            uint b = g_vstate_regs + NV097_SET_COMPOSITE_MATRIX_SLOT + j * 4u;
+            uint b = g_vstate_regs + NV097_SET_COMPOSITE_MATRIX_VS + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
             // The vertex programs' MAC (hw_dot4: truncated products and

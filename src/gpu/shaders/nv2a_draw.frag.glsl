@@ -89,7 +89,7 @@ uint g_draw;
 uvec4 g_d0, g_e0;
 // Words n .. n + 3 after a method the vertex state holds (vs_reg()), where
 // they are such a quadruple.
-#define vs_reg4(m, n) gpu4.v[(g_vstate_regs + m##_SLOT + (n)) >> 2]
+#define vs_reg4(m, n) gpu4.v[(g_vstate_regs + m##_VS + (n)) >> 2]
 uvec4 ds4(uint field) { return gpu4.v[(DRAW_STATE_DW + g_draw * DRAW_STATE_DWORDS + field) >> 2]; }
 
 // Specialization constant 0 (Nv2aFsKey::RASTER, nv2a_fs_key.hpp
@@ -559,7 +559,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         uvec4 kb = nv_texel_bytes(g_tex.d, g_tex.ckey & ((1u << (8u * g_tex.d.bpp)) - 1u));
         g_tex.ckey = (kb.a << 24) | (kb.r << 16) | (kb.g << 8) | kb.b;
     }
-    uint border = vs_at(TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t));
+    uint border = vs_at(TEX_VS(NV097_SET_TEXTURE_BORDER_COLOR, t));
     g_tex.border_color = unpack_color(border);
     // (The integer filter's border texel: round(border_color * 255) is the
     // register's bytes, whatever the device's division rounds to.)
@@ -658,7 +658,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // raddad772: probe tx_shadow "outside 0-3", the fixed formats; the
     // float formats are decoded the same way, untested).
     if (TK_HAS_DEPTH && g_tex.shadow) {
-        uint b = vs_at(TEX_SLOT(NV097_SET_TEXTURE_BORDER_COLOR, t));
+        uint b = vs_at(TEX_VS(NV097_SET_TEXTURE_BORDER_COLOR, t));
         uint v = dfmt == 1u ? b & 0xFFFFFFu : b & 0xFFFFu;
         float d = !dfloat ? float(v)
                 : dfmt == 1u ? (v == 0u ? 0.0 : uintBitsToFloat(v << 7))
@@ -1391,7 +1391,7 @@ float g_zoffset = 0.0;
 // TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
 // w = 1 and passes 1 / w linearly).
 float frag_rw() {
-    return NV_TEST(vs_read(NV097_SET_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
+    return NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;

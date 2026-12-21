@@ -17,6 +17,7 @@
 #include <cstring>
 #include <vector>
 #include "gpu/nv2a_cpu_pusher.hpp"
+#include "gpu/nv2a_slot_table.hpp"
 #include "gpu/nv2a_state_slots.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_texdecode_cpp.hpp"
@@ -328,20 +329,17 @@ int main() {
         std::printf("FAIL the push buffer did not exercise the slots\n");
         ++bad;
     }
-    // The vertex state version a draw names (EXT_VSTATE) holds the register
-    // of every versioned method at dword method / 4 of its block (the block
-    // starts at method 0x0280), and the current attributes at the dwords of
-    // methods 0x0B00..0x0C00 (nv2a_common.glsl vstate_base / vstate_index):
-    // after a push buffer that writes every versioned method and draws, the
-    // draw's version against the register file.
+    // The vertex state version a draw names (EXT_VSTATE) is a copy of the
+    // register file's vertex state block and current attributes (a
+    // register at its NAME_VS: nv2a_slots.h): after a push buffer that
+    // writes every method the vertex state holds and draws, the draw's
+    // version against the register file.
     if (!bad) {
         Pb q;
         std::vector<uint32_t> methods;
-        const uint32_t ranges[6][2] = {{0x0280, 0x0B00}, {0x1000, 0x1400}, {0x0C00, 0x0E00}, {0x17A0, 0x17C4}, {0x1E20, 0x1E40}, {0x147C, 0x1500}};
-        for (const auto& rg : ranges) for (uint32_t m = rg[0]; m < rg[1]; m += 4) methods.push_back(m);
-        for (uint32_t t = 0; t < 4; ++t) methods.push_back(0x1B24 + t * 64);
-        methods.push_back(0x1D78);
-        methods.push_back(0x1D7C);
+        const Nv2aSlotLayout layout = nv2a_slot_layout([](uint32_t) { return false; });
+        for (uint32_t m = 0; m < 0x2000; m += 4)
+            if (layout.method[m / 4] >= VS_FIRST_SLOT && layout.method[m / 4] < VS_FIRST_SLOT + VS_SLOTS) methods.push_back(m);
         for (uint32_t m : methods) q.m(m, {fbits(float(m))});
         q.m(0x1A30, {fbits(0.25f), fbits(0.5f), fbits(0.75f), fbits(1.0f)});   // SET_VERTEX_DATA4F[3] (diffuse: a current attribute)
         // (Textures for the draw's texture records, below: stage 0 a 256 x
@@ -372,13 +370,10 @@ int main() {
         } else {
             const uint32_t ext = GpuBufferLayout::DRAW_EXT_OFFSET / 4 + (cb->draw_count - 1) * GpuBufferLayout::DRAW_EXT_DWORDS;
             const uint32_t ver = st[ext] & 0xFFFFu;
-            const uint32_t base = GpuBufferLayout::VSTATE_OFFSET / 4 + ver * GpuBufferLayout::VSTATE_REG_DWORDS - 0x0280 / 4;
-            for (uint32_t m : methods) {
-                if (st[base + m / 4] != st[m / 4]) ++wrong;
-                if (st[base + m / 4] == fbits(float(m))) ++kept;
-            }
-            for (uint32_t i = 0; i < 64; ++i) if (st[base + 0x0B00 / 4 + i] != st[2048 + i]) ++wrong;   // (CUR_ATTR_DW)
-            if (st[base + 0x0B00 / 4 + 3 * 4 + 1] != fbits(0.5f)) ++wrong;                               // (diffuse.g)
+            const uint32_t base = GpuBufferLayout::VSTATE_OFFSET / 4 + ver * GpuBufferLayout::VSTATE_REG_DWORDS;
+            for (uint32_t i = 0; i < GpuBufferLayout::VSTATE_REG_DWORDS; ++i) if (st[base + i] != st[VS_FIRST_SLOT + i]) ++wrong;
+            for (uint32_t m : methods) if (st[base + layout.method[m / 4] - VS_FIRST_SLOT] == fbits(float(m))) ++kept;
+            if (st[base + ATTR_VS + 3 * 4 + 1] != fbits(0.5f)) ++wrong;   // (diffuse.g)
             // (most registers keep the value written; a few methods store another)
             if (wrong || kept < methods.size() * 9 / 10) {
                 std::printf("FAIL vertex state: %u dwords differ from the register file, %u of %zu kept\n", wrong, kept,

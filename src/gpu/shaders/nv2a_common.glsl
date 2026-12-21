@@ -91,7 +91,7 @@ CONST uint DRAW_EXT_DW        = 0xC0000 / 4;
 
 // Current vertex attribute values (SET_VERTEX_DATA*), 16 × vec4, kept by
 // the parser after the method registers.
-CONST uint CUR_ATTR_DW    = PGRAPH_DW + 2048;
+CONST uint CUR_ATTR_DW    = PGRAPH_DW + ATTR_SLOT;
 
 // Control block fields (PfifoControlBlock).
 CONST uint CTL_DMA_PUT        = CTL_DW + 0;
@@ -214,36 +214,25 @@ CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
 CONST uint MAX_IMMEDIATE      = (SCRATCH_DW - IMMEDIATE_DW) / 64u;
 CONST uint MAX_SCRATCH        = 1u << 20;
 
-// Vertex state versions.  A register version holds the method registers
-// 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256), the
-// current attributes (64), a few raster registers kept with them (the
-// texture border colours, ZMIN_MAX_CONTROL and ANTI_ALIASING_CONTROL), the
-// back lights' colours 0x0C00..0x0E00 (128), the back scene ambient /
-// material 0x17A0..0x17C0 (8) and 0x1E20..0x1E40 (8,
-// SET_SPECULAR_PARAMS_BACK), and two raster registers read per pixel: the
-// polygon stipple 0x147C..0x1500 (control and 32 pattern rows) and
-// SET_LOGIC_OP 0x17C0; a constant version the 192 vertex program
-// constants.  Each draw names the versions it uses (EXT_VSTATE).
-// A version's block is the method range 0x0280..0x1E40 itself, a dword per
-// method: the register of method m is dword m / 4 from the block's base
-// (vstate_base(): where method 0 would be), with no range tests and no
-// table; the current attributes take the unused slots of methods
-// 0x0B00..0x0C00.  The block's other dwords (760 of 1776) are not written.
+// Vertex state versions.  A register version holds the registers of the
+// register file's vertex state block (nv2a_slots.h: VS_SLOTS dwords, the
+// transform and lighting state and the raster registers the shaders read
+// besides the draw's records) and the current attributes after them: a copy
+// of the block, a register at its NAME_VS; a constant version the 192
+// vertex program constants.  Each draw names the versions it uses
+// (EXT_VSTATE).
 CONST uint VSTATE_DW          = 0x600000 / 4;
 CONST uint MAX_VSTATE         = 256;
-CONST uint VSTATE_FIRST_METHOD = NV097_SET_COMBINER_ALPHA_ICW + 4u * NV097_COMBINER_STAGES;   // 0x0280
-CONST uint VSTATE_FIRST       = VSTATE_FIRST_METHOD / 4u;      // the block's first dword
-CONST uint VSTATE_REG_DWORDS  = NV097_SET_COMBINER_COLOR_OCW / 4u - VSTATE_FIRST;   // 1776
-// Dword of method 0 in register version v's block (its first dword is at
-// VSTATE_FIRST from here).
-uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS - VSTATE_FIRST; }
+CONST uint VSTATE_REG_DWORDS  = VS_SLOTS + 64u;
+CONST uint VSTATE_REG_ROOM    = 1776u;   // the region's room per register version (more than it takes)
+uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS; }   // register version v
 // Constant versions are paged: a version is a table of VCONST_PAGES page
 // numbers (VSTATE_PTAB_DW, VSTATE_PTAB_DWORDS each), a page 16 constants
 // (VCONST_PAGE_DWORDS) in the page pool at VSTATE_CONST_DW (room for every
 // page of MAX_VSTATE versions).  A new version copies only the pages that
 // changed since the previous one (a title updating a few constants per
 // draw copied all 192 for each).
-CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
+CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_ROOM;
 CONST uint VSTATE_CONST_DWORDS = 768;
 CONST uint VCONST_PAGES       = 12u;
 CONST uint VCONST_PAGE_DWORDS = 64u;
@@ -268,40 +257,13 @@ uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;
 }
 
-// Whether a method register is versioned (in the vertex state).
-bool vstate_has(uint method) {
-    return (method >= VSTATE_FIRST_METHOD && method < NV097_SET_TRANSFORM_PROGRAM) ||
-           (method >= NV097_SET_LIGHT && method < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS)) ||
-           (method >= NV097_SET_TEXTURE_BORDER_COLOR &&
-            method < NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, NV097_TEXTURE_STAGES) &&
-            ((method - NV097_SET_TEXTURE_BORDER_COLOR) & (NV097_TEXTURE_STRIDE - 1u)) == 0u) ||
-           method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL ||
-           (method >= NV097_SET_BACK_LIGHT && method < NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS)) ||
-           (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_TWO_SIDE_LIGHT_EN) ||
-           (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW) ||
-           (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F);
-}
-// Whether a write that changes a method register makes a new version: the
-// versioned registers but those the draw's own record holds (alpha test,
-// blend, depth, stencil, colour mask, cull face: DRAW_COPY in
-// pushbuf_parse.glsl), which the shaders read there.  (Their dwords in a
-// version are whatever the registers held when it was made.)
-bool vstate_tracks(uint method) {
-    return vstate_has(method) &&
-           !((method >= NV097_SET_ALPHA_TEST_ENABLE && method <= NV097_SET_DEPTH_TEST_ENABLE) ||
-             method == NV097_SET_STENCIL_TEST_ENABLE ||
-             (method >= NV097_SET_ALPHA_FUNC && method <= NV097_SET_STENCIL_OP_ZPASS) ||
-             method == NV097_SET_CULL_FACE || method == NV097_SET_FRONT_FACE);
-}
-// A register's slot: its dword in the register file and, for a versioned
-// one, from its version's vstate_base().  A method named in the source has
-// its slot as NAME_SLOT (nv2a_slots.h), which the accessors below append
-// to the name they are given (pg_read(NV097_SET_X) reads slot
-// NV097_SET_X_SLOT; an argument that is not one name does not compile);
-// method_slot() is for a method known only at run time (the parser's
-// stores, tests).
-uint method_slot(uint method) { return method >> 2; }
-CONST uint VSTATE_CUR_ATTR    = NV097_SET_TRANSFORM_PROGRAM_SLOT;   // (16 x vec4)
+// A register is stored at its slot of the register file (nv2a_slots.h).
+// The accessors append the suffix to the method name they are given:
+// pg_read(NV097_SET_X) reads slot NV097_SET_X_SLOT, vs_read(NV097_SET_X)
+// dword NV097_SET_X_VS of the draw's vertex state version, which only a
+// register the vertex state holds has (an argument that is not one name
+// does not compile).
+CONST uint VSTATE_CUR_ATTR    = ATTR_VS;   // a version's current attributes (16 x vec4)
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
@@ -336,12 +298,6 @@ uvec2 aa_factor(uint surface_format) {
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
-#ifndef NV2A_PG_READ_DEFINED   // (the parser reads its copy in shared memory)
-uint pg_slot(uint s) { return gpu.data[PGRAPH_DW + s]; }
-#endif
-#define pg_read(m) pg_slot(m##_SLOT)
-#define pg_read_n(m, n) pg_slot(m##_SLOT + (n))   // entry n of the array at m
-
 #ifndef NV2A_WRITABLE
 // Draw shaders: the vertex state version of the draw being shaded.
 uint g_vstate_regs, g_vstate_consts;
@@ -353,16 +309,11 @@ void select_vstate(uint draw) {
     select_vstate_versions(dext(draw, EXT_VSTATE));
     g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
 }
-// A slot of the vertex state version (no test that it is versioned), and
-// a register's: from the version when its changes make one, else from the
-// register file.
-uint vs_at(uint s) { return gpu.data[g_vstate_regs + s]; }
-uint vs_slot(uint s) { return vstate_tracks(s * 4u) ? vs_at(s) : pg_slot(s); }
-#define vs_read(m) vs_slot(m##_SLOT)
-// Word n after a method the vertex state holds (a matrix's elements, an
-// array's entries), without vs_read()'s test that the method is versioned.
-// (test_nv2a_xform checks every run the shaders read this way.)
-#define vs_reg(m, n) vs_at(m##_SLOT + (n))
+// A dword of the draw's vertex state version; a register's; word n after
+// a register's first (a matrix's elements, an array's entries).
+uint vs_at(uint i) { return gpu.data[g_vstate_regs + i]; }
+#define vs_read(m) vs_at(m##_VS)
+#define vs_reg(m, n) vs_at(m##_VS + (n))
 
 // Fog: x = t + b − 1.5 for t = fog distance · SET_FOG_PARAMS scale and b
 // the SET_FOG_PARAMS bias, rounded down to 1/4096.

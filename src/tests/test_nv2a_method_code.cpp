@@ -1,14 +1,16 @@
-// test_nv2a_method_code — the parser's method codes (shaders/
-// nv2a_method_code.glsl, NV_METHOD_CODE) against the rules they come from:
+// test_nv2a_method_code — the parser's method entries (shaders/
+// nv2a_method_code.glsl, NV_METHOD_CODE: code and register slot) against the
+// slot list (gpu/nv2a_slot_table.hpp) and the rules the codes come from:
 // which Kelvin methods process_method() / kelvin_method() / ends_batch() /
 // method_done() treat as more than a register write (the general path),
-// whose change makes a vertex state version (nv2a_common.glsl vstate_tracks()), the named
+// whose change makes a vertex state version (vstate_tracks() below), the named
 // attribute methods' dwords (NAMED_ATTRIBUTE) and the two methods whose value
 // the fast path checks.  `--print` prints the table from the rules.
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include "gpu/nv2a_glsl_cpp.hpp"
+#include "gpu/nv2a_slot_table.hpp"
 
 #if defined(__clang__)
 #pragma clang diagnostic ignored "-Wunused-parameter"
@@ -58,6 +60,33 @@ struct Codes {
 #include "gpu/shaders/nv2a_common.glsl"
 #include "gpu/shaders/nv2a_method_code.glsl"
 
+    // The methods whose register a vertex state version held when a version
+    // was the method range itself (0x0280..0x1E40).
+    bool vstate_has(uint method) {
+        return (method >= NV097_SET_COMBINER_ALPHA_ICW + 4u * NV097_COMBINER_STAGES && method < NV097_SET_TRANSFORM_PROGRAM) ||
+               (method >= NV097_SET_LIGHT && method < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS)) ||
+               (method >= NV097_SET_TEXTURE_BORDER_COLOR &&
+                method < NV097_TEX(NV097_SET_TEXTURE_BORDER_COLOR, NV097_TEXTURE_STAGES) &&
+                ((method - NV097_SET_TEXTURE_BORDER_COLOR) & (NV097_TEXTURE_STRIDE - 1u)) == 0u) ||
+               method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL ||
+               (method >= NV097_SET_BACK_LIGHT && method < NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS)) ||
+               (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_TWO_SIDE_LIGHT_EN) ||
+               (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW) ||
+               (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F);
+    }
+    // Whether a write that changes a method's register makes a new vertex
+    // state version: those methods but the alpha test, blend, depth, stencil,
+    // colour mask and cull face ones.  (More than the registers the vertex
+    // state block holds, nv2a_slots.h: some are in the draw's records, some
+    // nothing reads.)
+    bool vstate_tracks(uint method) {
+        return vstate_has(method) &&
+               !((method >= NV097_SET_ALPHA_TEST_ENABLE && method <= NV097_SET_DEPTH_TEST_ENABLE) ||
+                 method == NV097_SET_STENCIL_TEST_ENABLE ||
+                 (method >= NV097_SET_ALPHA_FUNC && method <= NV097_SET_STENCIL_OP_ZPASS) ||
+                 method == NV097_SET_CULL_FACE || method == NV097_SET_FRONT_FACE);
+    }
+
     // A method the general path takes: object, notifier, flip, semaphore
     // and surface methods, uploads, vertices, draws (but DRAW_ARRAYS),
     // reports, clears, the evaluator (the CPU parser reports it), state that
@@ -90,7 +119,7 @@ struct Codes {
     }
     uint gen_code(uint m) {
         const uint a = named_attribute(m);
-        if (a < MC_ATTRS) return a;
+        if (a < MC_ATTRS) return MC_ATTR;
         const bool versioned = vstate_tracks(m);
         if (general(m)) return versioned ? MC_GENERAL_VERSIONED : MC_GENERAL;
         if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
@@ -102,7 +131,16 @@ struct Codes {
                 m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES)) return versioned ? MC_CHECKED_VERSIONED : MC_CHECKED;
         return versioned ? MC_VERSIONED : MC_PLAIN;
     }
-    uint table_code(uint m) { return (NV_METHOD_CODE[m >> 4] >> ((m & 0xCu) << 1)) & 0xFFu; }
+    bool gen_versioned(uint m) {
+        const uint g = gen_code(m);
+        return g == MC_GENERAL_VERSIONED || g == MC_VERSIONED || g == MC_CHECKED_VERSIONED;
+    }
+    // The entry: the attribute's index, or the code and the method's slot.
+    uint gen_entry(uint m, const Nv2aSlotLayout& l) {
+        const uint g = gen_code(m);
+        return g == MC_ATTR ? named_attribute(m) : g << MC_SHIFT | l.method[m / 4u];
+    }
+    uint table_entry(uint m) { return (NV_METHOD_CODE[m >> 3] >> ((m & 4u) << 2)) & 0xFFFFu; }
 };
 
 int g_bad = 0;
@@ -119,31 +157,35 @@ using namespace systems::xbox;
 
 int main(int argc, char** argv) {
     Codes c;
+    const Nv2aSlotLayout l = nv2a_slot_layout([&c](uint m) { return c.gen_versioned(m); });
     if (argc > 1 && std::strcmp(argv[1], "--print") == 0) {
-        for (uint w = 0u; w < 512u; ++w) {
-            uint v = 0u;
-            for (uint k = 0u; k < 4u; ++k) v |= c.gen_code(w * 16u + k * 4u) << (k * 8u);
+        for (uint w = 0u; w < 1024u; ++w) {
+            const uint v = c.gen_entry(w * 8u, l) | c.gen_entry(w * 8u + 4u, l) << 16;
             if (w % 8u == 0u) std::printf("    ");
-            std::printf("0x%08Xu%s", v, w == 511u ? "" : ",");
-            if (w % 8u == 7u) std::printf("%s// 0x%04X\n", w == 511u ? "  " : " ", (w - 7u) * 16u);
+            std::printf("0x%08Xu%s", v, w == 1023u ? "" : ",");
+            if (w % 8u == 7u) std::printf("%s// 0x%04X\n", w == 1023u ? "  " : " ", (w - 7u) * 8u);
             else std::printf(" ");
         }
         return 0;
     }
-    uint used[256] = {};
+    uint used[32] = {}, attr[32] = {};
+    check(l.slots <= Codes::MC_SLOT_MASK + 1u, "the slots fit in an entry", l.slots);
     for (uint m = 0u; m < 0x2000u; m += 4u) {
-        const uint t = c.table_code(m), g = c.gen_code(m);
-        check(t == g, "the table differs from the rules (test_nv2a_method_code --print)", m);
+        const uint e = c.table_entry(m), t = e >> Codes::MC_SHIFT;
+        check(e == c.gen_entry(m, l), "the table differs from the rules and the slot list (test_nv2a_method_code --print)", m);
         ++used[t];
+        if (t == Codes::MC_ATTR) ++attr[e & 31u];
+        // The slot: the list's; an attribute method's value goes to the sink.
+        check(t == Codes::MC_ATTR ? e < Codes::MC_ATTRS && l.method[m / 4u] == l.sink : (e & Codes::MC_SLOT_MASK) == l.method[m / 4u], "slot", m);
         // Each test is one compare: the ranges the parser tests mean what
         // the rules say.
-        check((t >= Codes::MC_FAST) == !c.general(m) && (t < Codes::MC_ATTRS) == (Codes::named_attribute(m) < Codes::MC_ATTRS),
+        check((t >= Codes::MC_FAST) == !c.general(m) && (t == Codes::MC_ATTR) == (Codes::named_attribute(m) < Codes::MC_ATTRS),
               "general / fast / attribute range", m);
         if (t >= Codes::MC_FAST || t == Codes::MC_GENERAL_VERSIONED || t == Codes::MC_GENERAL)
             check((t >= Codes::MC_VERSIONED || t == Codes::MC_GENERAL_VERSIONED) == c.vstate_tracks(m), "versioned", m);
     }
     // The attribute codes are the attribute indexes, each used.
-    for (uint i = 0u; i < Codes::MC_ATTRS; ++i) check(used[i] != 0u && Codes::named_attribute(Codes::NAMED_ATTRIBUTE[i].x) == i, "attribute code unused", i);
+    for (uint i = 0u; i < Codes::MC_ATTRS; ++i) check(attr[i] != 0u && Codes::named_attribute(Codes::NAMED_ATTRIBUTE[i].x) == i, "attribute code unused", i);
     // The transform constant rows of fixed-function state, as a console's
     // RDI reads them (Emusyne hardware research, raddad772: xf_context):
     // {method, row * 4 + component + 1}, 0 = no row.
@@ -162,9 +204,8 @@ int main(int argc, char** argv) {
     for (const auto& e : xf) check(c.xf_row_dword(e[0]) == e[1], "transform constant row", e[0]);
     check(c.xf_light_w(0x1064u) && !c.xf_light_w(0x1060u), "light position z also writes w", 0x1064u);
     uint n = 0u, top = 0u;
-    for (uint i = 0u; i < 256u; ++i) if (used[i]) { ++n; top = i; }
+    for (uint i = 0u; i < 32u; ++i) if (used[i]) { ++n; top = i; }
     std::printf("test_nv2a_method_code: %u codes in use (highest %u)\n", n, top);
-    check(top < 64u, "codes fit in 6 bits", top);
     std::printf("test_nv2a_method_code: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
     return g_bad ? 1 : 0;
 }

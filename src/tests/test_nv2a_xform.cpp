@@ -167,7 +167,7 @@ int main() {
         attributes(0, v, 5);
         g_state[ext + Xform::EXT_TRANSFORM_MODE] = NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);   // fixed function, privileged range
         Xform x = make();
-        uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_SLOT;
+        uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_VS;
         setf(m + 0u, 2.0f); setf(m + 5u, 3.0f); setf(m + 10u, 1.0f); setf(m + 15u, 1.0f);
         setf(dsb + 4u, 100.0f); setf(dsb + 5u, 50.0f);
         x.select_vstate(0u);
@@ -193,134 +193,7 @@ int main() {
         check("record tex0", y.o_regs[9], vec4(0.25f, 0.5f, 0.75f, 1.0f));
         check("record fog, point size", vec4(y.o_regs[5].x, psize2, 0.0f, 0.0f), vec4(x.o_regs[5].x, psize, 0.0f, 0.0f));
     }
-    // 4. The vertex state words the shaders read by index (vs_reg(),
-    //    pg_vec3(), pg_vec4(): no test that the method is versioned): every
-    //    run's words are in the vertex state, and the vectors read the words
-    //    vs_read() reads method by method.
-    {
-        Xform x = make();
-        for (uint i = 0; i < Xform::VSTATE_REG_DWORDS; i++) g_state[Xform::VSTATE_DW + i] = 0x9E3779B9u * (i + 1u);   // (version 0)
-        for (uint i = 0; i < 0x2000u / 4u; i++) g_state[Xform::PGRAPH_DW + i] = 0x85EBCA6Bu * (i + 7u);
-        x.select_vstate(0u);
-        struct Run { const char* what; uint method, step, count; };
-        const Run runs[] = {
-            // vs_reg(): step = the method distance of consecutive words.
-            {"TEXGEN_S[4][4]", NV097_SET_TEXGEN_S, 4u, 16u},
-            {"TEXTURE_MATRIX_ENABLE[4]", NV097_SET_TEXTURE_MATRIX_ENABLE, 4u, 4u},
-            {"LIGHT[8] (LOCAL_RANGE, vectors)", NV097_SET_LIGHT, 4u, 256u},
-            {"COLOR_KEY_COLOR[4] (fragment shader)", NV097_SET_COLOR_KEY_COLOR, 4u, 4u},
-            {"TEXTURE_BORDER_COLOR[4] (fragment shader)", NV097_SET_TEXTURE_BORDER_COLOR, 64u, 4u},
-            {"WINDOW_CLIP_HORIZONTAL[8] (fragment shader)", NV097_SET_WINDOW_CLIP_HORIZONTAL, 4u, 8u},
-            {"WINDOW_CLIP_VERTICAL[8] (fragment shader)", NV097_SET_WINDOW_CLIP_VERTICAL, 4u, 8u},
-            // pg_vec3() / pg_vec4(): the vectors' words.
-            {"MODEL_VIEW_MATRIX[4]", NV097_SET_MODEL_VIEW_MATRIX0, 4u, 64u},
-            {"INVERSE_MODEL_VIEW_MATRIX[4]", NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, 4u, 64u},
-            {"TEXTURE_MATRIX[4]", NV097_SET_TEXTURE_MATRIX0, 4u, 64u},
-            {"TEXGEN_PLANE[4][4]", NV097_SET_TEXGEN_PLANE_S, 4u, 64u},
-            {"FOG_PLANE", NV097_SET_FOG_PLANE, 4u, 4u},
-            {"SCENE_AMBIENT_COLOR", NV097_SET_SCENE_AMBIENT_COLOR, 4u, 3u},
-            {"BACK_SCENE_AMBIENT_COLOR", NV097_SET_BACK_SCENE_AMBIENT_COLOR, 4u, 3u},
-            {"MATERIAL_EMISSION", NV097_SET_MATERIAL_EMISSION, 4u, 3u},
-            {"BACK_MATERIAL_EMISSION", NV097_SET_BACK_MATERIAL_EMISSION, 4u, 3u},
-            {"SPECULAR_PARAMS", NV097_SET_SPECULAR_PARAMS, 4u, 6u},
-            {"SPECULAR_PARAMS_BACK", NV097_SET_SPECULAR_PARAMS_BACK, 4u, 6u},
-            {"BACK_LIGHT[8]", NV097_SET_BACK_LIGHT, 4u, 128u},
-        };
-        for (const Run& r : runs) {
-            bool ok = true;
-            for (uint k = 0; ok && k < r.count; k++) {
-                ok = x.vstate_tracks(r.method + k * r.step) &&
-                     x.vs_at(x.method_slot(r.method) + k * r.step / 4u) == x.vs_slot(x.method_slot(r.method + k * r.step));
-                if (r.step != 4u) continue;
-                auto bits = [](float f) { return floatBitsToUint(f); };
-                if (k + 3u <= r.count) {
-                    vec3 v = x.vs_vec3(x.method_slot(r.method) + k);
-                    for (uint c = 0; c < 3u; c++) ok = ok && bits(v[c]) == x.vs_slot(x.method_slot(r.method + (k + c) * 4u));
-                }
-                if (k + 4u <= r.count) {
-                    vec4 v = x.vs_vec4(x.method_slot(r.method) + k);
-                    for (uint c = 0; c < 4u; c++) ok = ok && bits(v[c]) == x.vs_slot(x.method_slot(r.method + (k + c) * 4u));
-                }
-            }
-            if (!ok) { std::printf("FAIL vertex state run %s\n", r.what); g_fail++; }
-        }
-        // vs_reg4() (fragment shader): a run read four words at a time starts
-        // at a quadruple of the state buffer, in every version.
-        const uint quads[] = {NV097_SET_WINDOW_CLIP_HORIZONTAL, NV097_SET_WINDOW_CLIP_VERTICAL};
-        for (uint m : quads)
-            for (uint v = 0; v < 3u; v++)
-                if ((x.vstate_base(v) + x.method_slot(m)) % 4u != 0u) { std::printf("FAIL vertex state quadruple %x\n", m); g_fail++; }
-    }
-    // 5. The vertex state's layout: a register version's block holds the
-    //    register of every versioned method at dword method / 4 from
-    //    vstate_base().  Against the layout it replaces (a range chain to a
-    //    packed block, old_index() below), for every method value of the
-    //    method space (unaligned ones included): the same methods are
-    //    versioned, a method and its aligned method share one dword, two
-    //    methods share a dword only where they did, every dword is inside
-    //    the version's block and off the current attributes' 64 dwords, and
-    //    the blocks of all MAX_VSTATE versions tile the region below the
-    //    constant pages.
-    {
-        Xform x = make();
-        auto old_index = [](uint method) -> uint {
-            const uint first = Xform::VSTATE_FIRST_METHOD, border = NV097_SET_TEXTURE_BORDER_COLOR;
-            const uint lights_end = NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS);
-            const uint back_end = NV097_BACK_LIGHT_N(NV097_SET_BACK_LIGHT, NV097_LIGHTS);
-            const uint border_end = NV097_TEX(border, NV097_TEXTURE_STAGES);
-            if (method >= first && method < NV097_SET_TRANSFORM_PROGRAM) return (method - first) / 4u;
-            if (method >= NV097_SET_LIGHT && method < lights_end) return 544u + (method - NV097_SET_LIGHT) / 4u;
-            if (method >= border && method < border_end && ((method - border) & (NV097_TEXTURE_STRIDE - 1u)) == 0u)
-                return 864u + (method - border) / NV097_TEXTURE_STRIDE;
-            if (method == NV097_SET_ZMIN_MAX_CONTROL || method == NV097_SET_SMOOTHING_CONTROL)
-                return 864u + 4u + (method - NV097_SET_ZMIN_MAX_CONTROL) / 4u;
-            if (method >= NV097_SET_BACK_LIGHT && method < back_end) return 872u + (method - NV097_SET_BACK_LIGHT) / 4u;
-            if (method >= NV097_SET_BACK_SCENE_AMBIENT_COLOR && method < NV097_SET_LOGIC_OP)
-                return 1000u + (method - NV097_SET_BACK_SCENE_AMBIENT_COLOR) / 4u;
-            if (method >= NV097_SET_SPECULAR_FOG_FACTOR && method < NV097_SET_COMBINER_COLOR_OCW)
-                return 1008u + (method - NV097_SET_SPECULAR_FOG_FACTOR) / 4u;
-            if (method >= NV097_SET_LOGIC_OP && method < NV097_SET_TWO_SIDE_LIGHT_EN) return 1016u;   // (added: SET_LOGIC_OP)
-            if (method >= NV097_SET_STIPPLE_CONTROL && method < NV097_SET_VERTEX3F)
-                return 1017u + (method - NV097_SET_STIPPLE_CONTROL) / 4u;                          // (added: stipple)
-            return 0xFFFFFFFFu;
-        };
-        const uint first = Xform::VSTATE_FIRST, n = Xform::VSTATE_REG_DWORDS, attr = Xform::VSTATE_CUR_ATTR;
-        std::vector<uint> owner(n, 0xFFFFFFFFu);   // new dword -> the old index stored there
-        uint versioned = 0, bad = 0;
-        for (uint m = 0; m < 0x10000u; m++) {
-            const uint o = old_index(m);
-            if (x.vstate_has(m) != (o != 0xFFFFFFFFu)) { bad++; continue; }
-            if (o == 0xFFFFFFFFu) continue;
-            versioned++;
-            const uint i = x.method_slot(m);
-            if (i != x.method_slot(m & ~3u) || i < first || i - first >= n || (i >= attr && i < attr + 64u)) { bad++; continue; }
-            if (owner[i - first] == 0xFFFFFFFFu) owner[i - first] = o;
-            else if (owner[i - first] != o) bad++;
-        }
-        // (and no two old indices on one new dword: as many dwords as before)
-        uint used = 0;
-        std::vector<bool> seen(1050u, false);
-        for (uint i = 0; i < n; i++) {
-            if (owner[i] == 0xFFFFFFFFu) continue;
-            used++;
-            if (seen[owner[i]]) bad++;
-            seen[owner[i]] = true;
-        }
-        if (attr < first || attr + 64u > first + n) bad++;
-        if (x.vstate_base(0u) + first != Xform::VSTATE_DW ||
-            x.vstate_base(Xform::MAX_VSTATE - 1u) + first + n != Xform::VSTATE_CONST_DW ||
-            x.vstate_base(1u) - x.vstate_base(0u) != n) bad++;
-        // (984 register dwords: 544 + 256 + 6 + 128 + 8 + 8 + 1 + 33; with the
-        // 64 of the current attributes, 1014 of the 1016 the old block had,
-        // then SET_LOGIC_OP and the stipple.)
-        if (bad || used != 984u) {
-            std::printf("FAIL vertex state layout: %u bad, %u versioned methods, %u dwords\n", bad, versioned, used);
-            g_fail++;
-        }
-        std::printf("vertex state layout: %u versioned method values on %u dwords of %u (+ 64 current attribute dwords)\n",
-                    versioned, used, n);
-    }
-    // 6. The transform classes (nv2a_xform.glsl XF_HAS_PROGRAM / XF_HAS_FIXED:
+    // 4. The transform classes (nv2a_xform.glsl XF_HAS_PROGRAM / XF_HAS_FIXED:
     //    a pipeline with one part only transforms the draws of its class).
     //    a) Over every SET_TRANSFORM_EXECUTION_MODE [2:0] and LIGHTING_ENABLE
     //       zero / non-zero: the class is (program ? 1 : 0) | (!program ||
@@ -334,8 +207,7 @@ int main() {
     //       the same screen position, point size and outputs, bit for bit.
     {
         Xform x = make();
-        const uint lit_dw = x.vstate_base(0u) + NV097_SET_LIGHTING_ENABLE_SLOT;
-        if (!x.vstate_has(NV097_SET_LIGHTING_ENABLE)) { std::printf("FAIL LIGHTING_ENABLE not versioned\n"); g_fail++; }
+        const uint lit_dw = x.vstate_base(0u) + NV097_SET_LIGHTING_ENABLE_VS;
         g_state[ext + Xform::EXT_VSTATE] = 0u;
         uint decisions = 0, bad = 0;
         const uint lits[] = {0u, 1u, 0x80000000u};
@@ -367,7 +239,7 @@ int main() {
                         const uint e = Xform::DRAW_EXT_DW + draw * Xform::DRAW_EXT_DWORDS;
                         g_state[e + Xform::EXT_TRANSFORM_MODE] = mode;
                         g_state[e + Xform::EXT_VSTATE] = version | 0x30000u;   // (constants version 3)
-                        const uint dw = x.vstate_base(version & 255u) + NV097_SET_LIGHTING_ENABLE_SLOT;
+                        const uint dw = x.vstate_base(version & 255u) + NV097_SET_LIGHTING_ENABLE_VS;
                         g_state[dw] = lit;
                         const uint want = version >= Xform::MAX_VSTATE && mode == 2u ? 3u : x.xf_draw_class(draw);
                         if (nv2a_xf_class(g_state.data(), draw) != want) bad++;
@@ -388,7 +260,7 @@ int main() {
             if (k == 3u) return uintBitsToFloat(0x00000001u);
             return (float(next() % 20001u) - 10000.0f) / 512.0f;
         };
-        const uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_SLOT;
+        const uint m = x.vstate_base(0u) + NV097_SET_COMPOSITE_MATRIX_VS;
         for (uint n = 0; n < 4000u; n++) {
             vec4 v[5];
             for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
@@ -397,10 +269,10 @@ int main() {
             g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);
             g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
             g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
-            g_state[x.vstate_base(0u) + NV097_SET_SPECULAR_ENABLE_SLOT] = (n >> 2) & 1u;
-            g_state[x.vstate_base(0u) + NV097_SET_LIGHT_CONTROL_SLOT] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
-            g_state[x.vstate_base(0u) + NV097_SET_POINT_PARAMS_ENABLE_SLOT] = (n >> 5) & 1u;
-            g_state[x.vstate_base(0u) + NV097_SET_POINT_SIZE_SLOT] = next() & 0x1FFu;
+            g_state[x.vstate_base(0u) + NV097_SET_SPECULAR_ENABLE_VS] = (n >> 2) & 1u;
+            g_state[x.vstate_base(0u) + NV097_SET_LIGHT_CONTROL_VS] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;
+            g_state[x.vstate_base(0u) + NV097_SET_POINT_PARAMS_ENABLE_VS] = (n >> 5) & 1u;
+            g_state[x.vstate_base(0u) + NV097_SET_POINT_SIZE_VS] = next() & 0x1FFu;
             for (uint i = 0; i < 16u; i++) setf(m + i, rf());
             struct Out { vec4 screen; float psize; vec4 o[16]; } out[2];
             for (uint k = 0; k < 2u; k++) {
@@ -424,7 +296,7 @@ int main() {
                     vertices, differ);
         g_state[lit_dw] = 0u;
     }
-    // 7. The vertex fetch decodes, words read on the console (Emusyne hardware
+    // 5. The vertex fetch decodes, words read on the console (Emusyne hardware
     //    research, raddad772: fetch; the F size 7 floats are this test's).
     {
         Xform x = make();
@@ -486,10 +358,7 @@ int main() {
     {
         Xform x = make();
         x.select_vstate(0u);
-        auto put = [&](uint m, uint v) {
-            if (x.vstate_has(m)) g_state[x.g_vstate_regs + x.method_slot(m)] = v;
-            else g_state[Xform::PGRAPH_DW + x.method_slot(m)] = v;
-        };
+        auto put = [&](uint vs, uint v) { g_state[x.g_vstate_regs + vs] = v; };   // (a register's NAME_VS)
         struct Case { uint mode; float d, scale; uint want; };
         const uint E = NV097_SET_FOG_MODE_V_EXP, E2 = NV097_SET_FOG_MODE_V_EXP2, L = NV097_SET_FOG_MODE_V_LINEAR;
         const uint EA = NV097_SET_FOG_MODE_V_EXP_ABS, E2A = NV097_SET_FOG_MODE_V_EXP2_ABS;
@@ -507,9 +376,9 @@ int main() {
             {E2, 0.5f, f, 254}, {E2, -0.5f, f, 254}, {E2, 1.5f, f, 252}, {L, 0.5f, f, 125}, {L, -0.5f, f, 129},
         };
         for (const Case& t : fog) {
-            put(NV097_SET_FOG_MODE, t.mode);
-            put(NV097_SET_FOG_PARAMS, floatBitsToUint(1.5f));
-            put(NV097_SET_FOG_PARAMS_SCALE, floatBitsToUint(t.scale));
+            put(NV097_SET_FOG_MODE_VS, t.mode);
+            put(NV097_SET_FOG_PARAMS_VS, floatBitsToUint(1.5f));
+            put(NV097_SET_FOG_PARAMS_SCALE_VS, floatBitsToUint(t.scale));
             const uint got = x.fog_factor8(t.d * t.scale);
             if (got != t.want) { std::printf("FAIL fog mode %X d %g: %u, want %u\n", t.mode, static_cast<double>(t.d), got, t.want); g_fail++; }
         }
@@ -675,6 +544,7 @@ int main() {
         for (uint v = 0; v < 8u; v++)
             for (uint c = 0; c < 4u; c++) ramf(0x2000u + v * 16u + c * 4u, float(v * 4u + c) + 0.5f);
         for (uint s = 0; s < 6u; s++) g_state[Xform::SCRATCH_DW + first + s] = ix[s];
+        x.select_vstate(0u);   // (the attributes without an array read the version's)
         uint bad = 0;
         for (uint s = 0; s < 6u; s++) {
             x.g_fetch_by_index = false;
