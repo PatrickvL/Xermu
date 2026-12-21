@@ -336,10 +336,12 @@ uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
 #ifndef NV2A_WRITABLE
 // Draw shaders: the vertex state version of the draw being shaded.
 uint g_vstate_regs, g_vstate_consts;
-void select_vstate(uint draw) {
-    uint v = dext(draw, EXT_VSTATE);
+void select_vstate_versions(uint v) {   // (a draw's EXT_VSTATE)
     g_vstate_regs = vstate_base(v & 0xFFFFu);
     g_vstate_consts = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;   // (its page table)
+}
+void select_vstate(uint draw) {
+    select_vstate_versions(dext(draw, EXT_VSTATE));
     g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
 }
 uint vs_read(uint method) {

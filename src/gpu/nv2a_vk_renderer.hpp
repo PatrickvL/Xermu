@@ -397,48 +397,6 @@ struct GpuDrawCommand {
     uint32_t first_instance;     // = draw index, for the per-draw snapshot
 };
 
-// ============================= Per-Draw State Snapshot =====================
-// Captured by the parser at each draw.  Read by the vertex/fragment shaders.
-
-struct alignas(16) DrawStateSnapshot {
-    uint32_t surface_format;          // 0
-    uint32_t surface_pitch;
-    uint32_t color_offset;
-    uint32_t zeta_offset;
-    float    viewport_offset[4];      // 4
-    float    viewport_scale[4];       // 8
-    uint32_t blend_enable;            // 12
-    uint32_t blend_sfactor;
-    uint32_t blend_dfactor;
-    uint32_t blend_equation;
-    uint32_t depth_test_enable;
-    uint32_t depth_func;
-    uint32_t depth_mask;
-    uint32_t color_mask;
-    uint32_t combiner_control;        // 20
-    uint32_t combiner_color_icw[8];   // 21
-    uint32_t combiner_color_ocw[8];   // 29
-    uint32_t combiner_alpha_icw[8];   // 37
-    uint32_t combiner_alpha_ocw[8];   // 45
-    uint32_t tex_offset[4];           // 53
-    uint32_t tex_format[4];           // 57
-    uint32_t tex_control0[4];         // 61
-    uint32_t tex_filter[4];           // 65
-    uint32_t tex_image_rect[4];       // 69
-    uint32_t vertex_attr_format[16];  // 73
-    uint32_t stream_vertex_count;     // 89 vertices in the NV2A primitive stream
-    uint32_t primitive_mode;          // 90 BEGIN_END
-    uint32_t combiner_factor0[8];     // 91
-    uint32_t combiner_factor1[8];     // 99
-    uint32_t fog_color;               // 107
-    uint32_t combiner_spec_fog_cw0;   // 108
-    uint32_t combiner_spec_fog_cw1;   // 109
-    uint32_t vertex_attr_offset[16];  // 110
-    uint32_t draw_kind;               // 126 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
-    uint32_t first;                   // 127 first vertex / index or data address
-};
-static_assert(sizeof(DrawStateSnapshot) == 512, "mirrored in the shaders (128 dwords)");
-
 // ============================= Renderer ====================================
 
 struct Nv2aVkRenderer {

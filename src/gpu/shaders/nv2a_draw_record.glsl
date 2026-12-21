@@ -4,12 +4,12 @@
 // dword offsets.  One list for the shaders (through nv2a_common.glsl) and
 // the C++ code (nv2a_draw_record.hpp): only CONST uint lines.
 // ---------------------------------------------------------------------------
-// Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
+// Per-draw snapshot fields, dword offsets.
 CONST uint DRAW_STATE_DWORDS  = 128;
 CONST uint DS_SURFACE_FORMAT  = 0;
-CONST uint DS_SURFACE_PITCH   = 1;
-CONST uint DS_COLOR_OFFSET    = 2;
-CONST uint DS_ZETA_OFFSET     = 3;
+CONST uint DS_PRIMITIVE       = 1;    // (emit_draw(); with the format one 4-word read)
+CONST uint DS_STIPPLE_CONTROL = 2;    // SET_STIPPLE_CONTROL
+CONST uint DS_ZMIN_MAX_CONTROL= 3;    // SET_ZMIN_MAX_CONTROL
 CONST uint DS_VIEWPORT_OFFSET = 4;    // [4] SET_VIEWPORT_OFFSET
 CONST uint DS_VIEWPORT_SCALE  = 8;    // [4] SET_VIEWPORT_SCALE
 CONST uint DS_BLEND_ENABLE    = 12;   // SET_BLEND_ENABLE, then (one 4-word read):
@@ -32,7 +32,6 @@ CONST uint DS_TEX_FILTER      = 65;
 CONST uint DS_TEX_IMAGE_RECT  = 69;
 CONST uint DS_ATTR_FORMAT     = 73;
 CONST uint DS_STREAM_COUNT    = 89;
-CONST uint DS_PRIMITIVE       = 90;
 CONST uint DS_FACTOR0         = 91;
 CONST uint DS_FACTOR1         = 99;
 CONST uint DS_FOG_COLOR       = 107;
@@ -47,20 +46,22 @@ CONST uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline:
 CONST uint DRAW_EXT_DWORDS    = 80;
 CONST uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
                                       // constants [31:16]
+CONST uint EXT_SHADER_STAGES  = 1;    // SET_SHADER_STAGE_PROGRAM
+CONST uint EXT_CULL_ENABLE    = 2;    // SET_CULL_FACE_ENABLE
+CONST uint EXT_POLYGON_MODE   = 3;    // SET_FRONT_POLYGON_MODE
 CONST uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
 CONST uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
-CONST uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
-CONST uint EXT_TRANSFORM_MODE = 13;   // SET_TRANSFORM_EXECUTION_MODE
-CONST uint EXT_PROGRAM_START  = 14;   // SET_TRANSFORM_PROGRAM_START
-// Raster operation state (raw method values).
-CONST uint EXT_ALPHA_TEST     = 15;   // SET_ALPHA_TEST_ENABLE
-CONST uint EXT_ALPHA_FUNC     = 16;   // SET_ALPHA_FUNC
-CONST uint EXT_ALPHA_REF      = 17;   // SET_ALPHA_REF
-CONST uint EXT_STENCIL_TEST   = 18;   // SET_STENCIL_TEST_ENABLE
+// Raster operation state (raw method values).  The tests' enables and the
+// alpha function are one 4-word read.
+CONST uint EXT_ALPHA_TEST     = 12;   // SET_ALPHA_TEST_ENABLE
+CONST uint EXT_ALPHA_FUNC     = 13;   // SET_ALPHA_FUNC
+CONST uint EXT_ALPHA_REF      = 14;   // SET_ALPHA_REF
+CONST uint EXT_STENCIL_TEST   = 15;   // SET_STENCIL_TEST_ENABLE
+CONST uint EXT_TRANSFORM_MODE = 16;   // SET_TRANSFORM_EXECUTION_MODE
+CONST uint EXT_PROGRAM_START  = 17;   // SET_TRANSFORM_PROGRAM_START
 CONST uint EXT_STENCIL_MASK   = 19;   // SET_STENCIL_MASK (write mask)
 CONST uint EXT_STENCIL_FUNC   = 20;   // SET_STENCIL_FUNC .. _OP_ZPASS (6)
 CONST uint EXT_BLEND_COLOR    = 26;   // SET_BLEND_COLOR
-CONST uint EXT_CULL_ENABLE    = 27;   // SET_CULL_FACE_ENABLE
 CONST uint EXT_CULL_FACE      = 28;   // SET_CULL_FACE
 CONST uint EXT_FRONT_FACE     = 29;   // SET_FRONT_FACE
 CONST uint EXT_CONTROL0       = 30;   // SET_CONTROL0

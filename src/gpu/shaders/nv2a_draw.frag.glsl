@@ -81,6 +81,11 @@ layout(push_constant) uniform PushConstants {
 };
 
 uint g_draw;
+// The draw's records' first four dwords, each one read: the snapshot's
+// (SURFACE_FORMAT, PRIMITIVE, STIPPLE_CONTROL, ZMIN_MAX_CONTROL) and the
+// extension record's (VSTATE, SHADER_STAGES, CULL_ENABLE, POLYGON_MODE);
+// indexed by the fields.
+uvec4 g_d0, g_e0;
 // Words n .. n + 3 after a method the vertex state holds (vs_reg()), where
 // they are such a quadruple.
 uvec4 vs_reg4(uint method, uint n) { return gpu4.v[(g_vstate_regs + vstate_index(method) + n) >> 2]; }
@@ -1048,7 +1053,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
 }
 
 void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
-    uint modes = dext(g_draw, EXT_SHADER_STAGES);
+    uint modes = g_e0[EXT_SHADER_STAGES];
     uint dotmaps = dext(g_draw, EXT_DOT_MAPPING);
     uint inputs = dext(g_draw, EXT_STAGE_INPUT);
     float dots[4] = float[4](0.0, 0.0, 0.0, 0.0);
@@ -1492,7 +1497,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
                          NV_TEST(mask, NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE));
         if (any(wm)) {
             vec4 dst = imageLoad(rt, p);
-            uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
+            uint sfmt = g_d0[DS_SURFACE_FORMAT] & 0xFu;
             bool no_alpha = surface_drawn_flag(sfmt);
             bool a7 = sfmt == 6u || sfmt == 7u;
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
@@ -1532,7 +1537,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
 // control flow (derivatives).
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
-    uint pmode = front ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : vs_read(NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
+    uint pmode = front ? g_e0[EXT_POLYGON_MODE] : vs_read(NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
     uint en = pmode == NV097_SET_FRONT_POLYGON_MODE_V_POINT ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == NV097_SET_FRONT_POLYGON_MODE_V_LINE ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
     bool wbuf = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE);
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
@@ -1556,9 +1561,9 @@ bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
-    uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
+    uint zmm = g_d0[DS_ZMIN_MAX_CONTROL];
     if (z >= zmin && z <= zmax) return true;
-    if (!NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) && !NV_IS(ds(g_draw, DS_SURFACE_FORMAT), NV097_SET_SURFACE_FORMAT_COLOR, LE_B8)) return false;   // ZCLAMP_EN CULL, not B8
+    if (!NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) && !NV_IS(g_d0[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR, LE_B8)) return false;   // ZCLAMP_EN CULL, not B8
     g_zclamped = true;
     g_zclamp_value = clamp(z, zmin, zmax);
     return true;
@@ -1572,8 +1577,8 @@ bool depth_range_test(uint control0) {
 // rows of a 64 x 64 quad under a random pattern, and eight lines.)  The
 // pixel: sp in surface samples, as window_clip_pass().
 bool stipple_pass(uvec2 sp) {
-    if (vs_read(NV097_SET_STIPPLE_CONTROL) == 0u) return true;
-    uvec2 q = sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u);
+    if (g_d0[DS_STIPPLE_CONTROL] == 0u) return true;
+    uvec2 q = sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u);
     uint w = vs_read(NV097_SET_STIPPLE_PATTERN + (31u - (q.y & 31u)) * 4u);
     return ((w >> ((q.x & 24u) | (7u - (q.x & 7u)))) & 1u) != 0u;
 }
@@ -1587,7 +1592,7 @@ bool stipple_pass(uvec2 sp) {
 // (sp: the pixel in surface samples, main(); the multisample factors are 1
 // or 2, a shift.)
 bool window_clip_pass(uvec2 sp) {
-    uvec2 q = sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u);
+    uvec2 q = sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u);
     bool inside = false;
     // (Four rectangles a read: each axis' eight registers are two quadruples.)
     for (uint j = 0u; j < 8u; j += 4u) {
@@ -1646,7 +1651,7 @@ uint poly_smooth_count(ivec2 pc) {
 void smoothing_control(uvec2 sp, inout vec4 color, inout bool live) {
     uint smc = vs_read(NV097_SET_SMOOTHING_CONTROL);
     if (smc == 0u) return;
-    uvec2 aaf = aa_factor(ds(g_draw, DS_SURFACE_FORMAT));
+    uvec2 aaf = aa_factor(g_d0[DS_SURFACE_FORMAT]);
     uvec2 px = sp >> (aaf - 1u), sub = sp & (aaf - 1u);   // (factors 1 or 2)
     uint sbit = sub.x + sub.y * 2u;
     uint bp = (px.x & 1u) + (px.y & 1u) * 2u;
@@ -1712,8 +1717,8 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
 // Whether the primitive is a point sprite: a point, or a polygon in POINT
 // fill mode, with SET_POINT_SMOOTH_ENABLE.
 bool point_sprite() {
-    uint prim = ds(g_draw, DS_PRIMITIVE);
-    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+    uint prim = g_d0[DS_PRIMITIVE];
+    uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     return (prim == 1u || fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
 }
 
@@ -1721,7 +1726,9 @@ void main() {
     tk_setup();
     g_draw = v_draw_idx;
     g_rk = SC_RASTER;
-    select_vstate(g_draw);
+    g_d0 = ds4(DS_SURFACE_FORMAT);
+    g_e0 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS) >> 2];
+    select_vstate_versions(g_e0[EXT_VSTATE]);
     uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);
     uint stages = clamp(NV_GET(control, NV097_SET_COMBINER_CONTROL_ITERATION_COUNT), 1u, 8u);
     bool factor0_per_stage = NV_TEST(control, NV097_SET_COMBINER_CONTROL_FACTOR0);
@@ -1752,14 +1759,14 @@ void main() {
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
-    if (ds(g_draw, DS_PRIMITIVE) <= 4u) front_facing = true;   // points and lines
+    if (g_d0[DS_PRIMITIVE] <= 4u) front_facing = true;   // points and lines
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     regs[4] = q8c(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8c(back_colors ? v_bcolor1 : v_color1);
-    uint prim = ds(g_draw, DS_PRIMITIVE);
+    uint prim = g_d0[DS_PRIMITIVE];
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
-    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+    uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
     for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
@@ -1827,7 +1834,7 @@ void main() {
     bool uncovered = false;
     if (rk(RK_LINE_SMOOTH) && v_lsmooth.y > 0.0) {
         float rs = float(max(scale, 1u));
-        vec2 aaf = vec2(aa_factor(ds(g_draw, DS_SURFACE_FORMAT)));
+        vec2 aaf = vec2(aa_factor(g_d0[DS_SURFACE_FORMAT]));
         vec2 s = gl_FragCoord.xy / rs;                     // (in samples)
         vec2 pc = (floor(s / aaf) + 0.5) * aaf;           // its pixel's centre
         float d = v_lsmooth.x + dot(lgrad, (pc - s) * rs);
@@ -1846,7 +1853,7 @@ void main() {
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(x + EXT_CULL_FACE) >> 2];
     bool live = !g_clip_kill && !uncovered && !(v_wneg > 0.0);
-    if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
+    if (g_e0[EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
         // area sign accounts for y pointing down); NV2A FRONT_FACE CW =
@@ -1857,9 +1864,9 @@ void main() {
         if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
     }
     bool alpha_live = live;   // (OPT_COST)
-    if (rk(RK_ALPHA_TEST) && gpu.data[x + EXT_ALPHA_TEST] != 0u &&
-        !compare(gpu.data[x + EXT_ALPHA_FUNC], uint(round(color.a * 255.0)),
-                 gpu.data[x + EXT_ALPHA_REF] & 0xFFu))
+    // (The extension record's dwords 12-15: ALPHA_TEST, ALPHA_FUNC, ALPHA_REF, STENCIL_TEST.)
+    uvec4 e12 = rk(RK_ALPHA_TEST) || rk(RK_STENCIL) ? gpu4.v[(x + EXT_ALPHA_TEST) >> 2] : uvec4(0u);
+    if (rk(RK_ALPHA_TEST) && e12.x != 0u && !compare(e12.y, uint(round(color.a * 255.0)), e12.z & 0xFFu))
         live = false;
 
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -1875,7 +1882,7 @@ void main() {
     if (rk(RK_POLY_SMOOTH) && v_psc.z > 0.0) {
         // In pixels: every sample of an anti-aliased surface's pixel alike
         // (Smoothing_control MultisampleEdges NoMS, NoMS PS rows).
-        ivec2 pc = ivec2(sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u));
+        ivec2 pc = ivec2(sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u));
         if (v_psc.w == 0.0) {
             uint cnt = poly_smooth_count(pc);
             // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
@@ -1890,14 +1897,14 @@ void main() {
     // (The snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK.)
     uvec4 d16 = ds4(DS_DEPTH_TEST);
     bool depth_test = rk(RK_DEPTH_TEST) && d16.x != 0u && zkind != 0u;
-    bool stencil_test = rk(RK_STENCIL) && gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
+    bool stencil_test = rk(RK_STENCIL) && e12.w != 0u && zkind == 2u;
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
     if (!depth_range_test(control0)) live = false;
 
     // Its surface row is drawn (the store pass writes back only those).
     if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
     uint z = depth_test ? test_depth(zkind, control0) : 0u;
-    uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
+    uint sfmt = g_d0[DS_SURFACE_FORMAT] & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
     vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, DS_BLEND_ENABLE) == 0u ? color
               : blend_source(color, sfmt);

@@ -1556,7 +1556,7 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     if (have_lean && (opt_lean == 2 || draw_full_state[f].load(std::memory_order_acquire) != 1)) {
         const auto* base = read_state();
         if (!vxf) xf_class = nv2a_xf_class(reinterpret_cast<const uint32_t*>(base), draw);
-        const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
+        const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
         const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
         lean_ok = true;
         for (unsigned t = 0; t < 4 && lean_ok; ++t) lean_ok = nv2a_tex_lean_ok(nv2a_tex_stage_key(ds, ext, t));
@@ -1567,7 +1567,7 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
 VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     if (!fs_on) return uber_pipeline_for(draw, vxf);
     const auto* base = read_state();
-    const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
+    const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     const uint32_t host_mask = texcache.host_images ? texcache.host_mask(draw) : 0u;
     // (The draw's vertex state version's registers, as the shaders' vs_read().)
@@ -2318,7 +2318,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     if (!draw_lean_pipeline[1] && draw_full_state[1].load(std::memory_order_acquire) == 2) return false;
     const auto* base = read_state();
     const auto* cmds = reinterpret_cast<const GpuDrawCommand*>(base + GpuBufferLayout::DRAW_CMD_OFFSET);
-    const auto* snaps = reinterpret_cast<const DrawStateSnapshot*>(base + GpuBufferLayout::DRAW_STATE_OFFSET);
+    const auto* snaps = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET);   // (the draws' records)
     const uint32_t end = range.first + range.count;
     // A long draw is drawn in several parts: its stream vertices are
     // transformed in its first part only, and the later parts read the same
@@ -2349,11 +2349,12 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
         d = {};
         if (!cmds[i].instance_count) continue;
         const uint32_t draw = cmds[i].first_instance;
-        d.count = snaps[draw].stream_vertex_count;
+        const uint32_t* ds = snaps + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
+        d.count = ds[nv2a_rec::DS_STREAM_COUNT];
         xf_stats.stream_vertices += d.count;
         uint32_t lo, hi;
-        if (snaps[draw].draw_kind == 1u && (carry[draw] >> 16) == 0u &&
-            Nv2aVertexArena::vertex_range(state, reinterpret_cast<const uint32_t*>(&snaps[draw]), lo, hi) &&
+        if (ds[nv2a_rec::DS_DRAW_KIND] == 1u && (carry[draw] >> 16) == 0u &&
+            Nv2aVertexArena::vertex_range(state, ds, lo, hi) &&
             uint64_t(hi - lo + 1u) * 8u <= uint64_t(d.count) * 7u)
             d = { hi - lo + 1u, lo, true };
         xf_stats.vertices += d.count;
