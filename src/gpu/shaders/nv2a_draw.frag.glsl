@@ -81,6 +81,9 @@ layout(push_constant) uniform PushConstants {
 };
 
 uint g_draw;
+// Words n .. n + 3 after a method the vertex state holds (vs_reg()), where
+// they are such a quadruple.
+uvec4 vs_reg4(uint method, uint n) { return gpu4.v[(g_vstate_regs + vstate_index(method) + n) >> 2]; }
 uvec4 ds4(uint field) { return gpu4.v[(DRAW_STATE_DW + g_draw * DRAW_STATE_DWORDS + field) >> 2]; }
 
 // Specialization constant 0 (Nv2aFsKey::RASTER, nv2a_fs_key.hpp
@@ -1586,12 +1589,16 @@ bool stipple_pass(uvec2 sp) {
 bool window_clip_pass(uvec2 sp) {
     uvec2 q = sp >> (aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) - 1u);
     bool inside = false;
-    for (uint i = 0u; i < 8u; i++) {
-        uint h = vs_reg(NV097_SET_WINDOW_CLIP_HORIZONTAL, i), v = vs_reg(NV097_SET_WINDOW_CLIP_VERTICAL, i);
-        // (both axes at once: VERTICAL's YMIN / YMAX are HORIZONTAL's XMIN / XMAX bits)
-        uvec2 a = NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN);
-        uvec2 b = NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
-        inside = inside || all(greaterThanEqual(q, min(a, b))) && all(lessThanEqual(q, max(a, b)));
+    // (Four rectangles a read: each axis' eight registers are two quadruples.)
+    for (uint j = 0u; j < 8u; j += 4u) {
+        uvec4 h4 = vs_reg4(NV097_SET_WINDOW_CLIP_HORIZONTAL, j), v4 = vs_reg4(NV097_SET_WINDOW_CLIP_VERTICAL, j);
+        for (uint i = 0u; i < 4u; i++) {
+            uvec2 hv = uvec2(h4[i], v4[i]);
+            // (both axes at once: VERTICAL's YMIN / YMAX are HORIZONTAL's XMIN / XMAX bits)
+            uvec2 a = NV_GET(hv, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN);
+            uvec2 b = NV_GET(hv, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
+            inside = inside || all(greaterThanEqual(q, min(a, b))) && all(lessThanEqual(q, max(a, b)));
+        }
     }
     return NV_TEST(vs_read(NV097_SET_WINDOW_CLIP_TYPE), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE) ? !inside : inside;
 }

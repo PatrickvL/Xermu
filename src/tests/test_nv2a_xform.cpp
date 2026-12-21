@@ -243,6 +243,12 @@ int main() {
             }
             if (!ok) { std::printf("FAIL vertex state run %s\n", r.what); g_fail++; }
         }
+        // vs_reg4() (fragment shader): a run read four words at a time starts
+        // at a quadruple of the state buffer, in every version.
+        const uint quads[] = {NV097_SET_WINDOW_CLIP_HORIZONTAL, NV097_SET_WINDOW_CLIP_VERTICAL};
+        for (uint m : quads)
+            for (uint v = 0; v < 3u; v++)
+                if ((x.vstate_base(v) + x.vstate_index(m)) % 4u != 0u) { std::printf("FAIL vertex state quadruple %x\n", m); g_fail++; }
     }
     // 5. The vertex state's layout: a register version's block holds the
     //    register of every versioned method at dword method / 4 from
