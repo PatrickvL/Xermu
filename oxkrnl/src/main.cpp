@@ -33,11 +33,13 @@ const XkBootInfo* g_boot_info;   // the loader's, or the quick reboot's
 
 void fill_hardware_info() {
     // GPU revision: NV2A PMC_BOOT_0's low byte; MCP revision: the LPC
-    // bridge's PCI revision ID; flags from it and the PEXTDEV straps.
+    // bridge's PCI revision ID; flags from it, the flash's BIOS version byte,
+    // a GPIO port and the PEXTDEV straps.
     XboxHardwareInfo.GpuRevision = (UCHAR)*reinterpret_cast<volatile ULONG*>(0xFD000000u);
     XboxHardwareInfo.McpRevision = (UCHAR)xk_pci_read32(0, 1, 0, 8);
-    XboxHardwareInfo.Flags = xboxkrnl::hardware_flags(XboxHardwareInfo.McpRevision,
-                                                      *reinterpret_cast<volatile ULONG*>(0xFD101000u));
+    XboxHardwareInfo.Flags = xboxkrnl::hardware_flags(
+        XboxKrnlVersion.Build, *reinterpret_cast<volatile UCHAR*>(0xFFF00000u + xboxkrnl::BIOS_VERSION_OFFSET),
+        inb(xboxkrnl::GPIO_CE_PORT), XboxHardwareInfo.McpRevision, *reinterpret_cast<volatile ULONG*>(0xFD101000u));
 }
 
 void wait_for_ticks(ULONG ticks) {
