@@ -19,6 +19,13 @@
 // slots.  So the slot a batch's raster passes read holds exactly what one
 // state buffer would hold after that batch's parse (test_nv2a_state_slots).
 //
+// Batch-local areas (set_local()): what a dispatch writes there only its
+// own batch's raster passes read (the draws' commands and records, the
+// vertex state versions, the texture records: each dispatch starts them
+// anew), so wrote() leaves their blocks out and no other slot copies them.
+// The areas a primitive left open keeps across dispatches (the immediate
+// and scratch vertices) are not such areas.
+//
 // The dwords others write between dispatches (the renderer's CPU -> GPU
 // control fields, the GPU's zpass count: Nv2aCpuPusher::refresh) follow the
 // slot switch by copy_ranges() from the previous slot.  Vulkan-free.
@@ -40,6 +47,7 @@ struct Nv2aStateSlots {
     uint32_t words = 0;      // bitmap words per slot
     uint32_t* slot[MAX] = {};
     std::vector<uint64_t> stale[MAX];
+    std::vector<uint64_t> local;   // the blocks of the batch-local areas
     uint64_t synced_bytes = 0;   // (statistics: copied by sync())
     // Statistics: sync()'s bytes by state buffer region, and its calls that
     // copied anything.  The regions' first dwords (set_regions(); ascending,
@@ -58,10 +66,18 @@ struct Nv2aStateSlots {
         n = std::clamp(count, 1u, MAX);
         dwords = state_dwords;
         words = (state_dwords + BLOCK_DWORDS * 64 - 1) / (BLOCK_DWORDS * 64);
+        local.resize(words, 0);
         for (uint32_t s = 0; s < MAX; ++s) {
             slot[s] = s < n ? ptrs[s] : nullptr;
             stale[s].assign(s < n ? words : 0, 0);
         }
+    }
+    // The batch-local areas (dwords; their whole blocks), after init().
+    void set_local(const Nv2aCpuPusher::Range* r, int count) {
+        std::fill(local.begin(), local.end(), 0);
+        for (int i = 0; i < count; ++i)
+            for (uint32_t b = (r[i].first + BLOCK_DWORDS - 1) / BLOCK_DWORDS; b < (r[i].first + r[i].count) / BLOCK_DWORDS; ++b)
+                local[b / 64] |= 1ull << (b % 64);
     }
     // Nothing stale (every slot holds the same state, e.g. after power-on).
     void clear() {
@@ -74,9 +90,12 @@ struct Nv2aStateSlots {
             if (s != except) std::fill(stale[s].begin(), stale[s].end(), ~0ull);
     }
     // A dispatch into slot `cur` wrote the blocks in `written` (to the host
-    // copy and slot `cur`): stale in the others.  Clears `written`.
+    // copy and slot `cur`): stale in the others, but for the batch-local
+    // ones.  Clears `written`.
     void wrote(uint32_t cur, std::vector<uint64_t>& written) {
         const uint32_t m = std::min<uint32_t>(words, uint32_t(written.size()));
+        const uint64_t* loc = local.data();
+        for (uint32_t i = 0; i < m; ++i) written[i] &= ~loc[i];
         for (uint32_t s = 0; s < n; ++s) {
             if (s == cur) continue;
             uint64_t* st = stale[s].data();

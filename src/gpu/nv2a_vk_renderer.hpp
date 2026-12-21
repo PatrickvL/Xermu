@@ -147,6 +147,14 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::TEXREC_OFFSET == 0x880000 &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
 // The vertex arena's map follows each slot's state (nv2a_common.glsl VARENA_*).
+// The state buffer's batch-local areas (dwords; Nv2aStateSlots::set_local):
+// the draw commands with their carry dwords and the draw records, the
+// extension records, the vertex state versions and the texture records.
+inline constexpr Nv2aCpuPusher::Range STATE_LOCAL_AREAS[] = {
+    { GpuBufferLayout::DRAW_CMD_OFFSET / 4, (GpuBufferLayout::DRAW_CMD_SIZE + GpuBufferLayout::DRAW_STATE_SIZE) / 4 },
+    { GpuBufferLayout::DRAW_EXT_OFFSET / 4, GpuBufferLayout::DRAW_EXT_SIZE / 4 },
+    { GpuBufferLayout::VSTATE_OFFSET / 4, (GpuBufferLayout::VSTATE_SIZE + GpuBufferLayout::TEXREC_SIZE) / 4 },
+};
 static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
               Nv2aVertexArena::MAP_BYTES == GpuBufferLayout::MAX_DRAWS * 17 * 4,
               "the vertex arena's layout is mirrored in the shaders");

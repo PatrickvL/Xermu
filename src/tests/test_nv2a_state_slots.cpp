@@ -8,7 +8,9 @@
 // previous slot), with the renderer's writes between dispatches and a GPU
 // zpass count emulated on both.  After every dispatch the slot the batch's
 // raster passes would read must equal the single buffer dword for dword, and
-// slot 0 must equal it at the end of each render.  No GPU.
+// slot 0 must equal it at the end of each render: but for the batch-local
+// areas, where only the dwords the batch's own dispatch wrote must (the
+// others hold a pattern here).  No GPU.
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -215,6 +217,12 @@ int main() {
     for (uint32_t s = 0; s < N; ++s) ptrs[s] = slot[s].data();
     Nv2aStateSlots sync;
     sync.init(N, STATE_DWORDS, ptrs);
+    sync.set_local(STATE_LOCAL_AREAS, int(std::size(STATE_LOCAL_AREAS)));
+    const auto is_local = [&](uint32_t dword) {
+        const uint32_t b = dword / Nv2aStateSlots::BLOCK_DWORDS;
+        return (sync.local[b / 64] >> (b % 64) & 1u) != 0u;
+    };
+    uint64_t local_unwritten = 0;
 
     Nv2aVkRenderer::power_on_state(single.data());
     for (auto& s : slot) Nv2aVkRenderer::power_on_state(s.data());
@@ -255,6 +263,11 @@ int main() {
             ctl_of(single.data())->loop_budget = 0;
             ctl_of(slot[cur].data())->loop_budget = 0;
             one.p.dispatch(single.data(), one.ram.data(), RAM_BYTES, 0);
+            // (The batch-local areas hold whatever the slot's last batch
+            // left: here a pattern no dispatch writes.)
+            // (Not before the first dispatch, which takes its slot whole.)
+            for (uint32_t i = 0; three.p.host_state() && i < STATE_DWORDS; ++i)
+                if (is_local(i)) slot[cur][i] = 0xDEADBEEFu;
             three.p.dispatch(slot[cur].data(), three.ram.data(), RAM_BYTES, 0);
             sync.wrote(cur, three.p.written);
             ++dispatches;
@@ -270,10 +283,15 @@ int main() {
                 ctl_of(st)->dirty_count = 0;
                 ctl_of(st)->zpass_count += 7 + dispatches;
             }
-            // What the batch's raster passes read: its slot, all of it.
+            // What the batch's raster passes read: its slot, but for the
+            // dwords of the batch-local areas its dispatch did not write
+            // (the pattern).
             uint32_t diff = 0, first = 0;
-            for (uint32_t i = 0; i < STATE_DWORDS; ++i)
-                if (slot[cur][i] != single[i]) { if (!diff++) first = i; }
+            for (uint32_t i = 0; i < STATE_DWORDS; ++i) {
+                if (slot[cur][i] == single[i]) continue;
+                if (is_local(i) && slot[cur][i] == 0xDEADBEEFu) { ++local_unwritten; continue; }
+                if (!diff++) first = i;
+            }
             ++compares;
             if (diff) {
                 std::printf("FAIL dispatch %u (slot %u): %u dwords differ from one state buffer, first at dword %u\n",
@@ -292,7 +310,9 @@ int main() {
         sync.sync(0, three.p.host_state());
         sync.copy_ranges(cur, 0, three.p.refresh, three.p.refresh_n);
         cur = 0;
-        if (slot[0] != single) {
+        bool same0 = true;
+        for (uint32_t i = 0; same0 && i < STATE_DWORDS; ++i) same0 = is_local(i) || slot[0][i] == single[i];
+        if (!same0) {
             std::printf("FAIL render %u: slot 0 differs from one state buffer at its end\n", render);
             ++bad;
             break;
@@ -304,7 +324,7 @@ int main() {
                 "synced %llu KB\n", dispatches, switched, compares, c->stat_draws, c->stat_batches, c->stat_clears,
                 c->dma_get, end, (unsigned long long)(sync.synced_bytes >> 10));
     // The test must have exercised the slots: many batches with draws.
-    if (!bad && (dispatches < 20 || switched < 18 || c->stat_draws < 100 || c->dma_get != end)) {
+    if (!bad && (dispatches < 20 || switched < 18 || c->stat_draws < 100 || c->dma_get != end || !local_unwritten)) {
         std::printf("FAIL the push buffer did not exercise the slots\n");
         ++bad;
     }

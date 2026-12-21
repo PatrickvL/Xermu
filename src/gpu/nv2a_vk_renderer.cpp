@@ -484,6 +484,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
     uint32_t* ptrs[MAX_STATE_SLOTS] = {};
     for (uint32_t s = 0; s < n; ++s) ptrs[s] = reinterpret_cast<uint32_t*>(slot_base(s));
     slot_sync.init(n, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);   // (nothing stale)
+    slot_sync.set_local(STATE_LOCAL_AREAS, int(std::size(STATE_LOCAL_AREAS)));
     cpu_parser.track_writes(true);
     xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u (CPU pusher chosen: the next parse overlaps the raster passes)\n", n);
     return true;
