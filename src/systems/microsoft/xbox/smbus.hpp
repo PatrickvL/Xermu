@@ -27,8 +27,9 @@ struct XboxSmbusDevices {
     Adm1032    temp;
     TvEncoder  encoder;
 
-    // Called once, before the EEPROM's first read: the machine may complete
-    // the built-in image then (a guest kernel's EEPROM key, bootstrap.hpp).
+    // Called before an EEPROM read while set, and cleared first: the machine
+    // may complete the built-in image then (a guest kernel's EEPROM key,
+    // bootstrap.hpp), or set it again to wait for a later read.
     void (*eeprom_before_read)(void* user) = nullptr;
     void*  eeprom_user = nullptr;
 

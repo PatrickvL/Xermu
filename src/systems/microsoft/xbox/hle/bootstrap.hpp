@@ -1424,7 +1424,10 @@ inline void lle_eeprom_before_read(void* user) {
     // The export's address, based at the image's PA.
     const uint32_t pa = ram > KERNEL_PA + 0x1000 ? pe::resolve_export_by_ordinal(exec.phys, KERNEL_PA, ORD_EEPROM_KEY) : 0;
     if (pa < KERNEL_PA || pa > ram - XboxEeprom::KEY_SIZE) {
-        xlog::print(xlog::Level::info, "[boot] EEPROM left unencrypted: no kernel EEPROM key export found\n");
+        // Not loaded yet: a 2BL reads the EEPROM itself (the 1.1-era ones
+        // do). Stays armed for the kernel's first read.
+        xlog::print(xlog::Level::debug, "[boot] EEPROM read before the kernel's EEPROM key export is in RAM\n");
+        sys.hw->smbus.eeprom_before_read = lle_eeprom_before_read;
         return;
     }
     XboxEeprom::encrypt_security(sys.hw->smbus.eeprom.data, exec.phys + pa);

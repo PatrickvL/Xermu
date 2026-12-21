@@ -5,7 +5,8 @@
 // a jump at address 0 and end; the ROM-hide exit runs it; the code at flash
 // offset 0x1000 writes RAM and halts.  With XERMU_TEST_CROMWELL set to a
 // Cromwell image, its X-codes must run to the end and execution must reach
-// Cromwell's main program in RAM (0x03A00000).
+// Cromwell's main program in RAM (0x03A00000). The EEPROM key hook waits
+// for the kernel image before encrypting the EEPROM's security section.
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/mcpx_boot.hpp"
 
@@ -156,6 +157,52 @@ void open_bios_boot() {
     CHECK(sys.exec->ctx.halted);
 }
 
+// The EEPROM key hook (bootstrap.hpp lle_eeprom_before_read): EEPROM reads
+// before the kernel image is in RAM (a 2BL's) leave the built-in image as it
+// is and keep the hook armed; the first read after a kernel exporting its
+// EEPROM key (ordinal 321) is at PA 0x10000 encrypts the security section
+// with that key. The image here is a minimal made-up PE; the key is arbitrary.
+void eeprom_key_hook() {
+    const std::string path = write_temp(open_bios_image(), "test_mcpx_boot_bios2.bin");
+    XboxSystem sys;
+    BootConfig cfg;
+    cfg.bios_path = path;
+    const bool ok = boot_lle(sys, cfg, [](const char*) {});
+    remove(path.c_str());
+    CHECK(ok);
+    if (!ok) return;
+    auto& smb = sys.hw->smbus;
+    auto read = [&](uint8_t cmd) {
+        uint8_t lo = 0, hi = 0;
+        SmbusCycle c{XboxSmbusDevices::DEV_EEPROM, chip::mcpx_smbus::GE_RW_BYTE, cmd, true, lo, hi, nullptr};
+        smb.transact(c);
+        return lo;
+    };
+    uint8_t plain[XboxEeprom::SIZE];
+    memcpy(plain, smb.eeprom.data, sizeof plain);
+    CHECK(smb.eeprom_before_read != nullptr);
+    for (int i = 0; i < 3; ++i) read(uint8_t(i));
+    CHECK(smb.eeprom_before_read != nullptr && memcmp(smb.eeprom.data, plain, sizeof plain) == 0);
+
+    static const uint8_t KEY[16] = {0x0F, 0x1E, 0x2D, 0x3C, 0x4B, 0x5A, 0x69, 0x78,
+                                    0x87, 0x96, 0xA5, 0xB4, 0xC3, 0xD2, 0xE1, 0xF0};
+    uint8_t* img = sys.exec->phys + 0x10000;
+    auto put32 = [&](uint32_t off, uint32_t v) { memcpy(img + off, &v, 4); };
+    img[0] = 'M'; img[1] = 'Z'; put32(0x3C, 0x80);        // DOS header -> PE header
+    put32(0x80, 0x00004550);                              // "PE\0\0"
+    const uint32_t opt = 0x80 + 4 + 20;                   // after the COFF header
+    put32(opt + 0x5C, 16);                                // data directories
+    put32(opt + 0x60, 0x200); put32(opt + 0x64, 0x28);    // the export directory
+    put32(0x200 + 0x10, 321); put32(0x200 + 0x14, 1);     // ordinal base, one function
+    put32(0x200 + 0x1C, 0x240); put32(0x240, 0x300);      // its address table -> the key
+    memcpy(img + 0x300, KEY, 16);
+    read(0);
+    uint8_t expect[XboxEeprom::SIZE];
+    memcpy(expect, plain, sizeof expect);
+    XboxEeprom::encrypt_security(expect, KEY);
+    CHECK(smb.eeprom_before_read == nullptr && memcmp(smb.eeprom.data, expect, sizeof expect) == 0);
+}
+
 // Optional: a Cromwell image from XERMU_TEST_CROMWELL.
 int cromwell() {
     const char* path = getenv("XERMU_TEST_CROMWELL");
@@ -182,6 +229,7 @@ int cromwell() {
 int main() {
     opcodes();
     open_bios_boot();
+    eeprom_key_hook();
     cromwell();
     printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
