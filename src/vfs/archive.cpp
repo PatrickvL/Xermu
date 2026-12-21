@@ -316,6 +316,11 @@ struct Slot {
     // Guarded by the extractor's mutex:
     uint64_t done = 0;                 // bytes decoded and flushed
     bool complete = false, failed = false;
+    // Only the first HEAD_BYTES are kept (decoded in passing, the whole
+    // does not fit the cache); a read past them clears it, which asks for
+    // the whole member.
+    bool head = false;
+    bool pending() const { return !complete && !failed && !head; }
     std::string err;
     // The read handle.
     std::mutex io;
@@ -324,6 +329,8 @@ struct Slot {
 
     ~Slot() {
         if (rd) std::fclose(rd);
+        std::error_code ec;
+        if (!complete) fs::remove(part, ec);   // a kept head
         std::lock_guard<std::mutex> lock(g_cache_m);
         g_in_use.erase(key);
     }
@@ -333,9 +340,10 @@ struct Slot {
 // cache, in archive order (one pass serves them all, as solid archives
 // need).  Members in the folders of the members asked for are decoded too
 // when passed, those of 64 MiB or less always, larger ones when they fit in
-// the cache (prefetch_fits), so a game folder's files come from a single
-// pass (a larger one read out of order no longer starts the pass over), and
-// the rest of a large archive is left alone.
+// the cache (prefetch_fits), else their first MiB, so a game folder's files
+// come from a single pass (a larger one read out of order, or the header of
+// one that does not fit, no longer starts the pass over), and the rest of a
+// large archive is left alone.
 class Extractor {
 public:
     explicit Extractor(Archive& a) : a_(a) {}
@@ -372,17 +380,27 @@ public:
     // (Or until vfs::set_wait_abort's test gives up.)
     uint64_t wait(Slot& s, uint64_t end) {
         std::unique_lock<std::mutex> lock(m_);
-        while (!(stop_ || s.complete || s.failed || s.done >= end) && !wait_aborted())
+        while (!(stop_ || s.complete || s.failed || s.done >= end) && !wait_aborted()) {
+            if (s.head) {   // past the kept head: the whole member is wanted
+                s.head = false;
+                evict(vfs::u8path(vfs::cache_dir()), s.size - s.done);
+                cv_.notify_all();
+            }
             cv_.wait_for(lock, std::chrono::milliseconds(50));
+        }
         return s.complete ? s.size : s.done;
     }
     uint64_t wait_size(Slot& s) { return wait(s, ~0ull); }
 
 private:
     static constexpr uint64_t PREFETCH_MAX = 64ull << 20;
+    // Of a larger member that does not fit, its head is kept (always, as
+    // the small ones): a title often reads a file's header long before its
+    // body, or never the body.
+    static constexpr uint64_t HEAD_BYTES = 1ull << 20;
 
     // Guarded by m_.
-    std::shared_ptr<Slot> make_slot(const Member& m, std::string& err) {
+    std::shared_ptr<Slot> make_slot(const Member& m, std::string& err, bool head = false) {
         const fs::path dir = vfs::u8path(vfs::cache_dir());
         std::error_code ec;
         fs::create_directories(dir, ec);
@@ -413,7 +431,8 @@ private:
                 return s;
             }
         }
-        evict(dir, m.size == UNKNOWN_SIZE ? 0 : m.size);
+        s->head = head;
+        evict(dir, head ? HEAD_BYTES : m.size == UNKNOWN_SIZE ? 0 : m.size);
         s->rd_path = s->part;
         return s;
     }
@@ -430,11 +449,11 @@ private:
                 std::unique_lock<std::mutex> lock(m_);
                 cv_.wait(lock, [&] {
                     if (stop_) return true;
-                    for (auto& [i, s] : slots_) if (!s->complete && !s->failed) return true;
+                    for (auto& [i, s] : slots_) if (s->pending()) return true;
                     return false;
                 });
                 if (stop_) return;
-                for (auto& [i, s] : slots_) if (!s->complete && !s->failed) wanted.insert(i);
+                for (auto& [i, s] : slots_) if (s->pending()) wanted.insert(i);
             }
             Reader r;
             std::string err;
@@ -454,17 +473,19 @@ private:
                     // starts now, not after the rest of the archive.
                     for (auto& [i, b] : slots_) {
                         if (i >= idx) break;
-                        if (!b->complete && !b->failed) { restart = true; break; }
+                        if (b->pending()) { restart = true; break; }
                     }
                     if (restart) break;
                     auto it = slots_.find(idx);
                     if (it != slots_.end()) {
-                        if (!it->second->complete && !it->second->failed) s = it->second;
+                        if (it->second->pending()) s = it->second;
                     } else if (idx < (int)a_.members_.size()) {
                         const Member& m = member_at(idx);
-                        if (m.index == idx && !m.dir && !m.encrypted && in_folders(m.name) && (m.size <= PREFETCH_MAX || prefetch_fits(m.size))) {
+                        const bool whole = m.size <= PREFETCH_MAX || prefetch_fits(m.size);
+                        if (m.index == idx && !m.dir && !m.encrypted && in_folders(m.name) &&
+                            (whole || m.size != UNKNOWN_SIZE)) {
                             std::string e2;
-                            s = make_slot(m, e2);
+                            s = make_slot(m, e2, !whole);
                             if (s) { slots_[idx] = s; if (s->complete) s.reset(); }
                         }
                     }
@@ -502,10 +523,18 @@ private:
         cv_.notify_all();
     }
 
-    // Decode the current entry into `s`.  False if stopped.
+    // Decode the current entry into `s` (only its head while s.head).
+    // False if stopped.
     bool extract(Reader& r, Slot& s) {
         std::error_code ec;
-        std::FILE* w = detail::fopen_utf8(u8str(s.part), "wb");
+        bool kept;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            kept = s.done != 0;
+        }
+        // Over a kept head: rewritten in place with the same bytes, so its
+        // readers never see it shorter.
+        std::FILE* w = detail::fopen_utf8(u8str(s.part), kept ? "r+b" : "wb");
         if (!w) {
             std::lock_guard<std::mutex> lock(m_);
             s.failed = true;
@@ -514,7 +543,7 @@ private:
             return true;
         }
         uint64_t written = 0, flushed = 0, at = 0;
-        bool ok = true;
+        bool ok = true, capped = false;
         std::string err;
         for (;;) {
             const void* blk;
@@ -533,13 +562,15 @@ private:
                 note_progress(a_.ident_, uint64_t(archive_filter_bytes(r.a, -1)), a_.file_->size());
                 std::lock_guard<std::mutex> lock(m_);
                 if (stop_) { ok = false; break; }
-                s.done = flushed;
+                s.done = (std::max)(s.done, flushed);
                 cv_.notify_all();
+                if (s.head && flushed >= HEAD_BYTES) { capped = true; break; }
             }
         }
         std::fflush(w);
         std::fclose(w);
         if (stopping()) { fs::remove(s.part, ec); return false; }
+        if (capped) return true;   // the head stays in s.part
         if (!ok || (s.size != UNKNOWN_SIZE && written != s.size)) {
             fs::remove(s.part, ec);
             std::lock_guard<std::mutex> lock(m_);

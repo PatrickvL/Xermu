@@ -586,6 +586,31 @@ int main() {
         check(same_all(vfs::open(str(lg) + "!/D/z.bin", err), data(4096, 12)) && oks() == before + 2,
               "the member asked for and the large one passed are both kept");
         check(same_all(vfs::open(str(lg) + "!/D/big.bin", err), big), "and the large one reads from there");
+
+        // One that does not fit: its head is kept, a read there starts no
+        // pass; a read past it decodes the whole member.
+        const std::vector<uint8_t> big2(65u << 20, 0x6b);
+        const fs::path hd = dir / "head.7z";
+        check(write_archive(hd, Kind::SevenZip, Members().add("D/big.bin", big2).add("D/z.bin", data(4096, 13)).v),
+              "a 7z with a 65 MiB member first, in a cache with no room for it");
+        const uint64_t limit = vfs::cache_limit();
+        vfs::set_cache_limit(16u << 20);
+        const auto heads = [&] {
+            size_t n = 0;
+            for (const auto& e : fs::directory_iterator(dir / "cache"))
+                if (e.path().extension() == ".part" && e.file_size() >= (1u << 20) && e.file_size() < big2.size()) ++n;
+            return n;
+        };
+        vfs::FilePtr z = vfs::open(str(hd) + "!/D/z.bin", err);
+        check(same_all(z, data(4096, 13)) && heads() == 1, "the member asked for is kept, of the large one passed its head");
+        vfs::FilePtr f = vfs::open(str(hd) + "!/D/big.bin", err);
+        std::vector<uint8_t> got(65536), want(65536, 0x6b);
+        check(f && f->read(4096, got.data(), got.size()) == got.size() && got == want && heads() == 1,
+              "a read in its head is served from the kept head");
+        check(same_all(f, big2) && heads() == 0, "a read past the head decodes the whole member");
+        f.reset();
+        z.reset();
+        vfs::set_cache_limit(limit);
     }
 
     std::printf("the title library\n");
