@@ -99,7 +99,10 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // (a set bit only keeps code in).  ds / ext: the draw's snapshot and
 // extension record; regs: its vertex state version's registers, a dword per
 // method from 0x0280 (nv2a_common.glsl vstate_base()), or null (generic).
-inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs) {
+// scissor: the rectangle the draw's fragments are bound to, [x, y, width,
+// height] in surface samples (the batch's surface clip), or null (none).
+inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
+                                const uint32_t* scissor = nullptr) {
     if (!regs) return 0;
     const auto reg = [regs](uint32_t method) { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
     uint32_t k = 1;
@@ -111,15 +114,26 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
                                               (reg(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u)) k |= 0x8u;
     if (reg(NV097_SET_SMOOTHING_CONTROL)) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
-    // rectangle spans all 12 bits of both axes.
+    // rectangle spans all 12 bits of both axes, or every pixel the scissor
+    // lets through ([sx0, sx1] x [sy0, sy1], in the clip's units: a pixel
+    // is 2 x 1 or 2 x 2 samples of an anti-aliased surface).
     bool clip = NV_TEST(reg(NV097_SET_WINDOW_CLIP_TYPE), NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE);
     if (!clip) {
         clip = true;
+        const bool sc = scissor && scissor[2] && scissor[3];
+        const uint32_t aa = NV_GET(ds[0], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+        const uint32_t ax = aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2 ||
+                            aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? 1u : 0u;
+        const uint32_t ay = aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? 1u : 0u;
+        const uint32_t sx0 = sc ? scissor[0] >> ax : 0u, sx1 = sc ? (scissor[0] + scissor[2] - 1u) >> ax : 0u;
+        const uint32_t sy0 = sc ? scissor[1] >> ay : 0u, sy1 = sc ? (scissor[1] + scissor[3] - 1u) >> ay : 0u;
         for (uint32_t i = 0; i < 8 && clip; ++i) {
             const uint32_t h = reg(NV097_WINDOW_CLIP_H(i)), v = reg(NV097_WINDOW_CLIP_V(i));
             const uint32_t h0 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN), h1 = NV_GET(h, NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX);
             const uint32_t v0 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMIN), v1 = NV_GET(v, NV097_SET_WINDOW_CLIP_VERTICAL_YMAX);
             if ((h0 ^ h1) == 0xFFFu && (h0 == 0 || h1 == 0) && (v0 ^ v1) == 0xFFFu && (v0 == 0 || v1 == 0)) clip = false;
+            if (sc && (h0 < h1 ? h0 : h1) <= sx0 && (h0 < h1 ? h1 : h0) >= sx1 &&
+                (v0 < v1 ? v0 : v1) <= sy0 && (v0 < v1 ? v1 : v0) >= sy1) clip = false;
         }
     }
     if (clip) k |= 0x20u;
@@ -141,10 +155,11 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
 // host_mask: bit t, stage t's texture has a host image this batch (the
 // texture cache's, Nv2aTexCache::host_mask(); 0: none).
 inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool tc_on, const Nv2aFsAxes& axes,
-                                 uint32_t host_mask = 0, const uint32_t* regs = nullptr) {
+                                 uint32_t host_mask = 0, const uint32_t* regs = nullptr,
+                                 const uint32_t* scissor = nullptr) {
     Nv2aFsKey k;
     k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
-    if (axes.raster) k.sc[Nv2aFsKey::RASTER] = nv2a_raster_key(ds, ext, regs);
+    if (axes.raster) k.sc[Nv2aFsKey::RASTER] = nv2a_raster_key(ds, ext, regs, scissor);
     if (axes.texture)
         for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);
     if (axes.combiner) {

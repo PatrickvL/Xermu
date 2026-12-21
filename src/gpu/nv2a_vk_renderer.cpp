@@ -1574,7 +1574,7 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     const uint32_t* regs = version < 256u ? reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::VSTATE_OFFSET) +
                                                 size_t(version) * GpuBufferLayout::VSTATE_REG_DWORDS
                                           : nullptr;
-    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs);
+    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs, fs_scissor);
     if (key.generic()) { ++fs_stats.generic_draws; return uber_pipeline_for(draw, vxf); }
     for (unsigned t = 0; t < 4; ++t)
         if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
@@ -2702,8 +2702,10 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // range, keep the whole target.  XERMU_CLIP_SCISSOR=0 turns it off
     // (debugging).
     static const bool clip_scissor = [] { const char* e = getenv("XERMU_CLIP_SCISSOR"); return !(e && e[0] == '0'); }();
+    fs_scissor = nullptr;
     if (range && clip_scissor) {
         const PfifoControlBlock* cb = ctl();
+        fs_scissor = cb->batch_surface + 3;   // (the draws' keys: nv2a_raster_key())
         const uint32_t s = std::max(render_scale, 1u);
         const uint32_t x0 = std::min(cb->batch_surface[3] * s, rt_width);
         const uint32_t y0 = std::min(cb->batch_surface[4] * s, rt_height);

@@ -33,7 +33,7 @@ constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65,
 // am: SET_TEXTURE_ADDRESS (U [3:0], V [11:8], P [19:16]); host: the texture has a host image.
 uint32_t key(uint32_t mode, uint32_t fmt, uint32_t c0, uint32_t filt, unsigned stage = 0, bool host = false,
              uint32_t am = 0x10101u) {
-    uint32_t ds[128] = {}, ext[64] = {};
+    uint32_t ds[128] = {}, ext[80] = {};
     ds[DS_TEX_FORMAT + stage] = fmt;
     ds[DS_TEX_CONTROL0 + stage] = c0;
     ds[DS_TEX_FILTER + stage] = filt;
@@ -248,10 +248,44 @@ void lean_words() {
     if (g_lean_sampled == 0 || g_lean == g_lean_sampled) { std::printf("FAIL lean: no stage passes\n"); ++g_bad; }
 }
 
+// The raster word's window clip bit (0x20): clear only for an inclusive
+// clip with a rectangle over every pixel the scissor lets through.
+void window_clip() {
+    using namespace systems::xbox;
+    static uint32_t regs[Nv2aXfLayout::VSTATE_REG_DWORDS];
+    const auto reg = [](uint32_t method) -> uint32_t& { return regs[(method - Nv2aXfLayout::VSTATE_FIRST_METHOD) / 4u]; };
+    uint32_t ds[128] = {}, ext[80] = {};
+    const uint32_t sc[4] = {0, 0, 640, 480};
+    struct Case { const char* what; uint32_t h, v, type, aa; const uint32_t* scissor; bool bit; };
+    const Case cs[] = {
+        {"covers the scissor", 639u << 16, 479u << 16, 0, 0, sc, false},
+        {"covers it, reversed bounds", 639u, 479u, 0, 0, sc, false},
+        {"no scissor", 639u << 16, 479u << 16, 0, 0, nullptr, true},
+        {"a column short", 638u << 16, 479u << 16, 0, 0, sc, true},
+        {"a row short", 639u << 16, 478u << 16, 0, 0, sc, true},
+        {"starts after the scissor", (639u << 16) | 1u, 479u << 16, 0, 0, sc, true},
+        {"exclusive", 639u << 16, 479u << 16, 1, 0, sc, true},
+        {"2 x 1 samples: 320 pixels wide", 319u << 16, 479u << 16, 0, 1, sc, false},
+        {"2 x 2 samples: 320 x 240 pixels", 319u << 16, 239u << 16, 0, 2, sc, false},
+        {"2 x 1 samples: a row short", 319u << 16, 478u << 16, 0, 1, sc, true},
+        {"all 12 bits, no scissor", 0xFFFu << 16, 0xFFFu << 16, 0, 0, nullptr, false},
+    };
+    for (const Case& c : cs) {
+        for (uint32_t i = 0; i < 8; ++i) { reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * i) = 0; reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * i) = 0; }
+        reg(NV097_SET_WINDOW_CLIP_HORIZONTAL + 4 * 3) = c.h;
+        reg(NV097_SET_WINDOW_CLIP_VERTICAL + 4 * 3) = c.v;
+        reg(NV097_SET_WINDOW_CLIP_TYPE) = c.type;
+        ds[0] = c.aa << 12;   // SET_SURFACE_FORMAT ANTI_ALIASING
+        ++g_tests;
+        if (((nv2a_raster_key(ds, ext, regs, c.scissor) & 0x20u) != 0u) != c.bit) { std::printf("FAIL window clip: %s\n", c.what); ++g_bad; }
+    }
+}
+
 } // namespace
 
 int main() {
     cases();
+    window_clip();
     model();
     lean_words();
     std::printf("lean stages: %ld of the model's states, %ld of them sampled\n", g_lean, g_lean_sampled);

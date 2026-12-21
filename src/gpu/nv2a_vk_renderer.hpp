@@ -661,6 +661,9 @@ struct Nv2aVkRenderer {
     std::thread fs_worker;
     bool fs_quit = false;
     uint64_t fs_tick = 0;
+    // The scissor of the draws being recorded (the batch's surface clip:
+    // x, y, width, height in surface samples), or null: nv2a_raster_key().
+    const uint32_t* fs_scissor = nullptr;
     VkPipeline fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf);
     struct FsStats {
         uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
