@@ -652,12 +652,18 @@ order:
 4. The kernel's own build.
 5. The default board, 1.1.
 
-Auto skips the boards Xermu supports only in part. A 1.0 becomes a 1.1,
-because the internal USB hub is not modelled. Under the HLE kernel and
-oxkrnl, a 1.4, 1.5 or 1.6 becomes a 1.3, because those kernels program
-only the Conexant encoder and the display filter decodes only the
-Conexant. A manual board is used as set; the Settings row says what it
-lacks. The board never changes within a run: a relaunch keeps the first
+Auto takes the board it finds; a known MCPX boot ROM then holds it to the
+boards of that ROM's generation. Boards with a Focus or Xcalibur encoder
+are partly supported, and the Settings row and the `[board]` log say what
+they lack:
+- The Focus's flicker filter registers (FLK, SHP) are reported raw. The
+  values the retail kernel writes for D3D's levels are not public.
+- The Xcalibur is a register file of 0x90 32-bit registers, written with
+  4-byte block cycles; nothing decodes it, because its register meanings
+  are not public.
+oxkrnl programs the Focus but not the Xcalibur. The HLE kernel programs no
+encoder on any board. The scanout applies no guest flicker filter on any
+encoder yet. The board never changes within a run: a relaunch keeps the first
 image's board.
 
 #### 5.19 XBE Loader ✅

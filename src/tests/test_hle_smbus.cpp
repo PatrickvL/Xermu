@@ -6,6 +6,7 @@
 // kernel takes them, the AV capabilities and saved user settings.
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/hle_kernel.hpp"
+#include "gpu/guest_display_filter.hpp"
 
 #include <cstdio>
 #include <memory>
@@ -53,6 +54,41 @@ int main() {
     // The Focus encoder (0xD4) is not on this board: no acknowledge.
     v = 0x1234;
     CHECK(hle_smbus_transact(&s, 0xD5, 0x00, false, false, &v) == NO_DEVICE && v == 0x1234);
+    // The Focus (0xD4) at power-on: the FS453/4 datasheet's ID, FE05h at 0x32.
+    {
+        systems::xbox::SmbusState f;
+        f.encoder.power_on(systems::xbox::VideoEncoder::Focus);
+        v = 0;
+        CHECK(hle_smbus_transact(&f, 0xD5, 0x32, true, false, &v) == OK && v == 0xFE05);
+        const auto filt = systems::xbox::decode_focus_display_filter(f.encoder.regs);
+        CHECK(filt.focus && !filt.valid && filt.flk == 0 && filt.shp == 0);
+    }
+    // The Xcalibur (0xE0): 32-bit registers moved by 4-byte block cycles
+    // (Cromwell's WriteToSMBus: the bytes to the FIFO, the count to DATA).
+    {
+        namespace m = chip::mcpx_smbus;
+        systems::xbox::SmbusState x;
+        x.encoder.power_on(systems::xbox::VideoEncoder::Xcalibur);
+        auto io_w = [&](uint32_t r, uint32_t val) { systems::xbox::SmbusState::io_write(uint16_t(0xC000 + r), val, 1, &x); };
+        auto io_r = [&](uint32_t r) { return systems::xbox::SmbusState::io_read(uint16_t(0xC000 + r), 1, &x); };
+        io_w(m::ADDRESS, 0xE0);
+        io_w(m::COMMAND, 0x05);
+        for (uint32_t b : {0x21u, 0x8Au, 0xE5u, 0x0Bu}) io_w(m::FIFO, b);
+        io_w(m::DATA, 4);
+        io_w(m::CONTROL, m::GE_HOST_STC | m::GE_RW_BLOCK);
+        CHECK((io_r(m::STATUS) & m::STAT_DONE) && x.encoder.regs[0x14] == 0x21 && x.encoder.regs[0x17] == 0x0B);
+        io_w(m::STATUS, 0xFF);
+        io_w(m::ADDRESS, 0xE1);
+        io_w(m::DATA, 4);
+        io_w(m::CONTROL, m::GE_HOST_STC | m::GE_RW_BLOCK);
+        uint32_t got = 0;
+        for (int i = 0; i < 4; ++i) got |= io_r(m::FIFO) << 8 * i;
+        CHECK(got == 0x0BE58A21);
+        v = 0;   // a byte cycle reaches the register's low byte; past 0x8F nothing
+        CHECK(hle_smbus_transact(&x, 0xE1, 0x05, false, false, &v) == OK && v == 0x21);
+        v = 7;
+        CHECK(hle_smbus_transact(&x, 0xE1, 0x90, false, false, &v) == OK && v == 0);
+    }
     // Without a device model every transaction fails.
     CHECK(hle_smbus_transact(nullptr, 0x21, 0x01, false, false, &v) == NO_DEVICE);
     // The controller is idle afterwards (status cleared).

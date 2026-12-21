@@ -525,7 +525,7 @@ void section_emulation(UiState& ui) {
                  b.first_kernel, b.last_kernel);
         tip = std::string("The console board the machine shows the guest.  Auto: a real BIOS's kernel decides; "
                           "under the HLE kernel and oxkrnl, the title's XDK (which also sets the kernel version "
-                          "they report), skipping boards Xermu supports only in part.  ") +
+                          "they report).  ") +
               vals + (b.missing ? std::string("  Partly supported: ") + b.missing + "." : std::string()) +
               "  Applies when a title starts.";
         row(ui, "board", "Console board", tip.c_str());

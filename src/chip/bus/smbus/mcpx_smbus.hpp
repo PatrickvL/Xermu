@@ -17,7 +17,8 @@
 //   bool ack(uint8_t addr) const    a device answers at the 7-bit address
 //   int transact(SmbusCycle& c)     runs the cycle on it; a block read
 //                                   fills c.block and returns its length,
-//                                   anything else returns -1
+//                                   a block write takes c.lo bytes from
+//                                   c.block; anything else returns -1
 #include "chip/chip_link.hpp"
 #include <cstdint>
 
@@ -58,7 +59,7 @@ struct SmbusCycle {
     bool read;
     uint8_t& lo;
     uint8_t& hi;
-    uint8_t* block;   // a block read's bytes (up to 32)
+    uint8_t* block;   // a block's bytes (up to 32); a block write's count is `lo`
 };
 
 template<class Bus>
@@ -67,10 +68,14 @@ struct McpxSmbus : Bus {
     static constexpr uint32_t REG_COUNT = 16;
     uint8_t regs[REG_COUNT] = {};
 
-    // FIFO buffer for block reads.
+    // FIFO buffer for blocks: a block read's bytes, read out at fifo_pos;
+    // a block write's, written in at fifo_in (Cromwell's WriteToSMBus,
+    // drivers/pci/i2cio.c: the bytes to FIFO, the count to DATA, then the
+    // cycle).
     uint8_t fifo[32] = {};
     int     fifo_pos = 0;
     int     fifo_len = 0;
+    int     fifo_in = 0;
 
     // The interrupt at the end of a cycle.
     IrqLine irq;
@@ -106,6 +111,9 @@ struct McpxSmbus : Bus {
             s->regs[r] = (uint8_t)(val & ~mcpx_smbus::GE_HOST_STC);
             if (val & mcpx_smbus::GE_HOST_STC) s->run_cycle(val);
             return;
+        case mcpx_smbus::FIFO:
+            if (s->fifo_in < 32) s->fifo[s->fifo_in++] = (uint8_t)val;
+            return;
         default:
             s->regs[r] = (uint8_t)val;
             if (r == mcpx_smbus::DATA && size == 2) s->regs[r + 1] = (uint8_t)(val >> 8);   // word data
@@ -122,6 +130,7 @@ struct McpxSmbus : Bus {
             const int n = this->transact(c);
             if (n >= 0) { fifo_pos = 0; fifo_len = n; }
         }
+        fifo_in = 0;
         // The end-of-cycle interrupt, when enabled.
         if (control & mcpx_smbus::GE_HCYC_EN) irq.raise();
     }

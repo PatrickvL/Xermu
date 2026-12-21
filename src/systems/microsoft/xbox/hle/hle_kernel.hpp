@@ -4987,7 +4987,9 @@ inline bool hle_av_mode_refused(const XbeHeap& heap, uint32_t smc_video_mode, ui
 // (0xC8 = (0xC8 & 0x80) | L | L << 3, L = 1, 2, 3, 0, 0) and Param 5 also
 // enables the adaptive filter (0x34 = 0x80, else 0).  AV_OPTION_ENABLE_
 // LUMA_FILTER (14): reg 0x96 LPF1 (0x10) on or off, the chroma filter
-// bypassed.  Other encoders (Focus, Xcalibur): nothing written.
+// bypassed.  Other encoders: nothing written (the retail kernel's Focus
+// FLK / SHP values are not public; the Xcalibur's registers have no public
+// meanings).
 inline void hle_av_encoder_option(systems::xbox::SmbusState* s, uint32_t option, uint32_t param) {
     if (!s || s->encoder.part != systems::xbox::VideoEncoder::Conexant) return;
     auto rd = [&](uint8_t reg) { uint32_t v = 0; hle_smbus_transact(s, 0x8B, reg, false, false, &v); return v & 0xFF; };

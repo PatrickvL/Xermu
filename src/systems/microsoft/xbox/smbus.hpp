@@ -60,6 +60,7 @@ struct XboxSmbusDevices {
                 else encoder.write_word(c.cmd, c.lo, c.hi);
             } else if (c.proto == GE_RW_BLOCK) {
                 if (c.read) return read_block(encoder, c);
+                encoder.write_block(c.cmd, c.block, c.lo > 32 ? 32 : c.lo);
             } else if (c.proto == GE_RW_BYTE) {
                 if (c.read) c.lo = encoder.read(c.cmd);
                 else encoder.write(c.cmd, c.lo);

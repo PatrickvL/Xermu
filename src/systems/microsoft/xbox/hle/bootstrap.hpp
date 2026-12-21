@@ -817,13 +817,9 @@ BoardChoice choose_board(const BootConfig& cfg, uint16_t bios_kernel, uint16_t x
     case BoardSource::Default: break;
     }
     const BoardProfile& b = board_profile(c.board);
-    const BoardProfile& w = board_profile(c.wanted);
     char msg[320];
-    if (c.board != c.wanted)
-        snprintf(msg, sizeof msg, "[board] %s -> %s board -> %s (%s)", from, w.key, b.key, w.missing ? w.missing : "");
-    else
-        snprintf(msg, sizeof msg, "[board] %s -> %s board%s%s", from, b.key, b.missing ? "; partly supported: " : "",
-                 b.missing ? b.missing : "");
+    snprintf(msg, sizeof msg, "[board] %s -> %s board%s%s", from, b.key, b.missing ? "; partly supported: " : "",
+             b.missing ? b.missing : "");
     say(msg);
     if (bios_kernel && xdk > bios_kernel) {
         snprintf(msg, sizeof msg, "[board] note: the title's XDK %u is newer than the BIOS kernel %u", xdk, bios_kernel);

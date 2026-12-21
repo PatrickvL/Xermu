@@ -45,9 +45,8 @@ struct BoardProfile {
 };
 
 inline constexpr const char* MISSING_FOCUS =
-    "the HLE kernel and oxkrnl do not program the Focus encoder, and its output filter is not decoded";
-inline constexpr const char* MISSING_XCALIBUR =
-    "the HLE kernel and oxkrnl do not program the Xcalibur encoder, and its output filter is not decoded";
+    "output filter read raw (the retail kernel's flicker values are not public)";
+inline constexpr const char* MISSING_XCALIBUR = "output filter not decoded (no public register meanings)";
 
 inline constexpr BoardProfile BOARD_PROFILES[] = {
     {Board::R1_0, "1.0", 0xB2, "P01", VideoEncoder::Conexant, 0xA3, true, 10, 3944, 4627,
@@ -132,7 +131,6 @@ enum class BoardSource : uint8_t { Manual, Bios, BootRom, Title, Kernel, Default
 
 struct BoardChoice {
     Board board = DEFAULT_BOARD;
-    Board wanted = DEFAULT_BOARD;   // before Auto skipped a partly supported board
     uint16_t kernel_build = 0;      // the kernel version the HLE kernel / oxkrnl report; 0: their own
     BoardSource source = BoardSource::Default;
 };
@@ -143,36 +141,32 @@ struct BoardChoice {
 // sets the kernel version they report; the kernel's own build (`own_kernel`);
 // the default.  A known MCPX boot ROM (`boot_rom`: 10 or 11, 0 none) then
 // holds Auto to the boards of its generation: the 1.0 ROM a 1.0 board, the
-// 1.1 ROM a later one.  Under the HLE kernel or oxkrnl Auto skips the boards
-// Xermu supports only in part, the Focus and Xcalibur boards (their
-// encoders: a 1.3).
+// 1.1 ROM a later one.
 constexpr BoardChoice resolve_board(Board setting, uint16_t bios_kernel, uint16_t xdk, uint16_t own_kernel,
                                     uint8_t boot_rom = 0) {
     BoardChoice c;
     if (setting != Board::Auto) {
-        c.board = c.wanted = setting;
+        c.board = setting;
         c.source = BoardSource::Manual;
         return c;
     }
     if (bios_kernel) {
-        c.wanted = board_of_kernel(bios_kernel);
+        c.board = board_of_kernel(bios_kernel);
         c.source = BoardSource::Bios;
     } else if (const uint16_t k = kernel_of_xdk(xdk)) {
-        c.wanted = board_of_kernel(k);
+        c.board = board_of_kernel(k);
         c.kernel_build = k;
         c.source = BoardSource::Title;
     } else if (own_kernel) {
-        c.wanted = board_of_kernel(own_kernel);
+        c.board = board_of_kernel(own_kernel);
         c.source = BoardSource::Kernel;
     } else {
-        c.wanted = DEFAULT_BOARD;
+        c.board = DEFAULT_BOARD;
     }
-    if (boot_rom && board_profile(c.wanted).boot_rom != boot_rom) {
-        c.wanted = boot_rom == 10 ? Board::R1_0 : Board::R1_1;
+    if (boot_rom && board_profile(c.board).boot_rom != boot_rom) {
+        c.board = boot_rom == 10 ? Board::R1_0 : Board::R1_1;
         c.source = BoardSource::BootRom;
     }
-    c.board = c.wanted;
-    if (!bios_kernel && board_profile(c.board).encoder != VideoEncoder::Conexant) c.board = Board::R1_3;
     return c;
 }
 

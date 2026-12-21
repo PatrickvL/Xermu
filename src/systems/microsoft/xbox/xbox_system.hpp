@@ -488,7 +488,11 @@ inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den, uint3
 // all three are set and the rate is 20-100 Hz (the registers are written
 // one at a time).  These relations are the ones oxkrnl's encoder
 // programming uses (NTSC: 59.94 Hz, PAL: 50 Hz); not measured on hardware.
-// The Focus and Xcalibur encoders are not decoded: the rate stays.
+// The Focus and Xcalibur encoders are not decoded: the rate stays the
+// standard's.  (The Focus's clock is 27 MHz x NCON / NCOD / N x M / P, but
+// its PLL fields are known only from Cromwell's focus.c, whose search lands
+// within 1 Hz of the pixel clock oxkrnl aims for: the standard's rate is
+// the exact one.  The Xcalibur's registers have no public meanings.)
 inline void hw_encoder_written(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     if (hw->smbus.encoder.part != VideoEncoder::Conexant) return;
@@ -787,7 +791,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->smbus.eeprom.clock_hz = DEVICE_TICKS_PER_SECOND;
     xbox_apply_board(hw, opts.board.board);
     hw->board = opts.board;
-    hw->smbus.encoder.part = opts.video_encoder_custom ? opts.video_encoder : board_profile(opts.board.board).encoder;
+    hw->smbus.encoder.power_on(opts.video_encoder_custom ? opts.video_encoder : board_profile(opts.board.board).encoder);
     hw->smbus.encoder.written = hw_encoder_written;
     hw->smbus.encoder.written_user = hw;
     hw->video_standard_requested = opts.video_standard;

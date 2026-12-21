@@ -21,8 +21,16 @@
 // hardware capture), so a scanout filter built from this is an
 // approximation.  Before a game sets them, the registers hold what the kernel
 // or the mode tables left: 0 under HLE (power-on), which decodes as level 4.
-// The Focus and Xcalibur encoders are not decoded (the kernels write nothing
-// for them): `valid` is false.
+//
+// On the Focus FS454 the 2D flicker filter has two controls (FS453/4
+// datasheet, section 2.4, and its register map): SHP (0x24, 16 bits,
+// sharpness 0..20) and FLK (0x26, 16 bits, flicker 0..16); the ranges are
+// AMD's FS450 driver's (xf86-video-geode tv_fs450.c, config_sharpness /
+// config_flicker).  Which values the retail kernel writes for D3D's levels
+// is not public, so the kernels write none and `flk` / `shp` are reported
+// raw: `valid` is false, `focus` true.
+// The Xcalibur is not decoded: its registers have no public meanings
+// (Cromwell's xcalibur-regs.h holds bare values).  `valid` is false.
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -37,6 +45,8 @@ struct GuestDisplayFilter {
     bool    adaptive = false;     // 0x34 ADPT_FF
     bool    luma_lpf = false;     // 0x96 YLPF != 0 (D3D's soft display filter)
     uint8_t f_sely = 0, f_selc = 0, ylpf = 0;   // the raw fields
+    bool    focus = false;        // flk / shp read from a Focus encoder
+    uint16_t flk = 0, shp = 0;    // the Focus's FLK and SHP registers, raw
 };
 
 inline GuestDisplayFilter decode_conexant_display_filter(const uint8_t regs[256]) {
@@ -60,6 +70,14 @@ inline GuestDisplayFilter decode_conexant_display_filter(const uint8_t regs[256]
         default: f.unknown_sel = true; break;
         }
     }
+    return f;
+}
+
+inline GuestDisplayFilter decode_focus_display_filter(const uint8_t regs[256]) {
+    GuestDisplayFilter f;
+    f.focus = true;
+    f.shp = uint16_t(regs[0x24] | regs[0x25] << 8);
+    f.flk = uint16_t(regs[0x26] | regs[0x27] << 8);
     return f;
 }
 
