@@ -47,9 +47,13 @@
 //                             in the Game patches window: patches:cat:<category id>=settings|on|off,
 //                             patches:patch:<category id>:<n>=settings|on|off, patches:pick:<category id>:<n>
 //                             (n: the category's n-th patch), patches:reset, patches:close
+//                             libpatch:<title> (its Patches cell's menu), in it libpatch:<category id>:<n> (a rival
+//                             picked, else switched), libpatch:<category id>:off (a rival category), libpatch:reset|close
 //   expect also: patches <text>|closed (the Game patches window's summary has it; none open),
 //                             patchini <line> (a line of patches.ini, as written),
 //                             libfirst <text> (the library section's first title, as sorted, has it in its path)
+//                             page <name> (the settings page shown, e.g. Sources)
+//                             libpatches <text> (that title's Patches cell reads it; "off": none on)
 //   click widgets also: library:sort=<column id>[ desc] (a header click), library:column=<column id>
 //                             (the header menu's toggle; ids: library_columns.hpp)
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,

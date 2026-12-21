@@ -384,6 +384,11 @@ bool path_field(const char* id, const char* hint, std::string& value, bool& brow
 // A section's pages: a tab strip (keyboard and controller reach it; the
 // scripted test's click "settings:page=<name>" picks one).  The page
 // shown, -1 if none.
+std::string& page_shown() {   // the last tab bar's page shown (the scripted test)
+    static std::string name;
+    return name;
+}
+
 int section_pages(const char* id, std::initializer_list<const char*> pages) {
     int shown = -1, i = 0;
     if (!ImGui::BeginTabBar(id)) return -1;
@@ -391,6 +396,7 @@ int section_pages(const char* id, std::initializer_list<const char*> pages) {
         const bool pick = scripted(std::string("settings:page=") + name);
         if (ImGui::BeginTabItem(name, nullptr, pick ? ImGuiTabItemFlags_SetSelected : 0)) {
             shown = i;
+            page_shown() = name;
             ImGui::EndTabItem();
         }
         ++i;
@@ -889,6 +895,20 @@ void section_display(UiState& ui) {
                          [&](int i) { s.display_preset = kPresentPresets[i].value; }))
             changed();
     }
+    // What the preset does now (gpu/present_params.hpp: the scanout pass applies geometry and scaling only).
+    const char* what = s.display_preset == systems::xbox::PresentPreset::Faithful
+        ? "The picture at its real shape: 4:3, or 16:9 when the title asks for widescreen; the console's non-square "
+          "pixels shown at their real width; nothing cropped; enlarged with sharp bilinear scaling."
+        : s.display_preset == systems::xbox::PresentPreset::Authentic
+        ? "Faithful with a television's framing: 5% cropped from each edge (overscan) and smooth scaling.  It also "
+          "chooses the AV pack's cable look, SD colours with CRT gamma and a consumer CRT's scanlines and mask; "
+          "those are not drawn yet."
+        : nullptr;
+    if (what) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(kDim, "%s", what);
+        ImGui::PopTextWrapPos();
+    }
     systems::xbox::PresentParams& c = s.display_custom;
     if (custom) {
         ImGui::SameLine();
@@ -1363,6 +1383,7 @@ void section_hotkeys(UiState& ui) {
 namespace {
 
 std::string library_patches(UiState& ui, uint32_t title_id);   // the Patches column (below, with the patch windows)
+void library_patches_cell(UiState& ui, const TitleEntry& e);   // its cell: the patches in colour, a menu to change them
 
 // What the library's columns need once per frame.
 struct LibContext {
@@ -1481,6 +1502,7 @@ void lib_read_columns(UiState& ui, const std::vector<LibCol>& decl) {
 void lib_draw_cells(LibContext& c, const std::vector<LibCol>& decl, const TitleEntry& e) {
     for (size_t i = 0; i < decl.size(); ++i) {
         if (decl[i] == LibCol::Title || !ImGui::TableSetColumnIndex(int(i))) continue;
+        if (decl[i] == LibCol::Patches) { library_patches_cell(c.ui, e); continue; }
         const LibKey k = lib_cell(c, decl[i], e);
         ImGui::TextUnformatted(k.text.c_str());
         if (decl[i] == LibCol::Id && e.title_id && ImGui::IsItemHovered()) ImGui::SetTooltip("%08X", e.title_id);
@@ -1606,6 +1628,7 @@ void draw_library(UiState& ui) {
     LibContext lib = lib_context(ui);
     sort_sections(rows, lib);
     ui.lib_first.clear();   // the Library section's first title (the scripted test)
+    ui.lib_first_patches.clear();
     for (size_t i = 0; i + 1 < rows.size(); ++i)
         if (!rows[i].entry && std::string_view(rows[i].header) == "Library" && rows[i + 1].entry) ui.lib_first = rows[i + 1].entry->path;
     std::vector<int> selectable;
@@ -1648,7 +1671,7 @@ void draw_library(UiState& ui) {
                 ImGui::SetKeyboardFocusHere();   // the gamepad's nav starts at the selection
                 ui.focus_library = false;
             }
-            if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
+            if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
                 ui.selected = sel_index;
                 launch(ui, e);
             }
@@ -1814,9 +1837,9 @@ struct PatchUi {
     std::vector<int>            check_ok;// 1 applies, 0 does not, -1 not checked
     pdb::TitlePlan plan;
     std::string    summary;
-    // The library's Patches column, per title ID (cleared when a choice or the database changes).
-    std::map<uint32_t, std::string> shorts;
-    bool           shorts_online = false;
+    // The library's Patches column: each title ID's plan (cleared when a choice or the database changes).
+    std::map<uint32_t, pdb::TitlePlan> plans;
+    bool           plans_online = false;
 };
 
 PatchUi& pui() {
@@ -1827,7 +1850,7 @@ PatchUi& pui() {
 void patches_reload(PatchUi& p) {
     p.db = pdb::scan();
     p.loaded = true;
-    p.shorts.clear();
+    p.plans.clear();
 }
 
 xp::TitleChoices& title_choices(PatchUi& p) { return p.db.choices.titles[p.entry.title_id]; }
@@ -1861,7 +1884,7 @@ void patches_commit(PatchUi& p, UiState& ui) {
         p.db.choices.titles.erase(it);
     std::string err;
     if (!pdb::save_choices(p.db, err)) ui.notify("Patches: " + err);
-    p.shorts.clear();
+    p.plans.clear();
     if (p.open) {
         patches_check(p);
         patches_replan(p, ui);
@@ -1963,6 +1986,27 @@ void patches_categories(UiState& ui, PatchUi& p) {
         row_end();
     }
     ImGui::EndTable();
+    // What each category holds (as categorize() sorts the patches).
+    static const char* const kHolds[] = {
+        "16:9, widescreen, anamorphic and aspect ratio patches.",
+        "480p, 720p, 1080i and progressive output patches.",
+        "60 FPS and other frame rate patches.",
+        "Fixes for a game's bugs and glitches.",
+        "Translated text and language patches.",
+        "Cheats and trainers.",
+        "Everything else: field of view, save and hard disk, file name and texture patches, and patches of unknown kind.",
+    };
+    static_assert(std::size(kHolds) == size_t(xp::kCategoryCount));
+    ImGui::Spacing();
+    ImGui::PushTextWrapPos(0.0f);
+    for (int c = 0; c < xp::kCategoryCount; ++c) {
+        const xp::CategoryInfo& ci = xp::kCategories[c];
+        ImGui::TextUnformatted(ci.label);
+        ImGui::SameLine(px(150));
+        ImGui::TextColored(kDim, "%s%s  %s", kHolds[c], ci.can_auto ? "" : "  Never automatic.",
+                           ci.online_ok ? "Allowed online." : "Off in online play.");
+    }
+    ImGui::PopTextWrapPos();
 }
 
 // Patches' second page: where patches come from (fetch, import).
@@ -2063,9 +2107,9 @@ void section_patches(UiState& ui) {
     }
     PatchUi& p = pui();
     if (!p.loaded || ui.patches_db_dirty) { patches_reload(p); ui.patches_db_dirty = false; }
-    const int page = section_pages("patches", {"How they apply", "Sources"});
-    if (page == 0) patches_categories(ui, p);
-    if (page == 1) patches_sources(ui, p);
+    const int page = section_pages("patches", {"Sources", "How they apply"});
+    if (page == 0) patches_sources(ui, p);
+    if (page == 1) patches_categories(ui, p);
 }
 
 // The per-game choice of a category or a patch; the script's click
@@ -2221,17 +2265,143 @@ bool patches_category(UiState& ui, PatchUi& p, xp::Category c) {
 } // namespace
 
 namespace {
-std::string library_patches(UiState& ui, uint32_t title_id) {
+const pdb::TitlePlan& title_plan(UiState& ui, uint32_t title_id) {
     PatchUi& p = pui();
     if (!p.loaded) patches_reload(p);
-    if (p.shorts_online != ui.network_on) { p.shorts.clear(); p.shorts_online = ui.network_on; }
-    auto [it, fresh] = p.shorts.try_emplace(title_id);
-    if (fresh) it->second = pdb::plan_short(pdb::plan_for_id(p.db, title_id, ui.network_on));
+    if (p.plans_online != ui.network_on) { p.plans.clear(); p.plans_online = ui.network_on; }
+    auto [it, fresh] = p.plans.try_emplace(title_id);
+    if (fresh) it->second = pdb::plan_for_id(p.db, title_id, ui.network_on);
     return it->second;
 }
+
+const ImVec4 kPicked(0.45f, 0.7f, 1.0f, 1.0f);   // a patch picked for the game (kAccent: from Settings)
+const char* const kPatchColours = "Green: from Settings (Use automatically).  Blue: picked for this game.";
+
+// A category's active patch in a plan (-1 none).
+int plan_active(const pdb::TitlePlan& plan, int cat) {
+    for (size_t i = 0; i < plan.cands.size(); ++i)
+        if (plan.active[i] && int(plan.rules[i].cat) == cat) return int(i);
+    return -1;
+}
+
+// The menu's choices for one category of a title.  True when a choice changed.
+bool patches_menu_category(PatchUi& p, const pdb::TitlePlan& plan, uint32_t tid, int cat, bool online) {
+    const xp::CategoryInfo& ci = xp::kCategories[cat];
+    std::vector<size_t> rows;
+    for (size_t i = 0; i < plan.cands.size(); ++i)
+        if (int(plan.rules[i].cat) == cat) rows.push_back(i);
+    if (rows.empty()) return false;
+    xp::TitleChoices& t = p.db.choices.titles[tid];
+    const size_t k = size_t(cat);
+    const bool blocked = online && !ci.online_ok;
+    bool changed = false;
+    ImGui::PushID(cat);
+    ImGui::SeparatorText(ci.label);
+    if (blocked) ImGui::TextColored(kWarn, "%s", xp::kOnlineOff);
+    ImGui::BeginDisabled(blocked);
+    const std::string sid = std::string("libpatch:") + ci.id + ":";
+    auto label = [&](size_t i) {
+        const pdb::PatchEntry& e = p.db.patches[size_t(plan.cands[i].index)];
+        return xp::short_label(e) + "  (" + e.author + ")##" + e.rel;
+    };
+    auto tip = [&](size_t i) {
+        if (ImGui::IsItemHovered()) patch_tooltip(p, p.db.patches[size_t(plan.cands[i].index)]);
+    };
+    if (ci.rivals) {
+        const int on = plan_active(plan, cat);
+        if (ImGui::RadioButton("Off", on < 0) || scripted(sid + "off", !blocked)) {
+            t.pick[k].clear();
+            t.cat[k] = p.db.choices.mode_of(xp::Category(cat)) == xp::Mode::Auto ? xp::Override::Off : xp::Override::Settings;
+            changed = true;
+        }
+        for (size_t n = 0; n < rows.size(); ++n) {
+            const size_t i = rows[n];
+            if (ImGui::RadioButton(label(i).c_str(), on == int(i)) || scripted(sid + std::to_string(n + 1), !blocked)) {
+                t.pick[k] = plan.rules[i].rel;
+                if (!xp::category_on(p.db.choices, tid, xp::Category(cat))) t.cat[k] = xp::Override::On;
+                changed = true;
+            }
+            tip(i);
+        }
+    } else {
+        for (size_t n = 0; n < rows.size(); ++n) {
+            const size_t i = rows[n];
+            bool on = plan.active[i];
+            const bool clicked = ImGui::Checkbox(label(i).c_str(), &on);
+            if (!clicked && scripted(sid + std::to_string(n + 1), !blocked)) on = !on;
+            if (on != plan.active[i]) {
+                // As Settings has it: no choice for this game; else on or off for it.
+                const bool settings = xp::category_on(p.db.choices, tid, xp::Category(cat)) && plan.rules[i].verified;
+                if (on == settings) t.patch.erase(plan.rules[i].rel);
+                else t.patch[plan.rules[i].rel] = on ? xp::Override::On : xp::Override::Off;
+                changed = true;
+            }
+            tip(i);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    return changed;
+}
+
+// The library's Patches cell: the title's patches by category, coloured by
+// where each comes from; a click (or the script's "libpatch:<title>") opens
+// a menu to switch them per game.  "none available": nothing to choose.
+void library_patches_cell(UiState& ui, const TitleEntry& e) {
+    PatchUi& p = pui();
+    const pdb::TitlePlan& plan = title_plan(ui, e.title_id);
+    if (plan.cands.empty()) {
+        ImGui::TextColored(kDim, "none available");
+        return;
+    }
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float end = at.x + std::max(1.0f, ImGui::GetContentRegionAvail().x);
+    const bool open = ImGui::InvisibleButton("##patches", ImVec2(end - at.x, ImGui::GetTextLineHeight()));
+    if (open || scripted("libpatch:" + e.title)) ImGui::OpenPopup("patch_menu");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to switch this game's patches.  %s", kPatchColours);
+    // The text, in colour (drawn over the button).
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImVec2 pos = at;
+    bool any = false;
+    std::string text;
+    for (int k = 0; k < xp::kCategoryCount; ++k) {
+        const int i = plan_active(plan, k);
+        if (i < 0) continue;
+        const std::string part = std::string(any ? ", " : "") + xp::kCategories[k].one;
+        const ImVec4 col = plan.decisions[size_t(i)].why == xp::Why::ThisGame ? kPicked : kAccent;
+        dl->PushClipRect(at, ImVec2(end, at.y + ImGui::GetTextLineHeight()), true);
+        dl->AddText(pos, ImGui::GetColorU32(col), part.c_str());
+        dl->PopClipRect();
+        pos.x += ImGui::CalcTextSize(part.c_str()).x;
+        text += part;
+        any = true;
+    }
+    if (!any) dl->AddText(pos, ImGui::GetColorU32(kDim), "off (choose...)");
+    if (e.path == ui.lib_first) ui.lib_first_patches = any ? text : "off";
+    if (ImGui::BeginPopup("patch_menu")) {
+        ImGui::TextUnformatted(e.title.c_str());
+        ImGui::TextColored(kDim, "%s", kPatchColours);
+        bool changed = false;
+        for (int k = 0; k < xp::kCategoryCount; ++k) changed |= patches_menu_category(p, plan, e.title_id, k, ui.network_on);
+        ImGui::Separator();
+        if (ImGui::Button("Reset to Settings") || scripted("libpatch:reset")) {
+            p.db.choices.titles.erase(e.title_id);
+            changed = true;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Game patches...")) { ImGui::CloseCurrentPopup(); open_patches(ui, e); }
+        if (scripted("libpatch:close")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        if (changed) patches_commit(p, ui);   // the plan above is rebuilt on the next frame
+    }
+}
+
+std::string library_patches(UiState& ui, uint32_t title_id) { return pdb::plan_short(title_plan(ui, title_id)); }
 } // namespace
 
 void open_patches(UiState& ui, const TitleEntry& e) { patches_open_for(ui, e); }
+
+std::string settings_page_shown() { return page_shown(); }
 
 std::string patches_window_summary() {
     const PatchUi& p = pui();

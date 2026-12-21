@@ -210,6 +210,7 @@ struct UiState {
     int   lib_sort_col = -1;                           // the library's sort (library_columns.hpp LibCol; -1 none)
     bool  lib_sort_desc = false;
     std::string lib_first;                             // the Library section's first title's path, as sorted
+    std::string lib_first_patches;                     // its Patches cell ("off": none on; "": none available)
     bool  patches_db_dirty = false;                    // the patch folder changed (import): read it again
     bool  show_shortcuts = false;                      // the shortcut list (draw_shortcuts)
     bool  focus_library = false;                       // give the selected title the nav focus once
@@ -329,7 +330,9 @@ void draw_restart_confirm(UiState& ui);
 void draw_boot_files(UiState& ui);        // UiState::boot_files: the search banner, a hit to confirm, the guided dialog
 void draw_patches(UiState& ui);           // the per-title game patches window (open_patches), and fetch results
 void open_patches(UiState& ui, const TitleEntry& e);
-std::string patches_window_summary();   // the open Game patches window's summary line, "" when closed
+std::string patches_window_summary();
+// The page shown in the last tab bar of the settings (the scripted test).
+std::string settings_page_shown();   // the open Game patches window's summary line, "" when closed
 void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)
 
 // The settings window's place: over a visible title the right 65 % of the

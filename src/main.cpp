@@ -2951,6 +2951,10 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = std::string("section ") + frontend::kSettingsSections[app.ui.settings_section].name;
             return app.ui.settings_section == frontend::settings_section_from_name(arg);
         }
+        if (what == "page") {   // NAME: the settings page (tab in a section) shown last
+            detail = "page " + frontend::settings_page_shown();
+            return frontend::settings_page_shown() == arg;
+        }
         if (what == "netplay") {  // yes | no (and its badge drawn as well)
             const bool on = app.networked_play() && app.ui.netplay_badge_shown;
             detail = std::string("netplay ") + (app.networked_play() ? "yes" : "no") +
@@ -3015,6 +3019,10 @@ struct ScriptHost : frontend::UiScriptHost {
         if (what == "libfirst") {   // TEXT: the Library section's first title (as sorted) has TEXT in its path
             detail = "first \"" + app.ui.lib_first + "\"";
             return !app.ui.lib_first.empty() && app.ui.lib_first.find(arg) != std::string::npos;
+        }
+        if (what == "libpatches") {   // TEXT: the Library section's first title's Patches cell is TEXT
+            detail = "cell \"" + app.ui.lib_first_patches + "\"";
+            return app.ui.lib_first_patches == arg;
         }
         if (what == "patchini") {   // LINE in patches.ini (the patch choices), as saved
             std::string text;

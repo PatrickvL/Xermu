@@ -349,7 +349,7 @@ def check_patches(xermu, work, xbe, iso):
         'click patches:reset', 'expect patches Widescreen, Fix (from Settings)',
         'click patches:close', 'expect patches closed',
         # Settings > Patches: frame rate automatic, bug fixes only when picked.
-        'settings', 'click settings:tab=Patches', 'click settings:page=How they apply',
+        'settings', 'click settings:tab=Patches', 'expect page Sources', 'click settings:page=How they apply', 'expect page How they apply',
         'click patches:framerate=Use automatically', 'expect patchini framerate = auto',
         'click patches:bugfixes=Only for games I pick', 'expect patchini bugfixes = pick',
         'settings',
@@ -360,6 +360,14 @@ def check_patches(xermu, work, xbe, iso):
         'expect patches Widescreen, Frame rate (from Settings)',
         'pad button b down', 'wait 0.3', 'pad button b up', 'expect patches closed',
         'pad detach',
+        # The library's Patches cell: its menu switches the game's patches (as the window does).
+        'expect libpatches Widescreen, Frame rate', f'click libpatch:{title}',
+        'click libpatch:bugfixes:1', 'expect libpatches Widescreen, Frame rate, Fix',
+        'expect patchini on = sources/uitest/UI {Misc} (Fix) [uitest].JMP',
+        'click libpatch:widescreen:off', 'expect patchini widescreen = off', 'expect libpatches Frame rate, Fix',
+        'click libpatch:widescreen:2', 'expect patchini pick widescreen = sources/uitest/UI {Widescreen} (B) [uitest].JMP',
+        'expect libpatches Widescreen, Frame rate, Fix',
+        'click libpatch:reset', 'expect libpatches Widescreen, Frame rate', 'click libpatch:close',
         # The library's columns: File shown (saved), sorted by it both ways.
         'click library:column=file', 'expect setting columns title,region,patches,last,file',
         'click library:sort=file', 'expect libfirst A.iso', 'click library:sort=file desc', 'expect libfirst Patched.iso',
