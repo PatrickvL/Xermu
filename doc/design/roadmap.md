@@ -108,7 +108,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box |
+| Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box; plan in [releases.md](releases.md) |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
 | Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time ([running titles](../guide/running-titles.md)), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |

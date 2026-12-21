@@ -19,5 +19,6 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
 | [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
+| [releases.md](releases.md) | plan: releases, versioning and branches, the update check per OS, tools to evaluate (waits for the release bar) |
 | [status.md](status.md) | measured state per area, with the commits that recorded it |
 | [roadmap.md](roadmap.md) | planned work |

@@ -94,7 +94,7 @@ empty `data` folder: no kernels, BIOS images or keys.
 
 Publishing releases for end users waits for the project's release bar:
 faster than real hardware and fully accurate, so that every title works out
-of the box.
+of the box.  How releases and updates would work then: [releases.md](releases.md).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_STATIC_RUNTIME=ON
