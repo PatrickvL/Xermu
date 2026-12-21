@@ -103,6 +103,7 @@ static constexpr uint32_t DMA           = 0x0508;
 // Status bits
 static constexpr uint32_t STATUS_IDLE     = 0x10;    // CACHE1_STATUS / RUNOUT idle
 static constexpr uint32_t DMA_PUSH_ENABLE = 0x01;    // CACHE1_DMA_PUSH enable bit
+static constexpr uint32_t PUSH1_CHID = 0x1F;         // CACHE1_PUSH1 channel id
 static constexpr uint32_t INTR_DMA_PUSHER = 0x1000;  // INTR / INTR_EN: DMA pusher error
 static constexpr uint32_t DMA_STATE_ERROR = 0xE0000000;   // CACHE1_DMA_STATE [31:29]
 } // namespace pfifo
@@ -1758,6 +1759,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
         // store it, or the register reads busy for good.)
         if (r == pfifo::CACHE1_DMA_PUSH && nv->pusher_input) val &= ~0x10u;
+        const uint32_t old_chid = nv->pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & pfifo::PUSH1_CHID;
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;
         if (r == pfifo::INTR_EN) nv->update_irq();
@@ -1795,9 +1797,12 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             if (nv->pusher_input && !nv->pull0_stopped) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
         }
 
-        // When CACHE1_PUSH1 is written (channel select), load DMA_PUT/DMA_GET
-        // from the channel's RAMFC context in PRAMIN.  Enabling PUSH0 loads
-        // it too, but only while CACHE1 holds no pointers: hardware does not
+        // When CACHE1_PUSH1 selects another channel, load DMA_PUT/DMA_GET
+        // from the channel's RAMFC context in PRAMIN.  Rewriting the current
+        // channel keeps live pointers (RAMFC holds a stale copy: a restore
+        // of PUSH1 brought back PUT = 0, and the pusher ran through old push
+        // buffer memory towards it).  PUSH1 of the same channel and enabling
+        // PUSH0 load it only while CACHE1 holds no pointers: hardware does not
         // reload the context there, and pointers written directly to
         // CACHE1_DMA_PUT/GET must survive, zero ones included.  Halo's
         // second device set-up was seen to write GET = PUT = 0 after the
@@ -1810,8 +1815,9 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         const bool cache1_empty = nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == 0 &&
                                   nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 &&
                                   !nv->cache1_pointers_written;
+        const bool chid_changed = r == pfifo::CACHE1_PUSH1 && (val & pfifo::PUSH1_CHID) != old_chid;
         if (r == pfifo::CACHE1_PUSH1) nv->cache1_pointers_written = false;
-        if (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1) && cache1_empty)) {
+        if (chid_changed || (cache1_empty && (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1))))) {
             uint32_t ramfc_reg = nv->pfifo_regs[pfifo::RAMFC / 4];
             uint32_t ramfc_base = nv->ramfc_base();
             uint32_t channel = nv->pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
@@ -1836,6 +1842,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             if (put != 0 || get != 0) {
                 nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = put;
                 nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = get;
+                nv->fifo_get = get;   // the pusher's position follows the loaded GET
+                nv->fifo_get_valid = true;
                 // RAMFC context loaded — push is active.
                 nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
                 nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;

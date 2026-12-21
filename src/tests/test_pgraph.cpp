@@ -456,8 +456,9 @@ int main() {
     // first push buffer's GET; the guest writes DMA_PUT = DMA_GET = 0 and
     // enables PUSH0.  Reloading the context there brought back the stale
     // GET, and the GPU pusher looped through the old buffer, never meeting
-    // the new PUT.  A channel select (PUSH1) still loads the context, and
-    // PUSH0 with no pointers written since loads it too.
+    // the new PUT.  A select of another channel (PUSH1) still loads the
+    // context; PUSH1 of the same channel and PUSH0 load it only with no
+    // pointers written since.
     {
         auto nv_owner = std::make_unique<Nv2aState>();
         Nv2aState& nv = *nv_owner;
@@ -477,12 +478,18 @@ int main() {
         wr(pfifo::CACHE1_PUSH0, 1);
         CHECK(get() == 0 && put() == 0, "PUSH0 after DMA_PUT = DMA_GET = 0: the written pointers stay");
         CHECK(nv.fifo_get == 0, "the pusher's position is the written GET");
-        wr(pfifo::CACHE1_PUSH1, 0);   // a channel select loads again
-        CHECK(get() == stale_get, "PUSH1 again: the context loads");
+        wr(pfifo::CACHE1_PUSH1, 0);   // the same channel again: the written pointers stay
+        CHECK(get() == 0 && put() == 0, "PUSH1 of the same channel: the written pointers stay");
         nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = 0;   // emptied without a guest write
         nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = 0;
         wr(pfifo::CACHE1_PUSH0, 1);
         CHECK(get() == stale_get, "PUSH0 with no pointers written: the context loads");
+        CHECK(nv.fifo_get == stale_get, "the pusher's position follows the loaded GET");
+        wr(pfifo::CACHE1_DMA_PUT, 0x1000);
+        wr(pfifo::CACHE1_DMA_GET, 0x1000);
+        memcpy(nv.pramin + ctx + 128 + 4, &stale_get, 4);   // channel 2's context
+        wr(pfifo::CACHE1_PUSH1, 2);   // another channel: its context loads
+        CHECK(get() == stale_get && nv.fifo_get == stale_get, "PUSH1 of another channel: its context loads");
     }
 
     printf("PGRAPH state test: %d passed, %d failed\n", g_pass, g_fail);
