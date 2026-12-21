@@ -3,6 +3,8 @@
 // work before a CPU store into one of them (Executor::gpu_flush_before_store,
 // which HLE / C-helper stores and the IDE DMA use).
 //
+// Also the raster part sizing (Nv2aVkRenderer::raster_cost_after).
+//
 // No GPU: the watch collector and the flush callback only record calls.
 #include <cstdint>
 #include <cstdio>
@@ -573,7 +575,27 @@ void test_watch_lift_keeps_guard() {
     check(gpu.waits == 1, "the store waits for the GPU first");
 }
 
+// The time per list vertex a raster part leaves: a short part (fixed cost)
+// never raises it, a long one does at once, and it decays after that.
+void test_raster_cost() {
+    using R = systems::xbox::Nv2aVkRenderer;
+    constexpr double T = 50e6, START = 50e6 / 96;
+    const double floor_ns = T / 65536;
+    double e = START;
+    for (int i = 0; i < 64; ++i) e = R::raster_cost_after(e, 0.5e6, 4, T, true);   // 4 vertices, 0.5 ms
+    check(e == floor_ns, "short parts only decay the estimate, down to the largest chunk");
+    e = R::raster_cost_after(e, 100e6, 60, T, true);   // 60 vertices, 100 ms
+    check(e == 100e6 / 60, "a long part raises it at once");
+    const double raised = e;
+    e = R::raster_cost_after(e, 7e6, 1u << 16, T, true);   // long, cheap per vertex
+    check(e == raised * 0.9, "after it a long cheap part decays it by 0.9");
+    e = R::raster_cost_after(e, 1e6, 600, T, true);
+    check(e == raised * 0.9 * 0.5, "a short part halves it");
+    check(R::raster_cost_after(START, 1e6, 6, T, false) == START * 0.9, "without the fast decay: 0.9");
+}
+
 int main() {
+    test_raster_cost();
     test_watch_sources();
     test_executor_flush();
     test_executor_gen_watch();

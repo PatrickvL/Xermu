@@ -73,6 +73,7 @@
 #include "host_perf.hpp"
 #include "core/s0_counter.hpp"
 #include "nv2a_wait_stats.hpp"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -1028,6 +1029,19 @@ struct Nv2aVkRenderer {
     bool        draw_stamped = false;
     static constexpr uint32_t RASTER_SPLIT = 4;
     double      raster_ns_per_vertex = 50e6 / RASTER_CHUNK_START;
+    // The time per list vertex after a raster part of `taken` list vertices
+    // took `part_ns`: raised at once by a part of an eighth of the target or
+    // more, else decaying (fast: by half), never below the largest chunk's.
+    // A shorter part's time is mostly its fixed cost (the passes before its
+    // draws, the pre-transform), so per vertex it would keep the chunk small:
+    // Midtown Madness 3 in-game split batches of a few ms into ~15 parts of
+    // ~0.7 ms (4-7 vertex parts of 0.1-1 ms set the estimate).
+    static double raster_cost_after(double est, double part_ns, uint32_t taken, double target_ns, bool fast) {
+        const bool long_part = part_ns >= target_ns / 8;
+        const double decayed = est * (fast && !long_part ? RASTER_COST_DECAY_FAST : RASTER_COST_DECAY);
+        const double seen = long_part && taken ? part_ns / taken : 0.0;
+        return std::max({seen, decayed, target_ns / RASTER_CHUNK_MAX});
+    }
     uint32_t    parse_budget       = PARSE_BUDGET_MAX;
     // Diagnostic fast-forward (xermu_capture --raster-from): false runs the
     // push buffer parser only, without the surface clear, load, draw and

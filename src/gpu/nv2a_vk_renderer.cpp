@@ -3463,14 +3463,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // part's passes counted as its draws' cost: with a small chunk the
         // first part holds one short draw, so its time per vertex came out
         // high and kept the chunk small (Zapper in-game: batches of ~3 ms
-        // GPU in ~4.5 submissions of ~0.5 ms, against a 50 ms target).  A
-        // part's own time per vertex still raises the estimate at once.
+        // GPU in ~4.5 submissions of ~0.5 ms, against a 50 ms target).  Only
+        // a part of an eighth of the target or more raises the estimate, at
+        // once (raster_cost_after).
         // XERMU_VK_CHUNK_FAST=0: the whole part's time, the 0.9 decay.
         if (raster_ns >= 0) {
             const double part_ns = chunk_fast && draw_ns >= 0 ? draw_ns : raster_ns;
-            const double decay = chunk_fast && part_ns < submit_target_ns / 8 ? RASTER_COST_DECAY_FAST
-                                                                              : RASTER_COST_DECAY;
-            raster_ns_per_vertex = std::max(part_ns / f.taken, raster_ns_per_vertex * decay);
+            raster_ns_per_vertex = raster_cost_after(raster_ns_per_vertex, part_ns, f.taken, submit_target_ns, chunk_fast);
             raster_chunk = uint32_t(std::clamp(submit_target_ns / raster_ns_per_vertex, 6.0, double(RASTER_CHUNK_MAX)));
         }
     };
