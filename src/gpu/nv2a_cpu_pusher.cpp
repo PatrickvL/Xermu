@@ -88,7 +88,7 @@ struct Prof {
     bool on = [] { const char* e = std::getenv("XERMU_PUSHER_PROFILE"); return e && *e == '1'; }();
     uint64_t cyc[PC_N] = {}, dw[PD_N] = {}, draws = 0, dispatches = 0, prog_runs = 0, carry_resolves = 0;
     uint64_t reused = 0;                               // draws that copied the previous draw's records
-    uint64_t vreg_versions = 0, vconst_versions = 0;   // vertex state versions copied
+    uint64_t vreg_versions = 0, vconst_versions = 0, vconst_pages = 0;   // vertex state versions (and constant pages) copied
     double ns = 0;
     int cur = PC_SETUP;
     uint64_t t0 = 0;
@@ -129,8 +129,8 @@ void prof_print() {
                           (unsigned long long)g_prof.reused);
     for (int i = 0; i < PC_N && n < int(sizeof line); ++i)
         n += std::snprintf(line + n, sizeof line - n, " %s %.1f", cn[i], g_prof.ns * 1e-6 * double(g_prof.cyc[i]) / double(tot));
-    n += std::snprintf(line + n, sizeof line - n, " | vertex state versions: registers %llu, constants %llu",
-                       (unsigned long long)g_prof.vreg_versions, (unsigned long long)g_prof.vconst_versions);
+    n += std::snprintf(line + n, sizeof line - n, " | vertex state versions: registers %llu, constants %llu (%llu pages)",
+                       (unsigned long long)g_prof.vreg_versions, (unsigned long long)g_prof.vconst_versions, (unsigned long long)g_prof.vconst_pages);
     n += std::snprintf(line + n, sizeof line - n, " | program runs %llu in %llu carry resolves | dwords",
                        (unsigned long long)g_prof.prog_runs, (unsigned long long)g_prof.carry_resolves);
     for (int i = 0; i < PD_N && n < int(sizeof line); ++i)

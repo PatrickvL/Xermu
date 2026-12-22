@@ -160,8 +160,14 @@ bool vprog_dirty;
 // 16p .. 16p + 15), and the pages of the batch's versions so far.
 uint g_vconst_dirty_pages = 0u;
 uint g_vpage_count = 0u;
-// Constant i (0..191) was written.
-void const_dirty(uint i) { vstate_consts_dirty = true; g_vconst_dirty_pages |= 1u << min(i >> 4, VCONST_PAGES - 1u); }
+// Dword dw of the constants (0 .. 767): a new constant version, with a new
+// copy of its page, only when the value changes (as attr_set()).
+void const_set(uint dw, uint v) {
+    if (s_reg[S_CONST + dw] == v) return;
+    vstate_consts_dirty = true;
+    g_vconst_dirty_pages |= 1u << min(dw >> 6, VCONST_PAGES - 1u);
+    s_set(S_CONST + dw, v);
+}
 
 // The push buffer dword at GET + 4, read ahead with each dword (the walk is
 // latency bound: the read is in flight while the dword before it is
@@ -297,12 +303,11 @@ vec4 vsh_const(uint i) {
 }
 void vsh_const_write(uint i, vec4 v, uint mask) {
     if (i >= 192u || g_vsh_draw) return;
-    uint b = S_CONST + i * 4u;
-    if ((mask & 8u) != 0u) s_set(b, floatBitsToUint(v.x));
-    if ((mask & 4u) != 0u) s_set(b + 1u, floatBitsToUint(v.y));
-    if ((mask & 2u) != 0u) s_set(b + 2u, floatBitsToUint(v.z));
-    if ((mask & 1u) != 0u) s_set(b + 3u, floatBitsToUint(v.w));
-    const_dirty(i);
+    uint b = i * 4u;
+    if ((mask & 8u) != 0u) const_set(b, floatBitsToUint(v.x));
+    if ((mask & 4u) != 0u) const_set(b + 1u, floatBitsToUint(v.y));
+    if ((mask & 2u) != 0u) const_set(b + 2u, floatBitsToUint(v.z));
+    if ((mask & 1u) != 0u) const_set(b + 3u, floatBitsToUint(v.w));
 }
 
 #include "nv2a_vsh.glsl"
@@ -508,6 +513,7 @@ uint snapshot_vstate() {
                 page = g_vpage_count++;
                 if (run == 0u) { run_src = p; run_page = page; }
                 run++;
+                PROF_COUNT(vconst_pages++);
             } else {
                 page = gpu.data[prev + p];
                 if (run != 0u) copy4(VSTATE_CONST_DW + run_page * VCONST_PAGE_DWORDS, S_CONST + run_src * 64u, run * 16u);
@@ -1828,11 +1834,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         return;
     }
     if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT_END) {
-        vstate_consts_dirty = true;
-        if (vs_const_write_pos < 192u * 4u) {
-            s_set(S_CONST + vs_const_write_pos, d);
-            const_dirty(vs_const_write_pos / 4u);
-        }
+        if (vs_const_write_pos < 192u * 4u) const_set(vs_const_write_pos, d);
         vs_const_write_pos++;
         return;
     }
@@ -1978,9 +1980,8 @@ void kelvin_method(uint method, uint d, uint addr) {
     // (nv2a_method_code.glsl xf_row_dword()).
     uint xd = xf_row_dword(method);
     if (xd != 0u) {
-        s_set(S_CONST + xd - 1u, d);
-        if (xf_light_w(method)) s_set(S_CONST + xd, d);
-        const_dirty((xd - 1u) / 4u);
+        const_set(xd - 1u, d);
+        if (xf_light_w(method)) const_set(xd, d);
     }
     uint slot = me & MC_SLOT_MASK;   // (no attribute method comes here)
     if (mc == MC_GENERAL_VERSIONED && pg_slot(slot) != d) vstate_regs_dirty = true;
