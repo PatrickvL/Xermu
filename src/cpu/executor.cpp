@@ -521,14 +521,14 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     // JIT code would (gpu_flush): HLE (NtReadFile's buffer) and C helpers
     // write here.  A device thread's write has no CPU-thread point to run
     // the pusher at, and does not (write watches only note it).
-    if (on_cpu_thread()) gpu_flush_before_store(pa, size);
+    const bool cpu_thread = on_cpu_thread();
+    if (cpu_thread) gpu_flush_before_store(pa, size);
     const uint32_t page_start = pa & GUEST_PAGE_MASK;
     const uint32_t page_end   = uint32_t(((uint64_t)pa + size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK);
     // A page already queued by another thread is writable and needs no
     // second entry.
-    const bool cpu_thread = on_cpu_thread();
     for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE) {
-        ram_host_write(p);
+        ram_host_write(p, cpu_thread);
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
     }

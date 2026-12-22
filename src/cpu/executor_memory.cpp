@@ -680,15 +680,19 @@ void Executor::rearm_gpu_reads() {
     gpu_rearm_.clear();
 }
 
-void Executor::ram_host_write(uint32_t pa) {
+void Executor::ram_host_write(uint32_t pa, bool cpu_thread) {
     const uint32_t n = pa >> 12;
     if (n >= RAM_PAGES) return;
     if (gpu_write_guarded(pa)) gpu_guard_fault(pa);   // (the GPU's writes land first)
+    // On the CPU thread a page held open stays so until the next trace
+    // boundary, which only this thread runs (process_pending_code_writes):
+    // no lock for the next write to it.
+    if (cpu_thread && ram_host_held(ram_watched_[n].load(std::memory_order_acquire))) return;
     // (Under the lock even for a page nobody watches: a watch asked for on
     // another thread before the host write lands must wait for it too.)
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
-    if (state == RAM_HOST || state == RAM_HOST_WANT || state == RAM_HOST_NEW) return;   // (already held open)
+    if (ram_host_held(state)) return;   // (already held open)
     if (state == 0) {             // writable already: only held
         ram_watched_[n].store(RAM_HOST_NEW, std::memory_order_release);
         ram_host_pages_.push_back(n << 12);

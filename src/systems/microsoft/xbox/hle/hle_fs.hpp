@@ -105,6 +105,12 @@ struct GuestMem {
     template <class F>
     bool each_page(uint32_t addr, uint32_t len, F&& fn) const {
         if (addr == 0 || len > size) return false;
+        if (len - 1 < 0x1000u - (addr & 0xFFFu)) {   // within one page (most accesses): one translation
+            const uint32_t p = pa(addr);
+            if (p > size - len) return false;
+            fn(p, 0u, len);
+            return true;
+        }
         for (int pass = 0; pass < 2; ++pass)
             for (uint32_t a = addr, done = 0; done < len;) {
                 const uint32_t n = std::min(len - done, 0x1000u - (a & 0xFFFu)), p = pa(a);

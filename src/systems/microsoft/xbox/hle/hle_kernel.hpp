@@ -3866,11 +3866,25 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // charged as a wait, without a wait's bookkeeping (Panzer Dragoon Orta
         // polls an event millions of times); the poll that ends the quantum
         // ends the step when another thread is ready to take over.
-        if (obj && timeout_ptr && !mem.rd32(timeout_ptr) && !mem.rd32(timeout_ptr + 4) && !satisfied(obj) &&
-            !heap->wait_objects.count(fs) &&
-            (!alertable || (!apc_queued() && !heap->alerted.count(fs)))) {
-            if (++heap->waits_done >= heap->wait_budget) exec.ctx.halted = true;   // the quantum ended
-            return finish(X_STATUS_TIMEOUT, ex ? 4 : 3);
+        // An object signaled already (no pulse pending): the wait's work without its
+        // bookkeeping, whose held reference and retry state would come and go within
+        // the call (Morrowind takes and releases a mutant ~10^6 times a second).
+        if (obj && !heap->wait_objects.count(fs) && (!alertable || (!apc_queued() && !heap->alerted.count(fs)))) {
+            if (!satisfied(obj)) {
+                if (timeout_ptr && !mem.rd32(timeout_ptr) && !mem.rd32(timeout_ptr + 4)) {
+                    if (++heap->waits_done >= heap->wait_budget) exec.ctx.halted = true;   // the quantum ended
+                    return finish(X_STATUS_TIMEOUT, ex ? 4 : 3);
+                }
+            } else if (!heap->pulsed.count(fs)) {
+                heap->waiting_on.erase(fs);
+                heap->waiting_all.erase(fs);
+                consume(obj);
+                heap->wait_deadline.erase(fs);
+                heap->wait_alertable = alertable;
+                heap->wait_order.erase(fs);
+                ++heap->waits_done;
+                return finish(0, ex ? 4 : 3);
+            }
         }
         wait(held_objects({obj}), false, timeout_ptr, ex ? 4 : 3, alertable);
         release_if_done(retry_eip);
