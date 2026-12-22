@@ -162,6 +162,7 @@ void prof_print() {
 // buffer reads and fence writes (see pushbuf_parse.glsl, where the GPU build
 // defines them as plain RAM accesses).
 #define PB_FETCH32(b, g) pb_fetch32_(b, g)
+#define PB_PAYLOAD_COPY(b, g, n, per, at, mn, mx) payload_copy_(b, g, n, per, at, mn, mx)
 #define fence_write32(a, v) fence_write32_(a, v)
 #define PARSE_LANES 1u
 #define gl_LocalInvocationIndex 0u
@@ -337,6 +338,46 @@ struct Parser {
         uint32_t v;
         if (pb_src && pb_src->read(g, v)) return v;
         return ram_read32(b + g);
+    }
+    // The payload loop's n push buffer dwords from GET `g` into the state
+    // buffer from dword `at` (per 2: each as its two 16-bit indices), and
+    // their index range into mn / mx: as the shader's loop, with the
+    // fetched words found once and the written blocks marked once.
+    void payload_copy_(uint b, uint g, uint n, uint per, uint at, uint& mn, uint& mx) {
+        const uint32_t* src = pb_src ? pb_src->span(g, n) : nullptr;
+        if (!src) {   // (across fetch segments, or from RAM: per dword)
+            for (uint i = 0u; i < n; ++i) {
+                const uint v = pb_fetch32_(b, g + i * 4u);
+                if (per == 2u) {
+                    const uint v0 = NV_GET(v, NV097_ARRAY_ELEMENT16_VERTEX0), v1 = NV_GET(v, NV097_ARRAY_ELEMENT16_VERTEX1);
+                    gpu.data[at + 2u * i] = v0; gpu.data[at + 2u * i + 1u] = v1;
+                    mn = std::min(mn, std::min(v0, v1)); mx = std::max(mx, std::max(v0, v1));
+                } else {
+                    gpu.data[at + i] = v;
+                    mn = std::min(mn, v); mx = std::max(mx, v);
+                }
+            }
+            return;
+        }
+        uint* d = gpu.data.s + at;
+        uint* e = d + gpu.data.delta;
+        if (per == 2u) {
+            for (uint i = 0u; i < n; ++i) {
+                const uint v = src[i], v0 = NV_GET(v, NV097_ARRAY_ELEMENT16_VERTEX0), v1 = NV_GET(v, NV097_ARRAY_ELEMENT16_VERTEX1);
+                d[2u * i] = e[2u * i] = v0;
+                d[2u * i + 1u] = e[2u * i + 1u] = v1;
+                mn = std::min(mn, std::min(v0, v1)); mx = std::max(mx, std::max(v0, v1));
+            }
+        } else {
+            for (uint i = 0u; i < n; ++i) {
+                const uint v = src[i];
+                d[i] = e[i] = v;
+                mn = std::min(mn, v); mx = std::max(mx, v);
+            }
+        }
+        if (uint64_t* w = gpu.data.w)
+            for (size_t k = size_t(at) >> Nv2aCpuPusher::BLOCK_SHIFT, last = (size_t(at) + n * per - 1u) >> Nv2aCpuPusher::BLOCK_SHIFT; k <= last; ++k)
+                w[k >> 6] |= 1ull << (k & 63u);
     }
     void fence_write32_(uint a, uint v, Nv2aFenceWrite::Kind kind = Nv2aFenceWrite::PLAIN) {
         if (!fence_log) { ram_write32(a, v); return; }

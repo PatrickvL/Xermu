@@ -2459,6 +2459,9 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                             PROF_COUNT(dw[PD_PAYLOAD] += n);
                             g_work += n;
                             uint mn = gpu.data[CTL_PENDING_MIN_INDEX], mx = gpu.data[CTL_PENDING_MAX_INDEX];
+#ifdef PB_PAYLOAD_COPY
+                            PB_PAYLOAD_COPY(base, get, n, per, SCRATCH_DW + pos, mn, mx);   // (the C++ build: in bulk)
+#else
                             [[dont_unroll]] for (uint i = 0u; i < n; i++) {
                                 uint v = PB_FETCH32(base, get + i * 4u);
                                 if (per == 2u) {
@@ -2472,6 +2475,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                                     mx = max(mx, v);
                                 }
                             }
+#endif
                             gpu.data[CTL_PENDING_MIN_INDEX] = mn;
                             gpu.data[CTL_PENDING_MAX_INDEX] = mx;
                             g_data_shadow = PB_FETCH32(base, get + (n - 1u) * 4u);

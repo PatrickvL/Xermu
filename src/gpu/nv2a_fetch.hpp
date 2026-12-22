@@ -79,6 +79,14 @@ struct Nv2aFetchSource {
         ++segs.back().n;
         words.push_back(v);
     }
+    // The n dwords from GET `g` when one segment holds them all, else null.
+    const uint32_t* span(uint32_t g, uint32_t n) const {
+        uint32_t v;
+        if (!n || !read(g, v)) return nullptr;   // (finds the segment: cur)
+        const Seg& s = segs[cur];
+        const uint32_t o = (g - s.start) >> 2;
+        return n <= s.n - o ? &words[s.first + o] : nullptr;
+    }
     bool read(uint32_t g, uint32_t& v) const {
         if (cur < segs.size()) {
             const Seg& s = segs[cur];
