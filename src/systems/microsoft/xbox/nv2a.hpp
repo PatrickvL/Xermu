@@ -73,6 +73,34 @@ static constexpr uint32_t INTR_EN         = 0x0140;
 static constexpr uint32_t RUNOUT_STATUS   = 0x0400;
 static constexpr uint32_t CACHES          = 0x0500;
 static constexpr uint32_t MODE            = 0x0504;
+// CACHE0 registers: a one-entry cache for injecting a method by hand.
+static constexpr uint32_t CACHE0_PUSH0  = 0x1000;
+static constexpr uint32_t CACHE0_PUSH1  = 0x1004;
+static constexpr uint32_t CACHE0_PUT    = 0x1010;
+static constexpr uint32_t CACHE0_STATUS = 0x1014;
+static constexpr uint32_t CACHE0_PULL0  = 0x1050;
+static constexpr uint32_t CACHE0_PULL1  = 0x1054;
+static constexpr uint32_t CACHE0_HASH   = 0x1058;
+static constexpr uint32_t CACHE0_GET    = 0x1070;
+static constexpr uint32_t CACHE0_ENGINE = 0x1080;
+static constexpr uint32_t CACHE0_ADDR   = 0x1100;
+static constexpr uint32_t CACHE0_DATA   = 0x1104;
+static constexpr uint32_t CACHE0_STATUS_EMPTY = 0x10, CACHE0_STATUS_FULL = 0x100;
+// The bits a CACHE0 register holds (console readback after all ones,
+// nxdk_low_level_nv2a_tests PR #25); every other register: all of them.
+constexpr uint32_t cache0_writable(uint32_t r) {
+    switch (r) {
+        case CACHE0_PUSH0: case CACHE0_PULL0: return 0x1;
+        case CACHE0_PUSH1:  return 0x1F;
+        case CACHE0_PULL1:  return 0x3;
+        case CACHE0_PUT: case CACHE0_GET: return 0x4;
+        case CACHE0_STATUS: return 0;
+        case CACHE0_HASH:   return 0x1FFFF;
+        case CACHE0_ENGINE: return 0x33333333;
+        case CACHE0_ADDR:   return 0xFFFC;
+        default:            return 0xFFFFFFFF;
+    }
+}
 // CACHE1 registers (block-relative 0x1000-0x1FFF)
 // Offsets match xemu / NV2A hardware documentation.
 static constexpr uint32_t CACHE1_PUSH0         = 0x1200;
@@ -1569,6 +1597,10 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F08) return nv->diag_jumps;
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
+        // CACHE0 holds one entry (PUT and GET are one bit): full with PUT off GET.
+        if (r == pfifo::CACHE0_STATUS)
+            return nv->pfifo_regs[pfifo::CACHE0_PUT / 4] != nv->pfifo_regs[pfifo::CACHE0_GET / 4] ? pfifo::CACHE0_STATUS_FULL
+                                                                                                 : pfifo::CACHE0_STATUS_EMPTY;
         if (r == pfifo::CACHE1_DMA_PUSH && nv->lag_busy) return nv->pfifo_regs[r / 4] | 0x10u;
         if (r == pfifo::CACHE1_STATUS || r == pfifo::CACHE1_PUT) {
             if (nv->pull0_stopped) nv->stalled_get();
@@ -1767,6 +1799,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // store it, or the register reads busy for good.)
         if (r == pfifo::CACHE1_DMA_PUSH && nv->pusher_input) val &= ~0x10u;
         if (r == pfifo::CACHE1_DMA_SUBROUTINE) val &= NV_PFIFO_CACHE1_DMA_SUBROUTINE_WRITABLE;
+        val &= pfifo::cache0_writable(r);
         const uint32_t old_chid = nv->pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & pfifo::PUSH1_CHID;
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;

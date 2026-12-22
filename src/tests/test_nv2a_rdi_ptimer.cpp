@@ -307,6 +307,24 @@ static void test_unmapped_read() {
     }
 }
 
+// CACHE0: the bits each register holds, and STATUS from PUT and GET.
+static void test_cache0_registers() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    static constexpr struct { uint32_t reg, ones; } REGS[] = {
+        { pfifo::CACHE0_PUSH0, 0x1 }, { pfifo::CACHE0_PUSH1, 0x1F }, { pfifo::CACHE0_PUT, 0x4 }, { pfifo::CACHE0_STATUS, 0x10 },
+        { pfifo::CACHE0_PULL0, 0x1 }, { pfifo::CACHE0_PULL1, 0x3 }, { pfifo::CACHE0_HASH, 0x1FFFF }, { pfifo::CACHE0_GET, 0x4 },
+        { pfifo::CACHE0_ENGINE, 0x33333333 }, { pfifo::CACHE0_ADDR, 0xFFFC }, { pfifo::CACHE0_DATA, 0xFFFFFFFF },
+    };
+    for (const auto& r : REGS) check(rd(nv, 0x2000 + r.reg) == (r.reg == pfifo::CACHE0_STATUS ? 0x10u : 0u), "CACHE0: initial value");
+    for (const auto& r : REGS) wr(nv, 0x2000 + r.reg, 0xFFFFFFFF);
+    for (const auto& r : REGS) check(rd(nv, 0x2000 + r.reg) == r.ones, "CACHE0: the bits held after all ones");
+    wr(nv, 0x2000 + pfifo::CACHE0_GET, 0);
+    check(rd(nv, 0x2000 + pfifo::CACHE0_STATUS) == 0x100, "CACHE0: STATUS full with PUT one entry past GET");
+    for (const auto& r : REGS) wr(nv, 0x2000 + r.reg, 0);
+    for (const auto& r : REGS) check(rd(nv, 0x2000 + r.reg) == (r.reg == pfifo::CACHE0_STATUS ? 0x10u : 0u), "CACHE0: zeros");
+}
+
 static void test_fifo_drain() {
     auto owner = std::make_unique<Nv2aState>();
     Nv2aState& nv = *owner;
@@ -389,6 +407,7 @@ int main() {
     test_ptimer_clock_steps();
     test_dma_subroutine_mask();
     test_unmapped_read();
+    test_cache0_registers();
     test_fifo_drain();
     test_cache1_pointers();
     if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }
