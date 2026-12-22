@@ -1293,7 +1293,8 @@ if(TARGET shader_spirv)
     add_test(NAME nv2a_m2mf COMMAND test_nv2a_m2mf)
     # The pages a queued batch reads (watch_sources) and the executor's
     # flush-before-store hook (no GPU).
-    add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp src/gpu/nv2a_vk_texcache.cpp)
+    add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp src/gpu/nv2a_vk_texcache.cpp
+                   src/gpu/nv2a_fs_key_tex.cpp)
     add_dependencies(test_nv2a_coherence shader_spirv)
     target_include_directories(test_nv2a_coherence PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
     target_link_libraries(test_nv2a_coherence PRIVATE xermu_cpu volk Vulkan::Headers)
