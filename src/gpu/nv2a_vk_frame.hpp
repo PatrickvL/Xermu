@@ -669,10 +669,11 @@ struct Nv2aLagModelT {
         }
     }
     // Finish the queued jobs and end the render thread (before the renderer
-    // lets go of the machine's RAM).  Their effects stay pending.
+    // lets go of the machine's RAM).  Their effects stay pending.  (The
+    // write-back after the thread: the queued jobs may own pages again.)
     void stop_thread() {
-        write_back_owned();
         worker.stop();
+        write_back_owned();
         if (r) {
             r->parsed_hook = nullptr; r->ready_hook = nullptr; r->parsed_user = nullptr;
             if constexpr (requires { r->more_hook; }) r->more_hook = nullptr;
@@ -755,6 +756,14 @@ struct Nv2aLagModelT {
                 xlog::print(xlog::Level::error, "[nv2a] a page the render thread owns accessed %s: deadlock\n",
                             RendererLock::held() ? "under the renderer lock" : "by the render thread");
                 std::abort();
+            }
+            if (!worker.threaded()) {   // (stopped: no thread left to ask; this one writes back)
+                RendererLock g(lock);
+                const bool dev = Executor::tl_device_thread;
+                Executor::tl_device_thread = true;
+                r->write_back_owned();
+                Executor::tl_device_thread = dev;
+                return;
             }
             uint64_t t;
             {
