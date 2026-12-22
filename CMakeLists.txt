@@ -1270,7 +1270,7 @@ add_test(NAME nv2a_convert COMMAND test_nv2a_convert)
 # It needs the shader headers and Vulkan's, so it is built only with the frontend.
 if(TARGET shader_spirv)
     add_executable(test_nv2a_texcache_dirty src/tests/test_nv2a_texcache_dirty.cpp src/gpu/nv2a_vk_texcache.cpp
-                   src/gpu/nv2a_cpu_pusher.cpp)
+                   src/gpu/nv2a_cpu_pusher.cpp src/gpu/nv2a_fs_key_tex.cpp)
     add_dependencies(test_nv2a_texcache_dirty shader_spirv)
     target_include_directories(test_nv2a_texcache_dirty PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
     target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_cpu volk Vulkan::Headers)
