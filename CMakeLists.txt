@@ -470,6 +470,20 @@ add_library(xermu_xbox_media STATIC src/systems/microsoft/xbox/media/disc.cpp
 target_link_libraries(xermu_xbox_media PUBLIC xermu_vfs)
 xermu_warnings(xermu_xbox_media)
 
+# xermu_machine — the machine's setup, boot paths, run loop and HLE kernel
+# call (xbox_system.hpp, bootstrap.hpp, xkernel_boot.hpp, hle_kernel.hpp),
+# compiled once: the chips, devices and HLE kernel they
+# reach are header code, which every program that boots a machine compiled
+# again.  Every executable links it (see the end); embedders of the CPU
+# core alone do not build it.
+if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
+    add_library(xermu_machine STATIC src/systems/microsoft/xbox/hle/bootstrap.cpp
+                src/systems/microsoft/xbox/hle/hle_kernel.cpp src/systems/microsoft/xbox/xbox_system.cpp
+                src/systems/microsoft/xbox/xkernel_boot.cpp)
+    target_link_libraries(xermu_machine PUBLIC xermu_cpu xermu_xbox_media)
+    xermu_warnings(xermu_machine)
+endif()
+
 # ---------------------------------------------------------------------------
 # xermu_lib86cpu — lib86cpu-compatible interface on top of the core.  Put
 # include/lib86cpu-compat on the include path instead of lib86cpu's include/.
@@ -1935,12 +1949,12 @@ if(XERMU_BUILD_FRONTEND)
     include(CPack)
 endif()
 
-# The VFS and Xbox discs for every executable: the devices and the HLE file
-# system (header-only) open discs through them.
+# The machine, the VFS and Xbox discs for every executable: the devices and
+# the HLE file system (header-only) open discs through them.
 get_property(_xermu_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(t ${_xermu_targets})
     get_target_property(_type ${t} TYPE)
     if(_type STREQUAL "EXECUTABLE" AND NOT t MATCHES "^xermu_example")
-        target_link_libraries(${t} PRIVATE xermu_xbox_media)
+        target_link_libraries(${t} PRIVATE xermu_machine xermu_xbox_media)
     endif()
 endforeach()
