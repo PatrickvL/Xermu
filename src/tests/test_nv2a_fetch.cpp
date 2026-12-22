@@ -271,6 +271,7 @@ void method_error_case() {
     m1(0, NV097_SET_TEXTURE_PALETTE, 0x00200071u);                // reserved bits 5:4 set: refused (DATA_ERROR)
     m1(0, NV097_SET_SURFACE_PITCH, 0x0A000A00u);                  // both pitches multiples of 64: taken
     m1(0, NV097_SET_SURFACE_PITCH, 0x0A100A00u);                  // zeta pitch 16-byte aligned: refused (DATA_ERROR)
+    m1(0, NV097_DRAW_ARRAYS, 0x02010000u);                        // start index 0x10000: refused (DATA_ERROR)
     const uint32_t blit_at = uint32_t(4 * pb.size());
     m1(1, 0x0000, 0x33);    // NV062 on subchannel 1
     m1(1, 0x0300, 0x0A);    //   A8R8G8B8
@@ -312,6 +313,7 @@ void method_error_case() {
     step(2u, NV097_SET_SURFACE_PITCH, 0x0A100A00u, 8 * 14, "method error: a surface pitch that is not a multiple of 64 traps (DATA_ERROR)");
     check(rig.state[NV097_SET_TEXTURE_PALETTE_SLOT] == 0x00200041u && rig.state[NV097_SET_SURFACE_PITCH_SLOT] == 0x0A000A00u,
           "method error: the refused palette and surface pitch are not stored, the valid ones are", 0, 0);
+    step(2u, NV097_DRAW_ARRAYS, 0x02010000u, 8 * 15, "method error: DRAW_ARRAYS from index 0x10000 traps (DATA_ERROR)");
     step(0x200u, 0x0308 | (2u << 16), 0x00010001u, blit_at + 8 * 5, "method error: BLEND_AND on A8R8G8B8 traps (FORMAT_EXCEPTION)");
     step(0x200u, NV097_CLEAR_SURFACE, NV_PLACE(NV097_CLEAR_SURFACE_COLOR), clear_at + 8 * 2,
          "method error: a clear of a swizzled colour surface traps (FORMAT_EXCEPTION)");

@@ -2501,7 +2501,9 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             uint me = method_entry(method);   // (one load: the code and the slot)
             uint mc = !prefetch && kelvin ? me >> MC_SHIFT : MC_GENERAL;
             bool start = false;
-            if (mc == MC_DRAW_ARRAYS) {
+            if (mc == MC_DRAW_ARRAYS && nv_draw_arrays_error(d) != 0u) {
+                mc = MC_CHECKED;   // (a start index the hardware refuses: a method error, below)
+            } else if (mc == MC_DRAW_ARRAYS) {
                 // Extends the pending range, or starts one when none is pending
                 // (else the general path flushes the pending draw first).
                 uint pk = gpu.data[CTL_PENDING_KIND];

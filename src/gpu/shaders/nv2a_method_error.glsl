@@ -36,6 +36,10 @@
 //     of 64 (trapped method 0x020C: a linear surface's colour and zeta
 //     pitch, a swizzled surface's colour pitch).  Whether the refused pitch
 //     word is stored was not read back: refused as the others are.
+//   - DRAW_ARRAYS with start index 0x10000 (the same PR, a later console
+//     run: trapped method 0x1810, data 0x02010000, nothing drawn; starts 0
+//     and 0xFFFD draw).  Taken as: a start above 0xFFFF is refused (only
+//     0x10000 was run).
 //   - CLEAR_SURFACE on a swizzled colour surface: not supported, the NV2A
 //     raises an exception and does not clear (abaire, maintainer of
 //     nxdk_pgraph_tests, on its PR #445).  Which NSOURCE bit it sets was
@@ -100,7 +104,11 @@ NV2A_MERR_FN uint nv_alignment_error(uint m, uint d) {
 
 // The NSOURCE a Kelvin method value raises (0: none): the methods of
 // nv2a_method_code.glsl's MC_CHECKED, and SET_SURFACE_PITCH (general path).
+NV2A_MERR_FN uint nv_draw_arrays_error(uint d) {
+    return NV_GET(d, NV097_DRAW_ARRAYS_START_INDEX) > 0xFFFFu ? nv_nsource_data_error() : 0u;
+}
 NV2A_MERR_FN uint nv_method_value_error(uint m, uint d) {
+    if (m == NV097_DRAW_ARRAYS) return nv_draw_arrays_error(d);
     if (m == NV097_SET_SURFACE_PITCH)
         return (NV_GET(d, NV097_SET_SURFACE_PITCH_COLOR) | NV_GET(d, NV097_SET_SURFACE_PITCH_ZETA)) % 64u != 0u ? nv_nsource_data_error() : 0u;
     return m - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u ? nv_vertex_format_error(d) :
