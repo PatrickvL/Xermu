@@ -500,6 +500,18 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_xbox_media)
     xermu_warnings(xermu_frontend_core)
 
+    # The NV2A code compiled as C++ for the CPU (the push buffer parser, the
+    # texture stages' key words): compiled once for the frontend and the tests.
+    # The CPU pusher compiles the GPU parser's GLSL source: GLSL's int
+    # arithmetic wraps on overflow (MSVC does not optimise on signed overflow).
+    add_library(xermu_nv2a_cpu STATIC src/gpu/nv2a_cpu_pusher.cpp src/gpu/nv2a_fs_key_tex.cpp)
+    set_source_files_properties(src/gpu/nv2a_cpu_pusher.cpp PROPERTIES
+        COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fwrapv>")
+    target_include_directories(xermu_nv2a_cpu PRIVATE src src/cpu)
+    target_link_libraries(xermu_nv2a_cpu PRIVATE xermu_cpu)
+    xermu_warnings(xermu_nv2a_cpu)
+    xermu_shader_cpp(xermu_nv2a_cpu)
+
     # Which patches of the local patch database apply to which titles.
     add_executable(xermu_patch_census src/tools/patch_census.cpp)
     target_link_libraries(xermu_patch_census PRIVATE xermu_frontend_core)
@@ -783,25 +795,25 @@ add_custom_target(xermu_version
     BYPRODUCTS ${XERMU_VERSION_HEADER}
     COMMENT "Version string")
 
+# The Vulkan NV2A renderer, its texture cache and the headless capture
+# (xermu --headless, xermu_capture): compiled once for xermu, xermu_capture
+# and the tests.
+add_library(xermu_nv2a_vk STATIC src/gpu/nv2a_vk_renderer.cpp src/gpu/nv2a_vk_texcache.cpp
+            src/tools/capture.cpp)
+add_dependencies(xermu_nv2a_vk shader_spirv)
+target_include_directories(xermu_nv2a_vk PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+target_link_libraries(xermu_nv2a_vk PUBLIC xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers
+                                    PRIVATE xermu_xbox_media)
+xermu_warnings(xermu_nv2a_vk)
+
 add_executable(xermu src/main.cpp
     src/frontend/input_test.cpp
     src/frontend/ui.cpp
-    src/gpu/nv2a_vk_renderer.cpp
-    src/gpu/nv2a_vk_texcache.cpp
-    src/gpu/nv2a_fs_key_tex.cpp
-    src/tools/capture.cpp
-    src/gpu/nv2a_cpu_pusher.cpp
 )
-# The CPU pusher compiles the GPU parser's GLSL source: GLSL's int
-# arithmetic wraps on overflow (MSVC does not optimise on signed overflow).
-set_source_files_properties(src/gpu/nv2a_cpu_pusher.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fwrapv;-Werror=float-conversion;-Werror=double-promotion>")
-set_source_files_properties(src/gpu/nv2a_fs_key_tex.cpp PROPERTIES
-    COMPILE_OPTIONS "${XERMU_SHADER_CPP_FLAGS}")
 add_dependencies(xermu shader_spirv xermu_version)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders
                                          ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_link_libraries(xermu PRIVATE xermu_cpu xermu_frontend_core imgui_lib SDL3::SDL3-static volk)
+target_link_libraries(xermu PRIVATE xermu_nv2a_vk xermu_cpu xermu_frontend_core imgui_lib SDL3::SDL3-static volk)
 
 if(MSVC)
     target_compile_options(xermu PRIVATE /W3)
@@ -881,12 +893,8 @@ endif()
 # Headless capture: boots an XBE (HLE) with the Vulkan NV2A renderer
 # off-screen and writes the scanout to PNG at given scheduler steps.
 # ---------------------------------------------------------------------------
-add_executable(xermu_capture src/tools/capture.cpp src/gpu/nv2a_vk_renderer.cpp src/gpu/nv2a_vk_texcache.cpp
-               src/gpu/nv2a_fs_key_tex.cpp src/gpu/nv2a_cpu_pusher.cpp)
-add_dependencies(xermu_capture shader_spirv)
-target_include_directories(xermu_capture PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(xermu_capture PRIVATE xermu_cpu volk Vulkan::Headers)
-target_compile_definitions(xermu_capture PRIVATE XERMU_CAPTURE_STANDALONE)
+add_executable(xermu_capture src/tools/capture_main.cpp)
+target_link_libraries(xermu_capture PRIVATE xermu_nv2a_vk)
 xermu_warnings(xermu_capture)
 if(UNIX)
     target_link_libraries(xermu_capture PRIVATE m ${CMAKE_DL_LIBS} pthread)
@@ -1177,9 +1185,9 @@ add_test(NAME apu_dsp_silicon COMMAND test_apu_dsp_silicon WORKING_DIRECTORY ${C
 set_tests_properties(apu_dsp_silicon PROPERTIES SKIP_RETURN_CODE 77)
 # The push buffer parser's shared unorm conversion (nv2a_common.glsl) against
 # IEEE division, as the CPU pusher compiles it.
-add_executable(test_nv2a_unorm src/tests/test_nv2a_unorm.cpp src/gpu/nv2a_cpu_pusher.cpp)
+add_executable(test_nv2a_unorm src/tests/test_nv2a_unorm.cpp)
 target_include_directories(test_nv2a_unorm PRIVATE src src/cpu)
-target_link_libraries(test_nv2a_unorm PRIVATE xermu_cpu)
+target_link_libraries(test_nv2a_unorm PRIVATE xermu_nv2a_cpu xermu_cpu)
 xermu_warnings(test_nv2a_unorm)
 xermu_shader_cpp(test_nv2a_unorm)
 add_test(NAME nv2a_unorm COMMAND test_nv2a_unorm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -1224,8 +1232,9 @@ xermu_warnings(test_nv2a_texdecode)
 xermu_shader_cpp(test_nv2a_texdecode)
 add_test(NAME nv2a_texdecode COMMAND test_nv2a_texdecode)
 # The texture stages' class words for the fragment shader key (nv2a_tex_key.glsl, compiled as C++).
-add_executable(test_nv2a_tex_key src/tests/test_nv2a_tex_key.cpp src/gpu/nv2a_fs_key_tex.cpp)
+add_executable(test_nv2a_tex_key src/tests/test_nv2a_tex_key.cpp)
 target_include_directories(test_nv2a_tex_key PRIVATE src)
+target_link_libraries(test_nv2a_tex_key PRIVATE xermu_nv2a_cpu)
 xermu_warnings(test_nv2a_tex_key)
 xermu_shader_cpp(test_nv2a_tex_key)
 add_test(NAME nv2a_tex_key COMMAND test_nv2a_tex_key)
@@ -1269,51 +1278,49 @@ add_test(NAME nv2a_convert COMMAND test_nv2a_convert)
 # The texture cache's dirty-list invalidation against the parser's mark_dirty (no GPU).
 # It needs the shader headers and Vulkan's, so it is built only with the frontend.
 if(TARGET shader_spirv)
-    add_executable(test_nv2a_texcache_dirty src/tests/test_nv2a_texcache_dirty.cpp src/gpu/nv2a_vk_texcache.cpp
-                   src/gpu/nv2a_cpu_pusher.cpp src/gpu/nv2a_fs_key_tex.cpp)
+    add_executable(test_nv2a_texcache_dirty src/tests/test_nv2a_texcache_dirty.cpp)
     add_dependencies(test_nv2a_texcache_dirty shader_spirv)
     target_include_directories(test_nv2a_texcache_dirty PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_cpu volk Vulkan::Headers)
+    target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_nv2a_vk)
     xermu_warnings(test_nv2a_texcache_dirty)
     add_test(NAME nv2a_texcache_dirty COMMAND test_nv2a_texcache_dirty)
     # The renderer's state slots: what a batch's raster passes read from its
     # slot equals one state buffer (XERMU_VK_STATE_SLOTS=1), CPU pusher, no GPU.
-    add_executable(test_nv2a_state_slots src/tests/test_nv2a_state_slots.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_executable(test_nv2a_state_slots src/tests/test_nv2a_state_slots.cpp)
     add_dependencies(test_nv2a_state_slots shader_spirv)
     target_include_directories(test_nv2a_state_slots PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_state_slots PRIVATE xermu_cpu volk Vulkan::Headers)
+    target_link_libraries(test_nv2a_state_slots PRIVATE xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_state_slots)
     add_test(NAME nv2a_state_slots COMMAND test_nv2a_state_slots)
     # Memory to memory format: strides, notifier record (the parser's C++ build, no GPU).
-    add_executable(test_nv2a_m2mf src/tests/test_nv2a_m2mf.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_executable(test_nv2a_m2mf src/tests/test_nv2a_m2mf.cpp)
     add_dependencies(test_nv2a_m2mf shader_spirv)
     target_include_directories(test_nv2a_m2mf PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_m2mf PRIVATE xermu_cpu volk Vulkan::Headers)
+    target_link_libraries(test_nv2a_m2mf PRIVATE xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_m2mf)
     add_test(NAME nv2a_m2mf COMMAND test_nv2a_m2mf)
     # The pages a queued batch reads (watch_sources) and the executor's
     # flush-before-store hook (no GPU).
-    add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp src/gpu/nv2a_vk_texcache.cpp
-                   src/gpu/nv2a_fs_key_tex.cpp)
+    add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp)
     add_dependencies(test_nv2a_coherence shader_spirv)
     target_include_directories(test_nv2a_coherence PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_coherence PRIVATE xermu_cpu volk Vulkan::Headers)
+    target_link_libraries(test_nv2a_coherence PRIVATE xermu_nv2a_vk)
     xermu_warnings(test_nv2a_coherence)
     add_test(NAME nv2a_coherence COMMAND test_nv2a_coherence)
     # The lag model's CPU-thread fetch and stall scanner against the CPU
     # parser (nv2a_fetch.hpp): the same stop points (no GPU).
-    add_executable(test_nv2a_fetch src/tests/test_nv2a_fetch.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_executable(test_nv2a_fetch src/tests/test_nv2a_fetch.cpp)
     add_dependencies(test_nv2a_fetch shader_spirv)
     target_include_directories(test_nv2a_fetch PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_fetch PRIVATE xermu_cpu volk Vulkan::Headers)
+    target_link_libraries(test_nv2a_fetch PRIVATE xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_fetch)
     add_test(NAME nv2a_fetch COMMAND test_nv2a_fetch)
     # The NV2A render thread (XERMU_VK_RENDER_THREAD=1): the job queue, and the
     # lag model with the thread on against it off over the CPU parser (no GPU).
-    add_executable(test_nv2a_render_thread src/tests/test_nv2a_render_thread.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_executable(test_nv2a_render_thread src/tests/test_nv2a_render_thread.cpp)
     add_dependencies(test_nv2a_render_thread shader_spirv)
     target_include_directories(test_nv2a_render_thread PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-    target_link_libraries(test_nv2a_render_thread PRIVATE xermu_cpu volk Vulkan::Headers Threads::Threads)
+    target_link_libraries(test_nv2a_render_thread PRIVATE xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers Threads::Threads)
     xermu_warnings(test_nv2a_render_thread)
     add_test(NAME nv2a_render_thread COMMAND test_nv2a_render_thread)
 endif()
