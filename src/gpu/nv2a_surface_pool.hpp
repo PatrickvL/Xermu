@@ -83,12 +83,13 @@ struct Nv2aSurfacePool {
     }
     // A miss for an extent of w x h: the entry to load into, or -1 when the
     // budget allows a new one (the caller makes its targets, then added()).
-    int victim(uint32_t w, uint32_t h) const {
+    // Never one of `pinned` (bits; never entry 0): the batch samples those.
+    int victim(uint32_t w, uint32_t h, uint64_t pinned = 0) const {
         const uint32_t rw = round_size(w), rh = round_size(h);
         if (count < MAX_ENTRIES && bytes + entry_bytes(rw, rh) <= budget) return -1;
         int best = 0;   // (entry 0 fits every extent)
         for (uint32_t i = 1; i < count; ++i)
-            if (e[i].width >= w && e[i].height >= h && e[i].used < e[best].used) best = int(i);
+            if (!(pinned >> i & 1u) && e[i].width >= w && e[i].height >= h && e[i].used < e[best].used) best = int(i);
         return best;
     }
     int added(uint32_t w, uint32_t h) {

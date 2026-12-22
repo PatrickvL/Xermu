@@ -249,10 +249,15 @@ struct Nv2aTexCache {
     // target holds reads that target instead (texdecode.comp.glsl; dwords
     // 12-18: entry, RAM base, bytes, pitch, format, x1, y1), through the
     // descriptor set `source` returns (VK_NULL_HANDLE: none).
+    // A linear texture (format word, offset, pitch, image rect) that a
+    // resident target holds exactly, sampled from it: its host slot
+    // (POOL_SLOT + entry, host_slot()) from `image`, else NONE.
     struct SurfaceSources {
         VkDescriptorSet (*source)(void* user, uint32_t lo, uint32_t hi, uint32_t* j) = nullptr;
+        uint32_t (*image)(void* user, uint32_t fmt, uint32_t offset, uint32_t pitch, uint32_t rect) = nullptr;
         void* user = nullptr;
     } surf;
+    static constexpr uint32_t POOL_SLOT = 0xF00;   // (above every image slot, below the stage set key's NONE)
     // The batch loads pool entry `entry` (its target no longer holds what
     // the jobs found): their decodes read guest RAM.
     void surface_reloaded(uint32_t entry);
@@ -401,7 +406,7 @@ public:
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
         uint64_t decodes_written = 0, texels_written = 0, decodes_linear = 0, texels_linear = 0, direct_written = 0;
         uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0, hash_skips = 0;
-        uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
+        uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0, pool_stages = 0;
         uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
         uint64_t snapshots = 0, snapshot_bytes = 0, snapshot_ns = 0;
         uint64_t snapshot_full = 0, snapshot_hazards = 0;   // jobs left on guest RAM: no room; GPU writes pending

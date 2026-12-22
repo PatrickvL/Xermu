@@ -75,6 +75,8 @@ int main() {
 
     // An extent no extra entry fits: entry 0.
     check(p.victim(1024, 1024) == 0, "large extent: entry 0");
+    // An entry the batch samples is never the victim: the next least recently used.
+    check(p.victim(640, 480) == b && p.victim(640, 480, uint64_t(1) << b) == 0, "a sampled entry is kept");
 
     // Writes: an overlapping one drops the entry, the batch's own does not,
     // one beside it does not.

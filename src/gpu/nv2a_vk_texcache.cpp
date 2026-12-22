@@ -1408,14 +1408,14 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
     std::memset(host_slots, 0xFF, sizeof host_slots);
     const uint32_t snap_used0 = snap.used;
     Key last[4] = {};
-    uint32_t last_id[4] = { NONE, NONE, NONE, NONE };
+    uint32_t last_id[4] = { NONE, NONE, NONE, NONE }, last_host[4] = { NONE, NONE, NONE, NONE };
     bool last_valid[4] = {};
     for (uint32_t d = 0; d < draws; ++d) {
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
         uint32_t mask = 0;
         for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
-            uint32_t slot = NONE;
+            uint32_t slot = NONE, host = NONE;
             if (NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) {
                 const uint32_t fmt = ds[DS_TEX_FORMAT + t];
                 const uint32_t cf = (fmt >> 8) & 0xFF;
@@ -1425,6 +1425,7 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                 uint32_t id;
                 if (last_valid[t] && k == last[t]) {
                     id = last_id[t];
+                    host = last_host[t];
                 } else {
                     id = lookup(k, ds, ext, ram_bytes);
                     if (id != NONE) {
@@ -1448,12 +1449,14 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                         }
                         // A linear texture a parsed RAM write changed since its last use (a
                         // render target): this batch reads it from RAM (the direct path, the
-                        // same texel() decode), no decode pass.  Unchanged until its next use,
-                        // it is decoded then.
+                        // same texel() decode), no decode pass, or, where a resident target
+                        // holds it exactly, the host image stages sample that target.
+                        // Unchanged until its next use, it is decoded then.
                         const bool direct = lin && e.needs_decode && e.by_write && e.job_batch != batch_serial;
+                        if (direct && surf.image) host = surf.image(surf.user, fmt, k.offset, k.pitch, k.rect);
                         if (direct) {
                             e.by_write = false;
-                            ++stats.direct_written;
+                            ++(host != NONE ? stats.pool_stages : stats.direct_written);
                         } else if (e.needs_decode && e.job_batch != batch_serial) {
                             if (jobs.size() < MAX_JOBS) {
                                 uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
@@ -1491,15 +1494,17 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     }
                     last[t] = k;
                     last_id[t] = id;
+                    last_host[t] = host;
                     last_valid[t] = true;
                 }
                 if (id != NONE) slot = REC_DW + id * REC_DWORDS;
                 // (Read from the arena only: no decode from guest RAM queued
                 // in this batch.)
                 if (id != NONE && entries[id].ram_job_batch != batch_serial) parse_masks[d] |= uint8_t(1u << t);
-                if (id != NONE && entries[id].img != NONE) {
+                if (id != NONE && entries[id].img != NONE) host = entries[id].img;
+                if (host != NONE) {
                     mask |= 1u << t;
-                    host_slots[d][t] = uint16_t(entries[id].img);
+                    host_slots[d][t] = uint16_t(host);
                     ++stats.host_stages;
                 }
             }

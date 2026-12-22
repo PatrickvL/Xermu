@@ -694,8 +694,11 @@ struct Nv2aVkRenderer {
         VkImage img[2] = {};
         Nv2aVkBlocks::Allocation mem[2];
         VkImageView view[2] = {};
+        VkImageView sampled = VK_NULL_HANDLE;   // the colour target as a texture (an array view, entries 1..)
         VkDescriptorSet set = VK_NULL_HANDLE;
     } pool_rt[Nv2aSurfacePool::MAX_ENTRIES];
+    int              surf_target      = -1;  // the entry of the batch's own key at prepare_batch (-1: none)
+    uint64_t         surf_sampled     = 0;   // entries its draws sample (bits; surface_image)
     uint32_t         surf_cur         = 0;   // the entry the batch draws into
     uint64_t         surf_fresh       = 0;   // entries whose targets want the GENERAL layout (bits)
     void write_rt_set(uint32_t entry, VkImageView color, VkImageView zeta);
@@ -1349,6 +1352,11 @@ private:
     // Nv2aTexCache::SurfaceSources::source: the valid part holding a
     // texture's RAM [lo, hi), on a format that rebuilds its RAM exactly.
     static VkDescriptorSet surface_source(void* user, uint32_t lo, uint32_t hi, uint32_t* j);
+    // Nv2aTexCache::SurfaceSources::image: the entry (as a host slot) whose
+    // colour target is exactly the texture: A8R8G8B8 on an A8R8G8B8 surface
+    // of the texture's size, offset and pitch, no anti-aliasing, not the
+    // batch's own target.
+    static uint32_t surface_image(void* user, uint32_t fmt, uint32_t offset, uint32_t pitch, uint32_t rect);
     // A pool entry's targets (w x h), its set 2, made now; false: none.
     bool make_pool_entry(uint32_t w, uint32_t h);
     void bind_surface_set(VkCommandBuffer cmd);

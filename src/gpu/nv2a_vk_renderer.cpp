@@ -991,8 +991,13 @@ VkDescriptorSet Nv2aVkRenderer::write_stage_set(const uint32_t slot[4], const ui
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
     VkDescriptorImageInfo ii[NV097_TEXTURE_STAGES];
-    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t)
-        ii[t] = { texcache.host_sampler(smp[t]), texcache.slot_view(slot[t]), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
+        const uint32_t e = slot[t] - Nv2aTexCache::POOL_SLOT;   // (a resident target: GENERAL for its whole life)
+        ii[t] = e < Nv2aSurfacePool::MAX_ENTRIES
+                    ? VkDescriptorImageInfo{ texcache.host_sampler(smp[t]), pool_rt[e].sampled, VK_IMAGE_LAYOUT_GENERAL }
+                    : VkDescriptorImageInfo{ texcache.host_sampler(smp[t]), texcache.slot_view(slot[t]),
+                                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+    }
     VkWriteDescriptorSet w = {};
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w.dstSet = set;
@@ -1115,12 +1120,19 @@ bool Nv2aVkRenderer::make_pool_entry(uint32_t w, uint32_t h) {
     w = Nv2aSurfacePool::round_size(w);
     h = Nv2aSurfacePool::round_size(h);
     // (Failed: no further entries; what was made goes with destroy().)
-    if (!make_storage_image(VK_FORMAT_R8G8B8A8_UNORM, w, h, 0, t.img[0], t.mem[0], t.view[0]) ||
+    if (!make_storage_image(VK_FORMAT_R8G8B8A8_UNORM, w, h, VK_IMAGE_USAGE_SAMPLED_BIT, t.img[0], t.mem[0], t.view[0]) ||
         !make_storage_image(VK_FORMAT_R32_UINT, w, h, 0, t.img[1], t.mem[1], t.view[1]) ||
         (write_rt_set(e, t.view[0], t.view[1]), !t.set)) {
         surf_pool.budget = 0;
         return false;
     }
+    VkImageViewCreateInfo vci = {};   // (failed: never sampled, surface_image())
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = t.img[0];
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    if (vkCreateImageView(device, &vci, nullptr, &t.sampled) != VK_SUCCESS) t.sampled = VK_NULL_HANDLE;
     surf_fresh |= uint64_t(1) << e;
     return true;
 }
@@ -2194,12 +2206,14 @@ void Nv2aVkRenderer::destroy() {
     rt_blocks.release(rt_zeta_mem);
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
     rt_blocks.release(rt_color_mem);
-    for (uint32_t e = 1; e < Nv2aSurfacePool::MAX_ENTRIES; ++e)
+    for (uint32_t e = 1; e < Nv2aSurfacePool::MAX_ENTRIES; ++e) {
+        if (pool_rt[e].sampled) vkDestroyImageView(device, pool_rt[e].sampled, nullptr);
         for (int i = 0; i < 2; ++i) {
             if (pool_rt[e].view[i]) vkDestroyImageView(device, pool_rt[e].view[i], nullptr);
             if (pool_rt[e].img[i])  vkDestroyImage(device, pool_rt[e].img[i], nullptr);
             rt_blocks.release(pool_rt[e].mem[i]);
         }
+    }
     for (auto& t : pool_rt) t = PoolTargets{};   // (sets: freed with their pool)
     rt_blocks.destroy();
     surf_pool = Nv2aSurfacePool{};
@@ -2500,6 +2514,30 @@ VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t
     return r.pool_rt[i].set;
 }
 
+uint32_t Nv2aVkRenderer::surface_image(void* user, uint32_t fmt, uint32_t offset, uint32_t pitch, uint32_t rect) {
+    auto& r = *static_cast<Nv2aVkRenderer*>(user);
+    const uint32_t w = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH), h = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
+    if (NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR) != NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_A8R8G8B8 ||
+        NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE) || NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY) != 2u ||
+        NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS) > 1u || r.render_scale > 1)
+        return Nv2aTexCache::NONE;
+    // (A size not a power of two: the draw shader reads the image by texelFetch()
+    // within the texture's size only, sample_host_level(); a larger image serves.)
+    const bool npot = (w & (w - 1u)) || (h & (h - 1u));
+    for (uint32_t i = 1; i < r.surf_pool.count; ++i) {
+        const auto& x = r.surf_pool.e[i];
+        // (Key: colour offset, pitch, format, clip x, y, w, h; the load's extent from 0 to the clip's end.)
+        if (!x.part[0] || x.lo[0] != offset || x.key[1] != pitch || (!npot && (x.width != w || x.height != h)) || int(i) == r.surf_target ||
+            NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR) != NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 ||
+            NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u || x.key[3] + x.key[5] < w ||
+            x.key[4] + x.key[6] < h || !r.pool_rt[i].sampled || !r.pool_pages_unchanged(x, 0))
+            continue;
+        r.surf_sampled |= uint64_t(1) << i;   // (no load into it in this batch: surface_resident())
+        return Nv2aTexCache::POOL_SLOT + i;
+    }
+    return Nv2aTexCache::NONE;
+}
+
 bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // (XERMU_CLIP_SCISSOR=0: draws may change the targets outside the clip
     // rectangle, where the store writes nothing back.)
@@ -2527,7 +2565,7 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     } else {
         ++surf_pool.loaded;
         if (i < 0) {
-            i = surf_pool.victim(x1, y1);
+            i = surf_pool.victim(x1, y1, surf_sampled);
             if (i < 0) i = make_pool_entry(x1, y1) ? surf_pool.added(x1, y1) : 0;
         }
         surf_pool.assign(i, key);
@@ -3690,7 +3728,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             group_close();
         if (!arena && arena_snap && !arena_snap->spans.empty()) ++arena_stats.snap_hazard;   // (all on RAM)
         const uint32_t* masks = arena ? arena_masks : nullptr;
-        texcache.surf = { &Nv2aVkRenderer::surface_source, this };
+        texcache.surf = { &Nv2aVkRenderer::surface_source, &Nv2aVkRenderer::surface_image, this };
+        {
+            uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
+            surface_key(c, key, lo, hi);
+            surf_target = surf_pool.find(key);
+            surf_sampled = 0;
+        }
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
         texcache.snap = {};
         // Copies that did not fit: the next batches get twice the arena.
