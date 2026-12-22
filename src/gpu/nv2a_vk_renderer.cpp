@@ -2,6 +2,7 @@
 // nv2a_vk_renderer.cpp — GPU-driven NV2A renderer implementation.
 // ---------------------------------------------------------------------------
 
+#include "nv2a_fetch.hpp"         // (nv2a_color_bpp, nv2a_zeta_bpp)
 #include "nv2a_ram_mirror.hpp"
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
@@ -2490,15 +2491,15 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     // (pitch-linear only).
     const uint32_t* bs = c->batch_surface;
     const uint32_t* bz = c->batch_zeta;
-    const uint32_t fmt = bs[2] & 0xFu, x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
-    const uint32_t bpp = fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
+    const uint32_t x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
+    const uint32_t bpp = nv2a_color_bpp(bs[2]);
     const uint32_t k[Nv2aSurfacePool::KEY_DW] = { bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bz[0], bz[1], bz[2], bz[3] };
     std::memcpy(key, k, sizeof k);
     lo[0] = hi[0] = bs[0];
     lo[1] = hi[1] = bz[0];
     if (x1 && y1) {
         hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
-        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * (bz[2] == 1u ? 2u : 4u);
+        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * nv2a_zeta_bpp(bz[2]);
     }
     if (bz[3]) return;
     uint32_t z[Nv2aSurfacePool::KEY_DW];
@@ -3451,32 +3452,35 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     };
     // The RAM the batch just parsed writes on the GPU: its clears and its
     // surface stores (colour and zeta), each as every byte of rows [0, y1)
-    // and columns [0, x1) at 4 bytes per pixel, or the whole swizzled
-    // surface: an upper bound of what surface.comp.glsl writes (and its
+    // and columns [0, x1) at the surface's bytes per pixel, or the whole
+    // swizzled surface: an upper bound of what surface.comp.glsl writes (and its
     // load reads).  And the RAM its draws read (textures, palettes, vertex
     // arrays: Nv2aTexCache::watch_sources, collected in hz_reads).
     auto hz_mark_batch = [&] {
         for (size_t i = 0; i + 1 < hz_reads.size(); i += 2) hz_mark(hz_reads[i], hz_reads[i + 1], false);
         hz_reads.clear();
         const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
-        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t x1, uint32_t y1) {
+        // (Not 4 bytes per pixel for all: a 16-bit surface's bound ran into
+        // the page after it, which every access then waited for.)
+        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t bpp, uint32_t x1, uint32_t y1) {
             uint64_t bytes;
             if (((format >> 8) & 0xFu) == 2u)
-                bytes = 4ull << std::min(((format >> 16) & 0xFFu) + ((format >> 24) & 0xFFu), 40u);
+                bytes = uint64_t(bpp) << std::min(((format >> 16) & 0xFFu) + ((format >> 24) & 0xFFu), 40u);
             else
-                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
+                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * bpp;
             hz_mark(base, bytes);
         };
         const uint32_t clears = std::min(hc->clear[0], PfifoControlBlock::CLEAR_SLOTS);
         for (uint32_t n = 0; n < clears; ++n) {
             const uint32_t* e = n == 0 ? hc->clear : hc->clear_list[n - 1];
-            if (e[12] & 0xF0u) surface(e[4], e[5], e[6], e[9], e[10]);
-            if (e[12] & 0x03u) surface(e[13], e[14] & 0xFFFFu, e[6], e[9], e[10]);
+            if (e[12] & 0xF0u) surface(e[4], e[5], e[6], nv2a_color_bpp(e[6]), e[9], e[10]);
+            if (e[12] & 0x03u) surface(e[13], e[14] & 0xFFFFu, e[6], nv2a_zeta_bpp(e[14] >> 16), e[9], e[10]);
         }
         if (hc->dispatch[0] && hc->dispatch[1]) {
             const uint32_t* bs = hc->batch_surface;
-            surface(bs[0], bs[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
-            if (hc->batch_zeta[3]) surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
+            surface(bs[0], bs[1], bs[2], nv2a_color_bpp(bs[2]), bs[3] + bs[5], bs[4] + bs[6]);
+            if (hc->batch_zeta[3])
+                surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], nv2a_zeta_bpp(hc->batch_zeta[2]), bs[3] + bs[5], bs[4] + bs[6]);
         }
     };
     // Whether a draw of the batch just parsed counts ZPASS pixels (the draw
@@ -3832,12 +3836,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const uint32_t spitch = c->batch_surface[1];
             uint32_t color_pa = 0, color_bytes = 0, zeta_pa = 0, zeta_bytes = 0;
             if (sw && sh && spitch && cf >= 1u && cf <= 0xAu && batch_may_write_color(c, host_state, draws, cf)) {
-                const uint32_t bpp = cf <= 3u || cf == 0xAu ? 2u : cf == 9u ? 1u : 4u;
+                const uint32_t bpp = nv2a_color_bpp(cf);
                 color_pa = c->batch_surface[0];
                 color_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * spitch + sw * bpp;
             }
             if (c->batch_zeta[3]) {
-                const uint32_t bpp = c->batch_zeta[2] == 1u ? 2u : 4u;
+                const uint32_t bpp = nv2a_zeta_bpp(c->batch_zeta[2]);
                 zeta_pa = c->batch_zeta[0];
                 zeta_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * c->batch_zeta[1] + sw * bpp;
             }

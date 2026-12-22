@@ -52,6 +52,16 @@ using uint = uint32_t;
 
 namespace systems::inline microsoft::xbox {
 
+// Bytes per pixel of a colour surface format (SET_SURFACE_FORMAT_COLOR, as
+// surface_color_bpp in nv2a_common.glsl) and of a zeta kind (Z16, Z24S8).
+inline uint32_t nv2a_color_bpp(uint32_t fmt) {
+    fmt &= 0xFu;
+    return fmt <= NV097_SET_SURFACE_FORMAT_COLOR_LE_R5G6B5 || fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_G8B8 ? 2u
+         : fmt == NV097_SET_SURFACE_FORMAT_COLOR_LE_B8                                                       ? 1u
+                                                                                                             : 4u;
+}
+inline uint32_t nv2a_zeta_bpp(uint32_t kind) { return kind == NV097_SET_SURFACE_FORMAT_ZETA_Z16 ? 2u : 4u; }
+
 // Push buffer dwords as the fetcher read them, by GET offset (from the push
 // buffer DMA object's base).  The parser's push buffer reads come from here
 // (Nv2aCpuPusher::fetch); a read outside what was fetched falls back to
@@ -186,8 +196,9 @@ struct Nv2aKickReads {
                                                     NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE))) != 0u, depth_test != 0u || stencil_test != 0u);
     }
     // The surfaces a draw or clear loads and stores: every byte of rows
-    // [0, y1) and columns [0, x1) at 4 bytes per pixel, or the whole
-    // swizzled surface (an upper bound, as the renderer's hz_mark_batch).
+    // [0, y1) and columns [0, x1) at the surface's bytes per pixel, or the
+    // whole swizzled surface (an upper bound, as the renderer's
+    // hz_mark_batch).
     // Only those the batch's store may write, as the renderer watches them
     // (watch_draw_reads): the colour surface with a colour mask or clear, or
     // in A8R8G8B8 (batch_may_write_color); the zeta surface with a depth or
@@ -195,12 +206,12 @@ struct Nv2aKickReads {
     template <class DmaBase> void surfaces_used(DmaBase&& dma_base, bool color, bool zeta) {
         const uint32_t x1 = NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_X) + NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH);
         const uint32_t y1 = NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_Y) + NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT);
-        auto add = [&](uint32_t base, uint32_t pitch) {
+        auto add = [&](uint32_t base, uint32_t pitch, uint32_t bpp) {
             uint64_t bytes;
             if (NV_IS(surf_fmt, NV097_SET_SURFACE_FORMAT_TYPE, SWIZZLE))
-                bytes = 4ull << std::min(NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_WIDTH) + NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_HEIGHT), 40u);
+                bytes = uint64_t(bpp) << std::min(NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_WIDTH) + NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_HEIGHT), 40u);
             else
-                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
+                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * bpp;
             const uint32_t lo = base & ram_mask;
             const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(ram_mask) + 1);
             if (hi <= lo) return;
@@ -208,10 +219,11 @@ struct Nv2aKickReads {
             surfaces.push_back(Range{lo, uint32_t(hi)});
         };
         if (NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_COLOR) && dma_color && (color || NV_IS(surf_fmt, NV097_SET_SURFACE_FORMAT_COLOR, LE_A8R8G8B8)))
-            add(dma_base(dma_color) + color_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_COLOR));
+            add(dma_base(dma_color) + color_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_COLOR),
+                nv2a_color_bpp(NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_COLOR)));
         const uint32_t zk = NV_GET(surf_fmt, NV097_SET_SURFACE_FORMAT_ZETA);
         if (dma_zeta && zeta && (zk == NV097_SET_SURFACE_FORMAT_ZETA_Z16 || zk == NV097_SET_SURFACE_FORMAT_ZETA_Z24S8))
-            add(dma_base(dma_zeta) + zeta_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_ZETA));
+            add(dma_base(dma_zeta) + zeta_off, NV_GET(surf_pitch, NV097_SET_SURFACE_PITCH_ZETA), nv2a_zeta_bpp(zk));
     }
     // A method that gives a draw vertices (an upper bound of the parser's:
     // every immediate-mode attribute counts, not only the position).
