@@ -188,7 +188,7 @@ inline uint32_t nv2a_vert_key(const uint32_t* ds, const uint32_t* ext, const uin
     if ((regs[NV097_SET_SMOOTHING_CONTROL_VS] & 0xFu) == 0u &&
         (regs[NV097_SET_POLY_SMOOTH_ENABLE_VS] || NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u)) k |= 0x20u;
     for (unsigned t = 0; t < 4; ++t)
-        if (NV_TEST(ext[EXT_TEX_ADDRESS + t], NV097_SET_TEXTURE_ADDRESS_CYLWRAP_U)) k |= 0x40u;
+        if (NV_TEST(ext[EXT_TEX_ADDRESS + t], NV097_SET_TEXTURE_ADDRESS_CYLWRAP_U)) return k | 0x40u;
     return k;
 }
 
