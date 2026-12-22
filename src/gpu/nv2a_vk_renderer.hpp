@@ -620,6 +620,7 @@ struct Nv2aVkRenderer {
     struct FsVariant {
         std::atomic<VkPipeline> pipe[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
         std::atomic<int> state[2] = {-1, -1};   // -1 not requested, 0 queued / building, 1 ready, 2 failed
+        std::atomic<uint64_t> waiting[2] = {0, 0};   // the uber draws' weight while queued (fs_pipeline_for)
         uint64_t last_use = 0;
         bool busy() const { return state[0].load() == 0 || state[1].load() == 0; }
     };
@@ -643,7 +644,7 @@ struct Nv2aVkRenderer {
     // The scissor of the draws being recorded (the batch's surface clip:
     // x, y, width, height in surface samples), or null: nv2a_raster_key().
     const uint32_t* fs_scissor = nullptr;
-    VkPipeline fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf);
+    VkPipeline fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf, uint64_t weight);
     struct FsStats {
         uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
         uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
@@ -658,7 +659,7 @@ struct Nv2aVkRenderer {
     void fs_collect();     // after a fence wait: destroys the retired pipelines
     // The pipeline for CPU-known draw slot `draw` (its snapshot's key): the
     // variant if ready, else the uber pipeline.
-    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf);
+    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices);
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
     std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)

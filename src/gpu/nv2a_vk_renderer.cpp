@@ -1494,8 +1494,10 @@ void Nv2aVkRenderer::fs_start() {
     }
     if (!fs_on || fs_sync) return;
     fs_quit = false;
-    // The latest key first (LIFO): the variants of the scene being drawn
-    // come before those of keys queued earlier.
+    // The queued key the most uber draw work waits on first (FsVariant::
+    // waiting), the latest of equals: Halo - Combat Evolved from a cold
+    // shader cache drew 20k draws with the uber pipeline while builds were
+    // pending, 41k with the latest key first.
     fs_stats.workers = fs_workers_wanted();
     for (uint32_t n = fs_stats.workers; n--;) fs_workers.emplace_back([this] {
         for (;;) {
@@ -1504,8 +1506,12 @@ void Nv2aVkRenderer::fs_start() {
                 std::unique_lock<std::mutex> lk(fs_mu);
                 fs_cv.wait(lk, [this] { return fs_quit || !fs_queue.empty(); });
                 if (fs_quit) return;
-                job = fs_queue.back();
-                fs_queue.pop_back();
+                auto pick = fs_queue.end() - 1;
+                for (auto it = fs_queue.begin(); it != fs_queue.end(); ++it)
+                    if (it->v->waiting[it->flavour].load(std::memory_order_relaxed) >
+                        pick->v->waiting[pick->flavour].load(std::memory_order_relaxed)) pick = it;
+                job = *pick;
+                fs_queue.erase(pick);
                 ++fs_building;
             }
             const auto t0 = std::chrono::steady_clock::now();
@@ -1576,7 +1582,7 @@ void Nv2aVkRenderer::fs_collect() {
 }
 
 // (Null: the draw uses the uber pipeline.)
-VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf) {
+VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf, uint64_t weight) {
     const VkPipeline uber = VK_NULL_HANDLE;
     const int f = vxf ? 1 : 0;
     const int st = v.state[f].load(std::memory_order_acquire);
@@ -1599,6 +1605,7 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
             fs_queue.push_back({key, &v, f});
         }
         fs_cv.notify_one();
+        v.waiting[f].fetch_add(weight, std::memory_order_relaxed);
         ++fs_stats.fallback_draws;
         return uber;
     }
@@ -1607,6 +1614,7 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
         return v.pipe[f].load(std::memory_order_relaxed);
     }
     if (st == 2) { ++fs_stats.generic_draws; return uber; }
+    v.waiting[f].fetch_add(weight, std::memory_order_relaxed);
     ++fs_stats.fallback_draws;
     return uber;
 }
@@ -1655,7 +1663,7 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     return uber_pipeline(vxf, lean_ok, xf_class);
 }
 
-VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
+VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices) {
     if (!fs_on) return uber_pipeline_for(draw, vxf);
     const auto* base = read_state();
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
@@ -1697,7 +1705,11 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     }
     FsVariant& v = *fs_last;
     v.last_use = fs_tick;
-    if (VkPipeline p = fs_variant_pipeline(v, key, vxf)) return p;
+    // (A draw's weight: an upper bound of its pixels, the batch clip's area,
+    // plus its vertices; vertices alone rank a full-screen pass, 4 vertices
+    // for some 300k pixels, below a small mesh.)
+    const uint64_t area = fs_scissor ? uint64_t(fs_scissor[2]) * fs_scissor[3] : 0;
+    if (VkPipeline p = fs_variant_pipeline(v, key, vxf, area + uint64_t(vertices) * 16)) return p;
     return uber_pipeline_for(draw, vxf);
 }
 
@@ -2882,7 +2894,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         fs_draw_sets.resize(range->count);
         bool have_pipes = true;
         for (uint32_t i = range->first; i < end; ++i) {
-            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(cmds[i].first_instance, vxf) : VK_NULL_HANDLE;
+            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(cmds[i].first_instance, vxf, cmds[i].vertex_count) : VK_NULL_HANDLE;
             if (cmds[i].instance_count && !q) have_pipes = false;
             fs_draw_pipes[i - range->first] = q;
             fs_draw_sets[i - range->first] = cmds[i].instance_count ? stage_set_for(cmds[i].first_instance) : VK_NULL_HANDLE;
