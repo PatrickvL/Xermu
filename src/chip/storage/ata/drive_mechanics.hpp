@@ -164,20 +164,24 @@ struct DvdMechanics {
     // k of the seek curve: the mean of sqrt(d) between random layer-0
     // sectors, on a grid of sector positions.
     static double seek_k_ms() {
-        static const double k = [] {
-            constexpr int N = 512;
-            const double n0 = double(PSN_LAYER0_END - PSN_DATA_START + 1);
-            double r[N];
-            for (int i = 0; i < N; ++i) {
-                const double area = (i + 0.5) / N * n0 * SECTOR_LENGTH_M * TRACK_PITCH_M;
-                r[i] = std::sqrt(R_MIN_M * R_MIN_M + area / PI);
-            }
-            double sum = 0;
-            for (int i = 0; i < N; ++i)
-                for (int j = 0; j < N; ++j) sum += std::sqrt(std::fabs(r[i] - r[j]) / (R_MAX_M - R_MIN_M));
-            return (ACCESS_MS - REV_MS / 2.0 - SEEK_MIN_MS) / (sum / (double(N) * N));
-        }();
+        static const double k = mean_seek_k_ms();
         return k;
+    }
+    // A plain function, not a lambda: a lambda is implicitly constexpr, and
+    // GCC then evaluated these 262 144 square roots at compile time in every
+    // translation unit (seconds each).
+    static double mean_seek_k_ms() {
+        constexpr int N = 512;
+        const double n0 = double(PSN_LAYER0_END - PSN_DATA_START + 1);
+        double r[N];
+        for (int i = 0; i < N; ++i) {
+            const double area = (i + 0.5) / N * n0 * SECTOR_LENGTH_M * TRACK_PITCH_M;
+            r[i] = std::sqrt(R_MIN_M * R_MIN_M + area / PI);
+        }
+        double sum = 0;
+        for (int i = 0; i < N; ++i)
+            for (int j = 0; j < N; ++j) sum += std::sqrt(std::fabs(r[i] - r[j]) / (R_MAX_M - R_MIN_M));
+        return (ACCESS_MS - REV_MS / 2.0 - SEEK_MIN_MS) / (sum / (double(N) * N));
     }
 
     bool     xbox_disc = true;          // the device's LBA 0 is the game partition
