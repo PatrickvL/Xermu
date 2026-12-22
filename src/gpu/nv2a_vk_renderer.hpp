@@ -606,12 +606,14 @@ struct Nv2aVkRenderer {
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
     // --- Draw fragment shader variants (nv2a_fs_key.hpp): per key, the draw
-    //     pipelines specialised to it, built in the background by one worker
-    //     thread; a draw whose variant is not ready draws with the uber
-    //     pipeline (never waits).  At most FS_VARIANT_MAX variants live; the
-    //     least recently used one is retired (destroyed after the next fence
-    //     wait, when no command buffer uses it).  Render thread only, but
-    //     the worker's queue (fs_mu) and FsVariant's atomics.
+    //     pipelines specialised to it, built in the background by worker
+    //     threads (fs_workers_wanted()), the latest key first; a draw whose
+    //     variant is not ready draws with the uber pipeline (never waits).
+    //     At most FS_VARIANT_MAX variants live; the least recently used one
+    //     is retired (destroyed after the next fence wait, when no command
+    //     buffer uses it).  Render thread only, but the workers' queue
+    //     (fs_mu, with fs_building and the build stats) and FsVariant's
+    //     atomics.
     static constexpr size_t FS_VARIANT_MAX = 256;
     // Per key, its two flavours (full vertex shader, NV2A_VXF), each built
     // on first use only.
@@ -633,8 +635,10 @@ struct Nv2aVkRenderer {
     std::condition_variable fs_cv;
     struct FsJob { Nv2aFsKey key; FsVariant* v; int flavour; };
     std::deque<FsJob> fs_queue;
-    std::thread fs_worker;
+    std::vector<std::thread> fs_workers;
     bool fs_quit = false;
+    uint32_t fs_building = 0;                          // builds running (fs_mu)
+    std::chrono::steady_clock::time_point fs_busy_since;   // (fs_mu) since builds were pending
     uint64_t fs_tick = 0;
     // The scissor of the draws being recorded (the batch's surface clip:
     // x, y, width, height in surface samples), or null: nv2a_raster_key().
@@ -645,7 +649,9 @@ struct Nv2aVkRenderer {
         uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
         uint64_t host_image_draws = 0;   // keys with a host image stage (class bit 9)
         uint64_t stage_set_binds = 0, stage_sets_made = 0, stage_set_resets = 0;   // set 1 (stage_set_for())
-        double build_seconds = 0;
+        double build_seconds = 0;   // summed over the workers
+        double busy_seconds = 0;    // wall time with a build queued or running
+        uint32_t workers = 0;
     } fs_stats;
     void fs_start();
     void fs_stop();

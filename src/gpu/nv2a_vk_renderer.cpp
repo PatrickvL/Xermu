@@ -1462,6 +1462,18 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
 
 // ---- Draw fragment shader variants (nv2a_fs_key.hpp) ----
 
+// Variant build threads: XERMU_FS_WORKERS=<n>, else one per four host
+// threads, at most 2 (the CPU, render and APU threads run beside them:
+// on 4 cores / 8 threads a third worker slowed every build so much that
+// the variants came later), and one on a host with under 8 GB (a driver's
+// compile holds its own memory, as start_pipeline_build's bound).
+static uint32_t fs_workers_wanted() {
+    if (const char* e = getenv("XERMU_FS_WORKERS"); e && *e) return std::clamp(std::atoi(e), 1, 8);
+    const uint64_t ram = host_ram_bytes();
+    if (ram && ram < (7ull << 30)) return 1;
+    return std::clamp(std::thread::hardware_concurrency() / 4u, 1u, 2u);
+}
+
 void Nv2aVkRenderer::fs_start() {
     // XERMU_FS_VARIANTS=0: the uber pipeline only (as before the variants);
     // =2: each variant built on the render thread at its first use, the
@@ -1477,15 +1489,19 @@ void Nv2aVkRenderer::fs_start() {
     }
     if (!fs_on || fs_sync) return;
     fs_quit = false;
-    fs_worker = std::thread([this] {
+    // The latest key first (LIFO): the variants of the scene being drawn
+    // come before those of keys queued earlier.
+    fs_stats.workers = fs_workers_wanted();
+    for (uint32_t n = fs_stats.workers; n--;) fs_workers.emplace_back([this] {
         for (;;) {
             FsJob job;
             {
                 std::unique_lock<std::mutex> lk(fs_mu);
                 fs_cv.wait(lk, [this] { return fs_quit || !fs_queue.empty(); });
                 if (fs_quit) return;
-                job = fs_queue.front();
-                fs_queue.pop_front();
+                job = fs_queue.back();
+                fs_queue.pop_back();
+                ++fs_building;
             }
             const auto t0 = std::chrono::steady_clock::now();
             VkPipeline d = create_draw_pipeline(job.flavour == 1, &job.key);
@@ -1496,6 +1512,8 @@ void Nv2aVkRenderer::fs_start() {
                 std::lock_guard<std::mutex> lk(fs_mu);
                 fs_stats.build_seconds += secs;
                 ++(ok ? fs_stats.built : fs_stats.failed);
+                if (!--fs_building && fs_queue.empty())
+                    fs_stats.busy_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - fs_busy_since).count();
             }
             job.v->state[job.flavour].store(ok ? 1 : 2, std::memory_order_release);
         }
@@ -1503,18 +1521,19 @@ void Nv2aVkRenderer::fs_start() {
 }
 
 void Nv2aVkRenderer::fs_stop() {
-    if (fs_worker.joinable()) {
+    if (!fs_workers.empty()) {
         { std::lock_guard<std::mutex> lk(fs_mu); fs_quit = true; }
         fs_cv.notify_all();
-        fs_worker.join();
+        for (auto& t : fs_workers) t.join();
+        fs_workers.clear();
     }
     if (fs_on && (fs_stats.keys || fs_stats.generic_draws))
         xlog::print(xlog::Level::info,
-                    "[nv2a_vk] fs variants: %llu keys, %llu built (%.1f s), %llu failed, %llu evicted, max %llu live; "
+                    "[nv2a_vk] fs variants: %llu keys, %llu built (%.1f s, %u workers, %.1f s with builds pending), %llu failed, %llu evicted, max %llu live; "
                     "draws: %llu variant, %llu uber while building (first use), %llu generic key; %llu with host image "
                     "stages; host image sets: %llu binds, %llu made, %llu pool resets\n",
                     (unsigned long long)fs_stats.keys, (unsigned long long)fs_stats.built, fs_stats.build_seconds,
-                    (unsigned long long)fs_stats.failed, (unsigned long long)fs_stats.evicted,
+                    fs_stats.workers, fs_stats.busy_seconds, (unsigned long long)fs_stats.failed, (unsigned long long)fs_stats.evicted,
                     (unsigned long long)fs_stats.max_live, (unsigned long long)fs_stats.variant_draws,
                     (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws,
                     (unsigned long long)fs_stats.host_image_draws, (unsigned long long)fs_stats.stage_set_binds,
@@ -1569,7 +1588,11 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
     }
     if (st == -1) {   // first use of this flavour: queue its build
         v.state[f].store(0, std::memory_order_relaxed);
-        { std::lock_guard<std::mutex> lk(fs_mu); fs_queue.push_back({key, &v, f}); }
+        {
+            std::lock_guard<std::mutex> lk(fs_mu);
+            if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
+            fs_queue.push_back({key, &v, f});
+        }
         fs_cv.notify_one();
         ++fs_stats.fallback_draws;
         return uber;
