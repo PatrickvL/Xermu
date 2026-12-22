@@ -196,13 +196,17 @@ static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
 // Present passes the new framebuffer address through SET_ZSTENCIL_CLEAR_VALUE
 // followed by a trapping NO_OPERATION; the handler reads
 // NV_PGRAPH_ZSTENCILCLEARVALUE and writes PCRTC_START from it.
-struct MethodMirror { uint32_t method, reg; };
+// (`shift`: the register holds the method's value shifted left by it.)
+struct MethodMirror { uint32_t method, reg, shift = 0; };
 inline constexpr MethodMirror METHOD_MIRRORS[] = {
     { NV097_SET_ZSTENCIL_CLEAR_VALUE,  0x1A88 },   // → ZSTENCILCLEARVALUE
     { NV097_SET_COLOR_CLEAR_VALUE,     0x186C },   // → COLORCLEARVALUE (pbkit's PARAMETER_B)
     { NV097_SET_CLEAR_RECT_HORIZONTAL, 0x1864 },   // → CLEARRECTX
     { NV097_SET_CLEAR_RECT_VERTICAL,   0x1868 },   // → CLEARRECTY
     { NV097_SET_TEXTURE_PALETTE,       0x1A34 },   // → TEXPALETTE0 (stage 0's: the one read back on a console)
+    // → 0x401A84 bits 2:1: values 0-3 read back 0, 2, 4, 6 on a console
+    // (nxdk_low_level_nv2a_tests PR #30; the method changes speed there, not output).
+    { NV097_SET_OCCLUDE_ZSTENCIL_EN,   0x1A84, 1 },
 };
 } // namespace pgraph_ctl
 
@@ -1015,8 +1019,9 @@ struct Nv2aState {
         case NV097_SET_CLEAR_RECT_HORIZONTAL / 4:
         case NV097_SET_CLEAR_RECT_VERTICAL / 4:
         case NV097_SET_TEXTURE_PALETTE / 4:
+        case NV097_SET_OCCLUDE_ZSTENCIL_EN / 4:
             for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
-                if (m.method == method * 4) pgraph_regs[m.reg / 4] = param;
+                if (m.method == method * 4) pgraph_regs[m.reg / 4] = param << m.shift;
             return false;
         case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE / 4:
             // D3D's fences poll the semaphore in memory.

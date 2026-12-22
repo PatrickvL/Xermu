@@ -527,6 +527,7 @@
 #define NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN_CULL      0u
 #define NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN_CLAMP     1u
 #define NV097_SET_SMOOTHING_CONTROL                    0x1D7Cu
+#define NV097_SET_OCCLUDE_ZSTENCIL_EN                  0x1D84u
 #define NV097_SET_ZSTENCIL_CLEAR_VALUE                 0x1D8Cu
 #define NV097_SET_COLOR_CLEAR_VALUE                    0x1D90u
 #define NV097_CLEAR_SURFACE                            0x1D94u

@@ -59,12 +59,13 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     using pgraph_ctl::METHOD_MIRRORS;
     static constexpr uint32_t MIRROR_SLOTS[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT, NV097_SET_COLOR_CLEAR_VALUE_SLOT,
                                                  NV097_SET_CLEAR_RECT_HORIZONTAL_SLOT, NV097_SET_CLEAR_RECT_VERTICAL_SLOT,
-                                                 TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0) };
+                                                 TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0), NV097_SET_OCCLUDE_ZSTENCIL_EN_SLOT };
     static_assert(std::size(MIRROR_SLOTS) == std::size(METHOD_MIRRORS) && METHOD_MIRRORS[0].method == NV097_SET_ZSTENCIL_CLEAR_VALUE &&
                   METHOD_MIRRORS[1].method == NV097_SET_COLOR_CLEAR_VALUE && METHOD_MIRRORS[2].method == NV097_SET_CLEAR_RECT_HORIZONTAL &&
                   METHOD_MIRRORS[3].method == NV097_SET_CLEAR_RECT_VERTICAL &&
-                  METHOD_MIRRORS[4].method == NV097_SET_TEXTURE_PALETTE, "the mirrored methods' slots, in their order");
-    for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) e.mirrors[i] = pg[MIRROR_SLOTS[i]];
+                  METHOD_MIRRORS[4].method == NV097_SET_TEXTURE_PALETTE &&
+                  METHOD_MIRRORS[5].method == NV097_SET_OCCLUDE_ZSTENCIL_EN, "the mirrored methods' slots, in their order");
+    for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) e.mirrors[i] = pg[MIRROR_SLOTS[i]] << METHOD_MIRRORS[i].shift;
     e.trapped = p.trapped;
     e.trap_addr = p.trap_addr;
     e.trap_data = p.trap_data;
