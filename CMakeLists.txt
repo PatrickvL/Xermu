@@ -815,13 +815,9 @@ target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}
                                          ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(xermu PRIVATE xermu_nv2a_vk xermu_cpu xermu_frontend_core imgui_lib SDL3::SDL3-static volk)
 
-if(MSVC)
-    target_compile_options(xermu PRIVATE /W3)
-else()
-    target_compile_options(xermu PRIVATE -Wall -Wextra -O2)
-    if(UNIX)
-        target_link_libraries(xermu PRIVATE m ${CMAKE_DL_LIBS} pthread)
-    endif()
+xermu_warnings(xermu)
+if(UNIX)
+    target_link_libraries(xermu PRIVATE m ${CMAKE_DL_LIBS} pthread)
 endif()
 
 # Windows: the application icon in xermu.exe.
