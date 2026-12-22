@@ -352,9 +352,12 @@ PB_BASE equ 0x00060000
     hlt
 .done6:
     ; === 15. READ 1, WRITE 1, MODULO 2; stalled ===
+    ; (The counters' hardware positions: MODULO_3D 30:28, READ_3D 26:24,
+    ; WRITE_3D 22:20 — nxdk_low_level_nv2a_tests #23, the flip stall suite's
+    ; console run.)
     mov eax, [PGRAPH_SURFACE]
-    and eax, 0x777
-    ASSERT_EQ eax, 0x211
+    and eax, 0x77700000
+    ASSERT_EQ eax, 0x21100000
     mov ecx, 20000
 .stall3:
     dec ecx
@@ -375,7 +378,7 @@ PB_BASE equ 0x00060000
     hlt
 .done7:
     mov eax, [PGRAPH_SURFACE]
-    and eax, 0x777
-    ASSERT_EQ eax, 0x210
+    and eax, 0x77700000
+    ASSERT_EQ eax, 0x20100000
 
     PASS

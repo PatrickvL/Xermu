@@ -967,9 +967,10 @@ struct Nv2aState {
         case NV097_SET_FLIP_READ / 4:
         case NV097_SET_FLIP_WRITE / 4:
         case NV097_SET_FLIP_MODULO / 4: {
-            const uint32_t shift = (method - NV097_SET_FLIP_READ / 4) * 4;
             uint32_t& surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
-            surf = (surf & ~(7u << shift)) | ((param & 7u) << shift);
+            surf = method == NV097_SET_FLIP_READ / 4    ? NV_SET(surf, NV_PGRAPH_SURFACE_READ_3D, param & 7u)
+                   : method == NV097_SET_FLIP_WRITE / 4 ? NV_SET(surf, NV_PGRAPH_SURFACE_WRITE_3D, param & 7u)
+                                                        : NV_SET(surf, NV_PGRAPH_SURFACE_MODULO_3D, param & 7u);
             return false;
         }
         case NV097_FLIP_INCREMENT_WRITE / 4: {
