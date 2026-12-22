@@ -321,7 +321,12 @@
 #define NV097_SET_CLIP_MIN                             0x0394u
 #define NV097_SET_CLIP_MAX                             0x0398u
 #define NV097_SET_CULL_FACE                            0x039Cu
+#define NV097_SET_CULL_FACE_V_FRONT                    0x0404u
+#define NV097_SET_CULL_FACE_V_BACK                     0x0405u
+#define NV097_SET_CULL_FACE_V_FRONT_AND_BACK           0x0408u
 #define NV097_SET_FRONT_FACE                           0x03A0u
+#define NV097_SET_FRONT_FACE_V_CW                      0x0900u
+#define NV097_SET_FRONT_FACE_V_CCW                     0x0901u
 #define NV097_SET_NORMALIZATION_ENABLE                 0x03A4u
 #define NV097_SET_MATERIAL_EMISSION                    0x03A8u
 #define NV097_SET_MATERIAL_ALPHA                       0x03B4u

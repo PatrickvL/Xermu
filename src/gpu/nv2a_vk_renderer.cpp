@@ -1334,6 +1334,9 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     fk.sc[Nv2aFsKey::OPT_TEXREC] = opt_texrec ? 1u : 0u;
     fk.sc[Nv2aFsKey::OPT_LEAN] = lean ? 1u : 0u;   // (the lean pipeline: the uber key but for this)
     fk.sc[Nv2aFsKey::OPT_COST] = gpu_cost ? 1u : 0u;
+    // (The key's cull word is the rasteriser's: the same shader for every cull mode.)
+    const VkCullModeFlags cull = fk.sc[Nv2aFsKey::CULL] & 3u;
+    fk.sc[Nv2aFsKey::CULL] = 0;
     VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
     for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
@@ -1361,7 +1364,7 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     // No clipping at the depth range where the device can clamp instead:
     // the fragment shader culls or clamps per ZMIN_MAX_CONTROL.
     rs.depthClampEnable = caps.depth_clamp ? VK_TRUE : VK_FALSE;
-    rs.cullMode = VK_CULL_MODE_NONE;
+    rs.cullMode = cull;   // (nv2a_cull_key(); none: the fragment shader's cull test alone)
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms = {};

@@ -51,6 +51,7 @@ inline bool nv2a_tex_host_class(const uint32_t*, const uint32_t*, unsigned) { re
 struct Nv2aFsKey {
     static constexpr uint32_t COUNT = 69;
     static constexpr uint32_t RASTER = 0;
+    static constexpr uint32_t CULL = 1;                // (the rasteriser's, no shader constant)
     static constexpr uint32_t OPT_COST = 15;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
@@ -153,6 +154,25 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     return k;
 }
 
+// The cull word of a draw (key index CULL): the faces the rasteriser drops,
+// in the pipeline's terms (VkCullModeFlagBits: bit 0 its front faces,
+// counter-clockwise on screen, bit 1 its back faces); 0 = none.  Exactly the
+// faces the fragment shader's cull test kills (nv2a_draw.frag.glsl): only
+// filled polygons (points, lines and the LINE / POINT fill modes are drawn
+// as triangles of their own winding).
+inline uint32_t nv2a_cull_key(const uint32_t* ds, const uint32_t* ext) {
+    using namespace nv2a_rec;
+    if (!ext[EXT_CULL_ENABLE] || ds[DS_PRIMITIVE] <= NV097_SET_BEGIN_END_OP_LINE_STRIP) return 0;
+    if (ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_POINT || ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_LINE) return 0;
+    const bool ccw_front = ext[EXT_FRONT_FACE] == NV097_SET_FRONT_FACE_V_CCW;
+    switch (ext[EXT_CULL_FACE]) {
+    case NV097_SET_CULL_FACE_V_FRONT: return ccw_front ? 1u : 2u;
+    case NV097_SET_CULL_FACE_V_BACK: return ccw_front ? 2u : 1u;
+    case NV097_SET_CULL_FACE_V_FRONT_AND_BACK: return 3u;
+    default: return 0;
+    }
+}
+
 // The key of a draw: ds / ext as above; tc_on = the texture cache's paths;
 // host_mask: bit t, stage t's texture has a host image this batch (the
 // texture cache's, Nv2aTexCache::host_mask(); 0: none).
@@ -162,6 +182,7 @@ inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool t
     Nv2aFsKey k;
     k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
     if (axes.raster) k.sc[Nv2aFsKey::RASTER] = nv2a_raster_key(ds, ext, regs, scissor);
+    if (k.sc[Nv2aFsKey::RASTER]) k.sc[Nv2aFsKey::CULL] = nv2a_cull_key(ds, ext);
     if (axes.texture)
         for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);
     if (axes.combiner) {

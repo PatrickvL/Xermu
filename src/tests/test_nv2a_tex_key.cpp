@@ -279,11 +279,45 @@ void window_clip() {
     }
 }
 
+// The cull word (nv2a_cull_key): the rasteriser drops a face exactly where
+// the fragment shader's cull test (nv2a_draw.frag.glsl) kills its fragments.
+void cull_word() {
+    using namespace systems::xbox;
+    uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
+    const uint32_t faces[] = {0, NV097_SET_CULL_FACE_V_FRONT, NV097_SET_CULL_FACE_V_BACK, NV097_SET_CULL_FACE_V_FRONT_AND_BACK, 0x406u};
+    const uint32_t fronts[] = {0, NV097_SET_FRONT_FACE_V_CW, NV097_SET_FRONT_FACE_V_CCW};
+    const uint32_t fills[] = {0, NV097_SET_FRONT_POLYGON_MODE_V_POINT, NV097_SET_FRONT_POLYGON_MODE_V_LINE, NV097_SET_FRONT_POLYGON_MODE_V_FILL};
+    for (uint32_t enable = 0; enable < 2; ++enable)
+        for (uint32_t prim = 0; prim <= 10; ++prim)
+            for (uint32_t fill : fills)
+                for (uint32_t cf : faces)
+                    for (uint32_t ff : fronts) {
+                        ext[EXT_CULL_ENABLE] = enable; ds[DS_PRIMITIVE] = prim; ext[EXT_POLYGON_MODE] = fill;
+                        ext[EXT_CULL_FACE] = cf; ext[EXT_FRONT_FACE] = ff;
+                        const uint32_t k = nv2a_cull_key(ds, ext);
+                        // The shader's test, for the pipeline's front (counter-clockwise, bit 0) and back (bit 1) faces.
+                        const bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
+                        for (uint32_t face = 0; face < 2; ++face) {
+                            const bool ccw = face == 0;
+                            const bool front = (ff == NV097_SET_FRONT_FACE_V_CCW) == ccw;
+                            const bool killed = enable != 0 && prim > 4u && !fill_mode &&
+                                                (cf == NV097_SET_CULL_FACE_V_FRONT_AND_BACK || (cf == NV097_SET_CULL_FACE_V_FRONT && front) ||
+                                                 (cf == NV097_SET_CULL_FACE_V_BACK && !front));
+                            ++g_tests;
+                            if ((((k >> face) & 1u) != 0u) != killed) {
+                                std::printf("FAIL cull word: enable %u prim %u fill %x cull %x front %x face %u\n", enable, prim, fill, cf, ff, face);
+                                ++g_bad;
+                            }
+                        }
+                    }
+}
+
 } // namespace
 
 int main() {
     cases();
     window_clip();
+    cull_word();
     model();
     lean_words();
     std::printf("lean stages: %ld of the model's states, %ld of them sampled\n", g_lean, g_lean_sampled);
