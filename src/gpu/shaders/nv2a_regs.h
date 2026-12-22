@@ -516,6 +516,7 @@
 #define NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT            15:0
 #define NV097_SET_TEXTURE_IMAGE_RECT_WIDTH             31:16
 #define NV097_SET_TEXTURE_PALETTE                      0x1B20u
+#define NV097_SET_TEXTURE_PALETTE_RESERVED             5:4       // (set: a data error)
 #define NV097_SET_TEXTURE_BORDER_COLOR                 0x1B24u   // + 64 * stage
 #define NV097_SET_TEXTURE_SET_BUMP_ENV_MAT             0x1B28u   // then _SCALE 0x1B38, _OFFSET 0x1B3C
 #define NV097_SET_SEMAPHORE_OFFSET                     0x1D6Cu

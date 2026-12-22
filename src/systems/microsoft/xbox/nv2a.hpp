@@ -202,6 +202,7 @@ inline constexpr MethodMirror METHOD_MIRRORS[] = {
     { NV097_SET_COLOR_CLEAR_VALUE,     0x186C },   // → COLORCLEARVALUE (pbkit's PARAMETER_B)
     { NV097_SET_CLEAR_RECT_HORIZONTAL, 0x1864 },   // → CLEARRECTX
     { NV097_SET_CLEAR_RECT_VERTICAL,   0x1868 },   // → CLEARRECTY
+    { NV097_SET_TEXTURE_PALETTE,       0x1A34 },   // → TEXPALETTE0 (stage 0's: the one read back on a console)
 };
 } // namespace pgraph_ctl
 
@@ -1012,6 +1013,7 @@ struct Nv2aState {
         case NV097_SET_COLOR_CLEAR_VALUE / 4:
         case NV097_SET_CLEAR_RECT_HORIZONTAL / 4:
         case NV097_SET_CLEAR_RECT_VERTICAL / 4:
+        case NV097_SET_TEXTURE_PALETTE / 4:
             for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
                 if (m.method == method * 4) pgraph_regs[m.reg / 4] = param;
             return false;

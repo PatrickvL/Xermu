@@ -26,9 +26,16 @@
 //     and 32 bytes, swizzled and linear (nxdk_pgraph_tests
 //     Texture_signed_component_tests: 16x16 DXT1 at 8, A1R5G5B5 at 32, Y8
 //     at 16; Texture_border_color: 8x8 SZ_A8 and LU_A8 at 8).  XODK's
-//     multiple of 64 refuses those.  Unsettled: nxdk_low_level_nv2a_tests
-//     PR #22 measures pitch 80.  The surface pitch is not checked: no
-//     recorded result.
+//     multiple of 64 refuses those; a console takes pitch 80 without an
+//     error for a linear, a swizzled and a DXT1 format (the method alone, no
+//     draw: nxdk_low_level_nv2a_tests PR #22, one console run).
+//   - From that same run: SET_TEXTURE_PALETTE with the reserved bits 5:4
+//     set (trapped method 0x1B20; NV_PGRAPH_TEXPALETTE0 keeps its value;
+//     offsets aligned to 64, 128 or 256 bytes are taken), and
+//     SET_SURFACE_PITCH with a colour or a zeta pitch that is not a multiple
+//     of 64 (trapped method 0x020C: a linear surface's colour and zeta
+//     pitch, a swizzled surface's colour pitch).  Whether the refused pitch
+//     word is stored was not read back: refused as the others are.
 //   - CLEAR_SURFACE on a swizzled colour surface: not supported, the NV2A
 //     raises an exception and does not clear (abaire, maintainer of
 //     nxdk_pgraph_tests, on its PR #445).  Which NSOURCE bit it sets was
@@ -80,18 +87,22 @@ NV2A_MERR_FN uint nv_combiner_input_error(uint m, uint d) {
     return 0u;
 }
 
-// The NSOURCE a texture offset or pitch raises (0: none): offsets 128-byte
-// aligned, pitches multiples of 8 bytes.
+// The NSOURCE a texture offset, pitch or palette raises (0: none): offsets
+// 128-byte aligned, pitches multiples of 8 bytes, the palette's reserved
+// bits clear.
 NV2A_MERR_FN uint nv_alignment_error(uint m, uint d) {
     uint k = (m - NV097_SET_TEXTURE_OFFSET) & (NV097_TEXTURE_STRIDE - 1u);   // (a texture stage's method)
     uint bad = k == 0u ? d % 128u :
-               k == NV097_SET_TEXTURE_CONTROL1 - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH) % 8u : 0u;
+               k == NV097_SET_TEXTURE_CONTROL1 - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_CONTROL1_IMAGE_PITCH) % 8u :
+               k == NV097_SET_TEXTURE_PALETTE - NV097_SET_TEXTURE_OFFSET ? NV_GET(d, NV097_SET_TEXTURE_PALETTE_RESERVED) : 0u;
     return bad != 0u ? nv_nsource_data_error() : 0u;
 }
 
 // The NSOURCE a Kelvin method value raises (0: none): the methods of
-// nv2a_method_code.glsl's MC_CHECKED.
+// nv2a_method_code.glsl's MC_CHECKED, and SET_SURFACE_PITCH (general path).
 NV2A_MERR_FN uint nv_method_value_error(uint m, uint d) {
+    if (m == NV097_SET_SURFACE_PITCH)
+        return (NV_GET(d, NV097_SET_SURFACE_PITCH_COLOR) | NV_GET(d, NV097_SET_SURFACE_PITCH_ZETA)) % 64u != 0u ? nv_nsource_data_error() : 0u;
     return m - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u ? nv_vertex_format_error(d) :
            m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES ? nv_alignment_error(m, d) :
            nv_combiner_input_error(m, d);

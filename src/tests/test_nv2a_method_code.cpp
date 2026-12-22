@@ -104,7 +104,8 @@ struct Codes {
         if ((m >= NV097_SET_VERTEX_DATA_ARRAY_FORMAT && m < NV097_SET_VERTEX_DATA_ARRAY_FORMAT + 64u) ||
             (m & ~0x1Fu) == NV097_SET_COMBINER_ALPHA_ICW || (m & ~0x1Fu) == NV097_SET_COMBINER_COLOR_ICW ||
             m == NV097_SET_COMBINER_SPECULAR_FOG_CW0 || m == NV097_SET_COMBINER_SPECULAR_FOG_CW1 ||
-            (((m - NV097_SET_TEXTURE_OFFSET) % NV097_TEXTURE_STRIDE == 0u || (m - NV097_SET_TEXTURE_CONTROL1) % NV097_TEXTURE_STRIDE == 0u) &&
+            (((m - NV097_SET_TEXTURE_OFFSET) % NV097_TEXTURE_STRIDE == 0u || (m - NV097_SET_TEXTURE_CONTROL1) % NV097_TEXTURE_STRIDE == 0u ||
+              (m - NV097_SET_TEXTURE_PALETTE) % NV097_TEXTURE_STRIDE == 0u) &&
                 m - NV097_SET_TEXTURE_OFFSET < NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES)) return MC_CHECKED;   // (none is in a vertex state version: checked below)
         return versioned ? MC_VERSIONED : MC_PLAIN;
     }

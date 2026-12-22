@@ -2626,13 +2626,17 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 begin_end_pass1(d);
                 continue;   // (method_done() has nothing to do for it)
             }
-            // A clear of a swizzled colour surface traps instead of running
+            // A clear of a swizzled colour surface and a surface pitch that
+            // is not a multiple of 64 trap instead of running
             // (nv2a_method_error.glsl).
-            if (kelvin && method == NV097_CLEAR_SURFACE &&
-                nv_clear_format_error(pg_read(NV097_SET_SURFACE_FORMAT), d) != 0u) {
-                g_stat_methods++;
-                pgraph_trap(subch, method, d, nv_clear_format_error(pg_read(NV097_SET_SURFACE_FORMAT), d));
-                continue;
+            if (kelvin && (method == NV097_CLEAR_SURFACE || method == NV097_SET_SURFACE_PITCH)) {
+                uint ns = method == NV097_CLEAR_SURFACE ? nv_clear_format_error(pg_read(NV097_SET_SURFACE_FORMAT), d)
+                                                        : nv_method_value_error(method, d);
+                if (ns != 0u) {
+                    g_stat_methods++;
+                    pgraph_trap(subch, method, d, ns);
+                    continue;
+                }
             }
             PROF_METHOD(kelvin, method);
             r = process_method(subch, method, d, addr);
