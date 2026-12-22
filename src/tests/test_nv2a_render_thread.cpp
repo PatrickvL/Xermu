@@ -274,7 +274,7 @@ struct Machine {
     // acknowledged.
     bool pusher_error_visible() const { return (nv.pfifo_regs[pfifo::INTR / 4] & pfifo::INTR_DMA_PUSHER) != 0; }
     void ack_pusher_error() {
-        nv.pusher_barrier(nv.lag_user);
+        nv.pusher_barrier(nv.lag_user, true);
         nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4] = 0;
         nv.dma_state_written = true;
         nv.set_dma_get(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] + 4);
@@ -284,7 +284,7 @@ struct Machine {
     }
     // A write of a pusher register (here: DMA_PUSH rewritten with its value).
     void write_pusher_reg() {
-        nv.pusher_barrier(nv.lag_user);
+        nv.pusher_barrier(nv.lag_user, true);
         nv.pusher_input(nv.lag_user, Nv2aState::INPUT_REG);
     }
     void advance(uint64_t ticks) {

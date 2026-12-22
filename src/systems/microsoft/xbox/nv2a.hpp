@@ -635,7 +635,11 @@ struct Nv2aState {
     // GET), which can start it as a kick does.
     enum PusherInput : uint32_t { INPUT_KICK, INPUT_REL_INTR, INPUT_REL_FIFO, INPUT_INCREMENT, INPUT_REG };
     void (*pusher_input)(void* user, uint32_t kind) = nullptr;
-    void (*pusher_barrier)(void* user) = nullptr;
+    // `gpu`: also wait until the GPU work the renders left in flight is
+    // done (false for a DMA_PUSH write: what the guest reads after it, the
+    // pusher's registers and the RAM the jobs wrote, is final or guarded
+    // once the jobs are; see Nv2aLagModel::barrier).
+    void (*pusher_barrier)(void* user, bool gpu) = nullptr;
     void* lag_user = nullptr;
     // An input whose effects are not committed yet: PGRAPH STATUS and
     // CACHE1_DMA_PUSH read busy meanwhile (bit 0 / bit 4; which bits the
@@ -1745,7 +1749,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
                                    r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
                                    r == pfifo::CACHE1_DMA_STATE || r == pfifo::CACHE1_PULL0))
-            nv->pusher_barrier(nv->lag_user);
+            nv->pusher_barrier(nv->lag_user, r != pfifo::CACHE1_DMA_PUSH);
         // (The lag model: bit 4 of DMA_PUSH, busy, is status the read adds;
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
         // store it, or the register reads busy for good.)
@@ -1933,7 +1937,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             }
             return;
         }
-        if ((r == pgraph_ctl::SURFACE || r == pgraph_ctl::CTX_SWITCH1) && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user);
+        if ((r == pgraph_ctl::SURFACE || r == pgraph_ctl::CTX_SWITCH1) && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user, true);
         if (r == pgraph_ctl::CTX_SWITCH1) nv->ctx_switch1_written = true;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();

@@ -629,7 +629,7 @@ struct Nv2aLagModelT {
         scan.flip_fill = Nv2aStallScanner::flip_fill_from_env();
         n.lag_user = this;
         n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModelT*>(u)->input(kind); };
-        n.pusher_barrier = [](void* u) { static_cast<Nv2aLagModelT*>(u)->barrier(); };
+        n.pusher_barrier = [](void* u, bool gpu) { static_cast<Nv2aLagModelT*>(u)->barrier(gpu); };
         // The GPU pusher owns the push buffer from the start (the sync model
         // sets this at its first run, every capture step): Nv2aState's CPU
         // pusher (tick_fifo) stays off.
@@ -1309,14 +1309,19 @@ struct Nv2aLagModelT {
 
     // Commit everything pending now; the pusher's state is reloaded from
     // the registers at the next input.  (The render thread: every job is
-    // done first, each waited for by its commit.)
-    void barrier() {
+    // done first, each waited for by its commit.)  `gpu`: then the GPU
+    // work the jobs left in flight too.  Without it the guest still sees
+    // final results: a job is done once they are final or the RAM its GPU
+    // work writes and reads is guarded (the renderer's ready_hook).  (HL2
+    // pauses the pusher, DMA_PUSH, about 90 times a second; each pause
+    // waited for the GPU.)
+    void barrier(bool gpu = true) {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
         sync(Nv2aS0Stats::RT_BARRIER);   // (committed jobs still running)
         write_back_owned();
         reap();
-        wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
+        if (gpu) wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
         valid = false;
     }
 };
