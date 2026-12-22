@@ -1344,8 +1344,10 @@ private:
     // After a parse: a RAM write it listed (dirty[from..]) drops the entries
     // it overlaps; `own`: the list ends with the batch's own stores.
     void surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own = true);
-    // The batch's key and surface extent (colour, zeta RAM [lo, hi)).
-    static void surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2], uint32_t hi[2]);
+    // The batch's key and surface extent (colour, zeta RAM [lo, hi)).  A
+    // batch that uses no zeta takes the key with zeta of the same surfaces
+    // while that entry is valid: it leaves the zeta target untouched.
+    void surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2], uint32_t hi[2]) const;
     // Whether no RAM write reached part `part` (-1: both) of entry x since
     // its page generations were taken.
     bool pool_pages_unchanged(const Nv2aSurfacePool::Entry& x, int part) const;
@@ -1373,7 +1375,7 @@ private:
     // so its ring slot is free at once.
     uint32_t save_slot = 0;
     uint32_t sets_count() const { return state_slots + (save_slot ? 1 : 0); }
-    struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0; };
+    struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0, zeta = 0; };   // (zeta: the batch used it)
     PendingStore pend_store;
     uint32_t rows_from_slot = ~0u;   // record_iteration: a resident load's drawn rows from this slot, not empty
     static bool surface_color_exact(uint32_t fmt);

@@ -2430,7 +2430,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
 }
 
 void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2],
-                                 uint32_t hi[2]) {
+                                 uint32_t hi[2]) const {
     // The load's extent: from offset 0 to the clip rectangle's end
     // (pitch-linear only).
     const uint32_t* bs = c->batch_surface;
@@ -2445,6 +2445,18 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
         hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
         if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * (bz[2] == 1u ? 2u : 4u);
     }
+    if (bz[3]) return;
+    uint32_t z[Nv2aSurfacePool::KEY_DW];
+    std::memcpy(z, key, sizeof z);
+    z[10] = 1;
+    const int i = surf_pool.find(z);
+    // (Not with the zeta on the colour's RAM: the colour store changes both.)
+    if (i < 0 || !surf_pool.e[i].valid() || !pool_pages_unchanged(surf_pool.e[i], -1) ||
+        (surf_pool.e[i].lo[1] < hi[0] && lo[0] < surf_pool.e[i].hi[1]))
+        return;
+    std::memcpy(key, z, sizeof z);
+    lo[1] = surf_pool.e[i].lo[1];
+    hi[1] = surf_pool.e[i].hi[1];
 }
 
 void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own_stores) {
@@ -3812,8 +3824,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // the entry's RAM; else it is recorded before this batch.  This
             // batch's store is postponed in turn on an exact format.
             const PendingStore pend = pend_store;
+            // (Both with zeta or both without: a batch without shares its entry, surface_key().)
             const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
-                               !reads_entry(pend.entry);
+                               pend.zeta == c->batch_zeta[3] && !reads_entry(pend.entry);
             const bool flush = load && pend.active && !chain;
             const bool postpone = store && slotted && render_scale <= 1 && surf_pool.e[surf_cur].valid() &&
                                   surface_color_exact(NV_GET(c->batch_surface[2], NV097_SET_SURFACE_FORMAT_COLOR));
@@ -3836,7 +3849,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             slot_stats.stores_chained += chain;
             slot_stats.owned_chained += chain && owned;
             if (postpone) {
-                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6] };
+                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6], c->batch_zeta[3] };
                 ++slot_stats.stores_postponed;
             }
             if (store && !pend_store.active) own_release(cur_serial());   // (chained, then stored)
