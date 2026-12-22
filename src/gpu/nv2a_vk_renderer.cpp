@@ -1389,6 +1389,9 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     // (The key's cull word is the rasteriser's: the same shader for every cull mode.)
     const VkCullModeFlags cull = fk.sc[Nv2aFsKey::CULL] & 3u;
     fk.sc[Nv2aFsKey::CULL] = 0;
+    // (The vertex word is the vertex shader's constant: a fragment shader per key less it.)
+    const uint32_t vert_word = fk.sc[Nv2aFsKey::VERT];
+    fk.sc[Nv2aFsKey::VERT] = 0;
     VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
     for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
@@ -1396,9 +1399,11 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     stages[1].pSpecializationInfo = &frag_spec;
     // The vertex shader's: constants 3 / 4, the transform parts compiled in
     // (nv2a_xform.glsl XF_PROGRAM / XF_FIXED; other shaders declare none).
-    const VkSpecializationMapEntry xf_entries[2] = { { 3, 0, sizeof(VkBool32) }, { 4, sizeof(VkBool32), sizeof(VkBool32) } };
-    const VkBool32 xf_data[2] = { (xf_parts & 1u) ? VK_TRUE : VK_FALSE, (xf_parts & 2u) ? VK_TRUE : VK_FALSE };
-    const VkSpecializationInfo vert_spec = { 2, xf_entries, sizeof xf_data, xf_data };
+    // and constant 5, the draw's vertex word (nv2a_draw.vert.glsl SC_VERT; 0 = every path).
+    const VkSpecializationMapEntry xf_entries[3] = { { 3, 0, sizeof(uint32_t) }, { 4, sizeof(uint32_t), sizeof(uint32_t) },
+                                                     { 5, 2 * sizeof(uint32_t), sizeof(uint32_t) } };
+    const uint32_t xf_data[3] = { (xf_parts & 1u) ? VK_TRUE : VK_FALSE, (xf_parts & 2u) ? VK_TRUE : VK_FALSE, vert_word };
+    const VkSpecializationInfo vert_spec = { 3, xf_entries, sizeof xf_data, xf_data };
     stages[0].pSpecializationInfo = &vert_spec;
 
     VkPipelineVertexInputStateCreateInfo vi = {};

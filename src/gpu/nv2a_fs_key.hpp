@@ -52,6 +52,7 @@ struct Nv2aFsKey {
     static constexpr uint32_t COUNT = 69;
     static constexpr uint32_t RASTER = 0;
     static constexpr uint32_t CULL = 1;                // (the rasteriser's, no shader constant)
+    static constexpr uint32_t VERT = 2;                // (the vertex shader's constant 5)
     static constexpr uint32_t OPT_COST = 15;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
@@ -173,6 +174,24 @@ inline uint32_t nv2a_cull_key(const uint32_t* ds, const uint32_t* ext) {
     }
 }
 
+// The vertex word of a draw (key index VERT, nv2a_draw.vert.glsl SC_VERT):
+// bit 0 set, and a bit for each path of the draw vertex shader that the
+// draw's state could take (the shader still tests the state itself).
+inline uint32_t nv2a_vert_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs) {
+    using namespace nv2a_rec;
+    uint32_t k = 1;
+    if (ds[DS_PRIMITIVE] <= NV097_SET_BEGIN_END_OP_LINE_STRIP || ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_POINT ||
+        ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_LINE) k |= 0x2u;
+    if (regs[NV097_SET_SHADE_MODE_VS] == NV097_SET_SHADE_MODE_V_FLAT) k |= 0x4u;
+    if (NV_TEST(ds[DS_ZMIN_MAX_CONTROL], NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN)) k |= 0x8u;
+    if (regs[NV097_SET_POLYGON_OFFSET_FILL_ENABLE_VS] && regs[NV097_SET_POLYGON_OFFSET_SCALE_FACTOR_VS]) k |= 0x10u;
+    if ((regs[NV097_SET_SMOOTHING_CONTROL_VS] & 0xFu) == 0u &&
+        (regs[NV097_SET_POLY_SMOOTH_ENABLE_VS] || NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u)) k |= 0x20u;
+    for (unsigned t = 0; t < 4; ++t)
+        if (NV_TEST(ext[EXT_TEX_ADDRESS + t], NV097_SET_TEXTURE_ADDRESS_CYLWRAP_U)) k |= 0x40u;
+    return k;
+}
+
 // The key of a draw: ds / ext as above; tc_on = the texture cache's paths;
 // host_mask: bit t, stage t's texture has a host image this batch (the
 // texture cache's, Nv2aTexCache::host_mask(); 0: none).
@@ -182,7 +201,10 @@ inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool t
     Nv2aFsKey k;
     k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
     if (axes.raster) k.sc[Nv2aFsKey::RASTER] = nv2a_raster_key(ds, ext, regs, scissor);
-    if (k.sc[Nv2aFsKey::RASTER]) k.sc[Nv2aFsKey::CULL] = nv2a_cull_key(ds, ext);
+    if (k.sc[Nv2aFsKey::RASTER]) {
+        k.sc[Nv2aFsKey::CULL] = nv2a_cull_key(ds, ext);
+        k.sc[Nv2aFsKey::VERT] = nv2a_vert_key(ds, ext, regs);
+    }
     if (axes.texture)
         for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);
     if (axes.combiner) {

@@ -66,6 +66,22 @@ layout(location = 15) flat out vec4 v_psc;
 
 // ===================== Stream / index mapping ==============================
 
+// The draw's vertex word (nv2a_fs_key.hpp nv2a_vert_key(), key index VERT):
+// 0 = generic, every path compiled in.  Otherwise bit 0 is set and a path
+// is compiled in when its bit is: a bit only has to be set whenever the
+// path could act, and the state behind it is still tested where it is in.
+// (Read through g_vw, a run-time copy: no constant expressions over
+// specialization constants, nv2a_texel.glsl.)
+layout(constant_id = 5) const uint SC_VERT = 0u;
+const uint VW_LINES = 0x2u;      // points, lines, LINE / POINT fill modes
+const uint VW_FLAT = 0x4u;       // SET_SHADE_MODE FLAT
+const uint VW_NEAR_FAR = 0x8u;   // ZMIN_MAX_CONTROL CULL_NEAR_FAR_EN
+const uint VW_SLOPE = 0x10u;     // a polygon offset slope (fill offset with a scale factor)
+const uint VW_PSMOOTH = 0x20u;   // polygon smoothing, or multisample off on an AA surface
+const uint VW_CYL = 0x40u;       // a stage's cylinder wrap
+uint g_vw = 0u;
+bool vw(uint bit) { return g_vw == 0u || (g_vw & bit) != 0u; }
+
 uint stream_vertex(uint prim, uint lv) {
     uint t = lv / 3u, k = lv % 3u;
     switch (prim) {
@@ -324,6 +340,7 @@ vec4[9] ps_pack(bool program) {
 }
 
 void main() {
+    g_vw = SC_VERT;
     xf_setup();
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
@@ -344,13 +361,13 @@ void main() {
     // Polygons in LINE / POINT fill mode are drawn as their edges / corners
     // (lines / points of the polygon's vertices).
     uint fill = prim >= 5u ? dext(g_draw, EXT_POLYGON_MODE) : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
-    bool fill_line = fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE, fill_point = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT;
-    bool line = (prim >= 2u && prim <= 4u) || fill_line;
-    bool point = prim == 1u || fill_point;
+    bool fill_line = vw(VW_LINES) && fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE, fill_point = vw(VW_LINES) && fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT;
+    bool line = vw(VW_LINES) && ((prim >= 2u && prim <= 4u) || fill_line);
+    bool point = vw(VW_LINES) && (prim == 1u || fill_point);
     vec2 corner = quad_corner(lv % 6u);
     // Flat shading: the colours of the provoking vertex, transformed first
     // (lines: whichever end it is).
-    bool flat_shade = !point && vs_read(NV097_SET_SHADE_MODE) == NV097_SET_SHADE_MODE_V_FLAT;
+    bool flat_shade = vw(VW_FLAT) && !point && vs_read(NV097_SET_SHADE_MODE) == NV097_SET_SHADE_MODE_V_FLAT;
     bool provoking_first = (vs_read(NV097_SET_PROVOKING_VERTEX) & 1u) != 0u;
     uint provoking = 0xFFFFFFFFu;
     uint first, last;
@@ -359,7 +376,7 @@ void main() {
     // transformed first; the vertex's own outputs are the last's.
     uint pre = 0xFFFFFFFFu, pre2 = 0xFFFFFFFFu;
     bool odd = false;
-    if (prim == 1u) {
+    if (vw(VW_LINES) && prim == 1u) {
         first = last = lv / 6u;
     } else if (fill_point) {
         uint m;
@@ -397,19 +414,19 @@ void main() {
     // quad one unit under CLIP_MIN with an offset of +5 is culled under
     // both ZCLAMP_EN settings.)
     uint zmm = ds(g_draw, DS_ZMIN_MAX_CONTROL);
-    bool near_far = NV_TEST(zmm, NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN) && depth_unclipped != 0u &&
+    bool near_far = vw(VW_NEAR_FAR) && NV_TEST(zmm, NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN) && depth_unclipped != 0u &&
                     (NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) || NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ||
                      (prim >= 5u && (vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) | vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) |
                                      vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE)) != 0u));
     // W-buffer polygon offset: the triangle's slope needs all three vertices.
-    bool wslope = prim >= 5u && !fill_line && !fill_point &&
+    bool wslope = vw(VW_SLOPE) && prim >= 5u && !fill_line && !fill_point &&
                   NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
                   vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
     // Z-buffer polygon offset: the slope from the triangle's plane, exact
     // where derivatives of the interpolated depth are not (a ramp of 100
     // units a pixel under factor -1 stores 150 - 100 = 50, not 49: Emusyne
     // hardware research, raddad772, probe off_ends).
-    bool zslope = prim >= 5u && !fill_line && !fill_point &&
+    bool zslope = vw(VW_SLOPE) && prim >= 5u && !fill_line && !fill_point &&
                   !NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
                   vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;
     // Exact depth with a fixed-point z-buffer: fp32 interpolation of a
@@ -425,19 +442,19 @@ void main() {
     // triangles).  Points: their own z (one for the whole point).
     bool zfixed = (dext(g_draw, EXT_CONTROL0) & (NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) | NV_PLACE(NV097_SET_CONTROL0_Z_FORMAT))) == 0u;   // not w-buffered, not float zeta
     bool zexact = prim >= 5u && !fill_line && !fill_point && zfixed;
-    bool zpoint = prim == 1u && zfixed;
+    bool zpoint = vw(VW_LINES) && prim == 1u && zfixed;
     // Polygon smoothing, and triangles on anti-aliased surfaces with
     // SET_SMOOTHING_CONTROL's multisample enable [3:0] off (every sample
     // takes the coverage of its pixel's centre): the triangle's coverage in
     // the fragment shader needs all three vertices (see where v_psa is set).
     bool ms_off = (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
     bool tri = prim >= 5u && !fill_line && !fill_point;
-    bool psmooth = tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || aa.x > 1.0);
+    bool psmooth = vw(VW_PSMOOTH) && tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || aa.x > 1.0);
     // Cylinder wrap of u (SET_TEXTURE_ADDRESS bit 4; stage t's in bit t
     // here): a triangle's u takes the short way around, so every vertex
     // needs the other two (see where the texture outputs are written).
     uint cyl_bits = 0u;
-    if (prim >= 5u && !fill_line && !fill_point)
+    if (vw(VW_CYL) && prim >= 5u && !fill_line && !fill_point)
         for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) cyl_bits |= ((dext(draw, EXT_TEX_ADDRESS + t) >> 4u) & 1u) << t;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;

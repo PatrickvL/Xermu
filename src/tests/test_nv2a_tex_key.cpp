@@ -312,12 +312,56 @@ void cull_word() {
                     }
 }
 
+// The vertex word (nv2a_vert_key): a path of the draw vertex shader that
+// the state takes (the shader's conditions, nv2a_draw.vert.glsl main())
+// always has its bit.
+void vert_word() {
+    using namespace systems::xbox;
+    static uint32_t regs[Nv2aXfLayout::VSTATE_REG_DWORDS];
+    uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
+    uint32_t seed = 12345u;
+    auto rnd = [&seed](uint32_t n) { seed = seed * 1664525u + 1013904223u; return (seed >> 8) % n; };
+    const uint32_t fills[] = {0, NV097_SET_FRONT_POLYGON_MODE_V_POINT, NV097_SET_FRONT_POLYGON_MODE_V_LINE, NV097_SET_FRONT_POLYGON_MODE_V_FILL};
+    const uint32_t shades[] = {0, NV097_SET_SHADE_MODE_V_FLAT, NV097_SET_SHADE_MODE_V_SMOOTH};
+    for (uint32_t n = 0; n < 200000; ++n) {
+        const uint32_t prim = rnd(11), fill_reg = fills[rnd(4)], zmm = rnd(4), control0 = rnd(2) ? NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) : 0u;
+        const uint32_t off_fill = rnd(2), off_scale = rnd(2) ? 0x3F800000u : 0u, smoothing = rnd(3), psm = rnd(4) == 0, aa = rnd(3);
+        const uint32_t shade = shades[rnd(3)];
+        ds[DS_PRIMITIVE] = prim; ext[EXT_POLYGON_MODE] = fill_reg; ds[DS_ZMIN_MAX_CONTROL] = zmm; ext[EXT_CONTROL0] = control0;
+        ds[DS_SURFACE_FORMAT] = aa << 12;   // SET_SURFACE_FORMAT ANTI_ALIASING
+        regs[NV097_SET_SHADE_MODE_VS] = shade; regs[NV097_SET_POLYGON_OFFSET_FILL_ENABLE_VS] = off_fill;
+        regs[NV097_SET_POLYGON_OFFSET_SCALE_FACTOR_VS] = off_scale; regs[NV097_SET_SMOOTHING_CONTROL_VS] = smoothing;
+        regs[NV097_SET_POLY_SMOOTH_ENABLE_VS] = psm;
+        bool cyl = false;
+        for (unsigned t = 0; t < 4; ++t) { ext[EXT_TEX_ADDRESS + t] = rnd(8) == 0 ? rnd(0x40) : rnd(0x10); cyl = cyl || ((ext[EXT_TEX_ADDRESS + t] >> 4) & 1u); }
+        const uint32_t k = nv2a_vert_key(ds, ext, regs);
+        // The shader's conditions.
+        const uint32_t fill = prim >= 5u ? fill_reg : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+        const bool fill_line = fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE, fill_point = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT;
+        const bool line = (prim >= 2u && prim <= 4u) || fill_line, point = prim == 1u || fill_point;
+        const bool flat_shade = !point && shade == NV097_SET_SHADE_MODE_V_FLAT;
+        const bool near_far = NV_TEST(zmm, NV097_SET_ZMIN_MAX_CONTROL_CULL_NEAR_FAR_EN);   // (and more: a superset)
+        const bool tri = prim >= 5u && !fill_line && !fill_point;
+        const bool slope = tri && off_fill != 0u && off_scale != 0u;   // wslope or zslope
+        const bool psmooth = tri && (smoothing & 0xFu) == 0u && (psm != 0u || aa == 1u || aa == 2u);
+        const bool cyl_path = tri && cyl;
+        const struct { bool taken; uint32_t bit; const char* what; } paths[] = {
+            {line || point || fill_line || fill_point, 0x2u, "lines"}, {flat_shade, 0x4u, "flat"}, {near_far, 0x8u, "near / far"},
+            {slope, 0x10u, "slope"}, {psmooth, 0x20u, "smoothing"}, {cyl_path, 0x40u, "cylinder wrap"}, {true, 0x1u, "keyed"} };
+        for (const auto& p : paths) {
+            ++g_tests;
+            if (p.taken && !(k & p.bit)) { std::printf("FAIL vertex word: %s (prim %u fill %x)\n", p.what, prim, fill_reg); ++g_bad; }
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     cases();
     window_clip();
     cull_word();
+    vert_word();
     model();
     lean_words();
     std::printf("lean stages: %ld of the model's states, %ld of them sampled\n", g_lean, g_lean_sampled);
