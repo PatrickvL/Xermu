@@ -22,7 +22,14 @@ layout(push_constant) uniform PushConstants {
 
 layout(set = 0, binding = 5) buffer VxfBuffer { uint data[]; } vxf;
 
+#ifdef VXF_SPEC_SLOTS   // (one vertex program's pass: nv2a_vxf_spec.glsl)
+void run_program_spec();
+#define XF_RUN_PROGRAM(start) run_program_spec()
+#endif
 #include "nv2a_xform_draw.glsl"
+#ifdef VXF_SPEC_SLOTS
+#include "nv2a_vxf_spec.glsl"
+#endif
 #define NV2A_VXF_WRITE
 #include "nv2a_vxf.glsl"
 

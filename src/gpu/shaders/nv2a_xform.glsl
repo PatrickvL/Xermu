@@ -357,6 +357,10 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
 // Fetches stream vertex `s` and runs the vertex program or the fixed
 // function on it: o_regs hold its outputs; returns its screen position
 // (xyz screen space, w = clip w).
+// The program run (an includer may run a specialised one: nv2a_vxf_spec.glsl).
+#ifndef XF_RUN_PROGRAM
+#define XF_RUN_PROGRAM run_program
+#endif
 vec4 transform_vertex(uint draw, uint s) {
     // An unlit program draw fetches only the inputs its program reads (a
     // lit one's colours also read them: fixed-function lighting).
@@ -388,7 +392,7 @@ vec4 transform_vertex(uint draw, uint s) {
     vec4 screen;
     bool lighting = xf_lighting();
     if (program) {
-        run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        XF_RUN_PROGRAM(min(dext(draw, EXT_PROGRAM_START), 135u));
         screen = o_regs[0];
         if (lighting) eye_space(v_regs[0], XYZ(v_regs[2]), v_regs[1]);
     } else {

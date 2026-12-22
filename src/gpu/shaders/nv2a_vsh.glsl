@@ -303,214 +303,220 @@ void write_masked(INOUT(vec4) dst, vec4 v, uint mask) {
     if ((mask & 1u) != 0u) dst.w = v.w;
 }
 
+// One instruction, its words w[1..3] (w[0] unused): run_program()'s step;
+// the vertex pre-transform pass also runs it on specialised words.
+void vsh_step(uvec4 w) {
+    uint ilu = NV_GET(w[1u], NV_VSH_W1_ILU), mac = NV_GET(w[1u], NV_VSH_W1_MAC);
+    uint cidx = NV_GET(w[1u], NV_VSH_W1_CONST), vidx = NV_GET(w[1u], NV_VSH_W1_V);
+    bool rel = NV_GET(w[3u], NV_VSH_W3_A0X) != 0u;
+    uint a_swz = NV_GET(w[1u], NV_VSH_W1_A_SWZ);
+    uint b_swz = NV_GET(w[2u], NV_VSH_W2_B_SWZ);
+    uint c_swz = NV_GET(w[2u], NV_VSH_W2_C_SWZ);
+    // Only the operands the instruction's operations read (the ILU's is C).
+    vec4 A = vec4(0.0f), B = vec4(0.0f), C = vec4(0.0f);
+    if (((NV_VSH_MAC_READS_A >> mac) & 1u) != 0u)
+        A = operand(NV_GET(w[2u], NV_VSH_W2_A_MUX), NV_GET(w[2u], NV_VSH_W2_A_R), vidx, cidx, rel, NV_GET(w[1u], NV_VSH_W1_A_NEG), a_swz);
+    if (((NV_VSH_MAC_READS_B >> mac) & 1u) != 0u)
+        B = operand(NV_GET(w[2u], NV_VSH_W2_B_MUX), NV_GET(w[2u], NV_VSH_W2_B_R), vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_B_NEG), b_swz);
+    if (((NV_VSH_MAC_READS_C >> mac) & 1u) != 0u || ilu != 0u) {
+        uint c_r = (NV_GET(w[2u], NV_VSH_W2_C_R_HIGH) << 2) | NV_GET(w[3u], NV_VSH_W3_C_R_LOW);
+        C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
+    }
+
+    vec4 m = vec4(0.0f);
+    switch (mac) {
+    case NV_VSH_MAC_MOV: m = A; break;
+    case NV_VSH_MAC_MUL: m = hw_mul(A, B); break;
+    case NV_VSH_MAC_ADD: m = hw_add(A, C); break;
+    case NV_VSH_MAC_MAD: m = hw_add(hw_mul(A, B), C); break;
+    case NV_VSH_MAC_DP3: m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;
+    case NV_VSH_MAC_DPH:
+        m = vec4(hw_sum(vec4(XYZ(hw_mul(vec4(XYZ(A), 1.0f), B)), B.w)));
+        break;
+    case NV_VSH_MAC_DP4: m = vec4(hw_dot4(A, B)); break;
+    case NV_VSH_MAC_DST: m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break;
+    // MIN / MAX select an operand in the same sign-magnitude order
+    // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
+    case NV_VSH_MAC_MIN: m = mix(A, B, lessThan(order_key(B), order_key(A))); break;
+    case NV_VSH_MAC_MAX: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break;
+    // SLT / SGE compare the operands' bits in sign-magnitude order, a
+    // total order: -0 < +0 < denormals, and a NaN equals the same NaN
+    // (Vertex_shader_exceptional_* comparator rows: SGE(NaN, NaN) = 1,
+    // SGE(-0, +0) = 0, SGE(+0, denormal) = 0).
+    case NV_VSH_MAC_SLT: m = vec4(lessThan(order_key(A), order_key(B))); break;
+    case NV_VSH_MAC_SGE: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;
+    case NV_VSH_MAC_ARL:
+        // A plain floor, no bias (Emusyne hardware research, raddad772:
+        // arl, 192 of 192 words; arl_s1, the index of an S1 or UB
+        // attribute times a constant).  Infinite, NaN and huge operands
+        // make A0-relative constant reads return zero
+        // (Vertex_shader_exceptional_ILU ARL page: inf, NaN, ±MAX);
+        // int() of them is undefined in GLSL.  A denormal is zero
+        // (xemu-tests exceptional values: ARL of -denormal reads c[0]).
+        a0 = (floatBitsToUint(A.x) & 0x7FFFFFFFu) >= 0x4B000000u ? 0x40000000
+           : (floatBitsToUint(A.x) & 0x7F800000u) == 0u ? 0 : int(floor(A.x));
+        break;
+    default: break;
+    }
+    vec4 il = vec4(0.0f);
+    switch (ilu) {
+    case NV_VSH_ILU_MOV: il = C; break;
+    case NV_VSH_ILU_RCP: il = vec4(hw_rcp1(C.x)); break;
+    case NV_VSH_ILU_RCC: {
+        float v = hw_rcp1(C.x);
+        // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
+        // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
+        // put 1/(2^-65) at exactly 2^64).  The sign is the operand's
+        // (1/-inf = -2^-64; a GPU's 1/-inf may lose the -0).
+        float av = clamp(abs(v), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));
+        il = vec4((floatBitsToUint(C.x) >> 31) != 0u ? -av : av);
+        if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
+        break;
+    }
+    case NV_VSH_ILU_RSQ: il = vec4(hw_rsq1(C.x)); break;
+    // EXP / LOG / LIT follow the hardware log of
+    // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
+    // through unchanged where noted, zero and denormal operands count as
+    // zero, results below 2^-126 flush to zero.  The z approximations
+    // (EXP 2^f, LOG log2 m, LIT's power) are the hardware's 33-entry
+    // tables, interpolated (ilu_expp_frac(), ilu_logp_z()).
+    case NV_VSH_ILU_EXP: {
+        uint cb = floatBitsToUint(C.x), ex = (cb >> 23) & 0xFFu;
+        float inf = uintBitsToFloat(0x7F800000u);
+        if ((cb & 0x7FFFFFFFu) > 0x7F800000u) {
+            // NaN: x = +inf, y = the operand's NaN, z = canonical NaN.
+            il = vec4(inf, C.x, uintBitsToFloat(0x7FFFFFFFu), 1.0f);
+        } else if (ex == 0xFFu) {
+            il = (cb >> 31) != 0u ? vec4(0.0f, 0.0f, 0.0f, 1.0f) : vec4(inf, 0.0f, inf, 1.0f);
+        } else if (ex == 0u) {
+            il = vec4(1.0f, 0.0f, 1.0f, 1.0f);
+        } else {
+            int fl; float fr, ft;
+            if ((cb >> 31) == 0u) {
+                float fv = floor(C.x);
+                fl = int(min(fv, 128.0f));
+                fr = C.x - fv;   // exact: 2^-24 gives y = 2^-24
+                ft = fr;
+            } else {
+                // A negative operand goes through fixed point with 23
+                // fractional bits, its magnitude rounded up (-0.50000006
+                // gives y = 0.5 - 2^-23); magnitudes below 2^-23 are
+                // dropped, which leaves x = 1, y = 1, z = 1 (-2^-24).
+                int e = int(ex) - 127;
+                uint M = (cb & 0x7FFFFFu) | 0x800000u, ip, fb;
+                if (e >= 0) {
+                    ip = e > 23 ? 0x40000000u : M >> uint(23 - e);
+                    fb = e > 23 ? 0u : (M << uint(e)) & 0x7FFFFFu;
+                } else if (e <= -24) {
+                    ip = 0u; fb = 0u;
+                } else {
+                    uint mag = (M >> uint(-e)) + ((M & ((1u << uint(-e)) - 1u)) != 0u ? 1u : 0u);
+                    ip = mag >> 23; fb = mag & 0x7FFFFFu;
+                }
+                fl = -int(min(ip, 0x40000000u)) - (fb != 0u ? 1 : 0);
+                // y = 1 - the fraction: 0 for a negative integer (EXP
+                // of -2 / -1 give y = 0, Vertex_shader_ILU_precision
+                // Known), 1.0 for a dropped magnitude below 2^-23.
+                uint fu = 0x800000u - fb;
+                if (fb == 0u && e > -24) fu = 0u;
+                fr = float(fu) * (1.0f / 8388608.0f);
+                ft = float(fu & 0x7FFFFFu) * (1.0f / 8388608.0f);
+            }
+            float x = fl < -126 ? 0.0f : exp2(float(fl));
+            float z = fl < -126 ? 0.0f : fl > 127 ? uintBitsToFloat(0x7F800000u)
+                    : uintBitsToFloat(uint(fl + 127) << 23u | ilu_expp_frac(ft));
+            il = vec4(x, fr, z, 1.0f);
+        }
+        break;
+    }
+    case NV_VSH_ILU_LOG: {
+        uint cb = floatBitsToUint(C.x), a = cb & 0x7FFFFFFFu;
+        float inf = uintBitsToFloat(0x7F800000u);
+        if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0f);     // NaN passes through
+        else if (a == 0x7F800000u) il = vec4(inf, 1.0f, inf, 1.0f);
+        else if ((a >> 23) == 0u) il = vec4(-inf, 1.0f, -inf, 1.0f); // zero, denormal
+        else {
+            float e = float(int(a >> 23) - 127);
+            float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
+            il = vec4(e, m, ilu_logp_z(a), 1.0f);
+        }
+        break;
+    }
+    case NV_VSH_ILU_LIT: {
+        uint xb = floatBitsToUint(C.x), yb = floatBitsToUint(C.y), wb = floatBitsToUint(C.w);
+        float inf = uintBitsToFloat(0x7F800000u), cnan = uintBitsToFloat(0x7FFFFFFFu);
+        // y: the operand's x when its sign is clear (+NaN and denormals
+        // too), else 0.
+        float d = (xb >> 31) != 0u ? 0.0f : C.x;
+        float s;
+        if ((xb >> 31) != 0u || ((xb >> 23) & 0xFFu) == 0u) s = 0.0f;   // x <= 0
+        else if (((wb >> 23) & 0xFFu) == 0u) s = 1.0f;                   // power 0
+        else if ((wb & 0x7FFFFFFFu) > 0x7F800000u || (yb & 0x7FFFFFFFu) > 0x7F800000u) s = cnan;
+        else if ((yb >> 31) != 0u || ((yb >> 23) & 0xFFu) == 0u) s = (wb >> 31) != 0u ? inf : 0.0f;
+        else if (yb == 0x7F800000u) s = (wb >> 31) != 0u ? 0.0f : inf;
+        else {
+            // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
+            // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
+            // LIT.z = EXP.z of w times LOG.z of y (Vertex_shader_ILU_precision
+            // LIT_Z), the power in fixed point: floored to a multiple of
+            // 2^-13, and 0 below 2^-13 in size (fitted to the LIT tables of
+            // the Emusyne hardware research, raddad772: 252 of 252 results,
+            // and nxdk_low_level_nv2a_tests' sqrt(2) power-clamp cases).
+            float w = clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
+            w = abs(w) < 1.220703125e-4f ? 0.0f : floor(w * 8192.0f) * 1.220703125e-4f;
+            float p = ilu_logp_z(yb) * w;
+            s = p >= 128.0f ? inf : ilu_exp2_z(p);
+        }
+        il = vec4(1.0f, d, s, 1.0f);
+        break;
+    }
+    default: break;
+    }
+    // RCP / RCC / RSQ results are canonical NaNs; EXP / LOG / LIT keep
+    // their operands' NaNs where the hardware does.
+    if (ilu >= NV_VSH_ILU_RCP && ilu <= NV_VSH_ILU_RSQ) il = canon_nan(il);
+
+    uint mac_mask = NV_GET(w[3u], NV_VSH_W3_OUT_MAC_MASK), ilu_mask = NV_GET(w[3u], NV_VSH_W3_OUT_ILU_MASK);
+    uint out_r = NV_GET(w[3u], NV_VSH_W3_OUT_R);
+    // Temporary r12 is oPos: writing it writes the position output.
+    bool mac_writes = mac != NV_VSH_MAC_NOP && mac != NV_VSH_MAC_ARL;
+    if (mac_writes && mac_mask != 0u && out_r <= 12u) {
+        write_masked(r_regs[out_r], m, mac_mask);
+        if (out_r == 12u) o_regs[0] = r_regs[12];
+    }
+    if (ilu != 0u && ilu_mask != 0u) {
+        // When the MAC unit is busy too (any MAC op, even one that only
+        // writes an output register), the ILU's temp destination is r1.
+        uint ir = mac != 0u ? 1u : out_r;
+        if (ir <= 12u) {
+            write_masked(r_regs[ir], il, ilu_mask);
+            if (ir == 12u) o_regs[0] = r_regs[12];
+        }
+    }
+    uint o_mask = NV_GET(w[3u], NV_VSH_W3_OUT_O_MASK);
+    if (o_mask != 0u) {
+        vec4 val = NV_GET(w[3u], NV_VSH_W3_OUT_MUX) == 0u ? m : il;
+        uint addr = NV_GET(w[3u], NV_VSH_W3_OUT_ADDRESS);
+        if (NV_GET(w[3u], NV_VSH_W3_OUT_ORB) != 0u) {
+            if ((addr & 0xFu) == 5u) {
+                // oFog is a scalar: any write mask writes its x.
+                o_regs[5].x = val.x;
+            } else {
+                write_masked(o_regs[addr & 0xFu], val, o_mask);
+            }
+            if ((addr & 0xFu) == 0u) r_regs[12] = o_regs[0];
+        } else {
+            // Constant memory (state shaders), relative with A0X.
+            vsh_const_write(uint(max(int(addr) + (rel ? a0 : 0), 0)), val, o_mask);
+        }
+    }
+}
+
 void run_program(uint start) { PROF_COUNT(prog_runs++);
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = g_vsh_program + slot * 4u;
         uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
-        uint ilu = NV_GET(w[1u], NV_VSH_W1_ILU), mac = NV_GET(w[1u], NV_VSH_W1_MAC);
-        uint cidx = NV_GET(w[1u], NV_VSH_W1_CONST), vidx = NV_GET(w[1u], NV_VSH_W1_V);
-        bool rel = NV_GET(w[3u], NV_VSH_W3_A0X) != 0u;
-        uint a_swz = NV_GET(w[1u], NV_VSH_W1_A_SWZ);
-        uint b_swz = NV_GET(w[2u], NV_VSH_W2_B_SWZ);
-        uint c_swz = NV_GET(w[2u], NV_VSH_W2_C_SWZ);
-        // Only the operands the instruction's operations read (the ILU's is C).
-        vec4 A = vec4(0.0f), B = vec4(0.0f), C = vec4(0.0f);
-        if (((NV_VSH_MAC_READS_A >> mac) & 1u) != 0u)
-            A = operand(NV_GET(w[2u], NV_VSH_W2_A_MUX), NV_GET(w[2u], NV_VSH_W2_A_R), vidx, cidx, rel, NV_GET(w[1u], NV_VSH_W1_A_NEG), a_swz);
-        if (((NV_VSH_MAC_READS_B >> mac) & 1u) != 0u)
-            B = operand(NV_GET(w[2u], NV_VSH_W2_B_MUX), NV_GET(w[2u], NV_VSH_W2_B_R), vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_B_NEG), b_swz);
-        if (((NV_VSH_MAC_READS_C >> mac) & 1u) != 0u || ilu != 0u) {
-            uint c_r = (NV_GET(w[2u], NV_VSH_W2_C_R_HIGH) << 2) | NV_GET(w[3u], NV_VSH_W3_C_R_LOW);
-            C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
-        }
-
-        vec4 m = vec4(0.0f);
-        switch (mac) {
-        case NV_VSH_MAC_MOV: m = A; break;
-        case NV_VSH_MAC_MUL: m = hw_mul(A, B); break;
-        case NV_VSH_MAC_ADD: m = hw_add(A, C); break;
-        case NV_VSH_MAC_MAD: m = hw_add(hw_mul(A, B), C); break;
-        case NV_VSH_MAC_DP3: m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;
-        case NV_VSH_MAC_DPH:
-            m = vec4(hw_sum(vec4(XYZ(hw_mul(vec4(XYZ(A), 1.0f), B)), B.w)));
-            break;
-        case NV_VSH_MAC_DP4: m = vec4(hw_dot4(A, B)); break;
-        case NV_VSH_MAC_DST: m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break;
-        // MIN / MAX select an operand in the same sign-magnitude order
-        // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
-        case NV_VSH_MAC_MIN: m = mix(A, B, lessThan(order_key(B), order_key(A))); break;
-        case NV_VSH_MAC_MAX: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break;
-        // SLT / SGE compare the operands' bits in sign-magnitude order, a
-        // total order: -0 < +0 < denormals, and a NaN equals the same NaN
-        // (Vertex_shader_exceptional_* comparator rows: SGE(NaN, NaN) = 1,
-        // SGE(-0, +0) = 0, SGE(+0, denormal) = 0).
-        case NV_VSH_MAC_SLT: m = vec4(lessThan(order_key(A), order_key(B))); break;
-        case NV_VSH_MAC_SGE: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;
-        case NV_VSH_MAC_ARL:
-            // A plain floor, no bias (Emusyne hardware research, raddad772:
-            // arl, 192 of 192 words; arl_s1, the index of an S1 or UB
-            // attribute times a constant).  Infinite, NaN and huge operands
-            // make A0-relative constant reads return zero
-            // (Vertex_shader_exceptional_ILU ARL page: inf, NaN, ±MAX);
-            // int() of them is undefined in GLSL.  A denormal is zero
-            // (xemu-tests exceptional values: ARL of -denormal reads c[0]).
-            a0 = (floatBitsToUint(A.x) & 0x7FFFFFFFu) >= 0x4B000000u ? 0x40000000
-               : (floatBitsToUint(A.x) & 0x7F800000u) == 0u ? 0 : int(floor(A.x));
-            break;
-        default: break;
-        }
-        vec4 il = vec4(0.0f);
-        switch (ilu) {
-        case NV_VSH_ILU_MOV: il = C; break;
-        case NV_VSH_ILU_RCP: il = vec4(hw_rcp1(C.x)); break;
-        case NV_VSH_ILU_RCC: {
-            float v = hw_rcp1(C.x);
-            // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
-            // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
-            // put 1/(2^-65) at exactly 2^64).  The sign is the operand's
-            // (1/-inf = -2^-64; a GPU's 1/-inf may lose the -0).
-            float av = clamp(abs(v), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));
-            il = vec4((floatBitsToUint(C.x) >> 31) != 0u ? -av : av);
-            if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
-            break;
-        }
-        case NV_VSH_ILU_RSQ: il = vec4(hw_rsq1(C.x)); break;
-        // EXP / LOG / LIT follow the hardware log of
-        // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
-        // through unchanged where noted, zero and denormal operands count as
-        // zero, results below 2^-126 flush to zero.  The z approximations
-        // (EXP 2^f, LOG log2 m, LIT's power) are the hardware's 33-entry
-        // tables, interpolated (ilu_expp_frac(), ilu_logp_z()).
-        case NV_VSH_ILU_EXP: {
-            uint cb = floatBitsToUint(C.x), ex = (cb >> 23) & 0xFFu;
-            float inf = uintBitsToFloat(0x7F800000u);
-            if ((cb & 0x7FFFFFFFu) > 0x7F800000u) {
-                // NaN: x = +inf, y = the operand's NaN, z = canonical NaN.
-                il = vec4(inf, C.x, uintBitsToFloat(0x7FFFFFFFu), 1.0f);
-            } else if (ex == 0xFFu) {
-                il = (cb >> 31) != 0u ? vec4(0.0f, 0.0f, 0.0f, 1.0f) : vec4(inf, 0.0f, inf, 1.0f);
-            } else if (ex == 0u) {
-                il = vec4(1.0f, 0.0f, 1.0f, 1.0f);
-            } else {
-                int fl; float fr, ft;
-                if ((cb >> 31) == 0u) {
-                    float fv = floor(C.x);
-                    fl = int(min(fv, 128.0f));
-                    fr = C.x - fv;   // exact: 2^-24 gives y = 2^-24
-                    ft = fr;
-                } else {
-                    // A negative operand goes through fixed point with 23
-                    // fractional bits, its magnitude rounded up (-0.50000006
-                    // gives y = 0.5 - 2^-23); magnitudes below 2^-23 are
-                    // dropped, which leaves x = 1, y = 1, z = 1 (-2^-24).
-                    int e = int(ex) - 127;
-                    uint M = (cb & 0x7FFFFFu) | 0x800000u, ip, fb;
-                    if (e >= 0) {
-                        ip = e > 23 ? 0x40000000u : M >> uint(23 - e);
-                        fb = e > 23 ? 0u : (M << uint(e)) & 0x7FFFFFu;
-                    } else if (e <= -24) {
-                        ip = 0u; fb = 0u;
-                    } else {
-                        uint mag = (M >> uint(-e)) + ((M & ((1u << uint(-e)) - 1u)) != 0u ? 1u : 0u);
-                        ip = mag >> 23; fb = mag & 0x7FFFFFu;
-                    }
-                    fl = -int(min(ip, 0x40000000u)) - (fb != 0u ? 1 : 0);
-                    // y = 1 - the fraction: 0 for a negative integer (EXP
-                    // of -2 / -1 give y = 0, Vertex_shader_ILU_precision
-                    // Known), 1.0 for a dropped magnitude below 2^-23.
-                    uint fu = 0x800000u - fb;
-                    if (fb == 0u && e > -24) fu = 0u;
-                    fr = float(fu) * (1.0f / 8388608.0f);
-                    ft = float(fu & 0x7FFFFFu) * (1.0f / 8388608.0f);
-                }
-                float x = fl < -126 ? 0.0f : exp2(float(fl));
-                float z = fl < -126 ? 0.0f : fl > 127 ? uintBitsToFloat(0x7F800000u)
-                        : uintBitsToFloat(uint(fl + 127) << 23u | ilu_expp_frac(ft));
-                il = vec4(x, fr, z, 1.0f);
-            }
-            break;
-        }
-        case NV_VSH_ILU_LOG: {
-            uint cb = floatBitsToUint(C.x), a = cb & 0x7FFFFFFFu;
-            float inf = uintBitsToFloat(0x7F800000u);
-            if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0f);     // NaN passes through
-            else if (a == 0x7F800000u) il = vec4(inf, 1.0f, inf, 1.0f);
-            else if ((a >> 23) == 0u) il = vec4(-inf, 1.0f, -inf, 1.0f); // zero, denormal
-            else {
-                float e = float(int(a >> 23) - 127);
-                float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
-                il = vec4(e, m, ilu_logp_z(a), 1.0f);
-            }
-            break;
-        }
-        case NV_VSH_ILU_LIT: {
-            uint xb = floatBitsToUint(C.x), yb = floatBitsToUint(C.y), wb = floatBitsToUint(C.w);
-            float inf = uintBitsToFloat(0x7F800000u), cnan = uintBitsToFloat(0x7FFFFFFFu);
-            // y: the operand's x when its sign is clear (+NaN and denormals
-            // too), else 0.
-            float d = (xb >> 31) != 0u ? 0.0f : C.x;
-            float s;
-            if ((xb >> 31) != 0u || ((xb >> 23) & 0xFFu) == 0u) s = 0.0f;   // x <= 0
-            else if (((wb >> 23) & 0xFFu) == 0u) s = 1.0f;                   // power 0
-            else if ((wb & 0x7FFFFFFFu) > 0x7F800000u || (yb & 0x7FFFFFFFu) > 0x7F800000u) s = cnan;
-            else if ((yb >> 31) != 0u || ((yb >> 23) & 0xFFu) == 0u) s = (wb >> 31) != 0u ? inf : 0.0f;
-            else if (yb == 0x7F800000u) s = (wb >> 31) != 0u ? 0.0f : inf;
-            else {
-                // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
-                // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
-                // LIT.z = EXP.z of w times LOG.z of y (Vertex_shader_ILU_precision
-                // LIT_Z), the power in fixed point: floored to a multiple of
-                // 2^-13, and 0 below 2^-13 in size (fitted to the LIT tables of
-                // the Emusyne hardware research, raddad772: 252 of 252 results,
-                // and nxdk_low_level_nv2a_tests' sqrt(2) power-clamp cases).
-                float w = clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
-                w = abs(w) < 1.220703125e-4f ? 0.0f : floor(w * 8192.0f) * 1.220703125e-4f;
-                float p = ilu_logp_z(yb) * w;
-                s = p >= 128.0f ? inf : ilu_exp2_z(p);
-            }
-            il = vec4(1.0f, d, s, 1.0f);
-            break;
-        }
-        default: break;
-        }
-        // RCP / RCC / RSQ results are canonical NaNs; EXP / LOG / LIT keep
-        // their operands' NaNs where the hardware does.
-        if (ilu >= NV_VSH_ILU_RCP && ilu <= NV_VSH_ILU_RSQ) il = canon_nan(il);
-
-        uint mac_mask = NV_GET(w[3u], NV_VSH_W3_OUT_MAC_MASK), ilu_mask = NV_GET(w[3u], NV_VSH_W3_OUT_ILU_MASK);
-        uint out_r = NV_GET(w[3u], NV_VSH_W3_OUT_R);
-        // Temporary r12 is oPos: writing it writes the position output.
-        bool mac_writes = mac != NV_VSH_MAC_NOP && mac != NV_VSH_MAC_ARL;
-        if (mac_writes && mac_mask != 0u && out_r <= 12u) {
-            write_masked(r_regs[out_r], m, mac_mask);
-            if (out_r == 12u) o_regs[0] = r_regs[12];
-        }
-        if (ilu != 0u && ilu_mask != 0u) {
-            // When the MAC unit is busy too (any MAC op, even one that only
-            // writes an output register), the ILU's temp destination is r1.
-            uint ir = mac != 0u ? 1u : out_r;
-            if (ir <= 12u) {
-                write_masked(r_regs[ir], il, ilu_mask);
-                if (ir == 12u) o_regs[0] = r_regs[12];
-            }
-        }
-        uint o_mask = NV_GET(w[3u], NV_VSH_W3_OUT_O_MASK);
-        if (o_mask != 0u) {
-            vec4 val = NV_GET(w[3u], NV_VSH_W3_OUT_MUX) == 0u ? m : il;
-            uint addr = NV_GET(w[3u], NV_VSH_W3_OUT_ADDRESS);
-            if (NV_GET(w[3u], NV_VSH_W3_OUT_ORB) != 0u) {
-                if ((addr & 0xFu) == 5u) {
-                    // oFog is a scalar: any write mask writes its x.
-                    o_regs[5].x = val.x;
-                } else {
-                    write_masked(o_regs[addr & 0xFu], val, o_mask);
-                }
-                if ((addr & 0xFu) == 0u) r_regs[12] = o_regs[0];
-            } else {
-                // Constant memory (state shaders), relative with A0X.
-                vsh_const_write(uint(max(int(addr) + (rel ? a0 : 0), 0)), val, o_mask);
-            }
-        }
+        vsh_step(w);
         if (NV_GET(w[3u], NV_VSH_W3_FINAL) != 0u) break;   // final
     }
 }

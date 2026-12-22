@@ -7,6 +7,7 @@
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1508,25 +1509,30 @@ void Nv2aVkRenderer::fs_start() {
                 if (fs_quit) return;
                 auto pick = fs_queue.end() - 1;
                 for (auto it = fs_queue.begin(); it != fs_queue.end(); ++it)
-                    if (it->v->waiting[it->flavour].load(std::memory_order_relaxed) >
-                        pick->v->waiting[pick->flavour].load(std::memory_order_relaxed)) pick = it;
-                job = *pick;
+                    if (it->waiting->load(std::memory_order_relaxed) > pick->waiting->load(std::memory_order_relaxed)) pick = it;
+                job = std::move(*pick);
                 fs_queue.erase(pick);
                 ++fs_building;
             }
             const auto t0 = std::chrono::steady_clock::now();
-            VkPipeline d = create_draw_pipeline(job.flavour == 1, &job.key);
+            VkPipeline d = job.build();
             const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-            job.v->pipe[job.flavour].store(d, std::memory_order_relaxed);
+            job.pipe->store(d, std::memory_order_relaxed);
             const bool ok = d != VK_NULL_HANDLE;
             {
                 std::lock_guard<std::mutex> lk(fs_mu);
-                fs_stats.build_seconds += secs;
-                ++(ok ? fs_stats.built : fs_stats.failed);
+                if (job.vxf) {
+                    xf_stats.build_seconds += secs;
+                    xf_stats.max_build_seconds = std::max(xf_stats.max_build_seconds, secs);
+                    ++(ok ? xf_stats.built : xf_stats.failed);
+                } else {
+                    fs_stats.build_seconds += secs;
+                    ++(ok ? fs_stats.built : fs_stats.failed);
+                }
                 if (!--fs_building && fs_queue.empty())
                     fs_stats.busy_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - fs_busy_since).count();
             }
-            job.v->state[job.flavour].store(ok ? 1 : 2, std::memory_order_release);
+            job.state->store(ok ? 1 : 2, std::memory_order_release);
         }
     });
 }
@@ -1553,11 +1559,16 @@ void Nv2aVkRenderer::fs_stop() {
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
                     "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
-                    "%llu vertices transformed for %llu stream vertices\n",
+                    "%llu vertices transformed for %llu stream vertices; %llu pipeline binds (%llu in draw order); "
+                    "program variants: %llu built (%.1f s, longest %.1f s), %llu failed, %llu programs too long; "
+                    "draws: %llu with a variant, %llu with the interpreter\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
                     (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
                     xf_stats.wait_seconds, (unsigned long long)xf_stats.vertices,
-                    (unsigned long long)xf_stats.stream_vertices);
+                    (unsigned long long)xf_stats.stream_vertices, (unsigned long long)xf_stats.binds,
+                    (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
+                    xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed, (unsigned long long)xf_stats.too_long,
+                    (unsigned long long)xf_stats.variant_draws, (unsigned long long)xf_stats.interp_draws);
     if (lean_stats.lean_draws || lean_stats.waits)
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] lean pipeline: %llu draws with it, %llu with the full uber pipeline, %llu waits for "
@@ -1570,8 +1581,13 @@ void Nv2aVkRenderer::fs_stop() {
             for (auto& q : kv.second->pipe)
                 if (VkPipeline p = q.load()) vkDestroyPipeline(device, p, nullptr);
         for (VkPipeline p : fs_retired) vkDestroyPipeline(device, p, nullptr);
+        for (auto& kv : vxf_variants)
+            if (VkPipeline p = kv.second->pipe.load()) vkDestroyPipeline(device, p, nullptr);
     }
     fs_variants.clear();
+    vxf_variants.clear();
+    vxf_memo = nullptr;
+    vxf_memo_key = ~uint64_t(0);
     fs_last = nullptr;
     fs_retired.clear();
 }
@@ -1602,7 +1618,7 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
         {
             std::lock_guard<std::mutex> lk(fs_mu);
             if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
-            fs_queue.push_back({key, &v, f});
+            fs_queue.push_back({[this, key, f] { return create_draw_pipeline(f == 1, &key); }, &v.pipe[f], &v.state[f], &v.waiting[f], false});
         }
         fs_cv.notify_one();
         v.waiting[f].fetch_add(weight, std::memory_order_relaxed);
@@ -2419,6 +2435,70 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 
 // The vertex pre-transform pass: each stream vertex of the range's draws
 // transformed once into a record, which the draws' vertex shader reads.
+// The pre-transform pipeline specialised to draw slot `draw`'s vertex
+// program, if built (null: the interpreter's); queues its build at first
+// use.  The program: its version's words from its start to its final slot.
+VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, uint32_t vertices) {
+    if (!fs_on || fs_sync || fs_workers.empty()) return VK_NULL_HANDLE;
+    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) +
+                      size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
+    const uint32_t start = std::min(ext[nv2a_rec::EXT_PROGRAM_START], 135u), version = ext[nv2a_rec::EXT_VPROG];
+    const uint64_t memo = uint64_t(version) << 8 | start;
+    VxfVariant* v = vxf_memo;
+    if (memo != vxf_memo_key) {
+        // (nv2a_common.glsl vprog_base(): VPROG_DW = VS_PROGRAM_DW + 0x800, 136 slots of 4 words each)
+        const auto* w = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::VS_PROGRAM_OFFSET) + 0x800u +
+                        size_t(version) * 136u * 4u;
+        uint64_t h = 1469598103934665603ull;
+        uint32_t len = 0;
+        for (uint32_t slot = start; slot < 136u; ++slot) {
+            for (uint32_t j = 1; j < 4u; ++j) h = (h ^ w[slot * 4u + j]) * 1099511628211ull;
+            ++len;
+            if (NV_GET(w[slot * 4u + 3u], NV_VSH_W3_FINAL) != 0u) break;
+        }
+        auto it = vxf_variants.find(h);
+        if (it == vxf_variants.end()) {
+            if (vxf_variants.size() >= VXF_VARIANT_MAX) { ++xf_stats.interp_draws; return VK_NULL_HANDLE; }
+            it = vxf_variants.emplace(h, std::make_unique<VxfVariant>()).first;
+            VxfVariant& n = *it->second;
+            if (len > VXF_SPEC_MAX) {
+                n.state.store(2, std::memory_order_relaxed);
+                ++xf_stats.too_long;
+            } else {
+                n.state.store(0, std::memory_order_relaxed);
+                // Specialisation: XF_PROGRAM, XF_FIXED (nv2a_xform.glsl), XF_SPEC_LEN, then slot k's words at 1kk / 2kk / 3kk.
+                std::vector<uint32_t> d = { VK_TRUE, VK_FALSE, len };
+                std::vector<VkSpecializationMapEntry> e = { { 3, 0, 4 }, { 4, 4, 4 }, { 21, 8, 4 } };
+                for (uint32_t k = 0; k < len; ++k)
+                    for (uint32_t j = 1; j < 4u; ++j) {
+                        e.push_back({ j * 100u + k, uint32_t(d.size() * 4u), 4 });
+                        d.push_back(w[(start + k) * 4u + j]);
+                    }
+                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16
+                                    : len <= 32u ? spv_nv2a_vxf_comp_s32 : spv_nv2a_vxf_comp_s64;
+                const size_t words = len <= 8u ? spv_nv2a_vxf_comp_s8_size : len <= 16u ? spv_nv2a_vxf_comp_s16_size
+                                   : len <= 32u ? spv_nv2a_vxf_comp_s32_size : spv_nv2a_vxf_comp_s64_size;
+                {
+                    std::lock_guard<std::mutex> lk(fs_mu);
+                    if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
+                    fs_queue.push_back({[this, spv, words, d = std::move(d), e = std::move(e)] {
+                                            const VkSpecializationInfo spec = { uint32_t(e.size()), e.data(), d.size() * 4u, d.data() };
+                                            return create_compute_pipeline(spv, words, &spec);
+                                        }, &n.pipe, &n.state, &n.waiting, true});
+                }
+                fs_cv.notify_one();
+            }
+        }
+        v = it->second.get();
+        vxf_memo_key = memo;
+        vxf_memo = v;
+    }
+    if (v->state.load(std::memory_order_acquire) == 1) { ++xf_stats.variant_draws; return v->pipe.load(std::memory_order_relaxed); }
+    if (v->state.load(std::memory_order_relaxed) == 0) v->waiting.fetch_add(vertices, std::memory_order_relaxed);
+    ++xf_stats.interp_draws;
+    return VK_NULL_HANDLE;
+}
+
 bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     if (!vxf_records) return false;
     // (The NV2A_VXF draw pipelines: the lean one, or the full one's build
@@ -2464,7 +2544,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
         if (ds[nv2a_rec::DS_DRAW_KIND] == 1u && (carry[draw] >> 16) == 0u &&
             Nv2aVertexArena::vertex_range(state, ds, lo, hi) &&
             uint64_t(hi - lo + 1u) * 8u <= uint64_t(d.count) * 7u)
-            d = { hi - lo + 1u, lo, true };
+            d = { hi - lo + 1u, lo, true, 0u };
         xf_stats.vertices += d.count;
         total += d.count;
     }
@@ -2473,6 +2553,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     // both parts (a lit vertex program; every draw without the split),
     // which is waited for while it builds.
     vxf_draw_pipes.resize(end - from);
+    vxf_memo_key = ~uint64_t(0);   // (the program versions are this batch's)
     bool need_full = false;
     for (uint32_t i = from; i < end; ++i) {
         VkPipeline q = VK_NULL_HANDLE;
@@ -2482,6 +2563,9 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
             ++xf_stats.class_draws[cls - 1u];
             if (cls != 3u) q = vxf_class_pipeline[cls - 1u];
             else need_full = true;
+            if (cls == 1u) {
+                if (VkPipeline p = vxf_variant_for(base, cmds[i].first_instance, vxf_draws[i - from].count)) q = p;
+            }
         }
         vxf_draw_pipes[i - from] = q;
     }
@@ -2499,24 +2583,36 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
         if (st != 1) { vxf_open_ok = false; return false; }   // (its build failed: the full vertex shader draws)
     }
     // One dispatch per draw (its stream vertices, or its index range's),
-    // records in draw order; invocation 0 writes the draw's header.
-    VkPipeline bound = VK_NULL_HANDLE;
+    // records in draw order; invocation 0 writes the draw's header.  None
+    // reads another's records or header, so they go by pipeline: one bind
+    // per pipeline the draws use.
+    auto pipe = [&](uint32_t k) { return vxf_draw_pipes[k] ? vxf_draw_pipes[k] : vxf_pipeline; };
     uint32_t first = vxf_used;
+    vxf_order.clear();
     for (uint32_t i = from; i < end; ++i) {
         if (!cmds[i].instance_count) continue;
-        const uint32_t draw = cmds[i].first_instance, n = vxf_draws[i - from].count;
-        const VxfDraw& d = vxf_draws[i - from];
-        if (VkPipeline q = vxf_draw_pipes[i - from] ? vxf_draw_pipes[i - from] : vxf_pipeline; q != bound) {
+        VxfDraw& d = vxf_draws[i - from];
+        constexpr uint32_t BY_INDEX = 0x80000000u;   // (nv2a_vxf.glsl VXF_BY_INDEX)
+        d.header = d.by_index ? (first - d.index_base) | BY_INDEX : first;
+        first += d.count;
+        if (!vxf_order.empty() && pipe(vxf_order.back()) != pipe(i - from)) ++xf_stats.binds_in_order;
+        vxf_order.push_back(i - from);
+    }
+    std::stable_sort(vxf_order.begin(), vxf_order.end(),
+                     [&](uint32_t a, uint32_t b) { return std::less<VkPipeline>{}(pipe(a), pipe(b)); });
+    VkPipeline bound = VK_NULL_HANDLE;
+    for (uint32_t k : vxf_order) {
+        const VxfDraw& d = vxf_draws[k];
+        if (VkPipeline q = pipe(k); q != bound) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, q);
             bound = q;
+            ++xf_stats.binds;
         }
-        constexpr uint32_t BY_INDEX = 0x80000000u;   // (nv2a_vxf.glsl VXF_BY_INDEX)
-        const uint32_t header = d.by_index ? (first - d.index_base) | BY_INDEX : first;
-        PushConstants vpc = { draw, header, n, d.index_base };
+        PushConstants vpc = { cmds[from + k].first_instance, d.header, d.count, d.index_base };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
-        vkCmdDispatch(cmd, std::max((n + 63) / 64, 1u), 1, 1);
-        first += n;
+        vkCmdDispatch(cmd, std::max((d.count + 63) / 64, 1u), 1, 1);
     }
+    if (!vxf_order.empty()) ++xf_stats.binds_in_order;   // (the first)
     vxf_used = first;
     vxf_next = rec0 + uint64_t(vxf_used) * VXF_RECORD_DWORDS;
     vxf_open_ok = true;

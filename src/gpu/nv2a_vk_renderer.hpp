@@ -588,7 +588,25 @@ struct Nv2aVkRenderer {
     bool             opt_xf_split = true;
     VkPipeline       vxf_class_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
     std::atomic<int> vxf_full_state{0};
-    struct XfStats { uint64_t class_draws[3] = {}, waits = 0, stream_vertices = 0, vertices = 0; double wait_seconds = 0; } xf_stats;
+    struct XfStats {
+        uint64_t class_draws[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0;
+        uint64_t variant_draws = 0, interp_draws = 0, built = 0, failed = 0, too_long = 0;   // (vxf_variant_for)
+        double wait_seconds = 0, build_seconds = 0, max_build_seconds = 0;
+    } xf_stats;
+    // Per vertex program (its words' hash), the pre-transform pass
+    // specialised to it (nv2a_vxf_spec.glsl), built by the variant workers;
+    // a draw whose program has none ready runs the interpreter.  Programs
+    // longer than VXF_SPEC_MAX slots keep the interpreter.
+    struct VxfVariant {
+        std::atomic<VkPipeline> pipe{VK_NULL_HANDLE};
+        std::atomic<int> state{-1};   // as FsVariant::state
+        std::atomic<uint64_t> waiting{0};
+    };
+    static constexpr uint32_t VXF_SPEC_MAX = 64, VXF_VARIANT_MAX = 256;
+    std::unordered_map<uint64_t, std::unique_ptr<VxfVariant>> vxf_variants;
+    uint64_t vxf_memo_key = ~uint64_t(0);   // (record_vxf: the latest draw's version and start, and its variant)
+    VxfVariant* vxf_memo = nullptr;
+    VkPipeline vxf_variant_for(const uint8_t* base, uint32_t draw, uint32_t vertices);
     // The full pipelines' builds: 0 building, 1 ready, 2 failed (release;
     // the handle may be read once it is not 0).
     std::atomic<int> draw_full_state[2] = { 0, 0 };
@@ -634,7 +652,15 @@ struct Nv2aVkRenderer {
     std::vector<VkPipeline> fs_retired;
     std::mutex fs_mu;
     std::condition_variable fs_cv;
-    struct FsJob { Nv2aFsKey key; FsVariant* v; int flavour; };
+    // A build for the workers: a draw variant's flavour or a vertex program's
+    // pre-transform pass (vxf_variant_for), the one most draw work waits on first.
+    struct FsJob {
+        std::function<VkPipeline()> build;
+        std::atomic<VkPipeline>* pipe;
+        std::atomic<int>* state;
+        std::atomic<uint64_t>* waiting;
+        bool vxf;
+    };
     std::deque<FsJob> fs_queue;
     std::vector<std::thread> fs_workers;
     bool fs_quit = false;
@@ -663,8 +689,9 @@ struct Nv2aVkRenderer {
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
     std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)
-    struct VxfDraw { uint32_t count, index_base; bool by_index; };
+    struct VxfDraw { uint32_t count, index_base; bool by_index; uint32_t header; };
     std::vector<VxfDraw> vxf_draws;          // (record_vxf scratch: each draw's records)
+    std::vector<uint32_t> vxf_order;         // (record_vxf scratch: its dispatches by pipeline)
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,
     // started by init() (the GLSL parser's only when it is used, see

@@ -173,7 +173,7 @@ set(SHADER_SOURCES
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_regs.h ${SHADER_DIR}/nv2a_slots.h ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_draw_record.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
-    ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
+    ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl ${SHADER_DIR}/nv2a_vxf_spec.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_ramht.glsl ${SHADER_DIR}/nv2a_method_error.glsl ${SHADER_DIR}/nv2a_method_code.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl ${SHADER_DIR}/nv2a_texlayout.glsl ${SHADER_DIR}/nv2a_texfmt.glsl
     ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl ${SHADER_DIR}/nv2a_surface_word.glsl ${SHADER_DIR}/nv2a_dither.glsl ${SHADER_DIR}/nv2a_convert.glsl ${SHADER_DIR}/nv2a_cost.glsl)
 set(SHADER_ARRAY_NAMES
@@ -304,6 +304,34 @@ add_custom_command(
     VERBATIM
 )
 list(APPEND SPIRV_HEADERS ${HDR_PATH})
+
+# The vertex pre-transform pass again per program slot count: one vertex
+# program's words as specialisation constants (nv2a_vxf_spec.glsl).
+foreach(SLOTS 8 16 32 64)
+    set(GLSL_PATH ${SHADER_DIR}/nv2a_vxf.comp.glsl)
+    set(SPV_PATH ${SHADER_OUT_DIR}/nv2a_vxf.comp.s${SLOTS}.spv)
+    set(HDR_PATH ${SHADER_OUT_DIR}/nv2a_vxf.comp.s${SLOTS}.h)
+    add_custom_command(
+        OUTPUT  ${SPV_PATH}
+        COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DVXF_SPEC_SLOTS=${SLOTS}
+                -S comp ${GLSL_PATH} -o ${SPV_PATH}
+        DEPENDS ${GLSL_PATH} ${SHADER_INCLUDES} glslang-standalone
+        COMMENT "GLSL→SPIR-V: nv2a_vxf.comp.glsl (${SLOTS} program slots)"
+        VERBATIM
+    )
+    add_custom_command(
+        OUTPUT  ${HDR_PATH}
+        COMMAND ${CMAKE_COMMAND}
+                -DSPV_FILE=${SPV_PATH}
+                -DHEADER_FILE=${HDR_PATH}
+                -DARRAY_NAME=spv_nv2a_vxf_comp_s${SLOTS}
+                -P ${SPIRV_HEADER_SCRIPT}
+        DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
+        COMMENT "SPIR-V→header: nv2a_vxf.comp.s${SLOTS}.h"
+        VERBATIM
+    )
+    list(APPEND SPIRV_HEADERS ${HDR_PATH})
+endforeach()
 
 add_custom_target(shader_spirv ALL DEPENDS ${SPIRV_HEADERS})
 
