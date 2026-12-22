@@ -1906,8 +1906,9 @@ void main() {
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
     if (!depth_range_test(control0)) live = false;
 
-    // Its surface row is drawn (the store pass writes back only those).
-    if (live) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
+    // Its surface row is drawn (the store pass writes back only those):
+    // read first, so that only the row's first fragment writes the dword.
+    if (live && gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] == 0u) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
     uint z = depth_test ? test_depth(zkind, control0) : 0u;
     uint sfmt = g_d0[DS_SURFACE_FORMAT] & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
