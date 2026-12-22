@@ -4253,13 +4253,22 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 void Nv2aVkRenderer::host_perf_window() {
     const HostPerfMeter::Shares& a = host_perf.smoothed();
     const HostPerfMeter::Shares& l = host_perf.last();
+    // Fragment shader variants (totals so far, so a window's are the
+    // difference): draws with their variant and with the uber pipeline
+    // while it builds, and the variants queued or building now.
+    size_t fs_pending = 0;
+    if (!fs_workers.empty()) {
+        std::lock_guard<std::mutex> lk(fs_mu);
+        fs_pending = fs_queue.size() + fs_building;
+    }
     xlog::print(host_perf_info ? xlog::Level::info : xlog::Level::debug,
                 "[host-perf] window %llu: gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f "
                 "(smoothed gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f; waiting with the GPU idle "
-                "about %.0f%%) depth %u submit %.0f ms\n",
+                "about %.0f%%) depth %u submit %.0f ms; fs draws variant %llu uber-building %llu, building %zu\n",
                 (unsigned long long)host_perf.windows(), l.gpu * 100, l.wait * 100, l.render * 100, l.other * 100, l.fps,
                 a.gpu * 100, a.wait * 100, a.render * 100, a.other * 100, a.fps, a.idle_wait() * 100, submit_depth,
-                submit_target_ns * 1e-6);
+                submit_target_ns * 1e-6, (unsigned long long)fs_stats.variant_draws,
+                (unsigned long long)fs_stats.fallback_draws, fs_pending);
     if (s0_window) s0_window(s0_window_user);
 }
 
