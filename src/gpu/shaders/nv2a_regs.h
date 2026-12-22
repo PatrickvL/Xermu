@@ -603,6 +603,7 @@
 #define NV_VSH_W1_A_SWZ                              7:0   // x [7:6] .. w [1:0]
 #define NV_VSH_W1_A_NEG                              8:8
 #define NV_VSH_W1_V                                  12:9   // input register
+#define NV_VSH_MUX_V                                 2u     // operand mux: the input register (W1_V)
 #define NV_VSH_W1_CONST                              20:13
 #define NV_VSH_W1_MAC                                24:21
 #define NV_VSH_W1_ILU                                27:25

@@ -567,23 +567,29 @@ CONST uint CARRY_NONE = 0xFFFFFFFFu;
 CONST uint CARRY_READ = 1u, CARRY_FLIP = 2u, CARRY_INIT = 4u, CARRY_IDLE = 8u;
 bool g_end_upload = false;   // a program upload after draws that own carried outputs, or the batch ends at one
 
-// The outputs the program at `start` writes (bit per output register),
-// cached per start until the next upload.
-uint carry_written(uint start) {
+// The program at `start`: the outputs it writes [15:0] (bit per output
+// register) and the inputs it reads [31:16] (bit per v register, any
+// operand that selects it), cached per start until the next upload.
+uint program_io(uint start) {
     if (gpu.data[CTL_CARRY_PROG] == start) return gpu.data[CTL_CARRY_PROG + 1u];
     uint mask = 0u;
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = VS_PROGRAM_DW + slot * 4u;
-        uint w3 = gpu.data[b + 3u];
+        uint w1 = gpu.data[b + 1u], w2 = gpu.data[b + 2u], w3 = gpu.data[b + 3u];
         g_work++;
-        if (((w3 >> 12) & 0xFu) != 0u && ((w3 >> 11) & 1u) != 0u) mask |= 1u << ((w3 >> 3) & 0xFu);
+        if (NV_GET(w3, NV_VSH_W3_OUT_O_MASK) != 0u && NV_GET(w3, NV_VSH_W3_OUT_ORB) != 0u)
+            mask |= 1u << (NV_GET(w3, NV_VSH_W3_OUT_ADDRESS) & 0xFu);
         // (temporary r12 is oPos)
-        if ((w3 & 1u) != 0u) break;
+        if (NV_GET(w2, NV_VSH_W2_A_MUX) == NV_VSH_MUX_V || NV_GET(w2, NV_VSH_W2_B_MUX) == NV_VSH_MUX_V ||
+            NV_GET(w3, NV_VSH_W3_C_MUX) == NV_VSH_MUX_V)
+            mask |= 0x10000u << NV_GET(w1, NV_VSH_W1_V);
+        if (NV_GET(w3, NV_VSH_W3_FINAL) != 0u) break;
     }
     gpu.data[CTL_CARRY_PROG] = start;
     gpu.data[CTL_CARRY_PROG + 1u] = mask;
     return mask;
 }
+uint carry_written(uint start) { return program_io(start) & 0xFFFFu; }
 
 // The program at `start` writes constant memory (a destination that is not an output).
 bool program_writes_constants(uint start) {
@@ -1255,6 +1261,7 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     // stored them) with the draw's own fields filled in, copied as it is.
     s_reg[REC_EXT_SLOT + EXT_VSTATE] = snapshot_vstate();
     s_reg[REC_EXT_SLOT + EXT_VPROG]  = carry_program() ? snapshot_vprog() : 0u;
+    s_reg[REC_EXT_SLOT + EXT_VREADS] = carry_program() ? program_io(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) >> 16 : 0xFFFFu;
     s_reg[DS_STREAM_COUNT] = stream_count;
     s_reg[DS_PRIMITIVE]    = prim;
     s_reg[DS_DRAW_KIND]    = kind;

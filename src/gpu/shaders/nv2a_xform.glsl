@@ -358,6 +358,9 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
 // function on it: o_regs hold its outputs; returns its screen position
 // (xyz screen space, w = clip w).
 vec4 transform_vertex(uint draw, uint s) {
+    // An unlit program draw fetches only the inputs its program reads (a
+    // lit one's colours also read them: fixed-function lighting).
+    g_fetch_mask = xf_program(draw) && !xf_lighting() ? dext(draw, EXT_VREADS) : 0xFFFFu;
     fetch_vertex(draw, s);
 
     // A program starts with r0-r11 zero and the outputs (0, 0, 0, 1), r12

@@ -65,7 +65,7 @@ ivec4 order_key(vec4 v) {
 vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     vec4 x;
     if (mux == 1u)      x = r_regs[min(r, 12u)];
-    else if (mux == 2u) x = v_regs[v];
+    else if (mux == NV_VSH_MUX_V) x = v_regs[v];
     // A0 from an infinite, NaN or huge ARL operand reads zero (see ARL), and
     // so does an index below c0 (Emusyne hardware research, raddad772: arl,
     // c[a0.x + 60] with a0.x -61 to -71).

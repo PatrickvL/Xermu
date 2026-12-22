@@ -147,7 +147,7 @@ int main() {
         vec4 v[4] = {vec4(10.25f, 20.5f, 0.5f, 1.0f), vec4(0.0f), vec4(0.0f), vec4(0.5f, 0.25f, 1.0f, 0.5f)};
         attributes(0, v, 4);
         g_state[ext + Xform::EXT_TRANSFORM_MODE] = 2u;
-        g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
+        g_state[ext + Xform::EXT_PROGRAM_START] = 0u; g_state[ext + Xform::EXT_VREADS] = 0xFFFFu;   // (all inputs: no parser here)
         Ins mov; mov.mac = 1; mov.vidx = 0; mov.a_mux = 2; mov.out_addr = 0; mov.o_mask = 0xF;
         Ins mul; mul.mac = 2; mul.vidx = 3; mul.cidx = 0; mul.a_mux = 2; mul.b_mux = 3; mul.out_addr = 3; mul.o_mask = 0xF; mul.final_ = 1;
         put(0, mov); put(1, mul);
@@ -267,7 +267,7 @@ int main() {
             attributes(0, v, 5);
             const uint cls = 1u + (n & 1u);
             g_state[ext + Xform::EXT_TRANSFORM_MODE] = cls == 1u ? 2u : NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);
-            g_state[ext + Xform::EXT_PROGRAM_START] = 0u;
+            g_state[ext + Xform::EXT_PROGRAM_START] = 0u; g_state[ext + Xform::EXT_VREADS] = 0xFFFFu;   // (all inputs: no parser here)
             g_state[lit_dw] = cls == 2u && (n & 2u) != 0u ? 1u : 0u;
             g_state[x.vstate_base(0u) + NV097_SET_SPECULAR_ENABLE_VS] = (n >> 2) & 1u;
             g_state[x.vstate_base(0u) + NV097_SET_LIGHT_CONTROL_VS] = ((n >> 3) & 1u) | ((n >> 4) & 1u) << 17;

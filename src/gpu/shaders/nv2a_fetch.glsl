@@ -126,6 +126,9 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
 // `s` is an indexed draw's vertex index itself (the pre-transform pass over
 // an index range, nv2a_vxf.glsl).
 bool g_fetch_by_index = false;
+// The attributes fetch_vertex() fetches (bit per v register; those left out
+// keep their earlier values): a program draw's those its program reads.
+uint g_fetch_mask = 0xFFFFu;
 void fetch_vertex(uint draw, uint s) {
     uint kind = ds(draw, DS_DRAW_KIND);
     uint first = ds(draw, DS_FIRST);
@@ -148,6 +151,6 @@ void fetch_vertex(uint draw, uint s) {
         }
     } else {
         [[dont_unroll]] for (uint i = 0u; i < 16u; i++)
-            v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
+            if (((g_fetch_mask >> i) & 1u) != 0u) v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
     }
 }
