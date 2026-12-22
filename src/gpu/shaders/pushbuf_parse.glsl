@@ -139,6 +139,7 @@ uint vs_program_write_pos;
 uint vs_const_write_pos;
 bool batch_has_draws;
 bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
+bool batch_counts_zpass;   // a draw of the batch counts ZPASS pixels
 // RAM the batch's surfaces cover, [lo, hi) (from its first draw; a surface
 // change ends the batch): the draws render into the render targets, which
 // reach RAM only when the batch ends.
@@ -1221,6 +1222,7 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     s_reg[REC_EXT_SLOT + EXT_ZETA_KIND]      = zk;
     s_reg[REC_EXT_SLOT + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
                                                (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
+    if (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u) batch_counts_zpass = true;
     copy4(DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS, 0u, DRAW_STATE_DWORDS / 4u);
     copy4(DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS, REC_EXT_SLOT, DRAW_EXT_DWORDS / 4u);
     // The texture records of the stages the fragment shader samples (shader
@@ -2095,8 +2097,8 @@ uint batch_end_reason(uint subch, uint method, uint d) {
         return pg_slot(method_slot(method)) != d ? BE_SURFACE : 0u;
     if (method == NV097_CLEAR_SURFACE) return BE_CLEAR;
     // The occlusion count is the draws': they are drawn before it is read
-    // or cleared.
-    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return BE_REPORT;
+    // or cleared.  (Draws that do not count leave it as it is.)
+    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return batch_counts_zpass ? BE_REPORT : 0u;
     // The vertex program, registers and constants are versioned per draw;
     // the batch ends when the versions run out (one is kept in reserve for
     // the draw after an upload).
@@ -2205,6 +2207,7 @@ void parse_begin() {
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
     batch_uses_zeta = false;
+    batch_counts_zpass = false;
     batch_color_range = uvec2(0u);
     batch_zeta_range = uvec2(0u);
     gpu.data[CTL_DRAW_COUNT] = 0u;
