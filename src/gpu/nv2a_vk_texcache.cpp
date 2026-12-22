@@ -929,6 +929,7 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys, uint32_t slot_cou
 
 void Nv2aTexCache::destroy(VkDevice dev) {
     free_images();
+    img_blocks.destroy();
     for (VkSampler& sm : samplers)
         if (sm) { vkDestroySampler(dev, sm, nullptr); sm = VK_NULL_HANDLE; }
     if (dummy_view) vkDestroyImageView(dev, dummy_view, nullptr);
@@ -1547,6 +1548,7 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
                                     uint32_t max_images) {
     dev_ = dev;
     phys_ = phys;
+    img_blocks.init(dev, phys);
     host_images = host_capable = false;
     image_slots = std::max(max_images, 1u);
     // The samplers: linear, mip level nearest (the shader asks for one level
@@ -1735,15 +1737,10 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     };
     bool room = req.size <= img_budget && (req.memoryTypeBits & (1u << img_type));
     while (room && (free_slots.empty() || img_bytes + req.size > img_budget)) room = drop_one();
-    VkMemoryAllocateInfo ai = {};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = img_type;
-    if (!room || vkAllocateMemory(dev_, &ai, nullptr, &h.mem) != VK_SUCCESS) {
+    if (!room || !img_blocks.bind(h.image, req, img_type, h.mem)) {
         vkDestroyImage(dev_, h.image, nullptr);
         return false;
     }
-    vkBindImageMemory(dev_, h.image, h.mem, 0);
     VkImageViewCreateInfo vc = {};
     vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vc.image = h.image;
@@ -1752,7 +1749,7 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, e.levels, 0, e.faces };
     if (vkCreateImageView(dev_, &vc, nullptr, &h.view) != VK_SUCCESS) {
         vkDestroyImage(dev_, h.image, nullptr);
-        vkFreeMemory(dev_, h.mem, nullptr);
+        img_blocks.release(h.mem);
         return false;
     }
     h.owner = id;
@@ -1775,7 +1772,7 @@ void Nv2aTexCache::drop_image(uint32_t id) {
     HostImage& h = images[e.img];
     vkDestroyImageView(dev_, h.view, nullptr);
     vkDestroyImage(dev_, h.image, nullptr);
-    vkFreeMemory(dev_, h.mem, nullptr);
+    img_blocks.release(h.mem);
     img_bytes -= h.bytes;
     h = HostImage{};
     write_image_descriptor(e.img);

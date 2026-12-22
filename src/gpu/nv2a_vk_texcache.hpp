@@ -57,6 +57,7 @@
 #include <volk.h>
 #include <cstdint>
 #include "nv2a_vertex_arena.hpp"
+#include "nv2a_vk_blocks.hpp"
 #include <map>
 #include <unordered_map>
 #include <vector>
@@ -331,7 +332,7 @@ private:
     };
     struct HostImage {
         VkImage image = VK_NULL_HANDLE;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
+        Nv2aVkBlocks::Allocation mem;
         VkImageView view = VK_NULL_HANDLE;
         VkDeviceSize bytes = 0;
         uint32_t owner = NONE;                  // entry id
@@ -368,6 +369,7 @@ private:
     std::vector<uint32_t> free_slots;
     VkDeviceSize img_bytes = 0, img_budget = 0;
     uint32_t img_type = 0;                      // memory type of the images
+    Nv2aVkBlocks img_blocks;                    // their memory
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_mem = VK_NULL_HANDLE;
     VkImageView dummy_view = VK_NULL_HANDLE;

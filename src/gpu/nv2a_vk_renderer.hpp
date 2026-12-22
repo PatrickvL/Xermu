@@ -66,6 +66,7 @@
 #include "nv2a_state_slots.hpp"
 #include "nv2a_vertex_arena.hpp"
 #include "nv2a_vk_texcache.hpp"
+#include "nv2a_vk_blocks.hpp"
 #include "nv2a_surface_pool.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
@@ -673,17 +674,17 @@ struct Nv2aVkRenderer {
 
     // --- Render target (2048², covers any NV2A surface) ---
     VkImage          rt_color         = VK_NULL_HANDLE;
-    VkDeviceMemory   rt_color_mem     = VK_NULL_HANDLE;
+    Nv2aVkBlocks::Allocation rt_color_mem;
     VkImageView      rt_color_view    = VK_NULL_HANDLE;
     // Zeta render target (R32UI, the raw Z16 / Z24S8 word): the raster
     // operations in the fragment shader test and update it.
     VkImage          rt_zeta          = VK_NULL_HANDLE;
-    VkDeviceMemory   rt_zeta_mem      = VK_NULL_HANDLE;
+    Nv2aVkBlocks::Allocation rt_zeta_mem;
     VkImageView      rt_zeta_view     = VK_NULL_HANDLE;
     // Portable raster path: one lock bit per render-target pixel (R32UI,
     // rt_width / 32 × rt_height).
     VkImage          rt_lock          = VK_NULL_HANDLE;
-    VkDeviceMemory   rt_lock_mem      = VK_NULL_HANDLE;
+    Nv2aVkBlocks::Allocation rt_lock_mem;
     VkImageView      rt_lock_view     = VK_NULL_HANDLE;
     // Set 2: an entry's colour and zeta target (bindings 0, 1); per
     // surface pool entry (surf_pool, entry 0 the targets above).
@@ -691,15 +692,17 @@ struct Nv2aVkRenderer {
     VkDescriptorPool rt_set_pool      = VK_NULL_HANDLE;
     struct PoolTargets {
         VkImage img[2] = {};
-        VkDeviceMemory mem[2] = {};
+        Nv2aVkBlocks::Allocation mem[2];
         VkImageView view[2] = {};
         VkDescriptorSet set = VK_NULL_HANDLE;
     } pool_rt[Nv2aSurfacePool::MAX_ENTRIES];
     uint32_t         surf_cur         = 0;   // the entry the batch draws into
     uint64_t         surf_fresh       = 0;   // entries whose targets want the GENERAL layout (bits)
     void write_rt_set(uint32_t entry, VkImageView color, VkImageView zeta);
+    // The render targets' and pool entries' memory (nv2a_vk_blocks.hpp).
+    Nv2aVkBlocks     rt_blocks;
     bool make_storage_image(VkFormat fmt, uint32_t width, uint32_t height, VkImageUsageFlags extra_usage,
-                            VkImage& img, VkDeviceMemory& mem, VkImageView& view);
+                            VkImage& img, Nv2aVkBlocks::Allocation& mem, VkImageView& view);
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
     // Render target size: RT_SURFACE_SAMPLES × render_scale (see

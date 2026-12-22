@@ -1054,7 +1054,7 @@ void Nv2aVkRenderer::stage_sets_trim() {
 // A device-local storage image (GENERAL once its first use transitions it)
 // and its view; false (nothing left made) when that fails.
 bool Nv2aVkRenderer::make_storage_image(VkFormat fmt, uint32_t width, uint32_t height, VkImageUsageFlags extra_usage,
-                                        VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+                                        VkImage& img, Nv2aVkBlocks::Allocation& mem, VkImageView& view) {
     VkImageCreateInfo ici = {};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -1069,22 +1069,18 @@ bool Nv2aVkRenderer::make_storage_image(VkFormat fmt, uint32_t width, uint32_t h
     if (!img) return false;
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device, img, &req);
-    VkMemoryAllocateInfo ai = {};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    if (vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS) mem = VK_NULL_HANDLE;
+    const uint32_t type = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    const bool bound = type != UINT32_MAX && rt_blocks.bind(img, req, type, mem);
     VkImageViewCreateInfo vci = {};
     vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vci.image = img;
     vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
     vci.format = fmt;
     vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    if (!mem || vkBindImageMemory(device, img, mem, 0) != VK_SUCCESS ||
-        vkCreateImageView(device, &vci, nullptr, &view) != VK_SUCCESS) {
+    if (!bound || vkCreateImageView(device, &vci, nullptr, &view) != VK_SUCCESS) {
         vkDestroyImage(device, img, nullptr);
-        if (mem) vkFreeMemory(device, mem, nullptr);
-        img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE; view = VK_NULL_HANDLE;
+        rt_blocks.release(mem);
+        img = VK_NULL_HANDLE; view = VK_NULL_HANDLE;
         return false;
     }
     return true;
@@ -1144,7 +1140,7 @@ bool Nv2aVkRenderer::create_render_target() {
     // mask) on them inside an ordered pixel interlock (portable path: a
     // per-pixel spinlock), so that every draw of a batch can carry its own
     // state.
-    auto make_image = [&](VkFormat fmt, VkImage& img, VkDeviceMemory& mem, VkImageView& view,
+    auto make_image = [&](VkFormat fmt, VkImage& img, Nv2aVkBlocks::Allocation& mem, VkImageView& view,
                           uint32_t binding, uint32_t width, VkImageUsageFlags extra_usage) {
         if (!make_storage_image(fmt, width, rt_height, extra_usage, img, mem, view)) return false;
         VkDescriptorImageInfo ii = { VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL };
@@ -1160,11 +1156,11 @@ bool Nv2aVkRenderer::create_render_target() {
         }
         return true;
     };
-    auto drop = [&](VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+    auto drop = [&](VkImage& img, Nv2aVkBlocks::Allocation& mem, VkImageView& view) {
         if (view) vkDestroyImageView(device, view, nullptr);
         if (img)  vkDestroyImage(device, img, nullptr);
-        if (mem)  vkFreeMemory(device, mem, nullptr);
-        view = VK_NULL_HANDLE; img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE;
+        rt_blocks.release(mem);
+        view = VK_NULL_HANDLE; img = VK_NULL_HANDLE;
     };
     // The targets hold RT_SURFACE_SAMPLES² surface samples (surface pixels
     // times the anti-aliasing factor) at the render scale, so their size
@@ -1902,6 +1898,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
                           VkRenderPass present_pass, const Capabilities& device_caps) {
     device = dev;
     physical = phys;
+    rt_blocks.init(dev, phys);
     queue = q;
     queue_family = family;
     caps = device_caps;
@@ -2192,18 +2189,19 @@ void Nv2aVkRenderer::destroy() {
     if (rt_zeta_view)     vkDestroyImageView(device, rt_zeta_view, nullptr);
     if (rt_lock_view)     vkDestroyImageView(device, rt_lock_view, nullptr);
     if (rt_lock)          vkDestroyImage(device, rt_lock, nullptr);
-    if (rt_lock_mem)      vkFreeMemory(device, rt_lock_mem, nullptr);
+    rt_blocks.release(rt_lock_mem);
     if (rt_zeta)          vkDestroyImage(device, rt_zeta, nullptr);
-    if (rt_zeta_mem)      vkFreeMemory(device, rt_zeta_mem, nullptr);
+    rt_blocks.release(rt_zeta_mem);
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
-    if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
+    rt_blocks.release(rt_color_mem);
     for (uint32_t e = 1; e < Nv2aSurfacePool::MAX_ENTRIES; ++e)
         for (int i = 0; i < 2; ++i) {
             if (pool_rt[e].view[i]) vkDestroyImageView(device, pool_rt[e].view[i], nullptr);
             if (pool_rt[e].img[i])  vkDestroyImage(device, pool_rt[e].img[i], nullptr);
-            if (pool_rt[e].mem[i])  vkFreeMemory(device, pool_rt[e].mem[i], nullptr);
+            rt_blocks.release(pool_rt[e].mem[i]);
         }
     for (auto& t : pool_rt) t = PoolTargets{};   // (sets: freed with their pool)
+    rt_blocks.destroy();
     surf_pool = Nv2aSurfacePool{};
     if (rt_set_pool)      vkDestroyDescriptorPool(device, rt_set_pool, nullptr);
     if (rt_dsl)           vkDestroyDescriptorSetLayout(device, rt_dsl, nullptr);
