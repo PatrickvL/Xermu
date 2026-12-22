@@ -28,6 +28,10 @@ uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned st
     return w;
 }
 
+bool nv2a_tex_host_class(const uint32_t* ds, const uint32_t* ext, unsigned stage) {
+    return (nv2a_tex_stage_key(ds, ext, stage, true) & TexKey::TK_HOST_IMAGE) != 0u;
+}
+
 bool nv2a_tex_lean_ok(uint32_t w) {
     TexKey k;
     return k.nv_tex_lean_ok(w);

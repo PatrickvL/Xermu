@@ -4,6 +4,7 @@
 // nv_level_size, nv_level_bytes).
 // ---------------------------------------------------------------------------
 #include "nv2a_vk_texcache.hpp"
+#include "nv2a_fs_key.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1458,7 +1459,12 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                             e.by_write = false;
                             ++(host != NONE ? stats.pool_stages : stats.direct_written);
                         } else if (e.needs_decode && e.job_batch != batch_serial) {
-                            if (jobs.size() < MAX_JOBS) {
+                            // (So too a render target to decode, for a host image stage.)
+                            if (lin && surf.image && nv2a_tex_host_class(ds, ext, t))
+                                host = surf.image(surf.user, fmt, k.offset, k.pitch, k.rect);
+                            if (host != NONE) {
+                                ++stats.pool_decodes;
+                            } else if (jobs.size() < MAX_JOBS) {
                                 uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
                                 j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
                                 j[3] = ext[EXT_TEX_PALETTE + t]; j[4] = ds[DS_TEX_IMAGE_RECT + t];

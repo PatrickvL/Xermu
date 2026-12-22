@@ -941,12 +941,12 @@ int capture_main(int argc, char** argv) {
     if (const auto& ts = renderer.texcache.stats; ts.lookups)
         printf("[capture] texture cache: %llu lookups, %llu decodes (%llu Mtexels), %llu after a parsed RAM write "
                "(%llu Mtexels), %llu linear (%llu Mtexels), %llu host image fills, %llu read from RAM after a write, "
-               "%llu sampled from a resident target\n",
+               "%llu sampled from a resident target, %llu decodes it saved\n",
                (unsigned long long)ts.lookups, (unsigned long long)ts.decodes, (unsigned long long)(ts.decoded_texels >> 20),
                (unsigned long long)ts.decodes_written, (unsigned long long)(ts.texels_written >> 20),
                (unsigned long long)ts.decodes_linear, (unsigned long long)(ts.texels_linear >> 20),
                (unsigned long long)ts.image_copies, (unsigned long long)ts.direct_written,
-               (unsigned long long)ts.pool_stages);
+               (unsigned long long)ts.pool_stages, (unsigned long long)ts.pool_decodes);
     if (const auto& ts = renderer.texcache.stats; ts.snapshots || ts.snapshot_full || ts.snapshot_hazards)
         printf("[capture] texture source snapshots: %llu (%llu MB, %.1f ms copying, at most %u KB per batch); "
                "decodes from guest RAM: %llu no room, %llu GPU writes pending (%llu from a resident target, "
