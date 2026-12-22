@@ -1754,6 +1754,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
         // store it, or the register reads busy for good.)
         if (r == pfifo::CACHE1_DMA_PUSH && nv->pusher_input) val &= ~0x10u;
+        if (r == pfifo::CACHE1_DMA_SUBROUTINE) val &= NV_PFIFO_CACHE1_DMA_SUBROUTINE_WRITABLE;
         const uint32_t old_chid = nv->pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & pfifo::PUSH1_CHID;
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;

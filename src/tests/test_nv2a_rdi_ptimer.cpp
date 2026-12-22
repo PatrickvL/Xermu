@@ -285,6 +285,18 @@ static void test_ptimer_clock_steps() {
 
 // tick_fifo() walks the push buffer to PUT and counts its method dwords
 // (increasing and non-increasing commands).
+// CACHE1_DMA_SUBROUTINE holds bits 31:2 of a write and bit 1 reads 0
+// (hardware: nxdk_low_level_nv2a_tests); the state bit is stored as written.
+static void test_dma_subroutine_mask() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    const uint32_t reg = 0x2000 + pfifo::CACHE1_DMA_SUBROUTINE;
+    wr(nv, reg, 0xFFFFFFFE);
+    check(rd(nv, reg) == 0xFFFFFFFC, "DMA_SUBROUTINE: bits 31:2 held, bit 1 reads 0");
+    wr(nv, reg, 0x00000003);
+    check(rd(nv, reg) == 0x00000001, "DMA_SUBROUTINE: state bit stored");
+}
+
 static void test_fifo_drain() {
     auto owner = std::make_unique<Nv2aState>();
     Nv2aState& nv = *owner;
@@ -365,6 +377,7 @@ int main() {
     test_rdi();
     test_ptimer();
     test_ptimer_clock_steps();
+    test_dma_subroutine_mask();
     test_fifo_drain();
     test_cache1_pointers();
     if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }

@@ -77,6 +77,10 @@
 #define NV_DMA_CMD_JUMP_ADDRESS                      0xFFFFFFFCu
 #define NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE         0x1u
 #define NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET 0x1FFFFFFCu
+// A register write holds bits 31:2 and bit 1 reads 0 (hardware:
+// nxdk_low_level_nv2a_tests, DMA_SUBROUTINE return offset width).  The
+// state bit was not part of that measurement: stored as written.
+#define NV_PFIFO_CACHE1_DMA_SUBROUTINE_WRITABLE      0xFFFFFFFDu
 
 // --- PGRAPH registers' fields ------------------------------------------------
 #define NV_PGRAPH_TRAPPED_ADDR_MTHD                  12:2
