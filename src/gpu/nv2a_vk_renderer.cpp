@@ -4193,6 +4193,14 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else if (longest < submit_target_ns / 2) iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
             trace_submit(submit);
         }
+        // The last batch's report list (pushbuf_parse.glsl zpass_resolve):
+        // its values in RAM before the render ends.
+        if (c->zq_count != 0 && !gpu_fault::device_lost()) {
+            c->zq_resolve = 1;
+            s0_kind = NS_GPU_PARSE;
+            submission(1, [&] { record_iteration(cmd_render, 0, true, false); });
+            c->zq_resolve = 0;
+        }
     }
 
     auto t_wb = profiler.now();

@@ -87,9 +87,10 @@ CONST uint EXT_COST_TEX       = 67;   // texturing, per pixel textured
 CONST uint EXT_COST_ROP       = 68;   // the ROP, per pixel written
 CONST uint EXT_COST_KILLED    = 69;   // pixels textured, then failed the alpha test
 CONST uint EXT_COST_PASSED    = 70;   // pixels past the alpha, depth and stencil tests
-// The report list (CPU parser, Nv2aCpuPusher::ZpassList): a draw counting
-// ZPASS pixels (EXT_TWO_SIDE_LIGHT [2]) counts them here, not in
-// CTL_ZPASS_COUNT; the renderer copies the count to the report ring at
+// The report list (Nv2aCpuPusher::ZpassList; the GPU parser's:
+// pushbuf_parse.glsl zpass_resolve): a draw counting ZPASS pixels
+// (EXT_TWO_SIDE_LIGHT [2]) counts them here, not in CTL_ZPASS_COUNT; with
+// the CPU parser the renderer copies the count to the report ring at
 // EXT_ZPASS_SEQ (Nv2aVkRenderer::zpass_ring).
 CONST uint EXT_ZPASS_SEQ      = 71;   // the draw's place in the report ring
 CONST uint EXT_ZPASS_PASSED   = 72;   // its samples past the depth and stencil tests

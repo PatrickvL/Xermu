@@ -195,6 +195,13 @@ CONST uint CTL_CXT_COUNT      = CTL_DW + 3667; // see PfifoControlBlock::cxt_cou
 CONST uint CTL_CXT_LIST       = CTL_DW + 3668; // [128][2]: draw, stream vertices
 CONST uint CTL_DMA_ERROR      = CTL_DW + 3924; // see PfifoControlBlock::dma_error
 CONST uint CTL_GPU_COST       = CTL_DW + 3925; // see PfifoControlBlock::gpu_cost
+CONST uint CTL_ZQ_COUNT       = CTL_DW + 3926; // see PfifoControlBlock::zq_count
+CONST uint CTL_ZQ_RESOLVE     = CTL_DW + 3927; // see PfifoControlBlock::zq_resolve
+CONST uint CTL_ZQ_EVENTS      = CTL_DW + 3928; // [ZQ_EVENTS][2]: kind | draw << 8, address
+CONST uint ZQ_EVENTS          = 64u;
+CONST uint ZQ_REPORT          = 1u;   // a CTL_ZQ_EVENTS kind (0: a report overwritten since)
+CONST uint ZQ_CLEAR           = 2u;
+CONST uint ZQ_DUE             = 0x80000000u;   // CTL_ZQ_COUNT: the batch has counting draws
 CONST uint GPU_COST_ESTIMATE  = 1;    // CTL_GPU_COST: draws priced by the surface clip's area
 CONST uint GPU_COST_COUNTS    = 2;    // and by the pixels the GPU counts (EXT_COST_*)
 // DMA pusher errors (NV_PFIFO_CACHE1_DMA_STATE [31:29], envytools).

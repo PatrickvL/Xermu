@@ -350,7 +350,16 @@ struct PfifoControlBlock {
     // (Nv2aVkRenderer::cost_pixels).
     uint32_t gpu_cost;                        // 3925
     static constexpr uint32_t GPU_COST_ESTIMATE = 1, GPU_COST_COUNTS = 2;   // (nv2a_common.glsl)
-    uint32_t reserved_list[170];              // 3926..4095
+    // The GPU parser's report list (pushbuf_parse.glsl zpass_resolve): the
+    // batch's reports and report clears after draws counting ZPASS pixels
+    // ([7:0], ZQ_DUE: such draws), resolved from the draws' counts by the
+    // next parse or, at the render's end, a parse with zq_resolve set (CPU
+    // -> GPU: resolve only); zq_events { kind | draw << 8, address }.
+    static constexpr uint32_t ZQ_EVENTS = 64;   // (nv2a_common.glsl)
+    uint32_t zq_count;                        // 3926
+    uint32_t zq_resolve;                      // 3927
+    uint32_t zq_events[ZQ_EVENTS][2];         // 3928..4055
+    uint32_t reserved_list[40];               // 4056..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -366,6 +375,7 @@ static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the 
 static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, zpass_count) == 2537 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, zq_count) == 3926 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, gamma) == 2539 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, carry_slot) == 2800 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, carry_values) == 2816 * 4, "mirrored in the shaders");

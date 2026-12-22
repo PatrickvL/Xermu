@@ -179,15 +179,53 @@ uint pb_base = 0u;
 // draws of its batch before it (Nv2aFenceWrite: the GPU time model).
 #ifndef NV2A_CPP
 #define PB_FETCH32(b, g) ram_read32(b + g)
-#define fence_write32 ram_write32
+// (A report of the report list this write overwrites is not written: see
+// zpass_resolve.)
+void fence_write32(uint a, uint v) {
+    uint q = gpu.data[CTL_ZQ_COUNT] & 0xFFu;
+    for (uint e = 0u; e < q; e++)
+        if (gpu.data[CTL_ZQ_EVENTS + e * 2u] % 256u == ZQ_REPORT && gpu.data[CTL_ZQ_EVENTS + e * 2u + 1u] == (a & ram_mask()))
+            gpu.data[CTL_ZQ_EVENTS + e * 2u] -= ZQ_REPORT;
+    ram_write32(a, v);
+}
 void fence_write_time(uint a) {
     fence_write32(a, gpu.data[CTL_PTIMER_LO] & NV_PLACE(NV_PTIMER_TIME_0_NSEC));
     fence_write32(a + 4u, gpu.data[CTL_PTIMER_HI]);
 }
 #endif
-// The report list (the CPU build: Nv2aCpuPusher::ZpassList): off here.
+// The report list (the CPU build: Nv2aCpuPusher::ZpassList, resolved at
+// the commit).  The GPU build: a report or report clear after a draw of
+// the batch that counts ZPASS pixels is an entry in CTL_ZQ_EVENTS (the
+// draws before it, its kind, its value's address) instead of the batch's
+// end; the counting draws count in their records (EXT_ZPASS_PASSED).  The
+// next parse resolves the list before anything else, in order, from those
+// counts (zpass_resolve; its batch's raster passes are done then), or at
+// the render's end a parse that resolves only (CTL_ZQ_RESOLVE): the same
+// values in RAM, and CTL_ZPASS_COUNT, as when the batch ended at each.  (A
+// later fence write in the batch to a report's value drops that report's
+// write: fence_write32.)
 #ifndef NV2A_CPP
-bool zpass_list_room() { return false; }
+bool zpass_list_room() { return (gpu.data[CTL_ZQ_COUNT] & 0xFFu) < ZQ_EVENTS; }
+void zpass_event(uint kind, uint a) {
+    uint q = gpu.data[CTL_ZQ_COUNT], e = CTL_ZQ_EVENTS + (q & 0xFFu) * 2u;
+    gpu.data[e] = kind | gpu.data[CTL_DRAW_COUNT] << 8;
+    gpu.data[e + 1u] = a;
+    gpu.data[CTL_ZQ_COUNT] = q + 1u;
+}
+void zpass_resolve() {
+    uint q = gpu.data[CTL_ZQ_COUNT];
+    if (q == 0u) return;
+    uint n = min(gpu.data[CTL_DRAW_COUNT], MAX_DRAWS), c = gpu.data[CTL_ZPASS_COUNT], d = 0u;
+    for (uint e = 0u; e <= (q & 0xFFu); e++) {
+        uint ev = e < (q & 0xFFu) ? gpu.data[CTL_ZQ_EVENTS + e * 2u] : n << 8;   // (then the batch's end)
+        for (uint end = min(ev >> 8, n); d < end; d++)
+            if ((dext(d, EXT_TWO_SIDE_LIGHT) & 4u) != 0u) c += dext(d, EXT_ZPASS_PASSED);
+        if (ev % 256u == ZQ_CLEAR) c = 0u;
+        else if (ev % 256u == ZQ_REPORT) ram_write32(gpu.data[CTL_ZQ_EVENTS + e * 2u + 1u], c);
+    }
+    gpu.data[CTL_ZPASS_COUNT] = c;
+    gpu.data[CTL_ZQ_COUNT] = 0u;
+}
 #endif
 uint pb_read(uint g) {
 #ifdef NV2A_CPP
@@ -1234,6 +1272,10 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
             s_reg[REC_EXT_SLOT + EXT_ZPASS_SEQ] = cpp_zpass_draw();
             s_reg[REC_EXT_SLOT + EXT_ZPASS_PASSED] = 0u;
         }
+#else
+        s_reg[REC_EXT_SLOT + EXT_TWO_SIDE_LIGHT] |= 4u;
+        s_reg[REC_EXT_SLOT + EXT_ZPASS_PASSED] = 0u;
+        gpu.data[CTL_ZQ_COUNT] |= ZQ_DUE;
 #endif
     }
     copy4(DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS, 0u, DRAW_STATE_DWORDS / 4u);
@@ -1880,9 +1922,12 @@ void kelvin_method(uint method, uint d, uint addr) {
         break;
     case NV097_CLEAR_REPORT_VALUE:   // type 1 = ZPASS_PIXEL_CNT
         if (d == 1u) {
-            gpu.data[CTL_ZPASS_COUNT] = 0u;
 #ifdef NV2A_CPP
+            gpu.data[CTL_ZPASS_COUNT] = 0u;
             if (cpp_zq) cpp_zpass_event(Nv2aFenceWrite::ZPASS_CLEAR, 0u, 0u);
+#else
+            if (batch_counts_zpass) zpass_event(ZQ_CLEAR, 0u);
+            else gpu.data[CTL_ZPASS_COUNT] = 0u;
 #endif
         }
         break;
@@ -1903,6 +1948,9 @@ void kelvin_method(uint method, uint d, uint addr) {
             fence_write_time(a);
 #ifdef NV2A_CPP
             if (cpp_zq && (d >> 24) == 1u) cpp_zpass_event(Nv2aFenceWrite::ZPASS_REPORT, a + 8u, gpu.data[CTL_ZPASS_COUNT]);
+            else
+#else
+            if (batch_counts_zpass && (d >> 24) == 1u) zpass_event(ZQ_REPORT, a + 8u);
             else
 #endif
             fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
@@ -2219,6 +2267,9 @@ void parse_begin() {
     }
     g_dma_limit = gpu.data[CTL_DMA_LIMIT];
     g_dirty_floor = gpu.data[CTL_DIRTY_COUNT];
+#ifndef NV2A_CPP
+    zpass_resolve();   // (the previous batch's report list)
+#endif
     get  = gpu.data[CTL_DMA_GET];
     put  = gpu.data[CTL_DMA_PUT];
     base = gpu.data[CTL_DMA_BASE];
@@ -2674,6 +2725,12 @@ void sync_copies(uint lane) {
 void main() {
     uint lane = gl_LocalInvocationIndex;
     g_ram_mask = gpu.data[CTL_RAM_SIZE] - 1u;
+#ifndef NV2A_CPP
+    if (gpu.data[CTL_ZQ_RESOLVE] != 0u) {   // (the render's end: the report list only)
+        if (lane == 0u) zpass_resolve();
+        return;
+    }
+#endif
     for (uint i = lane; i < S_REGS; i += PARSE_LANES) s_reg[i] = gpu.data[s_reg_source(i)];
     g_work += (S_REGS + PARSE_LANES - 1u) / PARSE_LANES;
     method_code_init(lane);   // (its barriers order the loads)
