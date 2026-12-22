@@ -1,7 +1,8 @@
 // test_nv2a_surface_pool: the surface pool's bookkeeping (gpu/nv2a_surface_pool.hpp):
 // keys stay unique, a miss grows the pool within its budget and then takes the
 // least recently used entry the extent fits (entry 0 fits all), and a RAM write
-// drops exactly the valid parts (colour, zeta) it overlaps, but the batch's own.
+// drops exactly the valid parts (colour, zeta) it overlaps, but the batch's own;
+// clip rectangles on the same surfaces share its entry while it holds their extent.
 #include <cstdio>
 #include "gpu/nv2a_surface_pool.hpp"
 
@@ -12,33 +13,34 @@ static void check(bool ok, const char* what) {
     if (!ok) { std::printf("FAIL: %s\n", what); ++failures; }
 }
 
-static void key_of(uint32_t base, uint32_t k[Nv2aSurfacePool::KEY_DW]) {
+static void key_of(uint32_t base, uint32_t k[Nv2aSurfacePool::KEY_DW], uint32_t w = 640, uint32_t h = 480) {
     for (uint32_t i = 0; i < Nv2aSurfacePool::KEY_DW; ++i) k[i] = 0;
     k[0] = base;
     k[1] = 2560;
     k[2] = 8;
-    k[5] = 640;
-    k[6] = 480;
+    k[5] = w;
+    k[6] = h;
 }
 
-// What the renderer does for a batch's key: hit, else victim / grow, assign.
+// What the renderer does for a batch's key (Nv2aVkRenderer::surface_resident):
+// hit, else victim / grow, assign.
 static int pick(Nv2aSurfacePool& p, uint32_t base, uint32_t w, uint32_t h, bool* hit, uint32_t zeta = 0) {
     uint32_t k[Nv2aSurfacePool::KEY_DW];
-    key_of(base, k);
+    key_of(base, k, w, h);
     int i = p.find(k);
-    *hit = i >= 0 && p.e[i].valid();
-    if (!*hit) {
-        if (i < 0) {
-            i = p.victim(w, h);
-            if (i < 0) i = p.added(w, h);
-        }
-        p.assign(i, k);
+    if (i >= 0 && (p.e[i].width < w || p.e[i].height < h)) { p.drop(i); i = -1; }
+    *hit = i >= 0 && p.e[i].valid() && p.holds(i, k);
+    if (*hit) { p.touch(i); return i; }
+    if (i < 0) {
+        i = p.victim(w, h);
+        if (i < 0) i = p.added(w, h);
     }
+    p.assign(i, k);
     p.touch(i);
     auto& x = p.e[i];
     x.set_valid(true);
     x.lo[0] = base;
-    x.hi[0] = base + 479 * 2560 + 640 * 4;
+    x.hi[0] = base + (h - 1) * 2560 + w * 4;
     x.lo[1] = x.hi[1] = zeta;
     if (zeta) x.hi[1] = zeta + 479 * 2560 + 640 * 4;
     return i;
@@ -104,6 +106,19 @@ int main() {
     check(p.part_holding(cl + 2560, cl + 2560 * 2, &part) == b && part == 0, "the colour part still holds a texture");
     check(p.part_holding(zb, zb + 16, &part) < 0, "the zeta part does not");
     check(p.part_holding(cl + 2560, cl + 0x200000, &part) < 0, "a range past the part is not held");
+
+    // Clip rectangles on one surface: a smaller extent uses the entry, its
+    // store keeps it; a larger one reloads it with its extent; an entry too
+    // small is given up for one that fits.
+    check(pick(p, cl, 640, 480, &hit) == b && !hit, "B reloaded");
+    check(pick(p, cl, 320, 240, &hit) == b && hit, "a smaller clip on B: resident in B's entry");
+    key_of(cl, k, 320, 240);
+    p.written(cl, cl + 4, k);
+    check(p.e[b].valid(), "the smaller clip's store keeps B's entry");
+    check(pick(p, cl, 320, 240, &hit) == b && hit, "B's entry still holds it");
+    p.e[b].key[5] = 320;   // (B's entry as loaded for a 320-wide extent)
+    check(pick(p, cl, 640, 480, &hit) == b && !hit && p.e[b].key[5] == 640, "a larger clip reloads with its extent");
+    check(pick(p, cl, 1024, 480, &hit) != b && !hit && p.find(k) != b, "too small: B's entry given up");
 
     p.invalidate_all();
     check(!p.any_valid(), "invalidate_all");

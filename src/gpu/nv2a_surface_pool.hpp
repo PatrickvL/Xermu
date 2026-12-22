@@ -15,10 +15,15 @@
 // reads that part (part_holding()).  Between batches an entry's images are
 // untouched, so any number of surfaces stay resident.
 //
-// Key: colour offset, pitch, format, clip rectangle, zeta offset, pitch,
-// format, enable (PfifoControlBlock::batch_surface / batch_zeta).  Keys are
-// unique among the entries.  A miss takes a free slot within the budget,
-// else the least recently used entry the extent fits (entry 0 fits all).
+// Key: colour offset, pitch, format, the extent (clip rectangle fields: 0,
+// 0, its end x, y), zeta offset, pitch, format, enable
+// (PfifoControlBlock::batch_surface / batch_zeta).  The surface (the key
+// but the extent) is unique among the entries: a batch with a smaller
+// extent (another clip rectangle on the same surfaces) uses the entry
+// while it holds its extent (holds()); a larger one loads into it with its
+// own extent (an entry too small for it is given up first).  A miss takes
+// a free slot within the budget, else the least recently used entry the
+// extent fits (entry 0 fits all).
 // test_nv2a_surface_pool.
 // ---------------------------------------------------------------------------
 #include <cstdint>
@@ -65,18 +70,27 @@ struct Nv2aSurfacePool {
                 if (e[i].part[s] && e[i].lo[s] <= lo && hi <= e[i].hi[s] && lo < hi) { *part = s; return int(i); }
         return -1;
     }
-    // The entry with this key (valid or not), else -1.
+    // Key fields 3..6: the extent.
+    static bool same_surface(const uint32_t* a, const uint32_t* b) {
+        return std::memcmp(a, b, 3 * 4) == 0 && std::memcmp(a + 7, b + 7, (KEY_DW - 7) * 4) == 0;
+    }
+    // Whether entry i's extent covers key's.
+    bool holds(int i, const uint32_t* key) const { return e[i].key[5] >= key[5] && e[i].key[6] >= key[6]; }
+    // The entry with this key's surface (valid or not), else -1.
     int find(const uint32_t* key) const {
         for (uint32_t i = 0; i < count; ++i)
-            if (std::memcmp(e[i].key, key, sizeof e[i].key) == 0) return int(i);
+            if (same_surface(e[i].key, key)) return int(i);
         return -1;
     }
+    // Entry i no longer stands for any surface.
+    void drop(int i) { e[i].set_valid(false); std::memset(e[i].key, 0xFF, sizeof e[i].key); }
     // A RAM write [lo, hi): drops every valid part it overlaps, but those of
-    // the entry with key `own` (a batch's own surface store; nullptr: none).
+    // the entry with the surface of key `own` (a batch's own surface store;
+    // nullptr: none).
     void written(uint64_t lo, uint64_t hi, const uint32_t* own) {
         for (uint32_t i = 0; i < count; ++i) {
             Entry& x = e[i];
-            if (!x.any() || (own && std::memcmp(x.key, own, sizeof x.key) == 0)) continue;
+            if (!x.any() || (own && same_surface(x.key, own))) continue;
             for (int s = 0; s < 2; ++s)
                 if (lo < x.hi[s] && x.lo[s] < hi) x.part[s] = false;
         }
@@ -103,7 +117,7 @@ struct Nv2aSurfacePool {
     void touch(int i) { e[i].used = ++clock; }
     // Entry i now takes key `key` (its gens and extent set by the caller).
     void assign(int i, const uint32_t* key) {
-        evicted += e[i].any() && std::memcmp(e[i].key, key, sizeof e[i].key) != 0;
+        evicted += e[i].any() && !same_surface(e[i].key, key);
         std::memcpy(e[i].key, key, sizeof e[i].key);
         e[i].set_valid(false);
     }

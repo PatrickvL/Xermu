@@ -2493,7 +2493,7 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     const uint32_t* bz = c->batch_zeta;
     const uint32_t x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
     const uint32_t bpp = nv2a_color_bpp(bs[2]);
-    const uint32_t k[Nv2aSurfacePool::KEY_DW] = { bs[0], bs[1], bs[2], bs[3], bs[4], bs[5], bs[6], bz[0], bz[1], bz[2], bz[3] };
+    const uint32_t k[Nv2aSurfacePool::KEY_DW] = { bs[0], bs[1], bs[2], 0, 0, x1, y1, bz[0], bz[1], bz[2], bz[3] };
     std::memcpy(key, k, sizeof k);
     lo[0] = hi[0] = bs[0];
     lo[1] = hi[1] = bz[0];
@@ -2507,7 +2507,7 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     z[10] = 1;
     const int i = surf_pool.find(z);
     // (Not with the zeta on the colour's RAM: the colour store changes both.)
-    if (i < 0 || !surf_pool.e[i].valid() || !pool_pages_unchanged(surf_pool.e[i], -1) ||
+    if (i < 0 || !surf_pool.e[i].valid() || !surf_pool.holds(i, z) || !pool_pages_unchanged(surf_pool.e[i], -1) ||
         (surf_pool.e[i].lo[1] < hi[0] && lo[0] < surf_pool.e[i].hi[1]))
         return;
     std::memcpy(key, z, sizeof z);
@@ -2626,10 +2626,14 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
         ++surf_pool.loaded;
         return false;
     }
-    const bool resident = i >= 0 && surf_pool.e[i].valid() && pool_pages_unchanged(surf_pool.e[i], -1);
+    // (The surface's entry too small for this extent: given up.)
+    if (i >= 0 && (surf_pool.e[i].width < x1 || surf_pool.e[i].height < y1)) { surf_pool.drop(i); i = -1; }
+    const bool resident = i >= 0 && surf_pool.e[i].valid() && surf_pool.holds(i, key) && pool_pages_unchanged(surf_pool.e[i], -1);
     if (resident) {
         ++surf_pool.skipped;
         if (i > 0) ++surf_pool.pool_hits;
+        // (A larger extent the entry holds stays.)
+        for (int s = 0; s < 2; ++s) { lo[s] = surf_pool.e[i].lo[s]; hi[s] = surf_pool.e[i].hi[s]; }
     } else {
         ++surf_pool.loaded;
         if (i < 0) {
@@ -3893,8 +3897,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // batch's store is postponed in turn on an exact format.
             const PendingStore pend = pend_store;
             // (Both with zeta or both without: a batch without shares its entry, surface_key().)
+            // (The same clip rectangle: the store writes the last batch's.)
             const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
-                               pend.zeta == c->batch_zeta[3] && !reads_entry(pend.entry);
+                               pend.zeta == c->batch_zeta[3] && std::memcmp(pend.clip, c->batch_surface + 3, sizeof pend.clip) == 0 &&
+                               !reads_entry(pend.entry);
             const bool flush = load && pend.active && !chain;
             const bool postpone = store && slotted && render_scale <= 1 && surf_pool.e[surf_cur].valid() &&
                                   surface_color_exact(NV_GET(c->batch_surface[2], NV097_SET_SURFACE_FORMAT_COLOR));
@@ -3918,7 +3924,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             slot_stats.stores_chained += chain;
             slot_stats.owned_chained += chain && owned;
             if (postpone) {
-                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6], c->batch_zeta[3] };
+                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6], c->batch_zeta[3],
+                               { c->batch_surface[3], c->batch_surface[4], c->batch_surface[5], c->batch_surface[6] } };
                 ++slot_stats.stores_postponed;
             }
             if (store && !pend_store.active) own_release(cur_serial());   // (chained, then stored)

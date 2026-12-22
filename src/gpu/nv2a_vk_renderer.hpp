@@ -1399,7 +1399,7 @@ private:
     // so its ring slot is free at once.
     uint32_t save_slot = 0;
     uint32_t sets_count() const { return state_slots + (save_slot ? 1 : 0); }
-    struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0, zeta = 0; };   // (zeta: the batch used it)
+    struct PendingStore { bool active = false; uint32_t slot = 0, entry = 0, rows = 0, zeta = 0, clip[4] = {}; };   // (zeta: the batch used it)
     PendingStore pend_store;
     uint32_t rows_from_slot = ~0u;   // record_iteration: a resident load's drawn rows from this slot, not empty
     static bool surface_color_exact(uint32_t fmt);
