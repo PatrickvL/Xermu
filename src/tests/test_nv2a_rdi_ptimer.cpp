@@ -297,6 +297,16 @@ static void test_dma_subroutine_mask() {
     check(rd(nv, reg) == 0x00000001, "DMA_SUBROUTINE: state bit stored");
 }
 
+// 0x410000-0x5FFFFF holds no register: reads give 0x10, writes do nothing.
+static void test_unmapped_read() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    for (uint32_t off : { 0x410000u, 0x411D90u, 0x5F0000u, 0x5FFFFCu }) {
+        wr(nv, off, 0xFFFFFFFF);
+        check(rd(nv, off) == 0x10, "0x410000-0x5FFFFF reads 0x10");
+    }
+}
+
 static void test_fifo_drain() {
     auto owner = std::make_unique<Nv2aState>();
     Nv2aState& nv = *owner;
@@ -378,6 +388,7 @@ int main() {
     test_ptimer();
     test_ptimer_clock_steps();
     test_dma_subroutine_mask();
+    test_unmapped_read();
     test_fifo_drain();
     test_cache1_pointers();
     if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }

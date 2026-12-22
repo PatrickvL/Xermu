@@ -1619,6 +1619,10 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
+    // 0x410000-0x5FFFFF: a console reads 0x00000010 at +0x0000 and +0x1D90
+    // of each 64 KB block there, and writes do nothing
+    // (nxdk_low_level_nv2a_tests PR #26).
+    if (off >= 0x410000 && off < 0x600000) return 0x10;
     // --- PCRTC (0x600000) ---
     if (off >= 0x600000 && off < 0x601000) {
         uint32_t r = off - 0x600000;
