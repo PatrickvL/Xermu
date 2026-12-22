@@ -4,7 +4,6 @@
 #include "cpu/log.hpp"
 #include "nv2a.hpp"
 #include "nv2a_thread.hpp"
-#include "pgraph.hpp"
 #include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "io_activity.hpp"
 #include "devices/usb/xid_gamepad.hpp"
@@ -219,7 +218,6 @@ struct XboxHardware {
     MmioMap     mmio;
     Nv2aState    nv2a;
     Nv2aThread   nv2a_thread;
-    PgraphState  pgraph;
     chip::McpxApu apu;
     AtaController    ide;
     OhciState   usb0;
@@ -639,10 +637,6 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_mmio(1, 0, 0, 1, NV2A_APERTURE_SIZE, ram_aperture_read, ram_aperture_write, &hw->aperture, true);
     hw->bars.add_mmio(1, 0, 0, 0, NV2A_SIZE, nv2a_read, nv2a_write, &hw->nv2a, true);
 
-    // Wire PFIFO → PGRAPH: push buffer methods dispatch to pgraph state shadow.
-    hw->nv2a.method_handler = pgraph_method_handler;
-    hw->nv2a.method_user    = &hw->pgraph;
-    hw->nv2a.pgraph_ptr     = &hw->pgraph;
 
     // Wire PFIFO notification → NV2A thread.
     hw->nv2a.fifo_notify      = nv2a_thread_notify;

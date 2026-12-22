@@ -924,13 +924,6 @@ target_include_directories(test_pe_loader PRIVATE src src/cpu)
 target_link_libraries(test_pe_loader PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_pe_loader)
 
-# ---------------------------------------------------------------------------
-# PGRAPH state shadow unit test (standalone — no JIT, no Zydis)
-# ---------------------------------------------------------------------------
-add_executable(test_pgraph src/tests/test_pgraph.cpp)
-target_include_directories(test_pgraph PRIVATE src src/cpu)
-target_link_libraries(test_pgraph PRIVATE xermu_cpu)  # xlog
-xermu_warnings(test_pgraph)
 # PGRAPH RDI (vertex constants, context read-in) and PTIMER alarm / ratio rules, on Nv2aState.
 add_executable(test_nv2a_rdi_ptimer src/tests/test_nv2a_rdi_ptimer.cpp)
 target_include_directories(test_nv2a_rdi_ptimer PRIVATE src src/cpu)

@@ -321,7 +321,7 @@ filter, and the hardware unknowns listed in
 | `src/gpu/nv2a_vk_profile.hpp` | `XERMU_GPU_PROFILE` timestamp profiler |
 | `src/gpu/shaders/` | parser, draw, vertex, texture, surface, scanout and self-test shaders |
 | `src/systems/microsoft/xbox/nv2a.hpp` | the NV2A register file and the parser hooks |
-| `src/systems/microsoft/xbox/pgraph.hpp`, `nv2a_thread.hpp` | the older CPU-side PGRAPH model (unit tests) and an unused PFIFO thread |
+| `src/systems/microsoft/xbox/nv2a_thread.hpp` | an unused PFIFO thread |
 
 ## GPU Requirements and Fallbacks
 

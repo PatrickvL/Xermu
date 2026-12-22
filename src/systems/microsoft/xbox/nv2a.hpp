@@ -484,10 +484,6 @@ struct Nv2aState {
     // On real NV2A, PBUS[0x800+reg] mirrors the GPU's own PCI config space.
     uint8_t pbus_pci_mirror[256] = {};
 
-    // Pointer to PGRAPH state shadow (set by xbox_setup, used for diag reads).
-    struct PgraphState;  // forward decl — full definition in pgraph.hpp
-    void* pgraph_ptr = nullptr;
-
     // Display mode from AvSetDisplayMode (HLE): AV mode, D3D format of the
     // framebuffer and its pitch in bytes (0 = not set).  The real kernel
     // programs the CRTC/RAMDAC registers instead, which are not modelled.
@@ -550,11 +546,6 @@ struct Nv2aState {
     // Used by the GPU compute shader to know where to start parsing.
 
 
-    // GPU method handler — called for each (subchannel, method, data) tuple.
-    using MethodHandler = void(*)(void* user, uint32_t subchannel,
-                                  uint32_t method, uint32_t data);
-    MethodHandler method_handler = nullptr;
-    void*         method_user    = nullptr;
 
     // FIFO thread notification — called when DMA_PUT or enable registers
     // are written so the NV2A processing thread can wake up.

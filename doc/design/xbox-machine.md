@@ -141,33 +141,11 @@ Standard PFIFO registers:| Register              | Offset     | Behaviour       
 | `CACHE1_STATUS`      | 0x003214  | Bit 4 = empty (init: 0x10)       |
 | `PFIFO_RUNOUT_STATUS`| 0x002400  | Bit 4 = empty (init: 0x10)       |
 
-**PGRAPH (3D engine)** ✅ DONE (register file + state shadow)
+**PGRAPH (3D engine)**
 
-Flat register file (`src/systems/microsoft/xbox/pgraph.hpp`) that captures GPU method calls
-from the PFIFO DMA pusher.  `PgraphState` stores a `uint32_t regs[2048]`
-array indexed by `method / 4`, covering the full 8 KB NV097 method space.
-Some slots contain integer data, others IEEE 754 floats (e.g. viewport
-offset/scale); typed access helpers `reg()`, `reg_float()`, `set_reg_float()`
-read/write them appropriately.  Most methods store directly into the array;
-special cases (BEGIN_END draw counting, CLEAR_SURFACE counting, VS program/
-constant streaming uploads) have dedicated handling.
-
-The register file covers:
-
-- **Surface**: format, pitch, colour/zeta offsets, clip dimensions
-- **Blend**: enable, src/dst factors, equation, colour
-- **Depth/stencil**: test enable, function, mask, stencil ops
-- **Rasterizer**: cull face, front face, shade mode, colour mask
-- **Textures**: offset, format, control, filter, image rect (4 stages)
-- **Vertex shader**: program upload (136 slots × 4 dwords), constant upload
-  (192 × vec4)
-- **Register combiners**: colour/alpha ICW/OCW (8 stages), specular/fog
-- **Primitive**: BEGIN_END mode, draw count, clear count
-
-The state shadow is wired via `Nv2aState::method_handler` so that every
-method dispatched by the PFIFO thread updates the shadow automatically.
-58-assertion C++ unit test (`src/test_pgraph.cpp`) verifies end-to-end:
-push buffer commands → PFIFO parse → PGRAPH state capture.
+The push buffer's methods are parsed by the renderer (`src/gpu/`, see
+`nv2a-renderer.md`): its register file holds each method's value at the
+method's slot (`src/gpu/nv2a_slot_table.hpp`).
 
 | Register              | Offset     | Behaviour                        |
 |-----------------------|-----------|----------------------------------|

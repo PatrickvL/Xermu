@@ -261,6 +261,93 @@ static void test_pfifo() {
     check(runs == 1, "a DMA_GET read runs the pusher once per (PUT, GET) pair");
 }
 
+// PTIMER from the device clock: the value stepped tick by tick (no
+// divisions) equals the direct (t / hz) * 1e9 + (t % hz) * 1e9 / hz,
+// across second boundaries and after jumps.
+static void test_ptimer_clock_steps() {
+    auto nv_owner = std::make_unique<Nv2aState>();   // ~1 MB: not on the stack (MSVC's is 1 MB)
+    Nv2aState& nv = *nv_owner;
+    uint64_t t = 0;
+    nv.device_clock = &t;
+    nv.device_clock_hz = 716000;
+    const uint64_t hz = 716000, NS = 1000000000ull;
+    uint64_t bad = 0;
+    const uint64_t starts[] = {0, hz - 10, 123456789, 5000000000ull};
+    for (uint64_t start : starts) {
+        t = start;
+        for (int i = 0; i < 1'000'000; ++i, ++t) {
+            if (i % 1000 == 7) t += 3;   // a jump: the direct path
+            if (nv.ptimer_clock_ns() != (t / hz) * NS + (t % hz) * NS / hz) ++bad;
+        }
+    }
+    check(bad == 0, "PTIMER clock stepped per tick equals the direct value");
+}
+
+// tick_fifo() walks the push buffer to PUT and counts its method dwords
+// (increasing and non-increasing commands).
+static void test_fifo_drain() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    std::vector<uint8_t> ram(1u << 20);
+    const uint32_t start = 0x10000;
+    const uint32_t words[] = {
+        (1u << 18) | NV097_SET_BLEND_ENABLE, 1,                                    // increasing, 1 dword
+        (2u << 18) | NV097_SET_DEPTH_TEST_ENABLE, 1, 0x203,                        // increasing, 2 dwords
+        0x40000000u | (3u << 18) | NV097_CLEAR_SURFACE, 0xF0, 0x03, 0xF3,          // non-increasing, 3 dwords
+    };
+    std::memcpy(ram.data() + start, words, sizeof words);
+    const uint32_t put = start + uint32_t(sizeof words);
+    nv.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] = 1;
+    nv.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] = 1;
+    nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = start;
+    nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = put;
+    for (int i = 0; i < 10; i++) nv.tick_fifo(ram.data(), uint32_t(ram.size()));
+    check(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "tick_fifo: DMA_GET reaches PUT");
+    check(nv.diag_methods == 6, "tick_fifo: counts the method dwords");
+}
+
+// CACHE1 pointers written by the guest survive enabling PUSH0, zero ones
+// included.  A second device set-up on channel 0: RAMFC still holds the
+// first push buffer's GET; the guest writes DMA_PUT = DMA_GET = 0 and
+// enables PUSH0.  Reloading the context there brought back the stale
+// GET, and the GPU pusher looped through the old buffer, never meeting
+// the new PUT.  A select of another channel (PUSH1) still loads the
+// context; PUSH1 of the same channel and PUSH0 load it only with no
+// pointers written since.
+static void test_cache1_pointers() {
+    auto nv_owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *nv_owner;
+    constexpr uint32_t PFIFO = 0x002000;
+    const uint32_t ramfc_reg = 0x00890110, ctx = 0x11000;   // channel 0's RAMFC entry (bits 8:2)
+    const uint32_t stale_put = 0x037EC7C8, stale_get = 0x037EC000;
+    std::memcpy(nv.pramin + ctx + 0, &stale_put, 4);
+    std::memcpy(nv.pramin + ctx + 4, &stale_get, 4);
+    auto w = [&](uint32_t off, uint32_t v) { wr(nv, PFIFO + off, v); };
+    auto get = [&] { return nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4]; };
+    auto put = [&] { return nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]; };
+    w(0x0214, ramfc_reg);
+    w(pfifo::CACHE1_PUSH1, 0);   // channel select: the context loads
+    check(get() == stale_get && put() == stale_put, "PUSH1: CACHE1 pointers from RAMFC");
+    w(pfifo::CACHE1_PUSH0, 0);
+    w(pfifo::CACHE1_DMA_PUT, 0);
+    w(pfifo::CACHE1_DMA_GET, 0);
+    w(pfifo::CACHE1_PUSH0, 1);
+    check(get() == 0 && put() == 0, "PUSH0 after DMA_PUT = DMA_GET = 0: the written pointers stay");
+    check(nv.fifo_get == 0, "the pusher's position is the written GET");
+    w(pfifo::CACHE1_PUSH1, 0);   // the same channel again: the written pointers stay
+    check(get() == 0 && put() == 0, "PUSH1 of the same channel: the written pointers stay");
+    nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = 0;   // emptied without a guest write
+    nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = 0;
+    w(pfifo::CACHE1_PUSH0, 1);
+    check(get() == stale_get, "PUSH0 with no pointers written: the context loads");
+    check(nv.fifo_get == stale_get, "the pusher's position follows the loaded GET");
+    w(pfifo::CACHE1_DMA_PUT, 0x1000);
+    w(pfifo::CACHE1_DMA_GET, 0x1000);
+    std::memcpy(nv.pramin + ctx + 128 + 4, &stale_get, 4);   // channel 2's context
+    w(pfifo::CACHE1_PUSH1, 2);   // another channel: its context loads
+    check(get() == stale_get && nv.fifo_get == stale_get, "PUSH1 of another channel: its context loads");
+}
+
 // PMC_ENABLE keeps only its writable bits (pmc_clear on hardware: FFFFFFFFh
 // reads back 13111113h, 11111110h as written).
 static void test_pmc_enable() {
@@ -277,6 +364,9 @@ int main() {
     test_pfifo();
     test_rdi();
     test_ptimer();
+    test_ptimer_clock_steps();
+    test_fifo_drain();
+    test_cache1_pointers();
     if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }
     std::printf("test_nv2a_rdi_ptimer: ok\n");
     return 0;
