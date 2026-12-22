@@ -195,11 +195,11 @@ struct UiState {
     char  dashboard_input[512] = {};
     std::string hdd_dir_default;   // the hard disk folder when the setting is empty
     bool  hdd_convert_delete = false;  // Convert to qcow2: delete the raw image once the copy is verified
-    float hdd_convert_progress = -1;   // the conversion's progress 0-1 while it runs (main.cpp), else -1
+    float hdd_convert_progress = -1;   // the conversion's progress 0-1 while it runs (app.cpp), else -1
     // Short notices in a corner (controller plugged in, screenshot saved).
     struct Toast { std::string text; double shown_at = -1; };
     std::vector<Toast> toasts;
-    // Channels the host audio device can be used with (main.cpp sets it:
+    // Channels the host audio device can be used with (app.cpp sets it:
     // 0 no device, 2 stereo, 6 or more 5.1 possible).
     int   audio_device_channels = 2;
     // A modal error (boot failed, title halted) until dismissed.

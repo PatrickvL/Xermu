@@ -15,7 +15,7 @@
 // Control (Ctrl), any case.  Shown per OS: Cmd and Option on macOS, Win on
 // Windows, Super elsewhere.
 //
-// SDL-free (test_frontend): main.cpp turns SDL_Keymod into KeyMod bits.
+// SDL-free (test_frontend): app.hpp's key_mods turns SDL_Keymod into KeyMod bits.
 // ---------------------------------------------------------------------------
 
 #include <array>

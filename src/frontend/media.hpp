@@ -11,7 +11,7 @@
 // tray where it is, and the user is told so.
 //
 // MediaControl and PowerWatch are SDL-free state machines (test_frontend);
-// main.cpp implements MediaPort over the running machine and calls tick()
+// app_input.cpp implements MediaPort over the running machine and calls tick()
 // every frame: MediaControl with guest time (the device clock in ms, so a
 // host slower than real time doesn't cut the kernel's answer short),
 // PowerWatch with the wall clock (it must also end when the machine hangs).

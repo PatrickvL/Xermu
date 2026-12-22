@@ -62,7 +62,7 @@
 //   quit                      end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
-// UiScript parses and steps the script; the host (main.cpp) does the
+// UiScript parses and steps the script; the host (script_host.cpp) does the
 // actions and answers the checks.  SDL-free (test_frontend).
 // ---------------------------------------------------------------------------
 
@@ -81,7 +81,7 @@ struct UiScriptLine {
     double within = 15.0;       // seconds
 };
 
-// What main.cpp does for the script.  run: start or continue `l`; true
+// What script_host.cpp does for the script.  run: start or continue `l`; true
 // once it is done (an action taken, a check that holds).  `detail` says
 // what was seen, for a failure.
 struct UiScriptHost {

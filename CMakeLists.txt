@@ -821,8 +821,13 @@ target_link_libraries(xermu_nv2a_vk PUBLIC xermu_nv2a_cpu xermu_cpu volk Vulkan:
 xermu_warnings(xermu_nv2a_vk)
 
 add_executable(xermu src/main.cpp
+    src/frontend/app.cpp
+    src/frontend/app_boot.cpp
+    src/frontend/app_input.cpp
     src/frontend/input_test.cpp
+    src/frontend/script_host.cpp
     src/frontend/ui.cpp
+    src/frontend/vk_context.cpp
 )
 add_dependencies(xermu shader_spirv xermu_version)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders

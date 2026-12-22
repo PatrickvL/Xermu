@@ -1032,7 +1032,7 @@ static void test_power_watch() {
     CHECK(w.pending() && w.tick(20001, true, false) == PowerWatch::Result::PoweredOff);
 }
 
-// The scripted UI test's parser and stepping (the host's side is main.cpp).
+// The scripted UI test's parser and stepping (the host's side is frontend/script_host.cpp).
 static void test_ui_script() {
     struct Host : UiScriptHost {
         std::vector<std::string> ran;

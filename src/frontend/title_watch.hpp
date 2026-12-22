@@ -4,14 +4,14 @@
 // Under HLE a title's XBE folder is its D: drive.  A lone .xbe copied away
 // from its game folder starts, asks for its data on D:, finds none and
 // usually stays black.  The frontend polls a few counters once a frame
-// (main.cpp: the HLE file system's misses on D:, the NV2A's scanout and
+// (app_boot.cpp: the HLE file system's misses on D:, the NV2A's scanout and
 // overlay frame counts, the device clock) and TitleWatch decides, once per
 // boot, whether to say:
 //   - MissingData: the title asked for files on D: that are not in the
 //     folder, and either the folder holds nothing but .xbe files or nothing
 //     was shown after kNoPictureSeconds of emulated time;
 //   - NoPicture: nothing was shown after kNoPictureSeconds of emulated time.
-// A halt is the halt dialog's (main.cpp), with missing_data_hint() added.
+// A halt is the halt dialog's (app_boot.cpp), with missing_data_hint() added.
 #pragma once
 
 #include <cctype>
