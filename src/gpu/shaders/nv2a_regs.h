@@ -87,10 +87,11 @@
 #define NV_PGRAPH_TRAPPED_ADDR_SUBCH                 18:16
 #define NV_PGRAPH_TRAPPED_ADDR_CHID                  24:20
 // NV_PGRAPH_SURFACE's 3D flip counters (also Xermu's copy CTL_PGRAPH_SURFACE,
-// the stall scanner's `surface`).
-#define NV_PGRAPH_SURFACE_READ_3D                   2:0
-#define NV_PGRAPH_SURFACE_WRITE_3D                  6:4
-#define NV_PGRAPH_SURFACE_MODULO_3D                 10:8
+// the stall scanner's `surface`).  Hardware: READ_3D at 26:24, WRITE_3D at
+// 22:20, MODULO_3D at 30:28 (nxdk_low_level_nv2a_tests, PGRAPH Flip Stall).
+#define NV_PGRAPH_SURFACE_READ_3D                   26:24
+#define NV_PGRAPH_SURFACE_WRITE_3D                  22:20
+#define NV_PGRAPH_SURFACE_MODULO_3D                 30:28
 
 // --- PTIMER registers' fields ------------------------------------------------
 #define NV_PTIMER_TIME_0_NSEC                        31:5   // TIME_0 counts in steps of 32 ns

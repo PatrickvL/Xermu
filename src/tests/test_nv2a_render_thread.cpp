@@ -248,7 +248,7 @@ struct Machine {
         nv.device_clock_hz = uint32_t(DEVICE_TICKS_PER_SECOND);
         nv.pfifo_regs[pfifo::RAMHT / 4] = RAMHT_REG;
         nv.pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4] = 0x2060 >> 4;
-        nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = 0x300;   // modulo 3
+        nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = 0x30000000;   // modulo 3
         nv.pgraph_regs[pgraph_ctl::FIFO / 4] = 1;
         lag.install(r, nv, events, &time, nullptr, threaded);
     }

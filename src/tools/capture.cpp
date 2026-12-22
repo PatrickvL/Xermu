@@ -1007,8 +1007,8 @@ int capture_main(int argc, char** argv) {
                c->cache1_count, n.pgraph_trap_pending ? 1 : 0, n.pgraph_regs[xb::pgraph_ctl::INTR / 4],
                n.pgraph_regs[xb::pgraph_ctl::INTR_EN / 4], n.pgraph_regs[xb::pgraph_ctl::NSOURCE / 4],
                n.pgraph_regs[xb::pgraph_ctl::FIFO / 4], n.pgraph_regs[xb::pgraph_ctl::TRAPPED_ADDR / 4],
-               n.pgraph_regs[xb::pgraph_ctl::TRAPPED_DATA_LOW / 4], surf & 7u, (surf >> 4) & 7u, (surf >> 8) & 7u,
-               (surf & 7u) == ((surf >> 4) & 7u) ? "holds" : "open", n.pfifo_regs[xb::pfifo::INTR / 4],
+               n.pgraph_regs[xb::pgraph_ctl::TRAPPED_DATA_LOW / 4], NV_GET(surf, NV_PGRAPH_SURFACE_READ_3D), NV_GET(surf, NV_PGRAPH_SURFACE_WRITE_3D), NV_GET(surf, NV_PGRAPH_SURFACE_MODULO_3D),
+               NV_GET(surf, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(surf, NV_PGRAPH_SURFACE_WRITE_3D) ? "holds" : "open", n.pfifo_regs[xb::pfifo::INTR / 4],
                n.pcrtc_regs[xb::pcrtc::INTR / 4], n.pcrtc_regs[xb::pcrtc::INTR_EN / 4], n.pmc_regs[xb::pmc::INTR_EN / 4],
                n.ptimer_regs[xb::ptimer::INTR / 4], n.ptimer_regs[xb::ptimer::INTR_EN / 4],
                n.ptimer_regs[xb::ptimer::ALARM_0 / 4]);

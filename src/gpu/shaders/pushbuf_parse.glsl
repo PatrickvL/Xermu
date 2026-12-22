@@ -2088,7 +2088,7 @@ void process_method_tail(uint subch, uint method, uint d) {
 // FLIP_STALL waits while the buffer to render next is still displayed.
 bool flip_stalled() {
     uint s = gpu.data[CTL_PGRAPH_SURFACE];
-    return (s & 7u) == ((s >> 4) & 7u);
+    return NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(s, NV_PGRAPH_SURFACE_WRITE_3D);
 }
 
 // Does a texture stage of the next draw read RAM that the batch has drawn

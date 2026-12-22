@@ -116,7 +116,7 @@ void run_seed(uint32_t seed, bool flip_fill, bool scramble, bool parser_flip_fil
     rig.parser.flip_fill = parser_flip_fill;
     rig.parser.fetch = &rig.src;
     rig.parser.fence_log = &rig.fences;
-    uint32_t get = 0, subr = 0, surface = 0x300;   // modulo 3
+    uint32_t get = 0, subr = 0, surface = 0x30000000;   // modulo 3
     rig.scan.surface = surface;
     bool trapped = false;
     uint32_t stall = 0;

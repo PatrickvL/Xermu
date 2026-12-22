@@ -169,7 +169,7 @@ static constexpr uint32_t CTX_SWITCH1 = 0x14C;  // the current object: GRCLASS [
 static constexpr uint32_t CTX_STATUS = 0x170;
 static constexpr uint32_t TRAPPED_ADDR     = 0x704;
 static constexpr uint32_t TRAPPED_DATA_LOW = 0x708;
-static constexpr uint32_t SURFACE    = 0x710;   // flip counters: READ_3D [2:0], WRITE_3D [6:4], MODULO_3D [10:8]
+static constexpr uint32_t SURFACE    = 0x710;   // flip counters: READ_3D [26:24], WRITE_3D [22:20], MODULO_3D [30:28]
 static constexpr uint32_t INCREMENT  = 0x71C;   // bit 1: advance READ_3D
 static constexpr uint32_t FIFO       = 0x720;
 static constexpr uint32_t RDI_INDEX  = 0x750;   // select [24:16], dword address [12:2]
@@ -960,8 +960,8 @@ struct Nv2aState {
             return false;
         }
         switch (method) {
-        // Flip counters: NV_PGRAPH_SURFACE READ_3D [2:0], WRITE_3D [6:4],
-        // MODULO_3D [10:8] (the CPU's vblank handler advances READ_3D;
+        // Flip counters: NV_PGRAPH_SURFACE READ_3D [26:24], WRITE_3D [22:20],
+        // MODULO_3D [30:28] (the CPU's vblank handler advances READ_3D;
         // FLIP_STALL is tick_fifo's).
         case NV097_SET_FLIP_READ / 4:
         case NV097_SET_FLIP_WRITE / 4:
@@ -1930,9 +1930,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (r == pgraph_ctl::INCREMENT) {
             if (val & pgraph_ctl::INCREMENT_READ_3D) {
                 uint32_t& s = nv->pgraph_regs[pgraph_ctl::SURFACE / 4];
-                uint32_t modulo = (s >> 8) & 7;
-                uint32_t read = modulo ? ((s & 7) + 1) % modulo : 0;
-                s = (s & ~7u) | read;
+                const uint32_t modulo = NV_GET(s, NV_PGRAPH_SURFACE_MODULO_3D);
+                s = NV_SET(s, NV_PGRAPH_SURFACE_READ_3D, modulo ? (NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) + 1u) % modulo : 0u);
                 nv->s0.flips.add();
                 nv->resume_fifo(Nv2aS0Stats::REL_INCREMENT);
             }
