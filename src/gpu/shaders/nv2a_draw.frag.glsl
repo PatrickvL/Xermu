@@ -1489,7 +1489,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
     // block, so that it counts once whatever the render scale).
     if (rk(RK_ZPASS_COUNT) && live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
         all(equal(sp * max(scale, 1u), uvec2(p))))
-        atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
+        atomicAdd(gpu_rw.data[(dext(g_draw, EXT_TWO_SIDE_LIGHT) & 4u) != 0u ? x + EXT_ZPASS_PASSED : CTL_ZPASS_COUNT], 1u);
     if (OPT_COST && live && all(equal(sp * max(scale, 1u), uvec2(p))))
         atomicAdd(gpu_rw.data[x + EXT_COST_PASSED], 1u);
     if (live) {

@@ -1329,7 +1329,21 @@ public:
     Nv2aSurfacePool surf_pool;
     uint32_t surf_dirty_seen = 0;   // GPU parser: the dirty[] entries surface_resident_writes() took
     std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
+    // The report list (Nv2aCpuPusher::ZpassList): each counting draw's count,
+    // copied after its batch's passes into the report ring (after the state
+    // slots in state_buffer2, ZpassList::RING dwords) at its EXT_ZPASS_SEQ.
+    // zpass_sum (any thread; the commit, nv2a_zpass_resolve): the counts of
+    // draws [q0, q1), once the submission that copied them is done.
+    uint64_t zpass_sum(uint32_t q0, uint32_t q1);
 private:
+    void record_zpass_copies(VkCommandBuffer cmd, uint32_t draws);
+    VkDeviceSize zq_ring_off = 0;
+    const uint32_t* zq_ring = nullptr;
+    uint32_t zq_rec_end = 0, zq_pub_end = 0;   // (render thread) copies recorded / submitted up to
+    std::vector<VkBufferCopy> zq_copies;
+    std::mutex zq_m;
+    std::condition_variable zq_cv;
+    std::deque<std::pair<uint32_t, uint64_t>> zq_pub;   // (zq_m) the draws up to `first` copied by serial `second`
     // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
     // slots); surface_load / surface_store: whether the raster passes begin
     // with the clear and load passes and end with the store (a later part

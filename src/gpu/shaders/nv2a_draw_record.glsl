@@ -68,7 +68,8 @@ CONST uint EXT_CONTROL0       = 30;   // SET_CONTROL0
 CONST uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
 CONST uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
 CONST uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
-CONST uint EXT_TWO_SIDE_LIGHT = 38;   // [0] SET_TWO_SIDE_LIGHT_EN, [1] SET_ZPASS_PIXEL_COUNT_ENABLE
+CONST uint EXT_TWO_SIDE_LIGHT = 38;   // [0] SET_TWO_SIDE_LIGHT_EN, [1] SET_ZPASS_PIXEL_COUNT_ENABLE,
+                                      // [2] counted in EXT_ZPASS_PASSED (the report list)
 CONST uint EXT_CLIP_PLANE_MODE= 39;   // SET_SHADER_CLIP_PLANE_MODE
 CONST uint EXT_BUMP_ENV       = 40;   // [3][6] stages 1-3: SET_TEXTURE_SET_BUMP_ENV_MAT
                                       // (4), _SCALE, _OFFSET
@@ -86,3 +87,9 @@ CONST uint EXT_COST_TEX       = 67;   // texturing, per pixel textured
 CONST uint EXT_COST_ROP       = 68;   // the ROP, per pixel written
 CONST uint EXT_COST_KILLED    = 69;   // pixels textured, then failed the alpha test
 CONST uint EXT_COST_PASSED    = 70;   // pixels past the alpha, depth and stencil tests
+// The report list (CPU parser, Nv2aCpuPusher::ZpassList): a draw counting
+// ZPASS pixels (EXT_TWO_SIDE_LIGHT [2]) counts them here, not in
+// CTL_ZPASS_COUNT; the renderer copies the count to the report ring at
+// EXT_ZPASS_SEQ (Nv2aVkRenderer::zpass_ring).
+CONST uint EXT_ZPASS_SEQ      = 71;   // the draw's place in the report ring
+CONST uint EXT_ZPASS_PASSED   = 72;   // its samples past the depth and stencil tests

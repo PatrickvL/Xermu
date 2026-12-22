@@ -1260,12 +1260,23 @@ struct Nv2aLagModelT {
         return std::max(pe.due, now() + 1 + (ns - pt) * DEVICE_TICKS_PER_SECOND / 1'000'000'000u);
     }
     // Run `pe`'s fence writes up to the modelled time `ns` (all: ~0).
+    // (Report list entries: their counts once their draws' GPU work is done,
+    // in commit order: zpass_acc is the count since the last clear.)
     void make_fences(Pending& pe, uint64_t ns) {
         for (; pe.fences_done < pe.fences.size() && pe.fences[pe.fences_done].ns <= ns; ++pe.fences_done) {
-            const Nv2aFenceWrite& f = pe.fences[pe.fences_done];
+            Nv2aFenceWrite& f = pe.fences[pe.fences_done];
+            if constexpr (requires { r->zpass_sum(0u, 0u); })
+                if (!nv2a_zpass_resolve(f, zpass_acc, [&](uint32_t q0, uint32_t q1) {
+                        const auto t0 = std::chrono::steady_clock::now();
+                        const uint64_t sum = r->zpass_sum(q0, q1);
+                        waited(Nv2aS0Stats::RT_REPORT, t0);
+                        return sum;
+                    }))
+                    continue;
             if (r->guest_ram && f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
         }
     }
+    uint64_t zpass_acc = 0;
     // The job's results into `pe`, once final (a barrier: once it is done,
     // since the pusher's state is reloaded from the parser's).  The job may
     // still run on: reused once done.

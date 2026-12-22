@@ -185,6 +185,10 @@ void fence_write_time(uint a) {
     fence_write32(a + 4u, gpu.data[CTL_PTIMER_HI]);
 }
 #endif
+// The report list (the CPU build: Nv2aCpuPusher::ZpassList): off here.
+#ifndef NV2A_CPP
+bool zpass_list_room() { return false; }
+#endif
 uint pb_read(uint g) {
 #ifdef NV2A_CPP
     return PB_FETCH32(pb_base, g);   // (one lane on the CPU: no fetch latency to hide)
@@ -1222,7 +1226,16 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     s_reg[REC_EXT_SLOT + EXT_ZETA_KIND]      = zk;
     s_reg[REC_EXT_SLOT + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
                                                (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
-    if (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u) batch_counts_zpass = true;
+    if (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u) {
+        batch_counts_zpass = true;
+#ifdef NV2A_CPP
+        if (cpp_zq) {   // (the report list: the draw counts in its own record)
+            s_reg[REC_EXT_SLOT + EXT_TWO_SIDE_LIGHT] |= 4u;
+            s_reg[REC_EXT_SLOT + EXT_ZPASS_SEQ] = cpp_zpass_draw();
+            s_reg[REC_EXT_SLOT + EXT_ZPASS_PASSED] = 0u;
+        }
+#endif
+    }
     copy4(DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS, 0u, DRAW_STATE_DWORDS / 4u);
     copy4(DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS, REC_EXT_SLOT, DRAW_EXT_DWORDS / 4u);
     // The texture records of the stages the fragment shader samples (shader
@@ -1866,7 +1879,12 @@ void kelvin_method(uint method, uint d, uint addr) {
         gpu.data[CTL_SEM_CTX] = d;
         break;
     case NV097_CLEAR_REPORT_VALUE:   // type 1 = ZPASS_PIXEL_CNT
-        if (d == 1u) gpu.data[CTL_ZPASS_COUNT] = 0u;
+        if (d == 1u) {
+            gpu.data[CTL_ZPASS_COUNT] = 0u;
+#ifdef NV2A_CPP
+            if (cpp_zq) cpp_zpass_event(Nv2aFenceWrite::ZPASS_CLEAR, 0u, 0u);
+#endif
+        }
         break;
     case NV097_GET_REPORT: {
         // A report (D3D visibility tests poll its status, Halo waits for
@@ -1883,6 +1901,10 @@ void kelvin_method(uint method, uint d, uint addr) {
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + NV_GET(d, NV097_GET_REPORT_OFFSET)) & ram_mask() & ~3u;
             fence_write_time(a);
+#ifdef NV2A_CPP
+            if (cpp_zq && (d >> 24) == 1u) cpp_zpass_event(Nv2aFenceWrite::ZPASS_REPORT, a + 8u, gpu.data[CTL_ZPASS_COUNT]);
+            else
+#endif
             fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
             fence_write32(a + 12u, 0u);
             mark_dirty(a, 16u);
@@ -2097,8 +2119,10 @@ uint batch_end_reason(uint subch, uint method, uint d) {
         return pg_slot(method_slot(method)) != d ? BE_SURFACE : 0u;
     if (method == NV097_CLEAR_SURFACE) return BE_CLEAR;
     // The occlusion count is the draws': they are drawn before it is read
-    // or cleared.  (Draws that do not count leave it as it is.)
-    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return batch_counts_zpass ? BE_REPORT : 0u;
+    // or cleared.  (Draws that do not count leave it as it is; the report
+    // list, while it has room, takes the counts from the draws' records.)
+    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE)
+        return batch_counts_zpass && !zpass_list_room() ? BE_REPORT : 0u;
     // The vertex program, registers and constants are versioned per draw;
     // the batch ends when the versions run out (one is kept in reserve for
     // the draw after an upload).

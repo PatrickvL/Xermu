@@ -342,11 +342,32 @@ struct Parser {
         if (!fence_log) { ram_write32(a, v); return; }
         const uint d = gpu.data[CTL_DRAW_COUNT], hi = gpu.data[CTL_PTIMER_HI], lo = gpu.data[CTL_PTIMER_LO];
         fence_log->push_back(Nv2aFenceWrite{a & ram_mask(), v, d < MAX_DRAWS ? d : uint(MAX_DRAWS), kind,
-                                            uint64_t(hi) << 32 | lo});
+                                            uint64_t(hi) << 32 | lo, 0u, 0u});
     }
     void fence_write_time(uint a) {
         fence_write32_(a, gpu.data[CTL_PTIMER_LO] & NV_PLACE(NV_PTIMER_TIME_0_NSEC), Nv2aFenceWrite::TIME_LO);
         fence_write32_(a + 4u, gpu.data[CTL_PTIMER_HI], Nv2aFenceWrite::TIME_HI);
+    }
+    // The report list (Nv2aCpuPusher::ZpassList; null: off).
+    Nv2aCpuPusher::ZpassList* cpp_zq = nullptr;
+    uint cpp_zq_events = 0u;   // (this dispatch's: its batch's)
+    bool zpass_list_room() const { return cpp_zq && cpp_zq_events < Nv2aCpuPusher::ZpassList::MAX_EVENTS; }
+    // A ZPASS_* entry for the draws since the last one ([mark, seq)).
+    void cpp_zpass_log(Nv2aFenceWrite::Kind kind, uint a, uint base) {
+        const uint d = gpu.data[CTL_DRAW_COUNT], hi = gpu.data[CTL_PTIMER_HI], lo = gpu.data[CTL_PTIMER_LO];
+        fence_log->push_back(Nv2aFenceWrite{a & ram_mask(), base, d < MAX_DRAWS ? d : uint(MAX_DRAWS), kind,
+                                            uint64_t(hi) << 32 | lo, cpp_zq->mark, cpp_zq->seq});
+        cpp_zq->mark = cpp_zq->seq;
+    }
+    void cpp_zpass_event(Nv2aFenceWrite::Kind kind, uint a, uint base) {
+        ++cpp_zq_events;
+        cpp_zpass_log(kind, a, base);
+    }
+    // A counting draw's place in the ring (a fold first, every FOLD_DRAWS
+    // draws without a report or a clear).
+    uint cpp_zpass_draw() {
+        if (cpp_zq->seq - cpp_zq->mark >= Nv2aCpuPusher::ZpassList::FOLD_DRAWS) cpp_zpass_log(Nv2aFenceWrite::ZPASS_FOLD, 0u, 0u);
+        return cpp_zq->seq++;
     }
 
     // GLSL's barriers and atomics: one lane.
@@ -458,6 +479,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->eval_mem = eval_scratch;
         p->pb_src = fetch;
         p->fence_log = fence_log;
+        p->cpp_zq = zq.on && fence_log ? &zq : nullptr;
         p->cpp_flip_fill = flip_fill;
         p->cpp_trap_fill = trap_fill;
         p->cpp_carry_busy = carry_busy;

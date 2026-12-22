@@ -123,10 +123,11 @@ struct Nv2aS0Stats {
         RT_STORE_VTX, // a store into a page only vertex fetches read: its parse (the vertex arena)
         RT_GPU,       // GPU work a render left running (deferred render end): a store, barrier or RDI write
         RT_GUARD,     // the same: an access (any thread) to a page that work writes (Executor::guard_gpu_writes)
+        RT_REPORT,    // a commit: the GPU work of the report list draws its reports count (nv2a_zpass_resolve)
         RT_N
     };
     static const char* rt_wait_name(uint32_t c) {
-        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard"};
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report"};
         return c < RT_N ? n[c] : "?";
     }
     S0Counter rt_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];

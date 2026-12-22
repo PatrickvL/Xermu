@@ -396,12 +396,14 @@ bool Nv2aVkRenderer::arm_state_slots() {
         state_base2 = nullptr;
         state_buffer2 = VK_NULL_HANDLE;
         state_memory2 = VK_NULL_HANDLE;
+        zq_ring = nullptr;
         return false;
     };
-    // Slots 1..n-1 and the save slot n: one buffer.
+    // Slots 1..n-1 and the save slot n, then the report ring: one buffer.
+    zq_ring_off = state_stride * n;
     VkBufferCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ci.size  = state_stride * n;
+    ci.size  = zq_ring_off + Nv2aCpuPusher::ZpassList::RING * 4u;
     ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
                VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -423,6 +425,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
         vkMapMemory(device, state_memory2, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS || !p)
         return fail("mapping");
     state_base2 = static_cast<uint8_t*>(p);
+    zq_ring = reinterpret_cast<const uint32_t*>(state_base2 + zq_ring_off);
     // The descriptor sets, then the texture cache's tables.
     const uint32_t nsets = n;   // (slots 1..n-1, the save slot)
     VkDescriptorPoolSize sizes[5] = {
@@ -533,6 +536,54 @@ void Nv2aVkRenderer::wait_gpu_mt(uint64_t serial) {
     }
     uint64_t d = gpu_done_mt.load(std::memory_order_relaxed);
     while (v > d && !gpu_done_mt.compare_exchange_weak(d, v, std::memory_order_acq_rel)) {}
+}
+
+uint64_t Nv2aVkRenderer::zpass_sum(uint32_t q0, uint32_t q1) {
+    constexpr uint32_t RING = Nv2aCpuPusher::ZpassList::RING;
+    uint64_t serial = 0;
+    {
+        // (Submitted once the render that parsed them has ended: a render
+        // ends its open submission while it holds uncopied report draws.)
+        std::unique_lock<std::mutex> g(zq_m);
+        for (;;) {
+            if (gpu_fault::device_lost()) return 0;
+            while (!zq_pub.empty() && int32_t(zq_pub.front().first - q0) <= 0) zq_pub.pop_front();
+            for (const auto& e : zq_pub)
+                if (int32_t(e.first - q1) >= 0) { serial = e.second; break; }
+            if (serial) break;
+            zq_cv.wait_for(g, std::chrono::milliseconds(2));
+        }
+    }
+    wait_gpu_mt(serial);
+    uint64_t sum = 0;
+    for (uint32_t q = q0; q != q1; ++q) sum += zq_ring[q % RING];
+    return sum;
+}
+
+// After a batch's last raster part: the report list draws' counts into the
+// report ring (Nv2aCpuPusher::ZpassList, EXT_ZPASS_*).
+void Nv2aVkRenderer::record_zpass_copies(VkCommandBuffer cmd, uint32_t draws) {
+    using namespace nv2a_rec;
+    const uint32_t* hs = cpu_parser.host_state();
+    if (!cpu_parser.zq.on || !hs || !zq_ring) return;
+    const uint32_t* ext = hs + GpuBufferLayout::DRAW_EXT_OFFSET / 4;
+    const VkDeviceSize from = slot_buf_offset(state_slot) + GpuBufferLayout::DRAW_EXT_OFFSET + EXT_ZPASS_PASSED * 4u;
+    zq_copies.clear();
+    for (uint32_t d = 0; d < draws && d < GpuBufferLayout::MAX_DRAWS; ++d, ext += GpuBufferLayout::DRAW_EXT_DWORDS) {
+        if (!(ext[EXT_TWO_SIDE_LIGHT] & 4u)) continue;
+        const uint32_t q = ext[EXT_ZPASS_SEQ];
+        zq_copies.push_back({ from + VkDeviceSize(d) * GpuBufferLayout::DRAW_EXT_DWORDS * 4u,
+                              zq_ring_off + VkDeviceSize(q % Nv2aCpuPusher::ZpassList::RING) * 4u, 4u });
+        zq_rec_end = q + 1u;
+    }
+    if (zq_copies.empty()) return;
+    barrier_all(cmd);
+    vkCmdCopyBuffer(cmd, slot_buffer(state_slot), state_buffer2, uint32_t(zq_copies.size()), zq_copies.data());
+    VkMemoryBarrier hb = {};
+    hb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    hb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
 }
 
 void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
@@ -2240,6 +2291,7 @@ void Nv2aVkRenderer::destroy() {
     if (state_buffer2)    vkDestroyBuffer(device, state_buffer2, nullptr);
     if (state_memory2)    vkFreeMemory(device, state_memory2, nullptr);
     state_base2 = nullptr; state_buffer2 = VK_NULL_HANDLE; state_memory2 = VK_NULL_HANDLE;
+    zq_ring = nullptr;
     for (ArenaData& a : arena_data) arena_free(a);
     for (ArenaData& a : arena_retired) arena_free(a);
     arena_retired.clear();
@@ -2981,6 +3033,14 @@ bool Nv2aVkRenderer::submit_slot_(uint32_t s, uint32_t kind) {
     if (sr != VK_SUCCESS) return false;
     timeline.submitted = serial;
     sub_serial_[s] = serial;
+    if (zq_rec_end != zq_pub_end) {   // (the report list draws it copies)
+        {
+            std::lock_guard<std::mutex> g(zq_m);
+            zq_pub.emplace_back(zq_rec_end, serial);
+        }
+        zq_pub_end = zq_rec_end;
+        zq_cv.notify_all();
+    }
     return true;
 }
 
@@ -3429,8 +3489,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         for (uint32_t d = 0; d < draws; ++d) {
             if (!cmds[d].instance_count) continue;
             const uint32_t di = cmds[d].first_instance;
+            // ([2]: the report list's, counted in the draw's own record)
             if (di >= GpuBufferLayout::MAX_DRAWS ||
-                (ext[size_t(di) * GpuBufferLayout::DRAW_EXT_DWORDS + EXT_TWO_SIDE_LIGHT] & 2u))
+                (ext[size_t(di) * GpuBufferLayout::DRAW_EXT_DWORDS + EXT_TWO_SIDE_LIGHT] & 6u) == 2u)
                 return true;
         }
         return false;
@@ -3842,6 +3903,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (flush) record_pending_store(cmd_render);
                 rows_from_slot = chain ? pend.slot : ~0u;
                 record_iteration(cmd_render, rec_iter, false, true, &r, load, store && !postpone);
+                if (store) record_zpass_copies(cmd_render, draws);
                 group_iters = rec_iter + 1;
                 rows_from_slot = ~0u;
                 if (postpone) record_save(cmd_render);
@@ -3887,6 +3949,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // (What the last render left in flight, when this one does not keep it
     // so: its bookkeeping; the GPU is done with it, see wait_gpu_idle_mt.)
     if ((leftover || pend_store.active) && !(slotted && defer)) { s0_cause = NW_RENDER_END; drain(); }
+    // The report list (Nv2aCpuPusher::ZpassList), once the CPU parser is
+    // chosen, with state slots and the lag model's fence log; it stays on.
+    if (slotted && cpu_parser.fence_log && zq_ring && timeline.sem &&
+        (pusher_mode == PusherMode::Cpu || choice.phase == PusherChoice::Decided))
+        cpu_parser.zq.on = true;
     if (cpu_pusher) {
         // The CPU parses one batch (one dispatch's worth: the loop budget
         // is off), then the GPU runs its raster passes, if any.  With one
@@ -4054,7 +4121,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             texcache.slots_active = false;
             if (!deferred) hz_clear();
             // (No batch follows the open group's: its submission goes now.)
-            if (group_n && !group_more()) group_close();
+            if (group_n && (!group_more() || zq_rec_end != zq_pub_end)) group_close();
         }
     } else if (pipelined_raster && raster) {
         // Every iteration with the CPU-known draw count (see

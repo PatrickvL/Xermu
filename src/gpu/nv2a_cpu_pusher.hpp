@@ -24,12 +24,33 @@ struct Nv2aFetchSource;   // nv2a_fetch.hpp
 // counted pixels Nv2aVkRenderer::cost_pixels adds to the clock later, and
 // to a timestamp's value).
 struct Nv2aFenceWrite {
-    enum Kind : uint32_t { PLAIN, TIME_LO, TIME_HI };
+    // ZPASS_*: the report list (Nv2aCpuPusher::ZpassList), resolved at the
+    // commit (nv2a_zpass_resolve): the draws [q0, q1) of the report ring
+    // add their counts to the running count since the last clear; a
+    // report's value is `value` (the CTL_ZPASS_COUNT it read) plus that
+    // count, a clear zeroes it, a fold only adds (no RAM write for either).
+    enum Kind : uint32_t { PLAIN, TIME_LO, TIME_HI, ZPASS_REPORT, ZPASS_CLEAR, ZPASS_FOLD };
     uint32_t addr, value;
     uint32_t draw = 0;
     Kind     kind = PLAIN;
     uint64_t ns = 0;
+    uint32_t q0 = 0, q1 = 0;
 };
+
+// A report list entry's value, the list entries in order: `acc` the
+// running count since the last clear, `sum(q0, q1)` the counts of draws
+// [q0, q1) (once their GPU work is done).  Returns whether `f` writes RAM.
+template <class Sum>
+bool nv2a_zpass_resolve(Nv2aFenceWrite& f, uint64_t& acc, Sum&& sum) {
+    if (f.kind < Nv2aFenceWrite::ZPASS_REPORT) return true;
+    if (f.q1 != f.q0) acc += sum(f.q0, f.q1);
+    if (f.kind == Nv2aFenceWrite::ZPASS_CLEAR) acc = 0;
+    if (f.kind != Nv2aFenceWrite::ZPASS_REPORT) return false;
+    f.value += uint32_t(acc);
+    f.kind = Nv2aFenceWrite::PLAIN;   // (resolved)
+    f.q0 = f.q1 = 0;
+    return true;
+}
 
 struct Nv2aCpuPusher {
     // One parser dispatch, as one vkCmdDispatch of pushbuf_parse.comp with
@@ -98,6 +119,22 @@ struct Nv2aCpuPusher {
     bool trap_fill = false;
     bool carry_busy = false;
     bool carry_resolve_all = false;
+    // The report list (with fence_log; the renderer turns it on once the
+    // CPU parser is chosen, with state slots): a draw counting ZPASS pixels
+    // counts them in its own record (EXT_ZPASS_PASSED, its place in the
+    // report ring EXT_ZPASS_SEQ = seq++); a report or a clear does not end
+    // the batch after such draws (up to MAX_EVENTS a batch) but logs a
+    // ZPASS_* fence entry for the draws [mark, seq), resolved at the commit
+    // once their GPU work is done.  FOLD_DRAWS draws without a report or a
+    // clear log a fold, so that the ring (RING entries) holds every draw not
+    // yet resolved.
+    struct ZpassList {
+        static constexpr uint32_t RING = 1u << 16, FOLD_DRAWS = 1u << 12, MAX_EVENTS = 64;
+        bool on = false;
+        uint32_t seq = 0, mark = 0;
+    };
+    ZpassList zq;
+
     // 2D copies and SRCCOPY blits a row at a time where that gives the pixel
     // loop's bytes (off: the loop always; test_nv2a_m2mf compares the two).
     bool row_copies = true;

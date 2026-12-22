@@ -425,7 +425,105 @@ void queued_reads_case() {
     check(!zero, "queued reads: not noted again when they run", 0, 0);
 }
 
+// The report list (Nv2aCpuPusher::ZpassList): counting draws, report clears
+// and reports in a scripted order; each counting draw is given a count (as
+// the GPU would count its samples), the report entries are resolved in
+// order (nv2a_zpass_resolve), and every report must read the running count
+// since the last clear.  `events` reports / clears, each after `draws`
+// counting draws (every `skip`th draw does not count); the batch ends the
+// parser made are returned by cause.
+struct ZpassRun { uint32_t report_ends = 0, dispatches = 0, folds = 0, checked = 0; };
+ZpassRun zpass_case(const char* what, bool list, uint32_t events, uint32_t draws, uint32_t skip, uint32_t clear_every) {
+    Rig rig;
+    rig.parser.fence_log = &rig.fences;
+    rig.parser.zq.on = list;
+    std::vector<uint32_t> pb;
+    auto m1 = [&](uint32_t m, uint32_t d) { pb.push_back((1u << 18) | m); pb.push_back(d); };
+    auto count = [](uint32_t q) { return (q * 2654435761u >> 20) % 97u; };   // (a draw's samples)
+    m1(NV_SET_OBJECT, 0x11);
+    m1(NV097_SET_CONTEXT_DMA_REPORT, 0x55);
+    struct Expect { uint32_t addr, value; };
+    std::vector<Expect> expect;
+    uint64_t running = 0;
+    uint32_t q = 0;
+    bool on = false;
+    for (uint32_t e = 0; e < events; ++e) {
+        for (uint32_t k = 0; k < draws; ++k) {
+            const bool c = skip == 0 || (k + e) % skip != 0;
+            if (c != on) { m1(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE, c ? 1u : 0u); on = c; }
+            m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+            for (int v = 0; v < 3; ++v) {
+                pb.push_back((3u << 18) | NV097_SET_VERTEX3F);
+                const float xyz[3] = {float(v * 8), float(v == 2 ? 8 : 0), 0.5f};
+                for (float f : xyz) { uint32_t u; memcpy(&u, &f, 4); pb.push_back(u); }
+            }
+            m1(NV097_SET_BEGIN_END, 0);
+            if (c) running += count(q++);
+        }
+        if (clear_every && e % clear_every == clear_every - 1) {
+            m1(NV097_CLEAR_REPORT_VALUE, 1);
+            running = 0;
+        } else {
+            const uint32_t off = 16u * (e % 4096u);
+            m1(NV097_GET_REPORT, (1u << 24) | off);
+            expect.push_back({SEM + off + 8u, uint32_t(running)});
+        }
+    }
+    ZpassRun out;
+    if (pb.size() * 4 > SEM - PB_BASE) { check(false, "zpass: script too long", 0, 0); return out; }   // (up to the report target)
+    for (size_t i = 0; i < pb.size(); ++i) rig.w32(PB_BASE + uint32_t(4 * i), pb[i]);
+    const uint32_t put = uint32_t(4 * pb.size());
+    rig.c->dma_put = put; rig.c->dma_get = 0; rig.c->dma_base = PB_BASE; rig.c->subroutine = 0;
+    rig.c->ramht = RAMHT_REG; rig.c->pramin_base = PRAMIN; rig.c->ram_size = RAM;
+    rig.c->pgraph_surface = 0; rig.c->dma_limit = 0xFFFFFFFFu;
+    rig.c->clear_slots = PfifoControlBlock::CLEAR_SLOTS; rig.c->trap_pending = 0;
+    rig.c->status = 1;
+    for (int i = 0; rig.c->status == 1 && i < 100000; ++i) {
+        rig.c->loop_budget = 0;
+        rig.c->dirty_count = 0;
+        rig.parser.dispatch(rig.state.data(), rig.ram.data(), RAM, ++rig.frame);
+        ++out.dispatches;
+        if (rig.c->status == 1 && nv2a_batch_end_of(rig.c->status, rig.c->stat_s0[7]) == NB_REPORT) ++out.report_ends;
+    }
+    check(rig.c->status == 0 && rig.c->dma_get == put, what, 0, 1);
+    if (list) check(rig.parser.zq.seq == q, what, 0, 2);   // (every counting draw has its place)
+    // The commit: the entries in order, the draws' counts summed.
+    uint64_t acc = 0;
+    size_t next = 0;
+    for (Nv2aFenceWrite& f : rig.fences) {
+        out.folds += f.kind == Nv2aFenceWrite::ZPASS_FOLD;
+        const bool writes = nv2a_zpass_resolve(f, acc, [&](uint32_t q0, uint32_t q1) {
+            uint64_t sum = 0;
+            for (uint32_t i = q0; i != q1; ++i) sum += count(i);
+            return sum;
+        });
+        if (!writes || next >= expect.size() || f.addr != expect[next].addr) continue;
+        if (list) check(f.value == expect[next].value, what, 0, 3);
+        ++next;
+        ++out.checked;
+    }
+    check(next == expect.size(), what, 0, 4);
+    return out;
+}
+
+void zpass_cases() {
+    // Clears and reports interleaved across segments (a report every 3
+    // counting draws, every 4th draw not counting, a clear every 5th event).
+    ZpassRun r = zpass_case("zpass: interleaved clears and reports", true, 40, 3, 4, 5);
+    check(r.report_ends == 0 && r.checked == 32, "zpass: interleaved, in one batch", 0, 0);
+    // The same without the list: each report or clear after counting draws ends the batch.
+    r = zpass_case("zpass: without the list", false, 40, 3, 4, 5);
+    check(r.report_ends == 40, "zpass: without the list, a batch per report", 0, 0);
+    // The list full: 150 reports, a batch ends after each MAX_EVENTS.
+    r = zpass_case("zpass: the list full", true, 150, 1, 0, 0);
+    check(r.report_ends == 150 / Nv2aCpuPusher::ZpassList::MAX_EVENTS, "zpass: the list full ends the batch", 0, 0);
+    // FOLD_DRAWS counting draws without a report: a fold keeps the ring's span.
+    r = zpass_case("zpass: a fold", true, 2, Nv2aCpuPusher::ZpassList::FOLD_DRAWS + 10, 0, 0);
+    check(r.folds == 2, "zpass: a fold after FOLD_DRAWS draws (each event)", 0, 0);
+}
+
 int main() {
+    zpass_cases();
     kick_reads_case();
     queued_reads_case();
     method_error_case();
