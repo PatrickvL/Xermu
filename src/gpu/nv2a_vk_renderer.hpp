@@ -1046,8 +1046,10 @@ struct Nv2aVkRenderer {
     // Timestamps per submission slot: 0 start, 1 raster part done, 2 end,
     // 3 (chunk_fast, a batch's first part) its draws' start, after the
     // surface and texture decode passes.  record_iteration() writes query
-    // draw_stamp_query there (~0u: none) and sets draw_stamped.
-    static constexpr uint32_t TS_PER_SLOT = 4;
+    // draw_stamp_query there (~0u: none) and sets draw_stamped.  4 (TS_PRE,
+    // a group's cmd_pre): its start, which runs before 0; the GPU time the
+    // statistics count (host_perf, S0) then runs from it to 2.
+    static constexpr uint32_t TS_PRE = 4, TS_PER_SLOT = 5;
     uint32_t    draw_stamp_query = ~0u;
     bool        draw_stamped = false;
     static constexpr uint32_t RASTER_SPLIT = 4;
@@ -1333,6 +1335,7 @@ private:
     struct RenderFlight {
         bool busy = false, split = false;
         bool draw_stamped = false;    // timestamp 3: its draws' start (see draw_stamp_query)
+        bool pre = false;             // a group's cmd_pre ran first (timestamp TS_PRE)
         uint32_t kind = 0;            // (S0: what it carries)
         uint32_t taken = 0;           // a raster part's list vertices (0: not a raster part)
         DrawRange range;

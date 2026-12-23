@@ -3261,6 +3261,7 @@ void Nv2aVkRenderer::end_submission(uint32_t s, uint32_t kind, uint32_t taken, c
         flights_[s].kind = kind;
         flights_[s].split = split;
         flights_[s].draw_stamped = draw_stamped;
+        flights_[s].pre = group_pre;
         flights_[s].taken = taken;
         if (range) flights_[s].range = *range;
     }
@@ -3746,8 +3747,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             vkGetQueryPoolResults(device, submit_ts_pool, b + 0, 1, 8, &ts[0], 8, qf) == VK_SUCCESS &&
             vkGetQueryPoolResults(device, submit_ts_pool, b + 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
             total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
-            host_perf.add_gpu(total_ns);
-            s0_submit_gpu_ns[f.kind].add(uint64_t(total_ns));
+            // (The statistics: from a group's cmd_pre, its pre-transforms included.)
+            uint64_t tp = ts[0];
+            if (f.pre) vkGetQueryPoolResults(device, submit_ts_pool, b + TS_PRE, 1, 8, &tp, 8, qf);
+            const double span_ns = double((ts[2] - tp) & submit_ts_mask) * submit_ns_per_tick;
+            host_perf.add_gpu(span_ns);
+            s0_submit_gpu_ns[f.kind].add(uint64_t(span_ns));
             parse_ns = total_ns;   // (without a raster part: all of it)
             if (f.split && vkGetQueryPoolResults(device, submit_ts_pool, b + 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
                 raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
@@ -3861,9 +3866,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (group_pre) {
                 vkResetCommandBuffer(cmd_pre[s], 0);
                 vkBeginCommandBuffer(cmd_pre[s], &bi);
+                if (submit_ts_pool) {
+                    vkCmdResetQueryPool(cmd_pre[s], submit_ts_pool, ts_base + TS_PRE, 1);
+                    vkCmdWriteTimestamp(cmd_pre[s], VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, ts_base + TS_PRE);
+                }
             }
             if (submit_ts_pool) {
-                vkCmdResetQueryPool(cmd_render, submit_ts_pool, ts_base, TS_PER_SLOT);
+                vkCmdResetQueryPool(cmd_render, submit_ts_pool, ts_base, TS_PRE);
                 vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, ts_base + 0);
             }
             raster_marked = false;
