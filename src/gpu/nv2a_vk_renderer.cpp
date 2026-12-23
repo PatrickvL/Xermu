@@ -28,6 +28,9 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#ifdef __GLIBC__
+#include <malloc.h>   // (malloc_trim)
+#endif
 
 namespace systems::inline microsoft::xbox {
 
@@ -1518,14 +1521,20 @@ void Nv2aVkRenderer::fs_start() {
             FsJob job;
             {
                 std::unique_lock<std::mutex> lk(fs_mu);
-                fs_cv.wait(lk, [this] { return fs_quit || !fs_queue.empty(); });
+                auto pick = fs_queue.end();   // (the waiting job most draw work waits on)
+                fs_cv.wait(lk, [&] {
+                    if (fs_quit) return true;
+                    pick = fs_queue.end();
+                    for (auto it = fs_queue.begin(); it != fs_queue.end(); ++it)
+                        if (!(it->vxf && vxf_building) && (pick == fs_queue.end() ||
+                            it->waiting->load(std::memory_order_relaxed) > pick->waiting->load(std::memory_order_relaxed))) pick = it;
+                    return pick != fs_queue.end();
+                });
                 if (fs_quit) return;
-                auto pick = fs_queue.end() - 1;
-                for (auto it = fs_queue.begin(); it != fs_queue.end(); ++it)
-                    if (it->waiting->load(std::memory_order_relaxed) > pick->waiting->load(std::memory_order_relaxed)) pick = it;
                 job = std::move(*pick);
                 fs_queue.erase(pick);
                 ++fs_building;
+                vxf_building |= job.vxf;
             }
             const auto t0 = std::chrono::steady_clock::now();
             VkPipeline d = job.build();
@@ -1535,6 +1544,7 @@ void Nv2aVkRenderer::fs_start() {
             {
                 std::lock_guard<std::mutex> lk(fs_mu);
                 if (job.vxf) {
+                    vxf_building = false;
                     xf_stats.build_seconds += secs;
                     xf_stats.max_build_seconds = std::max(xf_stats.max_build_seconds, secs);
                     ++(ok ? xf_stats.built : xf_stats.failed);
@@ -1546,6 +1556,12 @@ void Nv2aVkRenderer::fs_start() {
                     fs_stats.busy_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - fs_busy_since).count();
             }
             job.state->store(ok ? 1 : 2, std::memory_order_release);
+            if (job.vxf) {
+#ifdef __GLIBC__
+                malloc_trim(0);   // (a program build's freed compiler memory: back to the host)
+#endif
+                fs_cv.notify_all();   // (a waiting vertex program build may start)
+            }
         }
     });
 }
@@ -2487,10 +2503,9 @@ VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, u
                         e.push_back({ j * 100u + k, uint32_t(d.size() * 4u), 4 });
                         d.push_back(w[(start + k) * 4u + j]);
                     }
-                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16
-                                    : len <= 32u ? spv_nv2a_vxf_comp_s32 : spv_nv2a_vxf_comp_s64;
+                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16 : spv_nv2a_vxf_comp_s32;
                 const size_t words = len <= 8u ? spv_nv2a_vxf_comp_s8_size : len <= 16u ? spv_nv2a_vxf_comp_s16_size
-                                   : len <= 32u ? spv_nv2a_vxf_comp_s32_size : spv_nv2a_vxf_comp_s64_size;
+                                               : spv_nv2a_vxf_comp_s32_size;
                 {
                     std::lock_guard<std::mutex> lk(fs_mu);
                     if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();

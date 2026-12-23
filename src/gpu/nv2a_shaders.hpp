@@ -21,6 +21,5 @@
 #include "nv2a_vxf.comp.s8.h"           // the pre-transform pass per vertex program (nv2a_vxf_spec.glsl)
 #include "nv2a_vxf.comp.s16.h"
 #include "nv2a_vxf.comp.s32.h"
-#include "nv2a_vxf.comp.s64.h"
 #include "nv2a_vxf.comp.glsl.h"          // vertex pre-transform pass
 #include "texdecode.comp.glsl.h"          // the decoded-texture cache's decode pass

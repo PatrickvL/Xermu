@@ -307,7 +307,7 @@ list(APPEND SPIRV_HEADERS ${HDR_PATH})
 
 # The vertex pre-transform pass again per program slot count: one vertex
 # program's words as specialisation constants (nv2a_vxf_spec.glsl).
-foreach(SLOTS 8 16 32 64)
+foreach(SLOTS 8 16 32)
     set(GLSL_PATH ${SHADER_DIR}/nv2a_vxf.comp.glsl)
     set(SPV_PATH ${SHADER_OUT_DIR}/nv2a_vxf.comp.s${SLOTS}.spv)
     set(HDR_PATH ${SHADER_OUT_DIR}/nv2a_vxf.comp.s${SLOTS}.h)
