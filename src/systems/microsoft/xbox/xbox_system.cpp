@@ -64,9 +64,11 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
     hw->apu.mem          = {exec.phys, exec.ram_size};
     hw->apu.irq          = hw->pic.irq_line(5);
     hw->apu.tick_hz      = DEVICE_TICKS_PER_SECOND;
-    // Frames on the APU thread (or the CPU thread), results through the
-    // device event queue.
-    apu_start_thread(hw->apu, &hw->events, hw->device_threads);
+    // Frames on the CPU thread, results through the device event queue.
+    // (Not on the APU thread: a frame reads guest RAM when the host gets to
+    // it, so what the guest hears and when a GP command word clears would
+    // follow the host's scheduling.)
+    apu_start_thread(hw->apu, &hw->events, false);
     // ACI: bus-master DMA from guest RAM, PCI INTA# -> PIC IRQ 6.
     hw->ac97.mem          = {exec.phys, exec.ram_size};
     hw->ac97.irq          = hw->pic.irq_line(6);

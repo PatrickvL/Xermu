@@ -597,7 +597,7 @@ void section_emulation(UiState& ui) {
     env_note(ui.pusher_env, "XERMU_PUSHER");
     row_end();
 
-    row(ui, "device_threads", "Device threads", "Emulate devices (audio, ...) on their own threads.  Off is slower and deterministic, "
+    row(ui, "device_threads", "Device threads", "Emulate devices (the GPU's renderer) on their own threads.  Off is slower and deterministic, "
                           "for debugging.  Applies when a title starts.");
     ImGui::BeginDisabled(ui.device_threads_env);
     if (ImGui::Checkbox("##device_threads", &s.device_threads)) ui.act.settings_changed = true;
