@@ -76,6 +76,18 @@ struct Nv2aSurfacePool {
     }
     // Whether entry i's extent covers key's.
     bool holds(int i, const uint32_t* key) const { return e[i].key[5] >= key[5] && e[i].key[6] >= key[6]; }
+    // A postponed store continued by the next batch on its resident entry:
+    // the clip rectangle (x, y, w, h) the store then writes, the larger when
+    // one holds the other, an earlier larger one only when the next batch's
+    // store is postponed too (keep_ok), else nullptr (no chain).  Both are
+    // within the entry's extent (holds), whose pixels outside the batches'
+    // drawing equal RAM while it stays valid (written drops it).
+    static const uint32_t* chain_clip(const uint32_t* pend, const uint32_t* next, bool keep_ok) {
+        const auto within = [](const uint32_t* a, const uint32_t* b) {
+            return a[0] >= b[0] && a[1] >= b[1] && a[0] + a[2] <= b[0] + b[2] && a[1] + a[3] <= b[1] + b[3];
+        };
+        return within(pend, next) ? next : keep_ok && within(next, pend) ? pend : nullptr;
+    }
     // The entry with this key's surface (valid or not), else -1.
     int find(const uint32_t* key) const {
         for (uint32_t i = 0; i < count; ++i)

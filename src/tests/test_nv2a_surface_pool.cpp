@@ -120,6 +120,22 @@ int main() {
     check(pick(p, cl, 640, 480, &hit) == b && !hit && p.e[b].key[5] == 640, "a larger clip reloads with its extent");
     check(pick(p, cl, 1024, 480, &hit) != b && !hit && p.find(k) != b, "too small: B's entry given up");
 
+    // A postponed store chained across clip rectangles on one resident
+    // entry: the larger rectangle is stored, an earlier larger one only when
+    // the next store is postponed too; a write to the entry's RAM between
+    // the batches (CPU or another store), or a reload, leaves no resident
+    // entry to chain on.
+    const int e = pick(p, cl, 640, 480, &hit);
+    const uint32_t full[4] = { 0, 0, 640, 480 }, inner[4] = { 16, 32, 320, 200 }, side[4] = { 400, 0, 240, 480 };
+    check(Nv2aSurfacePool::chain_clip(inner, full, false) == full, "a larger next clip: stored with it");
+    check(Nv2aSurfacePool::chain_clip(full, inner, true) == full, "a smaller next clip, postponed: the earlier one");
+    check(Nv2aSurfacePool::chain_clip(full, inner, false) == nullptr, "a smaller next clip stored at once: no chain");
+    check(Nv2aSurfacePool::chain_clip(inner, side, true) == nullptr, "neither holds the other: no chain");
+    check(Nv2aSurfacePool::chain_clip(full, full, false) == full, "the same clip");
+    check(pick(p, cl, 336, 232, &hit) == e && hit, "the smaller clip's batch: resident");
+    p.written(cl + 2560 * 300 + 2000, cl + 2560 * 300 + 2004, nullptr);   // (outside the smaller clip)
+    check(pick(p, cl, 336, 232, &hit) == e && !hit, "a write outside the smaller clip, inside the entry: reloaded");
+
     p.invalidate_all();
     check(!p.any_valid(), "invalidate_all");
     if (failures) return 1;

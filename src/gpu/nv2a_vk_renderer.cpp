@@ -3128,8 +3128,8 @@ void Nv2aVkRenderer::record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set,
 }
 
 // The batch's surface records and drawn rows into save_slot, for its
-// postponed store (PendingStore).
-void Nv2aVkRenderer::record_save(VkCommandBuffer cmd) {
+// postponed store (PendingStore), with a chained store's larger clip.
+void Nv2aVkRenderer::record_save(VkCommandBuffer cmd, const uint32_t* clip) {
     constexpr VkDeviceSize ctl = GpuBufferLayout::CTL_OFFSET, rows = GpuBufferLayout::ROWS_DRAWN_OFFSET;
     const VkDeviceSize from = slot_buf_offset(state_slot), to = slot_buf_offset(save_slot);
     const VkBufferCopy bc[3] = {
@@ -3140,6 +3140,11 @@ void Nv2aVkRenderer::record_save(VkCommandBuffer cmd) {
         { from + rows, to + rows, GpuBufferLayout::ROWS_DRAWN_SIZE } };
     barrier_all(cmd);
     vkCmdCopyBuffer(cmd, slot_buffer(state_slot), slot_buffer(save_slot), 3, bc);
+    if (clip) {
+        barrier_all(cmd);
+        vkCmdUpdateBuffer(cmd, slot_buffer(save_slot), to + ctl + offsetof(PfifoControlBlock, batch_surface) + 3 * sizeof(uint32_t),
+                          4 * sizeof(uint32_t), clip);
+    }
     barrier_all(cmd);
 }
 
@@ -4068,13 +4073,15 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // batch's store is postponed in turn on an exact format.
             const PendingStore pend = pend_store;
             // (Both with zeta or both without: a batch without shares its entry, surface_key().)
-            // (The same clip rectangle: the store writes the last batch's.)
-            const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
-                               pend.zeta == c->batch_zeta[3] && std::memcmp(pend.clip, c->batch_surface + 3, sizeof pend.clip) == 0 &&
-                               !reads_entry(pend.entry);
-            const bool flush = load && pend.active && !chain;
+            // (One clip rectangle holds the other: the store writes the larger,
+            // a larger earlier one when this batch's store is postponed too.)
             const bool postpone = store && slotted && render_scale <= 1 && surf_pool.e[surf_cur].valid() &&
                                   surface_color_exact(NV_GET(c->batch_surface[2], NV097_SET_SURFACE_FORMAT_COLOR));
+            const uint32_t* clip = Nv2aSurfacePool::chain_clip(pend.clip, c->batch_surface + 3, postpone);
+            const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
+                               pend.zeta == c->batch_zeta[3] && clip && !reads_entry(pend.entry);
+            if (!chain) clip = c->batch_surface + 3;
+            const bool flush = load && pend.active && !chain;
             if (chain) pend_store.active = false;
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
@@ -4087,7 +4094,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (store) record_zpass_copies(cmd_render, draws);
                 group_iters = rec_iter + 1;
                 rows_from_slot = ~0u;
-                if (postpone) record_save(cmd_render);
+                if (postpone) record_save(cmd_render, clip == pend.clip ? clip : nullptr);
                 raster_done();
                 if (store) last(1u);
             }, store && !slotted, taken, &r, ahead_ok && load && store);
@@ -4095,8 +4102,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             slot_stats.stores_chained += chain;
             slot_stats.owned_chained += chain && owned;
             if (postpone) {
-                pend_store = { true, save_slot, surf_cur, c->batch_surface[4] + c->batch_surface[6], c->batch_zeta[3],
-                               { c->batch_surface[3], c->batch_surface[4], c->batch_surface[5], c->batch_surface[6] } };
+                pend_store = { true, save_slot, surf_cur, clip[1] + clip[3], c->batch_zeta[3], { clip[0], clip[1], clip[2], clip[3] } };
                 ++slot_stats.stores_postponed;
             }
             if (store && !pend_store.active) own_release(cur_serial());   // (chained, then stored)

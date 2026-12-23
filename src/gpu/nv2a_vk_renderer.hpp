@@ -1454,7 +1454,7 @@ private:
     // The store by rows of the batch in the slot whose set 0 is `set`.
     void record_store_rows(VkCommandBuffer cmd, VkDescriptorSet set, uint32_t rows);
     void record_pending_store(VkCommandBuffer cmd);
-    void record_save(VkCommandBuffer cmd);
+    void record_save(VkCommandBuffer cmd, const uint32_t* clip);   // clip: the store's rectangle, else the batch's (nullptr)
     // The pending store's entry left owned across renders (its RAM pages
     // guarded Executor::GPU_OWNED, its data only in the targets; owned_mt:
     // the same for other threads).  Written back when the store is
