@@ -338,3 +338,13 @@ kbd { display: inline-block; min-width: 2.9em; text-align: center; padding: 2px 
   .pts { grid-template-columns: 1fr; }
 }
 .tl { margin-top: 32px; }
+
+/* ── Title gallery ── */
+.gal { list-style: none; padding: 0; margin: 32px 0 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 20px; }
+.gal li { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 8px 8px 12px; }
+.gal img, .gal-none { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: 4px; }
+.gal-none { display: grid; place-items: center; color: var(--muted); font-size: 13px; border: 1px dashed var(--line-2); }
+.gal h3 { font-size: 15px; margin: 10px 4px 4px; }
+.gal-badge { display: inline-block; margin: 0 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.gal-in-game .gal-badge { color: var(--guest); border-color: var(--guest); }
+.gal p { font-size: 13.5px; color: var(--muted); margin: 6px 4px 0; }

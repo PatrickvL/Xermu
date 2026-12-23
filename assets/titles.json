@@ -1,0 +1,294 @@
+{
+ "updated": "2026-12-23",
+ "source": "doc/guide/compatibility.md",
+ "titles": [
+  {
+   "title": "AMF Bowling 2004",
+   "state": "in-game",
+   "hle": "a bowler on the lane",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-amf-bowling-2004.jpg"
+  },
+  {
+   "title": "AMF Xtreme Bowling 2006",
+   "state": "in-game",
+   "hle": "practice game, bowling",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-amf-xtreme-bowling-2006.jpg"
+  },
+  {
+   "title": "Bass Trophy Fishing 2007",
+   "state": "in-game",
+   "hle": "a boat on the lake",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-bass-trophy-fishing-2007.jpg"
+  },
+  {
+   "title": "Black",
+   "state": "in-game",
+   "hle": "a city street mission",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-black.jpg"
+  },
+  {
+   "title": "Blowout",
+   "state": "in-game",
+   "hle": "first mission",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-blowout.jpg"
+  },
+  {
+   "title": "Burnout Revenge",
+   "state": "in-game",
+   "hle": "a Traffic Attack race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-burnout-revenge.jpg"
+  },
+  {
+   "title": "Crazy Taxi 3: High Roller",
+   "state": "in-game",
+   "hle": "driving",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-crazy-taxi-3.jpg"
+  },
+  {
+   "title": "Doom 3",
+   "state": "in-game",
+   "hle": "the Mars City departure lounge",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-doom-3.jpg"
+  },
+  {
+   "title": "Ford Racing 2",
+   "state": "in-game",
+   "hle": "a driving-skills race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-ford-racing-2.jpg"
+  },
+  {
+   "title": "Future Tactics: The Uprising",
+   "state": "in-game",
+   "hle": "a battle, in the frontend",
+   "oxkrnl": null,
+   "note": "seen in the frontend; sound not checked",
+   "image": "assets/g-future-tactics.jpg"
+  },
+  {
+   "title": "Fuzion Frenzy",
+   "state": "in-game",
+   "hle": "a minigame",
+   "oxkrnl": "a minigame",
+   "note": "",
+   "image": "assets/g-fuzion-frenzy.jpg"
+  },
+  {
+   "title": "Gauntlet: Dark Legacy",
+   "state": "in-game",
+   "hle": "the Tower hub",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-gauntlet-dark-legacy.jpg"
+  },
+  {
+   "title": "Grand Theft Auto III",
+   "state": "in-game",
+   "hle": "in-game at Callahan Bridge, after the intro",
+   "oxkrnl": null,
+   "note": "as tested for the fix that got it there",
+   "image": null
+  },
+  {
+   "title": "Grooverider: Slot Car Thunder",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-grooverider.jpg"
+  },
+  {
+   "title": "Gunvalkyrie",
+   "state": "in-game",
+   "hle": "a mission",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-gunvalkyrie.jpg"
+  },
+  {
+   "title": "Half-Life 2",
+   "state": "in-game",
+   "hle": "Point Insertion",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-half-life-2.jpg"
+  },
+  {
+   "title": "Halo: Combat Evolved",
+   "state": "in-game",
+   "hle": "the training level, after the opening cutscene",
+   "oxkrnl": "first level (training on the Pillar of Autumn)",
+   "note": "",
+   "image": "assets/g-halo-cryo.jpg"
+  },
+  {
+   "title": "IHRA Drag Racing 2004",
+   "state": "in-game",
+   "hle": "a car at the tree",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-ihra-drag-racing-2004.jpg"
+  },
+  {
+   "title": "Intellivision Lives!",
+   "state": "in-game",
+   "hle": "a game of backgammon, in the frontend",
+   "oxkrnl": null,
+   "note": "seen in the frontend; sound not checked",
+   "image": "assets/g-intellivision-lives.jpg"
+  },
+  {
+   "title": "Kabuki Warriors",
+   "state": "in-game",
+   "hle": "first fight",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-kabuki-warriors.jpg"
+  },
+  {
+   "title": "Midtown Madness 3",
+   "state": "in-game",
+   "hle": "driving",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-midtown-madness-3.jpg"
+  },
+  {
+   "title": "Mojo!",
+   "state": "in-game",
+   "hle": "gameplay",
+   "oxkrnl": null,
+   "note": "",
+   "image": null
+  },
+  {
+   "title": "Namco Museum 50th Anniversary",
+   "state": "in-game",
+   "hle": "Pac-Man",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-namco-museum-50.jpg"
+  },
+  {
+   "title": "Otogi: Myth of Demons",
+   "state": "in-game",
+   "hle": "the first stage",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-otogi.jpg"
+  },
+  {
+   "title": "Panzer Dragoon Orta",
+   "state": "in-game",
+   "hle": "in-game, after the menu",
+   "oxkrnl": null,
+   "note": "as tested for the fix that got it there",
+   "image": null
+  },
+  {
+   "title": "Pure Pinball",
+   "state": "in-game",
+   "hle": "the Excessive Speed table",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-pure-pinball.jpg"
+  },
+  {
+   "title": "Rayman Arena",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-rayman-arena.jpg"
+  },
+  {
+   "title": "Smashing Drive",
+   "state": "in-game",
+   "hle": "driving",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-smashing-drive.jpg"
+  },
+  {
+   "title": "The Elder Scrolls III: Morrowind",
+   "state": "in-game",
+   "hle": "in-game on the prison ship",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-morrowind.jpg"
+  },
+  {
+   "title": "The Simpsons: Road Rage",
+   "state": "in-game",
+   "hle": "driving",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-simpsons-road-rage.jpg"
+  },
+  {
+   "title": "Turok: Evolution",
+   "state": "in-game",
+   "hle": "first-person gameplay",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-turok-evolution.jpg"
+  },
+  {
+   "title": "Ultra Bust-A-Move",
+   "state": "in-game",
+   "hle": "first round",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-ultra-bust-a-move.jpg"
+  },
+  {
+   "title": "Zapper: One Wicked Cricket",
+   "state": "in-game",
+   "hle": "first level",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-zapper.jpg"
+  },
+  {
+   "title": "Jet Set Radio Future",
+   "state": "further",
+   "hle": "in-engine opening in the GG’s Garage",
+   "oxkrnl": null,
+   "note": "not yet in-game",
+   "image": "assets/g-jsrf-garage.jpg"
+  },
+  {
+   "title": "Galleon",
+   "state": "further",
+   "hle": "in-engine opening and loading screen",
+   "oxkrnl": null,
+   "note": "not yet in-game",
+   "image": null
+  },
+  {
+   "title": "Conker: Live & Reloaded",
+   "state": "further",
+   "hle": "loading screen",
+   "oxkrnl": null,
+   "note": "not yet in-game",
+   "image": "assets/g-conker.jpg"
+  }
+ ]
+}
