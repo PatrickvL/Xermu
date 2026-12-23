@@ -571,10 +571,10 @@ struct Nv2aVkRenderer {
     // vertex shader, [1] NV2A_VXF.  The lean pipeline of the flavour the
     // draws use first ([1] with the vertex pre-transform, else [0]) is a
     // required build; the full pipelines (draw_pipeline, draw_vxf_pipeline)
-    // then build in the background, and a draw uses the lean one while its
-    // flavour's full one is not ready, if all its stages pass
-    // nv_tex_lean_ok(); any other draw waits for the full one
-    // (uber_pipeline()).  Both draw the same for such a draw.
+    // then build in the background.  A draw whose stages all pass
+    // nv_tex_lean_ok() uses the lean one, also once the full one is ready
+    // (fewer instructions and spills); any other draw waits for the full
+    // one (uber_pipeline()).  Both draw the same for such a draw.
     // With the transform split (opt_xf_split) the full vertex shader's lean
     // pipeline is two, [2] and [3]: the vertex shader with the vertex
     // program interpreter only / the fixed function only (nv2a_xform.glsl,
@@ -614,7 +614,7 @@ struct Nv2aVkRenderer {
     // The full pipelines' builds: 0 building, 1 ready, 2 failed (release;
     // the handle may be read once it is not 0).
     std::atomic<int> draw_full_state[2] = { 0, 0 };
-    int              opt_lean = 1;   // XERMU_VK_LEAN: 0 off, 1 on, 2 the lean pipeline whenever a draw may use it (tests)
+    bool             opt_lean = true;   // XERMU_VK_LEAN: 0 off
     struct LeanStats { uint64_t lean_draws = 0, full_draws = 0, waits = 0; double wait_seconds = 0; } lean_stats;
     // The uber pipeline of flavour `vxf` for a draw: `lean_ok`, all its
     // stages pass nv_tex_lean_ok().  Null when the full pipeline's build

@@ -1676,7 +1676,10 @@ VkPipeline Nv2aVkRenderer::uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_cla
                           : draw_lean_pipeline[0] ? draw_lean_pipeline[0]
                           : xf_class == 1u ? draw_lean_pipeline[2] : xf_class == 2u ? draw_lean_pipeline[3]
                           : VK_NULL_HANDLE;
-    if (lean && lean_ok && (st != 1 || opt_lean == 2)) {
+    // The lean pipeline for every draw it covers, also once the full one is
+    // built: it has fewer instructions and register spills (HL2, uber only:
+    // 60.5 against 77.2 ns per fragment).
+    if (lean && lean_ok) {
         ++lean_stats.lean_draws;
         return lean;
     }
@@ -1696,12 +1699,11 @@ VkPipeline Nv2aVkRenderer::uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_cla
 
 VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     // The stages' class words are needed only where the lean pipeline may draw.
-    const int f = vxf ? 1 : 0;
     bool lean_ok = false;
     uint32_t xf_class = 3;
     const bool have_lean = vxf ? draw_lean_pipeline[1] != VK_NULL_HANDLE
                                : draw_lean_pipeline[0] || draw_lean_pipeline[2] || draw_lean_pipeline[3];
-    if (have_lean && (opt_lean == 2 || draw_full_state[f].load(std::memory_order_acquire) != 1)) {
+    if (have_lean) {
         const auto* base = read_state();
         if (!vxf) xf_class = nv2a_xf_class(reinterpret_cast<const uint32_t*>(base), draw);
         const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
@@ -1993,7 +1995,7 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     // not fit, and the GPU parser's own draws always) has the full pipeline
     // only, built in the background too unless the GPU parser is asked for.
     const uint64_t frag_words = caps.interlock ? spv_nv2a_draw_frag_size : spv_nv2a_draw_frag_portable_size;
-    const bool lean = opt_lean != 0;
+    const bool lean = opt_lean;
     const bool lean0 = lean && !vxf_records && pusher_mode != PusherMode::Gpu;
     if (lean0 && opt_xf_split) {
         // (Per transform class: each compiles its part of the vertex shader.)
@@ -2134,10 +2136,10 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     // The draws' texture records (default on; 0: the parser writes none and
     // the fragment shader works the layout out per fragment, as before).
     if (const char* e = getenv("XERMU_VK_TEXREC")) opt_texrec = *e != '0';
-    // The lean draw pipeline first, the full one in the background (default
-    // on; 0: the full pipelines only, all built before the first draw, as
-    // before; 2: the lean one for every draw it covers, for tests).
-    if (const char* e = getenv("XERMU_VK_LEAN")) opt_lean = *e == '0' ? 0 : *e == '2' ? 2 : 1;
+    // The lean draw pipeline for the draws it covers, the full one built in
+    // the background for the others (default on; 0: the full pipelines only,
+    // all built before the first draw, as before).
+    if (const char* e = getenv("XERMU_VK_LEAN")) opt_lean = *e != '0';
     // The transform split: the vertex pre-transform pass (and the full
     // vertex shader's lean pipelines) per transform class first, the
     // shader with both parts in the background (default on; 0: that one
