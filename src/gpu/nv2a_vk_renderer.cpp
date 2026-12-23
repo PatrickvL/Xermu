@@ -857,6 +857,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     hz_pages.assign(size_t(size >> 12) / 8 + 1, 0);
     hz_read_pages.assign(hz_pages.size(), 0);
     hz_marked = false;
+    hz_lo = ~0u; hz_hi = 0;
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
@@ -3169,16 +3170,20 @@ void Nv2aVkRenderer::record_pending_store(VkCommandBuffer cmd) {
 void Nv2aVkRenderer::own_mark() {
     const uint32_t pages = ram_bytes >> 12;
     own_bits.assign((pages + 7) / 8, 0);
+    own_lo = pages; own_hi = 0;
     const Nv2aSurfacePool::Entry& x = surf_pool.e[pend_store.entry];
     for (int k = 0; k < 2; ++k)
-        for (uint32_t p = x.lo[k] >> 12; x.hi[k] > x.lo[k] && p < pages && p <= (x.hi[k] - 1) >> 12; ++p)
+        for (uint32_t p = x.lo[k] >> 12; x.hi[k] > x.lo[k] && p < pages && p <= (x.hi[k] - 1) >> 12; ++p) {
             own_bits[p >> 3] |= uint8_t(1u << (p & 7));
+            own_lo = std::min(own_lo, p); own_hi = std::max(own_hi, p + 1);
+        }
+    if (own_lo > own_hi) own_lo = own_hi;
 }
 
 bool Nv2aVkRenderer::own_take() {
     if (!owned) {
         own_mark();
-        if (!guard_writes(guard_user, own_bits.data(), ram_bytes >> 12, GUARD_OWNED)) return false;
+        if (!guard_writes(guard_user, own_bits.data(), own_hi, GUARD_OWNED, own_lo)) return false;
         owned = true;
         owned_mt.store(true, std::memory_order_release);
     }
@@ -3189,7 +3194,7 @@ bool Nv2aVkRenderer::own_take() {
 void Nv2aVkRenderer::own_release(uint64_t serial) {
     if (!owned) return;
     owned = false;
-    guard_writes(guard_user, own_bits.data(), ram_bytes >> 12, serial);
+    guard_writes(guard_user, own_bits.data(), own_hi, serial, own_lo);
     owned_mt.store(false, std::memory_order_release);
 }
 
@@ -3609,11 +3614,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
         cpu_parser.hazard.active = false;
-        if (hz_marked) {
-            std::fill(hz_pages.begin(), hz_pages.end(), uint8_t(0));
-            std::fill(hz_read_pages.begin(), hz_read_pages.end(), uint8_t(0));
+        if (hz_marked && hz_lo < hz_hi) {   // (the bytes holding [hz_lo, hz_hi) only: none set outside)
+            std::fill(hz_pages.begin() + hz_lo / 8, hz_pages.begin() + (hz_hi + 7) / 8, uint8_t(0));
+            std::fill(hz_read_pages.begin() + hz_lo / 8, hz_read_pages.begin() + (hz_hi + 7) / 8, uint8_t(0));
         }
         hz_marked = false;
+        hz_lo = ~0u; hz_hi = 0;
     };
     // RAM [pa, pa + bytes) (wrapping at the RAM's size): may be written
     // (write) or read by a queued batch.
@@ -3625,6 +3631,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) {
             if (write) hz_pages[p >> 3] |= uint8_t(1u << (p & 7));
             hz_read_pages[p >> 3] |= uint8_t(1u << (p & 7));
+            hz_lo = std::min(hz_lo, p); hz_hi = std::max(hz_hi, p + 1);
         }
         hz_marked = true;
     };
@@ -4279,14 +4286,17 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (pend_store.active && !own) flush_store();
             if (asked && wb_served) wb_served(wb_user);
             if (can_defer && (any_busy() || own)) {
-                const size_t ob = own ? std::min(own_bits.size(), hz_pages.size()) : 0;
-                for (size_t i = 0; i < ob; ++i) hz_pages[i] &= uint8_t(~own_bits[i]);
-                const bool guarded = !hz_marked || guard_writes(guard_user, hz_pages.data(), ram_bytes >> 12, cur_serial());
-                for (size_t i = 0; i < ob; ++i) { hz_pages[i] |= own_bits[i]; hz_read_pages[i] |= own_bits[i]; }
+                // (The bytes holding own_bits' pages only: none set outside.)
+                const size_t ob = own ? std::min<size_t>((own_hi + 7) / 8, hz_pages.size()) : 0;
+                const size_t oa = own ? std::min<size_t>(own_lo / 8, ob) : 0;
+                for (size_t i = oa; i < ob; ++i) hz_pages[i] &= uint8_t(~own_bits[i]);
+                const bool guarded = !hz_marked || guard_writes(guard_user, hz_pages.data(), hz_hi, cur_serial(), hz_lo);
+                for (size_t i = oa; i < ob; ++i) { hz_pages[i] |= own_bits[i]; hz_read_pages[i] |= own_bits[i]; }
+                if (own && own_lo < own_hi) { hz_lo = std::min(hz_lo, own_lo); hz_hi = std::max(hz_hi, own_hi); }
                 hz_marked = hz_marked || own;
                 if (guarded) {
                     if (hz_marked && note_reads)
-                        note_reads(guard_user, hz_read_pages.data(), ram_bytes >> 12, cur_serial());
+                        note_reads(guard_user, hz_read_pages.data(), hz_hi, cur_serial(), hz_lo);
                     gpu_deferred_serial.store(cur_serial(), std::memory_order_release);
                     deferred = true;
                     ++defer_stats.deferred;

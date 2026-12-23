@@ -1070,8 +1070,9 @@ struct Executor {
     void note_gpu_kind(uint32_t pa, uint32_t size, uint32_t kind) {
         if (!size) return;
         const uint64_t end = std::min<uint64_t>(uint64_t(pa) + size, MAX_GUEST_RAM_SIZE);
-        for (uint64_t p = pa >> 12; p << 12 < end; ++p)
-            ram_gpu_kind_[p].fetch_or(uint8_t(kind), std::memory_order_relaxed);
+        for (uint64_t p = pa >> 12; p << 12 < end; ++p)   // (the load: no locked write when set already)
+            if ((ram_gpu_kind_[p].load(std::memory_order_relaxed) & kind) != kind)
+                ram_gpu_kind_[p].fetch_or(uint8_t(kind), std::memory_order_relaxed);
     }
     std::atomic<uint64_t> gpu_flush_kind_n[8] = {}, gpu_flush_kind_ns[8] = {};
     // gpu_flush, counted by kind; then, with gpu_read_wait set, the GPU
@@ -1136,8 +1137,9 @@ struct Executor {
     // guard_gpu_writes: the pages set in page_bits (bit p of byte p / 8),
     // all with `serial`; false (nothing guarded) where it cannot: no wait
     // hook, a code page among them.  Paged fastmem unmaps the pages' VPNs,
-    // and vwin_fault_in maps none while guarded.
-    bool guard_gpu_writes(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
+    // and vwin_fault_in maps none while guarded.  Pages [first, pages) only:
+    // the bits outside are not read.
+    bool guard_gpu_writes(const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first = 0);
     // One page, for a value the host writes into it once GPU work `serial`
     // is done (a report's count: Nv2aLagModelT::make_fences): the page's
     // guard, none or the caller's last one (`mine`), is raised to `serial`;
@@ -1196,7 +1198,7 @@ struct Executor {
     // gpu_read_wait set, gpu_flush only runs the pending jobs; a store then
     // waits for the GPU up to its pages' serial (gpu_flush_timed), ~0: all.
     std::atomic<uint64_t> ram_gpu_read_serial_[MAX_GUEST_RAM_SIZE / 4096] = {};
-    void note_gpu_reads(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
+    void note_gpu_reads(const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first = 0);   // (pages [first, pages))
     void (*gpu_read_wait)(void* user, uint64_t serial) = nullptr;   // (gpu_guard_user)
     std::atomic<uint32_t> gpu_guards_{0};          // pages guarded now
     std::atomic<uint64_t> gpu_guard_faults{0};     // accesses that met a guard

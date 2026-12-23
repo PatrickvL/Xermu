@@ -470,6 +470,7 @@ struct Nv2aVkRenderer {
     std::vector<uint8_t> hz_read_pages;                // and the RAM they read (a CPU pusher write there waits)
     std::vector<uint32_t> hz_reads;                    // the batch's read ranges (pa, size), until queued
     bool             hz_marked      = false;
+    uint32_t         hz_lo = ~0u, hz_hi = 0;           // the pages either set holds lie in [hz_lo, hz_hi)
     // Slot statistics (logged with XERMU_VK_SLOT_STATS=1 at shutdown): waits
     // for in-flight batches by cause.
     struct SlotStats {
@@ -1354,11 +1355,12 @@ public:
     // done) with the last serial.  Without a timeline semaphore, three state
     // slots, or when guard_writes refuses: render() drains as before.
     bool defer_drain = false;
-    bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
+    // (Pages [first, pages) of page_bits; the bits outside are not read.)
+    bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     static constexpr uint64_t GUARD_OWNED = ~uint64_t(0);   // its serial for owned pages (Executor::GPU_OWNED)
     // And the pages that work reads (hz_read_pages), with the same serial:
     // a CPU store there waits for it (Executor::note_gpu_reads).
-    void (*note_reads)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial) = nullptr;
+    void (*note_reads)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     void* guard_user = nullptr;
     // The last serial a render() left in flight (0: none), and the latest
     // known done; any thread (the CPU thread's waits, the fault handler).
@@ -1464,6 +1466,7 @@ private:
     // holds RAM the next scanout reads (latch_display's ranges).
     bool owned = false;
     std::vector<uint8_t> own_bits;
+    uint32_t own_lo = 0, own_hi = 0;   // own_bits' pages lie in [own_lo, own_hi)
     void own_mark();
     bool own_take();
     void own_release(uint64_t serial);

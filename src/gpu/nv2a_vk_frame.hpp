@@ -1665,8 +1665,8 @@ struct PusherSync {
     // and guard_gpu_writes for the renderer.
     void (*set_guard)(void* exec, void (*wait)(void*, uint64_t), void (*read_wait)(void*, uint64_t),
                       void (*owned)(void*, uint32_t), void* user) = nullptr;
-    bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
-    void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial) = nullptr;
+    bool (*guard_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
+    void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
     void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
     bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
@@ -1792,11 +1792,11 @@ struct PusherSync {
             ex->gpu_owned_writeback = owned;
         };
         static_assert(Exec::GPU_OWNED == Nv2aVkRenderer::GUARD_OWNED);
-        guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
-            return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial);
+        guard_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) {
+            return static_cast<Exec*>(x)->guard_gpu_writes(bits, pages, serial, first);
         };
-        reads_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial) {
-            static_cast<Exec*>(x)->note_gpu_reads(bits, pages, serial);
+        reads_exec = [](void* x, const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) {
+            static_cast<Exec*>(x)->note_gpu_reads(bits, pages, serial, first);
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };

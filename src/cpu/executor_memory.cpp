@@ -291,29 +291,37 @@ void Executor::protect_views_run(uint32_t first, uint32_t count, bool writable) 
     protect_views_run_raw(first, count, writable ? 1 : 0);
 }
 
-// f(n) for each page n < `pages` whose bit is set in `bits` (one per page,
-// LSB first), 64 at a time: the zero words cost one test.  Stops when f
-// returns false (then false).
-template <class F> static bool each_page_bit(const uint8_t* bits, uint32_t pages, F&& f) {
-    for (uint32_t w = 0; w < pages; w += 64) {
+// f(n) for each page n in [first, pages) whose bit is set in `bits` (one
+// per page, LSB first), 64 at a time: the zero words cost one test.  Stops
+// when f returns false (then false).
+template <class F> static bool each_page_bit(const uint8_t* bits, uint32_t first, uint32_t pages, F&& f) {
+    for (uint32_t w = first & ~63u; w < pages; w += 64) {
         uint64_t v = 0;
-        std::memcpy(&v, bits + w / 8, std::min<uint32_t>(8, (pages - w + 7) / 8));
-        if (pages - w < 64) v &= (uint64_t(1) << (pages - w)) - 1;
+        if (pages - w >= 64) {
+            std::memcpy(&v, bits + w / 8, 8);   // (a whole word: one load)
+        } else {
+            std::memcpy(&v, bits + w / 8, (pages - w + 7) / 8);
+            v &= (uint64_t(1) << (pages - w)) - 1;
+        }
+        if (w < first) v &= ~uint64_t(0) << (first - w);
         for (; v; v &= v - 1)
             if (!f(w + uint32_t(std::countr_zero(v)))) return false;
     }
     return true;
 }
 
-bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t serial) {
+bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) {
     if (!gpu_guard_wait || !serial || (serial == GPU_OWNED && !gpu_owned_writeback)) return false;
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    if (!each_page_bit(bits, pages, [&](uint32_t n) { return !is_code_page(n << 12); })) return false;
+    if (!each_page_bit(bits, first, pages, [&](uint32_t n) { return !is_code_page(n << 12); })) return false;
     uint32_t run_first = 0, run_count = 0;
     auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
-    each_page_bit(bits, pages, [&](uint32_t n) {
-        const uint64_t old = ram_gpu_guard_[n].exchange(serial, std::memory_order_acq_rel);
+    each_page_bit(bits, first, pages, [&](uint32_t n) {
+        // (Every writer of ram_gpu_guard_ holds ram_watch_mutex_: a load and a
+        // store do what an exchange does, without its locked write.)
+        const uint64_t old = ram_gpu_guard_[n].load(std::memory_order_acquire);
+        ram_gpu_guard_[n].store(serial, std::memory_order_release);
         if (old) return true;   // (no access already)
         gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
         gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
@@ -358,9 +366,9 @@ bool Executor::write_guarded(uint32_t pa, uint64_t serial, uint32_t value) {
     return true;
 }
 
-void Executor::note_gpu_reads(const uint8_t* bits, uint32_t pages, uint64_t serial) {
+void Executor::note_gpu_reads(const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) {
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
-    each_page_bit(bits, pages, [&](uint32_t n) {
+    each_page_bit(bits, first, pages, [&](uint32_t n) {
         ram_gpu_read_serial_[n].store(serial, std::memory_order_release);
         return true;
     });
@@ -596,7 +604,8 @@ void Executor::watch_ram_pages_locked(uint32_t first, uint32_t last, uint32_t& r
             ram_watched_[n].store(RAM_HOST_WANT, std::memory_order_release);
             continue;
         }
-        if (ram_watched_[n].exchange(RAM_WATCHED, std::memory_order_acq_rel) == RAM_WATCHED) continue;
+        // (Watched already: the load spares the exchange's locked write.)
+        if (state == RAM_WATCHED || ram_watched_[n].exchange(RAM_WATCHED, std::memory_order_acq_rel) == RAM_WATCHED) continue;
         if (is_code_page(n << 12) || watch_armed(n << 12)) continue;   // protected already
         // To protect: joins the run when adjacent, else the run is
         // protected first.  (A page set RAM_WATCHED above is not
