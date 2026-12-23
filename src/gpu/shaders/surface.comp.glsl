@@ -245,10 +245,12 @@ bool zeta_on_color(uint color, uint pitch, uint bpp) {
            gpu.data[CTL_BATCH_ZETA + 1u] == pitch && (gpu.data[CTL_BATCH_ZETA + 2u] == 1u ? 2u : 4u) == bpp;
 }
 
-// The targets after the store of pixel p (written: its colour was).
+// The targets after the store of pixel p (written: its colour was).  An
+// A8R8G8B8 pixel reads back as the target holds it (no drawn flag, all four
+// channels round-trip, nv2a_surface_word.glsl): only the overlap changes it.
 void store_read_back(bool overlap, bool written, uint addr, uint fmt, uint bpp, ivec2 p) {
     if (overlap) imageStore(zt, p, uvec4(bpp == 2u ? ram_read16(addr) : ram_read32(addr)));
-    if (overlap || written) color_read_back(addr, fmt, bpp, p);
+    if (overlap || (written && fmt != NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8)) color_read_back(addr, fmt, bpp, p);
 }
 
 // Load / store surface pixel (x, y).
