@@ -27,14 +27,18 @@ vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v
 // t = floor(q (3 2^37 - m q^2) / 2^32) is the first step's 2^13 y,
 // r = 2^49 - m t^2 (>= 0), and the second step's 2^24 y = t 2^11 +
 // floor(t r / 2^39).
+// The estimates q, a byte each: entry i = parity * 64 + the mantissa's top 6
+// fraction bits is byte i & 3 of word i >> 2 (the search above, tabulated).
+CONST_ARRAY(uint, HW_RSQ_EST, 32)
+    0x7D7E7F7Fu, 0x797A7B7Cu, 0x76777778u, 0x73747475u, 0x70717172u, 0x6D6E6F6Fu, 0x6B6C6C6Du, 0x69696A6Au,
+    0x67676868u, 0x65656666u, 0x63636464u, 0x61616262u, 0x5F606061u, 0x5E5E5E5Fu, 0x5C5D5D5Du, 0x5B5B5B5Cu,
+    0x5859595Au, 0x56565757u, 0x53545455u, 0x51525253u, 0x4F505051u, 0x4D4E4E4Fu, 0x4C4C4D4Du, 0x4A4A4B4Bu,
+    0x4949494Au, 0x47484848u, 0x46464647u, 0x45454546u, 0x43444444u, 0x42434343u, 0x41414242u, 0x40404141u
+CONST_ARRAY_END;
 uint hw_rsq_mant(uint m) {
     uint odd = m >> 24;
-    uint c = (129u + ((m >> (16u + odd)) & 0x7Eu)) << odd;
-    uint q = 64u;
-    for (uint b = 32u; b != 0u; b >>= 1) {
-        uint u = 2u * (q + b) - 1u;
-        if (u * u * c <= 0x800000u) q += b;
-    }
+    uint i = (odd << 6) | ((m >> (17u + odd)) & 0x3Fu);
+    uint q = (HW_RSQ_EST[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu;
     uint hi, lo, ph, pl;
     umulExtended(m, q * q, hi, lo);
     umulExtended(q, 0u - lo, ph, pl);
@@ -226,13 +230,6 @@ float ilu_logp_z(uint a) {
     else top = lo << uint(23 - m);
     return uintBitsToFloat((e < 0 ? 0x80000000u : 0u) | uint(m - 26 + 127) << 23u | (top & 0x7FFFFFu));
 }
-// EXP.z's 2^p (for LIT's power too): 2^floor(p) times the table's 2^frac.
-float ilu_exp2_z(float p) {
-    float fv = floor(p);
-    if (fv < -126.0f) return 0.0f;
-    if (fv > 127.0f) return uintBitsToFloat(0x7F800000u);
-    return uintBitsToFloat(uint(int(fv) + 127) << 23u | ilu_expp_frac(p - fv));
-}
 
 void write_masked(INOUT(vec4) dst, vec4 v, uint mask) {
     if ((mask & 8u) != 0u) dst.x = v.x;
@@ -266,24 +263,38 @@ void vsh_step(uvec4 w) {
     // DP3 / DPH / DP4 the product lanes' sum (DPH adds B.w itself).
     vec4 m = vec4(0.0f);
     vec4 P = vec4(0.0f);
-    if (mac == NV_VSH_MAC_MUL || (mac >= NV_VSH_MAC_MAD && mac <= NV_VSH_MAC_DST)) P = hw_mul(A, B);
+    if (mac == NV_VSH_MAC_MUL || (mac >= NV_VSH_MAC_MAD && mac <= NV_VSH_MAC_DST)) {
+        // Only the lanes the operation reads (DP3 / DPH: xyz, DST: y): a
+        // zero operand leaves hw_mul1() at once, with 0 whatever the other.
+        vec4 Ap = A;
+        if (mac == NV_VSH_MAC_DP3 || mac == NV_VSH_MAC_DPH) Ap.w = 0.0f;
+        else if (mac == NV_VSH_MAC_DST) Ap = vec4(0.0f, A.y, 0.0f, 0.0f);
+        P = hw_mul(Ap, B);
+    }
     if (mac == NV_VSH_MAC_ADD || mac == NV_VSH_MAC_MAD) m = hw_add(mac == NV_VSH_MAC_MAD ? P : A, C);
     if (mac >= NV_VSH_MAC_DP3 && mac <= NV_VSH_MAC_DP4)
         m = vec4(hw_sum(vec4(XYZ(P), mac == NV_VSH_MAC_DP4 ? P.w : mac == NV_VSH_MAC_DPH ? B.w : 0.0f)));
+    // MIN / MAX / SLT / SGE: one sign-magnitude comparison, both ways.
+    bvec4 lt = bvec4(false), gt = bvec4(false);
+    if (mac >= NV_VSH_MAC_MIN && mac <= NV_VSH_MAC_SGE) {
+        ivec4 kA = order_key(A), kB = order_key(B);
+        lt = lessThan(kA, kB);
+        gt = lessThan(kB, kA);
+    }
     switch (mac) {
     case NV_VSH_MAC_MOV: m = A; break;
     case NV_VSH_MAC_MUL: m = P; break;
     case NV_VSH_MAC_DST: m = vec4(1.0f, P.y, A.z, B.w); break;
     // MIN / MAX select an operand in the same sign-magnitude order
     // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
-    case NV_VSH_MAC_MIN: m = mix(A, B, lessThan(order_key(B), order_key(A))); break;
-    case NV_VSH_MAC_MAX: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break;
+    case NV_VSH_MAC_MIN: m = mix(A, B, gt); break;
+    case NV_VSH_MAC_MAX: m = mix(A, B, lt); break;
     // SLT / SGE compare the operands' bits in sign-magnitude order, a
     // total order: -0 < +0 < denormals, and a NaN equals the same NaN
     // (Vertex_shader_exceptional_* comparator rows: SGE(NaN, NaN) = 1,
     // SGE(-0, +0) = 0, SGE(+0, denormal) = 0).
-    case NV_VSH_MAC_SLT: m = vec4(lessThan(order_key(A), order_key(B))); break;
-    case NV_VSH_MAC_SGE: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;
+    case NV_VSH_MAC_SLT: m = vec4(lt); break;
+    case NV_VSH_MAC_SGE: m = vec4(1.0f) - vec4(lt); break;
     case NV_VSH_MAC_ARL:
         // A plain floor, no bias (Emusyne hardware research, raddad772:
         // arl, 192 of 192 words; arl_s1, the index of an S1 or UB
@@ -299,6 +310,13 @@ void vsh_step(uvec4 w) {
     }
     vec4 il = vec4(0.0f);
     float rc = 0.0f;   // (RCP / RCC: the one reciprocal unit)
+    // The ILU's two tables, one lookup each (below the switch): log2 for
+    // LOG.z and LIT's log2(y) (log_in), 2^frac for EXP.z and LIT's power
+    // (exp_e, exp_f); LIT takes both, the power w its multiplier.
+    bool log_z = false, exp_z = false;
+    uint log_in = 0u;
+    int exp_e = 0;
+    float exp_f = 0.0f, lit_w = 0.0f;
     if (ilu == NV_VSH_ILU_RCP || ilu == NV_VSH_ILU_RCC) rc = hw_rcp1(C.x);
     switch (ilu) {
     case NV_VSH_ILU_MOV: il = C; break;
@@ -363,10 +381,13 @@ void vsh_step(uvec4 w) {
                 fr = float(fu) * (1.0f / 8388608.0f);
                 ft = float(fu & 0x7FFFFFu) * (1.0f / 8388608.0f);
             }
-            float x = fl < -126 ? 0.0f : exp2(float(fl));
-            float z = fl < -126 ? 0.0f : fl > 127 ? uintBitsToFloat(0x7F800000u)
-                    : uintBitsToFloat(uint(fl + 127) << 23u | ilu_expp_frac(ft));
-            il = vec4(x, fr, z, 1.0f);
+            // x = 2^fl from its bits (exp2() is neither exact nor cheap on
+            // a GPU); z the same exponent with the table's fraction.
+            float x = uintBitsToFloat(uint(clamp(fl, -127, 128) + 127) << 23u);   // 0 below 2^-126, +inf above 2^127
+            il = vec4(x, fr, x, 1.0f);
+            exp_z = fl >= -126 && fl <= 127;
+            exp_e = fl;
+            exp_f = ft;
         }
         break;
     }
@@ -379,7 +400,9 @@ void vsh_step(uvec4 w) {
         else {
             float e = float(int(a >> 23) - 127);
             float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
-            il = vec4(e, m, ilu_logp_z(a), 1.0f);
+            il = vec4(e, m, 0.0f, 1.0f);
+            log_z = true;
+            log_in = a;
         }
         break;
     }
@@ -404,18 +427,32 @@ void vsh_step(uvec4 w) {
             // the Emusyne hardware research, raddad772: 252 of 252 results,
             // and nxdk_low_level_nv2a_tests' sqrt(2) power-clamp cases).
             float w = clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
-            w = abs(w) < 1.220703125e-4f ? 0.0f : floor(w * 8192.0f) * 1.220703125e-4f;
-            float p = ilu_logp_z(yb) * w;
-            s = p >= 128.0f ? inf : ilu_exp2_z(p);
+            lit_w = abs(w) < 1.220703125e-4f ? 0.0f : floor(w * 8192.0f) * 1.220703125e-4f;
+            log_z = true;
+            log_in = yb;
+            s = 0.0f;   // (below)
         }
         il = vec4(1.0f, d, s, 1.0f);
         break;
     }
     default: break;
     }
-    // RCP / RCC / RSQ results are canonical NaNs; EXP / LOG / LIT keep
-    // their operands' NaNs where the hardware does.
-    if (ilu >= NV_VSH_ILU_RCP && ilu <= NV_VSH_ILU_RSQ) il = canon_nan(il);
+    if (log_z) {
+        float lz = ilu_logp_z(log_in);
+        if (ilu == NV_VSH_ILU_LOG) il.z = lz;
+        else {
+            // LIT: 2^p, 2^floor(p) times the table's 2^frac.
+            float p = lz * lit_w, fv = floor(p);
+            il.z = p >= 128.0f || fv > 127.0f ? uintBitsToFloat(0x7F800000u) : 0.0f;
+            exp_z = p < 128.0f && fv >= -126.0f && fv <= 127.0f;
+            exp_e = int(fv);
+            exp_f = p - fv;
+        }
+    }
+    if (exp_z) il.z = uintBitsToFloat(uint(exp_e + 127) << 23u | ilu_expp_frac(exp_f));
+    // RCP / RCC / RSQ results are canonical NaNs (one scalar, replicated);
+    // EXP / LOG / LIT keep their operands' NaNs where the hardware does.
+    if (ilu >= NV_VSH_ILU_RCP && ilu <= NV_VSH_ILU_RSQ) il = vec4(canon_nan(il.x));
 
     uint mac_mask = NV_GET(w[3u], NV_VSH_W3_OUT_MAC_MASK), ilu_mask = NV_GET(w[3u], NV_VSH_W3_OUT_ILU_MASK);
     uint out_r = NV_GET(w[3u], NV_VSH_W3_OUT_R);
@@ -456,7 +493,7 @@ void vsh_step(uvec4 w) {
 void run_program(uint start) { PROF_COUNT(prog_runs++);
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = g_vsh_program + slot * 4u;
-        uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
+        uvec4 w = uvec4(0u, gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);   // (w[0] is unused)
         vsh_step(w);
         if (NV_GET(w[3u], NV_VSH_W3_FINAL) != 0u) break;   // final
     }
