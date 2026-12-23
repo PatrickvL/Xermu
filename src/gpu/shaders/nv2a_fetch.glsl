@@ -128,7 +128,20 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
 bool g_fetch_by_index = false;
 // The attributes fetch_vertex() fetches (bit per v register; those left out
 // keep their earlier values): a program draw's those its program reads.
-uint g_fetch_mask = 0xFFFFu;
+uint g_fetch_mask = NV2A_VA_ALL;
+// The inputs the fixed function reads (nv2a_xform.glsl), from the state it
+// runs under: the position, both colours and the four texture coordinates
+// always; the weights when skinning; the normal when lighting or generating
+// a texture coordinate (any_texgen: a SET_TEXGEN_* that is not off); the fog
+// coordinate when the fog generator takes it (fog_gen above ABS_PLANAR).
+// Bit 16 (XF_NO_TEXGEN): no texture coordinate is generated.
+CONST uint XF_NO_TEXGEN = 1u << NV097_VERTEX_ATTRIBUTES;
+uint fixed_function_reads(uint skin, bool lighting, bool any_texgen, uint fog_gen) {
+    return NV2A_VA_BIT(NV2A_VA_POSITION) | NV2A_VA_BIT(NV2A_VA_DIFFUSE) | NV2A_VA_BIT(NV2A_VA_SPECULAR) |
+           ((NV2A_VA_BIT(4u) - 1u) << NV2A_VA_TEXTURE0) |
+           (skin != 0u ? NV2A_VA_BIT(NV2A_VA_WEIGHT) : 0u) | (lighting || any_texgen ? NV2A_VA_BIT(NV2A_VA_NORMAL) : 0u) |
+           (fog_gen > 3u ? NV2A_VA_BIT(NV2A_VA_FOG) : 0u) | (any_texgen ? 0u : XF_NO_TEXGEN);
+}
 void fetch_vertex(uint draw, uint s) {
     uint kind = ds(draw, DS_DRAW_KIND);
     uint first = ds(draw, DS_FIRST);

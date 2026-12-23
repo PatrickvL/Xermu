@@ -606,6 +606,16 @@
 #define NV097_BACK_LIGHT_N(m, n)                     ((m) + NV097_BACK_LIGHT_STRIDE * (n))   // back light n's colours
 #define NV097_VERTEX_ATTRIBUTES                      16u
 #define NV097_ATTR(m, i)                             ((m) + 4u * (i))                     // method m of attribute i
+// The attributes (v registers) the fixed function takes its inputs from, and a mask's bit per attribute.
+#define NV2A_VA_POSITION                             0u
+#define NV2A_VA_WEIGHT                               1u
+#define NV2A_VA_NORMAL                               2u
+#define NV2A_VA_DIFFUSE                              3u
+#define NV2A_VA_SPECULAR                             4u
+#define NV2A_VA_FOG                                  5u
+#define NV2A_VA_TEXTURE0                             9u                                   // the first of four
+#define NV2A_VA_BIT(i)                               (1u << (i))
+#define NV2A_VA_ALL                                  ((1u << NV097_VERTEX_ATTRIBUTES) - 1u)
 
 
 // --- Vertex program instruction (4 words; word 0 unused), by word and bit --

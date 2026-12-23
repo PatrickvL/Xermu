@@ -325,14 +325,16 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
     // multiply by 1 / w where 0 times anything is 0 (eye (0, 0, 0, 0) gives
     // distance 0); RADIAL is r² · rsq(r²), 0 for an infinite r² (eye w 0)
     // (MVZeroW pages).
+    uint gen = vs_read(NV097_SET_FOG_GEN_MODE);
+    // Specular alpha is not clamped (hardware, Fog_eye_space_W SpecAlphaFF:
+    // every value reads as the same FOG_X coordinate).
+    if (gen == 0u) return specular.w;
+    if (gen > 3u) return fog_coord.x;
     vec4 ep = eye_position(position);
     float rw = 1.0f / ep.w;
     vec3 e = mix(XYZ(ep) * rw, vec3(0.0), equal(XYZ(ep), vec3(0.0)));
     vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
-    switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
-    // Specular alpha is not clamped (hardware, Fog_eye_space_W SpecAlphaFF:
-    // every value reads as the same FOG_X coordinate).
-    case 0u: return specular.w;
+    switch (gen) {
     case 1u: {
         float r2 = dot(e, e);
         return r2 == 0.0f || bits_isinf(r2) ? 0.0f : sqrt(r2);
@@ -362,9 +364,10 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
 #define XF_RUN_PROGRAM run_program
 #endif
 vec4 transform_vertex(uint draw, uint s) {
-    // An unlit program draw fetches only the inputs its program reads (a
-    // lit one's colours also read them: fixed-function lighting).
-    g_fetch_mask = xf_program(draw) && !xf_lighting() ? dext(draw, EXT_VREADS) : 0xFFFFu;
+    // A draw fetches only the inputs its program or the fixed function reads
+    // (a lit program's colours read them all: fixed-function lighting).
+    uint reads = dext(draw, EXT_VREADS);
+    g_fetch_mask = xf_program(draw) && xf_lighting() ? NV2A_VA_ALL : reads;
     fetch_vertex(draw, s);
 
     // A program starts with r0-r11 zero and the outputs (0, 0, 0, 1), r12
@@ -400,9 +403,15 @@ vec4 transform_vertex(uint draw, uint s) {
         // NV2A order out[j] = dot(v, M[j]).  Skinned, D3D loads the
         // composite with projection·viewport, applied to the blended eye
         // space position.
-        eye_space(v_regs[0], XYZ(v_regs[2]), v_regs[1]);
-        vec4 h;
+        // The eye space position and normal only where something reads
+        // them: skinning, lighting, a generated texture coordinate, the
+        // RADIAL / PLANAR fog generators, the point parameters.
         bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
+        bool no_texgen = (reads & XF_NO_TEXGEN) != 0u;
+        if (skinned || lighting || !no_texgen || vs_read(NV097_SET_FOG_GEN_MODE) - 1u < 3u ||
+            vs_read(NV097_SET_POINT_PARAMS_ENABLE) != 0u)
+            eye_space(v_regs[0], XYZ(v_regs[2]), v_regs[1]);
+        vec4 h;
         vec4 src = skinned ? g_eye_pos : v_regs[0];
         for (uint j = 0u; j < 4u; j++) {
             uint b = g_vstate_regs + NV097_SET_COMPOSITE_MATRIX_VS + j * 4u;
@@ -451,7 +460,8 @@ vec4 transform_vertex(uint draw, uint s) {
         }
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
         [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)   // texture coordinates
-            o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], XYZ(v_regs[2]));
+            o_regs[9u + t] = no_texgen && vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) == 0u ? v_regs[9u + t]
+                           : texture_coordinates(t, v_regs[9u + t], v_regs[0], XYZ(v_regs[2]));
     }
     // Lighting replaces the colour outputs, also of a vertex program: with
     // LIGHTING_ENABLE set, hardware's colours are lit ones, whatever the

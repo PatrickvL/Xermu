@@ -296,6 +296,87 @@ int main() {
                     vertices, differ);
         g_state[lit_dw] = 0u;
     }
+    // 4c. The fixed function's inputs (fixed_function_reads(), a fixed-function
+    //     draw's EXT_VREADS): over random fixed-function state (skinning,
+    //     lighting with up to eight lights, texgen, texture matrices, every fog
+    //     generator, point parameters, two-sided lighting) and random vertices,
+    //     fetching only the mask's attributes gives the outputs of fetching all
+    //     16 and always working out the eye space, bit for bit; the attributes
+    //     left out and an eye space not worked out hold a poison value.
+    {
+        Xform x = make();
+        const uint vs = x.vstate_base(0u);
+        uint rng = 0x2468ACEu, vertices = 0, differ = 0, narrowed = 0;
+        auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng >> 8; };
+        auto rf = [&] {   // (special values are rare: a NaN in a matrix would hide most differences)
+            const uint k = next() % 4000u;
+            if (k < 40u) return 0.0f;
+            if (k == 40u) return uintBitsToFloat(0x7F800000u);
+            if (k == 41u) return uintBitsToFloat(0x7FC00000u);
+            if (k == 42u) return uintBitsToFloat(0x00000001u);
+            return (float(next() % 20001u) - 10000.0f) / 512.0f;
+        };
+        const uint texgens[] = {0u, NV097_SET_TEXGEN_S_V_EYE_LINEAR, NV097_SET_TEXGEN_S_V_OBJECT_LINEAR, NV097_SET_TEXGEN_S_V_SPHERE_MAP,
+                                NV097_SET_TEXGEN_S_V_NORMAL_MAP, NV097_SET_TEXGEN_S_V_REFLECTION_MAP};
+        const uint fog_gens[] = {0u, 1u, 2u, 3u, 6u};
+        g_state[ext + Xform::EXT_TRANSFORM_MODE] = NV_FIELD(NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV);
+        for (uint n = 0; n < 20000u; n++) {
+            vec4 v[16];
+            for (vec4& a : v) a = vec4(rf(), rf(), rf(), rf());
+            attributes(0, v, 16);
+            for (uint i = NV097_SET_MATERIAL_EMISSION_VS; i < ATTR_VS; i++) setf(vs + i, rf());   // matrices, lights, materials, planes
+            const uint skin = next() % 3u == 0u ? next() % 7u : 0u;
+            const bool lighting = (next() & 1u) != 0u;
+            uint gen = 0u;
+            const bool generate = (next() & 1u) != 0u;   // (half the states generate no coordinate)
+            for (uint i = 0; i < 16u; i++) {
+                const uint g = generate && next() % 4u == 0u ? texgens[next() % 6u] : 0u;
+                g_state[vs + NV097_SET_TEXGEN_S_VS + i] = g;
+                gen |= g;
+            }
+            const uint fog_gen = fog_gens[next() % 5u];
+            g_state[vs + NV097_SET_SKIN_MODE_VS] = skin;
+            g_state[vs + NV097_SET_LIGHTING_ENABLE_VS] = lighting ? 1u : 0u;
+            g_state[vs + NV097_SET_FOG_GEN_MODE_VS] = fog_gen;
+            g_state[vs + NV097_SET_LIGHT_ENABLE_MASK_VS] = next() & next() & 0xFFFFu;
+            g_state[vs + NV097_SET_LIGHT_CONTROL_VS] = (next() & 1u) | (next() & 1u) << 16 | (next() & 1u) << 17;
+            g_state[vs + NV097_SET_COLOR_MATERIAL_VS] = next() & 0xFFFFu;
+            g_state[vs + NV097_SET_NORMALIZATION_ENABLE_VS] = next() & 1u;
+            g_state[vs + NV097_SET_SPECULAR_ENABLE_VS] = next() & 1u;
+            g_state[vs + NV097_SET_TEXGEN_VIEW_MODEL_VS] = next() & 1u;
+            g_state[vs + NV097_SET_POINT_PARAMS_ENABLE_VS] = next() & 1u;
+            g_state[vs + NV097_SET_POINT_SMOOTH_ENABLE_VS] = next() & 1u;
+            g_state[vs + NV097_SET_POINT_SIZE_VS] = next() & 0x1FFu;
+            for (uint t = 0; t < 4u; t++) g_state[vs + NV097_SET_TEXTURE_MATRIX_ENABLE_VS + t] = next() & 1u;
+            g_state[ext + Xform::EXT_TWO_SIDE_LIGHT] = next() & 1u;
+            const uint mask = x.fixed_function_reads(skin, lighting, gen != 0u, fog_gen);
+            if ((mask & 0xFFFFu) != 0xFFFFu) narrowed++;
+            struct Out { vec4 screen; float psize; vec4 o[16]; } out[2];
+            for (uint k = 0; k < 2u; k++) {
+                g_state[ext + Xform::EXT_VREADS] = k == 0u ? 0xFFFFu : mask;
+                Xform y = make();
+                for (vec4& r : y.v_regs) r = vec4(uintBitsToFloat(0x7FA5A5A5u));   // (poison: an attribute not fetched)
+                y.g_draw = 0u;
+                y.select_vstate(0u);
+                // The reference has the eye space of every vertex (so a wrongly
+                // skipped eye_space() shows); the other run starts from poison.
+                if (k == 0u) y.eye_space(v[0], XYZ(v[2]), v[1]);
+                else { y.g_eye_pos = vec4(uintBitsToFloat(0x7FA5A5A5u)); y.g_eye_normal = vec3(uintBitsToFloat(0x7FA5A5A5u)); }
+                out[k] = Out{};
+                out[k].screen = y.transform_vertex(0u, 0u);
+                out[k].psize = y.point_size(false);
+                y.specular_outputs(false);
+                for (uint i = 0; i < 16u; i++) out[k].o[i] = y.o_regs[i];
+            }
+            vertices++;
+            if (std::memcmp(&out[0], &out[1], sizeof out[0]) != 0) differ++;
+        }
+        if (differ || narrowed != vertices) { std::printf("FAIL fixed-function inputs: %u of %u vertices differ, %u narrowed\n", differ, vertices, narrowed); g_fail++; }
+        std::printf("fixed-function inputs: %u vertices with the mask's attributes as with all 16, %u differ\n", vertices, differ);
+        for (uint i = 0; i < ATTR_VS; i++) g_state[vs + i] = 0u;
+        g_state[ext + Xform::EXT_TWO_SIDE_LIGHT] = 0u;
+        g_state[ext + Xform::EXT_VREADS] = 0xFFFFu;
+    }
     // 5. The vertex fetch decodes, words read on the console (Emusyne hardware
     //    research, raddad772: fetch; the F size 7 floats are this test's).
     {

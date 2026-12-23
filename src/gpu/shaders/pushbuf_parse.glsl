@@ -603,6 +603,13 @@ bool program_writes_constants(uint start) {
 }
 
 bool carry_program() { return (pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE) & 3u) == 2u; }
+// The inputs a fixed-function draw reads under the current state.
+uint fixed_reads() {
+    uint gen = 0u;
+    for (uint i = 0u; i < 4u * NV097_TEXTURE_STAGES; i++) gen |= pg_read_n(NV097_SET_TEXGEN_S, i);
+    return fixed_function_reads(pg_read(NV097_SET_SKIN_MODE), pg_read(NV097_SET_LIGHTING_ENABLE) != 0u, gen != 0u,
+                                pg_read(NV097_SET_FOG_GEN_MODE_P));
+}
 
 // The carried outputs the current program leaves unwritten (its draws take
 // them from the value buffer), and those of them the state reads: oFog with
@@ -681,7 +688,18 @@ void carry_note_draw(uint draw_idx, uint stream_count) {
 void carry_resolve_vertex(uint draw, uint s, uint dst) {
     uint v = dext(draw, EXT_VSTATE);
     g_vstate_regs = vstate_base(v & 0xFFFFu);
+    if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) != 2u) {
+        // The fixed function: only its fog output, from the one attribute it takes.
+        bool spec = gpu.data[g_vstate_regs + NV097_SET_FOG_GEN_MODE_P_VS] == 0u;
+        g_fetch_mask = NV2A_VA_BIT(spec ? NV2A_VA_SPECULAR : NV2A_VA_FOG);
+        fetch_vertex(draw, s);
+        g_fetch_mask = NV2A_VA_ALL;
+        gpu.data[dst + 5u * 4u] = floatBitsToUint(spec ? clamp(v_regs[NV2A_VA_SPECULAR].w, 0.0f, 1.0f) : v_regs[NV2A_VA_FOG].x);
+        return;
+    }
+    g_fetch_mask = dext(draw, EXT_VREADS);   // (the inputs the program reads)
     fetch_vertex(draw, s);
+    g_fetch_mask = NV2A_VA_ALL;
     for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0f);
     for (uint o = 0u; o < 16u; o++) {
         uint b = dst + o * 4u;
@@ -689,18 +707,13 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
                          uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
     }
     a0 = 0;
-    if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u) {
-        g_vsh_const_base = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;
-        g_vsh_draw = true;
-        g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
-        g_work += 1024u;
-        run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
-        g_vsh_program = VS_PROGRAM_DW;
-        g_vsh_draw = false;
-    } else {
-        uint gen = gpu.data[g_vstate_regs + NV097_SET_FOG_GEN_MODE_P_VS];
-        o_regs[5].x = gen == 0u ? clamp(v_regs[4].w, 0.0f, 1.0f) : v_regs[5].x;
-    }
+    g_vsh_const_base = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;
+    g_vsh_draw = true;
+    g_vsh_program = vprog_base(dext(draw, EXT_VPROG));
+    g_work += 1024u;
+    run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+    g_vsh_program = VS_PROGRAM_DW;
+    g_vsh_draw = false;
     for (uint o = 0u; o < 16u; o++) {
         if ((CARRY_OUTPUTS & (1u << o)) == 0u) continue;
         for (uint c = 0u; c < 4u; c++) gpu.data[dst + o * 4u + c] = floatBitsToUint(o_regs[o][c]);
@@ -1261,7 +1274,7 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     // stored them) with the draw's own fields filled in, copied as it is.
     s_reg[REC_EXT_SLOT + EXT_VSTATE] = snapshot_vstate();
     s_reg[REC_EXT_SLOT + EXT_VPROG]  = carry_program() ? snapshot_vprog() : 0u;
-    s_reg[REC_EXT_SLOT + EXT_VREADS] = carry_program() ? program_io(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) >> 16 : 0xFFFFu;
+    s_reg[REC_EXT_SLOT + EXT_VREADS] = carry_program() ? program_io(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) >> 16 : fixed_reads();
     s_reg[DS_STREAM_COUNT] = stream_count;
     s_reg[DS_PRIMITIVE]    = prim;
     s_reg[DS_DRAW_KIND]    = kind;

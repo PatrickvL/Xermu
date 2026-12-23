@@ -94,4 +94,4 @@ CONST uint EXT_COST_PASSED    = 70;   // pixels past the alpha, depth and stenci
 // EXT_ZPASS_SEQ (Nv2aVkRenderer::zpass_ring).
 CONST uint EXT_ZPASS_SEQ      = 71;   // the draw's place in the report ring
 CONST uint EXT_ZPASS_PASSED   = 72;   // its samples past the depth and stencil tests
-CONST uint EXT_VREADS         = 73;   // program draws: the inputs the program reads (bit per v register)
+CONST uint EXT_VREADS         = 73;   // the inputs the draw's program or fixed function reads (bit per v register; fixed_function_reads())
