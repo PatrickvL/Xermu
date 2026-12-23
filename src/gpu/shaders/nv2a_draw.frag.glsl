@@ -103,7 +103,7 @@ layout(constant_id = 0) const uint SC_RASTER = 0u;
 const uint RK_TWO_SIDE = 0x2u;      // back colours (SET_TWO_SIDE_LIGHT_EN)
 const uint RK_LINE_SMOOTH = 0x4u;   // SET_LINE_SMOOTH_ENABLE
 const uint RK_POLY_SMOOTH = 0x8u;   // SET_POLY_SMOOTH_ENABLE, or multisample off on an AA surface
-const uint RK_SMOOTHING = 0x10u;    // SET_SMOOTHING_CONTROL != 0
+const uint RK_SMOOTHING = 0x10u;    // SET_SMOOTHING_CONTROL masks a sample or changes the alpha
 const uint RK_WINDOW_CLIP = 0x20u;  // the window clip can fail
 const uint RK_STIPPLE = 0x40u;      // SET_STIPPLE_CONTROL
 const uint RK_LOGIC_OP = 0x80u;     // SET_LOGIC_OP_ENABLE

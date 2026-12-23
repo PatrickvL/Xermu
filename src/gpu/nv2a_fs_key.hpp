@@ -116,7 +116,11 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     // enable off: the coverage test (nv2a_draw.vert.glsl v_psc).
     if (regs[NV097_SET_POLY_SMOOTH_ENABLE_VS] || (NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u &&
                                               (regs[NV097_SET_SMOOTHING_CONTROL_VS] & 0xFu) == 0u)) k |= 0x8u;
-    if (regs[NV097_SET_SMOOTHING_CONTROL_VS]) k |= 0x10u;
+    // SET_SMOOTHING_CONTROL acts on a fragment only with a sample write
+    // mask bit clear, alpha to coverage or alpha opaque (smoothing_control()).
+    const uint32_t smc = regs[NV097_SET_SMOOTHING_CONTROL_VS];
+    if (smc && (NV_GET(smc, NV097_SET_SMOOTHING_CONTROL_SAMPLE_MASKS) != NV_FIELD_MASK(NV097_SET_SMOOTHING_CONTROL_SAMPLE_MASKS) ||
+                NV_TEST(smc, NV097_SET_SMOOTHING_CONTROL_ALPHA_TO_COVERAGE) || NV_TEST(smc, NV097_SET_SMOOTHING_CONTROL_ALPHA_OPAQUE))) k |= 0x10u;
     // The window clip passes every pixel when its type is inclusive and a
     // rectangle spans all 12 bits of both axes, or every pixel the scissor
     // lets through ([sx0, sx1] x [sy0, sy1], in the clip's units: a pixel
