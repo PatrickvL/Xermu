@@ -16,17 +16,28 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   pictures. The cycle table is not calibrated against hardware.
 - Counting loops and timer-polling loops are skipped only when the result
   is provably the same (`test_counter_loop`, `test_poll_loop`).
+- abaire's nxdk_low_level_cpu_tests: 15 of 15 (x87 3, MMX 5, SSE 4,
+  TestFloat 3), 2026-12-23.
+- RDMSR and WRMSR of an MSR the Pentium III lacks raise #GP(0); the P6 MSRs
+  not modelled read 0.
+- Linux kselftests under Xbox Linux 5.8: 57 of 65 (2026-12-23). rtcpie
+  fails because Xbox Linux forces the PIT clocksource: without
+  high-resolution timers the RTC's emulated periodic interrupt follows
+  10 ms ticks, about 70 ms where 16 Hz allows 68.75 ms; with
+  `clocksource=tsc` the timers group passes 7 of 7.
 
 ## Kernels
 
 - Kernel test suite minimum pass counts enforced by ctest: HLE 85 of 87 and
   331 of 378 (expanded suite); oxkrnl 84 of 87 and 332 of 378
   ([kernels.md](kernels.md#measured-against-the-kernel-test-suite)).
-- Expanded suite measured on 2026-12-15 (main 1df399f to 5e8dde5, no retail
-  key): HLE and oxkrnl both pass 332 of 378, 1 fails, 2 skip for the missing
-  key and 43 are skipped by the suite itself. HLE measured 332, ctest minimum
-  331 (IoQueueThreadIrp, test 077, now passes). The failure on both is 319
-  RtlWalkFrameChain: 11 frames where 8 are expected.
+- Expanded suite measured on 2026-12-23 (main d8cb15e7; the suite's
+  expand-kernel-api-tests build of 2026-12-18, 378 tests): HLE and oxkrnl
+  both pass 338 of the 339 it counts; the other 39 skip themselves
+  (dangerous, unobservable or devkit-only). The remaining one,
+  XcVerifyPKCS1Signature, needs the retail public key: with a debug key it
+  fails (its signature decodes only with the retail key), with the retail
+  key from a user's BIOS it passes on both kernels (339 of 339).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-01: Halo reaches its
   first level, Blowout its mission select (dc8ba82, [oxkrnl.md](oxkrnl.md#games-under-the-kernel)).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-14 (120 guest
@@ -58,20 +69,21 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   full since: Volume_texture, TextureWrapMode, Surface_format, Stipple_tests,
   Fog_eye_space_W, Attrib_setter, Antialiasing_tests; W_param 19 → 7
   differing, W_buffering 63 → 53, Texture_anisotropy 3 → 2.
-- nxdk_low_level_nv2a_tests on 2026-12-15: 70 of 78 pass, with the CPU and
-  with the GPU push buffer parser (m2mf 19/19, pfifo 5/5, pgraph_ctx_switch
-  1/1, ptimer_alarm 14/16, vsh 31/37). PTIMER: the alarm flag does not latch
-  in INTR_0, and writing 0 clears the pending bit. Vertex shader: RCP, RCC
-  and RSQ are 1 ulp high, and three more tests fail as knock-on effects. The
-  investigatory clock, pfifo_cache1 and xemu_guest_info builds are not
-  counted.
+- nxdk_low_level_nv2a_tests on 2026-12-23 (main d8cb15e7, suite main
+  973a4cd): 86 of 86 pass, with the CPU and with the GPU push buffer parser
+  (m2mf 19/19, pfifo 8/8, pfifo_kick_latency 1/1,
+  pfifo_pusher_subroutines 3/3, pgraph_ctx_switch 1/1, pgraph_flip_stall
+  1/1, ptimer_alarm 16/16, vsh 37/37). The investigatory clock,
+  pfifo_cache1 and xemu_guest_info builds write no results and are not
+  counted: clock and xemu_guest_info run until a controller button is
+  pressed; pfifo_cache1 runs to its end.
 - Golden-image results per fix: see [nv2a-renderer.md](nv2a-renderer.md#checking-accuracy).
 
 ## APU
 
 - The DSP56300 interpreter, compared with register and memory results
-  captured on MCPX silicon, differs in 35 of 562 cases (d57cd45); the rest
-  are core-fault cases. Cycle counts follow the DSP56300 manual's Table A-1.
+  captured on MCPX silicon, matches 527 of 562 cases (d8cb15e7,
+  2026-12-23; first d57cd45); the 35 others are known core-fault cases. Cycle counts follow the DSP56300 manual's Table A-1.
 - Host 5.1 output measured headless in Ultra Bust-A-Move, Halo and Galleon (a83ea83);
   not yet tried on a real 5.1 device. More in [apu.md](apu.md).
 

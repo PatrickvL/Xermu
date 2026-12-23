@@ -11,8 +11,11 @@ accurate, not complete, and many titles still run below real-time speed.
 | Test (results from real hardware) | Xermu | Measured |
 |---|---|---|
 | [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) golden images, 131 suites | 4,154 of 4,198 pages match (98.95 %), differences only at raster edges; both push-buffer parsers give identical images | 2026-12-23, commit 82a44dd1 |
-| [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite), expanded | 332 of 378, under the HLE kernel and oxkrnl alike | 2026-12-15 |
-| [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests) | 70 of 78 | 2026-12-15 |
+| [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite), expanded | 338 of the 339 tests it counts, under the HLE kernel and oxkrnl alike, and 339 of 339 with the retail public key from a BIOS the user supplies (XcVerifyPKCS1Signature needs it); 39 of its 378 tests skip themselves | 2026-12-23, commit d8cb15e7 |
+| [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests) | 86 of 86, with both push-buffer parsers | 2026-12-23, commit d8cb15e7 |
+| DSP56300 test programs with results captured on MCPX silicon ([dsp56300](https://github.com/xemu-project/dsp56300) goldens) | 527 of 562 cases match; the other 35 are known core-fault cases | 2026-12-23, commit d8cb15e7 |
+| [nxdk_low_level_cpu_tests](https://github.com/abaire/nxdk_low_level_cpu_tests) (x87, MMX, SSE, TestFloat) | 15 of 15 | 2026-12-23 |
+| Linux kselftests under Xbox Linux 5.8 | 57 of 65; rtcpie fails because Xbox Linux forces the PIT clocksource (no high-resolution timers), and passes with `clocksource=tsc` | 2026-12-23 |
 | Titles reaching gameplay in test runs | more than thirty ([list](doc/guide/compatibility.md)) | 2026-12 |
 
 ## Why another Xbox emulator?
