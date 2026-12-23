@@ -49,6 +49,7 @@ namespace systems::inline microsoft::xbox {
 inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned, bool = false) { return 0; }
 inline bool nv2a_tex_lean_ok(uint32_t) { return false; }
 inline bool nv2a_tex_host_class(const uint32_t*, const uint32_t*, unsigned) { return false; }
+inline bool nv2a_tex_samples(const uint32_t*, const uint32_t*, unsigned) { return true; }
 #endif
 
 struct Nv2aFsKey {

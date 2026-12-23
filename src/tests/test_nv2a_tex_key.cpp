@@ -170,6 +170,13 @@ void model() {
         // texture_stages(): the modes that sample their stage's texture.
         const bool samples = en && (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 7 || mode == 9 ||
                                     (mode >= 11 && mode <= 16) || mode == 18);
+        // (The texture cache prepares a stage's texture by the same rule.)
+        {
+            uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
+            ds[DS_TEX_CONTROL0 + 2] = en ? EN : 0u;
+            ext[EXT_SHADER_STAGES] = mode << 10;
+            if (systems::xbox::nv2a_tex_samples(ds, ext, 2) != samples) fail("nv2a_tex_samples differs");
+        }
         // The lean pipeline's stages: none of the paths behind the flags it
         // forces off (TK_HAS_MODE_GENERIC, TK_HAS_FILT_GENERIC, TK_HAS_DEPTH,
         // TK_HAS_WIDE16).

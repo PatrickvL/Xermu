@@ -70,6 +70,14 @@ CONST uint TK_CONV         = 0x4000u;
 CONST uint TK_CONV_GAUSS   = 0x8000u;
 CONST uint TK_NPOT         = 0x10000u;
 
+// Whether a stage in SET_SHADER_STAGE_PROGRAM mode `mode` with CONTROL0 `c0`
+// samples its texture (texture_stages()): an enabled texture in mode 1-3,
+// 6, 7, 9, 11-16 or 18.  Any other stage reads no texel.
+bool nv_tex_samples(uint mode, uint c0) {
+    return (c0 & 0x40000000u) != 0u && (mode == 1u || mode == 2u || mode == 3u || mode == 6u || mode == 7u ||
+                                        mode == 9u || (mode >= 11u && mode <= 16u) || mode == 18u);
+}
+
 // The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
 // its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
 // texture_stages() and sample_stage() can take for that state (a class
@@ -79,9 +87,7 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     uint cf = (fmt >> 8) & 0xFFu;
     bool cube = (fmt & 4u) != 0u;
     uint dims = (fmt >> 4) & 0xFu;
-    // The modes that sample their stage's texture (texture_stages()).
-    bool samples = en && (mode == 1u || mode == 2u || mode == 3u || mode == 6u || mode == 7u ||
-                          mode == 9u || (mode >= 11u && mode <= 16u) || mode == 18u);
+    bool samples = nv_tex_samples(mode, c0);
     uint m;
     if (mode == 0u) m = TK_MODE_NONE;
     else if (!en && mode <= 3u) m = TK_MODE_DISABLED;

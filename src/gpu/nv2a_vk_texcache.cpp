@@ -1313,7 +1313,7 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
         for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
-            if (!NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) continue;
+            if (!NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE) || !nv2a_tex_samples(ds, ext, t)) continue;
             const uint32_t off = ds[DS_TEX_OFFSET + t], fmt = ds[DS_TEX_FORMAT + t], rect = ds[DS_TEX_IMAGE_RECT + t];
             if (last_valid[t] && off == last_off[t] && fmt == last_fmt[t] && rect == last_rect[t]) continue;
             last_valid[t] = true; last_off[t] = off; last_fmt[t] = fmt; last_rect[t] = rect;
@@ -1417,7 +1417,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
         uint32_t mask = 0;
         for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
             uint32_t slot = NONE, host = NONE;
-            if (NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE)) {
+            // (A stage that samples nothing, as mode NONE with a texture
+            // left enabled, needs none: no decode, no image, no watch.)
+            if (NV_TEST(ds[DS_TEX_CONTROL0 + t], NV097_SET_TEXTURE_CONTROL0_ENABLE) && nv2a_tex_samples(ds, ext, t)) {
                 const uint32_t fmt = ds[DS_TEX_FORMAT + t];
                 const uint32_t cf = (fmt >> 8) & 0xFF;
                 const bool lin = fmt_linear(cf);

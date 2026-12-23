@@ -15,6 +15,10 @@ namespace systems::inline microsoft::xbox {
 // allows the device's sampler (nv_tex_host_ok()).
 uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned stage, bool host_image = false);
 
+// Whether stage `stage` of a draw samples its texture (nv_tex_samples()): a
+// stage that does not reads no texel, whatever texture it has enabled.
+bool nv2a_tex_samples(const uint32_t* ds, const uint32_t* ext, unsigned stage);
+
 // Whether stage `stage` of a draw samples a host image when its texture has
 // one (class bit 9, nv_tex_host_ok()).
 bool nv2a_tex_host_class(const uint32_t* ds, const uint32_t* ext, unsigned stage);

@@ -28,6 +28,11 @@ uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned st
     return w;
 }
 
+bool nv2a_tex_samples(const uint32_t* ds, const uint32_t* ext, unsigned stage) {
+    TexKey k;
+    return k.nv_tex_samples((ext[EXT_SHADER_STAGES] >> (stage * 5u)) & 0x1Fu, ds[DS_TEX_CONTROL0 + stage]);
+}
+
 bool nv2a_tex_host_class(const uint32_t* ds, const uint32_t* ext, unsigned stage) {
     return (nv2a_tex_stage_key(ds, ext, stage, true) & TexKey::TK_HOST_IMAGE) != 0u;
 }
