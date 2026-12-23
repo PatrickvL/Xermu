@@ -4507,7 +4507,7 @@ bool Nv2aVkRenderer::scanout_overlaps(uint32_t k) {
     return (!display_blank && hits(c->pcrtc_start, fb_bytes)) || (ov_bytes && hits(c->overlay[1], ov_bytes));
 }
 
-void Nv2aVkRenderer::latch_display() {
+void Nv2aVkRenderer::latch_display(bool copy_ram) {
     if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
     host_perf.add_frame();
     s0_frames.add();
@@ -4528,16 +4528,10 @@ void Nv2aVkRenderer::latch_display() {
     display_slot = (display_slot + 1) % DISPLAY_SLOTS;
     const uint32_t base = uint32_t(display_slot * display_slot_bytes);
     uint8_t* slot = display_ptr + base;
-    auto copy = [&](uint8_t* dst, uint32_t addr, uint32_t n) {
-        addr &= ram_bytes - 1;
-        const uint32_t first = std::min(n, ram_bytes - addr);
-        std::memcpy(dst, guest_ram + addr, first);
-        if (first < n) std::memcpy(dst + first, guest_ram, n - first);
-    };
     const uint32_t fb_at = base + DISPLAY_HEADER_BYTES, ov_at = fb_at + fb_bytes;
     if (display_blank) std::memset(display_ptr + fb_at, 0, fb_bytes);
-    else copy(display_ptr + fb_at, c->pcrtc_start, fb_bytes);
-    if (ov_bytes) copy(display_ptr + ov_at, ov[1], ov_bytes);
+    latch_copies[0] = {fb_at, c->pcrtc_start, display_blank ? 0 : fb_bytes};
+    latch_copies[1] = {ov_at, ov[1], ov_bytes};
     // The header (DISPLAY_HDR_* in scanout.frag.glsl): the overlay's
     // address and the framebuffer's are offsets in the display buffer.
     uint32_t h[19 + 256 + 1];
@@ -4557,6 +4551,19 @@ void Nv2aVkRenderer::latch_display() {
     latched_width = width;
     latched_height = height;
     display_latched = true;
+    if (copy_ram) copy_latched_ram();
+}
+
+void Nv2aVkRenderer::copy_latched_ram() {
+    for (LatchCopy& l : latch_copies) {
+        if (!l.bytes) continue;
+        uint8_t* const dst = display_ptr + l.dst;
+        const uint32_t addr = l.src & (ram_bytes - 1);
+        const uint32_t first = std::min(l.bytes, ram_bytes - addr);
+        std::memcpy(dst, guest_ram + addr, first);
+        if (first < l.bytes) std::memcpy(dst + first, guest_ram, l.bytes - first);
+        l.bytes = 0;
+    }
 }
 
 void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {

@@ -495,6 +495,8 @@ struct Nv2aVkRenderer {
     // in scanout.frag.glsl) and copies of the framebuffer and the overlay
     // image.  Host visible; the scanout's binding 1 (display_set).
     static constexpr uint32_t DISPLAY_SLOTS        = 3;
+    struct LatchCopy { uint32_t dst = 0, src = 0, bytes = 0; };   // display slot offset <- guest RAM
+    LatchCopy        latch_copies[2];                  // the latch's framebuffer and overlay (copy_latched_ram)
     static constexpr uint32_t DISPLAY_HEADER_BYTES = 2048;
     VkBuffer         display_buffer = VK_NULL_HANDLE;
     VkDeviceMemory   display_memory = VK_NULL_HANDLE;
@@ -1250,8 +1252,12 @@ struct Nv2aVkRenderer {
     // begun the next frame in the buffer it read (a frame with geometry
     // missing, or an older one).  Call with the pusher idle (the frontend
     // holds its queue lock), at most once per frame in flight: a slot is
-    // reused DISPLAY_SLOTS latches later.
-    void latch_display();
+    // reused DISPLAY_SLOTS latches later.  `copy_ram` false: the RAM is
+    // copied by copy_latched_ram(), which the frontend calls after it lets
+    // go of the renderer lock (a guarded page there waits for the render
+    // thread, which takes that lock), before it records the scanout.
+    void latch_display(bool copy_ram = true);
+    void copy_latched_ram();
 
     // Record the scanout into `cmd`, inside the present pass given to
     // init(): the latched framebuffer (latch_display) → the rectangle of

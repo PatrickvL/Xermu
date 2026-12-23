@@ -1440,8 +1440,8 @@ struct PusherSync {
     bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
     void (*kick_gap_exec)(void* exec, bool on) = nullptr;                      // (Executor::kick_watch_gap)
     // The RAM update_display latches (the scanout's framebuffer, the
-    // overlay's input), made readable before the frontend takes the
-    // renderer lock for it: guarded pages wait here (RendererLock).
+    // overlay's input), made readable before a capture latches it: guarded
+    // pages wait here.
     void prepare_display() const;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
     void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
@@ -1698,12 +1698,13 @@ inline Nv2aVkRenderer::Overlay overlay_state(const Nv2aState& nv) {
 
 // The display state of now, latched for the next scanout
 // (Nv2aVkRenderer::latch_display): with the pusher idle, once per frame.
-inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
+// `copy_ram` false: the caller copies the RAM later (copy_latched_ram).
+inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv, bool copy_ram = true) {
     DisplayMode m = display_mode(nv);
     r.set_display(m.start, m.width, m.height, m.pitch, m.format, m.line_shift, m.blank);
     r.set_overlay(overlay_state(nv));
     r.set_gamma(nv.dac_palette, nv.dac_palette_written);
-    r.latch_display();   // the picture of now, whatever the pusher does next
+    r.latch_display(copy_ram);   // the picture of now, whatever the pusher does next
 }
 
 inline void PusherSync::prepare_display() const {

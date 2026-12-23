@@ -1097,14 +1097,19 @@ int main(int argc, char** argv) {
             // (A guest kernel idling in a long slice does not wait for it:
             // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
-            app.pusher_sync.prepare_display();
-            systems::xbox::RendererLock g(&app.gpu_lock);
-            if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
-                app.sys.hw->nv2a.s0.runs_by_cause[systems::xbox::Nv2aS0Stats::UI_FRAME].add();
-                systems::xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+            {
+                systems::xbox::RendererLock g(&app.gpu_lock);
+                if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
+                    app.sys.hw->nv2a.s0.runs_by_cause[systems::xbox::Nv2aS0Stats::UI_FRAME].add();
+                    systems::xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+                }
+                systems::xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a, /*copy_ram=*/false);
+                app.nv2a_renderer.sync_ram_to_gpu();
             }
-            systems::xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
-            app.nv2a_renderer.sync_ram_to_gpu();
+            // The latched framebuffer and overlay out of guest RAM, without
+            // the lock: a page the GPU will write waits for the render
+            // thread's jobs there, and they take the lock.
+            app.nv2a_renderer.copy_latched_ram();
         }
 
         VkClearValue clear = {{{0.1f, 0.1f, 0.12f, 1.0f}}};
