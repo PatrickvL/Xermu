@@ -329,6 +329,35 @@ bool Executor::guard_gpu_writes(const uint8_t* bits, uint32_t pages, uint64_t se
     return true;
 }
 
+int Executor::guard_gpu_page(uint32_t pa, uint64_t serial, uint64_t mine) {
+    const uint32_t n = pa >> 12;
+    if (!gpu_guard_wait || !phys_open || !serial || n >= std::min<uint32_t>(RAM_PAGES, ram_size >> 12)) return 0;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    const uint64_t old = ram_gpu_guard_[n].load(std::memory_order_acquire);
+    // (A watched page: the write through phys_open would pass its watch.)
+    if ((old && old != mine) || is_code_page(n << 12) || ram_watched_[n].load(std::memory_order_acquire) ||
+        watch_armed(n << 12) || gpu_read_watched(n << 12))
+        return 0;
+    if (old >= serial) return 1;
+    ram_gpu_guard_[n].store(serial, std::memory_order_release);
+    if (old) return 1;
+    gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
+    gpu_guards_.fetch_add(1, std::memory_order_acq_rel);
+    gpu_guard_pages_set.fetch_add(1, std::memory_order_relaxed);
+    vwin_unmap_page_locked(n);
+    protect_views_run_raw(n, 1, 2);
+    return 2;
+}
+
+bool Executor::write_guarded(uint32_t pa, uint64_t serial, uint32_t value) {
+    const uint32_t n = pa >> 12;
+    if (!phys_open || !serial || n >= RAM_PAGES || (pa & 0xFFFu) > 0xFFCu) return false;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);   // (no lift meanwhile)
+    if (ram_gpu_guard_[n].load(std::memory_order_acquire) != serial) return false;
+    std::memcpy(phys_open + pa, &value, 4);
+    return true;
+}
+
 void Executor::note_gpu_reads(const uint8_t* bits, uint32_t pages, uint64_t serial) {
     pages = std::min<uint32_t>(pages, std::min<uint32_t>(RAM_PAGES, ram_size >> 12));
     each_page_bit(bits, pages, [&](uint32_t n) {

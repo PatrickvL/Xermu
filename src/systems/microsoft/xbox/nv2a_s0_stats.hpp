@@ -124,13 +124,18 @@ struct Nv2aS0Stats {
         RT_GPU,       // GPU work a render left running (deferred render end): a store, barrier or RDI write
         RT_GUARD,     // the same: an access (any thread) to a page that work writes (Executor::guard_gpu_writes)
         RT_REPORT,    // a commit: the GPU work of the report list draws its reports count (nv2a_zpass_resolve)
+        RT_REPORT_PAGE,   // an access (any thread) to a report's page that waited for that work and wrote the count
         RT_N
     };
     static const char* rt_wait_name(uint32_t c) {
-        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report"};
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page"};
         return c < RT_N ? n[c] : "?";
     }
     S0Counter rt_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
+    // Reports whose count was left to their page's first access (the page
+    // guarded until then), and the times a page got that guard anew (each
+    // one after an access lifted the last).
+    S0Counter rt_reports_lazy, rt_report_guards;
 
     // The push buffer store watch (XERMU_PB_STORE_STATS=1).  The pusher's
     // state after its last run: the address of the oldest CACHE1 entry not
@@ -176,6 +181,7 @@ struct Nv2aS0Snapshot {
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
     uint64_t rt_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
+    uint64_t rt_reports_lazy = 0, rt_report_guards = 0;
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
     uint64_t batch_end[NB_N] = {}, batch_end_raster[NB_N] = {};
@@ -332,6 +338,11 @@ struct Nv2aS0Snapshot {
                 if (!rt_waits[k]) continue;
                 snprintf(buf, sizeof buf, " %s %llu (%.2f, %.1f ms)", Nv2aS0Stats::rt_wait_name(k),
                          (unsigned long long)rt_waits[k], double(rt_waits[k]) / fl, double(rt_wait_ns[k]) * 1e-6);
+                s += buf;
+            }
+            if (rt_reports_lazy) {
+                snprintf(buf, sizeof buf, "; reports left to their page's first access %llu, page guards set %llu",
+                         (unsigned long long)rt_reports_lazy, (unsigned long long)rt_report_guards);
                 s += buf;
             }
             line(s);

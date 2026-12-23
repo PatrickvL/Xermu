@@ -384,6 +384,7 @@ bool Executor::init(MmioMap* mmio) {
         }
     }
     if (!ram) return false;
+    if (fastmem_window.base) phys_open = static_cast<uint8_t*>(platform::map_backing(fastmem_window));
     memset(phys, 0, ram_size); // zero-fill (matches Xbox kernel boot); the window may have gaps (paged remap)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
     page_dropped_code_.assign(ram_size / GUEST_PAGE_SIZE, {});
@@ -496,6 +497,8 @@ void Executor::destroy() {
     cc.destroy();
     if (phys && phys != ram) platform::unmap_backing(phys, ram_size);
     phys = nullptr;
+    platform::unmap_backing(phys_open, ram_size);
+    phys_open = nullptr;
     if (vwin_.base) platform::free_window(vwin_);
     vwin_page_.clear();
     vwin_alias_.clear();

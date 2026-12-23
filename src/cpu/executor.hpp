@@ -245,6 +245,10 @@ struct Executor {
     // devices (DMA) and anything else that works with physical addresses.
     // The same as ram unless an identity remap is set in fastmem mode.
     uint8_t*       phys = nullptr;
+    // Guest physical RAM through a view no watch or guard ever protects
+    // (fastmem mode only): for the host's write into a page it guards
+    // itself (guard_gpu_page), which must not meet that guard.
+    uint8_t*       phys_open = nullptr;
     platform::AliasedWindow fastmem_window;  // 4 GB fastmem window (RAM + aliases)
 
     bool in_ram(uint32_t pa, uint32_t size) const { return ::in_ram(ctx, pa, size); }
@@ -1134,6 +1138,16 @@ struct Executor {
     // hook, a code page among them.  Paged fastmem unmaps the pages' VPNs,
     // and vwin_fault_in maps none while guarded.
     bool guard_gpu_writes(const uint8_t* page_bits, uint32_t pages, uint64_t serial);
+    // One page, for a value the host writes into it once GPU work `serial`
+    // is done (a report's count: Nv2aLagModelT::make_fences): the page's
+    // guard, none or the caller's last one (`mine`), is raised to `serial`;
+    // the value goes in through phys_open.  0: refused (no wait hook or open
+    // view; a code page, a page with a watch or another guard), the write
+    // must take the page's faults as any host write; 2: the page had no guard.
+    int guard_gpu_page(uint32_t pa, uint64_t serial, uint64_t mine);
+    // A dword the host writes into such a page while its guard is still
+    // `serial`, through phys_open; false: it is not (nothing written).
+    bool write_guarded(uint32_t pa, uint64_t serial, uint32_t value);
     bool gpu_write_guarded(uint32_t pa) const {
         const uint32_t n = pa >> 12;
         return n < MAX_GUEST_RAM_SIZE / 4096 && ram_gpu_guard_[n].load(std::memory_order_acquire) != 0;

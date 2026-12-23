@@ -388,6 +388,7 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.lag_ticks_sum = s.lag_ticks_sum.get();
     o.rt_jobs = s.rt_jobs.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
+    o.rt_reports_lazy = s.rt_reports_lazy.get(); o.rt_report_guards = s.rt_report_guards.get();
     o.write_flushes = nv.write_flushes;
     o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
     o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
@@ -547,6 +548,12 @@ struct Nv2aLagModelT {
     // The kick watch may miss pending reads (Executor::kick_watch_gap; set
     // with guard_pending).
     void (*kick_gap)(void* exec, bool on) = nullptr;
+    // Guards a report's page until GPU work `serial` is done
+    // (Executor::guard_gpu_page; set with guard_pending).
+    int (*guard_report)(void* exec, uint32_t pa, uint64_t serial, uint64_t mine) = nullptr;
+    uint8_t* (*report_ram)(void* exec) = nullptr;   // (Executor::phys_open)
+    // A fence write into a page still under that guard (Executor::write_guarded).
+    bool (*report_page_write)(void* exec, uint32_t pa, uint64_t serial, uint32_t value) = nullptr;
 
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
@@ -779,16 +786,26 @@ struct Nv2aLagModelT {
             wb_cv.wait(g, [&] { return wb_done >= t; });
         }
     }
-    // Executor::gpu_owned_writeback (any thread, the fault handler).
-    static void owned_writeback(void* u, uint32_t) { static_cast<Nv2aLagModelT*>(u)->write_back_owned(); }
-    // Any thread (the fault handler): GPU serial `serial` is done.
+    // Executor::gpu_owned_writeback (any thread, the fault handler).  (An
+    // owned page took a report's guard over: its count first.)
+    static void owned_writeback(void* u, uint32_t) {
+        auto* m = static_cast<Nv2aLagModelT*>(u);
+        m->flush_reports(true);
+        m->write_back_owned();
+    }
+    // Any thread (the fault handler): GPU serial `serial` is done, and the
+    // report counts that work gives are in RAM (every lift of a guard
+    // passes here first).
     static void guard_wait(void* u, uint64_t serial) {
         auto* m = static_cast<Nv2aLagModelT*>(u);
-        if (m->r->gpu_done_mt.load(std::memory_order_acquire) >= serial) return;
+        const bool wait = m->r->gpu_done_mt.load(std::memory_order_acquire) < serial;
         const auto t0 = std::chrono::steady_clock::now();
-        m->r->wait_gpu_mt(serial);
-        m->nv->s0.rt_waits[Nv2aS0Stats::RT_GUARD].v.fetch_add(1, std::memory_order_relaxed);
-        m->nv->s0.rt_wait_ns[Nv2aS0Stats::RT_GUARD].v.fetch_add(
+        if (wait) m->r->wait_gpu_mt(serial);
+        const bool reports = m->flush_reports(false);
+        if (!wait) return;
+        const auto cause = reports ? Nv2aS0Stats::RT_REPORT_PAGE : Nv2aS0Stats::RT_GUARD;
+        m->nv->s0.rt_waits[cause].v.fetch_add(1, std::memory_order_relaxed);
+        m->nv->s0.rt_wait_ns[cause].v.fetch_add(
             uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()),
             std::memory_order_relaxed);
     }
@@ -1265,21 +1282,89 @@ struct Nv2aLagModelT {
     // Run `pe`'s fence writes up to the modelled time `ns` (all: ~0).
     // (Report list entries: their counts once their draws' GPU work is done,
     // in commit order: zpass_acc is the count since the last clear.)
+    //
+    // A report whose draws' GPU work is still running does not wait for it:
+    // the entry is kept (lazy_reports, the entries after it too: their
+    // values build on it) and its page gets a GPU write guard with that
+    // work's serial, so the first access to the page, by any thread, waits
+    // for the work and finds the count written (guard_wait).  Where the page
+    // takes no guard, the commit waits as before.
     void make_fences(Pending& pe, uint64_t ns) {
         for (; pe.fences_done < pe.fences.size() && pe.fences[pe.fences_done].ns <= ns; ++pe.fences_done) {
             Nv2aFenceWrite& f = pe.fences[pe.fences_done];
-            if constexpr (requires { r->zpass_sum(0u, 0u); })
-                if (!nv2a_zpass_resolve(f, zpass_acc, [&](uint32_t q0, uint32_t q1) {
-                        const auto t0 = std::chrono::steady_clock::now();
-                        const uint64_t sum = r->zpass_sum(q0, q1);
-                        waited(Nv2aS0Stats::RT_REPORT, t0);
-                        return sum;
-                    }))
-                    continue;
-            if (r->guest_ram && f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
+            if constexpr (requires { r->zpass_serial(0u, 0u); })
+                if (f.kind >= Nv2aFenceWrite::ZPASS_REPORT) { report_fence(f); continue; }
+            if (!r->guest_ram || f.addr > r->ram_bytes - 4) continue;
+            // (A report's other words, its page under the count's guard:
+            // past the guard, which waits for the guest's access.)
+            if (f.addr >> 12 == lazy_page && report_page_write(guard_pending_user, f.addr, lazy_page_serial, f.value)) continue;
+            memcpy(r->guest_ram + f.addr, &f.value, 4);
         }
     }
-    uint64_t zpass_acc = 0;
+    uint32_t lazy_page = ~0u;         // the page that got a report's guard last, and the guard
+    uint64_t lazy_page_serial = 0;
+    void report_fence(Nv2aFenceWrite& f) {
+        const uint64_t own = f.q0 != f.q1 ? r->zpass_serial(f.q0, f.q1) : 0;   // (not under lazy_m: the render thread publishes it)
+        std::unique_lock<std::mutex> g(lazy_m);
+        flush_reports_locked();
+        const uint64_t serial = std::max(own, lazy_reports.empty() ? 0 : lazy_reports.back().serial);
+        const bool running = !r->gpu_done_now_mt(serial);
+        const bool report = f.kind == Nv2aFenceWrite::ZPASS_REPORT;
+        const bool room = lazy_reports.size() < LAZY_REPORTS_MAX;
+        const int guard = running && room && report && guard_report && f.addr <= r->ram_bytes - 4
+                              ? guard_report(guard_pending_user, f.addr, serial, f.addr >> 12 == lazy_page ? lazy_page_serial : 0)
+                              : 0;
+        if (guard) { lazy_page = f.addr >> 12; lazy_page_serial = std::max(serial, guard == 1 ? lazy_page_serial : 0); }
+        if (running && room && (guard || !report)) {
+            lazy_reports.push_back({f, serial});
+            lazy_n.store(uint32_t(lazy_reports.size()), std::memory_order_release);
+            if (report) nv->s0.rt_reports_lazy.add();
+            if (guard == 2) nv->s0.rt_report_guards.add();
+            return;
+        }
+        if (running) {
+            const auto t0 = std::chrono::steady_clock::now();
+            r->wait_gpu_mt(serial);
+            waited(Nv2aS0Stats::RT_REPORT, t0);
+        }
+        flush_reports_locked();
+        const bool write = resolve_report(f);
+        g.unlock();   // (the write may meet a guard: guard_wait takes lazy_m)
+        if (write && r->guest_ram && f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
+    }
+    // A report list entry's value, its draws' GPU work done (lazy_m held);
+    // whether it writes RAM.
+    bool resolve_report(Nv2aFenceWrite& f) {
+        return nv2a_zpass_resolve(f, zpass_acc, [&](uint32_t q0, uint32_t q1) { return r->zpass_counts(q0, q1); });
+    }
+    // The kept entries whose GPU work is done, in order; whether any.
+    bool flush_reports_locked() {
+        const size_t n = lazy_reports.size();
+        uint8_t* const ram = report_ram ? report_ram(guard_pending_user) : nullptr;   // (their pages are guarded)
+        while (!lazy_reports.empty() && r->gpu_done_now_mt(lazy_reports.front().serial)) {
+            Nv2aFenceWrite& f = lazy_reports.front().f;
+            if (resolve_report(f) && ram && f.addr <= r->ram_bytes - 4) memcpy(ram + f.addr, &f.value, 4);
+            lazy_reports.pop_front();
+        }
+        lazy_n.store(uint32_t(lazy_reports.size()), std::memory_order_release);
+        return lazy_reports.size() != n;
+    }
+    // Any thread.  `all`: waits for the work of every kept entry first.
+    bool flush_reports(bool all) {
+        if constexpr (requires { r->zpass_serial(0u, 0u); }) {
+            if (!lazy_n.load(std::memory_order_acquire)) return false;
+            std::lock_guard<std::mutex> g(lazy_m);
+            if (all && !lazy_reports.empty()) r->wait_gpu_mt(lazy_reports.back().serial);
+            return flush_reports_locked();
+        }
+        return false;
+    }
+    struct LazyReport { Nv2aFenceWrite f; uint64_t serial; };
+    static constexpr size_t LAZY_REPORTS_MAX = 1024;   // (far inside the report ring: ZpassList::RING draws)
+    std::deque<LazyReport> lazy_reports;               // (lazy_m)
+    std::atomic<uint32_t> lazy_n{0};
+    std::mutex lazy_m;
+    uint64_t zpass_acc = 0;                            // (lazy_m)
     // The job's results into `pe`, once final (a barrier: once it is done,
     // since the pusher's state is reloaded from the parser's).  The job may
     // still run on: reused once done.
@@ -1413,6 +1498,9 @@ struct PusherSync {
                 lag->guard_pending_user = const_cast<void*>(exec_ptr);
                 lag->guarded = guarded_exec;
                 lag->kick_gap = kick_gap_exec;
+                lag->guard_report = report_exec;
+                lag->report_ram = report_ram_exec;
+                lag->report_page_write = report_write_exec;
                 renderer->defer_drain = true;
             }
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=0: off)%s%s\n",
@@ -1438,6 +1526,9 @@ struct PusherSync {
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
     void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
     bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
+    int (*report_exec)(void* exec, uint32_t pa, uint64_t serial, uint64_t mine) = nullptr;   // (Executor::guard_gpu_page)
+    bool (*report_write_exec)(void* exec, uint32_t pa, uint64_t serial, uint32_t value) = nullptr;   // (Executor::write_guarded)
+    uint8_t* (*report_ram_exec)(void* exec) = nullptr;                         // (Executor::phys_open)
     void (*kick_gap_exec)(void* exec, bool on) = nullptr;                      // (Executor::kick_watch_gap)
     // The RAM update_display latches (the scanout's framebuffer, the
     // overlay's input), made readable before a capture latches it: guarded
@@ -1565,6 +1656,9 @@ struct PusherSync {
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };
+        report_exec = [](void* x, uint32_t pa, uint64_t serial, uint64_t mine) { return static_cast<Exec*>(x)->guard_gpu_page(pa, serial, mine); };
+        report_write_exec = [](void* x, uint32_t pa, uint64_t serial, uint32_t value) { return static_cast<Exec*>(x)->write_guarded(pa, serial, value); };
+        report_ram_exec = [](void* x) { return static_cast<Exec*>(x)->phys_open; };
         kick_gap_exec = [](void* x, bool on) { static_cast<Exec*>(x)->kick_watch_gap.store(on, std::memory_order_relaxed); };
         guarded_exec = [](void* x, uint32_t pa, uint32_t size) {
             for (uint32_t p = pa >> 12; p <= (pa + size - 1) >> 12; ++p)

@@ -514,6 +514,15 @@ bool Nv2aVkRenderer::gpu_pending_mt() {
     return v < s;
 }
 
+bool Nv2aVkRenderer::gpu_done_now_mt(uint64_t serial) {
+    uint64_t d = gpu_done_mt.load(std::memory_order_acquire);
+    if (d >= serial || !timeline.sem) return true;
+    uint64_t v = 0;
+    if (vkGetSemaphoreCounterValue(device, timeline.sem, &v) != VK_SUCCESS) return false;
+    while (v > d && !gpu_done_mt.compare_exchange_weak(d, v, std::memory_order_acq_rel)) {}
+    return v >= serial;
+}
+
 void Nv2aVkRenderer::wait_gpu_mt(uint64_t serial) {
     if (!serial || gpu_done_mt.load(std::memory_order_acquire) >= serial || !timeline.sem) return;
     uint64_t v = 0;
@@ -540,26 +549,30 @@ void Nv2aVkRenderer::wait_gpu_mt(uint64_t serial) {
     while (v > d && !gpu_done_mt.compare_exchange_weak(d, v, std::memory_order_acq_rel)) {}
 }
 
-uint64_t Nv2aVkRenderer::zpass_sum(uint32_t q0, uint32_t q1) {
-    constexpr uint32_t RING = Nv2aCpuPusher::ZpassList::RING;
-    uint64_t serial = 0;
-    {
-        // (Submitted once the render that parsed them has ended: a render
-        // ends its open submission while it holds uncopied report draws.)
-        std::unique_lock<std::mutex> g(zq_m);
-        for (;;) {
-            if (gpu_fault::device_lost()) return 0;
-            while (!zq_pub.empty() && int32_t(zq_pub.front().first - q0) <= 0) zq_pub.pop_front();
-            for (const auto& e : zq_pub)
-                if (int32_t(e.first - q1) >= 0) { serial = e.second; break; }
-            if (serial) break;
-            zq_cv.wait_for(g, std::chrono::milliseconds(2));
-        }
+uint64_t Nv2aVkRenderer::zpass_serial(uint32_t q0, uint32_t q1) {
+    // (Submitted once the render that parsed them has ended: a render
+    // ends its open submission while it holds uncopied report draws.)
+    std::unique_lock<std::mutex> g(zq_m);
+    for (;;) {
+        if (gpu_fault::device_lost()) return 0;
+        while (!zq_pub.empty() && int32_t(zq_pub.front().first - q0) <= 0) zq_pub.pop_front();
+        for (const auto& e : zq_pub)
+            if (int32_t(e.first - q1) >= 0) return e.second;
+        zq_cv.wait_for(g, std::chrono::milliseconds(2));
     }
-    wait_gpu_mt(serial);
+}
+
+uint64_t Nv2aVkRenderer::zpass_counts(uint32_t q0, uint32_t q1) const {
     uint64_t sum = 0;
-    for (uint32_t q = q0; q != q1; ++q) sum += zq_ring[q % RING];
+    for (uint32_t q = q0; q != q1; ++q) sum += zq_ring[q % Nv2aCpuPusher::ZpassList::RING];
     return sum;
+}
+
+uint64_t Nv2aVkRenderer::zpass_sum(uint32_t q0, uint32_t q1) {
+    const uint64_t serial = zpass_serial(q0, q1);
+    if (!serial) return 0;
+    wait_gpu_mt(serial);
+    return zpass_counts(q0, q1);
 }
 
 // After a batch's last raster part: the report list draws' counts into the

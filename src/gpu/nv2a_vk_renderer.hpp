@@ -1363,6 +1363,7 @@ public:
     std::atomic<uint64_t> gpu_done_mt{0};
     bool gpu_pending_mt();
     void wait_gpu_mt(uint64_t serial);
+    bool gpu_done_now_mt(uint64_t serial);   // whether it is done, without waiting
     void wait_gpu_idle_mt() { if (const uint64_t s = gpu_deferred_serial.load(std::memory_order_acquire)) wait_gpu_mt(s); }
     struct DeferStats { uint64_t renders = 0, deferred = 0, drained = 0, refused = 0; } defer_stats;
     // Surface residency (CPU-known batches, render scale 1; see
@@ -1385,6 +1386,10 @@ public:
     // zpass_sum (any thread; the commit, nv2a_zpass_resolve): the counts of
     // draws [q0, q1), once the submission that copied them is done.
     uint64_t zpass_sum(uint32_t q0, uint32_t q1);
+    // The two halves: that submission's serial (once it is submitted; 0: the
+    // device is lost), and the counts once it is done.
+    uint64_t zpass_serial(uint32_t q0, uint32_t q1);
+    uint64_t zpass_counts(uint32_t q0, uint32_t q1) const;
 private:
     void record_zpass_copies(VkCommandBuffer cmd, uint32_t draws);
     VkDeviceSize zq_ring_off = 0;
