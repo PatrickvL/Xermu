@@ -183,9 +183,10 @@
         <p>Converting combiners to host shaders, in Dxbx and again in Cxbx-Reloaded, meant
            chasing every corner where the host's model differs. Interpreting the state does
            not have those corners.</p></li>
-    <li><h3>The GPU reads the push buffer</h3>
+    <li><h3>One push-buffer parser, two processors</h3>
         <p>Push-buffer decoders on the CPU, in two emulators, each ended in a translation to
-           draw calls. Xermu's is a compute shader.</p></li>
+           draw calls. Xermu's parser is one source, compiled for the CPU and as a compute
+           shader, and both give the same images.</p></li>
     <li><h3>A real CPU core</h3>
         <p>Cxbx-style emulators run game code directly and patch what they can find.
            Years of symbol detection show where that ends. Xermu keeps the near-native speed
@@ -208,7 +209,7 @@
   <h2>Yes, and here is how.</h2>
   <div class="prose">
     <p>Much of Xermu's code is typed by an AI coding assistant. That is why a project of this
-       scope has 700 commits in seven months from one person.</p>
+       scope has over 1,800 commits in eight months from one person.</p>
     <p>What the assistant does not supply is the judgement of what the Xbox does. The
        architecture, the choice of what to build and in which order, and the decision whether
        an output is right come from the history on this page, and from the tests: golden

@@ -524,8 +524,9 @@ cpu.run();</pre></div>
         <li><span>Vertex shader, ILU precision</span><meter min="0" max="13" value="10">10 of 13</meter><b>10/13</b></li>
       </ul>
       <p class="note">Suites as recorded by the fixes that changed them (early December 2026),
-         misses included. All 115 suites, measured on 2026-12-15: 3833 of 3953 images
-         bit-exact (96.96 %), 86 suites fully. The test images and goldens are abaire's
+         misses included. All 131 suites of the round-6 test disc, measured on 2026-12-23
+         (commit 82a44dd1): 4,154 of 4,198 pages match up to raster-edge pixels (98.95 %),
+         with identical images from both push-buffer parsers. The test images and goldens are abaire's
          <a href="https://github.com/abaire/nxdk_pgraph_tests">nxdk_pgraph_tests</a>.</p>
     </div>
     <ul class="checks">
@@ -642,8 +643,9 @@ open build/Xermu.app</pre></div>
   <p class="eyebrow">Status</p>
   <h2>Where it stands.</h2>
   <div class="status">
-    <p>Work in progress, with no releases yet. Releases for end users wait until Xermu runs
-       faster than the real console, is fully accurate, and runs every title out of the box.</p>
+    <p>Work in progress, with no releases yet. Labelled preview builds are planned. A full
+       release waits until Xermu runs faster than the real console, is fully accurate, and
+       runs every title out of the box.</p>
     <p>In headless runs with scripted controller input, these titles reach gameplay with
        graphics and sound in HLE mode: AMF Bowling 2004, AMF Xtreme Bowling 2006, Bass Trophy
        Fishing 2007, Black, Blowout, Burnout Revenge, Crazy Taxi 3, Doom 3, Ford Racing 2,
