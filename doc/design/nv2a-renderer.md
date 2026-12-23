@@ -271,7 +271,7 @@ Speed-only changes (fragment-shader variants, the pre-transform pass, host
 images) were checked to change no page in either direction.
 
 All 115 suites, measured on 2026-12-15 (main 1df399f to 5e8dde5): 3833 of 3953
-images bit-exact (96.96 %), 119 differ, 1 missing; 86 suites match fully (on
+images match up to raster-edge pixels (96.96 %), 119 differ, 1 missing; 86 suites match fully (on
 2026-12-11: 3797, 96.05 %, 79 suites).
 
 Beyond the golden images, the renderer and the NV2A's registers are checked

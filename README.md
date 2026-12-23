@@ -2,6 +2,36 @@
 
 **Website:** <https://patrickvl.github.io/Xermu/>
 
+Xermu is an original-Xbox emulator that measures itself against real
+consoles. It is a work in progress with no releases yet: it is not fully
+accurate, not complete, and many titles still run below real-time speed.
+
+## Measured on the console's terms
+
+| Test (results from real hardware) | Xermu | Measured |
+|---|---|---|
+| [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) golden images, 131 suites | 4,154 of 4,198 pages match (98.95 %), differences only at raster edges; both push-buffer parsers give identical images | 2026-12-23, commit 82a44dd1 |
+| [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite), expanded | 332 of 378, under the HLE kernel and oxkrnl alike | 2026-12-15 |
+| [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests) | 70 of 78 | 2026-12-15 |
+| Titles reaching gameplay in test runs | more than thirty ([list](doc/guide/compatibility.md)) | 2026-12 |
+
+## Why another Xbox emulator?
+
+- **Hardware is the reference.** Output is checked against captures and
+  measurements from real consoles. Where no test exists yet, Xermu writes
+  one and sends it upstream.
+- **Near-native CPU, real machine underneath.** Most guest x86 code runs
+  almost unchanged on x86-64, while memory, devices and timing are emulated
+  rather than patched over.
+- **The NV2A's own arithmetic.** Vulkan shaders interpret the GPU state as
+  data and follow the chip's rounding, combiners and vertex programs.
+- **Five ways to boot.** A built-in HLE kernel, Xermu's own open guest
+  kernel ([oxkrnl](doc/design/oxkrnl.md)), nboxkrnl, or a full BIOS boot.
+- **In the open.** The full development history is public, and commit
+  messages name the source of each fact.
+
+## The approach
+
 The original Xbox was, in many ways, a PC disguised as a game console. Its
 Pentium III processor speaks a familiar x86 language, but its graphics,
 audio and system architecture combine into a surprisingly sophisticated
@@ -98,16 +128,14 @@ kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
 - **Kernels:** a built-in HLE kernel (no console files needed), Xermu's own
   open guest kernel ([oxkrnl](doc/design/oxkrnl.md)), nboxkrnl, or a full
   BIOS boot.
-- **Graphics:** the NV2A's push buffer is parsed on the CPU and drawn in
-  Vulkan on a render thread; the guest sees the results a fixed emulated
+- **Graphics:** one push-buffer parser source is compiled for the CPU (the
+  default) and as a Vulkan compute shader, and both give identical images;
+  drawing runs in Vulkan on a render thread; the guest sees the results a fixed emulated
   time later ([lag model](doc/design/nv2a-renderer.md#lag-model-and-render-thread)).
   Method and pusher errors, vertex decoding, pixel conversions, sample
   points and polygon offset were corrected against results measured on a
   console.
-- **Accuracy, measured 2026-12-15:** 3833 of 3953 nxdk_pgraph_tests images
-  bit-exact (96.96 %, 86 of 115 suites fully); 332 of 378 kernel test suite
-  tests under HLE and oxkrnl alike (333 with Xermu's test stub public key);
-  70 of 78 nxdk_low_level_nv2a_tests.
+- **Accuracy:** see [the table above](#measured-on-the-consoles-terms).
 - **Media:** game folders, Xbox disc images and archives, streamed.
 - **Frontend:** a title library, one settings panel, rebindable keyboard,
   mouse and gamepad input, console controls (eject, discs, power), video
@@ -119,8 +147,9 @@ kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
   macOS (built and tested in CI; no title run on a Mac yet). ARM64 is
   planned.
 
-Releases for end users wait until Xermu runs faster than the real console,
-is fully accurate, and runs every title out of the box.
+Labelled preview builds are planned. A full release waits until Xermu runs
+faster than the real console, is fully accurate, and runs every title out of
+the box.
 
 ## Background
 

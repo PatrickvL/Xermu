@@ -1,10 +1,12 @@
 # Releases and updates (plan)
 
-Status: **planned, not started.** Publishing releases for end users waits
-for the project's release bar: faster than real hardware and fully accurate,
-so that every title works out of the box. Nothing here is built or tested
-yet; this note records how releases and updates would work once the bar is
-reached.
+Status: **planned, not started.** Labelled preview builds may be published
+before the release bar is reached, as pre-release tags (for example
+`v0.1.0-preview.1`) with notes that list only tested results. A full release
+for end users waits for the project's release bar: faster than real hardware
+and fully accurate, so that every title works out of the box. The update
+check below is not built or tested yet; this note records how it would
+work.
 
 ## What exists
 

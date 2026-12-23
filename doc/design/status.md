@@ -53,7 +53,7 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   on the Dolphin sample its GPU time fell by about 40 % (normalised for the
   GPU clock), golden results unchanged.
 - nxdk_pgraph_tests, all 115 suites, measured on 2026-12-15 (main 1df399f to
-  5e8dde5): 3833 of 3953 images bit-exact (96.96 %), 119 differ, 1 missing; 86
+  5e8dde5): 3833 of 3953 images match up to raster-edge pixels (96.96 %), 119 differ, 1 missing; 86
   suites match fully. On 2026-12-11: 3797 (96.05 %), 79 suites fully. Newly
   full since: Volume_texture, TextureWrapMode, Surface_format, Stipple_tests,
   Fog_eye_space_W, Attrib_setter, Antialiasing_tests; W_param 19 → 7
