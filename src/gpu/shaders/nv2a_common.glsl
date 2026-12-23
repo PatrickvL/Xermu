@@ -390,8 +390,16 @@ uint fog_factor8(float t) {
 // The mantissa m (24 bits, x = m 2^-23 in [1, 2)), the estimate q 2^-7:
 // t = floor(q (2^31 - m q) / 2^24) is the first step's 2^13 y, e = 2^36 - m t
 // (>= 0, < 2^26), and the second step's 2^24 y = t 2^11 + floor(t e / 2^25).
+// The estimates q = 128 / the midpoint (m's top 6 fraction bits + 1/2), to
+// nearest, a byte each: entry i is byte i & 3 of word i >> 2 (the table of
+// (32768 / (129 + 2 i) + 1) >> 1, instead of a division per reciprocal).
+CONST_ARRAY(uint, HW_RCP_EST, 16)
+    0x797B7D7Fu, 0x73747678u, 0x6D6E6F71u, 0x67686A6Bu, 0x62636566u, 0x5E5F6061u, 0x5A5B5C5Du, 0x56575859u,
+    0x52535455u, 0x4F505152u, 0x4C4D4E4Eu, 0x494A4B4Cu, 0x47484849u, 0x45454646u, 0x42434344u, 0x40414142u
+CONST_ARRAY_END;
 uint hw_rcp_mant(uint m) {
-    uint q = (32768u / (129u + ((m >> 16) & 0x7Eu)) + 1u) >> 1;   // 128 / the midpoint, to nearest
+    uint i = (m >> 17) & 0x3Fu;
+    uint q = (HW_RCP_EST[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu;
     uint d = 0x80000000u - m * q;
     uint t = (q * (d >> 7) + ((q * (d & 0x7Fu)) >> 7)) >> 17;
     uint e = 0u - m * t;                            // 2^36 - m t (mod 2^32)
@@ -433,15 +441,15 @@ uint tc_surface_read32(uint a);
 #endif
 #endif
 uint ram_read32(uint addr) {
-#ifdef NV2A_TEXCACHE_DECODE
     uint a = addr & ram_mask();
+#ifdef NV2A_TEXCACHE_DECODE
     if (a - g_snap_lo < g_snap_n) return varena.d[g_snap_dw + ((a - g_snap_lo) >> 2)];
     if (a - g_pal_lo < g_pal_n) return varena.d[g_pal_dw + ((a - g_pal_lo) >> 2)];
 #ifdef NV2A_TEXCACHE_SURFACE
     if (a - g_surf_lo < g_surf_n) return tc_surface_read32(a & ~3u);
 #endif
 #endif
-    return ram.d[(addr & ram_mask()) >> 2];
+    return ram.d[a >> 2];
 }
 uint ram_read16(uint addr) {
     uint a = addr & ram_mask();
@@ -481,9 +489,8 @@ float nv_unorm_to_float(uint v, uint n) {
     if (v == mask) return 1.0f;
     uint z = n - 1u - uint(findMSB(v));               // zero bits before the leading one
     uint r = z == 0u ? v : (((v << z) | (v >> (n - z))) & mask);
-    uint w = 0u;
-    for (uint s = 32u; s > 0u; s -= (s < n ? s : n))  // 32 bits of r repeated, from the top
-        w |= s >= n ? r << (s - n) : r >> (n - s);
+    uint w = r << (32u - n);                          // 32 bits of r repeated, from the top:
+    for (uint k = n; k < 32u; k <<= 1) w |= w >> k;   // the repeated part doubles each pass
     uint e = 126u - z;                                // biased exponent of 2^-(z + 1)
     return uintBitsToFloat((e << 23) | ((w >> 8) & 0x7FFFFFu));
 }
