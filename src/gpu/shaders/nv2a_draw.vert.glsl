@@ -243,6 +243,15 @@ vec4 fog_output(float d) {
 // The differences of w are taken as d(1/w) w(a) w(b), which keeps them for
 // large, nearly equal w (LargeZ: w 16777046 and 16777047).
 // p: screen positions, w: their w.
+// Whether c lies inside (or on an edge of) the triangle p, either winding.
+bool inside_triangle(vec2 p[3], vec2 c) {
+    vec3 e;
+    for (uint i = 0u; i < 3u; i++) {
+        vec2 a = p[i], b = p[(i + 1u) % 3u];
+        e[i] = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    }
+    return all(greaterThanEqual(e, vec3(0.0))) || all(lessThanEqual(e, vec3(0.0)));
+}
 float w_offset_slope(vec2 p[3], vec3 w) {
     vec3 q = vec3(0.0, (w.x - w.y) / (w.x * w.y), (w.x - w.z) / (w.x * w.z));   // 1/w - 1/w0
     vec2 e1 = p[1] - p[0], e2 = p[2] - p[0];
@@ -301,6 +310,12 @@ float w_offset_slope(vec2 p[3], vec3 w) {
     float px = right ? 2.0 * floor(pr / 2.0) : cut ? 2.0 * floor(lo.x / 2.0) : 4.0 * floor(pl / 4.0) + 2.0;
     float yr = topcut ? (lo.y == 0.0 ? 0.0 : 4.0 * floor(lo.y / 4.0) + 2.0)
              : cut ? 2.0 * floor(s / 2.0) : 4.0 * floor(s / 4.0) + 2.0;
+    // A reference quad (px..px + 1, yr..yr + 1) with no pixel centre inside
+    // the triangle moves up one quad (ClipF-150-032: the upper triangle, its
+    // first row 32 covered only right of the diagonal, takes row 32, not 34).
+    bool covered = false;
+    for (uint k = 0u; k < 4u; k++) covered = covered || inside_triangle(p, vec2(px, yr) + vec2(k & 1u, k >> 1u) + 0.5);
+    if (!covered) yr -= 2.0;
     float qr = 1.0 / w.x + dot(g, vec2(px, yr) + 0.5 - p[0]);
     float wr = 1.0 / qr;
     float dx = g.x * wr / (qr + g.x), dy = g.y * wr / (qr + g.y);

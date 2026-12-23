@@ -595,6 +595,22 @@ entries give main fc1dee17 and the change.
   in exact arithmetic (Xermu 31936), the hardware 31938: 6 · 10^-5 more,
   about 2^-14. The VertexSide specular (above) also lands about 2^-15 below
   the exact value, so the setup may compute with fewer bits than fp32.
+  - An empty reference quad. The _ZB dumps give each triangle's offset
+    exactly (ZS1 minus ZS0 at every pixel, against the exact plane w;
+    intervals about 10^-8 wide). In WBuf24D_ClipF-150-032 the quad's upper
+    triangle, cut by clip top 32, reads 75289.22: the gradient at row 32,
+    not 34. Its reference column pair (294, 295) holds no pixel centre of
+    the triangle in rows 34-35, only (295, 32). *Xermu:* when
+    none of the reference quad's four centres is covered, it moves up one
+    quad. ClipF-150-032_ZB goes from 15924 core pixels to 0. No other
+    documented value moves (model check).
+  - Precision. Away from the constant-w edge, the per-triangle offsets
+    differ from exact arithmetic by -7 · 10^-6 to +6 · 10^-5. They differ
+    per triangle of one plane (FloorQuad T1 -1.0 · 10^-6, T2 -5.6 · 10^-6)
+    and are exact within about 1 px of the edge. No reduced-mantissa
+    variant (16 to 24 bits, any stage) fits. LargeZ reads exactly 255/256
+    of the exact 65536 / 480. Open; the hardware tests proposed are in the
+    wbuf agent's hw-questions.md.
 - **Long immediate primitives.** *Hardware* (High_vertex_count
   LongPrimitives-*): a strip, fan or line loop of more than 65536 vertices
   is drawn whole. *Xermu:* inlinearrays and inlineelements are ok.
