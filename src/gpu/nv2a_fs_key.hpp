@@ -11,7 +11,10 @@
 // Index ranges:
 //   0        RASTER: the seldom used parts of the fragment's path the draw
 //            can reach (nv2a_raster_key(); nv2a_draw.frag.glsl SC_RASTER)
-//   1 - 14   reserved (render-perf)
+//   1        CULL, 2 VERT (no fragment shader constants)
+//   6 - 9    the colour write's state (nv2a_draw.frag.glsl SC_SURFACE_ON ..
+//            SC_MASK): the surface's colour format and the colour mask
+//   3 - 5, 10 - 14  reserved (render-perf)
 //   15       OPT_COST: the GPU time model counts the draws' pixels (a
 //            renderer switch, as 21)
 //   16       TC_ON: the texture cache's paths compiled in (texcache)
@@ -53,6 +56,8 @@ struct Nv2aFsKey {
     static constexpr uint32_t RASTER = 0;
     static constexpr uint32_t CULL = 1;                // (the rasteriser's, no shader constant)
     static constexpr uint32_t VERT = 2;                // (the vertex shader's constant 5)
+    static constexpr uint32_t SURFACE_ON = 6, SURFACE_COLOR = 7;     // SET_SURFACE_FORMAT COLOR
+    static constexpr uint32_t MASK_ON = 8, MASK = 9;                 // SET_COLOR_MASK's four enables
     static constexpr uint32_t OPT_COST = 15;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
@@ -208,6 +213,14 @@ inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool t
     if (k.sc[Nv2aFsKey::RASTER]) {
         k.sc[Nv2aFsKey::CULL] = nv2a_cull_key(ds, ext);
         k.sc[Nv2aFsKey::VERT] = nv2a_vert_key(ds, ext, regs);
+        // The colour write's state, as the shader reads it from the snapshot.
+        using namespace nv2a_rec;
+        k.sc[Nv2aFsKey::SURFACE_ON] = 1;
+        k.sc[Nv2aFsKey::SURFACE_COLOR] = NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR);
+        k.sc[Nv2aFsKey::MASK_ON] = 1;
+        k.sc[Nv2aFsKey::MASK] = ds[DS_COLOR_MASK] &
+            (NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) |
+             NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE));
     }
     if (axes.texture)
         for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);

@@ -279,6 +279,30 @@ void window_clip() {
     }
 }
 
+// The colour write's key words: the surface's colour format and the colour
+// mask's enables; the raster word's smoothing bit only for a value that acts.
+void color_write_words() {
+    using namespace systems::xbox;
+    static uint32_t regs[Nv2aXfLayout::VSTATE_REG_DWORDS];
+    uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
+    const Nv2aFsAxes axes;
+    auto check = [&](bool ok, const char* what) { ++g_tests; if (!ok) { std::printf("FAIL colour write: %s\n", what); ++g_bad; } };
+    ds[DS_SURFACE_FORMAT] = 0x2128u;   // (colour 8, with zeta, type and anti-aliasing fields set)
+    ds[DS_COLOR_MASK] = 0xFE010100u;   // (red and green enabled, other bits set)
+    Nv2aFsKey k = nv2a_fs_key_for(ds, ext, true, axes, 0, regs);
+    check(k.sc[Nv2aFsKey::SURFACE_ON] == 1 && k.sc[Nv2aFsKey::SURFACE_COLOR] == 8, "surface colour format");
+    check(k.sc[Nv2aFsKey::MASK_ON] == 1 && k.sc[Nv2aFsKey::MASK] == 0x00010100u, "colour mask enables");
+    k = nv2a_fs_key_for(ds, ext, true, axes, 0, nullptr);   // (no vertex state: the generic raster word)
+    check(!k.sc[Nv2aFsKey::SURFACE_ON] && !k.sc[Nv2aFsKey::MASK_ON], "generic without a raster word");
+    const struct { uint32_t smc; bool bit; } sm[] = { {0, false}, {0xFFFF0000u, false}, {0xFFFF0001u, false}, {0xFFFE0000u, true},
+                                                     {0xFFFF0010u, true}, {0xFFFF0100u, true} };
+    for (const auto& c : sm) {
+        regs[NV097_SET_SMOOTHING_CONTROL_VS] = c.smc;
+        check(((nv2a_raster_key(ds, ext, regs) & 0x10u) != 0u) == c.bit, "smoothing bit");
+    }
+    regs[NV097_SET_SMOOTHING_CONTROL_VS] = 0;
+}
+
 // The cull word (nv2a_cull_key): the rasteriser drops a face exactly where
 // the fragment shader's cull test (nv2a_draw.frag.glsl) kills its fragments.
 void cull_word() {
@@ -360,6 +384,7 @@ void vert_word() {
 int main() {
     cases();
     window_clip();
+    color_write_words();
     cull_word();
     vert_word();
     model();

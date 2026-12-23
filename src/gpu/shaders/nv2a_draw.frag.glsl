@@ -117,6 +117,15 @@ const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
 const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surface
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
+// Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
+// colour write's state of the draw, each with its "on" constant (off: read
+// from the draw's state, as the uber shader does): the surface's colour
+// format and SET_COLOR_MASK's four enables.  (Not the blend factors and
+// equation: a variant per combination a title or a test steps through.)
+layout(constant_id = 6) const bool SC_SURFACE_ON = false;
+layout(constant_id = 7) const uint SC_SURFACE_COLOR = 0u;
+layout(constant_id = 8) const bool SC_MASK_ON = false;
+layout(constant_id = 9) const uint SC_MASK = 0u;
 
 // Specialization constant 15 (Nv2aFsKey::OPT_COST, a renderer switch: the
 // GPU time model, XERMU_GPU_MODEL=cost): each draw's pixels are counted in
@@ -1493,12 +1502,12 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
     if (OPT_COST && live && all(equal(sp * max(scale, 1u), uvec2(p))))
         atomicAdd(gpu_rw.data[x + EXT_COST_PASSED], 1u);
     if (live) {
-        uint mask = d16.w;   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
+        uint mask = SC_MASK_ON ? SC_MASK : d16.w;   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
         bvec4 wm = bvec4(NV_TEST(mask, NV097_SET_COLOR_MASK_RED_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE),
                          NV_TEST(mask, NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE), NV_TEST(mask, NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE));
         if (any(wm)) {
             vec4 dst = imageLoad(rt, p);
-            uint sfmt = g_d0[DS_SURFACE_FORMAT] & 0xFu;
+            uint sfmt = SC_SURFACE_ON ? SC_SURFACE_COLOR : g_d0[DS_SURFACE_FORMAT] & 0xFu;
             bool no_alpha = surface_drawn_flag(sfmt);
             bool a7 = sfmt == 6u || sfmt == 7u;
             if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
@@ -1910,7 +1919,7 @@ void main() {
     // read first, so that only the row's first fragment writes the dword.
     if (live && gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] == 0u) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
     uint z = depth_test ? test_depth(zkind, control0) : 0u;
-    uint sfmt = g_d0[DS_SURFACE_FORMAT] & 0xFu;
+    uint sfmt = SC_SURFACE_ON ? SC_SURFACE_COLOR : g_d0[DS_SURFACE_FORMAT] & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
     vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, DS_BLEND_ENABLE) == 0u ? color
               : blend_source(color, sfmt);
