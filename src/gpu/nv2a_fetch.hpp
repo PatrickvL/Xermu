@@ -313,6 +313,8 @@ struct Nv2aStallScanner {
     enum Status : uint32_t { IDLE = 0, MORE = 1, TRAP = 2, FLIP = 3, FAULT = 4 };   // PfifoControlBlock::status
 
     uint32_t get = 0, pm = 0, pc = 0, subr = 0, surface = 0;
+    uint32_t jmp_shadow = 0, data_shadow = 0;   // the parser's (CACHE1_DMA_GET_JMP_SHADOW, _DATA_SHADOW)
+    bool     pulled = false;                    // the last run() took a method out of CACHE1 or met a pusher error (not a fetch alone)
     uint32_t cls[8] = {};
     // The 2D state a blit's format exception depends on (the parser's
     // CTL_2D S2D_FORMAT and BLT_OP), followed from power-on like the
@@ -366,6 +368,7 @@ struct Nv2aStallScanner {
             return v;
         };
         bool prefetch = trap_fill;
+        pulled = false;
         bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
         uint64_t walked = 0;
@@ -382,14 +385,14 @@ struct Nv2aStallScanner {
                 noted = en.noted;
             } else {
                 if (prefetch && qcount == CACHE1_DEPTH) break;
-                if (get > e.dma_limit) { if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
+                if (get > e.dma_limit) { pulled = true; if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
                 if (pc == 0u) {
                     if (get == e.put) break;
                     const uint32_t hdr = pb(get);
                     get += 4u;
-                    if (hdr == 0u) continue;                                              // NOP
-                    if ((hdr & NV_DMA_CMD_OLD_JUMP_MASK) == NV_DMA_CMD_OLD_JUMP) { get = hdr & NV_DMA_CMD_OLD_JUMP_ADDRESS; continue; }
-                    if (NV_IS(hdr, NV_DMA_CMD_TYPE, JUMP)) { get = hdr & NV_DMA_CMD_JUMP_ADDRESS; continue; }
+                    if (hdr == 0u) { pm = 0u; continue; }                                 // NOP
+                    if ((hdr & NV_DMA_CMD_OLD_JUMP_MASK) == NV_DMA_CMD_OLD_JUMP) { jmp_shadow = get; get = hdr & NV_DMA_CMD_OLD_JUMP_ADDRESS; continue; }
+                    if (NV_IS(hdr, NV_DMA_CMD_TYPE, JUMP)) { jmp_shadow = get; get = hdr & NV_DMA_CMD_JUMP_ADDRESS; continue; }
                     // The subroutine errors (hardware, nxdk_low_level_nv2a_tests,
                     // one record-only run each): a CALL while one is active
                     // (CALL_SUBR_ACTIVE) stores its return address in
@@ -399,17 +402,17 @@ struct Nv2aStallScanner {
                     if (NV_IS(hdr, NV_DMA_CMD_TYPE, CALL)) {
                         const bool in_call = (subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) != 0u;
                         subr = (get & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET) | NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE;
-                        if (in_call) { if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
+                        if (in_call) { pulled = true; if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
                         get = hdr & NV_DMA_CMD_JUMP_ADDRESS;
                         continue;
                     }
                     if (hdr == NV_DMA_CMD_RETURN) {
-                        if ((subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) == 0u) { get += 4u; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
+                        if ((subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) == 0u) { get += 4u; pulled = true; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
                         get = subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET; subr = 0u;
                         continue;
                     }
                     const uint32_t masked = hdr & NV_DMA_CMD_METHODS_MASK;
-                    if (masked != 0u && masked != NV_DMA_CMD_NON_INCREASING) { get -= 4u; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
+                    if (masked != 0u && masked != NV_DMA_CMD_NON_INCREASING) { get -= 4u; pulled = true; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
                     pm = hdr;
                     pc = NV_GET(hdr, NV_DMA_CMD_COUNT);
                     continue;
@@ -417,6 +420,7 @@ struct Nv2aStallScanner {
                 method = pm & NV_DMA_CMD_METHOD_OFFSET;
                 subch = NV_GET(pm, NV_DMA_CMD_SUBCHANNEL);
                 d = pb(get);
+                data_shadow = d;
             }
             const bool kelvin = cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE;
             if (reads && !kelvin && method != NV_SET_OBJECT) reads->other = true;
@@ -452,6 +456,7 @@ struct Nv2aStallScanner {
                     continue;
                 }
             }
+            pulled = true;
             // The methods that change where the pusher stops.
             if (method == NV_SET_OBJECT) {   // the class bound to the subchannel
                 const uint32_t inst = ramht_lookup(e, d);

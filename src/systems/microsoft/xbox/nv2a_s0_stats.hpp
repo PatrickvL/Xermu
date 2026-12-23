@@ -131,7 +131,7 @@ struct Nv2aS0Stats {
         static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page"};
         return c < RT_N ? n[c] : "?";
     }
-    S0Counter rt_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
+    S0Counter rt_jobs, rt_fetch_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
     // Reports whose count was left to their page's first access (the page
     // guarded until then), and the times a page got that guard anew (each
     // one after an access lifted the last).
@@ -180,7 +180,7 @@ struct Nv2aS0Snapshot {
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
-    uint64_t rt_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
+    uint64_t rt_jobs = 0, rt_fetch_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
     uint64_t rt_reports_lazy = 0, rt_report_guards = 0;
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
@@ -331,8 +331,8 @@ struct Nv2aS0Snapshot {
             const double fl = flips ? double(flips) : 1.0;
             uint64_t n = 0, ns = 0;
             for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { n += rt_waits[k]; ns += rt_wait_ns[k]; }
-            snprintf(buf, sizeof buf, "render thread: jobs %llu; CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
-                     (unsigned long long)rt_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
+            snprintf(buf, sizeof buf, "render thread: jobs %llu (CACHE1 fetch only %llu); CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
+                     (unsigned long long)rt_jobs, (unsigned long long)rt_fetch_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
             std::string s = buf;
             for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) {
                 if (!rt_waits[k]) continue;

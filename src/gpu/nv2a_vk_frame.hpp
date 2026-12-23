@@ -40,6 +40,9 @@ struct Nv2aPusherEffects {
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
     uint32_t pgraph_held = 0;       // methods PGRAPH took out of CACHE1 and holds: a waiting FLIP_STALL, the one behind it
+    // A run that only fetched into CACHE1 (the lag model takes its effects
+    // from the stall scanner): the pusher's own registers, nothing of PGRAPH's.
+    bool     fetch_only = false;
     uint32_t dma_error = 0;         // CACHE1_DMA_STATE [31:29] the pusher stopped at
     // The pusher's method state and shadows: CACHE1_DMA_STATE [28:0], DCOUNT,
     // GET_JMP_SHADOW, DATA_SHADOW; the methods it has executed (cumulative)
@@ -49,6 +52,27 @@ struct Nv2aPusherEffects {
     // nanoseconds, the control block's ptimer_lo / hi).
     uint64_t gpu_end_ns = 0;
 };
+// What the fetch leaves: CACHE1 and the method state, from the stop
+// (PfifoControlBlock::status), CACHE1's entries, the partial method and the
+// shadows; the parser's after a run, or the stall scanner's.
+inline void pusher_fetch_effects(Nv2aPusherEffects& e, uint32_t status, uint32_t cache1_count, uint32_t pm, uint32_t pc,
+                                 uint32_t jmp_shadow, uint32_t data_shadow) {
+    // At a flip stall PGRAPH has taken FLIP_STALL and the method behind it
+    // out of CACHE1, neither executed (hardware, nxdk_low_level_nv2a_tests
+    // PGRAPH Flip Stall: CACHE1 reads empty with the one method sent behind
+    // FLIP_STALL not run; how many more PGRAPH would take is not measured).
+    e.pgraph_held = status == Nv2aStallScanner::FLIP ? std::min<uint32_t>(cache1_count, 2u) : 0u;
+    e.cache1_count = cache1_count - e.pgraph_held;
+    e.cache1_held = e.cache1_count != 0;
+    // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT
+    // [28:18] from the header form; DCOUNT: the header's data words taken, 4
+    // a word (Emusyne hardware research, raddad772: mk_pfifo_shadow, 800h
+    // after 512 words).
+    e.dma_state = (pc << 18) | (pm & 0xFFFCu) | ((pm >> 30) & 1u);
+    e.dcount = ((((pm >> 18) & 0x7FFu) - pc) & 0x7FFu) << 2;
+    e.jmp_shadow = jmp_shadow;
+    e.data_shadow = data_shadow;
+}
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
     e.dma_get = p.dma_get;
@@ -76,30 +100,41 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.pgraph_ref_valid = p.pgraph_ref_valid;
     e.pgraph_ref = p.pgraph_ref;
     const PfifoControlBlock* c = r.ctl();
-    // At a flip stall PGRAPH has taken FLIP_STALL and the method behind it
-    // out of CACHE1, neither executed (hardware, nxdk_low_level_nv2a_tests
-    // PGRAPH Flip Stall: CACHE1 reads empty with the one method sent behind
-    // FLIP_STALL not run; how many more PGRAPH would take is not measured).
-    e.pgraph_held = c->status == Nv2aStallScanner::FLIP ? std::min<uint32_t>(c->cache1_count, 2u) : 0u;
-    e.cache1_held = c->cache1_count != e.pgraph_held;
     e.gpu_end_ns = uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo;
     e.dma_error = p.dma_error;
-    // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT
-    // [28:18] from the header form; DCOUNT: the header's data words taken, 4
-    // a word (Emusyne hardware research, raddad772: mk_pfifo_shadow, 800h
-    // after 512 words).
-    const uint32_t pm = c->partial_method, pc = c->partial_count;
-    e.dma_state = (pc << 18) | (pm & 0xFFFCu) | ((pm >> 30) & 1u);
-    e.dcount = ((((pm >> 18) & 0x7FFu) - pc) & 0x7FFu) << 2;
-    e.jmp_shadow = c->jmp_shadow;
-    e.data_shadow = c->data_shadow;
+    pusher_fetch_effects(e, c->status, c->cache1_count, c->partial_method, c->partial_count, c->jmp_shadow, c->data_shadow);
     e.methods = c->stat_methods;
-    e.cache1_count = c->cache1_count - e.pgraph_held;
     return e;
+}
+// The fetch's part (pusher_fetch_effects, GET, SUBROUTINE); `methods`: the
+// methods executed so far.
+inline void apply_fetch_effects(Nv2aState& nv, const Nv2aPusherEffects& e, uint32_t methods) {
+    auto& regs = nv.pfifo_regs;
+    regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = e.subroutine;
+    // The pusher's registers as the console's read them idle (Emusyne
+    // hardware research, raddad772: mk_pfifo_shadow): DMA_STATE, DCOUNT, the
+    // GET and data shadows (envytools dma-pusher.rst); RSVD_SHADOW reads 0.
+    // CACHE1's GET takes a word per method executed or held by PGRAPH at a
+    // flip stall, PUT the ones held in CACHE1 too ([9:2]).
+    uint32_t& state = regs[pfifo::CACHE1_DMA_STATE / 4];
+    state = (state & pfifo::DMA_STATE_ERROR) | e.dma_state;
+    regs[pfifo::CACHE1_DMA_DCOUNT / 4] = e.dcount;
+    regs[pfifo::CACHE1_DMA_GET_JMP_SHADOW / 4] = e.jmp_shadow;
+    regs[pfifo::CACHE1_DMA_DATA_SHADOW / 4] = e.data_shadow;
+    uint32_t& c1_get = regs[pfifo::CACHE1_GET / 4];
+    c1_get = (c1_get + (methods - nv.cache1_methods + e.pgraph_held - nv.pgraph_held) * 4u) & 0x3FCu;
+    nv.cache1_methods = methods;
+    nv.pgraph_held = e.pgraph_held;
+    regs[pfifo::CACHE1_PUT / 4] = (c1_get + e.cache1_count * 4u) & 0x3FCu;
+    nv.set_dma_get(e.dma_get);
+    // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
+    // trap's handler) keep CACHE1 from reading empty, as on hardware:
+    // pbkit's pb_assign_tile waits for that before it changes the tile
+    // registers the queued blits clip to (Image_blit BlitBeyondWidth).
+    if (e.cache1_held) regs[pfifo::CACHE1_STATUS / 4] = 0;
 }
 inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     auto& regs = nv.pfifo_regs;
-    regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = e.subroutine;
     for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i)
         nv.pgraph_regs[pgraph_ctl::METHOD_MIRRORS[i].reg / 4] = e.mirrors[i];
     nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = e.surface;
@@ -120,28 +155,8 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     }
     if (e.ref_valid) regs[pfifo::CACHE1_REF / 4] = e.ref;
     if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
-    // The pusher's registers as the console's read them idle (Emusyne
-    // hardware research, raddad772: mk_pfifo_shadow): DMA_STATE, DCOUNT, the
-    // GET and data shadows (envytools dma-pusher.rst); RSVD_SHADOW reads 0.
-    // CACHE1's GET takes a word per method executed or held by PGRAPH at a
-    // flip stall, PUT the ones held in CACHE1 too ([9:2]).
-    uint32_t& state = regs[pfifo::CACHE1_DMA_STATE / 4];
-    state = (state & pfifo::DMA_STATE_ERROR) | e.dma_state;
-    regs[pfifo::CACHE1_DMA_DCOUNT / 4] = e.dcount;
-    regs[pfifo::CACHE1_DMA_GET_JMP_SHADOW / 4] = e.jmp_shadow;
-    regs[pfifo::CACHE1_DMA_DATA_SHADOW / 4] = e.data_shadow;
-    uint32_t& c1_get = regs[pfifo::CACHE1_GET / 4];
-    c1_get = (c1_get + (e.methods - nv.cache1_methods + e.pgraph_held - nv.pgraph_held) * 4u) & 0x3FCu;
-    nv.cache1_methods = e.methods;
-    nv.pgraph_held = e.pgraph_held;
-    regs[pfifo::CACHE1_PUT / 4] = (c1_get + e.cache1_count * 4u) & 0x3FCu;
-    nv.set_dma_get(e.dma_get);
+    apply_fetch_effects(nv, e, e.methods);
     if (e.dma_error) nv.raise_pusher_error(e.dma_error);
-    // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
-    // trap's handler) keep CACHE1 from reading empty, as on hardware:
-    // pbkit's pb_assign_tile waits for that before it changes the tile
-    // registers the queued blits clip to (Image_blit BlitBeyondWidth).
-    if (e.cache1_held) regs[pfifo::CACHE1_STATUS / 4] = 0;
 }
 
 // The pusher's inputs from the registers (GET, SUBROUTINE and the flip
@@ -393,7 +408,7 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.lag_barriers = s.lag_barriers.get(); o.lag_mismatch = s.lag_mismatch.get(); o.lag_fetched = s.lag_fetched.get();
     o.lag_kick_watches = s.lag_kick_watches.get(); o.lag_kick_watch_ns = s.lag_kick_watch_ns.get();
     o.lag_ticks_sum = s.lag_ticks_sum.get();
-    o.rt_jobs = s.rt_jobs.get();
+    o.rt_jobs = s.rt_jobs.get(); o.rt_fetch_jobs = s.rt_fetch_jobs.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
     o.rt_reports_lazy = s.rt_reports_lazy.get(); o.rt_report_guards = s.rt_report_guards.get();
     o.write_flushes = nv.write_flushes;
@@ -594,6 +609,7 @@ struct Nv2aLagModelT {
     struct Pending {
         uint64_t seq = 0, due = 0, input_time = 0, incr = 0;
         bool     taken = false;   // the job's results moved here (commit_due)
+        bool     fetch_only = false;   // `e` is the scanner's (Nv2aPusherEffects::fetch_only): nothing is taken from the job
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
         size_t   fences_done = 0;     // (the GPU time model: those made before the run's end)
@@ -826,6 +842,8 @@ struct Nv2aLagModelT {
         scan.surface = surface;
         scan.pm = c->partial_method;
         scan.pc = c->partial_count;
+        scan.jmp_shadow = c->jmp_shadow;
+        scan.data_shadow = c->data_shadow;
         for (int i = 0; i < 8; ++i) scan.cls[i] = c->subchan_class[i];
         scan.qhead = c->cache1_head % Nv2aStallScanner::CACHE1_DEPTH;
         scan.qcount = std::min<uint32_t>(c->cache1_count, Nv2aStallScanner::CACHE1_DEPTH);
@@ -1007,10 +1025,9 @@ struct Nv2aLagModelT {
         } else if (kind == Nv2aState::INPUT_INCREMENT) {
             cause = Nv2aS0Stats::REL_INCREMENT;
         }
-        // Behind a trap a kick only fetches on into CACHE1 (until it is
-        // full); at a flip stall nothing moves the pusher but INCREMENT (a
-        // kick only queues more behind it), unless CACHE1 fills there too
-        // (the flag).
+        // Behind a trap or at a flip stall a kick only fetches on into
+        // CACHE1 (until it is full: then, or with nothing new to fetch, it
+        // is no run); what moves the pusher there is the release.
         const auto& regs = n.pfifo_regs;
         const uint32_t put = regs[pfifo::CACHE1_DMA_PUT / 4];
         const bool enabled = (regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
@@ -1022,14 +1039,13 @@ struct Nv2aLagModelT {
         // (A pusher error stops it until the guest clears DMA_STATE: its
         // register writes reload this state, barrier().)
         const bool fault = stall == Nv2aStallScanner::FAULT;
+        const bool can_fill = put != get && held < PfifoControlBlock::CACHE1_DEPTH;
+        const bool at_flip = (kind == Nv2aState::INPUT_KICK || kind == Nv2aState::INPUT_REG) && stall == Nv2aStallScanner::FLIP;
         bool can_run;
         if (trapped)
-            can_run = trap_fill && enabled && !fault && put != get && held < PfifoControlBlock::CACHE1_DEPTH;
+            can_run = trap_fill && enabled && !fault && can_fill;
         else
-            can_run = enabled && !fault &&
-                  !((kind == Nv2aState::INPUT_KICK || kind == Nv2aState::INPUT_REG) && stall == Nv2aStallScanner::FLIP &&
-                    !scan.flip_fill) &&
-                      !(put == get && held == 0);
+            can_run = enabled && !fault && !(at_flip && !(scan.flip_fill && can_fill)) && !(put == get && held == 0);
         if (can_run) {
             if (threaded) {
                 // (A release starts draws as a kick does: the pages draws
@@ -1199,6 +1215,17 @@ struct Nv2aLagModelT {
         s0_run_stop(n, get != get0, j->predicted, scan.qcount);
         Pending& pe = reserve();
         pe.job = j;
+        // A run that only fetched into CACHE1 (behind a trap, at a flip
+        // stall): its effects are the scanner's, known now, and its commit
+        // does not wait for the job.  (Not with the GPU time model, whose
+        // commits follow the run's modelled end.)
+        if (!scan.pulled && !gpu_cost && (j->predicted == Nv2aStallScanner::TRAP || j->predicted == Nv2aStallScanner::FLIP)) {
+            pe.fetch_only = pe.e.fetch_only = true;
+            pe.e.dma_get = scan.get;
+            pe.e.subroutine = scan.subr;
+            pusher_fetch_effects(pe.e, j->predicted, scan.qcount, scan.pm, scan.pc, scan.jmp_shadow, scan.data_shadow);
+            n.s0.rt_fetch_jobs.add();
+        }
         n.s0.rt_jobs.add();
         pe.job_seq = worker.post(j);
         events->post(pe.due, &Nv2aLagModelT::commit_event, this, pe.seq);
@@ -1378,9 +1405,11 @@ struct Nv2aLagModelT {
         Job* j = pe.job;
         if (!j || pe.taken) return;
         if (early) wait_job(pe.job_seq, Nv2aS0Stats::RT_BARRIER);
-        else wait_ready(pe.job_seq);
-        pe.e = j->e;
-        pe.fences.swap(j->fences);
+        else if (!pe.fetch_only) wait_ready(pe.job_seq);
+        if (!pe.fetch_only) {
+            pe.e = j->e;
+            pe.fences.swap(j->fences);
+        }
         pe.taken = true;
         if (worker.done(pe.job_seq)) free_job(j);
         else retired.emplace_back(pe.job_seq, j);
@@ -1394,7 +1423,8 @@ struct Nv2aLagModelT {
         // counters it left.
         for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);
         make_fences(pe, ~0ull);
-        apply_pusher_effects(n, pe.e);
+        if (pe.fetch_only) apply_fetch_effects(n, pe.e, n.cache1_methods);
+        else apply_pusher_effects(n, pe.e);
         n.s0.lag_commits.add();
         if (early) n.s0.lag_commits_early.add();
         n.s0.lag_ticks_sum.add(now() - pe.input_time);

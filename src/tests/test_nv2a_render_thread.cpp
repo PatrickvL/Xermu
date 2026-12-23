@@ -304,6 +304,12 @@ struct Machine {
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4]);
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_STATUS / 4]);
         log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_STATE / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_DCOUNT / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_GET_JMP_SHADOW / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_DMA_DATA_SHADOW / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_GET / 4]);
+        log.push_back(nv.pfifo_regs[pfifo::CACHE1_PUT / 4]);
+        log.push_back(nv.pgraph_held);
         log.push_back(nv.pfifo_regs[pfifo::INTR / 4]);
         log.push_back(nv.pgraph_regs[pgraph_ctl::SURFACE / 4]);
         log.push_back(nv.pgraph_regs[pgraph_ctl::INTR / 4]);
@@ -319,6 +325,8 @@ struct Machine {
         for (uint32_t a = 0; a < 0x80; a += 4) log.push_back(r32(SEM + a));   // (the fence words)
     }
 };
+
+constexpr size_t SNAPSHOT_DWORDS = 21 + 0x80 / 4;   // Machine::snapshot
 
 struct PlayStats {
     uint64_t commits = 0, mismatches = 0, traps = 0, flips = 0, barriers = 0, rt_waits = 0, jobs = 0, kicks = 0;
@@ -381,7 +389,7 @@ void test_equivalence() {
         const std::vector<uint32_t> a2 = play(seed, false, 0, off);
         const std::vector<uint32_t> b = play(seed, true, 0, on);
         const std::vector<uint32_t> c = play(seed, true, 400, slow, 250);
-        const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > 47 ? c.size() - 47 : 0));
+        const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > SNAPSHOT_DWORDS ? c.size() - SNAPSHOT_DWORDS : 0));
         char what[96];
         std::snprintf(what, sizeof what, "seed %u: the thread off twice gives one log (the play is deterministic)", seed);
         check(a == a2, what);
@@ -389,7 +397,7 @@ void test_equivalence() {
         check(a == b, what);
         // (The slow renderer's play is shorter; all but its closing barrier's snapshot is a prefix.)
         std::snprintf(what, sizeof what, "seed %u: thread on with a slow renderer == thread off", seed);
-        check(c.size() > 45 && std::equal(a_short.begin(), a_short.end(), c.begin()), what);
+        check(c.size() > SNAPSHOT_DWORDS - 2 && std::equal(a_short.begin(), a_short.end(), c.begin()), what);
     }
     check(off.mismatches == 0 && on.mismatches == 0 && slow.mismatches == 0, "no scanner / parser disagreement");
     check(off.commits == 2 * on.commits && on.commits > 1000, "the same commits, and many");
