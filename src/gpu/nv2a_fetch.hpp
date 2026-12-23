@@ -335,7 +335,12 @@ struct Nv2aStallScanner {
     uint32_t ref = 0, pgraph_ref = 0, ref_seen = 0, methods = 0, zpass_en = 0;
     // The last run() executed a method with an effect not among these: a
     // write to guest RAM (a notifier, the semaphore, a report, the 2D
-    // engine) or to the report list.
+    // engine) or to the report list, or a draw's or a clear's store into a
+    // surface: a guest that waits for the commit and then reads the surface
+    // must find the job's guard on its pages, and the render thread lifts
+    // the kick's pending guard when it loads the surface, before its own is
+    // set.  (Any vertex or BEGIN_END method: a draw runs at its END, which
+    // may come in a later kick than its first vertex.)
     bool     uncovered = false;
     struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
@@ -500,6 +505,8 @@ struct Nv2aStallScanner {
                 continue;
             }
             if (reads && !noted) note_reads(e, method, d);
+            // (A draw's or a clear's surface stores: see `uncovered`.)
+            if (Nv2aKickReads::vertex_input(method) || method == NV097_SET_BEGIN_END || method == NV097_CLEAR_SURFACE) uncovered = true;
             switch (method) {
             case NV097_SET_FLIP_READ: surface = NV_SET(surface, NV_PGRAPH_SURFACE_READ_3D, d); break;
             case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, d); break;

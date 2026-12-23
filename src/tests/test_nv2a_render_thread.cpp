@@ -419,7 +419,7 @@ void test_equivalence() {
     check(off.mismatches == 0 && on.mismatches == 0 && slow.mismatches == 0, "no scanner / parser disagreement");
     check(off.effect_mismatches == 0 && on.effect_mismatches == 0 && slow.effect_mismatches == 0,
           "the scanner's effects are the parser's, every run");
-    check(off.scan_jobs == 0 && on.scan_jobs > 300 && slow.scan_jobs > 100, "many commits took their effects from the scanner");
+    check(off.scan_jobs == 0 && on.scan_jobs > 100 && slow.scan_jobs > 30, "many commits took their effects from the scanner");
     check(off.commits == 2 * on.commits && on.commits > 1000, "the same commits, and many");
     check(on.traps > 20 && on.flips > 20 && on.barriers > 20, "the plays cover traps, flip stalls and barriers");
     check(off.jobs == 0 && on.jobs > 1000 && off.rt_waits == 0, "jobs only with the thread on");
