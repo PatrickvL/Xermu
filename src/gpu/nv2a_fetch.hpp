@@ -337,10 +337,15 @@ struct Nv2aStallScanner {
     // write to guest RAM (a notifier, the semaphore, a report, the 2D
     // engine) or to the report list, or a draw's or a clear's store into a
     // surface: a guest that waits for the commit and then reads the surface
-    // must find the job's guard on its pages, and the render thread lifts
-    // the kick's pending guard when it loads the surface, before its own is
-    // set.  (Any vertex or BEGIN_END method: a draw runs at its END, which
-    // may come in a later kick than its first vertex.)
+    // must find the job's guard on its pages, and the kick's pending guard
+    // does not stand in for it.  Measured without this rule on Point_size:
+    // the pending guard is refused on pages that still carry an earlier
+    // job's guard or are GPU-owned (Executor::guard_gpu_pending), so the
+    // read waits only for the older work; and where it is set, the 2D
+    // engine of an earlier job lifts the run from the render thread.  A
+    // third way a draw's pixels were missed was not found.  (Any vertex or
+    // BEGIN_END method: a draw runs at its END, which may come in a later
+    // kick than its first vertex.)
     bool     uncovered = false;
     struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
