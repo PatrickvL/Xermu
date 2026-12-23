@@ -102,7 +102,7 @@ struct Nv2aCpuPusher {
     //     semaphore releases, notifiers, reports) are logged here, for the
     //     commit to make at its due time, instead of being made now;
     //   - flip_fill: at a flip stall, fetch on into CACHE1 as at a trap
-    //     (XERMU_FETCH_FLIP_FILL=1; the scanner's Nv2aStallScanner::flip_fill);
+    //     (the scanner's Nv2aStallScanner::flip_fill);
     //   - trap_fill: the pusher waits at a trap (not released): a kick only
     //     fetches on into CACHE1, up to its depth;
     //   - carry_busy: the GPU has not run idle since the last dispatch in

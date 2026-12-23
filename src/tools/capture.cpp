@@ -699,8 +699,7 @@ int capture_main(int argc, char** argv) {
         return 3;
     }
     if (pusher_sync.lag)
-        printf("[capture] gpu model: lag, %llu device ticks%s%s\n", (unsigned long long)pusher_sync.lag->lag,
-               pusher_sync.lag->scan.flip_fill ? ", CACHE1 fill at flip stalls" : "",
+        printf("[capture] gpu model: lag, %llu device ticks%s\n", (unsigned long long)pusher_sync.lag->lag,
                pusher_sync.lag->threaded ? ", render thread" : "");
     // A guest kernel's HLT runs the pusher over what the CPU queued
     // (Nv2aState::sync_for_halt).  Not under HLE: its scheduler accounts for

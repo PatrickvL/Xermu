@@ -39,6 +39,7 @@ struct Nv2aPusherEffects {
     bool     ref_valid = false, pgraph_ref_valid = false;
     uint32_t ref = 0, pgraph_ref = 0;
     bool     cache1_held = false;   // methods fetched into CACHE1, not executed
+    uint32_t pgraph_held = 0;       // methods PGRAPH took out of CACHE1 and holds: a waiting FLIP_STALL, the one behind it
     uint32_t dma_error = 0;         // CACHE1_DMA_STATE [31:29] the pusher stopped at
     // The pusher's method state and shadows: CACHE1_DMA_STATE [28:0], DCOUNT,
     // GET_JMP_SHADOW, DATA_SHADOW; the methods it has executed (cumulative)
@@ -75,7 +76,12 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.pgraph_ref_valid = p.pgraph_ref_valid;
     e.pgraph_ref = p.pgraph_ref;
     const PfifoControlBlock* c = r.ctl();
-    e.cache1_held = c->cache1_count != 0;
+    // At a flip stall PGRAPH has taken FLIP_STALL and the method behind it
+    // out of CACHE1, neither executed (hardware, nxdk_low_level_nv2a_tests
+    // PGRAPH Flip Stall: CACHE1 reads empty with the one method sent behind
+    // FLIP_STALL not run; how many more PGRAPH would take is not measured).
+    e.pgraph_held = c->status == Nv2aStallScanner::FLIP ? std::min<uint32_t>(c->cache1_count, 2u) : 0u;
+    e.cache1_held = c->cache1_count != e.pgraph_held;
     e.gpu_end_ns = uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo;
     e.dma_error = p.dma_error;
     // METHOD_TYPE [0], METHOD [12:2], SUBCHANNEL [15:13], METHOD_COUNT
@@ -88,7 +94,7 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     e.jmp_shadow = c->jmp_shadow;
     e.data_shadow = c->data_shadow;
     e.methods = c->stat_methods;
-    e.cache1_count = c->cache1_count;
+    e.cache1_count = c->cache1_count - e.pgraph_held;
     return e;
 }
 inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
@@ -117,16 +123,17 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     // The pusher's registers as the console's read them idle (Emusyne
     // hardware research, raddad772: mk_pfifo_shadow): DMA_STATE, DCOUNT, the
     // GET and data shadows (envytools dma-pusher.rst); RSVD_SHADOW reads 0.
-    // CACHE1's GET takes a word per method executed, PUT the held ones too
-    // ([9:2]).
+    // CACHE1's GET takes a word per method executed or held by PGRAPH at a
+    // flip stall, PUT the ones held in CACHE1 too ([9:2]).
     uint32_t& state = regs[pfifo::CACHE1_DMA_STATE / 4];
     state = (state & pfifo::DMA_STATE_ERROR) | e.dma_state;
     regs[pfifo::CACHE1_DMA_DCOUNT / 4] = e.dcount;
     regs[pfifo::CACHE1_DMA_GET_JMP_SHADOW / 4] = e.jmp_shadow;
     regs[pfifo::CACHE1_DMA_DATA_SHADOW / 4] = e.data_shadow;
     uint32_t& c1_get = regs[pfifo::CACHE1_GET / 4];
-    c1_get = (c1_get + (e.methods - nv.cache1_methods) * 4u) & 0x3FCu;
+    c1_get = (c1_get + (e.methods - nv.cache1_methods + e.pgraph_held - nv.pgraph_held) * 4u) & 0x3FCu;
     nv.cache1_methods = e.methods;
+    nv.pgraph_held = e.pgraph_held;
     regs[pfifo::CACHE1_PUT / 4] = (c1_get + e.cache1_count * 4u) & 0x3FCu;
     nv.set_dma_get(e.dma_get);
     if (e.dma_error) nv.raise_pusher_error(e.dma_error);
@@ -636,7 +643,6 @@ struct Nv2aLagModelT {
     void install(R& rr, Nv2aState& n, DeviceEventQueue& q, const uint64_t* device_time, std::mutex* l,
                  bool render_thread = render_thread_from_env()) {
         r = &rr; nv = &n; events = &q; clock = device_time; lock = l;
-        scan.flip_fill = Nv2aStallScanner::flip_fill_from_env();
         n.lag_user = this;
         n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModelT*>(u)->input(kind); };
         n.pusher_barrier = [](void* u, bool gpu) { static_cast<Nv2aLagModelT*>(u)->barrier(gpu); };

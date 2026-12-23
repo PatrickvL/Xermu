@@ -17,10 +17,11 @@
 //   - not stalled: the walk goes to PUT (the puller drains CACHE1 at once);
 //   - behind a software method trap: it fetches on into CACHE1 until it
 //     holds CACHE1_DEPTH (128) entries or GET reaches PUT, then stops;
-//   - at a flip stall: it stops in front of FLIP_STALL (GET stays there), as
-//     the parser does; filling there is a flag, off by default
-//     (Nv2aStallScanner::flip_fill, XERMU_FETCH_FLIP_FILL=1), until hardware
-//     says otherwise (design H4);
+//   - at a flip stall: it fetches on into CACHE1 as behind a trap,
+//     FLIP_STALL first (hardware, nxdk_low_level_nv2a_tests PGRAPH Flip
+//     Stall: GET reaches PUT during the stall).  Nv2aStallScanner::flip_fill
+//     off stops in front of FLIP_STALL (GET stays there), as the parser does
+//     outside the lag model;
 //   - a release drains the held entries in order (stopping at the next
 //     stall), then the walk goes on from RAM as it is at that device time.
 // The scanner must agree with the parser on every stop: the lag model
@@ -39,7 +40,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <cstdlib>
 #include <vector>
 
 // The method errors (shaders/nv2a_method_error.glsl).
@@ -327,14 +327,10 @@ struct Nv2aStallScanner {
     // (Set: the walk notes the RAM the methods it passes will read.)
     Nv2aKickReads* reads = nullptr;
     // Fill CACHE1 at a flip stall as at a trap (off: stop in front of it).
-    bool flip_fill = false;
+    bool flip_fill = true;
     // Walk on through traps and flip stalls to PUT (the sync model's kick
     // notes: every method queued will read its RAM once it runs).
     bool note_all = false;
-    static bool flip_fill_from_env() {
-        const char* e = std::getenv("XERMU_FETCH_FLIP_FILL");
-        return e && e[0] == '1';
-    }
 
     // What one run reads: guest RAM (`ram_mask` + 1 bytes, a power of two),
     // the push buffer base (RAM offset), PUT, the DMA limit, PFIFO_RAMHT and

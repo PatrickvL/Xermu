@@ -617,6 +617,9 @@ struct Nv2aState {
     // raised); it resumes once the interrupt is acknowledged and PGRAPH
     // FIFO access is enabled again.
     bool pgraph_trap_pending = false;
+    // The methods PGRAPH took out of CACHE1 and holds (the lag model: a
+    // waiting FLIP_STALL and the one behind it): busy, CACHE1's GET past them.
+    uint32_t pgraph_held = 0;
 
     // A DMA pusher error (CACHE1_DMA_STATE [31:29] nonzero) stops the pusher
     // until the guest clears it (pbkit's handler writes DMA_STATE = 0).
@@ -1650,7 +1653,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         uint32_t r = off - 0x400000;
         if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
         if (r == pgraph_ctl::RDI_DATA) return nv->rdi_read_data();
-        if (r == 0x700 && (nv->lag_busy || nv->pgraph_trap_pending)) return nv->pgraph_regs[r / 4] | 1u;
+        if (r == 0x700 && (nv->lag_busy || nv->pgraph_trap_pending || nv->pgraph_held)) return nv->pgraph_regs[r / 4] | 1u;
         if (r == pgraph_ctl::CTX_SWITCH1 && !nv->kelvin_disabled && (nv->pgraph_regs[r / 4] & 0xFFu) == 0)
             return nv->pgraph_regs[r / 4] | 0x97u;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];

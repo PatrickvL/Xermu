@@ -22,6 +22,7 @@
 //    commits nothing; stop_thread() finishes the queued jobs.
 // 4. A job that disagrees with the scanner: counted, and the next input
 //    starts over from what the parser committed.
+// 5. A flip stall: the registers as the console shows them.
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -532,6 +533,37 @@ void test_sync_points() {
     }
 }
 
+// 5. A flip stall as the console shows it (nxdk_low_level_nv2a_tests, PGRAPH
+// Flip Stall): the pusher fetches on to PUT; PGRAPH has FLIP_STALL and the
+// method behind it, neither run, and is busy; CACHE1 holds what follows.
+void test_flip_stall() {
+    const uint64_t lag_ticks = render_lag_ticks();
+    constexpr uint32_t CLEAR_VALUE = 0x186C;   // NV_PGRAPH_COLORCLEARVALUE
+    for (uint32_t behind = 1; behind <= 3; ++behind) {
+        Machine m(false, 0);   // READ_3D == WRITE_3D: FLIP_STALL stalls
+        uint32_t at = 0;
+        auto m1 = [&](uint32_t method, uint32_t d) { m.w32(PB_BASE + at, (1u << 18) | method); m.w32(PB_BASE + at + 4, d); at += 8; };
+        m1(NV097_FLIP_STALL, 0);
+        for (uint32_t i = 0; i < behind; ++i) m1(NV097_SET_COLOR_CLEAR_VALUE, 0x5A5A0000u | i);
+        const uint32_t c1_get0 = m.nv.pfifo_regs[pfifo::CACHE1_GET / 4];
+        m.kick(at);
+        m.advance(lag_ticks);
+        const auto& f = m.nv.pfifo_regs;
+        check(f[pfifo::CACHE1_DMA_GET / 4] == at, "flip stall: GET reaches PUT");
+        check(m.nv.pgraph_held == std::min(behind + 1, 2u) && !m.nv.lag_busy, "flip stall: PGRAPH holds FLIP_STALL");
+        check(((f[pfifo::CACHE1_GET / 4] - c1_get0) & 0x3FCu) == 8, "flip stall: CACHE1 GET past FLIP_STALL and the method behind it");
+        check(((f[pfifo::CACHE1_PUT / 4] - f[pfifo::CACHE1_GET / 4]) & 0x3FCu) == (behind - 1) * 4, "flip stall: CACHE1 holds the rest");
+        check(f[pfifo::CACHE1_STATUS / 4] == (behind == 1 ? pfifo::STATUS_IDLE : 0u), "flip stall: CACHE1 empty with one method behind");
+        check(m.nv.pgraph_regs[CLEAR_VALUE / 4] != 0x5A5A0000u, "flip stall: the method behind it has not run");
+        m.increment();
+        m.advance(lag_ticks);
+        check(!m.nv.pgraph_held, "release: PGRAPH no longer holds FLIP_STALL");
+        check(m.nv.pgraph_regs[CLEAR_VALUE / 4] == (0x5A5A0000u | (behind - 1)), "release: the methods behind it ran");
+        check(((f[pfifo::CACHE1_GET / 4] - c1_get0) & 0x3FCu) == (behind + 1) * 4 && f[pfifo::CACHE1_PUT / 4] == f[pfifo::CACHE1_GET / 4] &&
+              f[pfifo::CACHE1_STATUS / 4] == pfifo::STATUS_IDLE, "release: CACHE1 drained, a word per method");
+    }
+}
+
 void test_mismatch() {
     Machine m(true, 0);
     uint32_t put = write_run(m, 0, 8);
@@ -559,6 +591,7 @@ int main() {
     test_worker();
     test_equivalence();
     test_sync_points();
+    test_flip_stall();
     test_mismatch();
     std::printf("test_nv2a_render_thread: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
     return g_bad ? 1 : 0;

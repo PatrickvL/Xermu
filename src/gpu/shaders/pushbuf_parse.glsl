@@ -2559,8 +2559,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     stall = 3u;
 #ifdef NV2A_CPP
                     // The lag model's fill at a flip stall (Nv2aCpuPusher::
-                    // flip_fill, off by default): FLIP_STALL and what follows go
-                    // into CACHE1 as behind a trap, FLIP_STALL first.
+                    // flip_fill): FLIP_STALL and what follows go into CACHE1
+                    // as behind a trap, FLIP_STALL first.
                     if (cpp_flip_fill) { prefetch = true; continue; }
 #endif
                     break;
