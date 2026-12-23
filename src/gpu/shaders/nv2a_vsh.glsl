@@ -177,89 +177,27 @@ vec3 hw_scale3(vec3 v, float k) { return vec3(hw_mul1(v.x, k), hw_mul1(v.y, k), 
 // hardware values from the nxdk_pgraph_tests golden images).
 // EXP.z's table: the 23-bit mantissa fraction of 2^(j / 32), j = 0..32
 // (hardware values, Vertex_shader_ILU_precision EXPP_Z).
-uint ilu_expp_table(uint j) {
-    switch (j) {
-    case 0u: return 0x000000u;
-    case 1u: return 0x02CE00u;
-    case 2u: return 0x05AA00u;
-    case 3u: return 0x089800u;
-    case 4u: return 0x0B9600u;
-    case 5u: return 0x0EA400u;
-    case 6u: return 0x11C400u;
-    case 7u: return 0x14F600u;
-    case 8u: return 0x183800u;
-    case 9u: return 0x1B8E00u;
-    case 10u: return 0x1EF600u;
-    case 11u: return 0x227000u;
-    case 12u: return 0x25FE00u;
-    case 13u: return 0x29A200u;
-    case 14u: return 0x2D5800u;
-    case 15u: return 0x312400u;
-    case 16u: return 0x350600u;
-    case 17u: return 0x38FC00u;
-    case 18u: return 0x3D0800u;
-    case 19u: return 0x412C00u;
-    case 20u: return 0x456800u;
-    case 21u: return 0x49BA00u;
-    case 22u: return 0x4E2400u;
-    case 23u: return 0x52A800u;
-    case 24u: return 0x574600u;
-    case 25u: return 0x5BFC00u;
-    case 26u: return 0x60CE00u;
-    case 27u: return 0x65B800u;
-    case 28u: return 0x6AC200u;
-    case 29u: return 0x6FE400u;
-    case 30u: return 0x752600u;
-    case 31u: return 0x7A8800u;
-    case 32u: return 0x7FFE00u;
-    default: return 0u;
-    }
-}
+CONST_ARRAY(uint, ILU_EXPP, 33)
+    0x000000u, 0x02CE00u, 0x05AA00u, 0x089800u, 0x0B9600u, 0x0EA400u, 0x11C400u, 0x14F600u,
+    0x183800u, 0x1B8E00u, 0x1EF600u, 0x227000u, 0x25FE00u, 0x29A200u, 0x2D5800u, 0x312400u,
+    0x350600u, 0x38FC00u, 0x3D0800u, 0x412C00u, 0x456800u, 0x49BA00u, 0x4E2400u, 0x52A800u,
+    0x574600u, 0x5BFC00u, 0x60CE00u, 0x65B800u, 0x6AC200u, 0x6FE400u, 0x752600u, 0x7A8800u,
+    0x7FFE00u
+CONST_ARRAY_END;
 // LOG.z's table: log2(1 + j / 32) * 2^18, j = 0..32 (hardware values,
 // Vertex_shader_ILU_precision LOGP_Z).
-uint ilu_logp_table(uint j) {
-    switch (j) {
-    case 0u: return 0x00000u;
-    case 1u: return 0x02DB6u;
-    case 2u: return 0x059BDu;
-    case 3u: return 0x08493u;
-    case 4u: return 0x0AE2Du;
-    case 5u: return 0x0D6A6u;
-    case 6u: return 0x0FE20u;
-    case 7u: return 0x12468u;
-    case 8u: return 0x149CEu;
-    case 9u: return 0x16E47u;
-    case 10u: return 0x191DFu;
-    case 11u: return 0x1B4A1u;
-    case 12u: return 0x1D696u;
-    case 13u: return 0x1F7C9u;
-    case 14u: return 0x2183Fu;
-    case 15u: return 0x23804u;
-    case 16u: return 0x2571Eu;
-    case 17u: return 0x27592u;
-    case 18u: return 0x2936Bu;
-    case 19u: return 0x2B0ABu;
-    case 20u: return 0x2CD5Au;
-    case 21u: return 0x2E97Cu;
-    case 22u: return 0x3051Au;
-    case 23u: return 0x32035u;
-    case 24u: return 0x33AD3u;
-    case 25u: return 0x354F7u;
-    case 26u: return 0x36EA9u;
-    case 27u: return 0x387E9u;
-    case 28u: return 0x3A0BDu;
-    case 29u: return 0x3B928u;
-    case 30u: return 0x3D12Bu;
-    case 31u: return 0x3E8D5u;
-    case 32u: return 0x3FFFFu;
-    default: return 0u;
-    }
-}
+CONST_ARRAY(uint, ILU_LOGP, 33)
+    0x00000u, 0x02DB6u, 0x059BDu, 0x08493u, 0x0AE2Du, 0x0D6A6u, 0x0FE20u, 0x12468u,
+    0x149CEu, 0x16E47u, 0x191DFu, 0x1B4A1u, 0x1D696u, 0x1F7C9u, 0x2183Fu, 0x23804u,
+    0x2571Eu, 0x27592u, 0x2936Bu, 0x2B0ABu, 0x2CD5Au, 0x2E97Cu, 0x3051Au, 0x32035u,
+    0x33AD3u, 0x354F7u, 0x36EA9u, 0x387E9u, 0x3A0BDu, 0x3B928u, 0x3D12Bu, 0x3E8D5u,
+    0x3FFFFu
+CONST_ARRAY_END;
 // 2^f's mantissa fraction (23 bits) for f in [0, 1): f truncated to 13
 // bits, the table interpolated linearly between its 32 entries.
 uint ilu_expp_frac(float f) {
     uint F = min(uint(f * 8192.0f), 8191u), j = F >> 8u, r = F & 255u;
-    uint a = ilu_expp_table(j), b = ilu_expp_table(j + 1u);
+    uint a = ILU_EXPP[j], b = ILU_EXPP[j + 1u];
     return a + (((b - a) * r) >> 8u);
 }
 // LOG.z of a normal float: e + the table's log2 of the mantissa (its
@@ -268,7 +206,7 @@ uint ilu_expp_frac(float f) {
 float ilu_logp_z(uint a) {
     int e = int(a >> 23u) - 127;
     uint F = (a & 0x7FFFFFu) >> 10u, j = F >> 8u, r = F & 255u;
-    uint la = ilu_logp_table(j), lb = ilu_logp_table(j + 1u);
+    uint la = ILU_LOGP[j], lb = ILU_LOGP[j + 1u];
     uint N = la * 256u + (lb - la) * r;                     // log2(m) * 2^26
     if (e == 0) {
         if (N == 0u) return 0.0f;
@@ -323,18 +261,19 @@ void vsh_step(uvec4 w) {
         C = operand(NV_GET(w[3u], NV_VSH_W3_C_MUX), c_r, vidx, cidx, rel, NV_GET(w[2u], NV_VSH_W2_C_NEG), c_swz);
     }
 
+    // The product and sum units, each used once whatever the operation:
+    // MUL / MAD / DPx / DST take the product, ADD / MAD the per-lane sum,
+    // DP3 / DPH / DP4 the product lanes' sum (DPH adds B.w itself).
     vec4 m = vec4(0.0f);
+    vec4 P = vec4(0.0f);
+    if (mac == NV_VSH_MAC_MUL || (mac >= NV_VSH_MAC_MAD && mac <= NV_VSH_MAC_DST)) P = hw_mul(A, B);
+    if (mac == NV_VSH_MAC_ADD || mac == NV_VSH_MAC_MAD) m = hw_add(mac == NV_VSH_MAC_MAD ? P : A, C);
+    if (mac >= NV_VSH_MAC_DP3 && mac <= NV_VSH_MAC_DP4)
+        m = vec4(hw_sum(vec4(XYZ(P), mac == NV_VSH_MAC_DP4 ? P.w : mac == NV_VSH_MAC_DPH ? B.w : 0.0f)));
     switch (mac) {
     case NV_VSH_MAC_MOV: m = A; break;
-    case NV_VSH_MAC_MUL: m = hw_mul(A, B); break;
-    case NV_VSH_MAC_ADD: m = hw_add(A, C); break;
-    case NV_VSH_MAC_MAD: m = hw_add(hw_mul(A, B), C); break;
-    case NV_VSH_MAC_DP3: m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;
-    case NV_VSH_MAC_DPH:
-        m = vec4(hw_sum(vec4(XYZ(hw_mul(vec4(XYZ(A), 1.0f), B)), B.w)));
-        break;
-    case NV_VSH_MAC_DP4: m = vec4(hw_dot4(A, B)); break;
-    case NV_VSH_MAC_DST: m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break;
+    case NV_VSH_MAC_MUL: m = P; break;
+    case NV_VSH_MAC_DST: m = vec4(1.0f, P.y, A.z, B.w); break;
     // MIN / MAX select an operand in the same sign-magnitude order
     // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
     case NV_VSH_MAC_MIN: m = mix(A, B, lessThan(order_key(B), order_key(A))); break;
@@ -359,11 +298,13 @@ void vsh_step(uvec4 w) {
     default: break;
     }
     vec4 il = vec4(0.0f);
+    float rc = 0.0f;   // (RCP / RCC: the one reciprocal unit)
+    if (ilu == NV_VSH_ILU_RCP || ilu == NV_VSH_ILU_RCC) rc = hw_rcp1(C.x);
     switch (ilu) {
     case NV_VSH_ILU_MOV: il = C; break;
-    case NV_VSH_ILU_RCP: il = vec4(hw_rcp1(C.x)); break;
+    case NV_VSH_ILU_RCP: il = vec4(rc); break;
     case NV_VSH_ILU_RCC: {
-        float v = hw_rcp1(C.x);
+        float v = rc;
         // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
         // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
         // put 1/(2^-65) at exactly 2^64).  The sign is the operand's

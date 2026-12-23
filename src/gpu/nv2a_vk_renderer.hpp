@@ -599,14 +599,14 @@ struct Nv2aVkRenderer {
     // specialised to it (nv2a_vxf_spec.glsl), built by the variant workers;
     // a draw whose program has none ready runs the interpreter.  Programs
     // longer than VXF_SPEC_MAX slots keep the interpreter: a build's compiler
-    // memory grows with its slots (a 64-slot build took 1.5 GB), and builds
-    // run one at a time (vxf_building).
+    // memory grows with its slots (about 0.7 GB for a 64-slot build on Mesa's
+    // Intel driver), and builds run one at a time (vxf_building).
     struct VxfVariant {
         std::atomic<VkPipeline> pipe{VK_NULL_HANDLE};
         std::atomic<int> state{-1};   // as FsVariant::state
         std::atomic<uint64_t> waiting{0};
     };
-    static constexpr uint32_t VXF_SPEC_MAX = 32, VXF_VARIANT_MAX = 256;
+    static constexpr uint32_t VXF_SPEC_MAX = 64, VXF_VARIANT_MAX = 256;
     std::unordered_map<uint64_t, std::unique_ptr<VxfVariant>> vxf_variants;
     uint64_t vxf_memo_key = ~uint64_t(0);   // (record_vxf: the latest draw's version and start, and its variant)
     VxfVariant* vxf_memo = nullptr;

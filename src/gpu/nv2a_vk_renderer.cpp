@@ -2509,9 +2509,10 @@ VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, u
                         e.push_back({ j * 100u + k, uint32_t(d.size() * 4u), 4 });
                         d.push_back(w[(start + k) * 4u + j]);
                     }
-                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16 : spv_nv2a_vxf_comp_s32;
+                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16
+                                    : len <= 32u ? spv_nv2a_vxf_comp_s32 : spv_nv2a_vxf_comp_s64;
                 const size_t words = len <= 8u ? spv_nv2a_vxf_comp_s8_size : len <= 16u ? spv_nv2a_vxf_comp_s16_size
-                                               : spv_nv2a_vxf_comp_s32_size;
+                                   : len <= 32u ? spv_nv2a_vxf_comp_s32_size : spv_nv2a_vxf_comp_s64_size;
                 {
                     std::lock_guard<std::mutex> lk(fs_mu);
                     if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
