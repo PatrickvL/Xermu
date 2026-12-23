@@ -21,6 +21,11 @@ namespace systems::inline microsoft::xbox {
 #ifndef precise
 #define precise
 #endif
+// GLSL's loop attribute [[dont_unroll]] (GL_EXT_control_flow_attributes):
+// nothing in C++ (an empty [[]]).
+#ifndef dont_unroll
+#define dont_unroll
+#endif
 
 namespace glsl {
 
