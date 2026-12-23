@@ -3,12 +3,13 @@
 // tests share, a seeded generator of commands that stop the pusher in every
 // way (classes bound through RAMHT, flip counters, traps with long runs
 // behind them, flip stalls, JUMP / CALL / RETURN, non-increasing runs, parse
-// errors, SET_REFERENCE, semaphore releases), and the ring they are written
-// to as a guest writes it.
+// errors, SET_REFERENCE, semaphore releases, the methods PGRAPH registers
+// mirror, reports), and the ring they are written to as a guest writes it.
 #pragma once
 
 #include <cstdint>
 #include <vector>
+#include "gpu/shaders/nv2a_regs.h"
 
 namespace nv2a_gen {
 
@@ -33,6 +34,8 @@ struct Writer {
     uint32_t pos = 0;      // GET offset of the next command
     uint32_t kelvin_subch = 0;
     std::vector<uint32_t> cmd;
+    // Mostly Kelvin state on one subchannel, few traps: runs that end at PUT.
+    bool calm = false;
 
     void header(uint32_t subch, uint32_t method, uint32_t count, bool nonincreasing = false) {
         cmd.push_back((nonincreasing ? 0x40000000u : 0u) | (count << 18) | (subch << 13) | method);
@@ -41,8 +44,9 @@ struct Writer {
 
     // One generated command (or a few).
     void gen(bool flips) {
-        const uint32_t k = rng.below(100);
-        const uint32_t sc = rng.below(4);
+        uint32_t k = rng.below(100);
+        const uint32_t sc = calm ? 0u : rng.below(4);
+        if (calm && (k < 22 || (k >= 52 && k < 56) || k >= 75) && rng.below(10)) k = 36 + rng.below(16);
         if (k < 8) {   // SET_OBJECT
             static const uint32_t handles[] = {0x11, 0x22, 0x33, 0x44, 0x99 /* not in RAMHT */};
             method1(sc, 0x0000, handles[rng.below(5)]);
@@ -88,6 +92,16 @@ struct Writer {
             cmd.push_back(((sub + 4 * uint32_t(body.size())) & ~3u) | 1u);   // JUMP over the body
             for (uint32_t v : body) cmd.push_back(v);
             cmd.push_back(sub | 2u);   // CALL
+        } else if (k < 72) {   // a method a PGRAPH register mirrors (some values are refused: a trap)
+            static const uint32_t mirrored[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE, NV097_SET_COLOR_CLEAR_VALUE, NV097_SET_CLEAR_RECT_HORIZONTAL,
+                                                 NV097_SET_CLEAR_RECT_VERTICAL, NV097_SET_TEXTURE_PALETTE, NV097_SET_OCCLUDE_ZSTENCIL_EN };
+            const uint32_t m = mirrored[rng.below(6)];
+            method1(sc, m, m == NV097_SET_OCCLUDE_ZSTENCIL_EN ? rng.below(5) : rng.below(3) ? rng.next() & 0x0FFF0FFFu : rng.next());
+        } else if (k < 75) {   // the pixel count: on (seldom) or off, cleared, reported
+            const uint32_t which = rng.below(4);
+            if (which < 2) method1(sc, NV097_SET_ZPASS_PIXEL_COUNT_ENABLE, which == 0 && rng.below(3) == 0 ? 1u : 0u);
+            else if (which == 2) method1(sc, NV097_CLEAR_REPORT_VALUE, 1);
+            else method1(sc, NV097_GET_REPORT, 0x01000000u | 4 * rng.below(8));
         } else {   // pattern-class work on a subchannel (NV044 colour: PGRAPH 0xB10)
             method1(sc, 0x0310, rng.next());
         }

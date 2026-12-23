@@ -110,6 +110,7 @@ struct Nv2aS0Stats {
     // (nv2a_fetch.hpp), the dwords the CPU thread fetched, and how far
     // effects lagged their input (device ticks, sum).
     S0Counter lag_inputs, lag_commits, lag_commits_early, lag_barriers, lag_mismatch, lag_fetched, lag_ticks_sum;
+    S0Counter lag_effect_mismatch;   // a job's effects differed from the scanner's (the stop agreed)
     S0Counter lag_kick_watches, lag_kick_watch_ns;   // RAM ranges watched at the fetch (Nv2aKickReads), time
 
     // The render thread (XERMU_VK_RENDER_THREAD=1, Nv2aLagModel): jobs
@@ -125,13 +126,14 @@ struct Nv2aS0Stats {
         RT_GUARD,     // the same: an access (any thread) to a page that work writes (Executor::guard_gpu_writes)
         RT_REPORT,    // a commit: the GPU work of the report list draws its reports count (nv2a_zpass_resolve)
         RT_REPORT_PAGE,   // an access (any thread) to a report's page that waited for that work and wrote the count
+        RT_QUEUE,     // an input with the most jobs outstanding (Nv2aLagModelT::JOBS_MAX)
         RT_N
     };
     static const char* rt_wait_name(uint32_t c) {
-        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page"};
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page", "queue"};
         return c < RT_N ? n[c] : "?";
     }
-    S0Counter rt_jobs, rt_fetch_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
+    S0Counter rt_jobs, rt_fetch_jobs, rt_scan_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
     // Reports whose count was left to their page's first access (the page
     // guarded until then), and the times a page got that guard anew (each
     // one after an access lifted the last).
@@ -178,9 +180,9 @@ struct Nv2aS0Snapshot {
     uint64_t renders = 0, renders_work = 0, submits = 0, fence_waits = 0, frames = 0, flips = 0;
     uint64_t pb_arms = 0;
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
-    uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
+    uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0, lag_effect_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
-    uint64_t rt_jobs = 0, rt_fetch_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
+    uint64_t rt_jobs = 0, rt_fetch_jobs = 0, rt_scan_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
     uint64_t rt_reports_lazy = 0, rt_report_guards = 0;
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
@@ -315,10 +317,11 @@ struct Nv2aS0Snapshot {
         if (lag_inputs) {
             snprintf(buf, sizeof buf,
                      "lag model: inputs %llu, commits %llu (early at a barrier %llu, %.0f device ticks after the "
-                     "input avg), barriers %llu; scanner/parser stop mismatches %llu; fetched dwords %llu",
+                     "input avg), barriers %llu; scanner/parser stop mismatches %llu, effect mismatches %llu; fetched dwords %llu",
                      (unsigned long long)lag_inputs, (unsigned long long)lag_commits,
                      (unsigned long long)lag_commits_early, ratio(lag_ticks_sum, lag_commits),
                      (unsigned long long)lag_barriers, (unsigned long long)lag_mismatch,
+                     (unsigned long long)lag_effect_mismatch,
                      (unsigned long long)lag_fetched);
             line(buf);
             if (lag_kick_watches) {
@@ -331,8 +334,8 @@ struct Nv2aS0Snapshot {
             const double fl = flips ? double(flips) : 1.0;
             uint64_t n = 0, ns = 0;
             for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { n += rt_waits[k]; ns += rt_wait_ns[k]; }
-            snprintf(buf, sizeof buf, "render thread: jobs %llu (CACHE1 fetch only %llu); CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
-                     (unsigned long long)rt_jobs, (unsigned long long)rt_fetch_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
+            snprintf(buf, sizeof buf, "render thread: jobs %llu (CACHE1 fetch only %llu, effects from the scanner %llu); CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
+                     (unsigned long long)rt_jobs, (unsigned long long)rt_fetch_jobs, (unsigned long long)rt_scan_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
             std::string s = buf;
             for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) {
                 if (!rt_waits[k]) continue;

@@ -43,6 +43,9 @@ struct Nv2aPusherEffects {
     // A run that only fetched into CACHE1 (the lag model takes its effects
     // from the stall scanner): the pusher's own registers, nothing of PGRAPH's.
     bool     fetch_only = false;
+    // A run whose effects are all the scanner's (Nv2aLagModelT::scanned_effects):
+    // taken from it, the commit does not wait for the job.
+    bool     scanned = false;
     uint32_t dma_error = 0;         // CACHE1_DMA_STATE [31:29] the pusher stopped at
     // The pusher's method state and shadows: CACHE1_DMA_STATE [28:0], DCOUNT,
     // GET_JMP_SHADOW, DATA_SHADOW; the methods it has executed (cumulative)
@@ -73,6 +76,19 @@ inline void pusher_fetch_effects(Nv2aPusherEffects& e, uint32_t status, uint32_t
     e.jmp_shadow = jmp_shadow;
     e.data_shadow = data_shadow;
 }
+// The mirrored methods' slots in the method register file, in METHOD_MIRRORS' order
+// (and Nv2aStallScanner::mirrors').
+inline constexpr uint32_t MIRROR_SLOTS[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT, NV097_SET_COLOR_CLEAR_VALUE_SLOT,
+                                             NV097_SET_CLEAR_RECT_HORIZONTAL_SLOT, NV097_SET_CLEAR_RECT_VERTICAL_SLOT,
+                                             TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0), NV097_SET_OCCLUDE_ZSTENCIL_EN_SLOT };
+static_assert(std::size(MIRROR_SLOTS) == std::size(pgraph_ctl::METHOD_MIRRORS) &&
+              std::size(MIRROR_SLOTS) == std::size(Nv2aStallScanner().mirrors) &&
+              pgraph_ctl::METHOD_MIRRORS[0].method == NV097_SET_ZSTENCIL_CLEAR_VALUE &&
+              pgraph_ctl::METHOD_MIRRORS[1].method == NV097_SET_COLOR_CLEAR_VALUE &&
+              pgraph_ctl::METHOD_MIRRORS[2].method == NV097_SET_CLEAR_RECT_HORIZONTAL &&
+              pgraph_ctl::METHOD_MIRRORS[3].method == NV097_SET_CLEAR_RECT_VERTICAL &&
+              pgraph_ctl::METHOD_MIRRORS[4].method == NV097_SET_TEXTURE_PALETTE &&
+              pgraph_ctl::METHOD_MIRRORS[5].method == NV097_SET_OCCLUDE_ZSTENCIL_EN, "the mirrored methods' slots, in their order");
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
     e.dma_get = p.dma_get;
@@ -82,14 +98,6 @@ template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::
     // raised (the GPU's method register file is at the state buffer start).
     const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
     using pgraph_ctl::METHOD_MIRRORS;
-    static constexpr uint32_t MIRROR_SLOTS[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT, NV097_SET_COLOR_CLEAR_VALUE_SLOT,
-                                                 NV097_SET_CLEAR_RECT_HORIZONTAL_SLOT, NV097_SET_CLEAR_RECT_VERTICAL_SLOT,
-                                                 TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0), NV097_SET_OCCLUDE_ZSTENCIL_EN_SLOT };
-    static_assert(std::size(MIRROR_SLOTS) == std::size(METHOD_MIRRORS) && METHOD_MIRRORS[0].method == NV097_SET_ZSTENCIL_CLEAR_VALUE &&
-                  METHOD_MIRRORS[1].method == NV097_SET_COLOR_CLEAR_VALUE && METHOD_MIRRORS[2].method == NV097_SET_CLEAR_RECT_HORIZONTAL &&
-                  METHOD_MIRRORS[3].method == NV097_SET_CLEAR_RECT_VERTICAL &&
-                  METHOD_MIRRORS[4].method == NV097_SET_TEXTURE_PALETTE &&
-                  METHOD_MIRRORS[5].method == NV097_SET_OCCLUDE_ZSTENCIL_EN, "the mirrored methods' slots, in their order");
     for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) e.mirrors[i] = pg[MIRROR_SLOTS[i]] << METHOD_MIRRORS[i].shift;
     e.trapped = p.trapped;
     e.trap_addr = p.trap_addr;
@@ -133,10 +141,16 @@ inline void apply_fetch_effects(Nv2aState& nv, const Nv2aPusherEffects& e, uint3
     // registers the queued blits clip to (Image_blit BlitBeyondWidth).
     if (e.cache1_held) regs[pfifo::CACHE1_STATUS / 4] = 0;
 }
-inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
-    auto& regs = nv.pfifo_regs;
+// The mirrored methods' registers and the references.
+inline void apply_mirror_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
     for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i)
         nv.pgraph_regs[pgraph_ctl::METHOD_MIRRORS[i].reg / 4] = e.mirrors[i];
+    if (e.ref_valid) nv.pfifo_regs[pfifo::CACHE1_REF / 4] = e.ref;
+    if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
+}
+inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
+    auto& regs = nv.pfifo_regs;
+    apply_mirror_effects(nv, e);
     nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = e.surface;
     if (e.trapped) {
         // As xemu: TRAPPED_ADDR = method [12:2] | subchannel [18:16] |
@@ -153,8 +167,6 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
         nv.pgraph_trap_pending = true;
         nv.update_irq();
     }
-    if (e.ref_valid) regs[pfifo::CACHE1_REF / 4] = e.ref;
-    if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
     apply_fetch_effects(nv, e, e.methods);
     if (e.dma_error) nv.raise_pusher_error(e.dma_error);
 }
@@ -408,7 +420,8 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.lag_barriers = s.lag_barriers.get(); o.lag_mismatch = s.lag_mismatch.get(); o.lag_fetched = s.lag_fetched.get();
     o.lag_kick_watches = s.lag_kick_watches.get(); o.lag_kick_watch_ns = s.lag_kick_watch_ns.get();
     o.lag_ticks_sum = s.lag_ticks_sum.get();
-    o.rt_jobs = s.rt_jobs.get(); o.rt_fetch_jobs = s.rt_fetch_jobs.get();
+    o.rt_jobs = s.rt_jobs.get(); o.rt_fetch_jobs = s.rt_fetch_jobs.get(); o.rt_scan_jobs = s.rt_scan_jobs.get();
+    o.lag_effect_mismatch = s.lag_effect_mismatch.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
     o.rt_reports_lazy = s.rt_reports_lazy.get(); o.rt_report_guards = s.rt_report_guards.get();
     o.write_flushes = nv.write_flushes;
@@ -587,6 +600,10 @@ struct Nv2aLagModelT {
     Nv2aStallScanner scan;
     Nv2aKickReads kick_reads;   // (threaded: see watch_kicked)
     bool kick_reads_loaded = false;
+    // The last fetch's reads are watched (a renderer without RAM watches: nothing to watch).  A run's
+    // commit may come before its parse only then: the guest, seeing the pusher done, may store into
+    // what the run's draws read.
+    bool reads_watched = true;
     Nv2aFetchSource  src;
     std::vector<Nv2aFenceWrite> fence_buf;
 
@@ -598,6 +615,7 @@ struct Nv2aLagModelT {
         bool     trap_fill = false, carry_busy = false;
         uint32_t predicted = 0;   // the scanner's stop, and its state there
         uint32_t s_get = 0, s_pm = 0, s_pc = 0, s_subr = 0, s_surface = 0, s_qcount = 0, s_cls[8] = {};
+        Nv2aPusherEffects s_e;    // the scanner's effects (scanned_effects), compared with the parser's
         Nv2aVertexArena::Snapshot snap;   // (snapshot_vertex; the fill reads it)
         std::vector<Nv2aKickReads::Range> surfaces;   // its kick's (Nv2aKickReads::surfaces; snapshot_vertex)
         // Out (the render thread; final once marked READY, Nv2aVkRenderer::ready_hook):
@@ -609,7 +627,8 @@ struct Nv2aLagModelT {
     struct Pending {
         uint64_t seq = 0, due = 0, input_time = 0, incr = 0;
         bool     taken = false;   // the job's results moved here (commit_due)
-        bool     fetch_only = false;   // `e` is the scanner's (Nv2aPusherEffects::fetch_only): nothing is taken from the job
+        // `e` is the scanner's (Nv2aPusherEffects::fetch_only, scanned): nothing is taken from the job.
+        bool     fetch_only = false, scanned = false;
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
         size_t   fences_done = 0;     // (the GPU time model: those made before the run's end)
@@ -620,6 +639,9 @@ struct Nv2aLagModelT {
     uint64_t seq = 0, last_due = 0;
     uint64_t incr = 0;          // the guest's INCREMENT READ_3D writes so far
     uint32_t mismatch_logged = 0;
+    // The jobs posted and not done, at most (the CPU thread waits at an
+    // input beyond that: host time only, the guest sees nothing of it).
+    static constexpr uint64_t JOBS_MAX = 16;
 
     // The render thread.
     Nv2aRenderWorker worker;
@@ -849,6 +871,14 @@ struct Nv2aLagModelT {
         scan.qcount = std::min<uint32_t>(c->cache1_count, Nv2aStallScanner::CACHE1_DEPTH);
         for (uint32_t i = 0; i < Nv2aStallScanner::CACHE1_DEPTH; ++i)
             scan.q[i] = Nv2aStallScanner::Entry{c->cache1[i * 3], c->cache1[i * 3 + 1]};
+        // (The effects it follows: pusher_effects()'s sources.)
+        const uint32_t* regs = static_cast<const uint32_t*>(r->state_ptr);
+        for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) scan.mirrors[i] = regs[MIRROR_SLOTS[i]];
+        scan.zpass_en = regs[NV097_SET_ZPASS_PIXEL_COUNT_ENABLE_SLOT];
+        scan.ref = c->ref;
+        scan.pgraph_ref = c->pgraph_ref;
+        scan.ref_seen = c->ref_seen;
+        scan.methods = c->stat_methods;
         // (The method registers: the parser's own copy when it has one.)
         if constexpr (requires { r->cpu_parser.host_state(); r->texcache.ram_watch; }) {
             const uint32_t* pg = r->cpu_parser.host_state() ? r->cpu_parser.host_state()
@@ -956,6 +986,51 @@ struct Nv2aLagModelT {
         valid = true;
     }
 
+    // The effects of the run the scanner just walked (stop `predicted`), as
+    // far as it produces them: everything but a trap, a pusher error and
+    // the fence writes.  `scanned`: nothing of those in it (and not with
+    // the GPU time model, whose commits follow the run's modelled end).
+    Nv2aPusherEffects scanned_effects(uint32_t predicted) const {
+        Nv2aPusherEffects e;
+        e.dma_get = scan.get;
+        e.subroutine = scan.subr;
+        e.surface = scan.surface;
+        for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) e.mirrors[i] = scan.mirrors[i] << pgraph_ctl::METHOD_MIRRORS[i].shift;
+        e.ref_valid = (scan.ref_seen & 1u) != 0;
+        e.ref = scan.ref;
+        e.pgraph_ref_valid = (scan.ref_seen & 2u) != 0;
+        e.pgraph_ref = scan.pgraph_ref;
+        e.methods = scan.methods;
+        pusher_fetch_effects(e, predicted, scan.qcount, scan.pm, scan.pc, scan.jmp_shadow, scan.data_shadow);
+        e.scanned = !gpu_cost && reads_watched && !scan.uncovered && predicted != Nv2aStallScanner::TRAP && predicted != Nv2aStallScanner::FAULT;
+        return e;
+    }
+    // The parser's effects `e` (its fence writes `fences`) are the
+    // scanner's `s`?  Else the first field that differs.
+    static const char* effects_differ(const Nv2aPusherEffects& s, const Nv2aPusherEffects& e, size_t fences) {
+        if (s.dma_get != e.dma_get) return "GET";
+        if (s.subroutine != e.subroutine) return "SUBROUTINE";
+        if (s.surface != e.surface) return "the flip counters";
+        for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i)
+            if (s.mirrors[i] != e.mirrors[i]) return "a mirrored method";
+        if (s.ref_valid != e.ref_valid || (e.ref_valid && s.ref != e.ref)) return "REF";
+        if (s.pgraph_ref_valid != e.pgraph_ref_valid || (e.pgraph_ref_valid && s.pgraph_ref != e.pgraph_ref)) return "the PGRAPH reference";
+        if (s.methods != e.methods) return "the method count";
+        if (s.cache1_count != e.cache1_count || s.cache1_held != e.cache1_held || s.pgraph_held != e.pgraph_held) return "CACHE1";
+        if (s.dma_state != e.dma_state || s.dcount != e.dcount) return "the method state";
+        if (s.jmp_shadow != e.jmp_shadow || s.data_shadow != e.data_shadow) return "a shadow";
+        if (s.scanned && e.trapped) return "a trap";
+        if (s.scanned && e.dma_error) return "a pusher error";
+        if (s.scanned && fences) return "a fence write";
+        return nullptr;
+    }
+    void log_effect_mismatch(const char* what) {
+        nv->s0.lag_effect_mismatch.add();
+        if (mismatch_logged >= 8) return;
+        ++mismatch_logged;
+        xlog::print(xlog::Level::warning, "[nv2a] lag model: the stall scanner's effects differ from the parser's in %s (resynced)\n", what);
+    }
+
     // The scanner and the parser agree on where the run stopped?
     bool agrees(uint32_t predicted) const {
         const PfifoControlBlock* c = r->ctl();
@@ -996,6 +1071,12 @@ struct Nv2aLagModelT {
         // the parser committed.)
         if (threaded && rt_mismatch.load(std::memory_order_acquire)) {
             barrier();
+            // (What commits took from the scanner: the parser's now.)
+            Nv2aVkRenderer::PusherRegs p;
+            Nv2aVkRenderer::regs_from_ctl(p, r->ctl());
+            const Nv2aPusherEffects e = pusher_effects(*r, p);
+            apply_mirror_effects(n, e);
+            apply_fetch_effects(n, e, e.methods);
             rt_diverged = false;
             rt_mismatch.store(false, std::memory_order_release);
         }
@@ -1093,6 +1174,7 @@ struct Nv2aLagModelT {
         // flush.  Not after a kick unwatched or with methods of other
         // classes (the 2D engine's reads are not noted), until no GPU work
         // is left.
+        if constexpr (requires { r->texcache.ram_watch; }) reads_watched = note;
         if (!note || kick_reads.other) walk_gap = true;
         else if (walk_gap && !jobs_pending() && !r->gpu_pending_mt()) walk_gap = false;
         if (kick_gap) kick_gap(guard_pending_user, walk_gap);
@@ -1161,6 +1243,7 @@ struct Nv2aLagModelT {
         p.subroutine = subr;
         p.pgraph_surface = surface;
         const uint32_t predicted = fetch(p, src, trap_fill);
+        const Nv2aPusherEffects s_e = scanned_effects(predicted);
         const PfifoControlBlock* c = r->ctl();
         const uint32_t get0 = p.dma_get, methods0 = c->stat_methods, batches0 = c->stat_batches;
         n.s0.runs_by_cause[cause].add();
@@ -1168,6 +1251,7 @@ struct Nv2aLagModelT {
         c = r->ctl();
         s0_after_run(*r, n, p, get0, methods0, batches0);
         if (!agrees(predicted)) log_mismatch(scan.get, predicted, scan.qcount);
+        else if (const char* what = effects_differ(s_e, pusher_effects(*r, p), fence_buf.size())) log_effect_mismatch(what);
         get = p.dma_get;
         subr = p.subroutine;
         surface = p.pgraph_surface;
@@ -1205,6 +1289,7 @@ struct Nv2aLagModelT {
         j->s_get = scan.get; j->s_pm = scan.pm; j->s_pc = scan.pc; j->s_subr = scan.subr;
         j->s_surface = scan.surface; j->s_qcount = scan.qcount;
         for (int i = 0; i < 8; ++i) j->s_cls[i] = scan.cls[i];
+        j->s_e = scanned_effects(j->predicted);
         n.s0.runs_by_cause[cause].add();
         // The pusher's state after the run: where the scanner stopped.
         get = scan.get;
@@ -1225,8 +1310,14 @@ struct Nv2aLagModelT {
             pe.e.subroutine = scan.subr;
             pusher_fetch_effects(pe.e, j->predicted, scan.qcount, scan.pm, scan.pc, scan.jmp_shadow, scan.data_shadow);
             n.s0.rt_fetch_jobs.add();
+        } else if (j->s_e.scanned) {
+            // A run whose every effect the scanner produces: the same.
+            pe.scanned = true;
+            pe.e = j->s_e;
+            n.s0.rt_scan_jobs.add();
         }
         n.s0.rt_jobs.add();
+        if (worker.posted() - worker.done() >= JOBS_MAX) wait_job(worker.posted() - JOBS_MAX + 1, Nv2aS0Stats::RT_QUEUE);
         pe.job_seq = worker.post(j);
         events->post(pe.due, &Nv2aLagModelT::commit_event, this, pe.seq);
     }
@@ -1248,15 +1339,20 @@ struct Nv2aLagModelT {
         c = r->ctl();
         nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
         nv->s0.batches.add(uint32_t(c->stat_batches - batches0));
-        if (!rt_diverged && !job_agrees(j)) {
-            log_mismatch(j.s_get, j.predicted, j.s_qcount);
-            rt_diverged = true;
-            rt_mismatch.store(true, std::memory_order_release);
+        if (!j.ready) j.e = pusher_effects(*r, j.p);   // (READY: the CPU thread may read them already)
+        if (!rt_diverged) {
+            const bool stop = job_agrees(j);
+            const char* what = stop ? effects_differ(j.s_e, j.e, j.fences.size()) : nullptr;
+            if (!stop) log_mismatch(j.s_get, j.predicted, j.s_qcount);
+            else if (what) log_effect_mismatch(what);
+            if (!stop || what) {
+                rt_diverged = true;
+                rt_mismatch.store(true, std::memory_order_release);
+            }
         }
         rt_get = j.p.dma_get;
         rt_subr = j.p.subroutine;
         rt_surface = j.p.pgraph_surface;
-        if (!j.ready) j.e = pusher_effects(*r, j.p);   // (READY: the CPU thread may read them already)
     }
     // The render thread, inside the job's last render (ready_hook): its
     // effects and fence writes are final; the commit takes them from here on.
@@ -1405,8 +1501,8 @@ struct Nv2aLagModelT {
         Job* j = pe.job;
         if (!j || pe.taken) return;
         if (early) wait_job(pe.job_seq, Nv2aS0Stats::RT_BARRIER);
-        else if (!pe.fetch_only) wait_ready(pe.job_seq);
-        if (!pe.fetch_only) {
+        else if (!pe.fetch_only && !pe.scanned) wait_ready(pe.job_seq);
+        if (!pe.fetch_only && !pe.scanned) {
             pe.e = j->e;
             pe.fences.swap(j->fences);
         }

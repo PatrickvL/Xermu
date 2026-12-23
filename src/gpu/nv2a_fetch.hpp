@@ -323,6 +323,20 @@ struct Nv2aStallScanner {
     // NV097_SET_SURFACE_FORMAT, for a clear's format exception (followed
     // from power-on as fmt2d).
     uint32_t surf_fmt = 0;
+    // The executed methods' other guest-visible effects, for the lag model's
+    // commits that do not wait for the parser (Nv2aLagModelT::post): the
+    // mirrored methods' values (the registers that read them back),
+    // CACHE1_REF and NV_PGRAPH_PATT_COLOR0 with the parser's
+    // ref_seen bits, the methods executed so far (the parser's
+    // stat_methods), and NV097_SET_ZPASS_PIXEL_COUNT_ENABLE (a counting
+    // draw logs for the report list).  Followed from the parser's at a
+    // resync, like the stop state.
+    uint32_t mirrors[6] = {};   // (in pgraph_ctl::METHOD_MIRRORS' order)
+    uint32_t ref = 0, pgraph_ref = 0, ref_seen = 0, methods = 0, zpass_en = 0;
+    // The last run() executed a method with an effect not among these: a
+    // write to guest RAM (a notifier, the semaphore, a report, the 2D
+    // engine) or to the report list.
+    bool     uncovered = false;
     struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
@@ -369,8 +383,15 @@ struct Nv2aStallScanner {
         };
         bool prefetch = trap_fill;
         pulled = false;
-        bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
+        uncovered = false;
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
+        // A value the method refuses is a method error (nv2a_method_error.glsl): a trap, the value not stored.
+        auto value_ok = [&](uint32_t method, uint32_t d) {
+            if (!nv2a_merr::nv_method_value_error(method, d)) return true;
+            if (!note_all) { stall = TRAP; prefetch = true; }
+            return false;
+        };
+        bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
         uint64_t walked = 0;
         for (;;) {
             if (++walked > max_dwords) return MORE;
@@ -457,6 +478,9 @@ struct Nv2aStallScanner {
                 }
             }
             pulled = true;
+            ++methods;
+            if (zpass_en != 0u || method == NV_NOTIFY) uncovered = true;
+            if (method == NV_SET_REFERENCE) { ref = d; ref_seen |= 1u; }
             // The methods that change where the pusher stops.
             if (method == NV_SET_OBJECT) {   // the class bound to the subchannel
                 const uint32_t inst = ramht_lookup(e, d);
@@ -471,6 +495,8 @@ struct Nv2aStallScanner {
                 else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE && nv2a_merr::nv_blit_format_error(op2d, fmt2d) && !note_all) {
                     stall = TRAP; prefetch = true;   // a method error (nv2a_method_error.glsl)
                 }
+                if (c == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0) { pgraph_ref = d; ref_seen |= 2u; }
+                else if (method != NV_SET_REFERENCE && method != NV_SET_CONTEXT_DMA_NOTIFIES) uncovered = true;
                 continue;
             }
             if (reads && !noted) note_reads(e, method, d);
@@ -491,9 +517,20 @@ struct Nv2aStallScanner {
             case NV097_CLEAR_SURFACE:
                 if (nv2a_merr::nv_clear_format_error(surf_fmt, d) && !note_all) { stall = TRAP; prefetch = true; }
                 break;
-            default:
-                if (nv2a_merr::nv_method_value_error(method, d) && !note_all) { stall = TRAP; prefetch = true; }
+            case NV097_CLEAR_REPORT_VALUE:
+            case NV097_GET_REPORT:
+            case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE:
+                uncovered = true;
+                value_ok(method, d);
                 break;
+            case NV097_SET_ZPASS_PIXEL_COUNT_ENABLE: if (value_ok(method, d)) zpass_en = d; break;
+            case NV097_SET_ZSTENCIL_CLEAR_VALUE: if (value_ok(method, d)) mirrors[0] = d; break;
+            case NV097_SET_COLOR_CLEAR_VALUE: if (value_ok(method, d)) mirrors[1] = d; break;
+            case NV097_SET_CLEAR_RECT_HORIZONTAL: if (value_ok(method, d)) mirrors[2] = d; break;
+            case NV097_SET_CLEAR_RECT_VERTICAL: if (value_ok(method, d)) mirrors[3] = d; break;
+            case NV097_SET_TEXTURE_PALETTE: if (value_ok(method, d)) mirrors[4] = d; break;
+            case NV097_SET_OCCLUDE_ZSTENCIL_EN: if (value_ok(method, d)) mirrors[5] = d; break;
+            default: value_ok(method, d); break;
             }
         }
         return stall != 0u ? stall : (pc == 0u && get == e.put && qcount == 0u) ? uint32_t(IDLE) : uint32_t(MORE);

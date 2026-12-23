@@ -149,6 +149,11 @@ struct ParserRenderer {
     // The run that reaches this GET ends 8 bytes short of it instead (once):
     // the scanner then disagrees with the parser.
     uint32_t short_at = 0;
+    // The run that reaches this GET leaves another REF than the methods set (once): the scanner's
+    // effects then differ from the parser's, the stop agreeing.
+    uint32_t ref_off_at = 0;
+    // (While set: a run waits before it parses.)
+    std::atomic<bool> hold{false};
     // (Nv2aVkRenderer's: the render thread marks a job's parse done.)
     void (*parsed_hook)(void* user) = nullptr;
     void* parsed_user = nullptr;
@@ -197,6 +202,7 @@ struct ParserRenderer {
         c->status = c->dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
         if (!c->status) return;
         if (delay_us) std::this_thread::sleep_for(std::chrono::microseconds(delay_rng.below(uint32_t(delay_us) + 1)));
+        while (hold.load()) std::this_thread::sleep_for(std::chrono::microseconds(200));
         for (int i = 0; c->status == 1 && i < 64; ++i) {
             c->loop_budget = 0;
             cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
@@ -206,6 +212,11 @@ struct ParserRenderer {
         if (short_at && c->dma_get == short_at) {
             c->dma_get -= 8;
             short_at = 0;
+        }
+        if (ref_off_at && c->dma_get == ref_off_at) {
+            c->ref = 0x5EED;
+            c->ref_seen |= 1;
+            ref_off_at = 0;
         }
         Nv2aVkRenderer::regs_from_ctl(regs, c);
         if (ready_hook && c->status != 1) { ++ready_calls; ready_hook(parsed_user, regs); }
@@ -263,6 +274,7 @@ struct Machine {
     }
     void ack_trap() {
         nv.pgraph_regs[pgraph_ctl::INTR / 4] &= ~pgraph_ctl::INTR_ERROR;
+        nv.pgraph_regs[pgraph_ctl::FIFO / 4] |= 1;   // (a method error took FIFO access away)
         if (nv.pgraph_trap_pending) nv.resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
     }
     void increment() {
@@ -330,13 +342,14 @@ constexpr size_t SNAPSHOT_DWORDS = 21 + 0x80 / 4;   // Machine::snapshot
 
 struct PlayStats {
     uint64_t commits = 0, mismatches = 0, traps = 0, flips = 0, barriers = 0, rt_waits = 0, jobs = 0, kicks = 0;
+    uint64_t effect_mismatches = 0, scan_jobs = 0;
 };
 
 // One guest, from `seed`; its log of guest-visible state.
-std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats& st, uint32_t steps = 500) {
+std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats& st, uint32_t steps = 500, bool calm = false) {
     Machine m(threaded, delay_us);
     Rng rng{seed * 2654435761u + 1};
-    Writer<Machine> w{m, rng, 0, 0, {}};
+    Writer<Machine> w{m, rng, 0, 0, {}, calm};
     std::vector<uint32_t> log;
     uint32_t put = 0;
     for (uint32_t step = 0; step < steps; ++step) {
@@ -374,6 +387,8 @@ std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats
     m.snapshot(log);
     st.commits += m.nv.s0.lag_commits.get();
     st.mismatches += m.nv.s0.lag_mismatch.get();
+    st.effect_mismatches += m.nv.s0.lag_effect_mismatch.get();
+    st.scan_jobs += m.nv.s0.rt_scan_jobs.get();
     st.traps += m.nv.s0.stalls[Nv2aS0Stats::STALL_TRAP].get();
     st.flips += m.nv.s0.stalls[Nv2aS0Stats::STALL_FLIP].get();
     st.barriers += m.nv.s0.lag_barriers.get();
@@ -384,11 +399,13 @@ std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats
 
 void test_equivalence() {
     PlayStats off, on, slow;
-    for (uint32_t seed = 1; seed <= 24; ++seed) {
-        const std::vector<uint32_t> a = play(seed, false, 0, off);
-        const std::vector<uint32_t> a2 = play(seed, false, 0, off);
-        const std::vector<uint32_t> b = play(seed, true, 0, on);
-        const std::vector<uint32_t> c = play(seed, true, 400, slow, 250);
+    for (uint32_t seed = 1; seed <= 36; ++seed) {
+        // (The last twelve: mostly Kelvin state, few traps: commits that take the scanner's effects.)
+        const bool calm = seed > 24;
+        const std::vector<uint32_t> a = play(seed, false, 0, off, 500, calm);
+        const std::vector<uint32_t> a2 = play(seed, false, 0, off, 500, calm);
+        const std::vector<uint32_t> b = play(seed, true, 0, on, 500, calm);
+        const std::vector<uint32_t> c = play(seed, true, 400, slow, 250, calm);
         const std::vector<uint32_t> a_short(a.begin(), a.begin() + std::min(a.size(), c.size() > SNAPSHOT_DWORDS ? c.size() - SNAPSHOT_DWORDS : 0));
         char what[96];
         std::snprintf(what, sizeof what, "seed %u: the thread off twice gives one log (the play is deterministic)", seed);
@@ -400,14 +417,18 @@ void test_equivalence() {
         check(c.size() > SNAPSHOT_DWORDS - 2 && std::equal(a_short.begin(), a_short.end(), c.begin()), what);
     }
     check(off.mismatches == 0 && on.mismatches == 0 && slow.mismatches == 0, "no scanner / parser disagreement");
+    check(off.effect_mismatches == 0 && on.effect_mismatches == 0 && slow.effect_mismatches == 0,
+          "the scanner's effects are the parser's, every run");
+    check(off.scan_jobs == 0 && on.scan_jobs > 300 && slow.scan_jobs > 100, "many commits took their effects from the scanner");
     check(off.commits == 2 * on.commits && on.commits > 1000, "the same commits, and many");
     check(on.traps > 20 && on.flips > 20 && on.barriers > 20, "the plays cover traps, flip stalls and barriers");
     check(off.jobs == 0 && on.jobs > 1000 && off.rt_waits == 0, "jobs only with the thread on");
     check(slow.rt_waits > 100, "the slow renderer made the CPU thread wait");
     std::printf("test_nv2a_render_thread: plays: commits %llu, traps %llu, flip stalls %llu, barriers %llu, kicks %llu; "
-                "jobs %llu; CPU waits %llu (fast renderer) %llu (slow)\n",
+                "jobs %llu (effects from the scanner %llu); CPU waits %llu (fast renderer) %llu (slow)\n",
                 (unsigned long long)on.commits, (unsigned long long)on.traps, (unsigned long long)on.flips,
                 (unsigned long long)on.barriers, (unsigned long long)on.kicks, (unsigned long long)on.jobs,
+                (unsigned long long)on.scan_jobs,
                 (unsigned long long)on.rt_waits, (unsigned long long)slow.rt_waits);
 }
 
@@ -419,13 +440,55 @@ uint32_t write_run(Machine& m, uint32_t at, uint32_t n) {
     return at + 4 + 4 * n;
 }
 
+// The same with a semaphore release behind them: an effect only the parser
+// produces.
+uint32_t write_fence_run(Machine& m, uint32_t at, uint32_t n) {
+    at = write_run(m, at, n);
+    m.w32(PB_BASE + at, (1u << 18) | NV097_BACK_END_WRITE_SEMAPHORE_RELEASE);
+    m.w32(PB_BASE + at + 4, 1);
+    return at + 8;
+}
+
 void test_sync_points() {
     const uint64_t lag_ticks = render_lag_ticks();
-    {   // A commit that is due before its job is done waits for it.
+    {   // A commit whose effects are all the scanner's does not wait for its job.
+        Machine m(true, 0);
+        m.r.hold = true;
+        const uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        m.advance(lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put && !m.nv.lag_busy, "scanned: GET committed at the due time");
+        check(m.r.ready_calls == 0 && m.lag.jobs_pending(), "scanned: its job has not parsed");
+        check(m.nv.s0.rt_scan_jobs.get() == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_COMMIT].get() == 0, "scanned: counted, no wait");
+        check(m.nv.pgraph_regs[0x186C / 4] == 7, "scanned: the mirrored method's register holds the run's last value");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_GET / 4] == 8 * 4, "scanned: CACHE1's GET has taken the run's methods");
+        m.r.hold = false;
+        m.lag.barrier();
+        check(m.r.ctl()->dma_get == put && m.nv.s0.lag_effect_mismatch.get() == 0 && m.nv.s0.lag_mismatch.get() == 0,
+              "scanned: the job then agrees");
+    }
+    {   // The jobs outstanding are bounded: an input beyond that waits for the oldest.
+        Machine m(true, 0);
+        m.r.delay_us = 3000;
+        uint32_t put = 0;
+        uint64_t most = 0;
+        for (int i = 0; i < 60; ++i) {
+            put = write_run(m, put, 4);
+            m.kick(put);
+            most = std::max(most, m.lag.worker.posted() - m.lag.worker.done());
+            m.advance(lag_ticks);
+        }
+        check(most <= m.lag.JOBS_MAX, "the jobs outstanding stay within the bound");
+        check(m.nv.s0.rt_waits[Nv2aS0Stats::RT_QUEUE].get() > 0 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_COMMIT].get() == 0,
+              "inputs waited for the queue, no commit did");
+        m.lag.barrier();
+        check(m.r.ctl()->dma_get == put && m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "and all of them ran");
+    }
+    {   // A commit that is due before its job is done waits for it (an effect only the parser produces).
         Machine m(true, 0);
         m.r.delay_us = 30000;
         m.r.delay_rng.s = 1;
-        const uint32_t put = write_run(m, 0, 8);
+        const uint32_t put = write_fence_run(m, 0, 8);
         const auto t0 = std::chrono::steady_clock::now();
         m.kick(put);
         const auto t_kick = std::chrono::steady_clock::now() - t0;
@@ -593,6 +656,27 @@ void test_mismatch() {
     check(m.nv.s0.lag_mismatch.get() == 1, "no further disagreement");
 }
 
+// A job whose effects differ from the scanner's (the stop agrees): counted,
+// and the next input starts over from the parser's.
+void test_effect_mismatch() {
+    Machine m(true, 0);
+    uint32_t put = write_run(m, 0, 8);
+    m.r.ref_off_at = put;
+    m.kick(put);
+    m.advance(render_lag_ticks());
+    m.lag.sync(Nv2aS0Stats::RT_RDI);
+    check(m.nv.s0.lag_effect_mismatch.get() == 1 && m.nv.s0.lag_mismatch.get() == 0 && m.lag.rt_mismatch.load(),
+          "a job whose effects differ from the scanner's is counted");
+    check(m.nv.pfifo_regs[pfifo::CACHE1_REF / 4] == 0, "(the commit took the scanner's)");
+    put = write_run(m, put, 8);
+    m.kick(put);
+    check(!m.lag.rt_mismatch.load() && m.nv.pfifo_regs[pfifo::CACHE1_REF / 4] == 0x5EED, "the next input starts over from the parser's effects");
+    m.advance(2 * render_lag_ticks());
+    m.lag.barrier();
+    check(m.r.ctl()->dma_get == put && m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "and the pusher goes on to PUT");
+    check(m.nv.s0.lag_effect_mismatch.get() == 1, "no further disagreement");
+}
+
 } // namespace
 
 int main() {
@@ -601,6 +685,7 @@ int main() {
     test_sync_points();
     test_flip_stall();
     test_mismatch();
+    test_effect_mismatch();
     std::printf("test_nv2a_render_thread: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
     return g_bad ? 1 : 0;
 }
