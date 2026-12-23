@@ -110,6 +110,24 @@ inline constexpr uint32_t MSR_MTRR_FIX4K_END   = 0x26F;
 inline constexpr uint32_t MSR_MTRRCAP          = 0xFE;    // IA32_MTRRCAP (SDM Vol. 4)
 inline constexpr uint32_t MSR_MTRR_DEF_TYPE    = 0x2FF;   // IA32_MTRR_DEF_TYPE
 
+// The P6 family MSRs not modelled above (SDM Vol. 4, table "MSRs in the P6
+// Family Processors"): they read 0 and ignore writes.  Every other address the
+// Pentium III does not implement raises #GP(0) on RDMSR and WRMSR, as do the
+// MCA registers that table marks "not implemented" (MCi_MISC, MC4_ADDR).
+constexpr bool p6_unmodelled_msr(uint32_t msr) {
+    switch (msr) {
+    case 0x00: case 0x01:                    // P5_MC_ADDR, P5_MC_TYPE
+    case 0x17: case 0x1B: case 0x33: case 0x79:  // PLATFORM_ID, APIC_BASE, TEST_CTL, BIOS_UPDT_TRIG
+    case 0x88: case 0x89: case 0x8A: case 0x8B:  // BBL_CR_D0-D3 / BIOS_SIGN
+    case 0x116: case 0x118: case 0x119: case 0x11A: case 0x11B: case 0x11E:  // BBL_CR_*
+    case 0x179: case 0x17A: case 0x17B:      // MCG_CAP, MCG_STATUS, MCG_CTL
+    case 0x1D9: case 0x1DB: case 0x1DC: case 0x1DD: case 0x1DE:  // DEBUGCTL, last branch/interrupt IPs
+        return true;
+    default:   // MC0-MC4 CTL/STATUS/ADDR (0x400-0x413), without MISC and MC4_ADDR
+        return msr >= 0x400 && msr <= 0x413 && (msr & 3) != 3 && msr != 0x40E;
+    }
+}
+
 // Host reserved registers during trace execution:
 //   R12 = fastmem_base   (uint8_t* to guest PA 0)
 //   R13 = GuestContext*

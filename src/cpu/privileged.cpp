@@ -469,8 +469,9 @@ void Executor::handle_privileged() {
                 val = (msr & 1) ? ctx.mtrr_physmask[idx] : ctx.mtrr_physbase[idx];
             } else if (msr >= MSR_MTRR_FIX4K_BASE && msr <= MSR_MTRR_FIX4K_END) {
                 val = ctx.mtrr_fix4k[msr - MSR_MTRR_FIX4K_BASE];
-            } else {
-                xlog::print(xlog::Level::warning, "[exec] RDMSR ECX=%08X -> 0\n", msr);
+            } else if (!p6_unmodelled_msr(msr)) {
+                deliver_interrupt(13, ctx.eip, true, 0);   // #GP(0): no such MSR
+                return;
             }
             break;
         }
@@ -503,9 +504,9 @@ void Executor::handle_privileged() {
                 else         ctx.mtrr_physbase[idx] = val;
             } else if (msr >= MSR_MTRR_FIX4K_BASE && msr <= MSR_MTRR_FIX4K_END) {
                 ctx.mtrr_fix4k[msr - MSR_MTRR_FIX4K_BASE] = val;
-            } else {
-                xlog::print(xlog::Level::warning, "[exec] WRMSR ECX=%08X val=%016llX\n", msr,
-                        (unsigned long long)val);
+            } else if (msr != MSR_TSC && msr != MSR_EBL_CR_POWERON && !p6_unmodelled_msr(msr)) {
+                deliver_interrupt(13, ctx.eip, true, 0);   // #GP(0): no such MSR (or read-only MTRRcap)
+                return;
             }
             break;
         }

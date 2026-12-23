@@ -273,6 +273,42 @@ void test_perf_msrs(MemoryMode mode) {
     e->destroy();
 }
 
+// RDMSR and WRMSR of an MSR the Pentium III does not implement raise #GP(0)
+// with the faulting instruction as return address (Linux probes
+// IA32_FEATURE_CONTROL 0x3A this way); a P6 MSR not modelled (APIC_BASE 0x1B)
+// reads 0 without a fault.
+void test_unknown_msr_gp(MemoryMode mode) {
+    for (const uint8_t op : { uint8_t(0x32), uint8_t(0x30) }) {
+        auto e = make(mode);
+        const uint32_t IDT = 0x5000, HANDLER = 0x2000;
+        const uint8_t gate[8] = { uint8_t(HANDLER), uint8_t(HANDLER >> 8), uint8_t(e->ctx.cs_sel),
+                                  uint8_t(e->ctx.cs_sel >> 8), 0, 0x8E, 0, 0 };
+        e->load_guest(IDT + 13 * 8, gate, sizeof gate);
+        e->ctx.idtr_base = IDT; e->ctx.idtr_limit = 0x7FF;
+        const std::vector<uint8_t> h = { 0xBF, 0x6D, 0x00, 0x00, 0x00, 0xF4 };   // mov edi, 0x6D ; hlt
+        e->load_guest(HANDLER, h.data(), h.size());
+        const std::vector<uint8_t> c = {
+            0xB9, 0x1B, 0x00, 0x00, 0x00,               // mov ecx, 0x1B (APIC_BASE)
+            0xB8, 0x55, 0x00, 0x00, 0x00,               // mov eax, 0x55
+            0x0F, 0x32,                                 // rdmsr: 0
+            0x89, 0xC6,                                 // mov esi, eax
+            0xB9, 0x3A, 0x00, 0x00, 0x00,               // mov ecx, 0x3A (not a P6 MSR)
+            0x0F, op,                                   // rdmsr / wrmsr: #GP(0)
+            0xBF, 0x01, 0x00, 0x00, 0x00,               // mov edi, 1 (not reached)
+            0xF4,
+        };
+        e->load_guest(CODE, c.data(), c.size());
+        e->ctx.gp[GP_EDI] = 0;
+        e->run(CODE, 100);
+        uint32_t frame[2] = {};
+        std::memcpy(frame, e->phys + e->ctx.gp[GP_ESP], sizeof frame);
+        check(e->ctx.gp[GP_ESI] == 0, "RDMSR APIC_BASE reads 0");
+        check(e->ctx.gp[GP_EDI] == 0x6D && frame[0] == 0 && frame[1] == CODE + 19,
+              op == 0x32 ? "RDMSR 0x3A raises #GP(0) at the RDMSR" : "WRMSR 0x3A raises #GP(0) at the WRMSR");
+        e->destroy();
+    }
+}
+
 struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
 
 void test_isa_filter() {
@@ -390,6 +426,7 @@ int main() {
         test_fldcw_rdpmc(mode);
         test_maskmovq(mode);
         test_perf_msrs(mode);
+        test_unknown_msr_gp(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
