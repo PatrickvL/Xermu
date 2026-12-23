@@ -24,11 +24,19 @@
 // own extent (an entry too small for it is given up first).  A miss takes
 // a free slot within the budget, else the least recently used entry the
 // extent fits (entry 0 fits all).
+// A swizzled surface's entry holds the same image (x, y) as a pitch-linear
+// one (the load and store swizzle the RAM address); its RAM range is the
+// whole surface, which every clip's pixels scatter over (surface_end()).
+// (A later resident-texture path can match a swizzled texture with the
+// entry's address, log2 size and format, key[0] and key[2]: texel (u, v)
+// is the target's pixel (u, v).)
 // test_nv2a_surface_pool.
 // ---------------------------------------------------------------------------
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
+#include "shaders/nv2a_regs.h"
 
 namespace systems::inline microsoft::xbox {
 
@@ -73,6 +81,21 @@ struct Nv2aSurfacePool {
     // Key fields 3..6: the extent.
     static bool same_surface(const uint32_t* a, const uint32_t* b) {
         return std::memcmp(a, b, 3 * 4) == 0 && std::memcmp(a + 7, b + 7, (KEY_DW - 7) * 4) == 0;
+    }
+    // Whether SET_SURFACE_FORMAT word `format` is swizzled.
+    static bool swizzled(uint32_t format) {
+        return NV_GET(format, NV097_SET_SURFACE_FORMAT_TYPE) == NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE;
+    }
+    // The end of the RAM a surface at `base` holds for extent x1 x y1
+    // (both > 0) of bpp-byte pixels: the rows to the extent's end when
+    // pitch-linear, the whole 2^WIDTH x 2^HEIGHT surface when swizzled
+    // (at most 2^32 - 1).
+    static uint32_t surface_end(uint32_t base, uint32_t pitch, uint32_t format, uint32_t x1, uint32_t y1, uint32_t bpp) {
+        const uint64_t n = swizzled(format)
+            ? (uint64_t(1) << std::min(NV_GET(format, NV097_SET_SURFACE_FORMAT_WIDTH), 16u)) *
+                  (uint64_t(1) << std::min(NV_GET(format, NV097_SET_SURFACE_FORMAT_HEIGHT), 16u)) * bpp
+            : uint64_t(y1 - 1) * pitch + uint64_t(x1) * bpp;
+        return uint32_t(std::min<uint64_t>(uint64_t(base) + n, 0xFFFFFFFFu));
     }
     // Whether entry i's extent covers key's.
     bool holds(int i, const uint32_t* key) const { return e[i].key[5] >= key[5] && e[i].key[6] >= key[6]; }

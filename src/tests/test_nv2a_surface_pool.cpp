@@ -136,6 +136,22 @@ int main() {
     p.written(cl + 2560 * 300 + 2000, cl + 2560 * 300 + 2004, nullptr);   // (outside the smaller clip)
     check(pick(p, cl, 336, 232, &hit) == e && !hit, "a write outside the smaller clip, inside the entry: reloaded");
 
+    // A swizzled surface: its RAM is the whole 2^W x 2^H surface whatever
+    // the extent; its key (the format word) keeps it apart from a
+    // pitch-linear surface at the same address.
+    const uint32_t lin = 0x00000118u, swz = 0x08080211u;   // A8R8G8B8 pitch; X1R5G5B5 swizzled 256 x 256
+    check(!Nv2aSurfacePool::swizzled(lin) && Nv2aSurfacePool::swizzled(swz), "swizzled()");
+    check(Nv2aSurfacePool::surface_end(0x1000u, 2560, lin, 640, 480, 4) == 0x1000u + 479 * 2560 + 640 * 4, "pitch-linear end");
+    check(Nv2aSurfacePool::surface_end(0x1000u, 512, swz, 16, 8, 2) == 0x1000u + 256 * 256 * 2, "swizzled: the whole surface");
+    check(Nv2aSurfacePool::surface_end(0xFFFF0000u, 0, 0x10100212u, 1, 1, 4) == 0xFFFFFFFFu, "clamped");
+    {
+        Nv2aSurfacePool q;
+        uint32_t a[Nv2aSurfacePool::KEY_DW], b[Nv2aSurfacePool::KEY_DW];
+        key_of(cl, a); key_of(cl, b); b[2] = swz;
+        const int ia = q.added(640, 480); q.assign(ia, a);
+        check(q.find(b) < 0, "a swizzled surface at a pitch-linear one's address: its own entry");
+    }
+
     p.invalidate_all();
     check(!p.any_valid(), "invalidate_all");
     if (failures) return 1;

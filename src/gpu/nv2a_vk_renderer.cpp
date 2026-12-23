@@ -2279,6 +2279,10 @@ void Nv2aVkRenderer::destroy() {
                     (unsigned long long)(mirror_pages_copied >> 8), (unsigned long long)t.stores_postponed,
                     (unsigned long long)t.stores_chained, (unsigned long long)t.stores_owned,
                     (unsigned long long)t.owned_chained, (unsigned long long)t.owned_asked);
+        xlog::print(xlog::Level::info, "[nv2a_vk] surface pool: loads %llu, skipped (resident) %llu, %llu of them in entries 1..; "
+                    "misses that reused a valid entry %llu\n", (unsigned long long)surf_pool.loaded,
+                    (unsigned long long)surf_pool.skipped, (unsigned long long)surf_pool.pool_hits,
+                    (unsigned long long)surf_pool.evicted);
         const Nv2aVertexArena::Stats& a = arena_stats;
         xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
                     "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
@@ -2658,8 +2662,8 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
 
 void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2],
                                  uint32_t hi[2]) const {
-    // The load's extent: from offset 0 to the clip rectangle's end
-    // (pitch-linear only).
+    // The load's extent: from offset 0 to the clip rectangle's end; its
+    // RAM (Nv2aSurfacePool::surface_end()).
     const uint32_t* bs = c->batch_surface;
     const uint32_t* bz = c->batch_zeta;
     const uint32_t x1 = bs[3] + bs[5], y1 = bs[4] + bs[6];
@@ -2669,8 +2673,8 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     lo[0] = hi[0] = bs[0];
     lo[1] = hi[1] = bz[0];
     if (x1 && y1) {
-        hi[0] = bs[0] + (y1 - 1) * bs[1] + x1 * bpp;
-        if (bz[3]) hi[1] = bz[0] + (y1 - 1) * bz[1] + x1 * nv2a_zeta_bpp(bz[2]);
+        hi[0] = Nv2aSurfacePool::surface_end(bs[0], bs[1], bs[2], x1, y1, bpp);
+        if (bz[3]) hi[1] = Nv2aSurfacePool::surface_end(bz[0], bz[1], bs[2], x1, y1, nv2a_zeta_bpp(bz[2]));
     }
     if (bz[3]) return;
     uint32_t z[Nv2aSurfacePool::KEY_DW];
@@ -2746,7 +2750,10 @@ VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t
     const auto& x = r.surf_pool.e[i];
     // (Key: colour offset, pitch, format, clip x, y, w, h; zeta offset, pitch, kind, enable.)
     const uint32_t fmt = NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR), pitch = x.key[s == 0 ? 1 : 8];
-    if (!(s == 1 || surface_color_exact(fmt)) || ((x.lo[s] | pitch) & 3u) || !r.pool_pages_unchanged(x, s)) return VK_NULL_HANDLE;
+    // (Read pitch-linear: not a swizzled entry.)
+    if (!(s == 1 || surface_color_exact(fmt)) || ((x.lo[s] | pitch) & 3u) || Nv2aSurfacePool::swizzled(x.key[2]) ||
+        !r.pool_pages_unchanged(x, s))
+        return VK_NULL_HANDLE;
     j[12] = uint32_t(i); j[13] = x.lo[s]; j[14] = x.hi[s] - x.lo[s]; j[15] = pitch;
     j[16] = s == 0 ? fmt : 0x10u | (x.key[9] == 1u ? 2u : 4u);
     j[17] = x.key[3] + x.key[5]; j[18] = x.key[4] + x.key[6];
@@ -2766,7 +2773,8 @@ uint32_t Nv2aVkRenderer::surface_image(void* user, uint32_t fmt, uint32_t offset
     for (uint32_t i = 1; i < r.surf_pool.count; ++i) {
         const auto& x = r.surf_pool.e[i];
         // (Key: colour offset, pitch, format, clip x, y, w, h; the load's extent from 0 to the clip's end.)
-        if (!x.part[0] || x.lo[0] != offset || x.key[1] != pitch || (!npot && (x.width != w || x.height != h)) || int(i) == r.surf_target ||
+        if (!x.part[0] || x.lo[0] != offset || x.key[1] != pitch || Nv2aSurfacePool::swizzled(x.key[2]) ||
+            (!npot && (x.width != w || x.height != h)) || int(i) == r.surf_target ||
             NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR) != NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 ||
             NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u || x.key[3] + x.key[5] < w ||
             x.key[4] + x.key[6] < h || !r.pool_rt[i].sampled || !r.pool_pages_unchanged(x, 0))
@@ -2783,10 +2791,9 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     static const bool on = [] { const char* s = getenv("XERMU_CLIP_SCISSOR"); return !(s && s[0] == '0'); }();
     uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
     surface_key(c, key, lo, hi);
-    const bool linear = ((c->batch_surface[2] >> 8) & 0xFu) != 2u;
     const uint32_t x1 = c->batch_surface[3] + c->batch_surface[5], y1 = c->batch_surface[4] + c->batch_surface[6];
     const auto& w = texcache.ram_watch;
-    const bool usable = on && linear && render_scale <= 1 && texcache.use_watch && w.watched && w.gen && c->dispatch[0] && c->dispatch[1] &&
+    const bool usable = on && render_scale <= 1 && texcache.use_watch && w.watched && w.gen && c->dispatch[0] && c->dispatch[1] &&
                         hi[0] <= ram_bytes && hi[1] <= ram_bytes && x1 <= rt_width && y1 <= rt_height;
     int i = surf_pool.find(key);
     if (!usable) {
