@@ -657,6 +657,28 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
     const uint32_t irql_fs = ex.ctx.fs_base;
     const uint8_t thread_irql = xbe::hle_irql(ex, irql_fs);
     const uint8_t irql = sys.waiting.count(irql_fs) ? 0 : thread_irql;
+    // An ISR or a DPC runs to its end (its return to HLE_CALLBACK_RETURN
+    // halts the run), however long it is: a run that stops at the step limit
+    // or at a spin-wait goes on from where it stopped, as on hardware, where
+    // the devices keep running meanwhile (a tick passes before a wait loop
+    // is entered again; the run loop ticks by itself otherwise).  Left
+    // half-way, pbkit's DPC never gave PGRAPH its FIFO access back nor
+    // re-enabled the interrupt.  The bound only keeps a routine that never
+    // returns from holding the host.
+    auto run_to_end = [&](uint32_t routine, const char* what) {
+        constexpr int MAX_ROUNDS = 4096;
+        uint32_t eip = routine;
+        for (int round = 0; round < MAX_ROUNDS; ++round) {
+            const RunExit why = sys.exec->run(eip, max_steps);
+            if (why == RunExit::halted || sys.exec->ctx.halted) return;
+            if (why == RunExit::yielded && sys.exec->tick_fn) sys.exec->tick_fn(sys.exec->tick_user);
+            eip = sys.exec->ctx.eip;
+        }
+        if (!sys.callback_overrun_logged)
+            xlog::print(xlog::Level::warning, "[hle] %s %08X did not return within %d scheduler steps: left where it stood\n",
+                        what, routine, MAX_ROUNDS);
+        sys.callback_overrun_logged = true;
+    };
     auto call_isr = [&](uint32_t level) {
         auto it = sys.hle_heap.isrs.find(level);
         if (it == sys.hle_heap.isrs.end()) return false;
@@ -678,7 +700,7 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
         sys.exec->ctx.halted = false;
         sys.exec->ctx.stop_reason = StopReason::none;
         xbe::hle_clear_direction_flag(*sys.exec);
-        sys.exec->run(it->second.routine, max_steps);
+        run_to_end(it->second.routine, "ISR");
         xbe::hle_set_irql(ex, irql_fs, thread_irql);
         return true;
     };
@@ -763,7 +785,7 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
             sys.exec->ctx.stop_reason = StopReason::none;
             xbe::hle_set_irql(ex, irql_fs, 2);
             xbe::hle_clear_direction_flag(*sys.exec);
-            sys.exec->run(dpc.routine, max_steps);
+            run_to_end(dpc.routine, "DPC");
             xbe::hle_set_irql(ex, irql_fs, thread_irql);
             if (mark) { const uint32_t zero = 0; memcpy(sys.exec->phys + active_pa, &zero, 4); }
         }

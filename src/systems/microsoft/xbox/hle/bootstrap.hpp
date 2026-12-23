@@ -312,6 +312,7 @@ struct XboxSystem {
     uint32_t                  irq_lines_seen = 0;
     uint64_t                  irq_checked_at = ~0ull;
     bool                      in_isr_phase = false;   // run_step is calling ISRs and DPCs
+    bool                      callback_overrun_logged = false;   // (run_step's warning, once)
     bool                      timer_exit = false;     // the run ended for a kernel timer (hle_irq_check)
     // Device time the current thread has kept running past waits that the
     // GPU ended (see run_step): bounded so the other threads still run.
