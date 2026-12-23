@@ -1867,7 +1867,9 @@ void main() {
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(x + EXT_CULL_FACE) >> 2];
     bool live = !g_clip_kill && !uncovered && !(v_wneg > 0.0);
-    if (g_e0[EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
+    // (A keyed variant's pipeline culls these faces in the rasteriser:
+    // Nv2aFsKey::CULL, nv2a_cull_key().)
+    if (g_rk == 0u && g_e0[EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
         // area sign accounts for y pointing down); NV2A FRONT_FACE CW =
