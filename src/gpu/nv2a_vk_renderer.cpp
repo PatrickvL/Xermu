@@ -604,7 +604,10 @@ void Nv2aVkRenderer::record_zpass_copies(VkCommandBuffer cmd, uint32_t draws) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
 }
 
+// (Between renders, the renderer lock held: an open group's submission
+// goes first, as the render thread, waiting for that lock, cannot send it.)
 void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
+    close_group();
     wait_gpu_idle_mt();   // (writes every slot: none may be in flight)
     if (!state_base || !state_ptr) return;
     // (The current slot's field: slot 0's, or another's after a deferred
@@ -621,6 +624,7 @@ void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
 
 void Nv2aVkRenderer::vsh_const_write(uint32_t dword, uint32_t value) {
     if (!state_base || dword >= VSH_CONST_DWORDS) return;
+    close_group();        // (as ctl_written)
     wait_gpu_idle_mt();   // (writes every slot: none may be in flight)
     const uint32_t dw = VSH_CONST_DWORD + dword;
     for (uint32_t s = 0; s < state_slots; ++s)
