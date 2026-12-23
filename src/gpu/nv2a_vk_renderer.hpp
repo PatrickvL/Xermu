@@ -430,7 +430,7 @@ struct Nv2aVkRenderer {
     // State slots (nv2a_state_slots.hpp): with the CPU pusher, the parse of
     // batch k + 1 goes into another copy of the state buffer while the GPU
     // still rasters batch k from its own; render() still returns once all
-    // its work is done.  XERMU_VK_STATE_SLOTS=1..12 (default 12; 1: one state
+    // its work is done.  XERMU_VK_STATE_SLOTS=1..24 (default 24; 1: one state
     // buffer, each parse waits for the previous batch's raster passes).
     // Not in copy mode (no VK_EXT_external_memory_host), with the GPU
     // parser, at XERMU_VK_SUBMIT_DEPTH=1, or without raster passes: those

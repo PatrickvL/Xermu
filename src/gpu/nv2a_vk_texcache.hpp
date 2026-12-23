@@ -129,7 +129,7 @@ struct Nv2aTexCache {
     // `slots`: the renderer's state slots (nv2a_state_slots.hpp): the table
     // is kept once per slot (see set_slot()).
     bool create(VkDevice dev, VkPhysicalDevice phys, uint32_t slots = 1);
-    static constexpr uint32_t MAX_SLOTS = 12;  // (>= the renderer's state slots)
+    static constexpr uint32_t MAX_SLOTS = 24;  // (>= the renderer's state slots)
     // State slots: the table's host-written per-batch part (the draws'
     // texture slots, the decode jobs, the enable word) exists once per slot,
     // at table_offset(slot), so that a batch still on the GPU keeps reading

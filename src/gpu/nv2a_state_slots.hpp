@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // nv2a_state_slots.hpp — the state slots of the Vulkan renderer's CPU pusher
-// path (XERMU_VK_STATE_SLOTS, default 3).
+// path (XERMU_VK_STATE_SLOTS, default MAX).
 //
 // The CPU pusher (Nv2aCpuPusher) writes the GPU state buffer as it parses a
 // batch, and the batch's raster passes read it.  With one state buffer the
@@ -40,7 +40,7 @@
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aStateSlots {
-    static constexpr uint32_t MAX = 12;
+    static constexpr uint32_t MAX = 24;
     static constexpr uint32_t BLOCK_DWORDS = Nv2aCpuPusher::BLOCK_DWORDS;
     uint32_t n = 1;          // slots
     uint32_t dwords = 0;     // state buffer dwords per slot
