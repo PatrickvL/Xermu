@@ -134,6 +134,11 @@ struct Nv2aS0Stats {
         return c < RT_N ? n[c] : "?";
     }
     S0Counter rt_jobs, rt_fetch_jobs, rt_scan_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];
+    // The time the render thread spent in its jobs, and when it started
+    // (steady clock, ns; 0: no thread): its busy share tells whether fewer
+    // CPU waits for it can gain anything.
+    S0Counter rt_busy_ns;
+    uint64_t  rt_start_ns = 0;
     // Reports whose count was left to their page's first access (the page
     // guarded until then), and the times a page got that guard anew (each
     // one after an access lifted the last).
@@ -184,6 +189,7 @@ struct Nv2aS0Snapshot {
     uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
     uint64_t rt_jobs = 0, rt_fetch_jobs = 0, rt_scan_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
     uint64_t rt_reports_lazy = 0, rt_report_guards = 0;
+    uint64_t rt_busy_ns = 0, rt_alive_ns = 0;
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
     uint64_t batch_end[NB_N] = {}, batch_end_raster[NB_N] = {};
@@ -337,6 +343,11 @@ struct Nv2aS0Snapshot {
             snprintf(buf, sizeof buf, "render thread: jobs %llu (CACHE1 fetch only %llu, effects from the scanner %llu); CPU waits for it %llu (%.2f per flip, %.1f ms waited) by cause:",
                      (unsigned long long)rt_jobs, (unsigned long long)rt_fetch_jobs, (unsigned long long)rt_scan_jobs, (unsigned long long)n, double(n) / fl, double(ns) * 1e-6);
             std::string s = buf;
+            if (rt_alive_ns) {
+                snprintf(buf, sizeof buf, "render thread: busy %.0f%% (%.1f of %.1f ms in its jobs)",
+                         100.0 * double(rt_busy_ns) / double(rt_alive_ns), double(rt_busy_ns) * 1e-6, double(rt_alive_ns) * 1e-6);
+                line(buf);
+            }
             for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) {
                 if (!rt_waits[k]) continue;
                 snprintf(buf, sizeof buf, " %s %llu (%.2f, %.1f ms)", Nv2aS0Stats::rt_wait_name(k),

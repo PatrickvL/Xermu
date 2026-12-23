@@ -396,6 +396,10 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     return p.trapped;
 }
 
+inline uint64_t steady_ns() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 // One reading of the S0 counters (nv2a_s0_stats.hpp); the executor's RAM
 // watch counters are added by s0_exec_counters (else left 0).
 inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) {
@@ -424,6 +428,8 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.lag_effect_mismatch = s.lag_effect_mismatch.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::RT_N; ++k) { o.rt_waits[k] = s.rt_waits[k].get(); o.rt_wait_ns[k] = s.rt_wait_ns[k].get(); }
     o.rt_reports_lazy = s.rt_reports_lazy.get(); o.rt_report_guards = s.rt_report_guards.get();
+    o.rt_busy_ns = s.rt_busy_ns.get();
+    o.rt_alive_ns = s.rt_start_ns ? steady_ns() - s.rt_start_ns : 0;
     o.write_flushes = nv.write_flushes;
     o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
     o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
@@ -706,7 +712,13 @@ struct Nv2aLagModelT {
                     m->wb_cv.notify_all();
                 };
             }
-            worker.start([](void* u, void* job) { static_cast<Nv2aLagModelT*>(u)->run_job(*static_cast<Job*>(job)); },
+            n.s0.rt_start_ns = steady_ns();
+            worker.start([](void* u, void* job) {
+                             auto* m = static_cast<Nv2aLagModelT*>(u);
+                             const uint64_t t0 = steady_ns();
+                             m->run_job(*static_cast<Job*>(job));
+                             m->nv->s0.rt_busy_ns.add(steady_ns() - t0);
+                         },
                          this, [](void*) { Executor::tl_device_thread = true; });
             // (The renderer: once a job's batches are parsed and their vertex
             // arrays copied, before it waits for their GPU work.)
