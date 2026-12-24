@@ -592,7 +592,7 @@ struct Nv2aVkRenderer {
     VkPipeline       vxf_class_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
     std::atomic<int> vxf_full_state{0};
     struct XfStats {
-        uint64_t class_draws[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0;
+        uint64_t class_draws[3] = {}, class_vertices[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0;
         uint64_t variant_draws = 0, interp_draws = 0, built = 0, failed = 0, too_long = 0;   // (vxf_variant_for)
         uint64_t building_draws = 0, cap_draws = 0;   // (of interp_draws; the rest: a program too long, or its build failed)
         double wait_seconds = 0, build_seconds = 0, max_build_seconds = 0;

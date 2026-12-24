@@ -1593,12 +1593,14 @@ void Nv2aVkRenderer::fs_stop() {
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
                     "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
-                    "%llu vertices transformed for %llu stream vertices; %llu pipeline binds (%llu in draw order); "
+                    "%llu vertices transformed (%llu / %llu / %llu by those pipelines) for %llu stream vertices; %llu pipeline binds (%llu in draw order); "
                     "program variants: %llu built (%.1f s, longest %.1f s), %llu failed, %llu programs too long; "
                     "draws: %llu with a variant, %llu with the interpreter (%llu while a variant builds, %llu over the variant limit)\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
                     (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
                     xf_stats.wait_seconds, (unsigned long long)xf_stats.vertices,
+                    (unsigned long long)xf_stats.class_vertices[0], (unsigned long long)xf_stats.class_vertices[1],
+                    (unsigned long long)xf_stats.class_vertices[2],
                     (unsigned long long)xf_stats.stream_vertices, (unsigned long long)xf_stats.binds,
                     (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
                     xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed, (unsigned long long)xf_stats.too_long,
@@ -2602,6 +2604,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
             const uint32_t cls = opt_xf_split ? nv2a_xf_class(reinterpret_cast<const uint32_t*>(base),
                                                                cmds[i].first_instance) : 3u;
             ++xf_stats.class_draws[cls - 1u];
+            xf_stats.class_vertices[cls - 1u] += vxf_draws[i - from].count;
             if (cls != 3u) q = vxf_class_pipeline[cls - 1u];
             else need_full = true;
             if (cls == 1u) {
