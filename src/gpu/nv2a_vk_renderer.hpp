@@ -65,6 +65,7 @@
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_state_slots.hpp"
 #include "nv2a_vertex_arena.hpp"
+#include "nv2a_hazard_pages.hpp"
 #include "nv2a_vk_texcache.hpp"
 #include "nv2a_vk_blocks.hpp"
 #include "nv2a_surface_pool.hpp"
@@ -463,14 +464,8 @@ struct Nv2aVkRenderer {
     Nv2aStateSlots   slot_sync;
     static constexpr uint32_t SLOT_REGIONS = 10;   // (slot_sync's statistics: GpuBufferLayout's areas)
     VkDeviceSize     slot_offset() const { return slot_buf_offset(state_slot); }
-    // RAM pages (4 KB, one bit each) the raster passes of the batches still
-    // on the GPU may write (clears, surface stores): a CPU pusher read
-    // there, or a texture cache hash, waits for them first.
-    std::vector<uint8_t> hz_pages;
-    std::vector<uint8_t> hz_read_pages;                // and the RAM they read (a CPU pusher write there waits)
+    Nv2aHazardPages  hz;                               // what the batches still on the GPU write and read
     std::vector<uint32_t> hz_reads;                    // the batch's read ranges (pa, size), until queued
-    bool             hz_marked      = false;
-    uint32_t         hz_lo = ~0u, hz_hi = 0;           // the pages either set holds lie in [hz_lo, hz_hi)
     // Slot statistics (logged with XERMU_VK_SLOT_STATS=1 at shutdown): waits
     // for in-flight batches by cause.
     struct SlotStats {
@@ -1372,7 +1367,7 @@ public:
     // (Pages [first, pages) of page_bits; the bits outside are not read.)
     bool (*guard_writes)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     static constexpr uint64_t GUARD_OWNED = ~uint64_t(0);   // its serial for owned pages (Executor::GPU_OWNED)
-    // And the pages that work reads (hz_read_pages), with the same serial:
+    // And the pages that work reads (hz.read_pages), with the same serial:
     // a CPU store there waits for it (Executor::note_gpu_reads).
     void (*note_reads)(void* user, const uint8_t* page_bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     void* guard_user = nullptr;

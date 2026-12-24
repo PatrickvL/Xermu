@@ -654,6 +654,71 @@ void test_raster_cost() {
     check(R::raster_cost_after(START, 1e6, 6, T, false) == START * 0.9, "without the fast decay: 0.9");
 }
 
+// The deferred render end's guards (Nv2aHazardPages::guard_fresh): only the
+// pages written since the last guard get the newest serial.  A page an
+// earlier batch wrote keeps its own serial until that is done; a page
+// written again gets the new one; a lifted page written again is guarded
+// again; writes wait as reads do; owned pages are left to their owner.
+void test_gpu_fresh_guards() {
+    std::printf("Nv2aHazardPages: a deferred end guards only the pages written since the last\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct Gpu {   // (atomics: the faulting access changes them behind the compiler's back)
+        std::atomic<uint64_t> done{0};
+        std::atomic<int> waits{0};
+        static void wait(void* u, uint64_t serial) {
+            auto* g = static_cast<Gpu*>(u);
+            g->waits.fetch_add(1);
+            if (g->done.load() < serial) g->done.store(serial);
+        }
+    } gpu;
+    exec->gpu_guard_wait = &Gpu::wait;
+    exec->gpu_guard_user = &gpu;
+    const uint32_t ram = exec->ram_size;
+    Nv2aHazardPages hz;
+    hz.reset(ram);
+    auto end = [&](uint64_t serial, const uint8_t* own = nullptr, uint32_t own_lo = 0, uint32_t own_hi = 0) {
+        return hz.guard_fresh(own, own_lo, own_hi, [&](const uint8_t* bits, uint32_t pages, uint32_t first) {
+            return exec->guard_gpu_writes(bits, pages, serial, first);
+        });
+    };
+    auto serial_of = [&](uint32_t pa) { return exec->ram_gpu_guard_[pa >> 12].load(); };
+    const uint32_t A = 0x300000u, B = 0x301000u, C = 0x302000u, D = 0x304000u;
+    std::memcpy(exec->phys + A + 0x10u, "\x22\x22\x22\x22", 4);   // (as the GPU wrote it)
+    hz.mark(A, 0x1660u, ram);   // (two pages: A and B)
+    check(end(5) && serial_of(A) == 5 && serial_of(B) == 5, "the first end guards what its batches wrote");
+    hz.mark(B, 0x1000u, ram);
+    hz.mark(C, 0x1000u, ram);
+    hz.mark(D, 0x100u, ram, false);   // (read only)
+    check(end(6), "the next end guards");
+    check(serial_of(A) == 5, "a page written before keeps its serial (5, still in flight)");
+    check(serial_of(B) == 6 && serial_of(C) == 6, "a page written again, and a new one, get the new serial");
+    check(!exec->gpu_write_guarded(D) && hz.overlaps(A, A + 1, ram) && hz.overlaps(C, C + 1, ram),
+          "pages only read are not guarded; the hazard set keeps every write");
+    uint32_t v = 0;
+    std::memcpy(&v, exec->phys + A + 0x10u, 4);
+    check(gpu.waits == 1 && gpu.done == 5 && v == 0x22222222u, "a read of the earlier page waits for its own serial only");
+    check(!exec->gpu_write_guarded(A) && serial_of(B) == 6 && serial_of(C) == 6, "its lift leaves later work guarded");
+    hz.mark(A, 0x10u, ram);
+    check(end(7) && serial_of(A) == 7 && serial_of(B) == 6, "a lifted page written again is guarded again");
+    std::memcpy(exec->phys + C + 0x20u, "\x11\x22\x33\x44", 4);   // (a host-code write)
+    check(gpu.waits == 2 && gpu.done == 6 && !exec->gpu_write_guarded(B) && serial_of(A) == 7,
+          "a write waits for the serial that writes the page too");
+    // Owned pages: left to the owner's guard, then in the hazard set.
+    std::vector<uint8_t> own(hz.pages.size(), 0);
+    own[D >> 15] |= uint8_t(1u << ((D >> 12) & 7));
+    hz.mark(D, 0x10u, ram);
+    hz.mark(C, 0x10u, ram);
+    check(end(8, own.data(), D >> 12, (D >> 12) + 1), "an end with an owned store");
+    check(!exec->gpu_write_guarded(D) && serial_of(C) == 8 && hz.overlaps(D, D + 1, ram), "the owned page: not guarded, still a hazard");
+    check(end(9) && serial_of(C) == 8 && serial_of(A) == 7, "an end with no new writes guards nothing");
+    hz.clear();
+    check(!hz.marked && !hz.overlaps(A, D + 0x1000u, ram) && end(10) && serial_of(C) == 8, "cleared: nothing marked or guarded");
+}
+
 int main() {
     test_raster_cost();
     test_watch_sources();
@@ -662,6 +727,7 @@ int main() {
     test_gpu_write_guards();
     test_gpu_write_guards_paged();
     test_gpu_owned_guards();
+    test_gpu_fresh_guards();
     test_gpu_pending_guards();
     test_gpu_pending_over_guard();
     test_watch_lift_keeps_guard();

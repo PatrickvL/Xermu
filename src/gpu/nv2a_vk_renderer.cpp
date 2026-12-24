@@ -854,10 +854,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
         wr.dstSet = desc_sets[s];
         vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
     }
-    hz_pages.assign(size_t(size >> 12) / 8 + 1, 0);
-    hz_read_pages.assign(hz_pages.size(), 0);
-    hz_marked = false;
-    hz_lo = ~0u; hz_hi = 0;
+    hz.reset(size);
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
@@ -3610,45 +3607,16 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // another slot while the GPU rasters the batch just parsed; a batch's
     // last raster part no longer waits.  Waits remain where the next parse
     // or the CPU needs the GPU's results: a slot's reuse, the parser's RAM
-    // writes and its reads of RAM the queued passes write (hz_pages), the
+    // writes and its reads of RAM the queued passes write (hz.pages), the
     // occlusion count, the texture cache's host image changes (its hash of
     // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
     const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster && !cost_counts;
     group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, group_wide ? GROUP_BATCHES_WIDE : GROUP_BATCHES) : 0;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
-    auto hz_clear = [&] {
-        cpu_parser.hazard.active = false;
-        if (hz_marked && hz_lo < hz_hi) {   // (the bytes holding [hz_lo, hz_hi) only: none set outside)
-            std::fill(hz_pages.begin() + hz_lo / 8, hz_pages.begin() + (hz_hi + 7) / 8, uint8_t(0));
-            std::fill(hz_read_pages.begin() + hz_lo / 8, hz_read_pages.begin() + (hz_hi + 7) / 8, uint8_t(0));
-        }
-        hz_marked = false;
-        hz_lo = ~0u; hz_hi = 0;
-    };
-    // RAM [pa, pa + bytes) (wrapping at the RAM's size): may be written
-    // (write) or read by a queued batch.
-    auto hz_mark = [&](uint32_t pa, uint64_t bytes, bool write = true) {
-        if (!bytes || hz_pages.empty() || !ram_bytes) return;
-        const uint32_t pages = ram_bytes >> 12;
-        const uint64_t n = std::min<uint64_t>(((pa & 0xFFFu) + bytes + 0xFFFu) >> 12, pages);
-        uint32_t p = (pa & (ram_bytes - 1)) >> 12;
-        for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) {
-            if (write) hz_pages[p >> 3] |= uint8_t(1u << (p & 7));
-            hz_read_pages[p >> 3] |= uint8_t(1u << (p & 7));
-            hz_lo = std::min(hz_lo, p); hz_hi = std::max(hz_hi, p + 1);
-        }
-        hz_marked = true;
-    };
-    auto hz_overlaps = [&](uint32_t lo, uint32_t hi) {
-        if (!hz_marked || hi <= lo || !ram_bytes) return false;
-        const uint32_t pages = ram_bytes >> 12;
-        const uint32_t n = std::min<uint32_t>(((lo & 0xFFFu) + (hi - lo) + 0xFFFu) >> 12, pages);
-        uint32_t p = (lo & (ram_bytes - 1)) >> 12;
-        for (uint32_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1))
-            if ((hz_pages[p >> 3] >> (p & 7)) & 1u) return true;
-        return false;
-    };
+    auto hz_clear = [&] { cpu_parser.hazard.active = false; hz.clear(); };
+    auto hz_mark = [&](uint32_t pa, uint64_t bytes, bool write = true) { hz.mark(pa, bytes, ram_bytes, write); };
+    auto hz_overlaps = [&](uint32_t lo, uint32_t hi) { return hz.overlaps(lo, hi, ram_bytes); };
     // The RAM the batch just parsed writes on the GPU: its clears and its
     // surface stores (colour and zeta), each as every byte of rows [0, y1)
     // and columns [0, x1) at the surface's bytes per pixel, or the whole
@@ -3915,7 +3883,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     };
     // The vertex arena of the batch just parsed (CPU parser, nv2a_vertex_arena.hpp),
     // in the current slot: its draws' vertex arrays copied from guest RAM now,
-    // except where GPU passes queued (hz_pages) or of this batch (its clears,
+    // except where GPU passes queued (hz.pages) or of this batch (its clears,
     // its surfaces) may write them.  Returns whether the batch has an arena
     // (arena_masks: its masks); else its masks are all 0.
     // (Whether GPU passes queued, or the batch's own clears and surfaces,
@@ -4202,8 +4170,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         using Ctx = HookCtx;
         if (slotted) {
             cpu_parser.hazard = {};
-            cpu_parser.hazard.pages = hz_pages.data();
-            cpu_parser.hazard.read_pages = hz_read_pages.data();
+            cpu_parser.hazard.pages = hz.pages.data();
+            cpu_parser.hazard.read_pages = hz.read_pages.data();
             cpu_parser.hazard.user = &parser_drain;
             cpu_parser.hazard.drain = [](void* u, bool write) { (*static_cast<decltype(parser_drain)*>(u))(write); };
             texcache.hooks.user = &hook_ctx;
@@ -4212,7 +4180,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             texcache.hooks.gpu_read = [](void* u, uint32_t pa, uint32_t size) { (*static_cast<Ctx*>(u)->read)(pa, size); };
             texcache.slots_active = true;
             // (Batches a deferred render end left queued: what they write.)
-            cpu_parser.hazard.active = hz_marked && (any_busy() || pend_store.active);
+            cpu_parser.hazard.active = hz.marked && (any_busy() || pend_store.active);
         }
         // The next state slot: its last batch done, its stale blocks from
         // the host copy, the control fields others write from the current
@@ -4300,17 +4268,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (pend_store.active && !own) flush_store();
             if (asked && wb_served) wb_served(wb_user);
             if (can_defer && (any_busy() || own)) {
-                // (The bytes holding own_bits' pages only: none set outside.)
-                const size_t ob = own ? std::min<size_t>((own_hi + 7) / 8, hz_pages.size()) : 0;
-                const size_t oa = own ? std::min<size_t>(own_lo / 8, ob) : 0;
-                for (size_t i = oa; i < ob; ++i) hz_pages[i] &= uint8_t(~own_bits[i]);
-                const bool guarded = !hz_marked || guard_writes(guard_user, hz_pages.data(), hz_hi, cur_serial(), hz_lo);
-                for (size_t i = oa; i < ob; ++i) { hz_pages[i] |= own_bits[i]; hz_read_pages[i] |= own_bits[i]; }
-                if (own && own_lo < own_hi) { hz_lo = std::min(hz_lo, own_lo); hz_hi = std::max(hz_hi, own_hi); }
-                hz_marked = hz_marked || own;
+                const bool guarded = hz.guard_fresh(own ? own_bits.data() : nullptr, own_lo, own_hi,
+                    [&](const uint8_t* bits, uint32_t pages, uint32_t first) { return guard_writes(guard_user, bits, pages, cur_serial(), first); });
                 if (guarded) {
-                    if (hz_marked && note_reads)
-                        note_reads(guard_user, hz_read_pages.data(), hz_hi, cur_serial(), hz_lo);
+                    if (hz.marked && note_reads)
+                        note_reads(guard_user, hz.read_pages.data(), hz.hi, cur_serial(), hz.lo);
                     gpu_deferred_serial.store(cur_serial(), std::memory_order_release);
                     deferred = true;
                     ++defer_stats.deferred;
