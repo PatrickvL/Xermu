@@ -89,6 +89,12 @@ struct Nv2aVertexArena {
                 if (lo < s.hi && s.lo < hi) return true;
             return false;
         }
+        // The dword at RAM address `a` (a multiple of 4) when a span holds it.
+        bool read32(uint32_t a, uint32_t& v) const {
+            for (const Span& s : spans)
+                if (a - s.lo < s.hi - s.lo) { std::memcpy(&v, data.data() + s.off + (a - s.lo), 4); return true; }
+            return false;
+        }
         // RAM [lo, hi) into dst: a span's bytes where one covers them, else
         // guest RAM.  Returns 1: one span covered it all, 2: spans covered a
         // part, 0: none.

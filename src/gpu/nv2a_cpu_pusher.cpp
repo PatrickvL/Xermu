@@ -334,6 +334,13 @@ struct Parser {
     bool TEX_EXTENT_BY_FORMAT = true;
     // (Specialization constant 2 of the GPU build.)
     bool PROGRAM_SAME = true;
+    // (Nv2aCpuPusher::vertex_snap; nv2a_fetch.glsl's FETCH_RAM32.)
+    const Nv2aVertexArena::Snapshot* vsnap = nullptr;
+    uint fetch_ram32(uint addr) {
+        uint32_t v;
+        if (vsnap && vsnap->read32(addr & ram_mask(), v)) return v;
+        return ram_read32(addr);
+    }
     uint pb_fetch32_(uint b, uint g) {
         uint32_t v;
         if (pb_src && pb_src->read(g, v)) return v;
@@ -459,6 +466,7 @@ struct Parser {
     }
 
     // ---- The parser (pushbuf_parse.glsl) ----
+#define FETCH_RAM32(addr) fetch_ram32(addr)
 #include "shaders/pushbuf_parse.glsl"
 };
 static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the evaluator's working set");
@@ -519,6 +527,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->frame_id = frame_id;
         p->eval_mem = eval_scratch;
         p->pb_src = fetch;
+        p->vsnap = vertex_snap;
         p->fence_log = fence_log;
         p->cpp_zq = zq.on && fence_log ? &zq : nullptr;
         p->cpp_flip_fill = flip_fill;

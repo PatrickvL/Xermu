@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "nv2a_vertex_arena.hpp"
+
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aFetchSource;   // nv2a_fetch.hpp
@@ -177,6 +179,11 @@ struct Nv2aCpuPusher {
         void* user = nullptr;
     };
     RamHazard hazard;
+    // The vertex spans of the dispatch's kick as they were at the kick, or
+    // null (Nv2aLagModelT::snapshot_vertex): those spans are not watched, so
+    // the parser's own vertex reads (the carryovers) take their bytes from
+    // here, as the draws do, and the rest from RAM.
+    const Nv2aVertexArena::Snapshot* vertex_snap = nullptr;
     // A write to the state buffer outside the parser that must also reach the
     // host copy (state slots sync blocks from it): dwords [dw, dw + n) of
     // `state` (nothing before the first dispatch, which copies all of it).

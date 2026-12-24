@@ -4243,6 +4243,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // Copy mode: the parser reads the mirror, as the GPU passes do
             // (it holds what they wrote this render), and its RAM writes go
             // to the mirror and to guest RAM.
+            cpu_parser.vertex_snap = arena_snap;
             if (ram_mirror)
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), ram_mirror, ram_bytes, frame_id, guest_ram);
             else
