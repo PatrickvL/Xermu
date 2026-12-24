@@ -395,12 +395,27 @@ bool Executor::gpu_guard_fault(uint32_t pa) {
     uint64_t s = ram_gpu_guard_[n].load(std::memory_order_acquire);
     if (!s) return false;
     gpu_guard_faults.fetch_add(1, std::memory_order_relaxed);
+    // An earlier guard on a page a later kick stores (ram_gpu_kick_): the
+    // CPU thread runs that kick's jobs first; their guard then replaces it.
+    if (s != GPU_PENDING && !tl_device_thread && gpu_flush_wanted &&
+        int32_t(ram_gpu_kick_[n].load(std::memory_order_acquire) - gpu_kick_flushed_.load(std::memory_order_relaxed)) > 0) {
+        const uint32_t stamp = gpu_kick_stamp_.load(std::memory_order_relaxed);
+        if (gpu_flush_wanted(gpu_flush_user)) {
+            gpu_flush(gpu_flush_user);
+            gpu_kick_faults.fetch_add(1, std::memory_order_relaxed);
+        }
+        gpu_kick_flushed_.store(stamp, std::memory_order_relaxed);
+        s = ram_gpu_guard_[n].load(std::memory_order_acquire);
+        if (!s) return true;
+    }
     for (;;) {
         if (s == GPU_PENDING) {
             // The CPU thread: the jobs posted so far run (their guards replace
             // this one); then every page none of them guarded is lifted.
             const auto t0 = std::chrono::steady_clock::now();
+            const uint32_t stamp = gpu_kick_stamp_.load(std::memory_order_relaxed);
             if (!tl_device_thread && gpu_flush_wanted && gpu_flush_wanted(gpu_flush_user)) gpu_flush(gpu_flush_user);
+            if (!tl_device_thread) gpu_kick_flushed_.store(stamp, std::memory_order_relaxed);   // (the kicks so far have run)
             std::lock_guard<std::mutex> lock(ram_watch_mutex_);
             const uint64_t now = ram_gpu_guard_[n].load(std::memory_order_acquire);
             if (now == GPU_PENDING) lift_gpu_pending(tl_device_thread ? n : ~0u);
@@ -467,7 +482,15 @@ template <class F> static void lift_guards_if(Executor& x, uint32_t first_word, 
 }
 
 void Executor::lift_gpu_guards(uint64_t done) {
-    lift_guards_if(*this, 0, RAM_PAGES / 64, [&](uint32_t, uint64_t g) { return g <= done; });   // (not later work)
+    // (Not later work.  A page a kick stores whose jobs may not have run yet
+    // keeps a guard, the kick's pending one: see ram_gpu_kick_.)
+    const uint32_t flushed = gpu_kick_flushed_.load(std::memory_order_relaxed);
+    lift_guards_if(*this, 0, RAM_PAGES / 64, [&](uint32_t n, uint64_t g) {
+        if (g > done) return false;
+        if (int32_t(ram_gpu_kick_[n].load(std::memory_order_acquire) - flushed) <= 0) return true;
+        ram_gpu_guard_[n].store(GPU_PENDING, std::memory_order_release);
+        return false;
+    });
 }
 
 void Executor::lift_gpu_pending(uint32_t n) {
@@ -481,17 +504,29 @@ void Executor::lift_gpu_pending(uint32_t n) {
     while (lo && ram_gpu_guard_[lo - 1].load(std::memory_order_relaxed) == GPU_PENDING) --lo;
     while (hi + 1 < RAM_PAGES && ram_gpu_guard_[hi + 1].load(std::memory_order_relaxed) == GPU_PENDING) ++hi;
     lift_guards_if(*this, lo / 64, hi / 64 + 1, [lo, hi](uint32_t m, uint64_t g) { return m >= lo && m <= hi && g == GPU_PENDING; });
+    // (A device thread's: the job's end puts back those a kick still needs.)
+    gpu_dev_lifts_.emplace_back(lo, hi);
+    gpu_dev_lifted_.store(true, std::memory_order_release);
 }
 
 void Executor::guard_gpu_pending(uint32_t pa, uint32_t size) {
     if (!gpu_flush || !size || pa >= ram_size) return;
     if (size > ram_size - pa) size = ram_size - pa;
-    const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    pend_pages_locked(pa >> 12, uint32_t((uint64_t(pa) + size - 1) >> 12), gpu_kick_stamp_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+// Pages [first, last] get the pending guard where they have none.  `stamp`:
+// a kick's (kept in every page); 0: only the pages a kick stamped since the
+// last flush (repend_gpu_kicks).
+void Executor::pend_pages_locked(uint32_t first, uint32_t last, uint32_t stamp) {
     uint32_t run_first = 0, run_count = 0;
     auto flush = [&] { if (run_count) protect_views_run_raw(run_first, run_count, 2); run_count = 0; };
+    const uint32_t flushed = gpu_kick_flushed_.load(std::memory_order_relaxed);
     for (uint32_t n = first; n <= last; ++n) {
         if (is_code_page(n << 12)) continue;   // (code pages keep their own protection)
+        if (stamp) ram_gpu_kick_[n].store(stamp, std::memory_order_release);   // (also where an earlier guard stays)
+        else if (int32_t(ram_gpu_kick_[n].load(std::memory_order_acquire) - flushed) <= 0) continue;
         uint64_t none = 0;
         if (!ram_gpu_guard_[n].compare_exchange_strong(none, GPU_PENDING, std::memory_order_acq_rel)) continue;
         gpu_guard_bits_[n / 64] |= uint64_t(1) << (n % 64);
@@ -504,6 +539,14 @@ void Executor::guard_gpu_pending(uint32_t pa, uint32_t size) {
         run_count = 1;
     }
     flush();
+}
+
+void Executor::repend_gpu_kicks() {
+    if (!gpu_dev_lifted_.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    for (const auto& [lo, hi] : gpu_dev_lifts_) pend_pages_locked(lo, hi, 0);
+    gpu_dev_lifts_.clear();
+    gpu_dev_lifted_.store(false, std::memory_order_release);
 }
 
 void Executor::protect_host(uint8_t* p, size_t len, int mode) {

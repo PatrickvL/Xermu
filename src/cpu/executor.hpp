@@ -1186,6 +1186,29 @@ struct Executor {
     // the job's surface) lifts the run of pending pages around its page.
     static constexpr uint64_t GPU_PENDING = ~uint64_t(0) - 1;
     void guard_gpu_pending(uint32_t pa, uint32_t size);
+    // A surface page that still carries an earlier guard (a job's serial, or
+    // GPU_OWNED) takes no pending one, yet its kick's jobs store it too: the
+    // kick's stamp is kept per page (ram_gpu_kick_, every page of the kick's
+    // surfaces), and a CPU-thread access that meets the earlier guard while
+    // jobs stamped later than the last flush are posted runs them first
+    // (gpu_guard_fault), as for a pending guard.  Otherwise it waited only
+    // for the earlier work and read the pixels from before the pending job.
+    // When the earlier guard is lifted first (lift_gpu_guards), such a page
+    // gets the pending guard then.
+    std::atomic<uint32_t> ram_gpu_kick_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    std::atomic<uint32_t> gpu_kick_stamp_{0}, gpu_kick_flushed_{0};
+    std::atomic<uint64_t> gpu_kick_faults{0};   // accesses that ran the jobs this way
+    // A device thread's access lifts the run of pending guards around its
+    // page (the render thread's 2D engine working on a surface a later kick
+    // draws to): at the end of its job, before the job counts as done,
+    // repend_gpu_kicks puts the pending guard back on the pages of that run
+    // a kick stamped since the last flush, where no other guard took over.
+    // Until then the job's commit has not happened, so no guest was told
+    // that the GPU is idle.
+    void repend_gpu_kicks();   // any thread
+    void pend_pages_locked(uint32_t first, uint32_t last, uint32_t stamp);
+    std::vector<std::pair<uint32_t, uint32_t>> gpu_dev_lifts_;   // (under ram_watch_mutex_)
+    std::atomic<bool> gpu_dev_lifted_{false};
     std::atomic<uint64_t> gpu_pending_faults{0}, gpu_pending_ns{0};   // accesses that met one; their time
     void (*gpu_owned_writeback)(void* user, uint32_t pa) = nullptr;   // (gpu_guard_user)
     // Guest RAM [pa, pa + size) is about to be read through something that

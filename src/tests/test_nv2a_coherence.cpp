@@ -547,6 +547,67 @@ void test_gpu_pending_guards() {
     check(exec->gpu_guards_.load() == 0 && exec->gpu_pending_faults.load() == 2, "no guard left; two pending faults");
 }
 
+// A kick's surface page that still carries an earlier job's guard takes no
+// pending guard (guard_gpu_pending), but keeps the kick's stamp: a CPU-thread
+// read runs the kick's jobs before it waits, and so waits for their serial.
+// A lift of the earlier guard before that read leaves the pending guard.
+void test_gpu_pending_over_guard() {
+    std::printf("Executor: a kick's surface under an earlier guard runs the kick's jobs first\n");
+    auto exec = make_test_executor();
+    exec->set_machine_options(true);
+    exec->unpaged_aliases = true;
+    exec->memory_mode = MemoryMode::fastmem;
+    if (!exec->init()) { check(false, "executor init"); return; }
+    struct Jobs {
+        Executor* exec = nullptr;
+        std::vector<uint8_t> bits;
+        std::atomic<int> flushes{0};
+        std::atomic<uint64_t> last_wait{0};
+        void guard(uint32_t pa, uint64_t serial) {
+            std::fill(bits.begin(), bits.end(), 0);
+            bits[pa >> 15] |= uint8_t(1u << ((pa >> 12) & 7));
+            exec->guard_gpu_writes(bits.data(), exec->ram_size >> 12, serial);
+        }
+        // (The kick's job ran: its GPU work on the surface page has serial 9.)
+        static void flush(void* u) {
+            auto* j = static_cast<Jobs*>(u);
+            j->flushes.fetch_add(1);
+            std::memcpy(j->exec->phys_open + 0x700010u, "\x99\x99\x99\x99", 4);
+            j->guard(0x700000u, 9);
+        }
+        static bool wanted(void*) { return true; }
+        static void wait(void* u, uint64_t serial) { static_cast<Jobs*>(u)->last_wait.store(serial); }
+    } jobs;
+    jobs.exec = exec.get();
+    jobs.bits.assign((exec->ram_size >> 12) / 8 + 1, 0);
+    exec->gpu_flush_wanted = &Jobs::wanted;
+    exec->gpu_flush = &Jobs::flush;
+    exec->gpu_flush_user = &jobs;
+    exec->gpu_guard_wait = &Jobs::wait;
+    exec->gpu_guard_user = &jobs;
+    std::memcpy(exec->phys + 0x710000u, "\x66\x66\x66\x66", 4);
+    jobs.guard(0x700000u, 5);   // an earlier job's work on the surface
+    exec->guard_gpu_pending(0x700000u, 0x1000u);
+    check(exec->ram_gpu_guard_[0x700].load() == 5, "the earlier guard stays: no pending one");
+    uint32_t v = 0;
+    std::memcpy(&v, exec->phys + 0x700010u, 4);
+    check(jobs.flushes == 1 && jobs.last_wait == 9 && v == 0x99999999u && exec->gpu_kick_faults.load() == 1,
+          "the kick's surface: its jobs run first, their serial is waited for");
+    jobs.guard(0x700000u, 12);
+    std::memcpy(&v, exec->phys + 0x700010u, 4);
+    check(jobs.flushes == 1 && jobs.last_wait == 12 && v == 0x99999999u, "the same page later, no new kick: no jobs run");
+    // The earlier guard lifted before the guest gets there: the kick's
+    // pending guard takes its place.
+    jobs.guard(0x720000u, 15);
+    jobs.guard(0x710000u, 16);
+    exec->guard_gpu_pending(0x720000u, 0x1000u);
+    std::memcpy(&v, exec->phys + 0x710000u, 4);
+    check(jobs.flushes == 1 && jobs.last_wait == 16 && v == 0x66666666u && exec->ram_gpu_guard_[0x720].load() == Executor::GPU_PENDING,
+          "a lift of earlier work leaves the kick's surface pending, and runs no jobs");
+    std::memcpy(&v, exec->phys + 0x720000u, 4);
+    check(jobs.flushes == 2 && v == 0 && !exec->gpu_write_guarded(0x720000u), "its read then runs the jobs");
+}
+
 // A store that lifts a RAM watch on a page a GPU write guard took meanwhile
 // (the flush before the store ran a kick that writes the page): the lift
 // leaves the guard, so the store waits for the GPU's write and lands after it.
@@ -602,6 +663,7 @@ int main() {
     test_gpu_write_guards_paged();
     test_gpu_owned_guards();
     test_gpu_pending_guards();
+    test_gpu_pending_over_guard();
     test_watch_lift_keeps_guard();
     test_gpu_read_serials();
     test_ram_copy_changed();

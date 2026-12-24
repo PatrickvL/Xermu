@@ -583,6 +583,9 @@ struct Nv2aLagModelT {
     // (Executor::guard_gpu_pending; set with the deferred render end).
     void (*guard_pending)(void* exec, uint32_t pa, uint32_t size) = nullptr;
     void*             guard_pending_user = nullptr;
+    // The pending guards the job's own accesses lifted, put back at its end
+    // (Executor::repend_gpu_kicks; set with guard_pending).
+    void (*guard_repend)(void* exec) = nullptr;
     // Whether any page of [pa, pa + size) has a GPU write guard
     // (Executor::gpu_write_guarded; set with guard_pending).
     bool (*guarded)(void* exec, uint32_t pa, uint32_t size) = nullptr;
@@ -1353,6 +1356,7 @@ struct Nv2aLagModelT {
         if constexpr (requires { r->arena_snap; }) r->arena_snap = &j.snap;
         pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy);
         if constexpr (requires { r->arena_snap; }) r->arena_snap = nullptr;
+        if (guard_repend) guard_repend(guard_pending_user);
         rt_job = nullptr;
         c = r->ctl();
         nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
@@ -1376,6 +1380,7 @@ struct Nv2aLagModelT {
     // effects and fence writes are final; the commit takes them from here on.
     void ready(const Nv2aVkRenderer::PusherRegs& p) {
         if (!rt_job || !worker.on_worker_thread()) return;
+        if (guard_repend) guard_repend(guard_pending_user);
         rt_job->e = pusher_effects(*r, p);
         rt_job->ready = true;
         worker.mark_running(Nv2aRenderWorker::READY);
@@ -1646,6 +1651,7 @@ struct PusherSync {
                 renderer->note_reads = reads_exec;
                 lag->guard_pending = pending_exec;
                 lag->guard_pending_user = const_cast<void*>(exec_ptr);
+                lag->guard_repend = repend_exec;
                 lag->guarded = guarded_exec;
                 lag->kick_gap = kick_gap_exec;
                 lag->guard_report = report_exec;
@@ -1675,6 +1681,7 @@ struct PusherSync {
     void (*reads_exec)(void* exec, const uint8_t* bits, uint32_t pages, uint64_t serial, uint32_t first) = nullptr;
     void (*host_read)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::prepare_host_read)
     void (*pending_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::guard_gpu_pending)
+    void (*repend_exec)(void* exec) = nullptr;   // (Executor::repend_gpu_kicks)
     bool (*guarded_exec)(void* exec, uint32_t pa, uint32_t size) = nullptr;   // (Executor::gpu_write_guarded, any page)
     int (*report_exec)(void* exec, uint32_t pa, uint64_t serial, uint64_t mine) = nullptr;   // (Executor::guard_gpu_page)
     bool (*report_write_exec)(void* exec, uint32_t pa, uint64_t serial, uint32_t value) = nullptr;   // (Executor::write_guarded)
@@ -1806,6 +1813,7 @@ struct PusherSync {
         };
         host_read = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->prepare_host_read(pa, size); };
         pending_exec = [](void* x, uint32_t pa, uint32_t size) { static_cast<Exec*>(x)->guard_gpu_pending(pa, size); };
+        repend_exec = [](void* x) { static_cast<Exec*>(x)->repend_gpu_kicks(); };
         report_exec = [](void* x, uint32_t pa, uint64_t serial, uint64_t mine) { return static_cast<Exec*>(x)->guard_gpu_page(pa, serial, mine); };
         report_write_exec = [](void* x, uint32_t pa, uint64_t serial, uint32_t value) { return static_cast<Exec*>(x)->write_guarded(pa, serial, value); };
         report_ram_exec = [](void* x) { return static_cast<Exec*>(x)->phys_open; };

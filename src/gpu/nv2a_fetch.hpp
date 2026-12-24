@@ -126,6 +126,11 @@ struct Nv2aKickReads {
     static constexpr uint64_t MERGE = 64 * 1024;
     struct Range { uint32_t lo, hi; };
     std::vector<Range> vertex, surfaces;
+    // The surfaces of the draw that is open (begun with vertices, its END
+    // not walked yet): it runs at its END, so every kick up to that one
+    // notes them.
+    std::vector<Range> open_surfaces;
+    bool draw_open = false;
     bool other = false;   // methods of other classes (the 2D engine's RAM writes are not noted)
     struct Tex { uint32_t fmt, off, ctl1, pal, rect; };
     std::vector<Tex> textures;
@@ -154,11 +159,12 @@ struct Nv2aKickReads {
         color_off = pg[NV097_SET_SURFACE_COLOR_OFFSET_SLOT]; zeta_off = pg[NV097_SET_SURFACE_ZETA_OFFSET_SLOT];
         color_mask = pg[NV097_SET_COLOR_MASK_SLOT]; depth_test = pg[NV097_SET_DEPTH_TEST_ENABLE_SLOT];
         stencil_test = pg[NV097_SET_STENCIL_TEST_ENABLE_SLOT];
-        in_draw = false; idx_any = false;
+        in_draw = false; idx_any = false; draw_open = false;
     }
     void begin_walk(uint32_t mask) {
         ram_mask = mask;
         vertex.clear(); surfaces.clear(); textures.clear();
+        if (draw_open) surfaces = open_surfaces;
         other = false;
         for (bool& v : span_valid) v = false;
         for (bool& v : last_tex_valid) v = false;
@@ -201,7 +207,7 @@ struct Nv2aKickReads {
             textures.push_back(x);
         }
         surfaces_used(dma_base, (color_mask & (NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) |
-                                                    NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE))) != 0u, depth_test != 0u || stencil_test != 0u);
+                                                    NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE))) != 0u, depth_test != 0u || stencil_test != 0u, true);
     }
     // The surfaces a draw or clear loads and stores: every byte of rows
     // [0, y1) and columns [0, x1) at the surface's bytes per pixel, or the
@@ -211,7 +217,8 @@ struct Nv2aKickReads {
     // (watch_draw_reads): the colour surface with a colour mask or clear, or
     // in A8R8G8B8 (batch_may_write_color); the zeta surface with a depth or
     // stencil test or a zeta clear (the parser's batch_uses_zeta).
-    template <class DmaBase> void surfaces_used(DmaBase&& dma_base, bool color, bool zeta) {
+    template <class DmaBase> void surfaces_used(DmaBase&& dma_base, bool color, bool zeta, bool draw = false) {
+        if (draw) { open_surfaces.clear(); draw_open = true; }
         const uint32_t x1 = NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_X) + NV_GET(clip_h, NV097_SET_SURFACE_CLIP_HORIZONTAL_WIDTH);
         const uint32_t y1 = NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_Y) + NV_GET(clip_v, NV097_SET_SURFACE_CLIP_VERTICAL_HEIGHT);
         auto add = [&](uint32_t base, uint32_t pitch, uint32_t bpp) {
@@ -223,6 +230,7 @@ struct Nv2aKickReads {
             const uint32_t lo = base & ram_mask;
             const uint64_t hi = std::min<uint64_t>(uint64_t(lo) + bytes, uint64_t(ram_mask) + 1);
             if (hi <= lo) return;
+            if (draw) open_surfaces.push_back(Range{lo, uint32_t(hi)});
             for (const Range& r : surfaces) if (r.lo == lo && r.hi == hi) return;
             surfaces.push_back(Range{lo, uint32_t(hi)});
         };
@@ -279,7 +287,7 @@ struct Nv2aKickReads {
         case NV097_SET_BEGIN_END:
             if (d != 0u) { in_draw = true; idx_any = false; break; }
             if (idx_any) vertices(idx_min, idx_max);
-            in_draw = false; idx_any = false;
+            in_draw = false; idx_any = false; draw_open = false;
             break;
         case NV097_ARRAY_ELEMENT16: {   // two indices
             const uint32_t a = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX0), b = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX1);
@@ -524,8 +532,6 @@ struct Nv2aStallScanner {
                 continue;
             }
             if (reads && !noted) note_reads(e, method, d);
-            // (A draw's or a clear's surface stores: see `uncovered`.)
-            if (Nv2aKickReads::vertex_input(method) || method == NV097_SET_BEGIN_END || method == NV097_CLEAR_SURFACE) uncovered = true;
             switch (method) {
             case NV097_SET_FLIP_READ: surface = NV_SET(surface, NV_PGRAPH_SURFACE_READ_3D, d); break;
             case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, d); break;
