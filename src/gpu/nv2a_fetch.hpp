@@ -342,9 +342,15 @@ struct Nv2aStallScanner {
     // resync, like the stop state.
     uint32_t mirrors[6] = {};   // (in pgraph_ctl::METHOD_MIRRORS' order)
     uint32_t ref = 0, pgraph_ref = 0, ref_seen = 0, methods = 0, zpass_en = 0;
+    // The semaphore releases' RAM writes (address, value), as the parser
+    // logs them (pushbuf_parse.glsl: the semaphore context and offset
+    // followed like the stop state).
+    uint32_t sem_ctx = 0, sem_offset = 0;
+    struct SemWrite { uint32_t addr, value; };
+    std::vector<SemWrite> sem_writes;   // (the last run's)
     // The last run() executed a method with an effect not among these: a
-    // write to guest RAM (a notifier, the semaphore, a report, the 2D
-    // engine) or to the report list, or a draw's or a clear's store into a
+    // write to guest RAM (a notifier, a report, the 2D engine) or to the
+    // report list, or a draw's or a clear's store into a
     // surface: a guest that waits for the commit and then reads the surface
     // must find the job's guard on its pages, and the kick's pending guard
     // does not stand in for it.  Measured without this rule on Point_size:
@@ -408,6 +414,7 @@ struct Nv2aStallScanner {
         bool prefetch = trap_fill;
         pulled = fault = false;
         uncovered = false;
+        sem_writes.clear();
         trap_new = false;
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
         uint32_t subch = 0;   // (the method's)
@@ -551,9 +558,14 @@ struct Nv2aStallScanner {
                 break;
             case NV097_CLEAR_REPORT_VALUE:
             case NV097_GET_REPORT:
-            case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE:
                 uncovered = true;
                 value_ok(method, d);
+                break;
+            case NV097_SET_SEMAPHORE_OFFSET: if (value_ok(method, d)) sem_offset = d; break;
+            case NV097_SET_CONTEXT_DMA_SEMAPHORE: if (value_ok(method, d)) sem_ctx = d; break;
+            case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE:
+                if (value_ok(method, d) && sem_ctx != 0u)
+                    sem_writes.push_back(SemWrite{(dma_base(e, sem_ctx) + sem_offset) & e.ram_mask & ~3u, d});
                 break;
             case NV097_SET_ZPASS_PIXEL_COUNT_ENABLE: if (value_ok(method, d)) zpass_en = d; break;
             case NV097_SET_ZSTENCIL_CLEAR_VALUE: if (value_ok(method, d)) mirrors[0] = d; break;
@@ -569,12 +581,14 @@ struct Nv2aStallScanner {
     }
 
     void note_reads(const Env& e, uint32_t method, uint32_t d) {
-        reads->method(method, d, [&](uint32_t handle) {
-            const uint32_t inst = ramht_lookup(e, handle);
-            const uint32_t o = inst != 0xFFFFFFFFu ? inst : NV_GET(handle, NV_RAMHT_INSTANCE) << 4;
-            const uint32_t flags = pramin_read(e, o), frame = pramin_read(e, o + 8u);
-            return ((frame & NV_DMA_ADDRESS) | NV_GET(flags, NV_DMA_ADJUST)) & e.ram_mask;
-        });
+        reads->method(method, d, [&](uint32_t handle) { return dma_base(e, handle); });
+    }
+    // The RAM base of a DMA object (pushbuf_parse.glsl dma_handle_base).
+    static uint32_t dma_base(const Env& e, uint32_t handle) {
+        const uint32_t inst = ramht_lookup(e, handle);
+        const uint32_t o = inst != 0xFFFFFFFFu ? inst : NV_GET(handle, NV_RAMHT_INSTANCE) << 4;
+        const uint32_t flags = pramin_read(e, o), frame = pramin_read(e, o + 8u);
+        return ((frame & NV_DMA_ADDRESS) | NV_GET(flags, NV_DMA_ADJUST)) & e.ram_mask;
     }
 
     // The parser's instance memory and RAMHT reads (pushbuf_parse.glsl

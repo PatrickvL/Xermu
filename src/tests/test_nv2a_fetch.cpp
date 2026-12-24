@@ -35,7 +35,7 @@ namespace {
 int g_bad = 0;
 // The stops the generated buffers reached (status 0..4), so that the test is
 // known to cover them, and the traps that filled CACHE1.
-uint32_t g_stops[5] = {}, g_trap_full = 0, g_trap_fills = 0;
+uint32_t g_stops[5] = {}, g_trap_full = 0, g_trap_fills = 0, g_sem_writes = 0;
 void check(bool ok, const char* what, uint32_t seed, uint32_t step) {
     if (ok) return;
     if (g_bad < 20) std::printf("FAIL seed %u step %u: %s\n", seed, step, what);
@@ -189,6 +189,15 @@ void run_seed(uint32_t seed, bool flip_fill, bool scramble, bool parser_flip_fil
         else
             check(!rig.scan.trap_new, "no trap record", seed, step);
         if (trap_fill) check(rig.c->cache1_count <= Nv2aStallScanner::CACHE1_DEPTH, "fill bounded", seed, step);
+        // A run with no other RAM writes: its fence writes are the scanner's semaphore writes.
+        if (!rig.scan.uncovered) {
+            bool same = rig.scan.sem_writes.size() == rig.fences.size();
+            for (size_t i = 0; same && i < rig.fences.size(); ++i)
+                same = rig.fences[i].kind == Nv2aFenceWrite::PLAIN && rig.fences[i].addr == rig.scan.sem_writes[i].addr &&
+                       rig.fences[i].value == rig.scan.sem_writes[i].value;
+            check(same, "semaphore writes", seed, step);
+            g_sem_writes += uint32_t(rig.scan.sem_writes.size());
+        }
         // Fence writes are logged, not made.
         for (const auto& f : rig.fences) check(f.addr >= SEM && f.addr < SEM + 0x1000 && rig.r32(f.addr) == 0,
                                                "fence write logged only", seed, step);
@@ -565,7 +574,8 @@ int main() {
     }
     std::printf("test_nv2a_fetch: stops idle %u trap %u (CACHE1 full %u; kicks filling behind a trap %u) flip %u "
                 "fault %u\n", g_stops[0], g_stops[2], g_trap_full, g_trap_fills, g_stops[3], g_stops[4]);
-    if (!g_stops[0] || !g_stops[2] || !g_trap_full || !g_trap_fills || !g_stops[3]) { std::printf("FAIL coverage\n"); ++g_bad; }
+    std::printf("test_nv2a_fetch: semaphore writes compared %u\n", g_sem_writes);
+    if (!g_stops[0] || !g_stops[2] || !g_trap_full || !g_trap_fills || !g_stops[3] || !g_sem_writes) { std::printf("FAIL coverage\n"); ++g_bad; }
     std::printf("test_nv2a_fetch: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
     return g_bad ? 1 : 0;
 }

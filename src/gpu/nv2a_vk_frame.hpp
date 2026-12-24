@@ -625,6 +625,7 @@ struct Nv2aLagModelT {
         uint32_t predicted = 0;   // the scanner's stop, and its state there
         uint32_t s_get = 0, s_pm = 0, s_pc = 0, s_subr = 0, s_surface = 0, s_qcount = 0, s_cls[8] = {};
         Nv2aPusherEffects s_e;    // the scanner's effects (scanned_effects), compared with the parser's
+        std::vector<Nv2aStallScanner::SemWrite> s_sems;   // and its semaphore writes
         Nv2aVertexArena::Snapshot snap;   // (snapshot_vertex; the fill reads it)
         std::vector<Nv2aKickReads::Range> surfaces;   // its kick's (Nv2aKickReads::surfaces; snapshot_vertex)
         // Out (the render thread; final once marked READY, Nv2aVkRenderer::ready_hook):
@@ -894,6 +895,8 @@ struct Nv2aLagModelT {
         scan.pgraph_ref = c->pgraph_ref;
         scan.ref_seen = c->ref_seen;
         scan.methods = c->stat_methods;
+        scan.sem_ctx = c->semaphore_ctx;
+        scan.sem_offset = c->semaphore_offset;
         // (The method registers: the parser's own copy when it has one.)
         if constexpr (requires { r->cpu_parser.host_state(); r->texcache.ram_watch; }) {
             const uint32_t* pg = r->cpu_parser.host_state() ? r->cpu_parser.host_state()
@@ -1003,9 +1006,10 @@ struct Nv2aLagModelT {
 
     // The effects of the run the scanner just walked (stop `predicted`), as
     // far as it produces them: everything but a pusher error and the fence
-    // writes; the trap the run raised included.  `scanned`: neither of
-    // those in it, nor a trap it only waited behind (and not with the GPU
-    // time model, whose commits follow the run's modelled end).
+    // writes other than semaphore releases (Nv2aStallScanner::sem_writes);
+    // the trap the run raised included.  `scanned`: neither of those in it,
+    // nor a trap it only waited behind (and not with the GPU time model,
+    // whose commits follow the run's modelled end).
     Nv2aPusherEffects scanned_effects(uint32_t predicted) const {
         Nv2aPusherEffects e;
         e.dma_get = scan.get;
@@ -1027,7 +1031,10 @@ struct Nv2aLagModelT {
     }
     // The parser's effects `e` (its fence writes `fences`) are the
     // scanner's `s`?  Else the first field that differs.
-    static const char* effects_differ(const Nv2aPusherEffects& s, const Nv2aPusherEffects& e, size_t fences) {
+    // (`sems`: the scanner's semaphore writes, which a scanned run commits;
+    // `fences`: the parser's fence writes.)
+    static const char* effects_differ(const Nv2aPusherEffects& s, const Nv2aPusherEffects& e,
+                                      const std::vector<Nv2aStallScanner::SemWrite>& sems, const std::vector<Nv2aFenceWrite>& fences) {
         if (s.dma_get != e.dma_get) return "GET";
         if (s.subroutine != e.subroutine) return "SUBROUTINE";
         if (s.surface != e.surface) return "the flip counters";
@@ -1042,7 +1049,12 @@ struct Nv2aLagModelT {
         if (s.scanned && (s.trapped != e.trapped || (e.trapped && (s.trap_addr != e.trap_addr || s.trap_data != e.trap_data ||
                                                                    s.trap_nsource != e.trap_nsource)))) return "the trap";
         if (s.scanned && e.dma_error) return "a pusher error";
-        if (s.scanned && fences) return "a fence write";
+        if (s.scanned) {
+            if (sems.size() != fences.size()) return "a fence write";
+            for (size_t i = 0; i < sems.size(); ++i)
+                if (fences[i].kind != Nv2aFenceWrite::PLAIN || fences[i].addr != sems[i].addr || fences[i].value != sems[i].value)
+                    return "a fence write";
+        }
         return nullptr;
     }
     void log_effect_mismatch(const char* what) {
@@ -1272,7 +1284,7 @@ struct Nv2aLagModelT {
         c = r->ctl();
         s0_after_run(*r, n, p, get0, methods0, batches0);
         if (!agrees(predicted)) log_mismatch(scan.get, predicted, scan.qcount);
-        else if (const char* what = effects_differ(s_e, pusher_effects(*r, p), fence_buf.size())) log_effect_mismatch(what);
+        else if (const char* what = effects_differ(s_e, pusher_effects(*r, p), scan.sem_writes, fence_buf)) log_effect_mismatch(what);
         get = p.dma_get;
         subr = p.subroutine;
         surface = p.pgraph_surface;
@@ -1311,6 +1323,7 @@ struct Nv2aLagModelT {
         j->s_surface = scan.surface; j->s_qcount = scan.qcount;
         for (int i = 0; i < 8; ++i) j->s_cls[i] = scan.cls[i];
         j->s_e = scanned_effects(j->predicted);
+        j->s_sems.assign(scan.sem_writes.begin(), scan.sem_writes.end());
         n.s0.runs_by_cause[cause].add();
         // The pusher's state after the run: where the scanner stopped.
         get = scan.get;
@@ -1335,6 +1348,7 @@ struct Nv2aLagModelT {
             // A run whose every effect the scanner produces: the same.
             pe.scanned = true;
             pe.e = j->s_e;
+            for (const auto& w : j->s_sems) pe.fences.push_back(Nv2aFenceWrite{w.addr, w.value});
             n.s0.rt_scan_jobs.add();
         }
         n.s0.rt_jobs.add();
@@ -1364,7 +1378,7 @@ struct Nv2aLagModelT {
         if (!j.ready) j.e = pusher_effects(*r, j.p);   // (READY: the CPU thread may read them already)
         if (!rt_diverged) {
             const bool stop = job_agrees(j);
-            const char* what = stop ? effects_differ(j.s_e, j.e, j.fences.size()) : nullptr;
+            const char* what = stop ? effects_differ(j.s_e, j.e, j.s_sems, j.fences) : nullptr;
             if (!stop) log_mismatch(j.s_get, j.predicted, j.s_qcount);
             else if (what) log_effect_mismatch(what);
             if (!stop || what) {

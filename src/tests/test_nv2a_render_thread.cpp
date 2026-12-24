@@ -440,12 +440,12 @@ uint32_t write_run(Machine& m, uint32_t at, uint32_t n) {
     return at + 4 + 4 * n;
 }
 
-// The same with a semaphore release behind them: an effect only the parser
-// produces.
+// The same with a NOTIFY behind them: an effect only the parser produces
+// (a semaphore release the scanner produces too).
 uint32_t write_fence_run(Machine& m, uint32_t at, uint32_t n) {
     at = write_run(m, at, n);
-    m.w32(PB_BASE + at, (1u << 18) | NV097_BACK_END_WRITE_SEMAPHORE_RELEASE);
-    m.w32(PB_BASE + at + 4, 1);
+    m.w32(PB_BASE + at, (1u << 18) | NV_NOTIFY);
+    m.w32(PB_BASE + at + 4, 0);
     return at + 8;
 }
 
