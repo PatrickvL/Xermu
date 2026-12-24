@@ -93,13 +93,10 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
 // IEEE path.  Anything times zero is zero, also infinity and NaN (D3D
 // vertex programs rely on it, e.g. 0 · inf lighting terms).
 // The product for any operands, from the full 48-bit product.
+// (Selects, not branches: one path for every lane of the driver's SIMD.)
 float hw_mul_wide(float a, float b) {
-    if (a == 0.0f || b == 0.0f) return 0.0f;
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
-    // Denormal operands count as zero (MAD den·inf + 1.5 = 1.5).
-    if (ea == 0u || eb == 0u) return 0.0f;
-    if (ea == 0xFFu || eb == 0xFFu) return canon_nan(a * b);
     uint hi, lo;
     umulExtended((ua & 0x7FFFFFu) | 0x800000u, (ub & 0x7FFFFFu) | 0x800000u, hi, lo);
     // The 48-bit product's top 24 bits (bit 47 is hi bit 15).
@@ -109,25 +106,28 @@ float hw_mul_wide(float a, float b) {
     uint sign = (ua ^ ub) & 0x80000000u;
     // No infinity or denormal from finite operands: overflow saturates at
     // ±MAX, underflow gives a signed zero (MUL MAX·2 = MAX, -2^-126·0.5 = -0).
-    if (e >= 255) return uintBitsToFloat(sign | 0x7F7FFFFFu);
-    if (e <= 0) return uintBitsToFloat(sign);
-    return uintBitsToFloat(sign | (uint(e) << 23) | (m & 0x7FFFFFu));
+    float r = uintBitsToFloat(e >= 255 ? sign | 0x7F7FFFFFu : e <= 0 ? sign : sign | (uint(e) << 23) | (m & 0x7FFFFFu));
+    r = ea == 0xFFu || eb == 0xFFu ? canon_nan(a * b) : r;
+    // Zero and denormal operands count as zero (MAD den·inf + 1.5 = 1.5).
+    return ea == 0u || eb == 0u ? 0.0f : r;
 }
 float hw_mul1(float a, float b) {
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
     int e = int(ea + eb) - 127;   // the product's exponent is e or e + 1
-    if (ea == 0u || eb == 0u) return 0.0f;   // (a zero or denormal operand, as hw_mul_wide() has it)
-    if (ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253) return hw_mul_wide(a, b);
+    bool zero = ea == 0u || eb == 0u;   // (a zero or denormal operand, as hw_mul_wide() has it)
     // Normal operands and product: a · b rounded to nearest is the
     // truncated product or one unit above it, above when the exact
     // product's low 32 bits fall short of the rounded mantissa's (shifted
     // by s, 23 to 25: the product's 48 bits against the result's 24).
+    // Worked out for every operand; the rare other ones take the one branch.
     precise float p = a * b;
     uint up = floatBitsToUint(p);
     uint s = ((up >> 23) & 0xFFu) - uint(e) + 23u;
     uint lo = ((ua & 0x7FFFFFu) | 0x800000u) * ((ub & 0x7FFFFFu) | 0x800000u);
-    return int(lo - (((up & 0x7FFFFFu) | 0x800000u) << s)) < 0 ? uintBitsToFloat(up - 1u) : p;
+    float r = int(lo - (((up & 0x7FFFFFu) | 0x800000u) << (s & 31u))) < 0 ? uintBitsToFloat(up - 1u) : p;
+    if (!zero && (ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253)) r = hw_mul_wide(a, b);
+    return zero ? 0.0f : r;
 }
 vec4 hw_mul(vec4 a, vec4 b) {
     return vec4(hw_mul1(a.x, b.x), hw_mul1(a.y, b.y), hw_mul1(a.z, b.z), hw_mul1(a.w, b.w));
@@ -137,34 +137,30 @@ vec4 hw_mul(vec4 a, vec4 b) {
 // Overflow saturates at ±MAX (ADD MAX + MAX), a denormal result flushes to
 // zero (1.5·2^-126 - 2^-126).
 float hw_sum_result(int s, uint emax) {
-    if (s == 0) return 0.0f;
-    uint a = uint(abs(s));
-    int msb = findMSB(a), re = int(emax) + msb - 28;
-    if (re >= 255) return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
-    if (re <= 0) return 0.0f;
+    uint a = uint(abs(s)), sign = s < 0 ? 0x80000000u : 0u;
+    int msb = findMSB(a), re = int(emax) + msb - 28;   // (s = 0: msb -1, the shifts stay in range)
     uint m = (a << uint(max(23 - msb, 0))) >> uint(max(msb - 23, 0));
-    return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | (uint(re) << 23) | (m & 0x7FFFFFu));
+    return s == 0 || re <= 0 ? 0.0f : uintBitsToFloat(sign | (re >= 255 ? 0x7F7FFFFFu : (uint(re) << 23) | (m & 0x7FFFFFu)));
 }
 // Sum of the terms t (unused ones 0).  A term in those units is below 2^29
 // (0 when 2^29 or more below the largest; denormals count as zero).
 float hw_sum(vec4 t) {
     uvec4 u = floatBitsToUint(t);
     uvec4 e = (u >> 23) & 0xFFu;
-    if (any(equal(e, uvec4(0xFFu)))) return canon_nan(t.x + t.y + t.z + t.w);
     uint emax = max(max(e.x, e.y), max(e.z, e.w));
     ivec4 m = ivec4((((u & 0x7FFFFFu) | 0x800000u) << uvec4(5u)) >> min(uvec4(emax) - e, uvec4(29u)));
     m = mix(m, ivec4(0), equal(e, uvec4(0u)));
     m = mix(m, ivec4(-m), lessThan(floatBitsToInt(t), ivec4(0)));
-    return hw_sum_result(m.x + m.y + m.z + m.w, emax);
+    return any(equal(e, uvec4(0xFFu))) ? canon_nan(t.x + t.y + t.z + t.w) : hw_sum_result(m.x + m.y + m.z + m.w, emax);
 }
 float hw_add1(float a, float b) {
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
-    if (ea == 0xFFu || eb == 0xFFu) return canon_nan(a + b);
     uint emax = max(ea, eb);
     int ma = ea == 0u ? 0 : int((((ua & 0x7FFFFFu) | 0x800000u) << 5) >> min(emax - ea, 29u));
     int mb = eb == 0u ? 0 : int((((ub & 0x7FFFFFu) | 0x800000u) << 5) >> min(emax - eb, 29u));
-    return hw_sum_result(((ua >> 31) != 0u ? -ma : ma) + ((ub >> 31) != 0u ? -mb : mb), emax);
+    float r = hw_sum_result(((ua >> 31) != 0u ? -ma : ma) + ((ub >> 31) != 0u ? -mb : mb), emax);
+    return ea == 0xFFu || eb == 0xFFu ? canon_nan(a + b) : r;
 }
 vec4 hw_add(vec4 a, vec4 b) {
     return vec4(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z), hw_add1(a.w, b.w));

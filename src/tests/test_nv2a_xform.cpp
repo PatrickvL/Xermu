@@ -498,18 +498,42 @@ int main() {
         check("scale by infinity", vec4(x.hw_scale3(vec3(0.0f, 1.0f, -2.0f), uintBitsToFloat(0x7F800000u)), 0.0f),
               vec4(0.0f, uintBitsToFloat(0x7F800000u), uintBitsToFloat(0xFF800000u), 0.0f));
     }
-    // MUL's rounded-product path equals the full 48-bit product, bit for bit: every exponent sum
-    // around the normal range's ends, mantissas near rounding ties, and random bits.
+    // MUL's rounded-product path and its select-only wide path equal the full 48-bit product
+    // worked out case by case (ref_mul() below), bit for bit: every pair of the edge operands
+    // (zeros, denormals, the normal range's ends, infinities, NaNs), every exponent sum around
+    // the normal range's ends, mantissas near rounding ties, and random bits.
     {
         Xform x = make();
+        auto ref_mul = [](uint ua, uint ub) -> uint {
+            const uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu, sign = (ua ^ ub) & 0x80000000u;
+            if (ea == 0u || eb == 0u) return 0u;
+            if (ea == 0xFFu || eb == 0xFFu) {
+                const uint r = floatBitsToUint(uintBitsToFloat(ua) * uintBitsToFloat(ub));
+                return (r & 0x7FFFFFFFu) > 0x7F800000u ? 0x7FFFFFFFu : r;
+            }
+            const uint64_t prod = uint64_t((ua & 0x7FFFFFu) | 0x800000u) * ((ub & 0x7FFFFFu) | 0x800000u);
+            const bool top = (prod >> 47) != 0u;
+            const int e = static_cast<int>(ea + eb) - 127 + (top ? 1 : 0);
+            if (e >= 255) return sign | 0x7F7FFFFFu;
+            if (e <= 0) return sign;
+            return sign | static_cast<uint>(e) << 23 | (static_cast<uint>(prod >> (top ? 24 : 23)) & 0x7FFFFFu);
+        };
         uint rng = 0x13579BDu, differ = 0, pairs = 0;
         auto next = [&] { rng = rng * 1664525u + 1013904223u; return rng; };
         auto one = [&](uint ua, uint ub) {
             const float a = uintBitsToFloat(ua), b = uintBitsToFloat(ub);
-            const uint got = floatBitsToUint(x.hw_mul1(a, b)), want = floatBitsToUint(x.hw_mul_wide(a, b));
-            if (got != want && differ++ < 8u) std::printf("FAIL mul %08X * %08X: %08X, want %08X\n", ua, ub, got, want);
+            const uint got = floatBitsToUint(x.hw_mul1(a, b)), wide = floatBitsToUint(x.hw_mul_wide(a, b)), want = ref_mul(ua, ub);
+            if ((got != want || wide != want) && differ++ < 8u)
+                std::printf("FAIL mul %08X * %08X: %08X, wide %08X, want %08X\n", ua, ub, got, wide, want);
             pairs++;
         };
+        for (uint m : { 0x00000000u, 0x00000001u, 0x007FFFFFu, 0x00800000u, 0x00800001u, 0x00FFFFFFu, 0x1FFFFFFFu, 0x20000000u,
+                        0x3F7FFFFFu, 0x3F800000u, 0x3F800001u, 0x3FC00000u, 0x5F000000u, 0x5F7FFFFFu, 0x5F800000u,
+                        0x7EFFFFFFu, 0x7F000000u, 0x7F7FFFFFu, 0x7F800000u, 0x7F800001u, 0x7FC00000u, 0x7FFFFFFFu })
+            for (uint n : { 0x00000000u, 0x00000001u, 0x007FFFFFu, 0x00800000u, 0x00800001u, 0x00FFFFFFu, 0x1FFFFFFFu, 0x20000000u,
+                            0x3F7FFFFFu, 0x3F800000u, 0x3F800001u, 0x3FC00000u, 0x5F000000u, 0x5F7FFFFFu, 0x5F800000u,
+                            0x7EFFFFFFu, 0x7F000000u, 0x7F7FFFFFu, 0x7F800000u, 0x7F800001u, 0x7FC00000u, 0x7FFFFFFFu })
+                for (uint sg = 0u; sg < 4u; sg++) one(m | (sg & 1u) << 31, n | (sg >> 1) << 31);
         for (uint ea = 0u; ea < 256u; ea++)
             for (uint k = 0; k < 64u; k++) {
                 const uint eb = k < 8u ? 127u - ea + k - 4u : next() % 256u;   // sums near 0 and 254 too
@@ -519,6 +543,7 @@ int main() {
             }
         for (uint n = 0; n < 2000000u; n++) one(next(), next());
         if (differ) { std::printf("FAIL mul: %u of %u pairs differ\n", differ, pairs); g_fail++; }
+        std::printf("products: %u pairs, %u differ from the 48-bit product\n", pairs, differ);
     }
     // The sums (hw_sum(), hw_add1()) equal the term-by-term description they were written from
     // (ref_sum() below: each term truncated to 2^-28 of the largest one's leading bit, added, the
