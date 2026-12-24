@@ -524,9 +524,8 @@ inline uint64_t render_lag_ticks() {
 // while it may snapshot them, Nv2aTexCache::Snapshots; one it does not is
 // watched in full then) is watched for the parse only (watch_gpu_vertex_
 // reads); else everything in full.  Returns the ranges watched.
-// `parse_only(lo, size)`: each range watched for the parse only.
-template <class R, class ParseOnly>
-uint64_t watch_kick_reads(R* r, const Nv2aKickReads& k, bool parse_ok, ParseOnly&& parse_only) {
+template <class R>
+uint64_t watch_kick_reads(R* r, const Nv2aKickReads& k, bool parse_ok) {
     uint64_t n = 0;
     if constexpr (requires { r->texcache.ram_watch; }) {
         const auto& w = r->texcache.ram_watch;
@@ -535,16 +534,13 @@ uint64_t watch_kick_reads(R* r, const Nv2aKickReads& k, bool parse_ok, ParseOnly
             snaps = r->vertex_arena_on && r->snapshots_on && r->texcache.enabled && !r->ram_mirror;
         auto vtx = parse_ok && r->vertex_arena_on && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
         auto tex = parse_ok && snaps && w.watch_vtx ? w.watch_vtx : w.watch_gpu;
-        for (const auto& v : k.vertex) {
-            vtx(w.user, v.lo, v.hi - v.lo); ++n;
-            if (vtx == w.watch_vtx) parse_only(v.lo, v.hi - v.lo);
-        }
+        for (const auto& v : k.vertex) { vtx(w.user, v.lo, v.hi - v.lo); ++n; }
         for (const auto& v : k.surfaces) { w.watch_gpu(w.user, v.lo, v.hi - v.lo); ++n; }
         for (const auto& t : k.textures) {
             uint32_t lo, size, pal_lo;
             if (!Nv2aTexCache::texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, lo, size, pal_lo)) continue;
-            if (size) { tex(w.user, lo, size); ++n; if (tex == w.watch_vtx) parse_only(lo, size); }
-            if (pal_lo != ~0u) { tex(w.user, pal_lo, 1024); ++n; if (tex == w.watch_vtx) parse_only(pal_lo, 1024u); }
+            if (size) { tex(w.user, lo, size); ++n; }
+            if (pal_lo != ~0u) { tex(w.user, pal_lo, 1024); ++n; }
         }
     }
     return n;
@@ -768,37 +764,6 @@ struct Nv2aLagModelT {
         nv->s0.rt_wait_ns[cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                          std::chrono::steady_clock::now() - t0).count()));
     }
-    // Per RAM page, the last job whose kick noted a read of it for its parse
-    // only (watch_kick_reads' parse_only ranges): a CPU-thread store there
-    // waits for that job's parse, not for every job posted (store_parse).
-    // A page's watch outlives the parse that needed it (the renderer's own
-    // watch at the parse, the re-arm at each kick), so most such stores
-    // meet no reader still to parse.  (CPU thread only.)
-    std::vector<uint64_t> parse_reader;
-    void note_parse_reader(uint32_t lo, uint32_t size, uint64_t job) {
-        if (parse_reader.size() != r->ram_bytes >> 12) parse_reader.assign(r->ram_bytes >> 12, 0);
-        if (!size || lo >= r->ram_bytes) return;
-        const uint32_t last = uint32_t(std::min<uint64_t>(uint64_t(lo) + size - 1, r->ram_bytes - 1) >> 12);
-        for (uint32_t p = lo >> 12; p <= last; ++p) parse_reader[p] = job;
-    }
-    // CPU thread: a store into [pa, pa + size) of pages only parses read
-    // (Executor::gpu_flush_parse): waits until the jobs that read them have
-    // parsed.  While a kick the walk did not note in full may be pending
-    // (walk_gap), or with `every` (a page the texture cache also watches:
-    // a job's parse checks its entries there, Nv2aTexCache, without a note
-    // here), for every job posted.
-    void store_parse(uint32_t pa, uint32_t size, bool every = false) {
-        uint64_t job = worker.posted();
-        if (!walk_gap && !every) {
-            job = 0;
-            const uint64_t end = std::min<uint64_t>(uint64_t(pa) + std::max(size, 1u), uint64_t(parse_reader.size()) << 12);
-            for (uint64_t p = pa >> 12; p << 12 < end; ++p) job = std::max(job, parse_reader[p]);
-        }
-        if (!threaded || !job || worker.marked(job)) return;
-        const auto t0 = std::chrono::steady_clock::now();
-        worker.wait_marked(job);
-        waited(Nv2aS0Stats::RT_STORE_VTX, t0);
-    }
     // CPU thread: until job `job_seq`'s results are final (READY, or done).
     void wait_ready(uint64_t job_seq) {
         if (!threaded || worker.marked(job_seq, Nv2aRenderWorker::READY)) return;
@@ -809,6 +774,16 @@ struct Nv2aLagModelT {
     // Every job posted so far is done: the parser's state and the RAM it
     // read and wrote are those of all inputs (nothing is committed).
     void sync(Nv2aS0Stats::RtWait cause) { wait_job(worker.posted(), cause); }
+    // Every job posted so far has parsed (the renderer's parsed_hook): the
+    // RAM their parses read, the vertex arrays their draws copied (the
+    // vertex arena) included, is read; their GPU work may still run.
+    void sync_parsed(Nv2aS0Stats::RtWait cause) {
+        const uint64_t job_seq = worker.posted();
+        if (!threaded || worker.marked(job_seq)) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        worker.wait_marked(job_seq);
+        waited(cause, t0);
+    }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
     // CPU thread: the GPU work the renders left in flight is done (after
@@ -936,9 +911,7 @@ struct Nv2aLagModelT {
     void watch_kicked(Nv2aVertexArena::Snapshot* snap) {
         const auto t0 = std::chrono::steady_clock::now();
         if (snap) snapshot_vertex(*snap);
-        // (The job this kick posts next: post() fetches before it posts.)
-        const uint64_t job = worker.posted() + 1;
-        const uint64_t n = watch_kick_reads(r, kick_reads, true, [&](uint32_t lo, uint32_t size) { note_parse_reader(lo, size, job); });
+        const uint64_t n = watch_kick_reads(r, kick_reads, true);
         if (!n) return;
         // (A guest read there before the job's results: its GPU work first,
         // as the console's GPU would be done; Executor::guard_gpu_pending.)
@@ -1662,11 +1635,11 @@ struct PusherSync {
             // A store into a page only vertex fetches read waits for the
             // parses only (the vertex arena copies the arrays there);
             // arena off (XERMU_VK_VERTEX_ARENA=0): for the jobs, GPU work included.
-            void (*flush_parse)(void*, uint32_t, uint32_t, bool) = nullptr;
+            void (*flush_parse)(void*) = nullptr;
             if (renderer->vertex_arena_on)
-                flush_parse = [](void* u, uint32_t pa, uint32_t size, bool every) {
+                flush_parse = [](void* u) {
                     auto* m = static_cast<Nv2aLagModel*>(u);
-                    if (m->r->vertex_arena_on) m->store_parse(pa, size, every);
+                    if (m->r->vertex_arena_on) m->sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
             // Deferred render end (with the executor's RAM guard): renders
@@ -1733,7 +1706,7 @@ struct PusherSync {
     // pages wait here.
     void prepare_display() const;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
-    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool),
+    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
                       void* user) = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
@@ -1817,7 +1790,7 @@ struct PusherSync {
             kick_scan.run(env, nullptr, false, uint64_t(1) << 22);
             kick_scan.reads = nullptr;
             kick_notes.end_walk();
-            watch_kick_reads(&r, kick_notes, false, [](uint32_t, uint32_t) {});
+            watch_kick_reads(&r, kick_notes, false);
             if (pending_exec)   // (as Nv2aLagModelT::watch_kicked)
                 for (const auto& v : kick_notes.surfaces) pending_exec(const_cast<void*>(exec_ptr), v.lo, v.hi - v.lo);
         }
@@ -1829,7 +1802,7 @@ struct PusherSync {
         if (!nv) return;
         exec_ptr = &e;
         exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
-        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool), void* user) {
+        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_flush_wanted = wanted;
             ex->gpu_flush = flush;
