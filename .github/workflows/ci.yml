@@ -83,6 +83,61 @@ jobs:
           XERMU_DEVICE_THREADS: 0
         run: ctest -C ${{ matrix.config }} --output-on-failure --timeout ${{ matrix.test_timeout || 120 }} -LE known-failure
 
+  # Rendered frames on the software Vulkan driver (lavapipe): pages of the
+  # nxdk_pgraph_tests disc against hardware captures and exact hashes
+  # (tools/ci_frames.py).  Only xermu_capture is built; SDL3 needs no
+  # window system for it.
+  frames:
+    name: Frames (lavapipe)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools, lavapipe and the check's Python modules
+        run: >
+          (sudo apt-get update || true) && sudo apt-get install -y ninja-build nasm
+          mesa-vulkan-drivers python3-numpy python3-pil
+
+      - name: ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: frames
+
+      # The pinned disc (MIT) and hardware captures (CC0), downloaded by the
+      # script; never committed.
+      - name: Disc and golden cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/xermu-ciframes
+          key: ciframes-${{ hashFiles('tools/ci_frames.py') }}
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DXERMU_BUILD_FRONTEND=ON
+          -DXERMU_WARNINGS_AS_ERRORS=ON
+          -DSDL_UNIX_CONSOLE_BUILD=ON
+          -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build
+        run: cmake --build build --target xermu_capture --parallel
+
+      - name: Check frames
+        run: |
+          export VK_ICD_FILENAMES=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -n 1)
+          python3 tools/ci_frames.py --capture build/xermu_capture --out ciframes-out
+
+      - name: Upload the pages
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frames
+          path: |
+            ciframes-out/hdd/Partition1/nxdk_pgraph_tests
+            ciframes-out/pgraph.md5
+            ciframes-out/run.log
+
   # The guest kernel (oxkrnl/) on its own: clang + lld-link, no MSVC.
   kernel:
     name: Kernel (clang, ${{ matrix.os }})
