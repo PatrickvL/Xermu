@@ -784,10 +784,12 @@ struct Nv2aLagModelT {
     // CPU thread: a store into [pa, pa + size) of pages only parses read
     // (Executor::gpu_flush_parse): waits until the jobs that read them have
     // parsed.  While a kick the walk did not note in full may be pending
-    // (walk_gap), for every job posted.
-    void store_parse(uint32_t pa, uint32_t size) {
+    // (walk_gap), or with `every` (a page the texture cache also watches:
+    // a job's parse checks its entries there, Nv2aTexCache, without a note
+    // here), for every job posted.
+    void store_parse(uint32_t pa, uint32_t size, bool every = false) {
         uint64_t job = worker.posted();
-        if (!walk_gap) {
+        if (!walk_gap && !every) {
             job = 0;
             const uint64_t end = std::min<uint64_t>(uint64_t(pa) + std::max(size, 1u), uint64_t(parse_reader.size()) << 12);
             for (uint64_t p = pa >> 12; p << 12 < end; ++p) job = std::max(job, parse_reader[p]);
@@ -1660,11 +1662,11 @@ struct PusherSync {
             // A store into a page only vertex fetches read waits for the
             // parses only (the vertex arena copies the arrays there);
             // arena off (XERMU_VK_VERTEX_ARENA=0): for the jobs, GPU work included.
-            void (*flush_parse)(void*, uint32_t, uint32_t) = nullptr;
+            void (*flush_parse)(void*, uint32_t, uint32_t, bool) = nullptr;
             if (renderer->vertex_arena_on)
-                flush_parse = [](void* u, uint32_t pa, uint32_t size) {
+                flush_parse = [](void* u, uint32_t pa, uint32_t size, bool every) {
                     auto* m = static_cast<Nv2aLagModel*>(u);
-                    if (m->r->vertex_arena_on) m->store_parse(pa, size);
+                    if (m->r->vertex_arena_on) m->store_parse(pa, size, every);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
             // Deferred render end (with the executor's RAM guard): renders
@@ -1731,7 +1733,7 @@ struct PusherSync {
     // pages wait here.
     void prepare_display() const;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
-    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t),
+    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool),
                       void* user) = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
@@ -1827,7 +1829,7 @@ struct PusherSync {
         if (!nv) return;
         exec_ptr = &e;
         exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
-        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t), void* user) {
+        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_flush_wanted = wanted;
             ex->gpu_flush = flush;

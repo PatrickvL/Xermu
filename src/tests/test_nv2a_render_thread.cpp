@@ -561,6 +561,14 @@ void test_sync_points() {
         m.lag.store_parse(0x70000, 4);
         check(m.r.parsed_calls == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1,
               "store_parse: nor one into a page no job reads");
+        // A page the texture cache also watches (every): a job's parse may
+        // check its entries there without a note, so the store waits for
+        // every job posted.
+        std::thread release2([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
+        m.lag.store_parse(0x70000, 4, true);
+        release2.join();
+        check(m.r.parsed_calls == 2 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 2,
+              "store_parse: one into a page the texture cache watches waits for every job's parse");
         m.r.hold = false;
         m.lag.barrier();
     }

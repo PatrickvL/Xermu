@@ -565,7 +565,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
                 // A parse may have found the page read by the GPU after all:
                 // then the full flush too.)
                 if (exec->gpu_flush_parse && exec->gpu_page_vertex_only(ram_pa)) {
-                    exec->gpu_flush_parse(exec->gpu_flush_user, ram_pa, 1);
+                    exec->gpu_flush_parse(exec->gpu_flush_user, ram_pa, 1, exec->gpu_gen_watched(ram_pa, 1));
                     if (!exec->gpu_page_vertex_only(ram_pa))
                         exec->gpu_flush_timed(exec->ram_gpu_kind_[ram_pa >> 12].load(std::memory_order_relaxed), ram_pa, 1);
                 } else {

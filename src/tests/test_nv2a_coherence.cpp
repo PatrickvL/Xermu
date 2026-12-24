@@ -155,6 +155,19 @@ void test_executor_gen_watch() {
     check(exec->gpu_read_watched(0x201000u), "a full watch on the page stays full");
     exec->gpu_flush_before_store(0x201000u, 4u);
     check(flushes == 2, "and flushes");
+    // A page the vertex fetch reads and the texture cache watches: the parse
+    // flush, for every job (its readers are not noted per page).
+    struct Parse { int calls = 0; bool every = false; } parse;
+    exec->gpu_flush_user = &parse;
+    exec->gpu_flush = [](void*) {};
+    exec->gpu_flush_parse = [](void* u, uint32_t, uint32_t, bool every) { auto* p = static_cast<Parse*>(u); ++p->calls; p->every = every; };
+    exec->watch_gpu_vertex_reads(0x202000u, 0x10u);
+    exec->gpu_flush_before_store(0x202000u, 4u);
+    check(parse.calls == 1 && !parse.every, "a vertex-only page: the parse flush for its readers");
+    exec->watch_gpu_vertex_reads(0x203000u, 0x10u);
+    exec->watch_ram_gen(0x203000u, 0x10u);
+    exec->gpu_flush_before_store(0x203000u, 4u);
+    check(parse.calls == 2 && parse.every, "with the texture cache's watch too: for every job");
 }
 
 // The GPU write guards (Executor::guard_gpu_writes, the deferred render
