@@ -100,6 +100,8 @@ bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
 bool TK_HAS_POINT = true;
 // Some stage filters anisotropically (bit 13).
 bool TK_HAS_ANISO = true;
+// Some stage's alpha kill is on (bit 17).
+bool TK_HAS_AKILL = true;
 // Host images (bit 9): some stage samples its host image / some sampling
 // stage does not (the generic sample path).  TK_WORD: the stages' words.
 bool TK_HAS_HOST = false, TK_HAS_NONHOST = true;
@@ -141,6 +143,7 @@ void tk_set(uint w[4]) {
     TK_HAS_CKEY         = TK_HAS_FMT_GENERIC || (flags & TK_CKEY) != 0u;
     TK_HAS_SIGNED       = TK_HAS_FMT_GENERIC || (flags & TK_SIGNED) != 0u;
     TK_HAS_ANISO        = TK_HAS_FMT_GENERIC || (flags & TK_ANISO) != 0u;
+    TK_HAS_AKILL        = TK_HAS_FMT_GENERIC || (flags & TK_AKILL) != 0u;
     TK_HAS_FILT_GENERIC = (filts & 1u) != 0u;
     TK_HAS_LINEAR       = (filts & 13u) != 0u;
     TK_HAS_LEVELS2      = (filts & 9u) != 0u;

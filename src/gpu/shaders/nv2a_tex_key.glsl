@@ -38,6 +38,8 @@
 //   [16]   a linear format: the texture's sizes need not be powers of two
 //          (every other format's are; a host image stage without the bit
 //          has no path for such sizes).
+//   [17]   CONTROL0 ALPHA_KILL on a stage that tests its texel's alpha: a
+//          stage without the bit whose result nothing reads samples nothing.
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -69,6 +71,7 @@ CONST uint TK_ANISO        = 0x2000u;
 CONST uint TK_CONV         = 0x4000u;
 CONST uint TK_CONV_GAUSS   = 0x8000u;
 CONST uint TK_NPOT         = 0x10000u;
+CONST uint TK_AKILL        = 0x20000u;
 
 // Whether a stage in SET_SHADER_STAGE_PROGRAM mode `mode` with CONTROL0 `c0`
 // samples its texture (texture_stages()): an enabled texture in mode 1-3,
@@ -95,6 +98,8 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else if ((mode == 1u || mode == 2u) && !cube) m = TK_MODE_PROJ;
     else if ((mode == 1u || mode == 3u) && cube) m = TK_MODE_CUBE;
     else m = TK_MODE_GENERIC;
+    // CONTROL0 ALPHA_KILL on a stage whose texel alpha is tested (texture_stage()).
+    if ((c0 & 4u) != 0u && (m == TK_MODE_PROJ || m == TK_MODE_CUBE || m == TK_MODE_GENERIC)) m |= TK_AKILL;
     if (!samples) return m | (TK_FMT_NONE << TK_FMT_SHIFT) | (TK_FILT_POINT << TK_FILT_SHIFT);
 
     uint f;

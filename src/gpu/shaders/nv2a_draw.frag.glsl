@@ -1055,7 +1055,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
         }
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
         // the fragment.
-        if ((direct || (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u)) &&
+        if (TK_HAS_AKILL && (direct || (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u)) &&
             (ds(g_draw, DS_TEX_CONTROL0 + t) & 4u) != 0u && r.a == 0.0)
             g_clip_kill = true;
         tex[t] = r;
