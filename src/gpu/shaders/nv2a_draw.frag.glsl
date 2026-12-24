@@ -1396,11 +1396,13 @@ uint zeta_float_encode(float z, uint kind) {
 // interpolated w.  Polygon offset (see polygon_offset()) is added in zeta
 // units.
 float g_zoffset = 0.0;
+// SET_CLIP_MIN and SET_CLIP_MAX (main(): read once for the offset, the range test and the depth).
+vec2 g_zrange = vec2(0.0);
 // The fragment's 1 / w: gl_FragCoord.w, unless CONTROL0
 // TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
 // w = 1 and passes 1 / w linearly).
-float frag_rw() {
-    return NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
+float frag_rw(uint control0) {
+    return NV_TEST(control0, NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
@@ -1409,8 +1411,8 @@ float g_zclamp_value = 0.0;
 const int F32_FRACTION_BITS = 23;
 
 uint fragment_depth(uint kind, uint control0) {
-    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
-    float z = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw()
+    float zmin = g_zrange.x, zmax = g_zrange.y;
+    float z = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw(control0)
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
     if (v_zok == 2.0 && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
     z = g_zclamped ? g_zclamp_value : z + g_zoffset;
@@ -1550,10 +1552,10 @@ float polygon_offset(uint prim, uint control0) {
     uint pmode = front ? g_e0[EXT_POLYGON_MODE] : vs_read(NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
     uint en = pmode == NV097_SET_FRONT_POLYGON_MODE_V_POINT ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == NV097_SET_FRONT_POLYGON_MODE_V_LINE ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
     bool wbuf = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE);
-    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
-    float v = wbuf ? frag_rw() : gl_FragCoord.z * (zmax - zmin);
+    float zmin = g_zrange.x, zmax = g_zrange.y;
+    float v = wbuf ? frag_rw(control0) : gl_FragCoord.z * (zmax - zmin);
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
-    if (wbuf) slope /= frag_rw() * frag_rw();
+    if (wbuf) slope /= frag_rw(control0) * frag_rw(control0);
     if (prim <= 4u || en == 0u) return 0.0;
     if (pmode == NV097_SET_FRONT_POLYGON_MODE_V_FILL && (wbuf || v_wslope >= 0.0)) slope = max(v_wslope, 0.0);   // (the triangle's, vertex shader)
     return uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_BIAS)) + uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR)) * slope;
@@ -1569,8 +1571,8 @@ float polygon_offset(uint prim, uint control0) {
 // survives.
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
-    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
-    float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    float zmin = g_zrange.x, zmax = g_zrange.y;
+    float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw(control0) : zmin + v_zn * (zmax - zmin)) + g_zoffset;
     uint zmm = g_d0[DS_ZMIN_MAX_CONTROL];
     if (z >= zmin && z <= zmax) return true;
     if (!NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) && !NV_IS(g_d0[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR, LE_B8)) return false;   // ZCLAMP_EN CULL, not B8
@@ -1914,6 +1916,7 @@ void main() {
     uvec4 d16 = ds4(DS_DEPTH_TEST);
     bool depth_test = rk(RK_DEPTH_TEST) && d16.x != 0u && zkind != 0u;
     bool stencil_test = rk(RK_STENCIL) && e12.w != 0u && zkind == 2u;
+    g_zrange = vec2(uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX)));
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
     if (!depth_range_test(control0)) live = false;
 
