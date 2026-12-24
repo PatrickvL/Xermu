@@ -99,7 +99,7 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else if ((mode == 1u || mode == 3u) && cube) m = TK_MODE_CUBE;
     else m = TK_MODE_GENERIC;
     // CONTROL0 ALPHA_KILL on a stage whose texel alpha is tested (texture_stage()).
-    if ((c0 & 4u) != 0u && (m == TK_MODE_PROJ || m == TK_MODE_CUBE || m == TK_MODE_GENERIC)) m |= TK_AKILL;
+    if (NV_TEST(c0, NV097_SET_TEXTURE_CONTROL0_ALPHA_KILL_ENABLE) && (m == TK_MODE_PROJ || m == TK_MODE_CUBE || m == TK_MODE_GENERIC)) m |= TK_AKILL;
     if (!samples) return m | (TK_FMT_NONE << TK_FMT_SHIFT) | (TK_FILT_POINT << TK_FILT_SHIFT);
 
     uint f;
