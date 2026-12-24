@@ -1082,9 +1082,9 @@ struct Executor {
         const uint32_t n = pa >> 12;
         return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 && !gpu_full(n);
     }
-    // With gpu_flush_inline: the flush for a store into a vertex-only page
-    // (gpu_page_vertex_only); unset: gpu_flush.
-    void (*gpu_flush_parse)(void* user) = nullptr;
+    // With gpu_flush_inline: the flush for a store into [pa, pa + size) of
+    // vertex-only pages (gpu_page_vertex_only); unset: gpu_flush.
+    void (*gpu_flush_parse)(void* user, uint32_t pa, uint32_t size) = nullptr;
     void rearm_gpu_reads();
     static constexpr uint8_t GPU_READ = 1, GPU_READ_LISTED = 2;   // ram_gpu_read_ (0: not marked)
     std::atomic<uint8_t>  ram_gpu_read_[MAX_GUEST_RAM_SIZE / 4096] = {};
@@ -1116,7 +1116,7 @@ struct Executor {
             }
         if (!any || !gpu_flush_wanted(gpu_flush_user)) return;
         if (!full) {
-            gpu_flush_parse(gpu_flush_user);
+            gpu_flush_parse(gpu_flush_user, pa, size);
             // (A parse may have found a page read by the GPU after all.)
             for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
                 if (gpu_read_watched(p) && !gpu_page_vertex_only(p)) { full = true; break; }

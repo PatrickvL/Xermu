@@ -516,22 +516,53 @@ void test_sync_points() {
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
     }
     {   // A store into a page only vertex fetches read (the vertex arena)
-        // waits for the parses only, not for the rest of the jobs.
+        // waits for the parses only, not for the rest of the jobs; with a
+        // kick the walk did not note in full pending (walk_gap: no RAM
+        // watch here), for the parses of every job posted.
         Machine m(true, 0);
         m.r.after_parse_us = 300000;
         const uint32_t put = write_run(m, 0, 8);
         m.kick(put);
-        m.lag.sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
-        check(m.r.ctl()->dma_get == put && m.r.parsed_calls == 1, "sync_parsed: the parser has run the input");
+        check(m.lag.walk_gap, "store_parse: the kick is not noted in full");
+        m.lag.store_parse(0x30000, 4);
+        check(m.r.ctl()->dma_get == put && m.r.parsed_calls == 1, "store_parse: the parser has run the input");
         // (The job sleeps 300 ms after its parse.)
-        check(m.lag.jobs_pending(), "sync_parsed: the job's part after the parse is not waited for");
-        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "sync_parsed: nothing is committed by it");
-        m.lag.sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
-        check(m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() <= 1, "sync_parsed: a second one has nothing to wait for");
+        check(m.lag.jobs_pending(), "store_parse: the job's part after the parse is not waited for");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "store_parse: nothing is committed by it");
+        m.lag.store_parse(0x30000, 4);
+        check(m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() <= 1, "store_parse: a second one has nothing to wait for");
         m.lag.sync(Nv2aS0Stats::RT_STORE);
         check(!m.lag.jobs_pending(), "sync: then the whole job");
         m.advance(lag_ticks);
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
+    }
+    {   // With every kick noted, a store waits for the parse of the last job
+        // whose kick read its page (note_parse_reader), and only for that.
+        Machine m(true, 0);
+        m.r.hold = true;
+        uint32_t put = write_run(m, 0, 8);
+        m.lag.note_parse_reader(0x30000, 0x1800, m.lag.worker.posted() + 1);   // (job 1 reads two pages)
+        m.kick(put);
+        m.lag.walk_gap = false;
+        std::thread release([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
+        m.lag.store_parse(0x31FFC, 4);
+        release.join();
+        check(m.r.parsed_calls == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1,
+              "store_parse: a store into a page whose reader has not parsed waits for its parse");
+        m.lag.sync(Nv2aS0Stats::RT_STORE);
+        m.r.hold = true;
+        put = write_run(m, put, 8);
+        m.lag.note_parse_reader(0x50000, 64, m.lag.worker.posted() + 1);   // (job 2 reads another page)
+        m.kick(put);
+        m.lag.walk_gap = false;
+        m.lag.store_parse(0x30010, 4);
+        check(m.r.parsed_calls == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1,
+              "store_parse: a store into a page whose reader has parsed does not wait (a later job held)");
+        m.lag.store_parse(0x70000, 4);
+        check(m.r.parsed_calls == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1,
+              "store_parse: nor one into a page no job reads");
+        m.r.hold = false;
+        m.lag.barrier();
     }
     {   // A commit waits for the job's results, not for the job's GPU part
         // (after the ready hook); a barrier then waits for the job.
