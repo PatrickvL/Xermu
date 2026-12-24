@@ -1833,10 +1833,17 @@ void main() {
     float alpha = alpha_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_G));
     vec4 color = q8(vec4(rgb, alpha));
     if (rk(RK_CSC)) color = csc(color);
-    // Smoothed lines (see the vertex shader): alpha times the coverage at
-    // the surface pixel's centre (the sample's distance moved there along
-    // its gradient), in eighths: n / 8 stores 32 n - 1 (hardware,
-    // Smoothed_line_coverage, raw samples of 1x1, 2x1 and 2x2 surfaces); a
+    // Smoothed lines (see the vertex shader): alpha times the surface
+    // pixel's coverage, the count n of its eight points within the half
+    // width (the sample's distance moved to each along its gradient): n / 8
+    // stores 32 n - 1 (hardware, Smoothed_line_coverage, raw samples of 1x1,
+    // 2x1 and 2x2 surfaces).  The points are one per eighth column and row,
+    // ((2i + 1) / 16, (2 (3i mod 8) + 1) / 16) in the pixel: an axis-aligned
+    // line's coverage is the box filter's, and this pattern gives every
+    // diagonal pixel of Line_width AntiAliasedSurfaceLS_* (all 1772
+    // coverages over four widths, both diagonals and the vertical lines;
+    // no other order of the rows fits, a box filter at best 320-345 of 362
+    // per width); a
     // pixel of no coverage is not written (Emusyne hardware research,
     // raddad772: probe px_r18, the colour of the rows beside a smoothed
     // line stays).
@@ -1852,12 +1859,20 @@ void main() {
         vec2 s = gl_FragCoord.xy / rs;                     // (in samples)
         vec2 pc = (floor(s / aaf) + 0.5) * aaf;           // its pixel's centre
         float d = v_lsmooth.x + dot(lgrad, (pc - s) * rs);
-        float n = floor(clamp(v_lsmooth.y - abs(d), 0.0, 1.0) * 8.0 + 1.0 / 64.0);
-        // The segment's ends cut whole pixels, at their centres (hardware,
-        // Line_width AntiAliasedSurfaceLS_*: both samples of a
-        // CENTER_CORNER_2 pixel alike at a line's start).
+        // A point on the edge is covered: a 45 degree line's points lie on
+        // its edges at every width of Line_width AntiAliasedSurfaceLS_*, a
+        // tie the interpolated distance misses by float rounding; 1/4096
+        // pixel takes it in.  The segment's ends cut the points too, start
+        // in, end out (a horizontal line there: 1/8 off its first pixel, 1/8
+        // on the one past its last, where the width covers point 0).
         float a = v_lalong + dot(agrad, (pc - s) * rs);
-        if (a < 0.0 || a >= 1.0) n = 0.0;
+        vec2 g = lgrad * aaf * rs, ga = agrad * aaf * rs;  // d's and a's change per pixel
+        float n = 0.0, hw = v_lsmooth.y + 1.0 / 4096.0;
+        for (uint i = 0u; i < 8u; i++) {
+            vec2 o = vec2(float(2u * i + 1u), float(2u * ((3u * i) & 7u) + 1u)) / 16.0 - 0.5;
+            float ai = a + dot(ga, o);
+            n += abs(d + dot(g, o)) <= hw && ai >= 0.0 && ai < 1.0 ? 1.0 : 0.0;
+        }
         uncovered = n == 0.0;
         color.a *= uncovered ? 0.0 : (32.0 * n - 1.0) / 255.0;
     }

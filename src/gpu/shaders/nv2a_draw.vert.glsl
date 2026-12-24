@@ -603,16 +603,19 @@ void main() {
         vec2 ad = abs(d);
         if (dot(d, d) > 0.0) width *= (max(ad.x, ad.y) + 0.5 * min(ad.x, ad.y)) / length(d);
         // SET_LINE_SMOOTH_ENABLE with SET_SMOOTHING_CONTROL's multisample
-        // enable [3:0] clear: the coverage of a one-pixel box filter across
-        // the line, per pixel (every sample of a pixel alike), which the
-        // fragment shader quantizes and multiplies into alpha.  The quad
-        // grows by a pixel on each side, so that every sample of a pixel
-        // with coverage is drawn (coverage is 0 half a pixel out).  v_lsmooth: the
-        // distance from the line's centre and the half width plus a half,
-        // in pixels.  The box of a vertical line is centred 1/8 pixel to the
-        // right of a horizontal one's (hardware, Smoothed_line_coverage: a
-        // vertical line at offset k stores what a horizontal one stores at
-        // k + 1/8).
+        // enable [3:0] clear: the coverage of eight points per pixel (every
+        // sample of a pixel alike), which the fragment shader counts and
+        // multiplies into alpha.  The quad grows by a pixel on each side, so
+        // that every sample of a pixel with coverage is drawn.  v_lsmooth:
+        // the distance from the line's centre and the half width, in pixels.
+        // The points of a vertical line sit 1/8 pixel to the left of a
+        // horizontal one's (hardware, Smoothed_line_coverage: a vertical
+        // line at offset k stores what a horizontal one stores at k + 1/8:
+        // the line moves right here).  A y-major line (|dy| >= |dx|) takes
+        // its distance 1/8 pixel further up as well, which only a slanted one
+        // shows (Line_width AntiAliasedSurfaceLS_*: both diagonals at widths
+        // 1, 1.5, 2 and 4); not its ends, which hardware cuts as here at a
+        // vertical line but one point differently at the steep diagonal's.
         bool smooth_line = !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
         float k = smooth_line && width > 0.0 ? 2.0 : 0.0;
         screen.xy += nrm * (corner.y - 0.5) * (width + k);
@@ -621,9 +624,10 @@ void main() {
         // draws 159..161 / 158..162).
         screen.x += smooth_line ? 0.125 : 1.0 / 256.0;
         if (smooth_line) {
-            v_lsmooth = vec2((corner.y - 0.5) * (width + k), 0.5 * (width + 1.0));
-            // The ends are cut per pixel too (at its centre, see the
-            // fragment shader): the quad grows a pixel along the segment.
+            vec2 up = vec2(0.0, abs(d.y) >= abs(d.x) ? 0.125 : 0.0);
+            v_lsmooth = vec2((corner.y - 0.5) * (width + k) - dot(nrm, up), 0.5 * width);
+            // The ends cut the same points (see the fragment shader): the
+            // quad grows a pixel along the segment.
             float len = length(d);
             if (len > 0.0) {
                 screen.xy += d / len * (corner.x * 2.0 - 1.0);

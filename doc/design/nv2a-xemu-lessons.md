@@ -439,6 +439,17 @@ disc against the published goldens.
   AntiAliasedSurfaceLS_0002.0 ok → BAD (core pixels 7 → 24, differing
   pixels 6563 → 2136; the remaining error is on the diagonal line, whose
   coverage model is open); AntiAliasedSurfaceLS_0001.0 stays BAD.
+  **Diagonals (later):** the coverage is a count of eight points per pixel,
+  one per eighth column and row, ((2i + 1) / 16, (2 (3i mod 8) + 1) / 16);
+  for axis-aligned lines that equals the box filter. A y-major line takes
+  its distance 1/8 pixel further up as well, the ends cut points (start in,
+  end out) and a point on an edge is covered. Fitted on the four
+  AntiAliasedSurfaceLS pages' Center1 panels: all 1772 coverages of both
+  diagonals and the vertical lines, one row order out of 8!, while no box
+  filter fits. *Xermu:* AntiAliasedSurfaceLS_0001.0 and 0002.0 BAD → ok
+  (Line_width 69/69), differing pixels 1340-2640 → 24 per LS page (one
+  point at the steep diagonal's first and last pixel); Smoothing_control
+  and the 3D_primitive *-ls pages 20-35 % closer.
 - **DOT_STR_3D on cube and volume textures** (Dot_STR_3D_cube_q): a cube
   map is read as its +X face at ((1 + s) / 2, (1 - t) / 2) whatever r and
   q (q = 0, 1, -1 alike); a volume texture is read at (s, t, r), q
@@ -743,9 +754,8 @@ top left of the screen without this guard).
 Line_width AntiAliasedSurfaceLS_0002.0 (BAD since the smooth line rework, core
 24): dropping the diagonal widening for smoothed lines makes it ok. However, it
 turns AntiAliasedSurfaceLS_0001.4 BAD and worsens all 24 smoothed-line pages of
-3D_primitive, so it is not adopted. The page's differences are on both sides of
-the diagonals in all three panels, Center1 included, so this is not a sample
-point question.
+3D_primitive, so it is not adopted. (Settled later by the eight-point coverage,
+see "Smoothed line coverage": the widening stays, the box filter went.)
 
 ## Needs hardware
 
