@@ -795,7 +795,16 @@ struct Nv2aVkRenderer {
     VkCommandBuffer  cmd_vxf        = VK_NULL_HANDLE;   // where record_iteration puts the pre-transform (none: its own)
     uint32_t         group_n        = 0;                // batches in the open submission (0: none open)
     uint32_t         group_iters    = 0;                // record_iteration() calls in it
-    static constexpr uint32_t GROUP_BATCHES = 4;        // (The Simpsons: Hit & Run, 12 state slots: 2 and 7 measured slower)
+    // Batches per submission at most: GROUP_BATCHES, or GROUP_BATCHES_WIDE
+    // while the GPU is the limit (group_wide: host_perf's smoothed GPU share
+    // reached GROUP_WIDE_ON, until it falls below GROUP_WIDE_OFF; a single
+    // window's share spikes past them on titles the GPU does not limit).  Each
+    // submission costs ~0.1 ms of GPU time (Intel Xe, measured); wider groups
+    // add latency, which costs titles the GPU does not limit (Zapper: 8 was
+    // 2 % slower; Road Rage, GPU-bound: 8 % faster; 16 slower).
+    static constexpr uint32_t GROUP_BATCHES = 4, GROUP_BATCHES_WIDE = 8;
+    static constexpr double   GROUP_WIDE_ON = 0.90, GROUP_WIDE_OFF = 0.85;
+    bool             group_wide     = false;
     uint32_t         group_max      = 0;                // (0: off)
     bool             group_pre      = false;            // its cmd_pre is in use
     uint32_t         rec_iter       = 0;                // the profiler iteration of the batch being recorded
@@ -825,6 +834,7 @@ struct Nv2aVkRenderer {
     bool             host_perf_on     = false;   // (init(): with debug logging; off: no extra clock reads)
     bool             host_perf_info   = false;   // XERMU_HOST_PERF=1: on, logged at info level
     void             host_perf_window();
+    void             host_perf_tick();
     // S0 counters of the render-thread design (nv2a_s0_stats.hpp): render()
     // calls (and those with work), queue submissions, fence waits, frames
     // latched for display; and a hook the host-perf window calls (the

@@ -3423,7 +3423,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->trap_pending = 0;
     c->status      = !wb_only && (regs.dma_put != regs.dma_get || c->cache1_count != 0) ? 1 : 0;
     // (Nothing to parse, an open group: as a write-back render, whose end closes it when no job follows.)
-    if (!c->status && !wb_only) { close_group(); if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
+    if (!c->status && !wb_only) { close_group(); host_perf_tick(); return; }
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     // (A write-back only (write_back_owned): the parser the owned entry's
@@ -3615,7 +3615,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
     const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster && !cost_counts;
-    group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, GROUP_BATCHES) : 0;
+    group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, group_wide ? GROUP_BATCHES_WIDE : GROUP_BATCHES) : 0;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
         cpu_parser.hazard.active = false;
@@ -4426,10 +4426,18 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     profiler.add_cpu(Nv2aVkProfiler::WRITE_BACK, t_wb);
     profiler.end_render(c->stat_methods - methods_before);
     regs_from_ctl(regs, c);
-    if (host_perf_on) {
+    if (host_perf_on)
         host_perf.add_render(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_render).count());
-        if (host_perf.tick()) host_perf_window();
-    }
+    host_perf_tick();
+}
+
+// Each render's end: a host_perf window closed sets the group limit from
+// the smoothed GPU share (with hysteresis), then the debug log's line.
+void Nv2aVkRenderer::host_perf_tick() {
+    if (!host_perf.tick()) return;
+    const double gpu = host_perf.smoothed().gpu;
+    group_wide = gpu >= GROUP_WIDE_ON || (group_wide && gpu >= GROUP_WIDE_OFF);
+    if (host_perf_on) host_perf_window();
 }
 
 // A host_perf window closed: the debug log's line (production logging is
@@ -4448,10 +4456,10 @@ void Nv2aVkRenderer::host_perf_window() {
     xlog::print(host_perf_info ? xlog::Level::info : xlog::Level::debug,
                 "[host-perf] window %llu: gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f "
                 "(smoothed gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f; waiting with the GPU idle "
-                "about %.0f%%) depth %u submit %.0f ms; fs draws variant %llu uber-building %llu, building %zu\n",
+                "about %.0f%%) depth %u submit %.0f ms group %u; fs draws variant %llu uber-building %llu, building %zu\n",
                 (unsigned long long)host_perf.windows(), l.gpu * 100, l.wait * 100, l.render * 100, l.other * 100, l.fps,
                 a.gpu * 100, a.wait * 100, a.render * 100, a.other * 100, a.fps, a.idle_wait() * 100, submit_depth,
-                submit_target_ns * 1e-6, (unsigned long long)fs_stats.variant_draws,
+                submit_target_ns * 1e-6, group_wide ? GROUP_BATCHES_WIDE : GROUP_BATCHES, (unsigned long long)fs_stats.variant_draws,
                 (unsigned long long)fs_stats.fallback_draws, fs_pending);
     if (s0_window) s0_window(s0_window_user);
 }
