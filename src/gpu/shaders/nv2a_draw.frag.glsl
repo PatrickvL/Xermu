@@ -1481,9 +1481,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             uint ref = gpu.data[x + EXT_STENCIL_FUNC + 1u] & 0xFFu;
             uint fmask = gpu.data[x + EXT_STENCIL_FUNC + 2u] & 0xFFu;
             bool spass = compare(gpu.data[x + EXT_STENCIL_FUNC], ref & fmask, sbuf & fmask);
-            uint op = !spass ? gpu.data[x + EXT_STENCIL_FUNC + 3u]
-                    : !zpass ? gpu.data[x + EXT_STENCIL_FUNC + 4u]
-                             : gpu.data[x + EXT_STENCIL_FUNC + 5u];
+            uint op = gpu.data[x + EXT_STENCIL_FUNC + (!spass ? 3u : !zpass ? 4u : 5u)];
             if (NV_TEST(control0, NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE)) {
                 uint wmask = gpu.data[x + EXT_STENCIL_MASK] & 0xFFu;
                 snew = (sbuf & ~wmask) | (stencil_op(op, sbuf, ref) & wmask);
