@@ -2327,6 +2327,8 @@ inline uint32_t hle_file_span_io(Executor& exec, HleFs& fs, bool is_read, uint32
             exec.prepare_host_write(pa, n);
             status = fs.read(handle, p, n, off, got);
         } else {
+            // (GPU work that still writes the buffer lands first.)
+            exec.prepare_host_read(uint32_t(p - exec.phys), n);
             status = fs.write(handle, p, n, off, got);
         }
         done += got;
@@ -2417,6 +2419,7 @@ inline void hle_raw_disk_request(Executor& exec, XbeHeap& heap, bool ioctl) {
                     exec.prepare_host_write(uint32_t(p - exec.phys), n);
                     heap.fs.raw_read(dev, at, p, n);
                 } else {
+                    exec.prepare_host_read(uint32_t(p - exec.phys), n);
                     heap.fs.raw_write(dev, at, p, n);
                 }
                 at += n;
@@ -7891,6 +7894,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 const uint32_t data_ptr = stack_arg(exec, 1), data_len = stack_arg(exec, 2);
                 if (data_len > 0 && gok(exec, data_ptr, data_len))
                     for_each_span(exec, data_ptr, data_len, [&](uint8_t* p, uint32_t n) {
+                        exec.prepare_host_read(uint32_t(p - exec.phys), n);
                         sha1_detail::sha1_update(&ctx, p, n);
                         return true;
                     });
