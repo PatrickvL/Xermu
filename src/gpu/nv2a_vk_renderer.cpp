@@ -1595,14 +1595,15 @@ void Nv2aVkRenderer::fs_stop() {
                     "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
                     "%llu vertices transformed for %llu stream vertices; %llu pipeline binds (%llu in draw order); "
                     "program variants: %llu built (%.1f s, longest %.1f s), %llu failed, %llu programs too long; "
-                    "draws: %llu with a variant, %llu with the interpreter\n",
+                    "draws: %llu with a variant, %llu with the interpreter (%llu while a variant builds, %llu over the variant limit)\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
                     (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
                     xf_stats.wait_seconds, (unsigned long long)xf_stats.vertices,
                     (unsigned long long)xf_stats.stream_vertices, (unsigned long long)xf_stats.binds,
                     (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
                     xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed, (unsigned long long)xf_stats.too_long,
-                    (unsigned long long)xf_stats.variant_draws, (unsigned long long)xf_stats.interp_draws);
+                    (unsigned long long)xf_stats.variant_draws, (unsigned long long)xf_stats.interp_draws,
+                    (unsigned long long)xf_stats.building_draws, (unsigned long long)xf_stats.cap_draws);
     if (lean_stats.lean_draws || lean_stats.waits)
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] lean pipeline: %llu draws with it, %llu with the full uber pipeline, %llu waits for "
@@ -2498,7 +2499,7 @@ VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, u
         }
         auto it = vxf_variants.find(h);
         if (it == vxf_variants.end()) {
-            if (vxf_variants.size() >= VXF_VARIANT_MAX) { ++xf_stats.interp_draws; return VK_NULL_HANDLE; }
+            if (vxf_variants.size() >= VXF_VARIANT_MAX) { ++xf_stats.interp_draws; ++xf_stats.cap_draws; return VK_NULL_HANDLE; }
             it = vxf_variants.emplace(h, std::make_unique<VxfVariant>()).first;
             VxfVariant& n = *it->second;
             if (len > VXF_SPEC_MAX) {
@@ -2534,7 +2535,7 @@ VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, u
         vxf_memo = v;
     }
     if (v->state.load(std::memory_order_acquire) == 1) { ++xf_stats.variant_draws; return v->pipe.load(std::memory_order_relaxed); }
-    if (v->state.load(std::memory_order_relaxed) == 0) v->waiting.fetch_add(vertices, std::memory_order_relaxed);
+    if (v->state.load(std::memory_order_relaxed) == 0) { v->waiting.fetch_add(vertices, std::memory_order_relaxed); ++xf_stats.building_draws; }
     ++xf_stats.interp_draws;
     return VK_NULL_HANDLE;
 }
