@@ -999,9 +999,10 @@ struct Nv2aLagModelT {
     }
 
     // The effects of the run the scanner just walked (stop `predicted`), as
-    // far as it produces them: everything but a trap, a pusher error and
-    // the fence writes.  `scanned`: nothing of those in it (and not with
-    // the GPU time model, whose commits follow the run's modelled end).
+    // far as it produces them: everything but a pusher error and the fence
+    // writes; the trap the run raised included.  `scanned`: neither of
+    // those in it, nor a trap it only waited behind (and not with the GPU
+    // time model, whose commits follow the run's modelled end).
     Nv2aPusherEffects scanned_effects(uint32_t predicted) const {
         Nv2aPusherEffects e;
         e.dma_get = scan.get;
@@ -1014,7 +1015,11 @@ struct Nv2aLagModelT {
         e.pgraph_ref = scan.pgraph_ref;
         e.methods = scan.methods;
         pusher_fetch_effects(e, predicted, scan.qcount, scan.pm, scan.pc, scan.jmp_shadow, scan.data_shadow);
-        e.scanned = !gpu_cost && reads_watched && !scan.uncovered && predicted != Nv2aStallScanner::TRAP && predicted != Nv2aStallScanner::FAULT;
+        e.trapped = scan.trap_new;
+        e.trap_addr = scan.trap_addr;
+        e.trap_data = scan.trap_data;
+        e.trap_nsource = scan.trap_nsource;
+        e.scanned = !gpu_cost && reads_watched && !scan.uncovered && (predicted != Nv2aStallScanner::TRAP || scan.trap_new) && !scan.fault;
         return e;
     }
     // The parser's effects `e` (its fence writes `fences`) are the
@@ -1031,7 +1036,8 @@ struct Nv2aLagModelT {
         if (s.cache1_count != e.cache1_count || s.cache1_held != e.cache1_held || s.pgraph_held != e.pgraph_held) return "CACHE1";
         if (s.dma_state != e.dma_state || s.dcount != e.dcount) return "the method state";
         if (s.jmp_shadow != e.jmp_shadow || s.data_shadow != e.data_shadow) return "a shadow";
-        if (s.scanned && e.trapped) return "a trap";
+        if (s.scanned && (s.trapped != e.trapped || (e.trapped && (s.trap_addr != e.trap_addr || s.trap_data != e.trap_data ||
+                                                                   s.trap_nsource != e.trap_nsource)))) return "the trap";
         if (s.scanned && e.dma_error) return "a pusher error";
         if (s.scanned && fences) return "a fence write";
         return nullptr;

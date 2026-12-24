@@ -315,6 +315,7 @@ struct Nv2aStallScanner {
     uint32_t get = 0, pm = 0, pc = 0, subr = 0, surface = 0;
     uint32_t jmp_shadow = 0, data_shadow = 0;   // the parser's (CACHE1_DMA_GET_JMP_SHADOW, _DATA_SHADOW)
     bool     pulled = false;                    // the last run() took a method out of CACHE1 or met a pusher error (not a fetch alone)
+    bool     fault = false;                     // the last run() met a pusher error (also behind a trap, which stays the stop)
     uint32_t cls[8] = {};
     // The 2D state a blit's format exception depends on (the parser's
     // CTL_2D S2D_FORMAT and BLT_OP), followed from power-on like the
@@ -347,6 +348,11 @@ struct Nv2aStallScanner {
     // BEGIN_END method: a draw runs at its END, which may come in a later
     // kick than its first vertex.)
     bool     uncovered = false;
+    // The trap the last run raised (not one it waited behind), as the
+    // parser's pgraph_trap records it: method | subchannel << 16, data,
+    // NV_PGRAPH_NSOURCE.
+    bool     trap_new = false;
+    uint32_t trap_addr = 0, trap_data = 0, trap_nsource = 0;
     struct Entry { uint32_t mw, d; bool noted = false; };   // method | subchannel << 13, data; its reads noted (behind a stall)
     Entry q[CACHE1_DEPTH] = {};
     uint32_t qhead = 0, qcount = 0;
@@ -392,20 +398,28 @@ struct Nv2aStallScanner {
             return v;
         };
         bool prefetch = trap_fill;
-        pulled = false;
+        pulled = fault = false;
         uncovered = false;
+        trap_new = false;
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
+        uint32_t subch = 0;   // (the method's)
+        auto trap = [&](uint32_t method, uint32_t d, uint32_t nsource) {
+            if (note_all) return;
+            stall = TRAP; prefetch = true;
+            trap_new = true; trap_addr = method | (subch << 16); trap_data = d; trap_nsource = nsource;
+        };
         // A value the method refuses is a method error (nv2a_method_error.glsl): a trap, the value not stored.
         auto value_ok = [&](uint32_t method, uint32_t d) {
-            if (!nv2a_merr::nv_method_value_error(method, d)) return true;
-            if (!note_all) { stall = TRAP; prefetch = true; }
+            const uint32_t ns = nv2a_merr::nv_method_value_error(method, d);
+            if (!ns) return true;
+            trap(method, d, ns);
             return false;
         };
         bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
         uint64_t walked = 0;
         for (;;) {
             if (++walked > max_dwords) return MORE;
-            uint32_t method, subch, d;
+            uint32_t method, d;
             const bool queued = !prefetch && qcount != 0;
             bool noted = false;
             if (queued) {
@@ -416,7 +430,7 @@ struct Nv2aStallScanner {
                 noted = en.noted;
             } else {
                 if (prefetch && qcount == CACHE1_DEPTH) break;
-                if (get > e.dma_limit) { pulled = true; if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
+                if (get > e.dma_limit) { pulled = fault = true; if (stall != TRAP) stall = FAULT; break; }   // (a trap stays the stop)
                 if (pc == 0u) {
                     if (get == e.put) break;
                     const uint32_t hdr = pb(get);
@@ -433,17 +447,17 @@ struct Nv2aStallScanner {
                     if (NV_IS(hdr, NV_DMA_CMD_TYPE, CALL)) {
                         const bool in_call = (subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) != 0u;
                         subr = (get & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET) | NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE;
-                        if (in_call) { pulled = true; if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
+                        if (in_call) { pulled = fault = true; if (stall != TRAP) stall = FAULT; break; }          // (CALL_SUBR_ACTIVE)
                         get = hdr & NV_DMA_CMD_JUMP_ADDRESS;
                         continue;
                     }
                     if (hdr == NV_DMA_CMD_RETURN) {
-                        if ((subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) == 0u) { get += 4u; pulled = true; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
+                        if ((subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_STATE) == 0u) { get += 4u; pulled = fault = true; if (stall != TRAP) stall = FAULT; break; }               // (RET_SUBR_INACTIVE)
                         get = subr & NV_PFIFO_CACHE1_DMA_SUBROUTINE_RETURN_OFFSET; subr = 0u;
                         continue;
                     }
                     const uint32_t masked = hdr & NV_DMA_CMD_METHODS_MASK;
-                    if (masked != 0u && masked != NV_DMA_CMD_NON_INCREASING) { get -= 4u; pulled = true; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
+                    if (masked != 0u && masked != NV_DMA_CMD_NON_INCREASING) { get -= 4u; pulled = fault = true; if (stall != TRAP) stall = FAULT; break; }   // (INVALID_CMD)
                     pm = hdr;
                     pc = NV_GET(hdr, NV_DMA_CMD_COUNT);
                     continue;
@@ -502,8 +516,8 @@ struct Nv2aStallScanner {
                 if ((c == NV04_CONTEXT_SURFACES_2D || c == NV10_CONTEXT_SURFACES_2D) && method == NV062_SET_COLOR_FORMAT)
                     fmt2d = NV_GET(d, NV062_SET_COLOR_FORMAT_VALUE);
                 else if (c == NV15_IMAGE_BLIT && method == NV09F_SET_OPERATION) op2d = d;
-                else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE && nv2a_merr::nv_blit_format_error(op2d, fmt2d) && !note_all) {
-                    stall = TRAP; prefetch = true;   // a method error (nv2a_method_error.glsl)
+                else if (c == NV15_IMAGE_BLIT && method == NV09F_SIZE) {
+                    if (const uint32_t ns = nv2a_merr::nv_blit_format_error(op2d, fmt2d)) trap(method, d, ns);   // a method error (nv2a_method_error.glsl)
                 }
                 if (c == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0) { pgraph_ref = d; ref_seen |= 2u; }
                 else if (method != NV_SET_REFERENCE && method != NV_SET_CONTEXT_DMA_NOTIFIES) uncovered = true;
@@ -523,11 +537,11 @@ struct Nv2aStallScanner {
                 break;
             }
             case NV097_NO_OPERATION:   // with a parameter: a software method trap
-                if (d != 0u && !note_all) { stall = TRAP; prefetch = true; }
+                if (d != 0u) trap(method, d, nv2a_merr::nv_nsource_notification());
                 break;
             case NV097_SET_SURFACE_FORMAT: surf_fmt = d; break;
             case NV097_CLEAR_SURFACE:
-                if (nv2a_merr::nv_clear_format_error(surf_fmt, d) && !note_all) { stall = TRAP; prefetch = true; }
+                if (const uint32_t ns = nv2a_merr::nv_clear_format_error(surf_fmt, d)) trap(method, d, ns);
                 break;
             case NV097_CLEAR_REPORT_VALUE:
             case NV097_GET_REPORT:

@@ -182,6 +182,12 @@ void run_seed(uint32_t seed, bool flip_fill, bool scramble, bool parser_flip_fil
         check(rig.scan.surface == surface, what, seed, step);
         for (int i = 0; i < 8; ++i) check(rig.scan.cls[i] == rig.c->subchan_class[i], "subchannel class", seed, step);
         check(trapped == (predicted == Nv2aStallScanner::TRAP), "trap", seed, step);
+        // The trap the run raised, as the lag model's commit takes it from the scanner.
+        if (!trap_fill && rig.c->trap_pending != 0)
+            check(rig.scan.trap_new && rig.scan.trap_nsource == rig.c->trap_pending && rig.scan.trap_addr == rig.c->trap_addr &&
+                  rig.scan.trap_data == rig.c->trap_data, "trap record", seed, step);
+        else
+            check(!rig.scan.trap_new, "no trap record", seed, step);
         if (trap_fill) check(rig.c->cache1_count <= Nv2aStallScanner::CACHE1_DEPTH, "fill bounded", seed, step);
         // Fence writes are logged, not made.
         for (const auto& f : rig.fences) check(f.addr >= SEM && f.addr < SEM + 0x1000 && rig.r32(f.addr) == 0,
@@ -224,6 +230,10 @@ void fixed_case(bool flip_fill) {
     uint32_t st = rig.scan.run(env, &rig.src);
     rig.render(put, get, subr, surface, trapped);
     check(st == Nv2aStallScanner::TRAP && rig.c->status == 2 && trapped, "fixed: trap", 0, 0);
+    // NO_OPERATION 7 on subchannel 0: a software method (NOTIFICATION), recorded as the parser's.
+    check(rig.c->trap_pending == 1u && rig.c->trap_addr == NV097_NO_OPERATION && rig.c->trap_data == 7u, "fixed: the parser's trap record", 0, 0);
+    check(rig.scan.trap_new && rig.scan.trap_nsource == 1u && rig.scan.trap_addr == NV097_NO_OPERATION && rig.scan.trap_data == 7u,
+          "fixed: the scanner's trap record", 0, 0);
     check(rig.c->cache1_count == 128 && rig.scan.qcount == 128, "fixed: CACHE1 full at the trap", 0, 0);
     check(get == 6 * 4 + 4 + 128 * 4 && rig.scan.get == get, "fixed: GET is the fetch position (128 entries on)", 0, 0);
     // Release: drain, then on to FLIP_STALL.
@@ -298,6 +308,8 @@ void method_error_case() {
                         rig.c->trap_addr == addr && rig.c->trap_data == data && rig.c->cache1_count == (put - at) / 8u &&
                         rig.scan.qcount == rig.c->cache1_count && rig.scan.get == get;
         check(ok, what, 0, 0);
+        check(rig.scan.trap_new && rig.scan.trap_nsource == nsource && rig.scan.trap_addr == addr && rig.scan.trap_data == data,
+              "method error: the scanner records the parser's trap", 0, 0);
     };
     step(2u, 0x176C, 0x10, 8 * 3, "method error: UB_D3D x1 traps (DATA_ERROR)");
     check(rig.state[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT + 3] == 0x42, "method error: the refused format is not stored", 0, 0);
