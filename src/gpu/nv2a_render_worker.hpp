@@ -114,8 +114,10 @@ public:
     // results are final, k = READY; the GPU may still run it): the worker
     // marks the job it runs; wait_marked(seq, k) returns once job `seq` and
     // every earlier one are marked k or done.  (Jobs that never mark k:
-    // their end counts.)
-    enum Mark : uint32_t { PARSED, READY, MARKS };
+    // their end counts.)  CONSUMED (the NV2A: what every draw so far reads
+    // is read, none left open) counts only marks, not a job's end: a job
+    // can end with a draw a later job ends.
+    enum Mark : uint32_t { PARSED, READY, CONSUMED, MARKS };
     void mark_running(Mark k = PARSED) {
         if (!threaded()) return;
         {
@@ -125,12 +127,14 @@ public:
         done_cv_.notify_all();
     }
     bool marked(uint64_t seq, Mark k = PARSED) const {
-        return done(seq) || marked_[k].load(std::memory_order_acquire) >= seq;
+        return (k != CONSUMED && done(seq)) || marked_[k].load(std::memory_order_acquire) >= seq;
     }
-    bool wait_marked(uint64_t seq, Mark k = PARSED) {
-        if (marked(seq, k)) return false;
+    bool wait_marked(uint64_t seq, Mark k = PARSED) { return wait_marked_any(seq, k, seq, k); }
+    // Until job `a` is marked ka or job `b` is marked kb.
+    bool wait_marked_any(uint64_t a, Mark ka, uint64_t b, Mark kb) {
+        if (marked(a, ka) || marked(b, kb)) return false;
         std::unique_lock<std::mutex> lock(m_);
-        done_cv_.wait(lock, [&] { return marked(seq, k); });
+        done_cv_.wait(lock, [&] { return marked(a, ka) || marked(b, kb); });
         return true;
     }
 

@@ -1156,7 +1156,14 @@ struct Nv2aVkRenderer {
     std::vector<uint8_t> arena_wr_pages;                    // the batch's own GPU writes (4 KB pages)
     // The render thread (Nv2aLagModel): called on it once the run's batches
     // are parsed and their arrays copied, before render() waits for the GPU.
-    void (*parsed_hook)(void* user) = nullptr;
+    // `consumed`: no draw left open (draw_open), so what every draw parsed so
+    // far reads (textures, vertex arrays) is read.
+    void (*parsed_hook)(void* user, bool consumed) = nullptr;
+    // Whether the parser's state (its method registers first) has a draw
+    // open: SET_BEGIN_END begun, its sources read at a later END.
+    static bool draw_open(const uint32_t* state) {
+        return state[GpuBufferLayout::PGRAPH_STATE_OFFSET / 4 + NV097_SET_BEGIN_END_SLOT] != NV097_SET_BEGIN_END_OP_END;
+    }
     void* parsed_user = nullptr;
 
     // ----- Per-frame -----
