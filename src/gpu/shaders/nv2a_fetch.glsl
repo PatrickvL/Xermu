@@ -47,11 +47,6 @@ uint src_read32(uint addr) {
     uint lo = src_read32_aligned(addr & ~3u);
     return sh == 0u ? lo : (lo >> sh) | (src_read32_aligned((addr & ~3u) + 4u) << (32u - sh));
 }
-// Any byte alignment: an odd stride (27 in Turok Evolution's skinned menu
-// meshes, S32K positions and bone indices) puts shorts at odd addresses.
-uint src_read16(uint addr) {
-    return src_read32(addr) & 0xFFFFu;
-}
 
 // CMP's 11:11:10 signed component widened to 16 bits before the S1 decode:
 // its magnitude bits repeat below it (11 bits -1 -> FFFFh, 10 bits -512 ->
@@ -67,29 +62,34 @@ int cmp_widen(uint u, uint bits) {
 // 7 reads three floats into x, y and w (z = 0).
 vec4 decode_attribute(uint fmt, uint addr) {
     uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
+    // The attribute's words, each read once (F up to four, S1 / S32K two
+    // shorts a word, UB and CMP one), at any byte alignment: an odd stride
+    // (27 in Turok Evolution's skinned menu meshes, S32K positions and bone
+    // indices) puts shorts at odd addresses.
+    uint n = min(comps, 4u);
+    uint words = type == 2u ? n : type == 1u || type == 5u ? (n + 1u) >> 1 : 1u;
+    uvec4 d = uvec4(0u);
+    for (uint c = 0u; c < words; c++) d[c] = src_read32(addr + c * 4u);
     vec4 r = vec4(0.0f, 0.0f, 0.0f, 1.0f);
     if (type == 2u) {
-        for (uint c = 0u; c < min(comps, 4u); c++)
-            r[c] = uintBitsToFloat(src_read32(addr + c * 4u));
+        for (uint c = 0u; c < n; c++) r[c] = uintBitsToFloat(d[c]);
         if (comps == 7u) { r.w = r.z; r.z = 0.0f; }
     } else if (type == 0u || type == 4u) {
-        uint d = src_read32(addr);
-        vec4 b = vec4(nv_unorm_to_float(d, 8u), nv_unorm_to_float(d >> 8, 8u),
-                      nv_unorm_to_float(d >> 16, 8u), nv_unorm_to_float(d >> 24, 8u));
+        vec4 b = vec4(nv_unorm_to_float(d.x, 8u), nv_unorm_to_float(d.x >> 8, 8u),
+                      nv_unorm_to_float(d.x >> 16, 8u), nv_unorm_to_float(d.x >> 24, 8u));
         r = type == 0u ? ZYXW(b) : b;   // D3DCOLOR is BGRA in memory
         // Fewer than 4 components: the rest are (0, 0, 1) as for the
         // other types, not the bytes that follow (the next attribute).
         for (uint c = comps; c < 4u; c++) r[c] = c == 3u ? 1.0f : 0.0f;
     } else if (type == 1u || type == 5u) {
-        for (uint c = 0u; c < min(comps, 4u); c++) {
-            int v = int(src_read16(addr + c * 2u) << 16) >> 16;
+        for (uint c = 0u; c < n; c++) {
+            int v = int((d[c >> 1] >> ((c & 1u) * 16u)) << 16) >> 16;
             r[c] = type == 1u ? nv_s1_to_float(v) : float(v);
         }
     } else if (type == 6u) {
-        uint d = src_read32(addr);
-        r.x = nv_s1_to_float(cmp_widen(d & 0x7FFu, 11u));
-        r.y = nv_s1_to_float(cmp_widen((d >> 11) & 0x7FFu, 11u));
-        r.z = nv_s1_to_float(cmp_widen(d >> 22, 10u));
+        r.x = nv_s1_to_float(cmp_widen(d.x & 0x7FFu, 11u));
+        r.y = nv_s1_to_float(cmp_widen((d.x >> 11) & 0x7FFu, 11u));
+        r.z = nv_s1_to_float(cmp_widen(d.x >> 22, 10u));
     }
     return r;
 }

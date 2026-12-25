@@ -459,9 +459,13 @@ vec4 transform_vertex(uint draw, uint s) {
             o_regs[7] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
         }
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
-        [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)   // texture coordinates
-            o_regs[9u + t] = no_texgen && vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) == 0u ? v_regs[9u + t]
-                           : texture_coordinates(t, v_regs[9u + t], v_regs[0], XYZ(v_regs[2]));
+        // Texture coordinates, in an array of their own: indexing v_regs /
+        // o_regs by the stage keeps every register of both live in the loop.
+        vec4 tcs[4] = { v_regs[9], v_regs[10], v_regs[11], v_regs[12] };
+        [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
+            if (!no_texgen || vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) != 0u)
+                tcs[t] = texture_coordinates(t, tcs[t], v_regs[0], XYZ(v_regs[2]));
+        o_regs[9] = tcs[0]; o_regs[10] = tcs[1]; o_regs[11] = tcs[2]; o_regs[12] = tcs[3];
     }
     // Lighting replaces the colour outputs, also of a vertex program: with
     // LIGHTING_ENABLE set, hardware's colours are lit ones, whatever the
