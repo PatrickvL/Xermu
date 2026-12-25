@@ -2643,10 +2643,9 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     std::stable_sort(vxf_order.begin(), vxf_order.end(),
                      [&](uint32_t a, uint32_t b) { return std::less<VkPipeline>{}(pipe(a), pipe(b)); });
     // One dispatch per pipeline: its draws' workgroups through the slot's
-    // table (nv2a_vxf_table.hpp; dispatches of their own run one after the
-    // other, each as long as one workgroup's run).  A draw the table has no
-    // room for gets a dispatch of its own.
-    // In a group (cmd_vxf) they wait for its end (record_vxf_pending()).
+    // table (nv2a_vxf_table.hpp).  A draw the table has no room for gets a
+    // dispatch of its own.  In a group (cmd_vxf) they wait for its end
+    // (record_vxf_pending()), where they go by pipeline.
     uint32_t* table = vxf_table_of(state_slot);
     VkPipeline q = VK_NULL_HANDLE;
     auto dispatch = [&](const PushConstants& vpc, uint32_t groups) {

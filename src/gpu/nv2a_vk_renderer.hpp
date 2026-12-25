@@ -520,8 +520,8 @@ struct Nv2aVkRenderer {
     uint32_t         vxf_wg_used    = 0;               // (its dispatch table's workgroup words, nv2a_vxf_table.hpp)
     // A group's pre-transform dispatches (cmd_pre), recorded at its end by
     // pipeline: binding another compute pipeline waits for the work before
-    // it on some drivers (anv: a stall before MEDIA_VFE_STATE), and a vertex
-    // program's dispatch runs long.
+    // it (measured on anv, Mesa 22.3, Tiger Lake), and a vertex program's
+    // dispatch runs long.
     struct VxfDispatch { VkPipeline pipe; VkDescriptorSet set, surface_set; uint32_t pc[4], groups; };
     std::vector<VxfDispatch> vxf_pending;
     void record_vxf_pending(VkCommandBuffer cmd);
