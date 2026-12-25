@@ -257,6 +257,8 @@ CONST uint TEXREC_LEVEL       = 5u;    // + level: its address (face 0)
 CONST uint VARENA_DW          = TEXREC_DW + MAX_DRAWS * 4u * TEXREC_DWORDS;
 CONST uint VARENA_MASK_DW     = VARENA_DW;
 CONST uint VARENA_BASE_DW     = VARENA_DW + MAX_DRAWS;
+// The vertex pre-transform pass's dispatch table (nv2a_vxf_table.glsl), after the arena's map.
+CONST uint VXF_TABLE_DW       = VARENA_DW + MAX_DRAWS * 17u;
 // Dword of constant i (0..191) of the version whose page table is at `tab`.
 uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;

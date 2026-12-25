@@ -1590,7 +1590,7 @@ void Nv2aVkRenderer::fs_stop() {
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
                     "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
-                    "%llu vertices transformed (%llu / %llu / %llu by those pipelines) for %llu stream vertices; %llu pipeline binds (%llu in draw order); "
+                    "%llu vertices transformed (%llu / %llu / %llu by those pipelines) for %llu stream vertices; %llu pipeline binds (%llu in draw order), %llu dispatches; "
                     "program variants: %llu built (%.1f s, longest %.1f s), %llu failed, %llu programs too long; "
                     "draws: %llu with a variant, %llu with the interpreter (%llu while a variant builds, %llu over the variant limit)\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
@@ -1599,7 +1599,7 @@ void Nv2aVkRenderer::fs_stop() {
                     (unsigned long long)xf_stats.class_vertices[0], (unsigned long long)xf_stats.class_vertices[1],
                     (unsigned long long)xf_stats.class_vertices[2],
                     (unsigned long long)xf_stats.stream_vertices, (unsigned long long)xf_stats.binds,
-                    (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
+                    (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.dispatches, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
                     xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed, (unsigned long long)xf_stats.too_long,
                     (unsigned long long)xf_stats.variant_draws, (unsigned long long)xf_stats.interp_draws,
                     (unsigned long long)xf_stats.building_draws, (unsigned long long)xf_stats.cap_draws);
@@ -2557,6 +2557,7 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     if (range.first == 0 && range.head == 0) {
         const uint64_t from_dw = std::max<uint64_t>(vxf_keep ? vxf_next : 0, uint64_t(VXF_HEADERS) * VXF_HEADER_DWORDS);
         vxf_used = uint32_t((from_dw - rec0 + VXF_RECORD_DWORDS - 1) / VXF_RECORD_DWORDS);
+        vxf_wg_used = 0;
         vxf_open_ok = false;
     }
     const bool continued = range.head != 0;
@@ -2641,17 +2642,36 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     }
     std::stable_sort(vxf_order.begin(), vxf_order.end(),
                      [&](uint32_t a, uint32_t b) { return std::less<VkPipeline>{}(pipe(a), pipe(b)); });
-    VkPipeline bound = VK_NULL_HANDLE;
-    for (uint32_t k : vxf_order) {
-        const VxfDraw& d = vxf_draws[k];
-        if (VkPipeline q = pipe(k); q != bound) {
+    // One dispatch per pipeline: its draws' workgroups through the slot's
+    // table (nv2a_vxf_table.hpp; dispatches of their own run one after the
+    // other, each as long as one workgroup's run).  A draw the table has no
+    // room for gets a dispatch of its own.
+    // In a group (cmd_vxf) they wait for its end (record_vxf_pending()).
+    uint32_t* table = vxf_table_of(state_slot);
+    VkPipeline q = VK_NULL_HANDLE;
+    auto dispatch = [&](const PushConstants& vpc, uint32_t groups) {
+        ++xf_stats.dispatches;
+        if (cmd == cmd_vxf) {
+            vxf_pending.push_back({ q, desc_set, pool_rt[surf_cur].set, { vpc.a, vpc.b, vpc.c, vpc.d }, groups });
+            return;
+        }
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
+        vkCmdDispatch(cmd, groups, 1, 1);
+    };
+    for (size_t j = 0; j < vxf_order.size();) {
+        q = pipe(vxf_order[j]);
+        if (cmd != cmd_vxf) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, q);
-            bound = q;
             ++xf_stats.binds;
         }
-        PushConstants vpc = { cmds[from + k].first_instance, d.header, d.count, d.index_base };
-        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
-        vkCmdDispatch(cmd, std::max((d.count + 63) / 64, 1u), 1, 1);
+        const uint32_t wg0 = vxf_wg_used;
+        for (; j < vxf_order.size() && pipe(vxf_order[j]) == q; ++j) {
+            const uint32_t k = vxf_order[j], draw = cmds[from + k].first_instance;
+            const VxfDraw& d = vxf_draws[k];
+            if (!nv2a_vxf::table_add(table, vxf_wg_used, draw, d.header, d.count, d.index_base))
+                dispatch({ draw, d.header, d.count, d.index_base }, nv2a_vxf::vxf_workgroups(d.count));
+        }
+        if (vxf_wg_used != wg0) dispatch({ nv2a_vxf::VXF_MERGED, wg0, 0, 0 }, vxf_wg_used - wg0);
     }
     if (!vxf_order.empty()) ++xf_stats.binds_in_order;   // (the first)
     vxf_used = first;
@@ -2660,6 +2680,33 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     // (A group's blocks, see cmd_pre: none reads another's records; one barrier after the last.)
     if (cmd != cmd_vxf) barrier_all(cmd);
     return true;
+}
+
+// A group's pre-transform dispatches, ahead of the submission's other
+// passes, by pipeline (each with its batch's bindings): none reads
+// another's records or header (one barrier after them all).
+void Nv2aVkRenderer::record_vxf_pending(VkCommandBuffer cmd) {
+    std::stable_sort(vxf_pending.begin(), vxf_pending.end(),
+                     [](const VxfDispatch& a, const VxfDispatch& b) { return std::less<VkPipeline>{}(a.pipe, b.pipe); });
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkDescriptorSet set = VK_NULL_HANDLE, surface_set = VK_NULL_HANDLE;
+    for (const VxfDispatch& d : vxf_pending) {
+        if (d.pipe != pipe) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe = d.pipe);
+            ++xf_stats.binds;
+        }
+        if (d.set != set) {
+            set = d.set;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+        }
+        if (d.surface_set != surface_set) {
+            surface_set = d.surface_set;
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 2, 1, &surface_set, 0, nullptr);
+        }
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof d.pc, d.pc);
+        vkCmdDispatch(cmd, d.groups, 1, 1);
+    }
+    vxf_pending.clear();
 }
 
 void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSurfacePool::KEY_DW], uint32_t lo[2],
@@ -2967,10 +3014,6 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     rp.renderArea.extent = { rt_width, rt_height };
     // CPU-known draws: their stream vertices transformed once, before the
     // render pass (see record_vxf); the draws then read them.
-    if (range && cmd_vxf) {   // (ahead of the submission's other passes: its own bindings)
-        vkCmdBindDescriptorSets(cmd_vxf, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
-        bind_surface_set(cmd_vxf);
-    }
     const bool vxf = range && record_vxf(cmd_vxf ? cmd_vxf : cmd, *range);
     profiler.mark(cmd, iteration, P::VXF + 1);
     profiler.begin_draw_stats(cmd, iteration);
@@ -3247,6 +3290,7 @@ void Nv2aVkRenderer::end_submission(uint32_t s, uint32_t kind, uint32_t taken, c
         if (group_n) taken = 0;   // (several batches: no time per vertex of one)
     }
     if (group_pre) {
+        record_vxf_pending(cmd_pre[s]);
         barrier_all(cmd_pre[s]);
         profiler.mark_pre(cmd_pre[s], 1);
         vkEndCommandBuffer(cmd_pre[s]);
@@ -3835,6 +3879,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             vkBeginCommandBuffer(cmd_render, &bi);
             group_pre = stay;
             group_iters = 0;
+            vxf_pending.clear();
             if (group_pre) {
                 vkResetCommandBuffer(cmd_pre[s], 0);
                 vkBeginCommandBuffer(cmd_pre[s], &bi);

@@ -65,6 +65,7 @@
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_state_slots.hpp"
 #include "nv2a_vertex_arena.hpp"
+#include "nv2a_vxf_table.hpp"
 #include "nv2a_hazard_pages.hpp"
 #include "nv2a_vk_texcache.hpp"
 #include "nv2a_vk_blocks.hpp"
@@ -158,6 +159,7 @@ inline constexpr Nv2aCpuPusher::Range STATE_LOCAL_AREAS[] = {
 static_assert(GpuBufferLayout::TOTAL_SIZE == Nv2aXfLayout::STATE_END_DW * 4 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
               Nv2aVertexArena::MAP_BYTES == GpuBufferLayout::MAX_DRAWS * 17 * 4,
               "the vertex arena's layout is mirrored in the shaders");
+static_assert(nv2a_vxf::VXF_TABLE_DRAWS == GpuBufferLayout::MAX_DRAWS, "a table entry per draw slot");
 
 static_assert(Nv2aXfLayout::DRAW_EXT_DW == GpuBufferLayout::DRAW_EXT_OFFSET / 4 &&
               Nv2aXfLayout::DRAW_EXT_DWORDS == GpuBufferLayout::DRAW_EXT_DWORDS &&
@@ -515,6 +517,14 @@ struct Nv2aVkRenderer {
     // parts is transformed once, in its first), and whether the draw the
     // last part ended in has its records.
     uint32_t         vxf_used       = 0;
+    uint32_t         vxf_wg_used    = 0;               // (its dispatch table's workgroup words, nv2a_vxf_table.hpp)
+    // A group's pre-transform dispatches (cmd_pre), recorded at its end by
+    // pipeline: binding another compute pipeline waits for the work before
+    // it on some drivers (anv: a stall before MEDIA_VFE_STATE), and a vertex
+    // program's dispatch runs long.
+    struct VxfDispatch { VkPipeline pipe; VkDescriptorSet set, surface_set; uint32_t pc[4], groups; };
+    std::vector<VxfDispatch> vxf_pending;
+    void record_vxf_pending(VkCommandBuffer cmd);
     // The records' buffer holds a header region per state slot (binding 5
     // starts at the slot's: a batch's headers stay while a later batch of
     // the same submission writes its own), then the records, which a slot
@@ -587,7 +597,7 @@ struct Nv2aVkRenderer {
     VkPipeline       vxf_class_pipeline[2] = { VK_NULL_HANDLE, VK_NULL_HANDLE };
     std::atomic<int> vxf_full_state{0};
     struct XfStats {
-        uint64_t class_draws[3] = {}, class_vertices[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0;
+        uint64_t class_draws[3] = {}, class_vertices[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0, dispatches = 0;
         uint64_t variant_draws = 0, interp_draws = 0, built = 0, failed = 0, too_long = 0;   // (vxf_variant_for)
         uint64_t building_draws = 0, cap_draws = 0;   // (of interp_draws; the rest: a program too long, or its build failed)
         double wait_seconds = 0, build_seconds = 0, max_build_seconds = 0;
@@ -1121,7 +1131,7 @@ struct Nv2aVkRenderer {
     // Texture source snapshots in the arena (Nv2aTexCache::Snapshots;
     // XERMU_TEXCACHE_SNAPSHOT=0: off).
     bool snapshots_on = [] { const char* e = std::getenv("XERMU_TEXCACHE_SNAPSHOT"); return !e || *e != '0'; }();
-    uint32_t slot_size() const { return GpuBufferLayout::TOTAL_SIZE + Nv2aVertexArena::MAP_BYTES; }
+    uint32_t slot_size() const { return GpuBufferLayout::TOTAL_SIZE + Nv2aVertexArena::MAP_BYTES + nv2a_vxf::VXF_TABLE_DWORDS * 4u; }
     // Each slot's arena data: MIN_DATA_DWORDS at first, doubled (up to the
     // guest RAM size: a batch cannot read more distinct bytes) for the next
     // batches when one's copies did not fit (that one reads guest RAM for
@@ -1149,6 +1159,8 @@ struct Nv2aVkRenderer {
     uint32_t* arena_of(uint32_t s) const {
         return reinterpret_cast<uint32_t*>(slot_base(s) + GpuBufferLayout::TOTAL_SIZE);
     }
+    // Slot s's vertex pre-transform dispatch table (nv2a_vxf_table.hpp), after its arena map.
+    uint32_t* vxf_table_of(uint32_t s) const { return arena_of(s) + Nv2aVertexArena::MAP_BYTES / 4u; }
     Nv2aVertexArena::Stats arena_stats;
     const Nv2aVertexArena::Snapshot* arena_snap = nullptr;   // the render thread's job's (Nv2aLagModelT::snapshot_vertex)
     uint32_t arena_masks[GpuBufferLayout::MAX_DRAWS] = {};   // the last fill's (host copy)

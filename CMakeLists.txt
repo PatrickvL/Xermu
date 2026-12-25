@@ -173,7 +173,7 @@ set(SHADER_SOURCES
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_regs.h ${SHADER_DIR}/nv2a_slots.h ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_draw_record.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
-    ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl ${SHADER_DIR}/nv2a_vxf_spec.glsl
+    ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl ${SHADER_DIR}/nv2a_vxf_spec.glsl ${SHADER_DIR}/nv2a_vxf_table.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_ramht.glsl ${SHADER_DIR}/nv2a_method_error.glsl ${SHADER_DIR}/nv2a_method_code.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl ${SHADER_DIR}/nv2a_texlayout.glsl ${SHADER_DIR}/nv2a_texfmt.glsl
     ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl ${SHADER_DIR}/nv2a_surface_word.glsl ${SHADER_DIR}/nv2a_dither.glsl ${SHADER_DIR}/nv2a_convert.glsl ${SHADER_DIR}/nv2a_cost.glsl)
 set(SHADER_ARRAY_NAMES
@@ -607,6 +607,10 @@ add_executable(test_nv2a_vertex_arena src/tests/test_nv2a_vertex_arena.cpp)
 target_include_directories(test_nv2a_vertex_arena PRIVATE src)
 xermu_shader_cpp(test_nv2a_vertex_arena)
 add_test(NAME nv2a_vertex_arena COMMAND test_nv2a_vertex_arena)
+add_executable(test_nv2a_vxf_table src/tests/test_nv2a_vxf_table.cpp)
+target_include_directories(test_nv2a_vxf_table PRIVATE src)
+xermu_warnings(test_nv2a_vxf_table)
+add_test(NAME nv2a_vxf_table COMMAND test_nv2a_vxf_table)
 
 # ---------------------------------------------------------------------------
 # Tests: abaire/nv2a_vsh_cpu's exceptional-value and operation tests (vendored
