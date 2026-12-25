@@ -120,13 +120,16 @@ float hw_mul1(float a, float b) {
     // truncated product or one unit above it, above when the exact
     // product's low 32 bits fall short of the rounded mantissa's (shifted
     // by s, 23 to 25: the product's 48 bits against the result's 24).
-    // Worked out for every operand; the rare other ones take the one branch.
+    // Worked out for every operand; the rare other ones take the one branch:
+    // a rounded exponent ep in 2..253 means finite operands and e in 1..253
+    // (ep is e or e + 1), the rest (some of them normal) go the wide way.
     precise float p = a * b;
     uint up = floatBitsToUint(p);
-    uint s = ((up >> 23) & 0xFFu) - uint(e) + 23u;
+    uint ep = (up >> 23) & 0xFFu;
+    uint s = ep - uint(e) + 23u;
     uint lo = ((ua & 0x7FFFFFu) | 0x800000u) * ((ub & 0x7FFFFFu) | 0x800000u);
     float r = int(lo - (((up & 0x7FFFFFu) | 0x800000u) << (s & 31u))) < 0 ? uintBitsToFloat(up - 1u) : p;
-    if (!zero && (ea == 0xFFu || eb == 0xFFu || e < 1 || e > 253)) r = hw_mul_wide(a, b);
+    if (!zero && ep - 2u > 251u) r = hw_mul_wide(a, b);
     return zero ? 0.0f : r;
 }
 vec4 hw_mul(vec4 a, vec4 b) {
