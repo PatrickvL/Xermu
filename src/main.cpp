@@ -281,6 +281,13 @@ int main(int argc, char** argv) {
         app.pref_dir = pref;
         SDL_free(pref);
     }
+    // Pads SDL's database maps on other hosts only, then the user's own
+    // gamecontrollerdb.txt (the community format) beside the settings. A
+    // joystick without a mapping never arrives as a gamepad.
+    SDL_AddGamepadMapping("030000006d0400001ac2000010010000,Logitech Precision Gamepad,a:b1,b:b2,back:b8,"
+                          "dpdown:+a1,dpleft:-a0,dpright:+a0,dpup:-a1,leftshoulder:b4,lefttrigger:b6,"
+                          "rightshoulder:b5,righttrigger:b7,start:b9,x:b0,y:b3,platform:Linux,");
+    if (!app.pref_dir.empty()) SDL_AddGamepadMappingsFromFile((app.pref_dir + "gamecontrollerdb.txt").c_str());
     app.settings_path = cli_config;
     if (app.settings_path.empty() && !app.pref_dir.empty()) app.settings_path = app.pref_dir + "xermu.ini";
     const bool first_run = !frontend::settings_load(app.settings_path, app.settings);

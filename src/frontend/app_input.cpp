@@ -95,6 +95,12 @@ void App::update_input(float dt, bool focused) {
             if (SDL_GetGamepadButton(g, SDL_GamepadButton(b))) hp[i].buttons |= 1u << b;
         for (int a = 0; a < frontend::kPadAxes; ++a)
             hp[i].axes[a] = std::max(-1.0f, float(SDL_GetGamepadAxis(g, SDL_GamepadAxis(a))) / 32767.0f);
+        // A pad without a left stick: its d-pad drives that stick too.
+        if (!SDL_GamepadHasAxis(g, SDL_GAMEPAD_AXIS_LEFTX) && !SDL_GamepadHasAxis(g, SDL_GAMEPAD_AXIS_LEFTY)) {
+            const auto held = [&](SDL_GamepadButton b) { return float((hp[i].buttons >> b) & 1u); };
+            hp[i].axes[SDL_GAMEPAD_AXIS_LEFTX] = held(SDL_GAMEPAD_BUTTON_DPAD_RIGHT) - held(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+            hp[i].axes[SDL_GAMEPAD_AXIS_LEFTY] = held(SDL_GAMEPAD_BUTTON_DPAD_DOWN) - held(SDL_GAMEPAD_BUTTON_DPAD_UP);
+        }
     }
     bool any_down = false;
     for (int i = 0; i < npads; ++i) {
