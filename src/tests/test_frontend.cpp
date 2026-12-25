@@ -172,6 +172,21 @@ static void test_mapper() {
     CHECK(out.analog[0] == 255);
 }
 
+static void test_fallback_mapping() {
+    // A two-axis, ten-button pad without a hat: the axes are its d-pad.
+    CHECK(fallback_pad_mapping("0300", "Pad, small", 2, 10, 0) ==
+          "0300,Pad  small,x:b0,a:b1,b:b2,y:b3,leftshoulder:b4,rightshoulder:b5,lefttrigger:b6,righttrigger:b7,"
+          "back:b8,start:b9,dpup:-a1,dpdown:+a1,dpleft:-a0,dpright:+a0,");
+    // Sticks and a hat; buttons past the known thirteen stay unbound.
+    const std::string full = fallback_pad_mapping("0300", "", 4, 16, 1);
+    CHECK(full.rfind("0300,Gamepad,x:b0,", 0) == 0);
+    CHECK(full.find("guide:b12,dpup:h0.1") != std::string::npos && full.find("b13") == std::string::npos);
+    CHECK(full.find(",leftx:a0,lefty:a1,rightx:a2,righty:a3,") != std::string::npos);
+    // Too little to be a pad.
+    CHECK(fallback_pad_mapping("0300", "x", 2, 3, 0).empty());
+    CHECK(fallback_pad_mapping("0300", "x", 1, 8, 0).empty());
+}
+
 static void test_routes() {
     PortRoute r = route_port("auto", 0, 0);
     CHECK(r.connected && r.kbm && r.pad == -1);
@@ -1682,6 +1697,7 @@ int main() {
 
     test_sources();
     test_mapper();
+    test_fallback_mapping();
     test_routes();
     test_settings(dir);
     test_library_columns();

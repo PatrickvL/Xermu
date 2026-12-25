@@ -232,6 +232,8 @@ was used for: [architecture.md](doc/design/architecture.md#references).
   and [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests)
   (public domain); the [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
   (GPL-3.0), which checks the kernels.
+- Gamepad mappings: the community [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)
+  (zlib), fetched at build time and built into the frontend.
 
 Game patches are not included: on request, Xermu fetches them from their
 sources into the user's folder and shows each patch's author, source and

@@ -312,4 +312,22 @@ PortRoute route_port(std::string_view setting, int port, int pads_present) {
     return r;
 }
 
+std::string fallback_pad_mapping(std::string_view guid, std::string_view name, int axes, int buttons, int hats) {
+    if (buttons < 4 || (axes < 2 && hats < 1)) return {};
+    std::string m(guid);
+    m += ',';
+    for (char c : name) m += c == ',' ? ' ' : c;   // (a comma ends the field)
+    if (name.empty()) m += "Gamepad";
+    static constexpr const char* kButtons[] = {"x", "a", "b", "y", "leftshoulder", "rightshoulder", "lefttrigger",
+                                               "righttrigger", "back", "start", "leftstick", "rightstick", "guide"};
+    for (int b = 0; b < buttons && b < int(std::size(kButtons)); ++b)
+        m += std::string(",") + kButtons[b] + ":b" + std::to_string(b);
+    const bool sticks = hats > 0 || axes >= 4;
+    if (hats > 0) m += ",dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8";
+    else if (!sticks) m += ",dpup:-a1,dpdown:+a1,dpleft:-a0,dpright:+a0";
+    if (sticks && axes >= 2) m += ",leftx:a0,lefty:a1";
+    if (sticks && axes >= 4) m += ",rightx:a2,righty:a3";
+    return m + ',';
+}
+
 } // namespace frontend

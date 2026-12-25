@@ -428,6 +428,7 @@ struct App {
 
     // ----- Input -----
 
+    void joystick_added(SDL_JoystickID id);   // no mapping: a guessed one, so it arrives as a gamepad
     void gamepad_added(SDL_JoystickID id);
     // A controller that fed a port went away: offline the title pauses until
     // one is back (a player's controller out mid-game); never in networked

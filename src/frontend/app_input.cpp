@@ -15,6 +15,21 @@ static void SDLCALL dialog_callback(void* userdata, const char* const* filelist,
     }
 }
 
+void App::joystick_added(SDL_JoystickID id) {
+    if (SDL_IsGamepad(id)) return;
+    SDL_Joystick* j = SDL_OpenJoystick(id);
+    if (!j) return;
+    char guid[33];
+    SDL_GUIDToString(SDL_GetJoystickGUID(j), guid, sizeof guid);
+    const char* name = SDL_GetJoystickName(j);
+    const std::string m = frontend::fallback_pad_mapping(guid, name ? name : "", SDL_GetNumJoystickAxes(j),
+                                                         SDL_GetNumJoystickButtons(j), SDL_GetNumJoystickHats(j));
+    SDL_CloseJoystick(j);
+    // (SDL then reports it as an added gamepad.)
+    if (!m.empty() && SDL_AddGamepadMapping(m.c_str()) >= 0)
+        log((std::string("[input] no mapping for ") + (name ? name : guid) + ": layout guessed").c_str());
+}
+
 void App::gamepad_added(SDL_JoystickID id) {
     for (SDL_Gamepad* g : gamepads)
         if (SDL_GetGamepadID(g) == id) return;

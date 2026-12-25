@@ -154,6 +154,13 @@ inline constexpr bool menu_combo_held(uint32_t buttons) {
     return (buttons & both) == both;
 }
 
+// A gamepad mapping (SDL's gamecontrollerdb line) guessed for a joystick no
+// database knows, from what it has: the common HID pad order (X A B Y, the
+// shoulders, the triggers, Back, Start, the stick clicks), sticks on axes 0-3,
+// the d-pad on the hat, or on axes 0/1 of a pad too small for sticks. Empty
+// when it has too little to be a pad.
+std::string fallback_pad_mapping(std::string_view guid, std::string_view name, int axes, int buttons, int hats);
+
 // A hold that fires once after `hold_ms`, then not again until released.
 struct HoldTrigger {
     uint64_t hold_ms = kMenuHoldMs;

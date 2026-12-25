@@ -100,6 +100,26 @@ set(SDL_TEST    OFF CACHE BOOL "" FORCE)
 set(SDL_VULKAN  ON  CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(sdl3)
 
+# The community gamepad mapping database (zlib licence): several times the
+# pads SDL's built-in list knows, embedded into the frontend at build time.
+set(GAMECONTROLLERDB_REV 3fcd764d7663159540146fc2840e044938581c1e)
+FetchContent_Declare(gamecontrollerdb
+    URL      https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/${GAMECONTROLLERDB_REV}/gamecontrollerdb.txt
+    URL_HASH SHA256=701c4f7ecb5d00a5cb40129aeb225601a1028868e94fa69c6d06d58b5ead322a
+    DOWNLOAD_NO_EXTRACT TRUE
+)
+FetchContent_MakeAvailable(gamecontrollerdb)
+set(GAMECONTROLLERDB_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/gamecontrollerdb.h)
+add_custom_command(
+    OUTPUT  ${GAMECONTROLLERDB_HEADER}
+    COMMAND ${CMAKE_COMMAND} -DIN_FILE=${gamecontrollerdb_SOURCE_DIR}/gamecontrollerdb.txt
+            -DHEADER_FILE=${GAMECONTROLLERDB_HEADER} -DARRAY_NAME=gamecontrollerdb_txt
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake
+    DEPENDS ${gamecontrollerdb_SOURCE_DIR}/gamecontrollerdb.txt ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bytes.cmake
+    COMMENT "Embedding gamecontrollerdb.txt"
+    VERBATIM
+)
+
 # ---------------------------------------------------------------------------
 # Dear ImGui — immediate-mode debug/UI overlay
 # ---------------------------------------------------------------------------
@@ -860,6 +880,7 @@ add_executable(xermu src/main.cpp
     src/frontend/script_host.cpp
     src/frontend/ui.cpp
     src/frontend/vk_context.cpp
+    ${GAMECONTROLLERDB_HEADER}
 )
 add_dependencies(xermu shader_spirv xermu_version)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders
