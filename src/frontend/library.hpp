@@ -42,6 +42,20 @@ struct TitleEntry {
 // One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
 
+// A title image: RGBA8 texels (R in the low byte), row by row.
+struct TitleImage {
+    uint32_t width = 0, height = 0;
+    std::vector<uint32_t> rgba;
+};
+// An XPR0 / XPR1 resource of one 2D texture (an XBE's title image): magic
+// at 0, header size at 8, the texture's data offset at 0x10 and FORMAT word
+// at 0x18; its texels at the header size plus that offset.
+bool decode_xpr_image(const uint8_t* data, size_t size, TitleImage& out);
+// The title image of a title's XBE: its $$XTIMAGE section, else $$XSIMAGE
+// (the save image).  False when it has none, or when reading it is not
+// cheap (a disc image in an archive, a solid archive's late file).
+bool read_title_image(const std::string& path, TitleImage& out);
+
 // After a title in an archive started (its default.xbe decoded into the
 // disc cache): its entry read again, headers too, and kept in the archive
 // cache (library.tsv) for the next scans.

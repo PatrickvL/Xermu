@@ -26,6 +26,7 @@
 #include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
 #include "frontend/title_db.hpp"
+#include "frontend/title_icons.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/media.hpp"
@@ -149,6 +150,7 @@ struct App {
     uint64_t               settings_dirty_ms = 0;
     std::vector<frontend::TitleEntry> library;
     frontend::titles::Database titles;   // fetched title names (Settings > Library)
+    frontend::TitleIcons   title_icons;     // the titles' own images (the library)
     frontend::UiState      ui;
     std::vector<int>       extra_boot_ids;   // per ui.extra_boots
     bool                   device_threads_env = false;

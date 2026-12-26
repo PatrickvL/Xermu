@@ -492,21 +492,32 @@ void poll_title_fetch(UiState& ui) {
     if (ok) ui.act.titles_changed = true;
 }
 
-// A library title's tooltip: its path, and what the title names know of it.
-void title_tooltip(const UiState& ui, const TitleEntry& e) {
+// A title's image (its XBE's, title_icons.hpp) `size` square; false when it
+// has none (yet).
+bool title_icon(UiState& ui, const TitleEntry& e, float size) {
+    const int slot = ui.icons && ui.icon_texture && e.valid && e.available ? ui.icons->slot(e.path) : -1;
+    if (slot < 0) return false;
+    float u0, v0, u1, v1;
+    TitleIcons::uv(slot, u0, v0, u1, v1);
+    ImGui::Image(ImTextureID(ui.icon_texture), ImVec2(size, size), ImVec2(u0, v0), ImVec2(u1, v1));
+    return true;
+}
+
+// A library title's tooltip: its image, its path, and what the title names
+// know of it.
+void title_tooltip(UiState& ui, const TitleEntry& e) {
     const tdb::Info* in = ui.titles ? ui.titles->find(e.title_id) : nullptr;
-    if (!in) {
-        ImGui::SetTooltip(e.available ? "%s" : "Not found: %s", e.path.c_str());
-        return;
-    }
-    std::string facts = community_id(e.title_id);
-    if (!in->region.empty()) facts += ", " + in->region;
-    if (!in->released.empty()) facts += ", released " + in->released;
     ImGui::BeginTooltip();
     ImGui::PushTextWrapPos(px(480));
+    title_icon(ui, e, px(float(TitleIcons::kSize)));
     ImGui::Text(e.available ? "%s" : "Not found: %s", e.path.c_str());
-    ImGui::TextUnformatted(facts.c_str());
-    if (!in->editions.empty()) ImGui::TextColored(kDim, "Editions: %s", in->editions.c_str());
+    if (in) {
+        std::string facts = community_id(e.title_id);
+        if (!in->region.empty()) facts += ", " + in->region;
+        if (!in->released.empty()) facts += ", released " + in->released;
+        ImGui::TextUnformatted(facts.c_str());
+        if (!in->editions.empty()) ImGui::TextColored(kDim, "Editions: %s", in->editions.c_str());
+    }
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();
 }
@@ -1776,6 +1787,12 @@ void draw_library(UiState& ui) {
             if (sel && ui.focus_library && ui.gamepad_mode && !overlay_open) {
                 ImGui::SetKeyboardFocusHere();   // the gamepad's nav starts at the selection
                 ui.focus_library = false;
+            }
+            // The title's image before its name (a blank of its size while it is read or when it has none).
+            const float icon = ImGui::GetTextLineHeight();
+            if (ui.icon_texture) {
+                if (!title_icon(ui, e, icon)) ImGui::Dummy(ImVec2(icon, icon));
+                ImGui::SameLine();
             }
             if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
                 ui.selected = sel_index;

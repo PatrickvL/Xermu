@@ -45,6 +45,7 @@
 // ---------------------------------------------------------------------------
 
 #include "frontend/app.hpp"
+#include "frontend/icon_atlas.hpp"
 #include "frontend/vk_context.hpp"
 #include "gamecontrollerdb.h"
 
@@ -466,6 +467,11 @@ int main(int argc, char** argv) {
     init_info.ImageCount = std::max(vk.image_count, VulkanContext::FRAMES);
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ImGui_ImplVulkan_Init(&init_info);
+    IconAtlas icon_atlas;   // the library's title images
+    if (icon_atlas.init(vk)) {
+        app.ui.icons = &app.title_icons;
+        app.ui.icon_texture = icon_atlas.texture_id();
+    }
 
     // NV2A renderer (render scale applies from here on).  First: its
     // pipelines build on background threads from here, while the library
@@ -1101,6 +1107,7 @@ int main(int argc, char** argv) {
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &begin);
+        icon_atlas.record(cmd, fi, app.title_icons);
 
         // NV2A: the GPU pusher consumes the pending push buffer (and draws
         // what it finds); scanout below reads the framebuffer from RAM.
@@ -1287,6 +1294,7 @@ int main(int argc, char** argv) {
     app.sys.shutdown();
     app.title_disk.disk.reset();
     app.title_disk.file.close();
+    icon_atlas.destroy(vk.device);
     ImGui_ImplVulkan_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();

@@ -22,6 +22,7 @@
 #include "frontend/disc_set.hpp"
 #include "frontend/patch_db.hpp"
 #include "frontend/title_db.hpp"
+#include "frontend/title_icons.hpp"
 #include "frontend/boot_files.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
@@ -38,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace frontend;
@@ -1407,6 +1409,75 @@ static void test_title_db(const std::filesystem::path& base) {
     CHECK(tdb::load(frontend::path_to_utf8(dir)).find(0x5A5A0007)->name == "Sample Racer");
 }
 
+// Title images (library.hpp decode_xpr_image, title_icons.hpp): made-up XPR0
+// resources of a swizzled A8R8G8B8 and a DXT1 texture, scaling to the
+// atlas size, and the atlas slots (given away least recently shown first).
+static void test_title_icons() {
+    printf("=== title images ===\n");
+    auto xpr = [](uint32_t format, const std::vector<uint32_t>& texels) {
+        std::vector<uint32_t> w(16, 0u);   // a 0x40-byte header
+        w[0] = 0x30525058u;                // "XPR0"
+        w[2] = 0x40;                       // header size
+        w[6] = format;                     // the texture's FORMAT word
+        w[8] = 0xFFFFFFFFu;                // end of the headers
+        w.insert(w.end(), texels.begin(), texels.end());
+        w[1] = uint32_t(w.size() * 4);     // total size
+        std::vector<uint8_t> b(w.size() * 4);
+        memcpy(b.data(), w.data(), b.size());
+        return b;
+    };
+    // FORMAT: DMA context 1, border from the colour, 2D, one level, 4 x 4.
+    auto fmt = [](uint32_t color) { return 0x1u | 0x8u | (2u << 4) | (color << 8) | (1u << 16) | (2u << 20) | (2u << 24); };
+    std::vector<uint32_t> sz(16);
+    for (uint32_t i = 0; i < 16; ++i) sz[i] = 0xFF000000u | i;   // A8R8G8B8: blue = the swizzled index
+    std::vector<uint8_t> res = xpr(fmt(0x06), sz);
+    TitleImage img;
+    CHECK(decode_xpr_image(res.data(), res.size(), img) && img.width == 4 && img.height == 4);
+    if (img.rgba.size() == 16) {   // R in the low byte; texel (x, y) at x0 y0 x1 y1 interleaved
+        CHECK(img.rgba[1] == 0xFF010000u && img.rgba[4] == 0xFF020000u && img.rgba[1 * 4 + 2] == 0xFF060000u &&
+              img.rgba[15] == 0xFF0F0000u);
+    }
+    res = xpr(fmt(0x0C), {0x001FF800u, 0x00000001u});   // DXT1: red, blue; texel 0 blue, the rest red
+    CHECK(decode_xpr_image(res.data(), res.size(), img) && img.rgba.size() == 16 && img.rgba[0] == 0xFFFF0000u &&
+          img.rgba[1] == 0xFF0000FFu && img.rgba[15] == 0xFF0000FFu);
+    CHECK(!decode_xpr_image(res.data(), 0x30, img));                      // cut short
+    res[0] = 'Y';
+    CHECK(!decode_xpr_image(res.data(), res.size(), img));                // not an XPR
+    // Scaling: 128 x 128 averaged 2 x 2; 4 x 4 repeated 16 x 16.
+    TitleImage big{128, 128, std::vector<uint32_t>(128 * 128)};
+    for (uint32_t y = 0; y < 128; ++y)
+        for (uint32_t x = 0; x < 128; ++x) big.rgba[y * 128 + x] = (x & 1) ? 0x02020202u : 0u;
+    const std::vector<uint32_t> f = TitleIcons::fit(big);
+    CHECK(f.size() == 64 * 64 && f[0] == 0x01010101u && f[64 * 64 - 1] == 0x01010101u);
+    CHECK(TitleIcons::fit(TitleImage{4, 4, sz})[17 * 64 + 33] == sz[uint32_t(1 * 4 + 2)]);
+    // Slots: read on the thread, given out with the uploads.
+    TitleIcons icons([](const std::string& path, TitleImage& out) {
+        if (path == "none") return false;
+        out = TitleImage{1, 1, {uint32_t(path.size())}};
+        return true;
+    });
+    auto drain = [&](size_t want) {
+        size_t got = 0;
+        for (int i = 0; i < 400 && got < want; ++i) {
+            got += icons.take_uploads(64).size();
+            if (got < want) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return got;
+    };
+    CHECK(icons.slot("none") == -1);
+    for (int i = 0; i < TitleIcons::kSlots; ++i) icons.slot("t" + std::to_string(i));
+    CHECK(drain(size_t(TitleIcons::kSlots)) == size_t(TitleIcons::kSlots));
+    CHECK(icons.slot("t0") >= 0 && icons.slot("none") == -1);
+    icons.take_uploads(0);                // a frame: t0 shown since, t1 now the least recently shown
+    icons.slot("t0");
+    icons.slot("extra");
+    CHECK(drain(1) == 1 && icons.slot("extra") >= 0 && icons.slot("t0") >= 0);
+    CHECK(icons.slot("t1") == -1);        // given away; asked for again
+    float u0, v0, u1, v1;
+    TitleIcons::uv(17, u0, v0, u1, v1);
+    CHECK(u0 == 1.0f / 16 && v0 == 1.0f / 16 && u1 == 2.0f / 16 && v1 == 2.0f / 16);
+}
+
 // The game patch database (frontend/patch_db.hpp): scan, matching, import,
 // the rules on a title's patches.
 static void test_patch_db(const std::filesystem::path& base) {
@@ -1763,6 +1834,7 @@ int main() {
     test_disc_set(dir);
     test_patch_db(dir);
     test_title_db(dir);
+    test_title_icons();
     test_boot_files(dir);
     test_media_control();
     test_power_watch();

@@ -11,6 +11,7 @@
 #include "frontend/network.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/title_db.hpp"
+#include "frontend/title_icons.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
 
 #include <string>
@@ -91,6 +92,8 @@ struct UiState {
     Settings*                       settings = nullptr;
     const std::vector<TitleEntry>*  library = nullptr;
     const titles::Database*         titles = nullptr;  // fetched title names
+    TitleIcons*                     icons = nullptr;   // the titles' images, in the atlas
+    uint64_t                        icon_texture = 0;  // the atlas (ImTextureID); 0 none
     std::vector<TitleEntry>         recent;            // resolved Settings::recent (gone ones: available false)
     // After a scan (main.cpp): library folders and recent titles no longer
     // on disk; the library offers to remove them until dismissed.

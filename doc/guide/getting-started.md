@@ -69,6 +69,7 @@ The first start, and the first start after a graphics driver update, shows
 |---|---|---|---|
 | Settings (`xermu.ini`), log (`xermu.log`, when logging is on), `screenshots/` | `~/.local/share/Xermu/Xermu/` | `%APPDATA%\Xermu\Xermu\` | `~/Library/Application Support/Xermu/Xermu/` |
 | Emulated hard disk (game saves; the persistent `retail_disk.qcow2` of BIOS boots) | `~/.local/share/xermu/hdd/` | `%LOCALAPPDATA%\xermu\hdd` | `~/Library/Application Support/xermu/hdd/` |
+| Title names fetched on request (Settings → Library → Title names) | `~/.local/share/xermu/titledb/` | `%LOCALAPPDATA%\xermu\titledb` | `~/Library/Application Support/xermu/titledb/` |
 | Cache of games read from archives | `~/.cache/xermu/vfs` | `%LOCALAPPDATA%\Xermu\cache\vfs` | `~/Library/Caches/Xermu/vfs` |
 
 The `XERMU_HDD_DIR` environment variable moves the hard disk, `XERMU_VFS_CACHE`

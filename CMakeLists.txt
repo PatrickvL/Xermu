@@ -558,17 +558,18 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/fetch.cpp
         src/frontend/patch_db.cpp
         src/frontend/title_db.cpp
+        src/frontend/title_icons.cpp
         src/frontend/boot_files.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
-    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_xbox_media)
+    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_xbox_media PRIVATE xermu_nv2a_cpu)
     xermu_warnings(xermu_frontend_core)
 
     # The NV2A code compiled as C++ for the CPU (the push buffer parser, the
     # texture stages' key words): compiled once for the frontend and the tests.
     # The CPU pusher compiles the GPU parser's GLSL source: GLSL's int
     # arithmetic wraps on overflow (MSVC does not optimise on signed overflow).
-    add_library(xermu_nv2a_cpu STATIC src/gpu/nv2a_cpu_pusher.cpp src/gpu/nv2a_fs_key_tex.cpp)
+    add_library(xermu_nv2a_cpu STATIC src/gpu/nv2a_cpu_pusher.cpp src/gpu/nv2a_fs_key_tex.cpp src/gpu/nv2a_tex_image.cpp)
     set_source_files_properties(src/gpu/nv2a_cpu_pusher.cpp PROPERTIES
         COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fwrapv>")
     target_include_directories(xermu_nv2a_cpu PRIVATE src src/cpu)
@@ -882,6 +883,7 @@ add_executable(xermu src/main.cpp
     src/frontend/script_host.cpp
     src/frontend/ui.cpp
     src/frontend/vk_context.cpp
+    src/frontend/icon_atlas.cpp
     ${GAMECONTROLLERDB_HEADER}
 )
 add_dependencies(xermu shader_spirv xermu_version)
