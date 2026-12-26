@@ -55,7 +55,7 @@ struct CategoryInfo {
     bool online_ok;         // presentation only: allowed in online play
 };
 inline constexpr CategoryInfo kCategories[kCategoryCount] = {
-    {"widescreen", "Widescreen", "Widescreen", true, true, true, true},
+    {"widescreen", "Widescreen", "Widescreen", true, true, false, true},
     {"hd", "HD resolution", "HD", true, true, false, true},
     {"framerate", "Frame rate", "Frame rate", true, true, false, false},
     {"bugfixes", "Bug fixes", "Fix", false, true, true, false},

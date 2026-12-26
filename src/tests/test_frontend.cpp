@@ -1448,6 +1448,8 @@ static void test_patch_db(const std::filesystem::path& base) {
     // turned on; the summary says so; patches.ini keeps the choice.
     namespace xp = xbe::patches;
     CHECK(jmp->cat == xp::Category::Widescreen && ips->cat == xp::Category::Hd);
+    CHECK(db.choices.mode_of(xp::Category::Widescreen) == xp::Mode::Pick);   // opt-in by default
+    db.choices.mode[size_t(xp::Category::Widescreen)] = xp::Mode::Auto;
     pdb::TitlePlan plan = pdb::plan_title(db, db.choices, c, tid, false, {1, 1});
     CHECK(plan.cands.size() == 2 && db.patches[size_t(plan.cands[0].index)].fmt == Format::Jmp);   // verified first
     CHECK(plan.active[0] && !plan.active[1] && plan.decisions[1].why == xp::Why::Settings);   // HD: only when picked

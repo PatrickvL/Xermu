@@ -276,11 +276,12 @@ static void test_disc_overlay() {
     fs::create_directories(tmp / "disc");
     const fs::path src = tmp / "patches" / "sources" / "t";
     fs::create_directories(src);
-    const fs::path pj = src / "p {Widescreen}.jmp";   // Widescreen: used automatically
+    const fs::path pj = src / "p {Widescreen}.jmp";   // Widescreen, set to automatic below
     std::vector<uint8_t> x = make_xbe(0x4D530064u);
     x.resize(0x3000, 0x11);
     { std::ofstream f(tmp / "disc" / "default.xbe", std::ios::binary); f.write(reinterpret_cast<const char*>(x.data()), std::streamsize(x.size())); }
     { std::ofstream f(tmp / "disc" / "other.bin", std::ios::binary); f << "data"; }
+    { std::ofstream(tmp / "patches" / "patches.ini") << "[categories]\nwidescreen = auto\n"; }
     { std::ofstream(pj) << "#Jay's Magic Patcher\nversion=4D530064\n#Default.xbe - 16:9\n0x200:9090\n0x2FF0:CAFE\n"; }
 #ifdef _WIN32
     _putenv_s("XERMU_PATCH_DIR", (tmp / "patches").string().c_str());
@@ -345,7 +346,7 @@ static void test_disc_overlay() {
     // Online: a widescreen patch applies, a frame rate one does not (and says why).
     { std::ofstream(pj) << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:90\n"; }
     { std::ofstream(src / "f {60FPS}.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x204:90\n"; }
-    { std::ofstream(tmp / "patches" / "patches.ini") << "[categories]\nframerate = auto\n"; }
+    { std::ofstream(tmp / "patches" / "patches.ini") << "[categories]\nwidescreen = auto\nframerate = auto\n"; }
     {
         systems::xbox::OnlineSession net;
         net.begin();
@@ -383,7 +384,7 @@ static void test_video_modes() {
     fs::create_directories(tmp / "sources" / "t");
     { std::ofstream(tmp / "sources" / "t" / "g {Widescreen}.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:90\n"; }
     { std::ofstream(tmp / "sources" / "t" / "o {720p}.jmp") << "#Jay's Magic Patcher\nversion=41430002\n#r\n0x200:90\n"; }
-    { std::ofstream(tmp / "patches.ini") << "[categories]\nhd = auto\n"; }
+    { std::ofstream(tmp / "patches.ini") << "[categories]\nwidescreen = auto\nhd = auto\n"; }
     std::vector<uint8_t> x = make_xbe(0x4D530064u);
     x.resize(0x1000, 0);
     int modes = 0;
@@ -481,7 +482,8 @@ static void test_rules() {
 
     // patches.ini round trip.
     Choices ch;
-    CHECK(ch.mode_of(Category::Widescreen) == Mode::Auto && ch.mode_of(Category::BugFixes) == Mode::Auto);
+    CHECK(ch.mode_of(Category::Widescreen) == Mode::Pick && ch.mode_of(Category::BugFixes) == Mode::Auto);
+    ch.mode[size_t(Category::Widescreen)] = Mode::Auto;
     CHECK(ch.mode_of(Category::Hd) == Mode::Pick && ch.mode_of(Category::FrameRate) == Mode::Pick);
     ch.mode[size_t(Category::Hd)] = Mode::Auto;
     ch.mode[size_t(Category::Cheats)] = Mode::Auto;   // never auto
@@ -514,7 +516,9 @@ static void test_rules() {
         for (const Decision& d : resolve(cands, c, tid, online)) s += d.use == Use::On ? 'O' : d.use == Use::FirstFit ? 'F' : '-';
         return s;
     };
-    Choices d0;   // defaults: widescreen + fixes automatic, verified only
+    CHECK(use(Choices(), false) == "---O---");   // defaults: only verified fixes automatic
+    Choices d0;   // widescreen + fixes automatic, verified only
+    d0.mode[size_t(Category::Widescreen)] = Mode::Auto;
     CHECK(use(d0, false) == "FF-O---");
     const auto r0 = resolve(cands, d0, tid, false);
     CHECK(r0[0].why == Why::Settings && r0[2].why == Why::Unverified && r0[5].why == Why::Settings);
@@ -575,6 +579,7 @@ static void test_rules() {
     { std::ofstream(tmp / "sources" / "t" / "B {Widescreen}.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x200:02\n"; }
     { std::ofstream(tmp / "sources" / "t" / "C {720p}.jmp") << "#Jay's Magic Patcher\nversion=4D530064\n#r\n0x201:03\n"; }
     { std::ofstream(tmp / "enabled.txt") << "sources/t/C {720p}.jmp\n"; }
+    { std::ofstream(tmp / "patches.ini") << "[categories]\nwidescreen = auto\n"; }
     std::vector<uint8_t> x = make_xbe(tid);
     auto quiet = [](const char*) {};
     {
