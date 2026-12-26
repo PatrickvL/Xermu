@@ -467,6 +467,111 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
 
 // ---- The settings sections ----------------------------------------------
 
+// ----- Title names (frontend/title_db.hpp) -----
+
+namespace tdb = frontend::titles;
+
+struct TitleUi {
+    tdb::Fetcher fetcher;
+    std::string  status;
+};
+
+TitleUi& tui() {
+    static TitleUi t;
+    return t;
+}
+
+// A finished fetch: its message; the names are read again.
+void poll_title_fetch(UiState& ui) {
+    TitleUi& t = tui();
+    bool ok = false;
+    std::string msg;
+    if (!t.fetcher.take_result(ok, msg)) return;
+    t.status = msg;
+    ui.notify(ok ? "Title names fetched: " + msg : "Title names fetch failed: " + msg);
+    if (ok) ui.act.titles_changed = true;
+}
+
+// A library title's tooltip: its path, and what the title names know of it.
+void title_tooltip(const UiState& ui, const TitleEntry& e) {
+    const tdb::Info* in = ui.titles ? ui.titles->find(e.title_id) : nullptr;
+    if (!in) {
+        ImGui::SetTooltip(e.available ? "%s" : "Not found: %s", e.path.c_str());
+        return;
+    }
+    std::string facts = community_id(e.title_id);
+    if (!in->region.empty()) facts += ", " + in->region;
+    if (!in->released.empty()) facts += ", released " + in->released;
+    ImGui::BeginTooltip();
+    ImGui::PushTextWrapPos(px(480));
+    ImGui::Text(e.available ? "%s" : "Not found: %s", e.path.c_str());
+    ImGui::TextUnformatted(facts.c_str());
+    if (!in->editions.empty()) ImGui::TextColored(kDim, "Editions: %s", in->editions.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndTooltip();
+}
+
+// The title name sources: fetch, update, remove.
+void title_names(UiState& ui) {
+    TitleUi& t = tui();
+    ImGui::SeparatorText("Title names");
+    begin_block("The library's names for your titles, with region, release date and editions (point at a title), from "
+                "community databases by each title's ID; a title they do not know keeps its XBE's name.  Xermu includes "
+                "none of their data: Fetch downloads a source over HTTPS (curl) into your folder; nothing is downloaded "
+                "otherwise.  Update fetches only what changed.");
+    if (ImGui::BeginTable("tsrc", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Source", ImGuiTableColumnFlags_WidthStretch, 2.0f);
+        ImGui::TableSetupColumn("License", ImGuiTableColumnFlags_WidthStretch, 0.8f);
+        ImGui::TableSetupColumn("State", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("##act", ImGuiTableColumnFlags_WidthFixed, buttons_width({"Update", "Remove"}));
+        ImGui::TableHeadersRow();
+        for (const tdb::KnownSource& k : tdb::known_sources()) {
+            const tdb::SourceState* st = nullptr;
+            if (ui.titles)
+                for (const tdb::SourceState& s : ui.titles->sources) if (s.id == k.id) st = &s;
+            ImGui::PushID(k.id);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::TextWrapped("%s", k.name);
+            if (ImGui::IsItemHovered()) {
+                ImGui::BeginTooltip();
+                ImGui::PushTextWrapPos(px(480));
+                ImGui::TextUnformatted(k.url);
+                ImGui::TextColored(kDim, "%s", k.note);
+                ImGui::PopTextWrapPos();
+                ImGui::EndTooltip();
+            }
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextWrapped("%s", k.license);
+            ImGui::TableSetColumnIndex(2);
+            const bool fetching = t.fetcher.running() && t.fetcher.id() == k.id;
+            if (fetching) ImGui::TextColored(kAccent, "fetching...");
+            else if (st) ImGui::TextWrapped("%d titles, %s", st->titles, st->fetched.substr(0, 10).c_str());
+            else ImGui::TextColored(kDim, "not fetched");
+            ImGui::TableSetColumnIndex(3);
+            ImGui::BeginDisabled(t.fetcher.running() || !ui.titles);
+            if (ImGui::Button(st ? "Update" : "Fetch") || scripted(std::string("titles:fetch=") + k.id, !t.fetcher.running())) {
+                if (ui.titles) t.fetcher.start(ui.titles->dir, k);
+                t.status = std::string("Fetching ") + k.name + "...";
+            }
+            ImGui::EndDisabled();
+            if (st) {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(fetching);
+                if (ImGui::Button("Remove")) {
+                    tdb::remove_source(ui.titles->dir, k.id);
+                    ui.act.titles_changed = true;
+                }
+                ImGui::EndDisabled();
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (!t.status.empty()) ImGui::TextColored(kDim, "%s", t.status.c_str());
+    row_end();
+}
+
 void section_library(UiState& ui) {
     Settings& s = *ui.settings;
     ImGui::SeparatorText("Library folders");
@@ -497,6 +602,7 @@ void section_library(UiState& ui) {
         ui.act.settings_changed = ui.act.library_changed = true;
     }
     row_end();
+    title_names(ui);
 }
 
 void section_emulation(UiState& ui) {
@@ -1679,8 +1785,7 @@ void draw_library(UiState& ui) {
                 ui.selected = sel_index;
                 ImGui::SetScrollHereY();
             }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip(e.available ? "%s" : "Not found: %s", e.path.c_str());
+            if (ImGui::IsItemHovered()) title_tooltip(ui, e);
             if (ImGui::BeginPopupContextItem("title_menu")) {
                 if (ImGui::MenuItem("Launch", nullptr, false, e.available)) launch(ui, e);
                 if (ImGui::MenuItem("Game patches...")) open_patches(ui, e);
@@ -2411,6 +2516,7 @@ std::string patches_window_summary() {
 }
 
 void draw_patches(UiState& ui) {
+    poll_title_fetch(ui);
     PatchUi& p = pui();
     bool ok = false;
     std::string msg;

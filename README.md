@@ -239,6 +239,12 @@ Game patches are not included: on request, Xermu fetches them from their
 sources into the user's folder and shows each patch's author, source and
 licence.
 
+Title metadata is not included either: on request (Settings > Library >
+Title names), Xermu fetches the names, regions, editions and release dates
+from [xdb](https://github.com/xemu-project/xdb) (xemu project, no licence
+stated) and [GameDB-XBOX](https://github.com/niemasd/GameDB-XBOX) (Niema
+Moshiri, GPL-3.0) into the user's folder.
+
 ## License
 
 GNU General Public License v3.0 or later; see [LICENSE](LICENSE). The guest

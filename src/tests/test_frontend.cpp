@@ -21,6 +21,7 @@
 #include "frontend/stop_reason.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/patch_db.hpp"
+#include "frontend/title_db.hpp"
 #include "frontend/boot_files.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
@@ -1360,6 +1361,52 @@ static void test_settings_layout() {
     CHECK(settings_section_from_name("Libraryx") == -1);
 }
 
+// Title names (frontend/title_db.hpp): xdb and GameDB records (made-up
+// samples), the .tsv round trip, the merge (xdb's name first), renaming.
+static void test_title_db(const std::filesystem::path& base) {
+    printf("=== title names ===\n");
+    namespace fs = std::filesystem;
+    namespace tdb = frontend::titles;
+    tdb::Map xdb;
+    CHECK(tdb::add_xdb_title(R"({"name": "Sample Racer \u00e9", "title_id": "5a5a0007", "releases": [
+        {"title_id": "5a5a0007", "region": "USA", "edition": "Original", "disc_id": 1},
+        {"title_id": "5a5a0007", "region": "Europe", "edition": "Original, Classics", "disc_id": 2},
+        {"title_id": "5a5a0007", "region": "USA", "edition": "Original, Rerelease", "disc_id": 3},
+        {"title_id": "5a5a0100", "region": "Asia", "edition": "Bundled", "disc_id": 4}]})", xdb));
+    CHECK(xdb.size() == 2 && xdb[0x5A5A0007].name == "Sample Racer \xc3\xa9");
+    CHECK(xdb[0x5A5A0007].editions == "USA: Original, Rerelease; Europe: Original, Classics");
+    CHECK(xdb[0x5A5A0100].name == "Sample Racer \xc3\xa9" && xdb[0x5A5A0100].editions == "Asia: Bundled");
+    CHECK(!tdb::add_xdb_title(R"({"name": "No ID"})", xdb) && !tdb::add_xdb_title(R"({"name": "x", "title_id": "5a5a)", xdb));
+    tdb::Map gdb;
+    CHECK(tdb::add_gamedb(R"({"ZZ-007": {"language": ["English", "French"], "region": "NTSC-U", "release_date": "2002-03",
+        "serial": "ZZ-007", "title": "Sample Racer"}, "ZZ-009": {"region": "PAL", "release_date": "2003", "serial": "ZZ-009",
+        "title": "Other Game"}, "bad": {"title": "Skipped"}})", gdb) == 2);
+    CHECK(gdb[0x5A5A0009].name == "Other Game" && gdb[0x5A5A0009].region == "PAL" && gdb[0x5A5A0007].released == "2002-03");
+    CHECK(tdb::add_gamedb(R"({"ZZ-001": {"title": "Cut)", gdb) == 0);
+    // Stored as .tsv; loaded with xdb's names first, GameDB filling the rest.
+    const fs::path dir = base / "titledb";
+    fs::create_directories(dir);
+    std::ofstream(dir / "xdb.tsv") << tdb::to_tsv(xdb);
+    std::ofstream(dir / "gamedb.tsv") << tdb::to_tsv(gdb);
+    std::ofstream(dir / "xdb.source") << "commit=abc\nfetched=2026-12-26T00:00:00Z\ntitles=2\n";
+    const tdb::Database db = tdb::load(frontend::path_to_utf8(dir));
+    CHECK(db.sources.size() == 2 && db.sources[0].id == "xdb" && db.sources[0].titles == 2);
+    const tdb::Info* racer = db.find(0x5A5A0007);
+    CHECK(racer && racer->name == "Sample Racer \xc3\xa9" && racer->region == "NTSC-U" && racer->released == "2002-03" &&
+          racer->editions == "USA: Original, Rerelease; Europe: Original, Classics");
+    CHECK(db.find(0x5A5A0009) && !db.find(0x5A5A0008) && !db.find(0));
+    // Known titles renamed and sorted again; others keep their names.
+    std::vector<TitleEntry> lib(3);
+    lib[0].title = "AAA"; lib[0].title_id = 0x5A5A0009;
+    lib[1].title = "BBB"; lib[1].title_id = 0x12340001;
+    lib[2].title = "SAMPLE"; lib[2].title_id = 0x5A5A0007;
+    tdb::name_titles(db, lib);
+    CHECK(lib[0].title == "BBB" && lib[1].title == "Other Game" && lib[2].title == "Sample Racer \xc3\xa9");
+    CHECK(tdb::remove_source(frontend::path_to_utf8(dir), "xdb") && !fs::exists(dir / "xdb.tsv") &&
+          !tdb::remove_source(frontend::path_to_utf8(dir), "../x"));
+    CHECK(tdb::load(frontend::path_to_utf8(dir)).find(0x5A5A0007)->name == "Sample Racer");
+}
+
 // The game patch database (frontend/patch_db.hpp): scan, matching, import,
 // the rules on a title's patches.
 static void test_patch_db(const std::filesystem::path& base) {
@@ -1715,6 +1762,7 @@ int main() {
     test_gpu_fault();
     test_disc_set(dir);
     test_patch_db(dir);
+    test_title_db(dir);
     test_boot_files(dir);
     test_media_control();
     test_power_watch();

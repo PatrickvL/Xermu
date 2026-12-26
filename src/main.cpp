@@ -336,6 +336,8 @@ int main(int argc, char** argv) {
     app.held_keys = app_held_keys;
     app.ui.settings = &app.settings;
     app.ui.library = &app.library;
+    app.titles = frontend::titles::load();
+    app.ui.titles = &app.titles;
     app.ui.log = &app.log_lines;
     app.ui.device_threads_env = app.device_threads_env;
     app.ui.pusher_env = SDL_getenv("XERMU_PUSHER") != nullptr;
@@ -983,7 +985,8 @@ int main(int argc, char** argv) {
                 xlog::print(xlog::Level::warning, "[log] cannot open %s: %s\n", dir.c_str(), SDL_GetError());
         }
         if (act.remove_stale) app.remove_stale();
-        if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
+        if (act.titles_changed) app.titles = frontend::titles::load(app.titles.dir);
+        if (act.library_changed || act.rescan || act.titles_changed) { app.save_settings(); app.rescan_library(); }
         if (act.open_xbe) app.request_pick(DIALOG_XBE);
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
         if (act.browse_eeprom_key) app.request_pick(DIALOG_EEPROM_KEY);

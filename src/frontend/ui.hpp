@@ -10,6 +10,7 @@
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
 #include "frontend/settings.hpp"
+#include "frontend/title_db.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
 
 #include <string>
@@ -89,6 +90,7 @@ struct UiState {
     // ---- Model (set by main.cpp every frame) ----
     Settings*                       settings = nullptr;
     const std::vector<TitleEntry>*  library = nullptr;
+    const titles::Database*         titles = nullptr;  // fetched title names
     std::vector<TitleEntry>         recent;            // resolved Settings::recent (gone ones: available false)
     // After a scan (main.cpp): library folders and recent titles no longer
     // on disk; the library offers to remove them until dismissed.
@@ -269,6 +271,7 @@ struct UiState {
         bool screenshot = false;
         bool settings_changed = false;
         bool library_changed = false; // folders changed: rescan
+        bool titles_changed = false;  // title names fetched or removed: read them, rescan
         bool audio_changed = false;
         bool log_changed = false;     // [log] level: apply the log configuration
         bool open_log_folder = false; // the log file's folder in the desktop's file manager

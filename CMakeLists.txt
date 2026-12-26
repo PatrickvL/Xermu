@@ -555,7 +555,9 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/host_env.cpp
         src/frontend/file_browser.cpp
         src/frontend/disc_set.cpp
+        src/frontend/fetch.cpp
         src/frontend/patch_db.cpp
+        src/frontend/title_db.cpp
         src/frontend/boot_files.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)

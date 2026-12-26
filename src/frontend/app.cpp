@@ -185,7 +185,11 @@ void App::resolve_recent() {
         // an archive on disk is named from its path (opening the archive
         // here could decode for long); one that is gone is listed dimmed.
         if (!frontend::path_available(p)) { ui.recent.push_back(frontend::missing_entry(p)); continue; }
-        if (!vfs::is_archive_path(p)) { ui.recent.push_back(frontend::make_entry(p)); continue; }
+        if (!vfs::is_archive_path(p)) {
+            ui.recent.push_back(frontend::make_entry(p));
+            frontend::titles::name_title(titles, ui.recent.back());
+            continue;
+        }
         frontend::TitleEntry e = frontend::missing_entry(p);
         e.available = true;
         ui.recent.push_back(std::move(e));
@@ -214,6 +218,7 @@ void App::remove_stale() {
 }
 
 void App::library_scanned(const char* how) {
+    frontend::titles::name_titles(titles, library);
     resolve_recent();
     find_stale();
     char msg[128];
@@ -246,6 +251,7 @@ void App::poll_library_scan() {
     std::vector<frontend::TitleEntry> got;
     if (library.empty() && library_scan.take_partial(got, library_partial_version) && !got.empty()) {
         library = std::move(got);
+        frontend::titles::name_titles(titles, library);
         resolve_recent();
     }
     bool cancelled = false;
@@ -286,6 +292,7 @@ void App::learn_title(const std::string& path) {
     frontend::TitleEntry fresh = frontend::learn_entry(path);
     if (!fresh.valid || !fresh.title_id) return;
     fresh.folder = it->folder;
+    frontend::titles::name_title(titles, fresh);
     *it = std::move(fresh);
 }
 

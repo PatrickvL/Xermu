@@ -14,16 +14,13 @@
 // the user downloaded) on the user's request, and each patch keeps its
 // source, the source's commit and its license status.
 // ---------------------------------------------------------------------------
+#include "frontend/fetch.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_rules.hpp"
 
-#include <atomic>
 #include <cstdint>
-#include <memory>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace frontend::patches {
@@ -132,24 +129,10 @@ bool remove_source(const std::string& dir, const std::string& id, std::string& e
 // Fetches or updates a known source on a thread of its own: git clones a
 // repository; an archive.org item's patch files come one by one over HTTPS
 // (curl), each checked against the item's SHA-1.
-class Fetcher {
+class Fetcher : public fetch::Task {
 public:
-    ~Fetcher();
     bool start(const std::string& dir, const KnownSource& src);   // false while one runs
-    bool running() const { return job_ && !job_->finished.load(); }
-    std::string source_id() const { return job_ ? job_->id : std::string(); }
-    // Once per fetch, when it is over: true and `ok`, `message`.
-    bool take_result(bool& ok, std::string& message);
-
-private:
-    struct Job {
-        std::string id;
-        std::atomic<bool> finished{false};
-        bool ok = false, taken = false;
-        std::string message;
-    };
-    std::shared_ptr<Job> job_;
-    std::thread thread_;
+    std::string source_id() const { return id(); }
 };
 
 } // namespace frontend::patches

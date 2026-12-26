@@ -64,6 +64,18 @@ video mode until it restarts.
 that is no longer there is marked "(not found)"; a long path is shortened in
 the middle, and the whole path shows when you point at it.
 
+**Title names**: names for the library from community databases, looked up
+by each title's ID: [xdb](https://github.com/xemu-project/xdb) (names,
+releases' regions and editions) and
+[GameDB-XBOX](https://github.com/niemasd/GameDB-XBOX) (serials, regions,
+release dates). Xermu includes none of their data: **Fetch** downloads a
+source over HTTPS (curl) into the `titledb` folder beside the patch folder,
+and nothing is downloaded until you press it. **Update** fetches only what
+changed (xdb's files are checked against their git hashes; a failed file
+keeps its old copy and is fetched again on the next Update). Pointing at a
+title in the library shows its serial, region, release date and editions. A
+title the databases do not know keeps its XBE's name.
+
 ## Display
 
 - **Presentation**: how the console's picture is shown on your screen; the
