@@ -1591,7 +1591,7 @@ void Nv2aVkRenderer::fs_stop() {
                     "[nv2a_vk] vertex pre-transform: %llu draws with the vertex program pipeline, %llu with the fixed "
                     "function one, %llu with both parts' (lit vertex programs), %llu waits for that one (%.1f s); "
                     "%llu vertices transformed (%llu / %llu / %llu by those pipelines) for %llu stream vertices; %llu pipeline binds (%llu in draw order), %llu dispatches; "
-                    "program variants: %llu built (%.1f s, longest %.1f s), %llu failed, %llu programs too long; "
+                    "program variants: %llu built (%.1f s, longest %.1f s), %llu failed; "
                     "draws: %llu with a variant, %llu with the interpreter (%llu while a variant builds, %llu over the variant limit)\n",
                     (unsigned long long)xf_stats.class_draws[0], (unsigned long long)xf_stats.class_draws[1],
                     (unsigned long long)xf_stats.class_draws[2], (unsigned long long)xf_stats.waits,
@@ -1600,7 +1600,7 @@ void Nv2aVkRenderer::fs_stop() {
                     (unsigned long long)xf_stats.class_vertices[2],
                     (unsigned long long)xf_stats.stream_vertices, (unsigned long long)xf_stats.binds,
                     (unsigned long long)xf_stats.binds_in_order, (unsigned long long)xf_stats.dispatches, (unsigned long long)xf_stats.built, xf_stats.build_seconds,
-                    xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed, (unsigned long long)xf_stats.too_long,
+                    xf_stats.max_build_seconds, (unsigned long long)xf_stats.failed,
                     (unsigned long long)xf_stats.variant_draws, (unsigned long long)xf_stats.interp_draws,
                     (unsigned long long)xf_stats.building_draws, (unsigned long long)xf_stats.cap_draws);
     if (lean_stats.lean_draws || lean_stats.waits)
@@ -2501,33 +2501,29 @@ VkPipeline Nv2aVkRenderer::vxf_variant_for(const uint8_t* base, uint32_t draw, u
             if (vxf_variants.size() >= VXF_VARIANT_MAX) { ++xf_stats.interp_draws; ++xf_stats.cap_draws; return VK_NULL_HANDLE; }
             it = vxf_variants.emplace(h, std::make_unique<VxfVariant>()).first;
             VxfVariant& n = *it->second;
-            if (len > VXF_SPEC_MAX) {
-                n.state.store(2, std::memory_order_relaxed);
-                ++xf_stats.too_long;
-            } else {
-                n.state.store(0, std::memory_order_relaxed);
-                // Specialisation: XF_PROGRAM, XF_FIXED (nv2a_xform.glsl), XF_SPEC_LEN, then slot k's words at 1kk / 2kk / 3kk.
-                std::vector<uint32_t> d = { VK_TRUE, VK_FALSE, len };
-                std::vector<VkSpecializationMapEntry> e = { { 3, 0, 4 }, { 4, 4, 4 }, { 21, 8, 4 } };
-                for (uint32_t k = 0; k < len; ++k)
-                    for (uint32_t j = 1; j < 4u; ++j) {
-                        e.push_back({ j * 100u + k, uint32_t(d.size() * 4u), 4 });
-                        d.push_back(w[(start + k) * 4u + j]);
-                    }
-                const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16
-                                    : len <= 32u ? spv_nv2a_vxf_comp_s32 : spv_nv2a_vxf_comp_s64;
-                const size_t words = len <= 8u ? spv_nv2a_vxf_comp_s8_size : len <= 16u ? spv_nv2a_vxf_comp_s16_size
-                                   : len <= 32u ? spv_nv2a_vxf_comp_s32_size : spv_nv2a_vxf_comp_s64_size;
-                {
-                    std::lock_guard<std::mutex> lk(fs_mu);
-                    if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
-                    fs_queue.push_back({[this, spv, words, d = std::move(d), e = std::move(e)] {
-                                            const VkSpecializationInfo spec = { uint32_t(e.size()), e.data(), d.size() * 4u, d.data() };
-                                            return create_compute_pipeline(spv, words, &spec);
-                                        }, &n.pipe, &n.state, &n.waiting, true});
+            n.state.store(0, std::memory_order_relaxed);
+            // Specialisation: XF_PROGRAM, XF_FIXED (nv2a_xform.glsl), XF_SPEC_LEN, then slot k's words at ids 200 / 400 / 600 + k.
+            std::vector<uint32_t> d = { VK_TRUE, VK_FALSE, len };
+            std::vector<VkSpecializationMapEntry> e = { { 3, 0, 4 }, { 4, 4, 4 }, { 21, 8, 4 } };
+            for (uint32_t k = 0; k < len; ++k)
+                for (uint32_t j = 1; j < 4u; ++j) {
+                    e.push_back({ j * 200u + k, uint32_t(d.size() * 4u), 4 });
+                    d.push_back(w[(start + k) * 4u + j]);
                 }
-                fs_cv.notify_one();
+            const uint32_t* spv = len <= 8u ? spv_nv2a_vxf_comp_s8 : len <= 16u ? spv_nv2a_vxf_comp_s16
+                                : len <= 32u ? spv_nv2a_vxf_comp_s32 : len <= 64u ? spv_nv2a_vxf_comp_s64 : spv_nv2a_vxf_comp_s136;
+            const size_t words = len <= 8u ? spv_nv2a_vxf_comp_s8_size : len <= 16u ? spv_nv2a_vxf_comp_s16_size
+                               : len <= 32u ? spv_nv2a_vxf_comp_s32_size : len <= 64u ? spv_nv2a_vxf_comp_s64_size
+                               : spv_nv2a_vxf_comp_s136_size;
+            {
+                std::lock_guard<std::mutex> lk(fs_mu);
+                if (fs_queue.empty() && !fs_building) fs_busy_since = std::chrono::steady_clock::now();
+                fs_queue.push_back({[this, spv, words, d = std::move(d), e = std::move(e)] {
+                                        const VkSpecializationInfo spec = { uint32_t(e.size()), e.data(), d.size() * 4u, d.data() };
+                                        return create_compute_pipeline(spv, words, &spec);
+                                    }, &n.pipe, &n.state, &n.waiting, true});
             }
+            fs_cv.notify_one();
         }
         v = it->second.get();
         vxf_memo_key = memo;

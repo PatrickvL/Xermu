@@ -598,22 +598,23 @@ struct Nv2aVkRenderer {
     std::atomic<int> vxf_full_state{0};
     struct XfStats {
         uint64_t class_draws[3] = {}, class_vertices[3] = {}, waits = 0, stream_vertices = 0, vertices = 0, binds = 0, binds_in_order = 0, dispatches = 0;
-        uint64_t variant_draws = 0, interp_draws = 0, built = 0, failed = 0, too_long = 0;   // (vxf_variant_for)
-        uint64_t building_draws = 0, cap_draws = 0;   // (of interp_draws; the rest: a program too long, or its build failed)
+        uint64_t variant_draws = 0, interp_draws = 0, built = 0, failed = 0;   // (vxf_variant_for)
+        uint64_t building_draws = 0, cap_draws = 0;   // (of interp_draws; the rest: a failed build)
         double wait_seconds = 0, build_seconds = 0, max_build_seconds = 0;
     } xf_stats;
     // Per vertex program (its words' hash), the pre-transform pass
     // specialised to it (nv2a_vxf_spec.glsl), built by the variant workers;
-    // a draw whose program has none ready runs the interpreter.  Programs
-    // longer than VXF_SPEC_MAX slots keep the interpreter: a build's compiler
-    // memory grows with its slots (about 0.7 GB for a 64-slot build on Mesa's
-    // Intel driver), and builds run one at a time (vxf_building).
+    // a draw whose program has none ready runs the interpreter.  A build's
+    // compiler memory grows with its pass's slot count, not with the
+    // program's length (Mesa 22.3.6 Intel: about 0.65 GB at 64 slots, 1.2 GB
+    // at 136), so programs take the smallest of the 8 / 16 / 32 / 64 / 136
+    // slot passes, and builds run one at a time (vxf_building).
     struct VxfVariant {
         std::atomic<VkPipeline> pipe{VK_NULL_HANDLE};
         std::atomic<int> state{-1};   // as FsVariant::state
         std::atomic<uint64_t> waiting{0};
     };
-    static constexpr uint32_t VXF_SPEC_MAX = 64, VXF_VARIANT_MAX = 256;
+    static constexpr uint32_t VXF_VARIANT_MAX = 256;
     std::unordered_map<uint64_t, std::unique_ptr<VxfVariant>> vxf_variants;
     uint64_t vxf_memo_key = ~uint64_t(0);   // (record_vxf: the latest draw's version and start, and its variant)
     VxfVariant* vxf_memo = nullptr;
