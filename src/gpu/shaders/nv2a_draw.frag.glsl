@@ -1357,6 +1357,21 @@ vec4 blend_source(vec4 c, uint fmt) {
 // unblended patterns.  (Hardware, Emusyne hardware research, raddad772,
 // probe px_r2: a dithered ramp added to black stores the unblended
 // dither.)
+// Blend factors ZERO (source) and ONE (destination) with FUNC_ADD (the
+// colour of a stencil-only pass): blend_dithered()'s low and high sums are
+// both the destination's field middle, so every field keeps the
+// destination's own (no dither step); dst_dithered_kept() returns that
+// result without the eight-tap search.
+bool blend_keeps_dst(uvec4 d12) {
+    return d12.y == NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO && d12.z == NV097_SET_BLEND_FUNC_SFACTOR_V_ONE &&
+           d12.w == NV097_SET_BLEND_EQUATION_V_FUNC_ADD;
+}
+vec4 dst_dithered_kept(vec4 dst, uint fmt) {
+    vec3 fstep = vec3(8.0, fmt == 3u ? 4.0 : 8.0, 8.0);
+    uvec3 f = uvec3(floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep));
+    return vec4(expand5(f.r), fmt == 3u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
+}
+
 vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
     vec3 fstep = vec3(8.0, fmt == 3u ? 4.0 : 8.0, 8.0);
     vec4 s0 = vec4(round(clamp(c.rgb, 0.0, 1.0) * 255.0) / 255.0, c.a * (255.0 / 256.0));
@@ -1522,7 +1537,7 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 // (A keyed draw's RK_DITHER16 says which blend it takes.)
                 if (g_rk != 0u ? (g_rk & RK_DITHER16) != 0u : dither && sfmt <= 3u) {
-                    src = blend_dithered(d12, color, dst, k, sfmt, sp);
+                    src = blend_keeps_dst(d12) ? dst_dithered_kept(dst, sfmt) : blend_dithered(d12, color, dst, k, sfmt, sp);
                 } else {
                     color = bsrc;
                     src = blend(d12.w, color, blend_factor(d12.y, color, dst, k), blend_source(dst, sfmt), blend_factor(d12.z, color, dst, k));
