@@ -5,7 +5,10 @@
 // is first shown, scaled to kSize x kSize and kept in the slots of one atlas
 // texture (icon_atlas.hpp uploads them); when all slots are taken, the
 // least recently shown title's is given away.  No download: the images come
-// from the titles' own files.
+// from the titles' own files.  Each image read is kept scaled on disk
+// (default_dir(), by the title file's identity), so that a title whose XBE
+// is costly to reach (a solid archive's, readable cheaply only after a start
+// decoded it) shows its image on later runs too.
 // ---------------------------------------------------------------------------
 #include "frontend/library.hpp"
 
@@ -26,7 +29,12 @@ public:
     static constexpr int kSlots = int(kGrid * kGrid);
     using Reader = std::function<bool(const std::string& path, TitleImage& out)>;
 
-    explicit TitleIcons(Reader read = read_title_image);
+    // The images read before: "icons" beside the patch folder.
+    static std::string default_dir();
+    // read_title_image through the images kept in `dir` ("" none).
+    static bool read_kept(const std::string& dir, const std::string& path, TitleImage& out);
+
+    explicit TitleIcons(Reader read = [](const std::string& path, TitleImage& out) { return read_kept(default_dir(), path, out); });
     ~TitleIcons();
     TitleIcons(const TitleIcons&) = delete;
     TitleIcons& operator=(const TitleIcons&) = delete;
@@ -34,6 +42,9 @@ public:
     // A title's slot once its image is uploaded; -1 before, or when it has
     // none.  The first call asks for it.  (UI thread.)
     int slot(const std::string& path);
+    // Asks for a title's image again when next shown (after a start made
+    // its XBE cheap to read).
+    void forget(const std::string& path) { items_.erase(path); }
 
     struct Upload {
         int slot;

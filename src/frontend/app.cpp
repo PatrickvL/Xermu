@@ -293,6 +293,7 @@ void App::learn_title(const std::string& path) {
     if (!fresh.valid || !fresh.title_id) return;
     fresh.folder = it->folder;
     frontend::titles::name_title(titles, fresh);
+    title_icons.forget(path);
     *it = std::move(fresh);
 }
 

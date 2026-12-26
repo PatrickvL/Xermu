@@ -1,5 +1,12 @@
 // title_icons.cpp — the library's title images (title_icons.hpp).
 #include "frontend/title_icons.hpp"
+#include "frontend/paths.hpp"
+#include "systems/microsoft/xbox/hle/game_patches.hpp"
+#include "vfs/vfs.hpp"
+
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 
 #include <algorithm>
 #include <condition_variable>
@@ -42,6 +49,33 @@ TitleIcons::~TitleIcons() {
     std::lock_guard<std::mutex> lock(worker_->m);
     worker_->stop = true;
     worker_->cv.notify_all();
+}
+
+std::string TitleIcons::default_dir() {
+    return path_to_utf8(path_from_utf8(xbe::patches::default_patch_dir()).parent_path() / "icons");
+}
+
+bool TitleIcons::read_kept(const std::string& dir, const std::string& path, TitleImage& out) {
+    namespace fs = std::filesystem;
+    uint64_t h = 0xcbf29ce484222325ull;   // FNV-1a of the file's identity
+    for (unsigned char c : vfs::identity(path)) h = (h ^ c) * 0x100000001b3ull;
+    char name[24];
+    snprintf(name, sizeof name, "%016llx.rgba", (unsigned long long)h);
+    const fs::path kept = path_from_utf8(dir) / name;
+    const size_t bytes = size_t(kSize) * kSize * 4;
+    out = TitleImage{kSize, kSize, std::vector<uint32_t>(size_t(kSize) * kSize)};
+    if (!dir.empty() && std::ifstream(kept, std::ios::binary).read(reinterpret_cast<char*>(out.rgba.data()), std::streamsize(bytes)))
+        return true;
+    TitleImage img;
+    if (!read_title_image(path, img) || !img.width || !img.height) return false;
+    out.rgba = fit(img);
+    if (dir.empty()) return true;
+    std::error_code ec;
+    fs::create_directories(path_from_utf8(dir), ec);
+    const fs::path tmp = kept.string() + ".tmp";
+    if (std::ofstream(tmp, std::ios::binary).write(reinterpret_cast<const char*>(out.rgba.data()), std::streamsize(bytes)))
+        fs::rename(tmp, kept, ec);
+    return true;
 }
 
 int TitleIcons::slot(const std::string& path) {
