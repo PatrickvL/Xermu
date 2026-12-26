@@ -276,6 +276,26 @@ void evict(const fs::path& dir, uint64_t need) {
     g_used = total + need;
 }
 
+// A member's file names in the cache: <key>.bin, <key>.ok.
+std::string member_key(const std::string& ident, const Member& m) {
+    char key[17];
+    snprintf(key, sizeof key, "%016llx", (unsigned long long)fnv1a64(ident + "!/" + m.name + '#' + std::to_string(m.size)));
+    return key;
+}
+
+// The size of a member decoded in the cache before (its .ok file holds it,
+// its .bin has it); UNKNOWN_SIZE when it is not there whole.
+uint64_t decoded_size(const fs::path& dir, const std::string& key, const Member& m) {
+    std::FILE* f = detail::fopen_utf8(u8str(dir / (key + ".ok")), "rb");
+    if (!f) return UNKNOWN_SIZE;
+    unsigned long long n = 0;
+    const bool got = std::fscanf(f, "%llu", &n) == 1;
+    std::fclose(f);
+    std::error_code ec;
+    if (!got || (m.size != UNKNOWN_SIZE && n != m.size) || fs::file_size(dir / (key + ".bin"), ec) != n || ec) return UNKNOWN_SIZE;
+    return n;
+}
+
 // A member decoded in passing, not asked for, fits in the cache: under its
 // limit, and leaving twice the free-disk floor (the rest is for members asked for).
 bool prefetch_fits(uint64_t size) {
@@ -405,11 +425,8 @@ private:
         std::error_code ec;
         fs::create_directories(dir, ec);
         if (!fs::is_directory(dir, ec)) { err = "no cache folder (" + u8str(dir) + ")"; return nullptr; }
-        char key[17];
-        snprintf(key, sizeof key, "%016llx",
-                 (unsigned long long)fnv1a64(a_.ident_ + "!/" + m.name + '#' + std::to_string(m.size)));
         auto s = std::make_shared<Slot>();
-        s->key = key;
+        s->key = member_key(a_.ident_, m);
         s->bin = dir / (s->key + ".bin");
         s->ok = dir / (s->key + ".ok");
         s->part = dir / (s->key + '.' + std::to_string((long long)xermu_getpid()) + ".part");
@@ -419,17 +436,12 @@ private:
             g_in_use.insert(s->key);
         }
         // A member decoded before: its size is in the .ok file.
-        if (std::FILE* f = detail::fopen_utf8(u8str(s->ok), "rb")) {
-            unsigned long long n = 0;
-            const bool got = std::fscanf(f, "%llu", &n) == 1;
-            std::fclose(f);
-            if (got && (m.size == UNKNOWN_SIZE || n == m.size) && fs::file_size(s->bin, ec) == n && !ec) {
-                s->size = s->done = n;
-                s->complete = true;
-                s->rd_path = s->bin;
-                touch(s->ok);
-                return s;
-            }
+        if (const uint64_t n = decoded_size(dir, s->key, m); n != UNKNOWN_SIZE) {
+            s->size = s->done = n;
+            s->complete = true;
+            s->rd_path = s->bin;
+            touch(s->ok);
+            return s;
         }
         s->head = head;
         evict(dir, head ? HEAD_BYTES : m.size == UNKNOWN_SIZE ? 0 : m.size);
@@ -851,12 +863,22 @@ std::vector<const Member*> Archive::children(std::string_view dir_in) const {
     return out;
 }
 
+std::string Archive::cached(const Member& m) const {
+    const fs::path dir = vfs::u8path(vfs::cache_dir());
+    const std::string key = member_key(ident_, m);
+    return decoded_size(dir, key, m) == UNKNOWN_SIZE ? std::string() : u8str(dir / (key + ".bin"));
+}
+
 FilePtr Archive::open_member(const Member& m, std::string& err) {
     if (m.dir) { err = "a folder"; return nullptr; }
     if (m.encrypted) { err = "encrypted (not supported)"; return nullptr; }
     if (m.index < 0) { err = "member not found"; return nullptr; }
     if (m.size == 0) return std::make_shared<MemFile>(std::vector<uint8_t>{});
-    if (access_ == Access::Scan) return std::make_shared<ScanMember>(shared_from_this(), m);
+    if (access_ == Access::Scan) {   // a member decoded before reads from the cache
+        if (const std::string bin = cached(m); !bin.empty())
+            if (FilePtr f = HostFile::open(bin)) return f;
+        return std::make_shared<ScanMember>(shared_from_this(), m);
+    }
     auto s = extractor_->slot(m, err);
     if (!s) return nullptr;
     return std::make_shared<CachedMember>(shared_from_this(), std::move(s), m.size);

@@ -306,13 +306,23 @@ std::vector<TreeEntry> archive_tree(const std::string& dir_in, std::string& err,
     return out;
 }
 
+bool is_decoded(const std::string& path) {
+    Resolved r;
+    std::string err;
+    if (!is_archive_path(path) || !resolve(path, Access::Scan, r, err) || !r.archive || r.inner.empty()) return false;
+    const detail::Member* m = r.archive->find(r.inner);
+    return m && !m->dir && m->index >= 0 && !r.archive->cached(*m).empty();
+}
+
 uint64_t decode_distance(const std::string& path) {
     if (!is_archive_path(path)) return 0;
     Resolved r;
     std::string err;
     if (!resolve(path, Access::Scan, r, err) || !r.archive || r.inner.empty()) return 0;
     const detail::Member* m = r.archive->find(r.inner);
-    if (!m || m->dir || m->index < 0 || extension_has(extension(r.archive->name_), FORMAT_CAP_INDEPENDENT_MEMBERS)) return 0;
+    if (!m || m->dir || m->index < 0 || extension_has(extension(r.archive->name_), FORMAT_CAP_INDEPENDENT_MEMBERS) ||
+        !r.archive->cached(*m).empty())
+        return 0;
     uint64_t before = 0;
     for (const detail::Member& o : r.archive->members())
         if (!o.dir && o.index >= 0 && o.index < m->index && o.size != detail::UNKNOWN_SIZE) before += o.size;

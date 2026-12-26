@@ -21,7 +21,8 @@
 // (cache_dir()), and a read waits only until its bytes are decoded.  Opening
 // is immediate, and a decoded member is reused by later runs.  With
 // Access::Scan (title library scans) a member decodes forward into a small
-// window in memory and nothing is written.
+// window in memory and nothing is written; one decoded into the cache
+// before is read from there.
 // ---------------------------------------------------------------------------
 #include "vfs/file.hpp"
 #include "vfs/format_registry.hpp"
@@ -114,8 +115,12 @@ std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Ac
 // About how many bytes a read of the member at `path` decodes first: in
 // most formats (7z, rar, tar.*) the members before it in the archive, which
 // a solid archive decodes to reach it; 0 in a zip (members compressed
-// apart), outside archives, or for what cannot be resolved.
+// apart), outside archives, for a member decoded in the cache before, or
+// for what cannot be resolved.
 uint64_t decode_distance(const std::string& path);
+// Whether the member at `path` was decoded whole into the cache before
+// (Access::Random): a read of it, Access::Scan too, then decodes nothing.
+bool is_decoded(const std::string& path);
 
 // ---- Launch files ----
 // The titles in an archive (`archive` names the archive file or a folder

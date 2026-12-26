@@ -229,12 +229,13 @@ std::string trim_archive_path(std::string s) {
 }
 
 // Whether reading a title's XBE costs little: outside archives always; in
-// one, not from a disc image in it, nor past 32 MB of a solid archive's data.
+// one, from a disc image in it only once decoded into the cache (a start
+// does that), else not past 32 MB of a solid archive's data.
 bool cheap_read(const std::string& xbe_path) {
     if (!vfs::is_archive_path(xbe_path)) return true;
     constexpr uint64_t MAX_SCAN_DECODE = 32ull << 20;
     const std::string trimmed = trim_archive_path(xbe_path);
-    if (has_xiso_ext(path_from_utf8(trimmed)) && vfs::extension(trimmed) != ".xbe") return false;
+    if (has_xiso_ext(path_from_utf8(trimmed)) && vfs::extension(trimmed) != ".xbe") return vfs::is_decoded(trimmed);
     std::string member;   // the XBE a read would reach
     if (vfs::extension(xbe_path) == ".xbe") member = xbe_path;
     else if (xbe_path.size() >= 2 && xbe_path.compare(xbe_path.size() - 2, 2, "!/") == 0) member = xbe_path + "default.xbe";
@@ -260,13 +261,14 @@ TitleEntry read_entry(const std::string& xbe_path, bool learn) {
     const std::string parent = in_archive ? vfs::parent_path(trimmed) : std::string();
     e.folder = in_archive ? vfs::filename(parent) : path_to_utf8(p.parent_path().filename());
 
-    // From an archive: what a scan found before.
+    // From an archive: what a scan found before (read again once it is
+    // cheap, when that lacked the header: a start decoded its XBE since).
     std::string id;
     if (in_archive || vfs::is_archive_extension(vfs::extension(xbe_path))) {
         id = vfs::identity(xbe_path);
         if (g_archive_cache && !learn) {
             auto it = g_archive_cache->titles.find(id);
-            if (it != g_archive_cache->titles.end()) {
+            if (it != g_archive_cache->titles.end() && (it->second.title_id || !cheap_read(xbe_path))) {
                 TitleEntry c = it->second;
                 c.path = e.path;
                 c.folder = e.folder;

@@ -406,6 +406,13 @@ int main() {
         check(oks >= 3, "decoded members are kept (.bin + .ok)");
         vfs::FilePtr f = vfs::open(str(zip) + "!/big.bin", err);
         check(same_all(f, big), "and read again from it");
+        // A member decoded once: a Scan read and decode_distance cost no decode.
+        const fs::path two = dir / "two.7z";
+        const std::string b = str(two) + "!/b.bin";
+        check(write_archive(two, Kind::SevenZip, Members().add("a.bin", data(1u << 20, 3)).add("b.bin", data(5000, 4)).v) &&
+              !vfs::is_decoded(b) && vfs::decode_distance(b) == (1u << 20), "not decoded yet: a distance to it");
+        check(same_all(vfs::open(b, err), data(5000, 4)) && vfs::is_decoded(b) && vfs::decode_distance(b) == 0 &&
+              same_all(vfs::open(b, err, vfs::Access::Scan), data(5000, 4)), "decoded once: read from the cache, Scan too");
     }
 
     std::printf("nesting\n");

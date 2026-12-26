@@ -39,7 +39,10 @@ public:
     const Member* find(std::string_view rel) const;
     // The direct children of directory `rel` ("" = the root).
     std::vector<const Member*> children(std::string_view rel) const;
+    // Access::Scan reads a member decoded in the cache before from there.
     FilePtr open_member(const Member& m, std::string& err);
+    // The cache file of a member decoded whole before; "" none.
+    std::string cached(const Member& m) const;
 
     const std::string& ident() const { return ident_; }
     Access access() const { return access_; }
