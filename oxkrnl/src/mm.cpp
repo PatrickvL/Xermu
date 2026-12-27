@@ -805,28 +805,34 @@ void* pool_alloc_in(PoolRegion& r, ULONG need, ULONG tag) {
 
 // The retail kernel's pool (kernel test suite, ExQueryPoolBlockSize): blocks of
 // 32-byte steps with an 8-byte header up to 0xFD8 bytes, whole pages above. A
-// page-sized request is kept as its pages plus one 32-byte step here, so the
-// blocks stay 32-byte aligned and ExQueryPoolBlockSize can give the pages.
+// larger request takes its own pages, which go back on free, so it fails when
+// no free pages are left (kernel test suite, RtlUpcaseUnicodeString). Its
+// address is page aligned; a small block's never is.
 constexpr ULONG POOL_SMALL_MAX = 0xFD8;
-static ULONG pool_block_bytes(ULONG size) {
-    if (size > POOL_SMALL_MAX) return ((size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1)) + 32;
-    return (size + sizeof(PoolBlock) + 31) & ~31u;
-}
 
 void* xk_pool_alloc(ULONG size, ULONG tag) {
     if (size > 0x7FFF0000u) return nullptr;
-    ULONG need = pool_block_bytes(size);
+    if (size > POOL_SMALL_MAX) {
+        const ULONG pa = xk_alloc_pages((size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+        return pa ? xk_pa_ptr<void>(pa) : nullptr;
+    }
+    const ULONG need = (size + sizeof(PoolBlock) + 31) & ~31u;
     ULONG flags = xk_save_flags_cli();
     void* p = nullptr;
     for (ULONG i = 0; i < g_pool_regions && !p; ++i) p = pool_alloc_in(g_pool[i], need, tag);
-    if (!p && pool_add_region(need > POOL_GROW ? need : POOL_GROW))
-        p = pool_alloc_in(g_pool[g_pool_regions - 1], need, tag);
+    if (!p && pool_add_region(POOL_GROW)) p = pool_alloc_in(g_pool[g_pool_regions - 1], need, tag);
     xk_restore_flags(flags);
     return p;
 }
 
+static bool pool_pages(const void* p) { return !(reinterpret_cast<ULONG_PTR>(p) & (XK_PAGE_SIZE - 1)); }
+
 void xk_pool_free(void* p) {
     if (!p) return;
+    if (pool_pages(p)) {
+        xk_free_pages(reinterpret_cast<ULONG_PTR>(p) - XK_CONTIGUOUS_VA);
+        return;
+    }
     ULONG flags = xk_save_flags_cli();
     auto* b = static_cast<PoolBlock*>(p) - 1;
     for (ULONG i = 0; i < g_pool_regions; ++i) {
@@ -950,7 +956,7 @@ XK_EXPORT(ExFreePool);
 
 extern "C" ULONG XBOXAPI ExQueryPoolBlockSize(PVOID p) {
     if (!p) return 0;
-    const ULONG block = (reinterpret_cast<PoolBlock*>(p) - 1)->size & ~1u;
-    return block > POOL_SMALL_MAX + sizeof(PoolBlock) ? block - 32 : block - sizeof(PoolBlock);
+    if (pool_pages(p)) return xk_contiguous_allocation_size(reinterpret_cast<ULONG_PTR>(p) - XK_CONTIGUOUS_VA);
+    return ((reinterpret_cast<PoolBlock*>(p) - 1)->size & ~1u) - sizeof(PoolBlock);
 }
 XK_EXPORT(ExQueryPoolBlockSize);
