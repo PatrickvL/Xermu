@@ -1746,6 +1746,18 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     if (NV_TEST(cocw, NV097_SET_COMBINER_COLOR_OCW_BLUETOALPHA_CD) && cd_dst != 0u) regs[cd_dst].a = cd.b;
 }
 
+// Whether stage t's result is nv_unorm8() of a byte already, which q9() returns
+// unchanged: a host image stage whose MAG and MIN both filter linearly
+// (class bits 9 and 12) ends in the integer filter's rounding
+// (sample_stage()), and nothing changes its result afterwards.
+bool tex_is_unorm8(uint t) {
+#ifdef NV2A_HOST_IMAGES
+    return (TK_WORD[t] & (TK_HOST_IMAGE | TK_LINEAR)) == (TK_HOST_IMAGE | TK_LINEAR);
+#else
+    return false;
+#endif
+}
+
 // Whether the primitive is a point sprite: a point, or a polygon in POINT
 // fill mode, with SET_POINT_SMOOTH_ENABLE.
 bool point_sprite() {
@@ -1787,7 +1799,10 @@ void main() {
     // vertex shader); a triangle with a vertex of weight 1 takes that
     // vertex's constant throughout.
     float fog = v_fog.y > 0.0 ? v_fog.z * 255.0 : float(fog_factor8(v_fog.x));
-    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, nv_unorm8(fog));
+    // (Its bytes as q8() of the unpacked colour gave them.)
+    uint fogb = ds(g_draw, DS_FOG_COLOR);
+    precise vec4 fogc = nv_unorm8(vec4(fogb & 0xFFu, (fogb >> 8) & 0xFFu, (fogb >> 16) & 0xFFu, 0u));
+    regs[3] = vec4(fogc.rgb, nv_unorm8(fog));
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
@@ -1804,7 +1819,8 @@ void main() {
     // vertex shader culls them and picks their colours by their facing).
     uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
-    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
+    for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
+        if (!tex_is_unorm8(t)) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
     regs[9]  = tex[1];
     regs[10] = tex[2];
