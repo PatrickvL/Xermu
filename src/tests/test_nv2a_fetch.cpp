@@ -409,6 +409,89 @@ void kick_reads_case() {
     check(std::any_of(k.surfaces.begin(), k.surfaces.end(), [](const Nv2aKickReads::Range& r) { return r.lo == 0x00500000u; }), "kick reads: a depth-tested draw reads its zeta surface", 0, 0);
 }
 
+// The inert methods (Nv2aStallScanner::inert): a step of one changes
+// nothing run() or Nv2aKickReads keep but the walk's position and count,
+// and a run of them (taken in one step) leaves what single steps leave.
+void inert_case() {
+    std::vector<uint8_t> ram(1u << 16, 0);
+    auto w32 = [&](uint32_t a, uint32_t v) { std::memcpy(&ram[a], &v, 4); };
+    std::vector<uint32_t> pg(0x2000, 0);
+    pg[NV097_SET_VERTEX_DATA_ARRAY_FORMAT_SLOT] = (16u << 8) | (4u << 4) | 2u;
+    pg[NV097_SET_TEXTURE_CONTROL0_SLOT] = NV_PLACE(NV097_SET_TEXTURE_CONTROL0_ENABLE);
+    Nv2aStallScanner::Env env;
+    env.ram = ram.data();
+    env.ram_mask = uint32_t(ram.size() - 1);
+    struct Seen {
+        uint32_t get, pc, methods, data_shadow, surface, surf_fmt, zpass_en, ref_seen, fmt2d, op2d, sem_ctx, sem_offset, mirrors[6], cls[8];
+        size_t sems, vtx, sfc, tex;
+        uint32_t trap, uncovered, fault, in_draw, draw_open, other;
+        uint32_t regs[72];
+    };
+    auto seen = [](const Nv2aStallScanner& sc, const Nv2aKickReads& k) {
+        Seen x{sc.get, sc.pc, sc.methods, sc.data_shadow, sc.surface, sc.surf_fmt, sc.zpass_en, sc.ref_seen, sc.fmt2d, sc.op2d,
+               sc.sem_ctx, sc.sem_offset, {}, {}, sc.sem_writes.size(), k.vertex.size(), k.surfaces.size(), k.textures.size(),
+               sc.trap_new, sc.uncovered, sc.fault, k.in_draw, k.draw_open, k.other, {}};
+        std::memcpy(x.mirrors, sc.mirrors, sizeof x.mirrors);
+        std::memcpy(x.cls, sc.cls, sizeof x.cls);
+        uint32_t* r = x.regs;
+        for (uint32_t i = 0; i < 16; ++i) { *r++ = k.attr_off[i]; *r++ = k.attr_fmt[i]; }
+        for (uint32_t t = 0; t < 4; ++t) { *r++ = k.tex_off[t]; *r++ = k.tex_fmt[t]; *r++ = k.tex_ctl0[t]; *r++ = k.tex_ctl1[t]; *r++ = k.tex_rect[t]; *r++ = k.tex_pal[t]; }
+        for (uint32_t v : {k.dma_color, k.dma_zeta, k.clip_h, k.clip_v, k.surf_fmt, k.surf_pitch, k.color_off, k.zeta_off,
+                           uint32_t(k.idx_any), k.idx_min, k.idx_max}) *r++ = v;
+        return x;
+    };
+    auto same = [](const Seen& a, const Seen& b) { return std::memcmp(&a, &b, sizeof a) == 0; };
+    // (Zeroed padding: the records compare with memcmp.)
+    auto walk = [&](const std::vector<uint32_t>& pb, bool in_draw, Seen& out) {
+        Nv2aKickReads k;
+        k.init(pg.data());
+        k.begin_walk(env.ram_mask);
+        Nv2aStallScanner sc;
+        sc.reads = &k;
+        k.in_draw = in_draw;
+        for (size_t i = 0; i < pb.size(); ++i) w32(uint32_t(4 * i), pb[i]);
+        env.put = uint32_t(4 * pb.size());
+        Nv2aFetchSource src;
+        const uint32_t st = sc.run(env, &src);
+        k.end_walk();
+        std::memset(&out, 0, sizeof out);
+        out = seen(sc, k);
+        return st == Nv2aStallScanner::IDLE && src.words.size() == pb.size();
+    };
+    uint32_t inert = 0;
+    for (uint32_t m = 0; m < 0x2000u; m += 4u) {
+        if (!Nv2aStallScanner::inert(m)) continue;
+        ++inert;
+        for (const uint32_t d : {0u, 0x10u, 0x40u, 0xFFFFFFFFu}) {
+            Seen one, none;
+            const bool ok = walk({(1u << 18) | m, d}, false, one) && walk({}, false, none);
+            none.get = 8; none.methods = 1; none.data_shadow = d;
+            check(ok && same(one, none), "inert: a step of an inert method changes nothing", m, d);
+        }
+        // A run of 3 (non-increasing: one step) against 3 single steps.
+        Seen run, singles;
+        const bool ok = walk({0x40000000u | (3u << 18) | m, 1u, 2u, 3u}, false, run) &&
+                        walk({(1u << 18) | m, 1u, (1u << 18) | m, 2u, (1u << 18) | m, 3u}, false, singles);
+        singles.get = run.get;
+        check(ok && same(run, singles), "inert: a run as single steps", m, 0);
+    }
+    check(inert > 1500, "inert: most methods are", inert, 0);
+    // A run of indices: the index range of single steps.
+    for (const uint32_t m : {NV097_ARRAY_ELEMENT16, NV097_ARRAY_ELEMENT32}) {
+        Seen run, singles;
+        const bool ok = walk({0x40000000u | (3u << 18) | m, 0x00070002u, 0x00010009u, 5u}, false, run) &&
+                        walk({(1u << 18) | m, 0x00070002u, (1u << 18) | m, 0x00010009u, (1u << 18) | m, 5u}, false, singles);
+        singles.get = run.get;
+        check(ok && same(run, singles), "inert: a run of indices as single steps", m, 0);
+    }
+    // A vertex input while a draw waits for its first vertex starts its reads (not a run).
+    Seen run, singles;
+    const bool ok = walk({0x40000000u | (3u << 18) | NV097_INLINE_ARRAY, 1u, 2u, 3u}, true, run) &&
+                    walk({(1u << 18) | NV097_INLINE_ARRAY, 1u, (1u << 18) | NV097_INLINE_ARRAY, 2u, (1u << 18) | NV097_INLINE_ARRAY, 3u}, true, singles);
+    singles.get = run.get;
+    check(ok && same(run, singles) && !run.in_draw && run.tex == 1, "inert: a vertex input starts the draw's reads", 0, 0);
+}
+
 // The scanner behind a flip stall: the methods it fetches into CACHE1 are
 // noted once, in order; when they run, not again (a clear then would see
 // the zeta offset set after it).
@@ -556,6 +639,7 @@ void zpass_cases() {
 int main() {
     zpass_cases();
     kick_reads_case();
+    inert_case();
     queued_reads_case();
     method_error_case();
     fixed_case(false);

@@ -38,6 +38,7 @@
 #include "shaders/nv2a_regs.h"
 #include "shaders/nv2a_slots.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -78,6 +79,15 @@ struct Nv2aFetchSource {
             segs.push_back(Seg{g, uint32_t(words.size()), 0u});
         ++segs.back().n;
         words.push_back(v);
+    }
+    // n dwords from GET `g` on, as add() n times.
+    void add_run(uint32_t g, const uint8_t* src, uint32_t n) {
+        if (segs.empty() || segs.back().start + segs.back().n * 4u != g)
+            segs.push_back(Seg{g, uint32_t(words.size()), 0u});
+        segs.back().n += n;
+        const size_t at = words.size();
+        words.resize(at + n);
+        std::memcpy(&words[at], src, size_t(n) * 4u);
     }
     // The n dwords from GET `g` when one segment holds them all, else null.
     const uint32_t* span(uint32_t g, uint32_t n) const {
@@ -247,6 +257,27 @@ struct Nv2aKickReads {
         return (m >= NV097_SET_VERTEX3F && m < NV097_SET_NORMAL3F) || m == NV097_ARRAY_ELEMENT16 || m == NV097_ARRAY_ELEMENT32 ||
                m == NV097_DRAW_ARRAYS || m == NV097_INLINE_ARRAY || (m >= NV097_SET_VERTEX_DATA2F_M && m < NV097_SET_TEXTURE_OFFSET);
     }
+    static bool index_method(uint32_t m) { return m == NV097_ARRAY_ELEMENT16 || m == NV097_ARRAY_ELEMENT32; }
+    // n dwords of index method m (index_method) from `src`, as method() n
+    // times once the draw has its first vertex.
+    void indices(uint32_t m, const uint8_t* src, uint32_t n) {
+        uint32_t lo = ~0u, hi = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            uint32_t d;
+            std::memcpy(&d, src + 4u * i, 4);
+            if (m == NV097_ARRAY_ELEMENT16) {
+                const uint32_t a = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX0), b = NV_GET(d, NV097_ARRAY_ELEMENT16_VERTEX1);
+                lo = std::min(lo, std::min(a, b));
+                hi = std::max(hi, std::max(a, b));
+            } else {
+                lo = std::min(lo, d);
+                hi = std::max(hi, d);
+            }
+        }
+        idx_min = idx_any ? std::min(idx_min, lo) : lo;
+        idx_max = idx_any ? std::max(idx_max, hi) : hi;
+        idx_any = true;
+    }
     template <class DmaBase> void method(uint32_t m, uint32_t d, DmaBase&& dma_base) {
         // A draw reads its textures and surfaces once it has vertices: one
         // without (BEGIN, END) draws nothing, as in the parser, whose zeta
@@ -395,6 +426,57 @@ struct Nv2aStallScanner {
     }
     static bool flip_stalled(uint32_t s) { return NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(s, NV_PGRAPH_SURFACE_WRITE_3D); }
 
+    // Kelvin methods the walk passes without an effect of its own: none of
+    // run()'s cases, no value check (nv_method_value_error), nothing
+    // Nv2aKickReads::method keeps (its vertex inputs aside: they start a
+    // draw's reads, see inert_run).  A run of them is taken in one step.
+    // (A method added to either switch must be added here too;
+    // test_nv2a_fetch checks every inert method against run()'s step.)
+    static bool inert(uint32_t m) {
+        static const std::array<uint64_t, 32> bits = [] {
+            std::array<uint64_t, 32> b{};   // (bit per method: m / 4)
+            auto no = [&](uint32_t m0, uint32_t bytes) {
+                for (uint32_t x = m0; x < m0 + bytes; x += 4u) b[x >> 8] |= uint64_t(1) << ((x >> 2) & 63u);
+            };
+            for (uint32_t x : {NV_SET_OBJECT, NV_SET_REFERENCE, NV097_NO_OPERATION, NV_NOTIFY, NV097_FLIP_STALL,
+                               NV097_SET_CONTEXT_DMA_SEMAPHORE, NV097_SET_SEMAPHORE_OFFSET, NV097_BACK_END_WRITE_SEMAPHORE_RELEASE,
+                               NV097_SET_ZPASS_PIXEL_COUNT_ENABLE, NV097_CLEAR_REPORT_VALUE, NV097_GET_REPORT,
+                               NV097_SET_ZSTENCIL_CLEAR_VALUE, NV097_SET_COLOR_CLEAR_VALUE, NV097_SET_CLEAR_RECT_HORIZONTAL,
+                               NV097_SET_CLEAR_RECT_VERTICAL, NV097_SET_OCCLUDE_ZSTENCIL_EN, NV097_DRAW_ARRAYS,
+                               NV097_SET_COMBINER_SPECULAR_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
+                               NV097_SET_CONTEXT_DMA_COLOR, NV097_SET_CONTEXT_DMA_ZETA, NV097_SET_SURFACE_CLIP_HORIZONTAL,
+                               NV097_SET_SURFACE_CLIP_VERTICAL, NV097_SET_SURFACE_FORMAT, NV097_SET_SURFACE_PITCH,
+                               NV097_SET_SURFACE_COLOR_OFFSET, NV097_SET_SURFACE_ZETA_OFFSET, NV097_SET_DEPTH_TEST_ENABLE,
+                               NV097_SET_STENCIL_TEST_ENABLE, NV097_SET_COLOR_MASK, NV097_CLEAR_SURFACE, NV097_SET_BEGIN_END,
+                               NV097_ARRAY_ELEMENT16, NV097_ARRAY_ELEMENT32})
+                no(x, 4u);
+            no(NV097_SET_FLIP_READ, NV097_FLIP_INCREMENT_WRITE + 4u - NV097_SET_FLIP_READ);
+            no(NV097_SET_COMBINER_ALPHA_ICW, 32u);
+            no(NV097_SET_COMBINER_COLOR_ICW, 32u);
+            no(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, 4u * NV097_VERTEX_ATTRIBUTES);
+            no(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 4u * NV097_VERTEX_ATTRIBUTES);
+            no(NV097_SET_TEXTURE_OFFSET, NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES);
+            for (uint64_t& w : b) w = ~w;
+            return b;
+        }();
+        return (bits[(m & NV_DMA_CMD_METHOD_OFFSET) >> 8] >> ((m >> 2) & 63u)) & 1u;
+    }
+    // How many of the current method's next `pc` dwords (at most `limit`)
+    // are inert ones.  A vertex input while a draw waits for its first
+    // vertex is not (its reads start there).
+    uint32_t inert_run(uint32_t limit) const {
+        const bool vin = reads && reads->in_draw;
+        uint32_t m = pm & NV_DMA_CMD_METHOD_OFFSET;
+        const uint32_t step = (pm & NV_DMA_CMD_NON_INCREASING) ? 0u : 4u;
+        uint32_t n = 0;
+        if (!step && !vin && Nv2aKickReads::index_method(m)) return limit;   // (the indices: Nv2aKickReads::indices)
+        for (; n < limit; ++n, m = (m + step) & NV_DMA_CMD_METHOD_OFFSET) {
+            if (!inert(m) || (vin && Nv2aKickReads::vertex_input(m))) break;
+            if (!step) return limit;
+        }
+        return n;
+    }
+
     // One render: the walk from GET until the parser's render loop would
     // end, the dwords read going to `out` (if any).  Returns the status the
     // parser ends with.  `trap_fill`: the pusher waits at a trap (a kick
@@ -479,6 +561,29 @@ struct Nv2aStallScanner {
                 }
                 method = pm & NV_DMA_CMD_METHOD_OFFSET;
                 subch = NV_GET(pm, NV_DMA_CMD_SUBCHANNEL);
+                // A run of inert Kelvin methods, or of one index method
+                // (not behind a stall): as many single steps, in one.
+                if (!prefetch && pc > 1u && (cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE)) {
+                    const uint32_t a = (e.base + get) & e.ram_mask;
+                    uint64_t room = std::min<uint64_t>(pc, max_dwords - walked + 1u);
+                    room = std::min<uint64_t>(room, (uint64_t(e.ram_mask) + 1u - a) / 4u);
+                    room = get <= e.dma_limit ? std::min<uint64_t>(room, (uint64_t(e.dma_limit) - get) / 4u + 1u) : 0u;
+                    const uint32_t n = (a & 3u) ? 0u : inert_run(uint32_t(room));
+                    if (n > 1u) {
+                        if (out) out->add_run(get, e.ram + a, n);
+                        if (reads && Nv2aKickReads::index_method(method)) reads->indices(method, e.ram + a, n);
+                        memcpy(&data_shadow, e.ram + a + (n - 1u) * 4u, 4);
+                        get += 4u * n;
+                        pc -= n;
+                        if ((pm & NV_DMA_CMD_NON_INCREASING) == 0u)
+                            pm = (pm & ~NV_DMA_CMD_METHOD_OFFSET) | ((method + 4u * n) & NV_DMA_CMD_METHOD_OFFSET);
+                        walked += n - 1u;
+                        pulled = true;
+                        methods += n;
+                        if (zpass_en != 0u) uncovered = true;
+                        continue;
+                    }
+                }
                 d = pb(get);
                 data_shadow = d;
             }
