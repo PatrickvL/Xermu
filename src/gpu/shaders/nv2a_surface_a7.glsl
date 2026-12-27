@@ -6,6 +6,7 @@
 // alpha whether the previous draw's pixel went through RAM (a surface
 // store and load, at a dispatch end) or not.  One source: the draw
 // fragment shader, the surface passes and, as C++, test_nv2a_surface_a7.
+// (nv_unorm8(): nv2a_convert.glsl, which every includer takes before this file.)
 // ---------------------------------------------------------------------------
 
 // Store: the top 7 bits of the 8-bit alpha (truncated).
@@ -18,7 +19,7 @@ uint nv_a7_load(uint a7) { return ((a7 & 0x7Fu) << 1) | ((a7 >> 6) & 1u); }
 // load of it give.
 float nv_a7_quantize(float a) {
     uint a8 = uint(round(clamp(a, 0.0f, 1.0f) * 255.0f));
-    return float(nv_a7_load(nv_a7_store(a8))) / 255.0f;
+    return nv_unorm8(float(nv_a7_load(nv_a7_store(a8))));
 }
 
 // The drawn mark: a quantized alpha has bit 0 equal to bit 7, so bit 0
@@ -28,10 +29,10 @@ float nv_a7_quantize(float a) {
 // gives the alpha the blender reads; both ignore the mark's state.
 float nv_a7_mark(float a) {
     uint a8 = uint(round(a * 255.0f));
-    return float((a8 & 0xFEu) | ((a8 >> 7) ^ 1u)) / 255.0f;
+    return nv_unorm8(float((a8 & 0xFEu) | ((a8 >> 7) ^ 1u)));
 }
 float nv_a7_unmark(float a) {
     uint a8 = uint(round(a * 255.0f));
-    return float((a8 & 0xFEu) | (a8 >> 7)) / 255.0f;
+    return nv_unorm8(float((a8 & 0xFEu) | (a8 >> 7)));
 }
 bool nv_a7_marked(uint a8) { return ((a8 ^ (a8 >> 7)) & 1u) != 0u; }

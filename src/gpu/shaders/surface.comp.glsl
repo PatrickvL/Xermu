@@ -27,6 +27,7 @@
 #extension GL_GOOGLE_include_directive : require
 #define NV2A_WRITABLE
 #include "nv2a_common.glsl"
+#include "nv2a_convert.glsl"
 #include "nv2a_surface_a7.glsl"
 #include "nv2a_surface_word.glsl"
 
@@ -231,7 +232,7 @@ void color_write(uint addr, uint bpp, uint v) {
 
 // The target as a load would read the stored pixel back (surface residency).
 void color_read_back(uint addr, uint fmt, uint bpp, ivec2 p) {
-    vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
+    vec4 f = nv_unorm8(vec4(load_color(addr, fmt, bpp)));
     if (surface_drawn_flag(fmt)) f.a = 0.0;
     imageStore(rt, p, f);
 }
@@ -279,7 +280,7 @@ void surface_pixel(uint mode, uint x, uint y) {
     ivec2 p = ivec2(x * s, y * s);
 
     if (mode == 0u) {
-        vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
+        vec4 f = nv_unorm8(vec4(load_color(addr, fmt, bpp)));
         if (surface_drawn_flag(fmt)) f.a = 0.0;          // not drawn yet
         for (uint j = 0u; j < s; j++)
             for (uint i = 0u; i < s; i++)

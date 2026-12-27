@@ -14,6 +14,7 @@ namespace glsl {
 struct SurfaceWord {
     uint expand5(uint v) { return (v << 3) | (v >> 2); }   // (nv2a_common.glsl)
     uint expand6(uint v) { return (v << 2) | (v >> 4); }
+#include "gpu/shaders/nv2a_convert.glsl"
 #include "gpu/shaders/nv2a_surface_a7.glsl"
 #include "gpu/shaders/nv2a_surface_word.glsl"
 };

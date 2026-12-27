@@ -12,6 +12,7 @@
 namespace systems::inline microsoft::xbox {
 namespace glsl {
 struct SurfaceA7 {
+#include "gpu/shaders/nv2a_convert.glsl"
 #include "gpu/shaders/nv2a_surface_a7.glsl"
 };
 } // namespace glsl
