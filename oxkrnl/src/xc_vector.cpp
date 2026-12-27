@@ -89,6 +89,17 @@ extern "C" VOID XBOXAPI XcRC4Crypt(PUCHAR key_state, ULONG length, PUCHAR data) 
 XK_EXPORT(XcRC4Crypt);
 extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
                                const UCHAR* data2, ULONG length2, UCHAR* digest) {
+    // A key over 64 bytes (XcDefaultHMAC uses its first 64): to the debug
+    // log, once per title (the title ID from the image header's certificate).
+    static ULONG logged_title = ~0u;
+    if (key_length > 64) {
+        const ULONG title = *(const ULONG*)(*(const ULONG*)0x10118 + 8);
+        if (title != logged_title) {
+            logged_title = title;
+            xk_printf("[xc] XcHMAC: key of %u bytes (first 64 used), title %08x, caller %08x\n", key_length, title,
+                      (ULONG)__builtin_return_address(0));
+        }
+    }
     g_vector.HMAC(key, key_length, data1, length1, data2, length2, digest);
 }
 XK_EXPORT(XcHMAC);

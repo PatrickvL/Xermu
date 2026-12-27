@@ -442,6 +442,27 @@ static void test_unicode_case() {
     CHECK(k.call(ORD_RtlUpcaseUnicodeChar, {0x10D0}) == 0x10D0);
 }
 
+// XcHMAC with RFC 2202's 80-byte keys (cases 6 and 7): the retail kernel
+// uses the key's first 64 bytes instead of hashing it.
+static void test_hmac_long_key() {
+    printf("=== XcHMAC, key over 64 bytes ===\n");
+    auto kp = std::make_unique<Kernel>();
+    Kernel& k = *kp;
+    const uint32_t key = SCRATCH, data = SCRATCH + 0x100, digest = SCRATCH + 0x200;
+    memset(k.ram.data() + key, 0xAA, 80);
+    const struct { const char* data; uint8_t want[20]; } cases[] = {
+        {"Test Using Larger Than Block-Size Key - Hash Key First",
+         {0x07, 0x0a, 0x98, 0x99, 0x2c, 0x4c, 0x1a, 0x83, 0x47, 0x4c, 0xb7, 0x80, 0xfc, 0x56, 0x46, 0x08, 0xdf, 0x3c, 0xf5, 0x03}},
+        {"Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data",
+         {0xa6, 0xae, 0xd3, 0xe7, 0x39, 0x96, 0xc8, 0xbe, 0x5f, 0xc7, 0xba, 0x12, 0x60, 0xfd, 0x81, 0x17, 0x26, 0x63, 0xec, 0x65}},
+    };
+    for (const auto& c : cases) {
+        k.wrs(data, c.data);
+        k.call(ORD_XcHMAC, {key, 80, data, (uint32_t)strlen(c.data), 0, 0, digest});
+        CHECK(k.pops == 7 && memcmp(k.ram.data() + digest, c.want, 20) == 0);
+    }
+}
+
 // HalReadWritePCISpace (46): slot = device | function << 5, any offset and
 // length, through the PCI ports like on a console.
 static void test_pci_space() {
@@ -474,6 +495,7 @@ int main() {
     test_pci_space();
     test_dos_errors();
     test_unicode_case();
+    test_hmac_long_key();
     test_table();
     test_strings();
     test_integers();

@@ -781,6 +781,7 @@ struct XbeHeap {
     uint32_t contiguous_limit;
     uint32_t title_ram_limit;
     uint32_t next_handle; // fake handle counter
+    uint32_t hmac_long_key_title = ~0u;   // the title XcHMAC last logged a key over 64 bytes for
 
     // GPU instance memory (set by MmClaimGpuInstanceMemory)
     uint32_t gpu_instance_base = 0;
@@ -7973,6 +7974,24 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t d2_ptr    = stack_arg(exec, 4);
         uint32_t d2_len    = stack_arg(exec, 5);
         uint32_t dig_ptr   = stack_arg(exec, 6);
+        // A key over 64 bytes counts with its first 64 (Complex 4627; RFC
+        // 2104 hashes it instead).  Logged at info, once per title.
+        if (key_len > 64) {
+            GuestMem mem = guest_mem(exec);
+            const uint32_t cert = mem.rd32(0x10118), title = mem.rd32(cert + 8);
+            if (heap->hmac_long_key_title != title) {
+                heap->hmac_long_key_title = title;
+                char name[41];
+                for (uint32_t i = 0; i < 40; ++i) {
+                    const uint16_t c = mem.rd16(cert + 0xC + 2 * i);
+                    name[i] = c && c < 0x80 ? (char)c : (c ? '?' : 0);
+                }
+                name[40] = 0;
+                xlog::print(xlog::Level::info, "[hle] XcHMAC: key of %u bytes (first 64 used), title %08X '%s', caller 0x%08X\n",
+                            key_len, title, name, mem.rd32(exec.ctx.gp[GP_ESP]));
+            }
+            key_len = 64;
+        }
 
         // Copies: the buffers may run across scattered pages.
         auto copy = [&](uint32_t va, uint32_t n, std::vector<uint8_t>& v) {
