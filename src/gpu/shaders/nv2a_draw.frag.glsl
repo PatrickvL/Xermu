@@ -1273,6 +1273,11 @@ vec4 blend_factor(uint f, vec4 s, vec4 d, vec4 k) {
     }
 }
 
+// Whether factor f is one of the four of SET_BLEND_COLOR (blend_factor()'s k).
+bool blend_reads_constant(uint f) {
+    return f >= NV097_SET_BLEND_FUNC_SFACTOR_V_CONSTANT_COLOR && f <= NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_CONSTANT_ALPHA;
+}
+
 // Factor f for source s, given its value f0 for a source of the same alpha:
 // only the source colour factors differ.
 vec4 blend_factor_of(uint f, vec4 f0, vec4 s) {
@@ -1534,7 +1539,9 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             uvec4 d12 = rk(RK_BLEND) ? ds4(DS_BLEND_ENABLE) : uvec4(0u);
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
-                vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
+                // (SET_BLEND_COLOR: read where a factor names it.)
+                vec4 k = vec4(0.0);
+                if (blend_reads_constant(d12.y) || blend_reads_constant(d12.z)) k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 // (A keyed draw's RK_DITHER16 says which blend it takes.)
                 if (g_rk != 0u ? (g_rk & RK_DITHER16) != 0u : dither && sfmt <= 3u) {
                     src = blend_keeps_dst(d12) ? dst_dithered_kept(dst, sfmt) : blend_dithered(d12, color, dst, k, sfmt, sp);
