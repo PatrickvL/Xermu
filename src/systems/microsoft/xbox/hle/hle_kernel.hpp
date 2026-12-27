@@ -15,6 +15,7 @@
 #include "../../../../../oxkrnl/include/xboxkrnl/status_dos.hpp"
 #include "../../../../../oxkrnl/include/xboxkrnl/av_mode.hpp"
 #include "../../../../../oxkrnl/include/xboxkrnl/hardware_info.hpp"
+#include "../../../../../oxkrnl/include/xboxkrnl/unicode_case.hpp"
 #include "systems/microsoft/xbox/nvnet.hpp"
 #include "systems/microsoft/xbox/smbus.hpp"
 #include "systems/microsoft/xbox/chips.hpp"

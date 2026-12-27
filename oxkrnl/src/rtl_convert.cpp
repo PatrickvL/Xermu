@@ -8,34 +8,37 @@
 // formatted-print exports.
 //
 // The Xbox's ANSI code page is Latin-1: a character widens to the WCHAR of
-// the same value, and a WCHAR above 0xFF narrows to '?'.  Case mapping
-// covers ASCII and Latin-1 (U+00E0-U+00FE less U+00F7; U+00FF upcases to
-// U+0178, which narrows to '?').  The tables of RtlUpperChar/RtlLowerChar
-// for all 256 inputs, as the Xbox kernel test suite recorded them on an
-// NTSC console, agree with these rules.  The rest follows NT's documented
+// the same value, and a WCHAR above 0xFF narrows to '?'.  Unicode case
+// mapping follows the retail kernel's table (include/xboxkrnl/unicode_case.hpp;
+// U+00FF upcases to U+0178, which narrows to '?').  The tables of
+// RtlUpperChar/RtlLowerChar for all 256 inputs, as the Xbox kernel test suite
+// recorded them on an NTSC console, agree with it.  The rest follows NT's documented
 // behaviour; where the suite records a console's result, it is noted.
 
 #include "ex.h"
 #include "rtl.h"
+#include <xboxkrnl/unicode_case.hpp>
 #include <stdarg.h>
 #include <string.h>
 
 
 namespace {
 
-WCHAR upcase_w(WCHAR c) {
-    if (c >= L'a' && c <= L'z') return c - (L'a' - L'A');
-    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 0x20;
-    if (c == 0xFF) return 0x178;
-    return c;
+template <unsigned N>
+WCHAR case_map(const xboxkrnl::unicode_case::Run (&runs)[N], WCHAR c) {
+    unsigned lo = 0, hi = N;   // the first run after c
+    while (lo < hi) {
+        const unsigned mid = (lo + hi) / 2;
+        if (runs[mid].first <= c) lo = mid + 1; else hi = mid;
+    }
+    if (!lo) return c;
+    const xboxkrnl::unicode_case::Run& r = runs[lo - 1];
+    const unsigned off = c - r.first;
+    return off <= r.span && !(off & r.skip) ? (WCHAR)(c + r.delta) : c;
 }
 
-WCHAR downcase_w(WCHAR c) {
-    if (c >= L'A' && c <= L'Z') return c + (L'a' - L'A');
-    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;
-    if (c == 0x178) return 0xFF;
-    return c;
-}
+WCHAR upcase_w(WCHAR c) { return case_map(xboxkrnl::unicode_case::UPCASE, c); }
+WCHAR downcase_w(WCHAR c) { return case_map(xboxkrnl::unicode_case::DOWNCASE, c); }
 
 CHAR narrow(WCHAR c) { return c <= 0xFF ? (CHAR)c : '?'; }
 
@@ -206,6 +209,9 @@ XK_EXPORT(RtlLowerChar);
 
 WCHAR XBOXAPI RtlDowncaseUnicodeChar(WCHAR SourceCharacter) { return downcase_w(SourceCharacter); }
 XK_EXPORT(RtlDowncaseUnicodeChar);
+
+WCHAR XBOXAPI RtlUpcaseUnicodeChar(WCHAR SourceCharacter) { return upcase_w(SourceCharacter); }
+XK_EXPORT(RtlUpcaseUnicodeChar);
 
 VOID XBOXAPI RtlUpperString(PSTRING Destination, PSTRING Source) {
     const USHORT n = Source->Length < Destination->MaximumLength ? Source->Length : Destination->MaximumLength;

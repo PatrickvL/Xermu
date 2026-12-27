@@ -425,6 +425,23 @@ static void test_dos_errors() {
     CHECK(k.call(301, {0xC0001234u}) == 317);   // unknown
 }
 
+// RtlUpcaseUnicodeChar / RtlDowncaseUnicodeChar over all 65536 code points:
+// FNV-1a of the upcase then downcase result of each, little-endian, against
+// the hash of the kernel test suite's tables (which pass on Complex 4627).
+static void test_unicode_case() {
+    printf("=== Unicode case ===\n");
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t c = 0; c <= 0xFFFF; ++c)
+        for (const uint16_t v : {hle_upcase_wchar((uint16_t)c), hle_downcase_wchar((uint16_t)c)})
+            for (const uint8_t b : {(uint8_t)v, (uint8_t)(v >> 8)}) h = (h ^ b) * 0x01000193u;
+    CHECK(h == 0xF0B57200u);
+    auto kp = std::make_unique<Kernel>();
+    Kernel& k = *kp;
+    CHECK(k.call(ORD_RtlUpcaseUnicodeChar, {0x0101}) == 0x0100 && k.pops == 1);
+    CHECK(k.call(275, {0x10A0}) == 0x10D0 && k.pops == 1);   // Georgian, one way
+    CHECK(k.call(ORD_RtlUpcaseUnicodeChar, {0x10D0}) == 0x10D0);
+}
+
 // HalReadWritePCISpace (46): slot = device | function << 5, any offset and
 // length, through the PCI ports like on a console.
 static void test_pci_space() {
@@ -456,6 +473,7 @@ static void test_pci_space() {
 int main() {
     test_pci_space();
     test_dos_errors();
+    test_unicode_case();
     test_table();
     test_strings();
     test_integers();

@@ -20,8 +20,8 @@
  */
 
 // Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b): RtlFreeAnsiString
-// from src/rtl/strings.cpp, RtlUnicodeStringToAnsiString and RtlUpcaseUnicodeChar
-// from src/rtl/string_conversion.cpp; RtlAnsiStringToUnicodeString from nboxkrnl
+// from src/rtl/strings.cpp, RtlUnicodeStringToAnsiString from
+// src/rtl/string_conversion.cpp; RtlAnsiStringToUnicodeString from nboxkrnl
 // upstream src/rtl/string_conversion.cpp @ b624049; see oxkrnl/NOTICE.
 
 #include "ex.h"
@@ -131,23 +131,5 @@ NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString
 	return STATUS_SUCCESS;
 }
 XK_EXPORT(RtlAnsiStringToUnicodeString);
-
-WCHAR XBOXAPI RtlUpcaseUnicodeChar
-(
-	WCHAR SourceCharacter
-)
-{
-	if (SourceCharacter >= L'a' && SourceCharacter <= L'z') {
-		return SourceCharacter - (L'a' - L'A');
-	}
-	if (SourceCharacter >= 0xE0 && SourceCharacter <= 0xFE && SourceCharacter != 0xF7) {
-		return SourceCharacter - 0x20;   // Latin-1
-	}
-	if (SourceCharacter == 0xFF) {
-		return 0x178;
-	}
-	return SourceCharacter;
-}
-XK_EXPORT(RtlUpcaseUnicodeChar);
 
 }  // extern "C"

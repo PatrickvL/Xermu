@@ -26,18 +26,22 @@ inline uint8_t hle_lower_char(uint8_t c) {
     if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c ^ 0x20;
     return c;
 }
-inline uint16_t hle_upcase_wchar(uint16_t c) {
-    if (c >= 'a' && c <= 'z') return c - 0x20;
-    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 0x20;
-    if (c == 0xFF) return 0x178;
-    return c;
+// RtlUpcaseUnicodeChar/RtlDowncaseUnicodeChar: binary search of the shared
+// case runs (oxkrnl/include/xboxkrnl/unicode_case.hpp).
+template <size_t N>
+inline uint16_t hle_case_map(const xboxkrnl::unicode_case::Run (&runs)[N], uint16_t c) {
+    size_t lo = 0, hi = N;   // the first run after c
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (runs[mid].first <= c) lo = mid + 1; else hi = mid;
+    }
+    if (!lo) return c;
+    const auto& r = runs[lo - 1];
+    const unsigned off = c - r.first;
+    return off <= r.span && !(off & r.skip) ? (uint16_t)(c + r.delta) : c;
 }
-inline uint16_t hle_downcase_wchar(uint16_t c) {
-    if (c >= 'A' && c <= 'Z') return c + 0x20;
-    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 0x20;
-    if (c == 0x178) return 0xFF;
-    return c;
-}
+inline uint16_t hle_upcase_wchar(uint16_t c) { return hle_case_map(xboxkrnl::unicode_case::UPCASE, c); }
+inline uint16_t hle_downcase_wchar(uint16_t c) { return hle_case_map(xboxkrnl::unicode_case::DOWNCASE, c); }
 
 // ---- Multi-precision modular exponentiation (XcModExp) ---------------------
 // Little-endian 32-bit limbs.  Shift-and-add modular multiplication: slow
