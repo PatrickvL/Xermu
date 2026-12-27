@@ -893,10 +893,10 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (!hle_integer_digits(arg(0), arg(1), d)) return finish(X_STATUS_INVALID_PARAMETER, 3);
         const HleStr s = hle_read_str(mem, arg(2));
         const uint32_t bytes = (uint32_t)d.size() * 2;
+        hle_set_str_len(mem, arg(2), (uint16_t)bytes);   // also on overflow (retail 4627)
         if (bytes >= s.max) return finish(X_STATUS_BUFFER_OVERFLOW, 3);
         for (uint32_t i = 0; i < d.size(); ++i) hle_wrw(mem, s.buf + 2 * i, (uint8_t)d[i]);
         hle_wrw(mem, s.buf + bytes, 0);
-        hle_set_str_len(mem, arg(2), (uint16_t)bytes);
         return finish(0, 3);
     }
     case 285: { // VOID RtlFillMemoryUlong(PVOID Destination, SIZE_T Length, ULONG Pattern)

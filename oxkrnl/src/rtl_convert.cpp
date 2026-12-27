@@ -270,10 +270,10 @@ NTSTATUS XBOXAPI RtlIntegerToUnicodeString(ULONG Value, ULONG Base, PUNICODE_STR
     if (Base != 2 && Base != 8 && Base != 10 && Base != 16) return STATUS_INVALID_PARAMETER;
     CHAR digits[33];
     const ULONG n = to_digits(Value, Base, digits);
+    String->Length = (USHORT)(n * sizeof(WCHAR));   // also on overflow (retail 4627)
     if ((n + 1) * sizeof(WCHAR) > String->MaximumLength) return STATUS_BUFFER_OVERFLOW;
     for (ULONG i = 0; i < n; ++i) String->Buffer[i] = (WCHAR)(UCHAR)digits[i];
     String->Buffer[n] = 0;
-    String->Length = (USHORT)(n * sizeof(WCHAR));
     return STATUS_SUCCESS;
 }
 XK_EXPORT(RtlIntegerToUnicodeString);
