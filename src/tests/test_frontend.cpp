@@ -1767,6 +1767,12 @@ static void test_library_columns() {
     CHECK(region_text(5) == "NTSC-U/PAL" && region_text(7) == "All" && region_text(0x80000007u) == "All" && region_text(0) == "-");
     CHECK(community_id(0x4D530004u) == "MS-004" && community_id(0x45410013u) == "EA-019" && community_id(0) == "-");
     CHECK(community_id(0xFFFF100Du) == "FFFF100D");
+    // Publisher codes: first, last and inner entries found (so the table is
+    // sorted where the search looks); unknown and non-letter codes not.
+    CHECK(publisher_name(0x4D530004u) == "Microsoft" && publisher_name(0x45410013u) == "Electronic Arts");
+    CHECK(publisher_name(0x41430001u) == "Acclaim Entertainment" && publisher_name(0x5A440001u) == "Zushi Games");
+    CHECK(publisher_name(0x544Bu << 16) == "Takuyo" && publisher_name(0x5444FFFFu) == "3DO");
+    CHECK(publisher_name(0x58440001u).empty() && publisher_name(0xFFFF100Du).empty() && publisher_name(0).empty());
     CHECK(play_time_text(0).empty() && play_time_text(30) == "< 1 min" && play_time_text(45 * 60) == "45 min");
     CHECK(play_time_text(2 * 3600 + 5 * 60 + 9) == "2 h 05 min");
     CHECK(size_text(0) == "-" && size_text(512ull << 20) == "512 MB" && size_text(4617089843ull) == "4.3 GB");

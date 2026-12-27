@@ -511,12 +511,14 @@ void title_tooltip(UiState& ui, const TitleEntry& e) {
     ImGui::PushTextWrapPos(px(480));
     title_icon(ui, e, px(float(TitleIcons::kSize)));
     ImGui::Text(e.available ? "%s" : "Not found: %s", e.path.c_str());
-    if (in) {
+    const std::string_view pub = publisher_name(e.title_id);
+    if (in || !pub.empty()) {
         std::string facts = community_id(e.title_id);
-        if (!in->region.empty()) facts += ", " + in->region;
-        if (!in->released.empty()) facts += ", released " + in->released;
+        if (!pub.empty()) facts += " (" + std::string(pub) + ")";
+        if (in && !in->region.empty()) facts += ", " + in->region;
+        if (in && !in->released.empty()) facts += ", released " + in->released;
         ImGui::TextUnformatted(facts.c_str());
-        if (!in->editions.empty()) ImGui::TextColored(kDim, "Editions: %s", in->editions.c_str());
+        if (in && !in->editions.empty()) ImGui::TextColored(kDim, "Editions: %s", in->editions.c_str());
     }
     ImGui::PopTextWrapPos();
     ImGui::EndTooltip();

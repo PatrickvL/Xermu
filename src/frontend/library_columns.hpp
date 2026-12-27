@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <ctime>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -74,6 +75,43 @@ inline std::string community_id(uint32_t tid) {
     if (ok(a) && ok(b)) snprintf(out, sizeof out, "%c%c-%03u", a, b, unsigned(tid & 0xFFFF));
     else snprintf(out, sizeof out, "%08X", unsigned(tid));
     return out;
+}
+
+// The publisher a title ID's code names ("MS" -> "Microsoft"); empty when
+// not known.  Written from the publisher codes on XboxDevWiki's Xbe page
+// (xboxdevwiki.net/Xbe, "Title ID"); codes it marks "citation needed" or
+// as guesses are left out.  Sorted by code.
+inline std::string_view publisher_name(uint32_t tid) {
+    struct Pub { char code[3]; const char* name; };
+    static constexpr Pub kPubs[] = {
+        {"AC", "Acclaim Entertainment"}, {"AH", "ARUSH Entertainment"}, {"AP", "Aquaplus"}, {"AQ", "Aqua System"},
+        {"AS", "ASK"}, {"AT", "Atlus"}, {"AV", "Activision"}, {"AY", "Aspyr Media"}, {"BA", "Bandai"},
+        {"BL", "Black Box"}, {"BM", "BAM! Entertainment"}, {"BR", "Broccoli"}, {"BS", "Bethesda Softworks"},
+        {"BU", "Bunkasha"}, {"BV", "Buena Vista Games"}, {"BW", "BBC Multimedia"}, {"BZ", "Blizzard"},
+        {"CC", "Capcom"}, {"CM", "Codemasters"}, {"CT", "CTO"}, {"CV", "Crave Entertainment"},
+        {"DC", "DreamCatcher Interactive"}, {"DX", "Davilex"}, {"EA", "Electronic Arts"}, {"EC", "Encore"},
+        {"EL", "Enlight Software"}, {"EM", "Empire Interactive"}, {"ES", "Eidos Interactive"},
+        {"FI", "Fox Interactive"}, {"FS", "From Software"}, {"GE", "Genki"}, {"GV", "Groove Games"},
+        {"HE", "Tru Blu Entertainment"}, {"HP", "Hip Games"}, {"HU", "Hudson Soft"}, {"HW", "Highwaystar"},
+        {"IA", "Mad Catz Interactive"}, {"IF", "Idea Factory"}, {"IG", "Infogrames"}, {"IL", "Interlex"},
+        {"IM", "Imagine Media"}, {"IO", "Ignition Entertainment"}, {"IP", "Interplay Entertainment"},
+        {"JA", "Jaleco"}, {"JW", "JoWooD"}, {"KK", "KiKi"}, {"KN", "Konami"}, {"KO", "Koei"},
+        {"KT", "Konami Tokyo"}, {"LA", "LucasArts"}, {"LS", "Black Bean Games"}, {"MD", "Metro3D"},
+        {"ME", "Medix"}, {"MI", "Micro\xc3\xaf" "ds"}, {"MJ", "Majesco Entertainment"}, {"MM", "Myelin Media"},
+        {"MS", "Microsoft"}, {"MW", "Midway Games"}, {"NK", "NewKidCo"}, {"NL", "NovaLogic"}, {"NM", "Namco"},
+        {"OX", "Oxygen Interactive"}, {"PC", "Playlogic Entertainment"}, {"PL", "Phantagram"}, {"RA", "Rage"},
+        {"SA", "Sammy"}, {"SC", "SCi Games"}, {"SE", "Sega"}, {"SN", "SNK"}, {"SS", "Simon & Schuster"},
+        {"SU", "Success"}, {"SW", "Swing! Deutschland"}, {"TA", "Takara"}, {"TC", "Tecmo"}, {"TD", "3DO"},
+        {"TK", "Takuyo"}, {"TM", "TDK Mediactive"}, {"TQ", "THQ"}, {"TS", "Titus Interactive"},
+        {"TT", "Take-Two Interactive"}, {"US", "Ubisoft"}, {"VC", "Victor Interactive Software"},
+        {"VU", "Vivendi Universal Games"}, {"WE", "Wanadoo Edition"}, {"XI", "XPEC Entertainment, Idea Factory"},
+        {"XP", "XPEC Entertainment"}, {"XR", "Panorama"}, {"YB", "YBM Sisa"}, {"ZD", "Zushi Games"},
+    };
+    const char a = char(tid >> 24), b = char(tid >> 16);
+    const Pub* p = std::lower_bound(std::begin(kPubs), std::end(kPubs), 0, [&](const Pub& e, int) {
+        return e.code[0] < a || (e.code[0] == a && e.code[1] < b);
+    });
+    return p != std::end(kPubs) && p->code[0] == a && p->code[1] == b ? p->name : std::string_view();
 }
 
 // The local calendar day of a time (days since 1970-01-01).
