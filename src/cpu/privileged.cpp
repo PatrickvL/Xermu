@@ -459,6 +459,7 @@ void Executor::handle_privileged() {
             break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     val = ctx.mtrr_def_type; break;
+        case MSR_PAT:               val = ctx.pat; break;
         case MSR_MTRRCAP:           val = 0x0000000000000508ULL; break; // 8 VR, FIX, WC
         case MSR_MTRR_FIX64K:       val = ctx.mtrr_fix64k; break;
         case MSR_MTRR_FIX16K_80000: val = ctx.mtrr_fix16k[0]; break;
@@ -494,6 +495,7 @@ void Executor::handle_privileged() {
         case MSR_PERFEVTSEL0: case MSR_PERFEVTSEL1: ctx.perfevtsel[msr - MSR_PERFEVTSEL0] = (uint32_t)val; break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     ctx.mtrr_def_type = val; break;
+        case MSR_PAT:               ctx.pat = val; break;
         case MSR_MTRR_FIX64K:       ctx.mtrr_fix64k = val; break;
         case MSR_MTRR_FIX16K_80000: ctx.mtrr_fix16k[0] = val; break;
         case MSR_MTRR_FIX16K_A0000: ctx.mtrr_fix16k[1] = val; break;

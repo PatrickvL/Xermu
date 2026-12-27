@@ -309,6 +309,28 @@ void test_unknown_msr_gp(MemoryMode mode) {
     }
 }
 
+// IA32_PAT (0x277), which CPUID leaf 1 reports: reads its power-up value, keeps
+// what WRMSR writes (the retail BIOS writes it before it sets up an IDT).
+void test_pat_msr(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0xB9, 0x77, 0x02, 0x00, 0x00,               // mov ecx, 0x277
+        0x0F, 0x32,                                 // rdmsr
+        0x89, 0xC6, 0x89, 0xD7,                     // mov esi, eax ; mov edi, edx
+        0xB8, 0x06, 0x01, 0x07, 0x00,               // mov eax, 0x00070106
+        0xBA, 0x06, 0x01, 0x07, 0x00,               // mov edx, 0x00070106
+        0x0F, 0x30,                                 // wrmsr
+        0x31, 0xC0, 0x31, 0xD2,                     // xor eax, eax ; xor edx, edx
+        0x0F, 0x32,                                 // rdmsr
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    e->run(CODE, 100);
+    check(e->ctx.gp[GP_ESI] == 0x00070406 && e->ctx.gp[GP_EDI] == 0x00070406, "PAT reads its power-up value");
+    check(e->ctx.gp[GP_EAX] == 0x00070106 && e->ctx.gp[GP_EDX] == 0x00070106, "PAT keeps what WRMSR wrote");
+    e->destroy();
+}
+
 struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
 
 void test_isa_filter() {
@@ -427,6 +449,7 @@ int main() {
         test_maskmovq(mode);
         test_perf_msrs(mode);
         test_unknown_msr_gp(mode);
+        test_pat_msr(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

@@ -109,6 +109,7 @@ inline constexpr uint32_t MSR_MTRR_FIX4K_BASE  = 0x268;
 inline constexpr uint32_t MSR_MTRR_FIX4K_END   = 0x26F;
 inline constexpr uint32_t MSR_MTRRCAP          = 0xFE;    // IA32_MTRRCAP (SDM Vol. 4)
 inline constexpr uint32_t MSR_MTRR_DEF_TYPE    = 0x2FF;   // IA32_MTRR_DEF_TYPE
+inline constexpr uint32_t MSR_PAT              = 0x277;   // IA32_PAT (CPUID.1:EDX bit 16)
 
 // The P6 family MSRs not modelled above (SDM Vol. 4, table "MSRs in the P6
 // Family Processors"): they read 0 and ignore writes.  Every other address the
@@ -374,6 +375,8 @@ struct alignas(16) GuestContext {
     // arm it with; null when none since the run loop last looked.
     uint8_t*  ic_site          = nullptr;
     uint32_t  ic_eip           = 0;
+
+    uint64_t  pat              = 0x0007040600070406ULL; // MSR_PAT (power-up value, SDM Vol. 3 "PAT")
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);
