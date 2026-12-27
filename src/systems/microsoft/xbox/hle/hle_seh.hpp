@@ -165,27 +165,28 @@ inline void seh_capture(Executor& exec, uint32_t ctx, uint32_t eip, uint32_t esp
 
 // VOID RtlCaptureContext(PCONTEXT), from its stub that pushed the caller's
 // EAX ([ESP]; the return address and the argument above it): the caller's
-// integer and control registers as they are after the call returns (EIP the
-// return address, ESP above the argument).  The context flags and the
-// floating point area are left as they are, as a console does (Xbox kernel
-// test suite); CS and SS are the selectors the CPU holds.
+// integer registers, flags and selectors as they are at the call, and EBP,
+// EIP and ESP from the caller's EBP frame (EBP = [EBP], EIP = [EBP + 4],
+// ESP = EBP + 8), as the retail kernel returns them (kernel test suite).
+// The context flags and the floating point area are left as they are.
 inline void rtl_capture_context(Executor& exec) {
     using namespace seh;
     GuestMem mem = guest_mem(exec);
     const uint32_t esp = exec.ctx.gp[GP_ESP];
     const uint32_t eax = mem.rd32(esp), ret = mem.rd32(esp + 4), ctx = mem.rd32(esp + 8);
     if (mem.ok(ctx, CTX_SIZE)) {
+        const uint32_t fp = exec.ctx.gp[GP_EBP];
         mem.wr32(ctx + CTX_EDI, exec.ctx.gp[GP_EDI]);
         mem.wr32(ctx + CTX_ESI, exec.ctx.gp[GP_ESI]);
         mem.wr32(ctx + CTX_EBX, exec.ctx.gp[GP_EBX]);
         mem.wr32(ctx + CTX_EDX, exec.ctx.gp[GP_EDX]);
         mem.wr32(ctx + CTX_ECX, exec.ctx.gp[GP_ECX]);
         mem.wr32(ctx + CTX_EAX, eax);
-        mem.wr32(ctx + CTX_EBP, exec.ctx.gp[GP_EBP]);
-        mem.wr32(ctx + CTX_EIP, ret);
+        mem.wr32(ctx + CTX_EBP, mem.rd32(fp));
+        mem.wr32(ctx + CTX_EIP, mem.rd32(fp + 4));
         mem.wr32(ctx + CTX_CS, exec.ctx.cs_sel);
         mem.wr32(ctx + CTX_EFLAGS, exec.ctx.eflags);
-        mem.wr32(ctx + CTX_ESP, esp + 12);
+        mem.wr32(ctx + CTX_ESP, fp + 8);
         mem.wr32(ctx + CTX_SS, exec.ctx.ss_sel);
     }
     exec.ctx.gp[GP_EAX] = eax;

@@ -14,6 +14,8 @@
 ;      STATUS_NONCONTINUABLE_EXCEPTION, chained to the first.
 ;   5. An exception raised inside a handler is a nested exception: the
 ;      handler's frame sees it again with EXCEPTION_NESTED_CALL.
+;   6. RtlCaptureContext keeps the caller's EAX and takes EBP, EIP and ESP
+;      from the caller's EBP frame: [EBP], [EBP + 4] and EBP + 8.
 ;
 ; Handlers: EXCEPTION_DISPOSITION __cdecl (EXCEPTION_RECORD*, Establisher,
 ; CONTEXT*, DispatcherContext*).  The Xbox CONTEXT keeps Ebx at 0x210, Eax
@@ -28,10 +30,13 @@ ORG 0x1000
 %define HLE_STUB(ord) (HLE_BASE + (ord) * 8)
 %define RtlRaiseException HLE_STUB(302)
 %define RtlUnwind         HLE_STUB(312)
+%define RtlCaptureContext HLE_STUB(265)
 
 %define CTX_EBX 0x210
 %define CTX_EAX 0x21C
+%define CTX_EBP 0x220
 %define CTX_EIP 0x224
+%define CTX_ESP 0x230
 
     mov dword [fs:0], 0xFFFFFFFF          ; empty chain
     mov [saved_ebp], ebp
@@ -123,6 +128,32 @@ catch4:
     add esp, 4
     mov eax, [fs:0]
     ASSERT_EQ eax, 0xFFFFFFFF
+
+; === 6. RtlCaptureContext ===
+    push ebp
+    push 0x5A5A0000                       ; a caller's frame: return address,
+    push 0x00C0FFEE                       ; then its saved EBP
+    mov ebp, esp
+    push capture_ctx
+    mov eax, 0x336699CC
+    call RtlCaptureContext
+    ASSERT_EQ eax, 0x336699CC             ; EAX kept
+    cmp esp, ebp                          ; the argument popped
+    je .popped
+    mov eax, 601
+    hlt
+.popped:
+    lea edx, [ebp + 8]
+    add esp, 8
+    pop ebp
+    ASSERT_EQ_MEM capture_ctx + CTX_EAX, 0x336699CC
+    ASSERT_EQ_MEM capture_ctx + CTX_EBP, 0x00C0FFEE
+    ASSERT_EQ_MEM capture_ctx + CTX_EIP, 0x5A5A0000
+    cmp [capture_ctx + CTX_ESP], edx
+    je .esp_ok
+    mov eax, 600
+    hlt
+.esp_ok:
 
     xor eax, eax                          ; PASS
     hlt
@@ -254,3 +285,4 @@ record4: dd 0xAAAA0001, 0, 0, 0, 0
          times 15 dd 0
 record5: dd 0xAAAA0002, 0, 0, 0, 0
          times 15 dd 0
+capture_ctx: times 0x2D0 db 0
