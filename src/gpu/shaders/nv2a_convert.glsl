@@ -28,6 +28,19 @@ float nv_u8(uint v) {
     return uintBitsToFloat(v == 0u ? 0u : (uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
 }
 
+// A byte n (also a sum or difference of bytes, -510..510) as the float the
+// draw shaders compute with: n times fl(1/255) (0x3B808081), the same bits
+// on every device (a product of two floats is rounded to nearest).  It is
+// one ulp from nv_u8()'s exact n / 255 for 126 of the 256 bytes.  The draw
+// shaders were fitted to nxdk_pgraph_tests on a device whose n / 255.0
+// gives these bits (Intel TGL, Mesa 22.3: all 256 bytes, plain and
+// precise); with nv_u8() for the combiner constants instead, Combiner
+// SpecularR0Sum went from 0 to 368 pixels off its golden image and
+// CombinerOps from 5589 to 8585.
+float nv_unorm8(float n) { return n * 0.0039215688593685627f; }
+vec3 nv_unorm8(vec3 n) { return n * 0.0039215688593685627f; }
+vec4 nv_unorm8(vec4 n) { return n * 0.0039215688593685627f; }
+
 // A PASS_THROUGH texture coordinate in [0, 1] becomes an 8-bit channel as
 // floor(255 x + 63/1024), not round(255 x): 0.25 stores 3F, 0.75 BF (probe
 // px_c4, px_r15; HARDWARE_NOTES "PASS_THROUGH outputs floor(255 x +

@@ -134,15 +134,15 @@ layout(constant_id = 9) const uint SC_MASK = 0u;
 // textured, not written) and those past all tests (EXT_COST_PASSED).
 layout(constant_id = 15) const bool OPT_COST = false;
 
-// A8R8G8B8 → (r, g, b, a).
-vec4 unpack_color(uint c) {
-    return vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24) / 255.0;
-}
-
 #include "nv2a_texel.glsl"
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
 #include "nv2a_dither.glsl"
+
+// A8R8G8B8 → (r, g, b, a).
+vec4 unpack_color(uint c) {
+    return nv_unorm8(vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24));
+}
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
@@ -392,7 +392,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
                          (bytes_sum ? tb : uvec4(round(t * 255.0)));
         else r += w * t;
     }
-    return isum ? vec4(sum) : seq ? r / 255.0 : r;
+    return isum ? vec4(sum) : seq ? nv_unorm8(r) : r;
 }
 
 #ifdef NV2A_HOST_IMAGES
@@ -492,7 +492,7 @@ uint cube_face(vec3 r, out vec2 st) {
 // The filtered 16-bit values of a wide16 texture back to its byte channels,
 // each read with its own sign flag (Fmt_Y16, Fmt_R16B16).
 float wide16_byte(uint x, uint flag) {
-    return (g_tex.signed_mask & flag) != 0u ? signed8(float(x) / 255.0) : float(x) / 255.0;
+    return (g_tex.signed_mask & flag) != 0u ? signed8(nv_unorm8(float(x))) : nv_unorm8(float(x));
 }
 vec4 wide16_bytes(vec4 r) {
     // Rounded to the nearest integer (Texture_filter Filter_Y16: 00FF|0100
@@ -589,7 +589,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // the border bytes reading as above once wide16_bytes() splits them.
         uvec4 b = uvec4(round(unpack_color(border) * 255.0));
         uvec4 flip = uvec4(notEqual(uvec4(g_tex.signed_mask) & uvec4(2u, 4u, 8u, 1u), uvec4(0u))) * 0x80u;
-        g_tex.border_color = wide16_values(vec4(b ^ flip) / 255.0);
+        g_tex.border_color = wide16_values(nv_unorm8(vec4(b ^ flip)));
     }
 
     vec3 uvw;
@@ -813,11 +813,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         uint sm = g_tex.signed_mask;
         bvec4 sg = bvec4((sm & 2u) != 0u, (sm & 4u) != 0u, (sm & 8u) != 0u, (sm & 1u) != 0u);
         // (The integer filter's sums: one level's S, or two levels' blended.)
-        if (g_tex_isum) r = floor(r / 65536.0 + 0.5) / 255.0;
+        if (g_tex_isum) r = nv_unorm8(floor(r / 65536.0 + 0.5));
         // The mean of several point taps (anisotropy) is rounded the same
         // way: (FF + 66) / 2 gives B3 (Texture_anisotropy Anisotropy-2).
         else if (linear || nlev == 2u || conv != 0u || ntap > 1u)
-            r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.5 + 0.5) / 127.5, sg);
+            r = mix(nv_unorm8(floor(r * 255.0 + 0.5)), floor(r * 127.5 + 0.5) / 127.5, sg);
         r = mix(r, max(r, vec4(-1.0)), sg);
     }
     return r;
@@ -885,12 +885,12 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
     // The byte mappings read the texel bytes whatever the input's sign
     // flags (Texture signed component tests DotST: the RSIGNED rows read
     // as the unsigned ones): undo the signed conversion.
-    c = mix(c, texel_byte(c) / 255.0, sg);
+    c = mix(c, nv_unorm8(texel_byte(c)), sg);
     if (m == 0u) return c.rgb;
     vec3 x = round(c.rgb * 255.0);
     if (m == 1u) return (x - 128.0) / 127.0;
     vec3 sx = mix(x, x - 256.0, greaterThanEqual(x, vec3(128.0)));
-    if (m == 2u) return (2.0 * sx + 1.0) / 255.0;
+    if (m == 2u) return nv_unorm8(2.0 * sx + 1.0);
     return sx / 127.0;
 }
 
@@ -940,8 +940,8 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             if (en) smode = mode;
             break;
         // PASS_THROUGH: the coordinate as an 8-bit colour (nv_float_to_u8).
-        case 4u: r = vec4(nv_float_to_u8(tc[t].x), nv_float_to_u8(tc[t].y), nv_float_to_u8(tc[t].z),
-                          nv_float_to_u8(tc[t].w)) / 255.0; break;
+        case 4u: r = nv_unorm8(vec4(nv_float_to_u8(tc[t].x), nv_float_to_u8(tc[t].y), nv_float_to_u8(tc[t].z),
+                                    nv_float_to_u8(tc[t].w))); break;
         case 5u: {
             // CLIP_PLANE: the fragment dies where a coordinate is < 0, or
             // with SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set,
@@ -973,7 +973,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             if (mode == 7u) {
                 float lr = src.r;
                 if (NV_TEST(ds(g_draw, DS_TEX_FILTER + in_stage), NV097_SET_TEXTURE_FILTER_RSIGNED))
-                    lr = texel_byte(vec4(lr)).x / 255.0;
+                    lr = nv_unorm8(texel_byte(vec4(lr)).x);
                 lum = lr * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
             }
             break;
@@ -986,7 +986,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             // texel A0C040 . (.1 .2 .3)).
             if (mode == 17u) {
                 uint w = floatBitsToUint(dots[t]);
-                r = vec4(float((w >> 16) & 255u), float((w >> 8) & 255u), float(w & 255u), float(w >> 24)) / 255.0;
+                r = nv_unorm8(vec4(float((w >> 16) & 255u), float((w >> 8) & 255u), float(w & 255u), float(w >> 24)));
             }
             if (mode == 9u && t >= 2u && en) {                // DOT_ST
                 scoord = vec4(dots[t - 1u], dots[t], 0.0, 1.0); smode = 1u;
@@ -1050,7 +1050,7 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
             // colour is taken as a byte first.  (A YUV luminance source,
             // Bump_env_lum BumpEnvLum_YUY2_L / _UYVY_L, reads 1 lower than
             // hardware: not modelled.)
-            if (mode == 7u) r.rgb = floor(round(r.rgb * 255.0) * lum + 34.0 / 1024.0) / 255.0;
+            if (mode == 7u) r.rgb = nv_unorm8(floor(round(r.rgb * 255.0) * lum + 34.0 / 1024.0));
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
         }
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
@@ -1101,7 +1101,7 @@ vec4 csc(vec4 c) {
         int luma = 256 * k.x;
         rgb = ivec3((luma + 359 * v + 128) >> 8, (luma - 88 * u - 183 * v + 128) >> 8, (luma + 454 * u + 128) >> 8);
     }
-    return vec4(vec3(clamp(rgb, 0, 255)) / 255.0, c.a);
+    return vec4(nv_unorm8(vec3(clamp(rgb, 0, 255))), c.a);
 }
 
 // ===================== Register combiners ==================================
@@ -1167,17 +1167,17 @@ layout(constant_id = 68) const uint SC_CW1 = 0u;
 // compiler can fold) give the same bits.  Without it a value that lands
 // on an exact half before a round() came out 1 lower in some variants
 // (the signed texture pages: t * 0.5 + 0.5 of an even t * 255).
-vec4  q9(vec4 v)  { precise vec4 x = v * 255.0; precise vec4 r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
-vec3  q9(vec3 v)  { precise vec3 x = v * 255.0; precise vec3 r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
-float q9(float v) { precise float x = v * 255.0; precise float r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
-vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = round(x) / 255.0; return r; }
+vec4  q9(vec4 v)  { precise vec4 x = v * 255.0; precise vec4 r = nv_unorm8(clamp(round(x), -255.0, 255.0)); return r; }
+vec3  q9(vec3 v)  { precise vec3 x = v * 255.0; precise vec3 r = nv_unorm8(clamp(round(x), -255.0, 255.0)); return r; }
+float q9(float v) { precise float x = v * 255.0; precise float r = nv_unorm8(clamp(round(x), -255.0, 255.0)); return r; }
+vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = nv_unorm8(round(x)); return r; }
 // The vertex colours to 8 bits: the colour truncated to 16 fraction bits,
 // then rounded half up (hardware: Emusyne hardware research, raddad772,
 // probes px_r2 / px_r2_32: flat colours (100 + k/8) / 255 and (100 + k/16)
 // / 255 store 100 up to 100.5 and 101 from 100.5625 on, 101 at 101.5, while
 // an exact half (k / 4096 ramps) rounds up).  See nv_colour8()
 // (nv2a_convert.glsl, also used by the vertex shader).
-vec4  q8c(vec4 v) { return vec4(nv_colour8(v.r), nv_colour8(v.g), nv_colour8(v.b), nv_colour8(v.a)) / 255.0; }
+vec4  q8c(vec4 v) { return nv_unorm8(vec4(nv_colour8(v.r), nv_colour8(v.g), nv_colour8(v.b), nv_colour8(v.a))); }
 
 
 // Input mappings as f(v) * scale + bias, no switch: with run-time control
@@ -1282,7 +1282,7 @@ vec4 blend_factor_of(uint f, vec4 f0, vec4 s) {
 // A colour term as an 8-bit two's complement value (0x80 .. 0xFF negative).
 vec4 signed_byte(vec4 v) {
     vec4 b = round(clamp(v, 0.0, 1.0) * 255.0);
-    return mix(b, b - 256.0, greaterThanEqual(b, vec4(128.0))) / 255.0;
+    return nv_unorm8(mix(b, b - 256.0, greaterThanEqual(b, vec4(128.0))));
 }
 vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
     switch (eq) {
@@ -1319,8 +1319,8 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 // (nv2a_dither.glsl); a blended colour by blend_dithered().
 vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     c = clamp(c, 0.0, 1.0);
-    if (fmt == 6u || fmt == 7u) return vec4(round(c.rgb * 255.0) / 255.0, nv_a7_quantize(c.a));
-    if (fmt > 3u) return round(c * 255.0) / 255.0;
+    if (fmt == 6u || fmt == 7u) return vec4(nv_unorm8(round(c.rgb * 255.0)), nv_a7_quantize(c.a));
+    if (fmt > 3u) return nv_unorm8(round(c * 255.0));
     uvec3 c8 = uvec3(round(c.rgb * 255.0));
     uint gbits = fmt == 3u ? 6u : 5u;                   // R5G6B5 / X1R5G5B5
     // (A branch, not a select: the dither is not computed where it is off.)
@@ -1328,7 +1328,7 @@ vec4 surface_quantize(vec4 c, uint fmt, uvec2 sp, bool dither) {
     if (dither)
         f = uvec3(nv_dither_field(c8.r, 5u, 0u, sp.x, sp.y), nv_dither_field(c8.g, gbits, 1u, sp.x, sp.y),
                   nv_dither_field(c8.b, 5u, 0u, sp.x, sp.y));
-    return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
+    return nv_unorm8(vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u));
 }
 
 // The source and destination operands the blender sees on an undithered
@@ -1345,7 +1345,7 @@ vec4 blend_source(vec4 c, uint fmt) {
     if (fmt > 3u) return c;
     uvec3 c8 = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
     c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
-    return vec4(vec3(c8) / 255.0, c.a);
+    return vec4(nv_unorm8(vec3(c8)), c.a);
 }
 
 // A blend on a dithered 16-bit surface: the 8-bit source with the dither
@@ -1369,14 +1369,14 @@ bool blend_keeps_dst(uvec4 d12) {
 vec4 dst_dithered_kept(vec4 dst, uint fmt) {
     vec3 fstep = vec3(8.0, fmt == 3u ? 4.0 : 8.0, 8.0);
     uvec3 f = uvec3(floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep));
-    return vec4(expand5(f.r), fmt == 3u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
+    return nv_unorm8(vec4(expand5(f.r), fmt == 3u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u));
 }
 
 vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
     vec3 fstep = vec3(8.0, fmt == 3u ? 4.0 : 8.0, 8.0);
-    vec4 s0 = vec4(round(clamp(c.rgb, 0.0, 1.0) * 255.0) / 255.0, c.a * (255.0 / 256.0));
-    vec4 dm = vec4((floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep) + 0.5) * fstep / 255.0, dst.a);
-    vec4 s1 = vec4(s0.rgb + fstep / 255.0, s0.a);
+    vec4 s0 = vec4(nv_unorm8(round(clamp(c.rgb, 0.0, 1.0) * 255.0)), c.a * (255.0 / 256.0));
+    vec4 dm = vec4(nv_unorm8((floor(round(clamp(dst.rgb, 0.0, 1.0) * 255.0) / fstep) + 0.5) * fstep), dst.a);
+    vec4 s1 = vec4(s0.rgb + nv_unorm8(fstep), s0.a);
     vec4 sf = blend_factor(d12.y, s0, dm, k), df = blend_factor(d12.z, s0, dm, k);
     vec3 lo = blend(d12.w, s0, sf, dm, df).rgb * 255.0;
     vec3 hi = blend(d12.w, s1, blend_factor_of(d12.y, sf, s1), dm, blend_factor_of(d12.z, df, s1)).rgb * 255.0;
@@ -1386,7 +1386,7 @@ vec4 blend_dithered(uvec4 d12, vec4 c, vec4 dst, vec4 k, uint fmt, uvec2 sp) {
     uvec3 f = uvec3(nv_dither_blend_field(lo.r, hi.r, 8.0, 5u, 0u, x, sp.y),
                     nv_dither_blend_field(lo.g, hi.g, fstep.g, gbits, 1u, x, sp.y),
                     nv_dither_blend_field(lo.b, hi.b, 8.0, 5u, 0u, x, sp.y));
-    return vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u) / 255.0;
+    return nv_unorm8(vec4(expand5(f.r), gbits == 6u ? expand6(f.g) : expand5(f.g), expand5(f.b), 255u));
 }
 
 // Float zeta (CONTROL0 Z_FORMAT [12]): Z16 holds an unsigned float with a
@@ -1465,8 +1465,8 @@ vec4 logic_op(vec4 s, vec4 d, uint fmt) {
     uint n = vs_read(NV097_SET_LOGIC_OP) & 15u;
     uvec4 si = uvec4(round(s * 255.0)), di = uvec4(round(clamp(d, 0.0, 1.0) * 255.0));
     uint g = fmt > 3u ? 8u : fmt == 3u ? 6u : 5u, rb = fmt > 3u ? 8u : 5u;
-    vec4 r = vec4(nv_logic_op(n, si.r, di.r, rb), nv_logic_op(n, si.g, di.g, g),
-                  nv_logic_op(n, si.b, di.b, rb), nv_logic_op(n, si.a, di.a, 8u)) / 255.0;
+    vec4 r = nv_unorm8(vec4(nv_logic_op(n, si.r, di.r, rb), nv_logic_op(n, si.g, di.g, g),
+                            nv_logic_op(n, si.b, di.b, rb), nv_logic_op(n, si.a, di.a, 8u)));
     if (fmt == 6u || fmt == 7u) r.a = nv_a7_quantize(r.a);
     return r;
 }
@@ -1780,7 +1780,7 @@ void main() {
     // vertex shader); a triangle with a vertex of weight 1 takes that
     // vertex's constant throughout.
     float fog = v_fog.y > 0.0 ? v_fog.z * 255.0 : float(fog_factor8(v_fog.x));
-    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, fog / 255.0);
+    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, nv_unorm8(fog));
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
@@ -1788,8 +1788,8 @@ void main() {
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     // The second vertex's channels of 255: one step high (v_org).
     uint org = v_org.y > 0.0 ? uint(round(v_org.x / v_org.y)) >> (back_colors ? 8u : 0u) : 0u;
-    vec4 org0 = vec4(uvec4(org, org >> 1u, org >> 2u, org >> 3u) & 1u) / 255.0;
-    vec4 org1 = vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u) / 255.0;
+    vec4 org0 = nv_unorm8(vec4(uvec4(org, org >> 1u, org >> 2u, org >> 3u) & 1u));
+    vec4 org1 = nv_unorm8(vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u));
     regs[4] = q8c((back_colors ? v_bcolor0 : v_color0) + org0);
     regs[5] = q8c((back_colors ? v_bcolor1 : v_color1) + org1);
     uint prim = g_d0[DS_PRIMITIVE];
@@ -1889,7 +1889,7 @@ void main() {
             n += abs(d + dot(g, o)) <= hw && ai >= 0.0 && ai < 1.0 ? 1.0 : 0.0;
         }
         uncovered = n == 0.0;
-        color.a *= uncovered ? 0.0 : (32.0 * n - 1.0) / 255.0;
+        color.a *= uncovered ? 0.0 : nv_unorm8(32.0 * n - 1.0);
     }
 
     // ---- Raster operations ----
@@ -1933,7 +1933,7 @@ void main() {
             uint cnt = poly_smooth_count(pc);
             // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
             // research, raddad772: probe px_r18 polygons 6-8: 1F 3F 5F .. FF).
-            color.a *= float(32u * cnt - 1u) / 255.0;
+            color.a *= nv_unorm8(float(32u * cnt - 1u));
             if (cnt == 0u) live = false;
         } else if (!ps_inside(pc * 16 + 8)) {
             live = false;   // multisample off: the pixel's centre

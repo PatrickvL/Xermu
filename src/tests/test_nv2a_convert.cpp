@@ -75,6 +75,28 @@ int main() {
         check("colour8 k/4096", c.nv_colour8(static_cast<float>(k) / 4096.0f), want);
     }
     for (int k = 0; k < 256; ++k) check("colour8 k/255", c.nv_colour8(static_cast<float>(k) / 255.0f), static_cast<float>(k));
+    // nv_unorm8: n times fl(1/255) (0x3B808081), against the double product
+    // (exact) rounded once; 126 bytes one ulp from nv_u8(); the 256 bit
+    // patterns pinned by a hash (h = 31 h + bits) and two values.
+    {
+        namespace g = systems::xbox::glsl;
+        const double k = static_cast<double>(g::uintBitsToFloat(0x3B808081u));
+        uint32_t h = 0, off = 0;
+        for (int n = -510; n <= 510; ++n) {
+            const float f = static_cast<float>(n);
+            const float want = static_cast<float>(static_cast<double>(f) * k);
+            check("unorm8", c.nv_unorm8(f), want);
+            check("unorm8 vec3", c.nv_unorm8(g::vec3(f)).y, want);
+            check("unorm8 vec4", c.nv_unorm8(g::vec4(f)).w, want);
+            if (n < 0 || n > 255) continue;
+            const uint32_t bits = g::floatBitsToUint(c.nv_unorm8(f));
+            h = h * 31u + bits;
+            off += bits != g::floatBitsToUint(c.nv_u8(static_cast<uint32_t>(n))) ? 1u : 0u;
+        }
+        const uint32_t b3 = g::floatBitsToUint(c.nv_unorm8(3.0f)), b200 = g::floatBitsToUint(c.nv_unorm8(200.0f));
+        if ((h != 0xBCDC7EC1u || off != 126u || b3 != 0x3C40C0C2u || b200 != 0x3F48C8CAu) && bad++ < 10)
+            std::printf("FAIL unorm8: hash %08X, %u off nv_u8, 3: %08X, 200: %08X\n", h, off, b3, b200);
+    }
     // nv_mul_rz: a b rounded toward zero, against the double product (exact for fp32 inputs).
     {
         uint32_t seed = 777u, wrong = 0;

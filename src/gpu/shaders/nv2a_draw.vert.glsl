@@ -342,7 +342,7 @@ vec2 quad_corner(uint k) {
 vec4 vertex_colour(vec4 c, bool program) {
     c = clamp(nan_colour(c, program), 0.0, 1.0);
     if (!program && xf_lighting()) c = max(c - 0.002 / 255.0, 0.0);
-    return program ? vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a)) / 255.0 : c;   // (see q8c, fragment shader)
+    return program ? nv_unorm8(vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a))) : c;   // (see q8c, fragment shader)
 }
 
 // The attributes polygon smoothing extrapolates: the colours as the
