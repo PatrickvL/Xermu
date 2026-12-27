@@ -141,7 +141,7 @@ struct Nv2aKickReads {
     // notes them.
     std::vector<Range> open_surfaces;
     bool draw_open = false;
-    bool other = false;   // methods of other classes (the 2D engine's RAM writes are not noted)
+    bool other = false;   // methods of other classes (the 2D engine's RAM writes are not noted), but register-only ones
     struct Tex { uint32_t fmt, off, ctl1, pal, rect; };
     std::vector<Tex> textures;
     uint64_t span_lo[16] = {}, span_hi[16] = {};
@@ -426,6 +426,13 @@ struct Nv2aStallScanner {
     }
     static bool flip_stalled(uint32_t s) { return NV_GET(s, NV_PGRAPH_SURFACE_READ_3D) == NV_GET(s, NV_PGRAPH_SURFACE_WRITE_3D); }
 
+    // A method of another class that only sets a register (no RAM access, no
+    // engine work): the pattern colour some titles use as a fence counter
+    // (Morrowind: one per kick), the reference, the notifier context.
+    static bool register_only(uint32_t cls, uint32_t method) {
+        return (cls == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0) || method == NV_SET_REFERENCE ||
+               method == NV_SET_CONTEXT_DMA_NOTIFIES;
+    }
     // Kelvin methods the walk passes without an effect of its own: none of
     // run()'s cases, no value check (nv_method_value_error), nothing
     // Nv2aKickReads::method keeps (its vertex inputs aside: they start a
@@ -588,7 +595,7 @@ struct Nv2aStallScanner {
                 data_shadow = d;
             }
             const bool kelvin = cls[subch] == 0u || cls[subch] == NV20_KELVIN_PRIMITIVE;
-            if (reads && !kelvin && method != NV_SET_OBJECT) reads->other = true;
+            if (reads && !kelvin && method != NV_SET_OBJECT && !register_only(cls[subch], method)) reads->other = true;
             if (!prefetch && !note_all && kelvin && method == NV097_FLIP_STALL && flip_stalled(surface)) {   // FLIP_STALL waits
                 stall = FLIP;
                 if (flip_fill) { prefetch = true; continue; }
@@ -640,7 +647,7 @@ struct Nv2aStallScanner {
                     if (const uint32_t ns = nv2a_merr::nv_blit_format_error(op2d, fmt2d)) trap(method, d, ns);   // a method error (nv2a_method_error.glsl)
                 }
                 if (c == NV04_CONTEXT_PATTERN && method == NV044_SET_MONOCHROME_COLOR0) { pgraph_ref = d; ref_seen |= 2u; }
-                else if (method != NV_SET_REFERENCE && method != NV_SET_CONTEXT_DMA_NOTIFIES) uncovered = true;
+                else if (!register_only(c, method)) uncovered = true;
                 continue;
             }
             if (reads && !noted) note_reads(e, method, d);
