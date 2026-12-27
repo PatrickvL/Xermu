@@ -256,9 +256,16 @@ struct alignas(16) GuestContext {
     // Indirect branch cache (generic machines): dynamic exits (RET, JMP/CALL
     // through a register or memory) jump to `indirect_exit`, which looks the
     // target up in `ibtc` and jumps straight to its trace.
-    struct IbtcEntry { uint32_t eip; uint32_t pad; const uint8_t* host; };
-    static constexpr uint32_t IBTC_SIZE = 4096;  // indexed by eip & (size-1)
-    IbtcEntry* ibtc          = nullptr;
+    // Sets of two entries, so that two targets taken in turn (a return to
+    // two callers, copies of one routine in other pages) both stay; sets by
+    // a multiplicative hash (copies sit at near offsets in their pages, which
+    // a fold of the page number into the offset still puts in one set).
+    // `victim`, in a set's first entry: the way its next fill takes.
+    struct IbtcEntry { uint32_t eip; uint32_t victim; const uint8_t* host; };
+    static constexpr uint32_t IBTC_BITS = 11, IBTC_SETS = 1u << IBTC_BITS, IBTC_WAYS = 2;
+    static constexpr uint32_t IBTC_HASH = 0x9E3779B1u;
+    static constexpr uint32_t ibtc_set(uint32_t eip) { return (eip * IBTC_HASH) >> (32 - IBTC_BITS); }
+    IbtcEntry* ibtc          = nullptr;   // IBTC_SETS * IBTC_WAYS entries, set by set
     uint8_t*   indirect_exit = nullptr;
 
     // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
@@ -379,6 +386,7 @@ struct alignas(16) GuestContext {
     uint64_t  pat              = 0x0007040600070406ULL; // MSR_PAT (power-up value, SDM Vol. 3 "PAT")
 };
 
+static_assert(GuestContext::ibtc_set(0) == 0 && GuestContext::ibtc_set(1) != 0);  // (ibtc_clear)
 static_assert(offsetof(GuestContext, gp)           ==  0);
 static_assert(offsetof(GuestContext, eip)          == 32);
 static_assert(offsetof(GuestContext, next_eip)     == 40);

@@ -214,6 +214,10 @@ template <class Sink> void shl(Sink& s, Gpr dst, uint8_t count) {        // C1 /
     detail::op_rr(s, dst.wide, 0xC1, 4, dst.code());
     s.emit8(count);
 }
+template <class Sink> void imul(Sink& s, Gpr dst, Gpr src, int32_t imm) {  // 69 /r id
+    detail::op_rr(s, dst.wide, 0x69, dst.code(), src.code());
+    s.emit32(uint32_t(imm));
+}
 template <class Sink> void inc(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 0, r.code()); }  // FF /0
 template <class Sink> void inc_qword(Sink& s, const Mem& m) { detail::op_mem(s, true, 0xFF, 0, m); }  // REX.W FF /0
 // The flag-neutral forms below serve the soft-TLB lookup with live guest flags.

@@ -155,9 +155,12 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out, boo
     // while the link budget lasts and no stop is pending:
     //     mov ecx, [r13+link_budget] ; jrcxz ret
     //     lahf ; seto al ; mov r11d, eax           ; park the flags
-    //     mov edx, [r13+next_eip] ; mov r9d, edx
-    //     and r9d, IBTC_SIZE-1 ; shl r9d, 4 ; mov r10, [r13+ibtc]
+    //     mov edx, [r13+next_eip] ; imul r9d, edx, IBTC_HASH
+    //     shr r9d, 32-IBTC_BITS ; shl r9d, 5           ; the set (ibtc_set)
+    //     mov r10, [r13+ibtc]
+    //     cmp [r10+r9], edx ; je hit ; add r9d, 16    ; way 0, else way 1
     //     cmp [r10+r9], edx ; jne miss
+    //   hit:
     //     cmp dword [r13+stop_reason], 0 ; jne miss
     //     lea ecx, [rcx-1] ; mov [r13+link_budget], ecx
     //     mov r10, [r10+r9+8]
@@ -170,7 +173,7 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out, boo
     // and leaves link_budget alone.
     {
         using namespace x64;
-        static_assert(sizeof(GuestContext::IbtcEntry) == 16);
+        static_assert(sizeof(GuestContext::IbtcEntry) == 16 && GuestContext::IBTC_WAYS == 2);
         out.indirect_exit = e.cur();
         if (cycle_time) {
             mov(e, ECX, mem(R13, int32_t(offsetof(GuestContext, cycles_left) + 4)));
@@ -182,12 +185,16 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out, boo
         lahf(e); seto_al(e);
         mov(e, R11d, EAX);
         mov(e, EDX, mem(R13, CTX_NEXT_EIP));
-        mov(e, R9d, EDX);
-        and_(e, R9d, int32_t(GuestContext::IBTC_SIZE - 1));
-        shl(e, R9d, 4);
+        imul(e, R9d, EDX, int32_t(GuestContext::IBTC_HASH));
+        shr(e, R9d, uint8_t(32 - GuestContext::IBTC_BITS));
+        shl(e, R9d, 5);
         mov(e, R10, mem(R13, offsetof(GuestContext, ibtc)));
         cmp(e, EDX, mem(R10, R9, 1));
+        jcc8(e, Cond::e); uint8_t* hit = e.cur() - 1;                // JE hit
+        alu(e, Alu::add, R9d, 16);
+        cmp(e, EDX, mem(R10, R9, 1));
         jcc8(e, Cond::ne); uint8_t* miss1 = e.cur() - 1;             // JNE miss
+        *hit = uint8_t(e.cur() - hit - 1);
         cmp_dword(e, mem(R13, offsetof(GuestContext, stop_reason)), 0);
         jcc8(e, Cond::ne); uint8_t* miss2 = e.cur() - 1;             // JNE miss
         if (!cycle_time) {

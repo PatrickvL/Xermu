@@ -419,7 +419,7 @@ bool Executor::init(MmioMap* mmio) {
     const bool cycle_time = cycle_env && (*cycle_env == '1' || *cycle_env == '0') ? *cycle_env == '1'
                                                                                  : cycle_time_default;
     generate_shared_stubs(cc.helper_page, HELPER_PAGE_BYTES, stubs, cycle_time);
-    ibtc_.resize(GuestContext::IBTC_SIZE);
+    ibtc_.resize(GuestContext::IBTC_SETS * GuestContext::IBTC_WAYS);
     ibtc_clear();
 
     ctx = GuestContext{};
@@ -537,12 +537,32 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     }
 }
 
-// An entry matches only an EIP whose low bits equal its index; these never do.
+// An entry matches only an EIP of its own set; these never do (EIP 0 is
+// in set 0, EIP 1 in another).
 void Executor::ibtc_clear() {
     ++ff_epoch_;
     if (stats) stats->add(CpuStats::IBTC_CLEAR);
     for (uint32_t i = 0; i < ibtc_.size(); ++i)
-        ibtc_[i] = { (i + 1) & (GuestContext::IBTC_SIZE - 1) ? i + 1 : GuestContext::IBTC_SIZE, 0, nullptr };
+        ibtc_[i] = { i / GuestContext::IBTC_WAYS ? 0u : 1u, 0, nullptr };
+}
+
+GuestContext::IbtcEntry* Executor::ibtc_entry(uint32_t eip) {
+    GuestContext::IbtcEntry* set = &ibtc_[GuestContext::ibtc_set(eip) * GuestContext::IBTC_WAYS];
+    for (uint32_t w = 0; w < GuestContext::IBTC_WAYS; ++w)
+        if (set[w].eip == eip) return &set[w];
+    return nullptr;
+}
+
+// The entry for `eip`: its own, or the set's victim (the ways in turn).
+void Executor::ibtc_fill(uint32_t eip, const uint8_t* host) {
+    GuestContext::IbtcEntry* ent = ibtc_entry(eip);
+    if (!ent) {
+        GuestContext::IbtcEntry* set = &ibtc_[GuestContext::ibtc_set(eip) * GuestContext::IBTC_WAYS];
+        ent = &set[set->victim];
+        set->victim = (set->victim + 1) % GuestContext::IBTC_WAYS;
+        ent->eip = eip;
+    }
+    ent->host = host;
 }
 
 void Executor::add_hook(uint32_t eip) {
@@ -755,12 +775,11 @@ void Executor::arm_inline_cache(uint8_t* slot, uint32_t eip) {
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
         if (lk.jmp_rel32 != slot || !lk.ic || lk.linked) continue;
-        GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
-        if (ent.eip != eip || !ent.host) return;   // (a miss: noted again at its next exit)
+        const GuestContext::IbtcEntry* at = ibtc_entry(eip);
+        if (!at || !at->host) return;   // (a miss: noted again at its next exit)
         Emitter::patch_rel32(lk.ic + Trace::IC_MISS, ctx.indirect_exit);
         Trace* to = tcache.lookup(eip);
-        if (!to || to->host_code != ent.host) return;
-        const GuestContext::IbtcEntry* at = &ent;
+        if (!to || to->host_code != at->host) return;
         const uint32_t disp = 0u - eip;
         memcpy(lk.ic + Trace::IC_ENTRY, &at, 8);
         memcpy(lk.ic + Trace::IC_TAG, &disp, 4);
@@ -1785,11 +1804,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Indirect branch cache: dynamic exits to this EIP may now jump here
         // directly (the mapping was just checked).
-        if (ctx.link_back_edges && !step_one && !is_hooked(eip) && !t->self_check && t->countdown != 2) {
-            GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
-            ent.eip  = eip;
-            ent.host = t->host_code;
-        }
+        if (ctx.link_back_edges && !step_one && !is_hooked(eip) && !t->self_check && t->countdown != 2)
+            ibtc_fill(eip, t->host_code);
 
         // Block linking: a new trace links its exits to the traces that
         // exist; the previous trace links the exit that led here.  Together
@@ -2192,26 +2208,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // HLE only: the ticks are free device time, which a guest kernel
             // (whose own timer interrupts preempt it) sees as time passing
             // faster than its code runs.
-            if (hle_handler) {
-                uint32_t& prev_eip2    = cycle_prev_eip_;
-                uint32_t& cycle2_count = cycle_count_;
-                if (ctx.eip == prev_eip2 && ctx.eip != eip) {
-                    if (++cycle2_count >= 100) {
-                        cycle2_count = 0;
-                        // Fire device ticks to advance time while CPU is stuck.
-                        // Use burst mode (no VBLANK) to avoid re-asserting IRQs
-                        // that the guest is actively trying to clear.
-                        ++ff_epoch_;
-                        if (TickFn burst = tick_fn_burst ? tick_fn_burst : tick_fn) {
-                            for (int t = 0; t < 100; ++t)
-                                burst(tick_user);
-                        }
-                    }
-                } else {
-                    cycle2_count = 0;
-                }
-                prev_eip2 = eip;
-            }
+            if (false) {}  // EXPERIMENT: cycle2 heuristic off
         }
 
         // MMIO accesses of the trace (MmioMap costs).

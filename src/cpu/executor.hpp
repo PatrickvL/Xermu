@@ -277,6 +277,8 @@ struct Executor {
     static void trace_code_on_page(const Trace* t, uint32_t page, uint32_t& lo, uint32_t& hi);
     std::vector<GuestContext::IbtcEntry> ibtc_;  // see GuestContext::ibtc
     void ibtc_clear();
+    GuestContext::IbtcEntry* ibtc_entry(uint32_t eip);   // the entry holding eip, or null
+    void ibtc_fill(uint32_t eip, const uint8_t* host);
     TraceBuilder   builder;
     SoftTlb        tlb;              // Software TLB for VA→PA (when CR0.PG=1)
     SharedStubs    stubs;     // pre-generated MMIO slow-path helpers
