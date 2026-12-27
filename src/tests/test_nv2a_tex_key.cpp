@@ -157,7 +157,11 @@ void cases() {
         std::printf("FAIL lean: anisotropy\n"); ++g_bad;
     }
     expect("host convolution", key(1, a8, EN, filt_word(7, 2), 0, true), word(2, 1, 0));
-    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L | GM(6) | DEP2D);
+    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L | GM(6) | DEP2D | H);
+    expect("host bump env map of a cube map", key(6, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true),
+           word(0, 1, 2) | L | GM(6));
+    expect("host dot reflect specular", key(12, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true),
+           word(0, 1, 2) | L | GM(12));
     expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2) | L);
     expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2) | L);
     expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(5, 7, 1));
