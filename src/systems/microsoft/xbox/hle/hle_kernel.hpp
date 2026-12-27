@@ -7105,24 +7105,27 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN RtlCreateUnicodeString(PUNICODE_STRING Dest, PCWSTR Src)
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
-        uint16_t len = 0;
+        // Up to Length 0xFFFE succeeds, MaximumLength then wrapping to 0 (retail
+        // kernel); what it does with longer sources is untested, here FALSE.
+        uint32_t len = 0;
         if (src) {
-            while (gok(exec, src + len, 2)) {
+            while (len <= 0xFFFE && gok(exec, src + len, 2)) {
                 uint16_t ch;
                 gread(exec, src + len, &ch, 2);
                 if (ch == 0) break;
                 len += 2;
             }
         }
-        uint32_t buf = heap->sys_pool_alloc(exec, len + 2);
-        if (buf) guest_mem(exec).move(buf, src, len + 2);
-        if (gok(exec, dest, 8)) {
-            uint16_t max_len = len + 2;
-            gwrite(exec, dest + 0, &len, 2);
-            gwrite(exec, dest + 2, &max_len, 2);
-            gwrite(exec, dest + 4, &buf, 4);
+        uint32_t buf = len <= 0xFFFE ? heap->sys_pool_alloc(exec, len + 2) : 0;
+        if (buf) {
+            guest_mem(exec).move(buf, src, len + 2);
+            if (gok(exec, dest, 8)) {
+                const uint16_t lengths[2] = {uint16_t(len), uint16_t(len + 2)};
+                gwrite(exec, dest + 0, lengths, 4);
+                gwrite(exec, dest + 4, &buf, 4);
+            }
         }
-        exec.ctx.gp[GP_EAX] = 1;
+        exec.ctx.gp[GP_EAX] = buf != 0;
         stdcall_cleanup(exec, 2);
         return true;
     }

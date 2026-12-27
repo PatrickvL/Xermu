@@ -1773,6 +1773,17 @@ static void test_string_init_contiguous(Kernel& k) {
     CHECK((k.rd32(str) & 0xFFFF) == 8);
     const uint32_t copy = k.rd32(str + 4);
     CHECK(copy && memcmp(k.mem + copy, w, sizeof w) == 0);
+    // 0x7FFF characters: Length 0xFFFE, MaximumLength wraps to 0 (retail
+    // kernel); one more fails here.
+    const uint32_t big = k.call(ORD_ExAllocatePool, {0x10002});
+    CHECK(big != 0);
+    for (uint32_t i = 0; i < 0x8000; ++i) k.mem[big + 2 * i] = 'a', k.mem[big + 2 * i + 1] = 0;
+    k.mem[big + 0xFFFE] = k.mem[big + 0x10000] = k.mem[big + 0x10001] = 0;
+    CHECK(k.call(ORD_RtlCreateUnicodeString, {str, big}) == 1);
+    CHECK(k.rd32(str) == 0xFFFEu && memcmp(k.mem + k.rd32(str + 4), k.mem + big, 0x10000) == 0);
+    k.mem[big + 0xFFFE] = 'a';
+    k.wr32(str, 0);
+    CHECK(k.call(ORD_RtlCreateUnicodeString, {str, big}) == 0 && k.rd32(str) == 0);
     k.exec.ctx.unpaged_aliases = aliases;
     k.exec.ctx.ram_size = ram;
 }

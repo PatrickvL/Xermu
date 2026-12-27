@@ -149,8 +149,10 @@ VOID XBOXAPI RtlCopyUnicodeString(PUNICODE_STRING Destination, PUNICODE_STRING S
 XK_EXPORT(RtlCopyUnicodeString);
 
 BOOLEAN XBOXAPI RtlCreateUnicodeString(PUNICODE_STRING Destination, WCHAR* Source) {
+    // Up to Length 0xFFFE succeeds, MaximumLength then wrapping to 0 (retail
+    // kernel); what it does with longer sources is untested, here FALSE.
     const ULONG bytes = (wcs_len(Source) + 1) * sizeof(WCHAR);
-    if (bytes > 0xFFFE) return FALSE;
+    if (bytes > 0x10000) return FALSE;
     Destination->Buffer = (WCHAR*)ExAllocatePoolWithTag(bytes, 'grtS');
     if (!Destination->Buffer) return FALSE;
     memcpy(Destination->Buffer, Source, bytes);
