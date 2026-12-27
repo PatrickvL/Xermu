@@ -909,10 +909,13 @@ float bump_channel(uint input_stage, uint chan_bit, float c) {
 
 bool stage_enabled(uint t) { return NV_TEST(ds(g_draw, DS_TEX_CONTROL0 + t), NV097_SET_TEXTURE_CONTROL0_ENABLE); }
 
-// mc: the stage's mode class when it is a constant (the unrolled stages of a
-// specialised shader), else 0 (generic: every path from the state).
-void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 tc[4], inout vec4 tex[4],
+// w: the stage's class word when it is a constant (the unrolled stages of a
+// specialised shader), else 0 (generic: every path from the state).  A
+// generic class word with a mode gives the mode, input stage and dot mapping.
+void texture_stage(uint t, uint w, uint modes, uint dotmaps, uint inputs, vec4 tc[4], inout vec4 tex[4],
                    inout float dots[4]) {
+    uint mc = w & 7u;
+    uint wmode = mc == TK_MODE_GENERIC ? (w >> TK_GMODE_SHIFT) & 0x1Fu : 0u;
     // Mode NONE and a disabled texture: constants.
     if (mc == TK_MODE_NONE) { tex[t] = vec4(0.0, 0.0, 0.0, 1.0); return; }
     if (mc == TK_MODE_DISABLED) { tex[t] = vec4(0.0); return; }
@@ -920,11 +923,11 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
     // stage's own coordinates.
     bool direct = mc == TK_MODE_PROJ || mc == TK_MODE_CUBE;
     {
-        uint mode = (modes >> (t * 5u)) & 0x1Fu;
-        uint in_stage = t == 0u ? 0u : t == 1u ? 0u : t == 2u ? (inputs >> 16) & 3u : (inputs >> 20) & 3u;
-        in_stage = min(in_stage, t == 0u ? 0u : t - 1u);
+        uint mode = wmode != 0u ? wmode : (modes >> (t * 5u)) & 0x1Fu;
+        uint io = wmode != 0u ? w : nv_tex_stage_inputs(t, inputs, dotmaps);
+        uint in_stage = (io >> TK_GIN_SHIFT) & 3u;
         vec4 src = tex[in_stage];
-        uint dmap = t == 0u ? 0u : (dotmaps >> ((t - 1u) * 4u)) & 0xFu;
+        uint dmap = (io >> TK_GMAP_SHIFT) & 0xFu;
         vec4 r = vec4(0.0);
         bool en = direct || stage_enabled(t);
         // One sample_stage() call site per stage (the modes only choose its
@@ -933,8 +936,8 @@ void texture_stage(uint t, uint mc, uint modes, uint dotmaps, uint inputs, vec4 
         vec4 scoord = tc[t];
         uint smode = 0u;
         float lum = 1.0;
-        // (Without a generic mode class every stage's mode is 0-5.)
-        switch (direct ? 1u : TK_HAS_MODE_GENERIC || mode <= 5u ? mode : 0u) {
+        // (Without a generic mode class every stage's mode is 0-5 or its word's.)
+        switch (direct ? 1u : wmode != 0u || TK_HAS_MODE_GENERIC || mode <= 5u ? mode : 0u) {
         case 0u: r = vec4(0.0, 0.0, 0.0, 1.0); break;   // NONE (so r0.a starts at 1.0)
         case 1u: case 2u: case 3u:
             if (en) smode = mode;
@@ -1072,10 +1075,10 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
     // body: four copies of the generic sample path would take the driver's
     // compiler too long.
     if (TK_WORD[0] != 0u && TK_WORD[1] != 0u && TK_WORD[2] != 0u && TK_WORD[3] != 0u) {
-        tk_stage(0u); texture_stage(0u, TK_WORD[0] & 7u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(1u); texture_stage(1u, TK_WORD[1] & 7u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(2u); texture_stage(2u, TK_WORD[2] & 7u, modes, dotmaps, inputs, tc, tex, dots);
-        tk_stage(3u); texture_stage(3u, TK_WORD[3] & 7u, modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(0u); texture_stage(0u, TK_WORD[0], modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(1u); texture_stage(1u, TK_WORD[1], modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(2u); texture_stage(2u, TK_WORD[2], modes, dotmaps, inputs, tc, tex, dots);
+        tk_stage(3u); texture_stage(3u, TK_WORD[3], modes, dotmaps, inputs, tc, tex, dots);
         tk_setup();
     } else {
         [[dont_unroll]] for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++) texture_stage(t, 0u, modes, dotmaps, inputs, tc, tex, dots);

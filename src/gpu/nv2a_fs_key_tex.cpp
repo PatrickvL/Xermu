@@ -25,6 +25,7 @@ uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned st
     uint32_t w = k.nv_tex_stage_key((ext[EXT_SHADER_STAGES] >> (stage * 5u)) & 0x1Fu, ds[DS_TEX_FORMAT + stage],
                                     ds[DS_TEX_CONTROL0 + stage], ds[DS_TEX_FILTER + stage]);
     if (host_image && k.nv_tex_host_ok(w, ext[EXT_TEX_ADDRESS + stage])) w |= TexKey::TK_HOST_IMAGE;
+    if ((w >> TexKey::TK_GMODE_SHIFT) & 0x1Fu) w |= k.nv_tex_stage_inputs(stage, ext[EXT_STAGE_INPUT], ext[EXT_DOT_MAPPING]);
     return w;
 }
 

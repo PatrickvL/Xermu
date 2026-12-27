@@ -59,6 +59,8 @@ void expect(const char* what, uint32_t got, uint32_t want) {
 
 uint32_t word(uint32_t m, uint32_t f, uint32_t k) { return m | (f << 3) | (k << 7); }
 const uint32_t L = 0x1000u;   // bit 12: MAG and MIN both linear
+const uint32_t DEP2D = 0x20000000u;
+uint32_t GM(uint32_t mode) { return mode << 18; }
 
 void cases() {
     const uint32_t A4R4G4B4 = 0x04, A8R8G8B8 = 0x06, DXT1 = 0x0C, DXT5 = 0x0F, P8 = 0x0B, YUY2 = 0x24,
@@ -104,9 +106,27 @@ void cases() {
     expect("NONE", key(0, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(4, 7, 1));
     expect("PASS_THROUGH", key(4, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
     expect("CLIP_PLANE", key(5, fmt_word(DXT1, 2, 1, false), EN, filt_word(6, 2)), word(1, 7, 1));
-    expect("bump env map", key(6, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L);
-    expect("dot ST disabled", key(9, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(0, 7, 1));
-    expect("DOT_ZW", key(10, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 7, 1));
+    // A generic class word's mode [22:18]; bit 29: it samples a 2D texture at computed (s, t).
+    expect("bump env map", key(6, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L | GM(6) | DEP2D);
+    expect("bump env map of a cube map", key(6, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(0, 1, 2) | L | GM(6));
+    expect("dot ST disabled", key(9, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(0, 7, 1) | GM(9));
+    expect("DOT_ZW", key(10, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 7, 1) | GM(10));
+    expect("dot reflect specular", key(12, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(0, 1, 2) | L | GM(12));
+    {   // [24:23] the input stage (at most the stage before), [28:25] the dot mapping: stages 1-3.
+        uint32_t ds[DRAW_STATE_DWORDS] = {}, ext[DRAW_EXT_DWORDS] = {};
+        for (unsigned t = 0; t < 4; ++t) {
+            ds[DS_TEX_FORMAT + t] = fmt_word(A8R8G8B8, 2, 1, false);
+            ds[DS_TEX_CONTROL0 + t] = EN;
+            ds[DS_TEX_FILTER + t] = filt_word(2, 2);
+        }
+        ext[EXT_SHADER_STAGES] = 1u | (17u << 5) | (9u << 10) | (1u << 15);
+        ext[EXT_STAGE_INPUT] = 0x330000u;
+        ext[EXT_DOT_MAPPING] = 0x654u;
+        expect("dot product, stage 1", systems::xbox::nv2a_tex_stage_key(ds, ext, 1), word(0, 7, 1) | GM(17) | (4u << 25));
+        expect("dot ST, stage 2", systems::xbox::nv2a_tex_stage_key(ds, ext, 2),
+               word(0, 1, 2) | L | GM(9) | DEP2D | (1u << 23) | (5u << 25));
+        expect("2D, stage 3", systems::xbox::nv2a_tex_stage_key(ds, ext, 3), word(2, 1, 2) | L);
+    }
     expect("stage 3", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 3), word(2, 3, 2) | L);
 
     // Bit 9 (host image): only with a host image and a state the device's
@@ -137,7 +157,7 @@ void cases() {
         std::printf("FAIL lean: anisotropy\n"); ++g_bad;
     }
     expect("host convolution", key(1, a8, EN, filt_word(7, 2), 0, true), word(2, 1, 0));
-    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L);
+    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2) | L | GM(6) | DEP2D);
     expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2) | L);
     expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2) | L);
     expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(5, 7, 1));
@@ -199,6 +219,8 @@ void model() {
         }
         // The modes past 5 (and any unknown one) run code only the generic class keeps.
         if (mode > 5 && mc != 0) fail("mode past 5 not generic");
+        if (mode > 5 && ((k >> 18) & 0x1Fu) != mode) fail("generic word without its mode");
+        if (mode <= 5 && (k >> 18) != 0) fail("mode bits on a mode up to 5");
         if (samples && (mc == 1 || mc == 4 || mc == 5 || fc == 7)) fail("sampled stage classed as no sample");
         if (!samples && (mc == 1 || mc == 4 || mc == 5) && fc != 7) fail("unsampled stage with a format class");
         // texture_stage(): class 4 is mode NONE, class 5 a disabled texture in mode 1-3 (constant results);
@@ -211,6 +233,9 @@ void model() {
         // sample_stage(): cube face selection for mode 3 or PROJECT2D of a cube map.
         const bool face = mode == 3 || (mode == 1 && cube) || mode == 11 || mode == 12 || mode == 14 || mode == 18;
         if (face && mc != 0 && mc != 3) fail("cube face selection not allowed");
+        // Bit 29: sample mode 1 (texture_stage()) of a 2D texture, no face selection.
+        if ((k & DEP2D) && (face || cube || !(mode == 6 || mode == 7 || mode == 9 || mode == 15 || mode == 16)))
+            fail("bit 29 of a mode that is not a 2D dependent read");
         // A 2D texture in cube mode: the remap only generic keeps.
         if (mode == 3 && !cube && mc != 0) fail("cube mode of a 2D texture not generic");
         // The LOD-dependent choices (lod <= 0: MAG; lod > 0: MIN).

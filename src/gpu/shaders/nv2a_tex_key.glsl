@@ -40,6 +40,13 @@
 //          has no path for such sizes).
 //   [17]   CONTROL0 ALPHA_KILL on a stage that tests its texel's alpha: a
 //          stage without the bit whose result nothing reads samples nothing.
+//   Mode class 0 only (a word of class 0 that has them; 0 = from the state):
+//   [22:18] the stage's SET_SHADER_STAGE_PROGRAM mode (6 and up).
+//   [24:23] stages 2 and 3: the stage SET_SHADER_OTHER_STAGE_INPUT names
+//          (as texture_stage() reads it: at most the stage before).
+//   [28:25] stages 1-3: the stage's SET_DOT_RGBMAPPING field.
+//   [29]   the mode samples a 2D texture (not a cube map) at (s, t) it
+//          computes: BUMPENVMAP(_LUM), DOT_ST, DEPENDENT_AR / _GB.
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -72,6 +79,10 @@ CONST uint TK_CONV         = 0x4000u;
 CONST uint TK_CONV_GAUSS   = 0x8000u;
 CONST uint TK_NPOT         = 0x10000u;
 CONST uint TK_AKILL        = 0x20000u;
+CONST uint TK_GMODE_SHIFT  = 18u;
+CONST uint TK_GIN_SHIFT    = 23u;
+CONST uint TK_GMAP_SHIFT   = 25u;
+CONST uint TK_DEP2D        = 0x20000000u;
 
 // Whether a stage in SET_SHADER_STAGE_PROGRAM mode `mode` with CONTROL0 `c0`
 // samples its texture (texture_stages()): an enabled texture in mode 1-3,
@@ -100,6 +111,12 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     else m = TK_MODE_GENERIC;
     // CONTROL0 ALPHA_KILL on a stage whose texel alpha is tested (texture_stage()).
     if (NV_TEST(c0, NV097_SET_TEXTURE_CONTROL0_ALPHA_KILL_ENABLE) && (m == TK_MODE_PROJ || m == TK_MODE_CUBE || m == TK_MODE_GENERIC)) m |= TK_AKILL;
+    // The generic class's mode, and whether it samples a 2D texture at
+    // computed (s, t) (texture_stage(): sample mode 1).
+    if ((m & 7u) == TK_MODE_GENERIC && mode >= 6u) {
+        m |= mode << TK_GMODE_SHIFT;
+        if (samples && !cube && (mode == 6u || mode == 7u || mode == 9u || mode == 15u || mode == 16u)) m |= TK_DEP2D;
+    }
     if (!samples) return m | (TK_FMT_NONE << TK_FMT_SHIFT) | (TK_FILT_POINT << TK_FILT_SHIFT);
 
     uint f;
@@ -136,6 +153,16 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     if ((k == TK_FILT_LEVEL || k == TK_FILT_LEVELS2) && magf == 2u && (minf == 2u || minf == 4u || minf == 6u))
         w |= TK_LINEAR;
     return w;
+}
+
+// The bits [28:23] of a generic class word with a mode (texture_stage()'s
+// input stage and dot mapping): stage t of SET_SHADER_OTHER_STAGE_INPUT
+// `inputs` and SET_DOT_RGBMAPPING `dotmaps`.
+uint nv_tex_stage_inputs(uint t, uint inputs, uint dotmaps) {
+    uint in_stage = t <= 1u ? 0u : (inputs >> (t == 2u ? 16u : 20u)) & 3u;
+    if (t >= 2u && in_stage >= t) in_stage = t - 1u;
+    uint dmap = t == 0u ? 0u : (dotmaps >> ((t - 1u) * 4u)) & 0xFu;
+    return (in_stage << TK_GIN_SHIFT) | (dmap << TK_GMAP_SHIFT);
 }
 
 // The lean pipeline (specialization constant 23, nv2a_texel.glsl tk_setup():

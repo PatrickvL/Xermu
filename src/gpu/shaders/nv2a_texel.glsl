@@ -121,13 +121,20 @@ void tk_set(uint w[4]) {
         w[t] &= ~TK_HOST_IMAGE;
 #endif
         host = host || h;
-        bool samples = (w[t] & 7u) != TK_MODE_OFF && (w[t] & 7u) < TK_MODE_NONE;
+        bool samples = (w[t] & 7u) != TK_MODE_OFF && (w[t] & 7u) < TK_MODE_NONE &&
+                       ((w[t] >> TK_FMT_SHIFT) & 15u) != TK_FMT_NONE;
         nonhost = nonhost || (!h && samples);
         point = point || (samples && (w[t] & TK_LINEAR) == 0u);
         // (A host image stage needs none of the texel decode's format
         // parts: its filter class stays, sample_stage() reads it.)
         if (h) w[t] = (w[t] & ~(15u << TK_FMT_SHIFT)) | (TK_FMT_NONE << TK_FMT_SHIFT);
-        modes |= 1u << (w[t] & 7u);
+        // A generic class stage with its mode in the word (texture_stage()
+        // takes that mode): one that samples nothing needs no sample path, one
+        // that samples a 2D texture at computed (s, t) the projective one's.
+        uint mc = w[t] & 7u;
+        if (mc == TK_MODE_GENERIC && ((w[t] >> TK_GMODE_SHIFT) & 0x1Fu) != 0u)
+            mc = !samples ? TK_MODE_OFF : (w[t] & TK_DEP2D) != 0u ? TK_MODE_PROJ : TK_MODE_GENERIC;
+        modes |= 1u << mc;
         fmts |= 1u << ((w[t] >> TK_FMT_SHIFT) & 15u);
         filts |= 1u << ((w[t] >> TK_FILT_SHIFT) & 3u);
         flags |= w[t];
