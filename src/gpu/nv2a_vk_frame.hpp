@@ -163,6 +163,7 @@ inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
         nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = e.trap_data;
         nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] = e.trap_nsource;
         if (e.trap_nsource != 1u) nv.pgraph_regs[pgraph_ctl::FIFO / 4] &= ~1u;
+        if (e.trap_nsource & nv2a_merr::nv_nsource_limit_color()) nv.pgraph_hung = true;   // (a draw that wrote nothing)
         nv.pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
         nv.pgraph_trap_pending = true;
         nv.update_irq();
@@ -183,6 +184,7 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
     p.ramht       = nv.ramht_reg();   // (with the channel: nv2a_ramht.glsl)
     p.pramin_base = nv.pramin_gpu_base();
     p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
+    p.pgraph_debug7 = nv.pgraph_regs[pgraph_ctl::DEBUG_7 / 4];
     {
         const uint64_t ns = nv.ptimer_read_ns();   // as TIME_0 / TIME_1 read it
         p.ptimer_lo = uint32_t(ns & 0xFFFFFFE0u);
@@ -203,6 +205,20 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
         p.dma_limit = limit == 0 || limit >= 0xFFFFFFF0u ? 0xFFFFFFFFu : (limit & ~7u) + 12u;
     }
     return p;
+}
+
+// What the stall scanner's run reads, from the pusher registers.
+inline Nv2aStallScanner::Env scan_env(const Nv2aVkRenderer::PusherRegs& p, const uint8_t* ram, uint32_t ram_bytes) {
+    Nv2aStallScanner::Env env;
+    env.ram = ram;
+    env.ram_mask = ram_bytes - 1;
+    env.base = p.dma_base & (ram_bytes - 1);
+    env.put = p.dma_put;
+    env.dma_limit = p.dma_limit;
+    env.ramht = p.ramht;
+    env.pramin_base = p.pramin_base;
+    env.debug7 = p.pgraph_debug7;
+    return env;
 }
 
 // S0 counters (nv2a_s0_stats.hpp) after a pusher run: the run, and a stall
@@ -284,9 +300,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     // A software method trap stalls the pusher until the CPU has handled
     // the PGRAPH interrupt and given FIFO access back.
     if (nv.pgraph_trap_pending) {
-        if ((nv.pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
-            !(nv.pgraph_regs[pgraph_ctl::FIFO / 4] & 1))
-            return false;
+        if (nv.trap_holds()) return false;
         nv.pgraph_trap_pending = false;
         if (nv.s0.stall_open == Nv2aS0Stats::STALL_TRAP) nv.s0.stall_close(nv.device_clock ? *nv.device_clock : 0);
     }
@@ -927,6 +941,10 @@ struct Nv2aLagModelT {
         const uint32_t* regs = static_cast<const uint32_t*>(r->state_ptr);
         for (size_t i = 0; i < std::size(MIRROR_SLOTS); ++i) scan.mirrors[i] = regs[MIRROR_SLOTS[i]];
         scan.zpass_en = regs[NV097_SET_ZPASS_PIXEL_COUNT_ENABLE_SLOT];
+        scan.color_mask = regs[NV097_SET_COLOR_MASK_SLOT];
+        scan.depth_test = regs[NV097_SET_DEPTH_TEST_ENABLE_SLOT];
+        scan.stencil_test = regs[NV097_SET_STENCIL_TEST_ENABLE_SLOT];
+        scan.begin_end = regs[NV097_SET_BEGIN_END_SLOT];
         scan.ref = c->ref;
         scan.pgraph_ref = c->pgraph_ref;
         scan.ref_seen = c->ref_seen;
@@ -1164,8 +1182,7 @@ struct Nv2aLagModelT {
         if (kind == Nv2aState::INPUT_REL_INTR || kind == Nv2aState::INPUT_REL_FIFO) {
             // A release counts once the trap is committed, its interrupt
             // acknowledged and FIFO access given back (run_gpu_pusher's gate).
-            if (!n.pgraph_trap_pending || (n.pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
-                !(n.pgraph_regs[pgraph_ctl::FIFO / 4] & 1)) {
+            if (!n.pgraph_trap_pending || n.trap_holds()) {
                 update_busy();
                 return;
             }
@@ -1218,14 +1235,7 @@ struct Nv2aLagModelT {
     // walk from its state, the dwords read into `out`.  Returns the stop.
     uint32_t fetch(const Nv2aVkRenderer::PusherRegs& p, Nv2aFetchSource& out, bool trap_fill,
                    Nv2aVertexArena::Snapshot* snap = nullptr) {
-        Nv2aStallScanner::Env env;
-        env.ram = r->guest_ram;
-        env.ram_mask = r->ram_bytes - 1;
-        env.base = p.dma_base & (r->ram_bytes - 1);
-        env.put = p.dma_put;
-        env.dma_limit = p.dma_limit;
-        env.ramht = p.ramht;
-        env.pramin_base = p.pramin_base;
+        const Nv2aStallScanner::Env env = scan_env(p, r->guest_ram, r->ram_bytes);
         out.clear();
         // (The render thread parses later: the pages the fetched methods
         // read are watched now.)
@@ -1815,14 +1825,7 @@ struct PusherSync {
                 kick_notes.init(pg + GpuBufferLayout::PGRAPH_STATE_OFFSET / 4);
                 kick_walk_get = p.dma_get;
             }
-            Nv2aStallScanner::Env env;
-            env.ram = r.guest_ram;
-            env.ram_mask = r.ram_bytes - 1;
-            env.base = p.dma_base & (r.ram_bytes - 1);
-            env.put = p.dma_put;
-            env.dma_limit = p.dma_limit;
-            env.ramht = p.ramht;
-            env.pramin_base = p.pramin_base;
+            const Nv2aStallScanner::Env env = scan_env(p, r.guest_ram, r.ram_bytes);
             kick_notes.begin_walk(env.ram_mask);
             kick_scan.reads = &kick_notes;
             kick_scan.run(env, nullptr, false, uint64_t(1) << 22);

@@ -204,6 +204,7 @@ static constexpr uint32_t RDI_INDEX  = 0x750;   // select [24:16], dword address
 static constexpr uint32_t RDI_DATA   = 0x754;   // data port; every access advances the address by one dword
 static constexpr uint32_t CTX_POINTER = 0x784;  // context instance (PRAMIN offset / 16) [15:0]
 static constexpr uint32_t CTX_TRIGGER = 0x788;  // bit 0: read the context in (nxdk: CTX_STATUS LOADED)
+static constexpr uint32_t DEBUG_7    = 0x880;   // WRITE_CHECK [11] (nv2a_regs.h)
 // RDI selects the vertex constant memory answers (both are 192 vec4s, read and written as
 // w, z, y, x per constant, i.e. address bits [1:0] = 3 - component).
 static constexpr uint32_t RDI_SELECT_VTX_CONSTANTS0 = 0x17;   // the live constants (what vertex programs read)
@@ -617,6 +618,19 @@ struct Nv2aState {
     // raised); it resumes once the interrupt is acknowledged and PGRAPH
     // FIFO access is enabled again.
     bool pgraph_trap_pending = false;
+    // A draw that wrote nothing trapped (nv2a_method_error.glsl): PGRAPH
+    // never goes idle again, the trap is not released (hardware,
+    // nxdk_low_level_nv2a_tests PR #22: after the error is cleared and FIFO
+    // access given back, and after a DEBUG_0 index / vertex / cache state
+    // reset, PFIFO drains and INTR reads 0, PGRAPH_STATUS stays busy until a
+    // power cycle).
+    bool pgraph_hung = false;
+    // Does the pusher still wait at its trap?  Until the CPU has acknowledged
+    // the PGRAPH interrupt and given FIFO access back.
+    bool trap_holds() const {
+        return (pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) || !(pgraph_regs[pgraph_ctl::FIFO / 4] & 1) ||
+               pgraph_hung;
+    }
     // The methods PGRAPH took out of CACHE1 and holds (the lag model: a
     // waiting FLIP_STALL and the one behind it): busy, CACHE1's GET past them.
     uint32_t pgraph_held = 0;
@@ -1119,9 +1133,7 @@ struct Nv2aState {
         // handled the PGRAPH interrupt and given FIFO access back (as the
         // GPU pusher, run_gpu_pusher).
         if (pgraph_trap_pending) {
-            if ((pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
-                !(pgraph_regs[pgraph_ctl::FIFO / 4] & 1))
-                return;
+            if (trap_holds()) return;
             pgraph_trap_pending = false;
         }
         if (!(dma_push & pfifo::DMA_PUSH_ENABLE)) return;
@@ -1985,7 +1997,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             }
             return;
         }
-        if ((r == pgraph_ctl::SURFACE || r == pgraph_ctl::CTX_SWITCH1) && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user, true);
+        if ((r == pgraph_ctl::SURFACE || r == pgraph_ctl::CTX_SWITCH1 || r == pgraph_ctl::DEBUG_7) && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user, true);
         if (r == pgraph_ctl::CTX_SWITCH1) nv->ctx_switch1_written = true;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();

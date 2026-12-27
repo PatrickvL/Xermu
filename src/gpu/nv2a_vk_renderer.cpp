@@ -679,7 +679,8 @@ void Nv2aVkRenderer::reset_state() {
     // dispatch: the control fields this renderer writes that the parser
     // reads (dwords 0..63: DMA_PUT / GET / base, RAMHT, PRAMIN, subroutine,
     // status, dirty count, RAM size, loop budget; 2128..2132: PGRAPH
-    // surface, trap, DMA limit; NV_PFB_TILE) and the GPU's zpass count.
+    // surface, trap, DMA limit; PGRAPH DEBUG_7; NV_PFB_TILE) and the GPU's
+    // zpass count.
     // A new control field written outside the parser goes here too.
     {
         const uint32_t c = GpuBufferLayout::CTL_OFFSET / 4;
@@ -691,6 +692,7 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, pgraph_surface)), dw(offsetof(PfifoControlBlock, dma_limit)) + 1 -
                                                              dw(offsetof(PfifoControlBlock, pgraph_surface)));
         add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
+        add(dw(offsetof(PfifoControlBlock, pgraph_debug7)), 1);
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
         add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
         add(dw(offsetof(PfifoControlBlock, ptimer_lo)), 2);
@@ -3328,7 +3330,7 @@ void Nv2aVkRenderer::write_back_owned() {
         PusherRegs p;
         p.dma_put = c->dma_put; p.dma_get = c->dma_get; p.dma_base = c->dma_base; p.subroutine = c->subroutine;
         p.ramht = c->ramht; p.pramin_base = c->pramin_base; p.dma_limit = c->dma_limit;
-        p.pgraph_surface = c->pgraph_surface; p.ptimer_lo = c->ptimer_lo; p.ptimer_hi = c->ptimer_hi;
+        p.pgraph_surface = c->pgraph_surface; p.pgraph_debug7 = c->pgraph_debug7; p.ptimer_lo = c->ptimer_lo; p.ptimer_hi = c->ptimer_hi;
         for (int i = 0; i < 16; ++i) p.tiles[i] = c->pfb_tiles[i];
         wb_only = true;
         render(p);
@@ -3438,6 +3440,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (!cpu_pusher) surface_resident_writes(c, surf_dirty_seen, false);   // (GPU parses the last render drew nothing for)
     c->dirty_count = surf_dirty_seen = 0;
     c->pgraph_surface = regs.pgraph_surface;
+    c->pgraph_debug7 = regs.pgraph_debug7;
     for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
     c->dma_limit   = regs.dma_limit;
     if (!gpu_cost || (uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo) < (uint64_t(regs.ptimer_hi) << 32 | regs.ptimer_lo)) {

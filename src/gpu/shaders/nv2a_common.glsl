@@ -157,6 +157,7 @@ CONST uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_e
 CONST uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
 CONST uint CTL_IMM_CARRY      = CTL_DW + 2795; // see PfifoControlBlock::imm_carry
 CONST uint CTL_IMM_LOOP       = CTL_DW + 2796; // see PfifoControlBlock::imm_loop
+CONST uint CTL_PGRAPH_DEBUG_7 = CTL_DW + 2797; // see PfifoControlBlock::pgraph_debug7
 // Vertex output carryover (see PfifoControlBlock::carry_slot and the
 // parser's carry_* functions).
 CONST uint CTL_CARRY_SLOT     = CTL_DW + 2800;

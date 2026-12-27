@@ -51,6 +51,7 @@ struct Rig {
     Nv2aFetchSource src;
     std::vector<Nv2aFenceWrite> fences;
     uint32_t frame = 0;
+    uint32_t debug7 = 0;   // NV_PGRAPH_DEBUG_7
 
     void w32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
     uint32_t r32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
@@ -90,6 +91,7 @@ struct Rig {
         c->ram_size = RAM;
         c->dirty_count = 0;
         c->pgraph_surface = surface;
+        c->pgraph_debug7 = debug7;
         c->dma_limit = 0xFFFFFFFFu;
         c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
         c->trap_pending = 0;
@@ -342,6 +344,63 @@ void method_error_case() {
     const uint32_t st = rig.scan.run(env, &rig.src);
     rig.render(put, get, subr, surface, trapped);
     check(st == Nv2aStallScanner::IDLE && rig.c->status == 0 && get == put, "method error: idle after the release", 0, 0);
+}
+
+// A draw that writes nothing with DEBUG_7's WRITE_CHECK set
+// (nv2a_method_error.glsl): the word completing an immediate-mode vertex
+// traps with LIMIT_COLOR | LIMIT_ZETA in the parser and the scanner, also
+// inside a run of vertex words; not with the bit clear, outside BEGIN/END,
+// or with a colour channel, the depth test or the stencil test on.
+void write_nothing_case() {
+    constexpr uint32_t ONE = 0x3F800000u, LIMIT = 0x30u;
+    const uint32_t all = NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) |
+                         NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE);
+    struct Case { const char* what; uint32_t debug7, mask, depth, stencil; bool begin, traps; };
+    static const Case cases[] = {
+        {"write nothing: traps", 0x0008CFFFu, 0, 0, 0, true, true},
+        {"write nothing: WRITE_CHECK clear", 0x0008C7FFu, 0, 0, 0, true, false},
+        {"write nothing: outside BEGIN/END", 0x0008CFFFu, 0, 0, 0, false, false},
+        {"write nothing: a colour channel written", 0x0008CFFFu, NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE), 0, 0, true, false},
+        {"write nothing: depth test on", 0x0008CFFFu, 0, 1, 0, true, false},
+        {"write nothing: stencil test on", 0x0008CFFFu, 0, 0, 1, true, false},
+        {"write nothing: colour written (control)", 0x0008CFFFu, all, 0, 0, true, false},
+    };
+    for (const Case& k : cases) {
+        Rig rig;
+        rig.parser.fetch = &rig.src;
+        rig.parser.fence_log = &rig.fences;
+        rig.debug7 = k.debug7;
+        std::vector<uint32_t> pb;
+        auto m1 = [&](uint32_t m, uint32_t d) { pb.push_back((1u << 18) | m); pb.push_back(d); };
+        m1(0x0000, 0x11);   // Kelvin on subchannel 0
+        m1(NV097_SET_COLOR_MASK, k.mask);
+        m1(NV097_SET_DEPTH_TEST_ENABLE, k.depth);
+        m1(NV097_SET_STENCIL_TEST_ENABLE, k.stencil);
+        if (k.begin) m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+        for (int v = 0; v < 3; ++v) {   // SET_VERTEX4F: one increasing run of 4 words each (the scanner's inert runs)
+            pb.push_back((4u << 18) | NV097_SET_VERTEX4F);
+            for (uint32_t x : {0x41800000u, 0x41800000u, 0u, ONE}) pb.push_back(x);
+        }
+        if (k.begin) m1(NV097_SET_BEGIN_END, 0);
+        for (size_t i = 0; i < pb.size(); ++i) rig.w32(PB_BASE + uint32_t(4 * i), pb[i]);
+        const uint32_t put = uint32_t(4 * pb.size());
+        uint32_t get = 0, subr = 0, surface = 0;
+        bool trapped = false;
+        Nv2aStallScanner::Env env;
+        env.ram = rig.ram.data(); env.ram_mask = RAM - 1; env.base = PB_BASE; env.put = put;
+        env.ramht = RAMHT_REG; env.pramin_base = PRAMIN; env.debug7 = k.debug7;
+        const uint32_t st = rig.scan.run(env, &rig.src);
+        rig.render(put, get, subr, surface, trapped);
+        const uint32_t behind = 9;   // into CACHE1: the other two vertices' words and the END
+        const bool ok = k.traps ? st == Nv2aStallScanner::TRAP && rig.c->status == 2 && rig.c->trap_pending == LIMIT &&
+                                      rig.c->trap_addr == NV097_SET_VERTEX4F + 12u && rig.c->trap_data == ONE &&
+                                      rig.scan.trap_new && rig.scan.trap_nsource == LIMIT &&
+                                      rig.scan.trap_addr == rig.c->trap_addr && rig.scan.trap_data == ONE &&
+                                      rig.c->cache1_count == behind && rig.scan.qcount == behind && rig.scan.get == get
+                                : st == Nv2aStallScanner::IDLE && rig.c->status == 0 && get == put && rig.scan.get == put &&
+                                      !rig.scan.trap_new;
+        check(ok, k.what, 0, 0);
+    }
 }
 
 } // namespace
@@ -642,6 +701,7 @@ int main() {
     inert_case();
     queued_reads_case();
     method_error_case();
+    write_nothing_case();
     fixed_case(false);
     fixed_case(true);
     for (uint32_t seed = 1; seed <= 40; ++seed) run_seed(seed, false, seed % 2 == 0, false);

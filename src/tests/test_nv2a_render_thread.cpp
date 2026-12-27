@@ -193,6 +193,7 @@ struct ParserRenderer {
         c->ram_size = ram_bytes;
         c->dirty_count = 0;
         c->pgraph_surface = regs.pgraph_surface;
+        c->pgraph_debug7 = regs.pgraph_debug7;
         for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
         c->dma_limit = regs.dma_limit;
         c->ptimer_lo = regs.ptimer_lo;
@@ -682,6 +683,26 @@ void test_sync_points() {
         m.advance(lag_ticks);
         check(m.r32(SEM + 8) == 0xBEEF && m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == at,
               "after the release: the rest ran and committed");
+    }
+    {   // A draw that writes nothing (DEBUG_7 WRITE_CHECK): its trap is never released (hardware: PGRAPH stays busy).
+        Machine m(true, 0);
+        m.nv.pgraph_regs[pgraph_ctl::DEBUG_7 / 4] = NV_PLACE(NV_PGRAPH_DEBUG_7_WRITE_CHECK);
+        uint32_t at = 0;
+        auto m1 = [&](uint32_t method, uint32_t d) { m.w32(PB_BASE + at, (1u << 18) | method); m.w32(PB_BASE + at + 4, d); at += 8; };
+        m1(0x0000, 0x11);
+        m1(NV097_SET_COLOR_MASK, 0);
+        m1(NV097_SET_DEPTH_TEST_ENABLE, 0);
+        m1(NV097_SET_STENCIL_TEST_ENABLE, 0);
+        m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+        m1(NV097_SET_VERTEX4F + 12, 0x3F800000u);   // a vertex's W: traps
+        m1(NV097_SET_BEGIN_END, 0);
+        m.kick(at);
+        m.advance(lag_ticks);
+        check(m.trap_visible() && m.nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] == 0x30u, "write nothing: LIMIT_COLOR | LIMIT_ZETA");
+        m.ack_trap();
+        m.advance(2 * lag_ticks);
+        check(!m.trap_visible() && m.nv.pgraph_trap_pending && m.nv.pgraph_hung &&
+              m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == at, "write nothing: PFIFO drains, INTR clear, PGRAPH stays busy");
     }
 }
 

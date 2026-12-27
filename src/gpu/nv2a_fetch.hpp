@@ -363,6 +363,10 @@ struct Nv2aStallScanner {
     // NV097_SET_SURFACE_FORMAT, for a clear's format exception (followed
     // from power-on as fmt2d).
     uint32_t surf_fmt = 0;
+    // The values a draw that writes nothing traps on (nv_write_nothing_error):
+    // SET_COLOR_MASK, SET_DEPTH_TEST_ENABLE, SET_STENCIL_TEST_ENABLE and
+    // SET_BEGIN_END, followed from the parser's at a resync.
+    uint32_t color_mask = 0, depth_test = 0, stencil_test = 0, begin_end = 0;
     // The executed methods' other guest-visible effects, for the lag model's
     // commits that do not wait for the parser (Nv2aLagModelT::post): the
     // mirrored methods' values (the registers that read them back),
@@ -410,12 +414,13 @@ struct Nv2aStallScanner {
     bool note_all = false;
 
     // What one run reads: guest RAM (`ram_mask` + 1 bytes, a power of two),
-    // the push buffer base (RAM offset), PUT, the DMA limit, PFIFO_RAMHT and
+    // the push buffer base (RAM offset), PUT, the DMA limit, PFIFO_RAMHT,
     // the instance memory base as the parser takes it (Nv2aState::
-    // pramin_gpu_base: bit 0 = the hardware's top-down layout).
+    // pramin_gpu_base: bit 0 = the hardware's top-down layout) and
+    // NV_PGRAPH_DEBUG_7.
     struct Env {
         const uint8_t* ram = nullptr;
-        uint32_t ram_mask = 0, base = 0, put = 0, dma_limit = 0xFFFFFFFFu, ramht = 0, pramin_base = 0;
+        uint32_t ram_mask = 0, base = 0, put = 0, dma_limit = 0xFFFFFFFFu, ramht = 0, pramin_base = 0, debug7 = 0;
     };
 
     // NV_PGRAPH_SURFACE: READ_3D advanced (the guest's INCREMENT).
@@ -471,14 +476,16 @@ struct Nv2aStallScanner {
     // How many of the current method's next `pc` dwords (at most `limit`)
     // are inert ones.  A vertex input while a draw waits for its first
     // vertex is not (its reads start there).
-    uint32_t inert_run(uint32_t limit) const {
+    // `vertex_check`: a vertex word is not either (it may trap:
+    // nv_write_nothing_error).
+    uint32_t inert_run(uint32_t limit, bool vertex_check) const {
         const bool vin = reads && reads->in_draw;
         uint32_t m = pm & NV_DMA_CMD_METHOD_OFFSET;
         const uint32_t step = (pm & NV_DMA_CMD_NON_INCREASING) ? 0u : 4u;
         uint32_t n = 0;
         if (!step && !vin && Nv2aKickReads::index_method(m)) return limit;   // (the indices: Nv2aKickReads::indices)
         for (; n < limit; ++n, m = (m + step) & NV_DMA_CMD_METHOD_OFFSET) {
-            if (!inert(m) || (vin && Nv2aKickReads::vertex_input(m))) break;
+            if (!inert(m) || (vin && Nv2aKickReads::vertex_input(m)) || (vertex_check && nv2a_merr::nv_vertex_word(m))) break;
             if (!step) return limit;
         }
         return n;
@@ -519,6 +526,8 @@ struct Nv2aStallScanner {
             trap(method, d, ns);
             return false;
         };
+        // (DEBUG_7's WRITE_CHECK set: a vertex word may trap.)
+        const bool vertex_check = NV_TEST(e.debug7, NV_PGRAPH_DEBUG_7_WRITE_CHECK);
         bool queue_noted = false;   // (the queued entries' reads noted, in order, before the first fetched behind a stall)
         uint64_t walked = 0;
         for (;;) {
@@ -575,7 +584,7 @@ struct Nv2aStallScanner {
                     uint64_t room = std::min<uint64_t>(pc, max_dwords - walked + 1u);
                     room = std::min<uint64_t>(room, (uint64_t(e.ram_mask) + 1u - a) / 4u);
                     room = get <= e.dma_limit ? std::min<uint64_t>(room, (uint64_t(e.dma_limit) - get) / 4u + 1u) : 0u;
-                    const uint32_t n = (a & 3u) ? 0u : inert_run(uint32_t(room));
+                    const uint32_t n = (a & 3u) ? 0u : inert_run(uint32_t(room), vertex_check);
                     if (n > 1u) {
                         if (out) out->add_run(get, e.ram + a, n);
                         if (reads && Nv2aKickReads::index_method(method)) reads->indices(method, e.ram + a, n);
@@ -651,6 +660,13 @@ struct Nv2aStallScanner {
                 continue;
             }
             if (reads && !noted) note_reads(e, method, d);
+            // A vertex of a draw that writes nothing (nv2a_method_error.glsl): a trap, the vertex not taken.
+            if (vertex_check && begin_end != 0u && nv2a_merr::nv_vertex_word(method)) {
+                if (const uint32_t ns = nv2a_merr::nv_write_nothing_error(e.debug7, color_mask, depth_test, stencil_test)) {
+                    trap(method, d, ns);
+                    continue;
+                }
+            }
             switch (method) {
             case NV097_SET_FLIP_READ: surface = NV_SET(surface, NV_PGRAPH_SURFACE_READ_3D, d); break;
             case NV097_SET_FLIP_WRITE: surface = NV_SET(surface, NV_PGRAPH_SURFACE_WRITE_3D, d); break;
@@ -665,6 +681,10 @@ struct Nv2aStallScanner {
                 if (d != 0u) trap(method, d, nv2a_merr::nv_nsource_notification());
                 break;
             case NV097_SET_SURFACE_FORMAT: surf_fmt = d; break;
+            case NV097_SET_COLOR_MASK: color_mask = d; break;
+            case NV097_SET_DEPTH_TEST_ENABLE: depth_test = d; break;
+            case NV097_SET_STENCIL_TEST_ENABLE: stencil_test = d; break;
+            case NV097_SET_BEGIN_END: if (d == 0u || begin_end == 0u) begin_end = d; break;   // (a BEGIN while one is open: ignored)
             case NV097_CLEAR_SURFACE:
                 if (const uint32_t ns = nv2a_merr::nv_clear_format_error(surf_fmt, d)) trap(method, d, ns);
                 break;

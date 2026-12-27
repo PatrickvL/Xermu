@@ -92,6 +92,10 @@
 #define NV_PGRAPH_SURFACE_READ_3D                   26:24
 #define NV_PGRAPH_SURFACE_WRITE_3D                  22:20
 #define NV_PGRAPH_SURFACE_MODULO_3D                 30:28
+// NV_PGRAPH_DEBUG_7 (0x400880; also Xermu's copy CTL_PGRAPH_DEBUG_7): set, a
+// draw that writes nothing raises an error (nv2a_method_error.glsl).  The
+// name is Xermu's (pbkit sets the bit, in NV_PGRAPH_DEBUG_7_UNKNOWN_OPTIONS).
+#define NV_PGRAPH_DEBUG_7_WRITE_CHECK               11:11
 
 // --- PTIMER registers' fields ------------------------------------------------
 #define NV_PTIMER_TIME_0_NSEC                        31:5   // TIME_0 counts in steps of 32 ns

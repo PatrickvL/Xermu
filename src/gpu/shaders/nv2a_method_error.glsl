@@ -46,6 +46,17 @@
 //     not reported: FORMAT_EXCEPTION is assumed, as for the blit's refused
 //     surface format.  A zeta-only clear on a swizzled surface is untested
 //     (cleared as before).
+//   - A draw that writes nothing with NV_PGRAPH_DEBUG_7 bit 11 set
+//     (nxdk_low_level_nv2a_tests PR #22, PGRAPH Write Nothing Draw, one
+//     console run): colour mask 0 with the depth and the stencil test off
+//     raises LIMIT_COLOR | LIMIT_ZETA at an immediate-mode triangle's
+//     SET_VERTEX4F W (trapped method 0x1524, data 1.0f), and PGRAPH then
+//     never goes idle (Nv2aState::pgraph_hung).  Colour mask 0 with the
+//     depth test on (depth writes off), or with the stencil test on
+//     (stencil writes off), raises nothing.  Taken as: the word that
+//     completes an immediate-mode vertex's position traps (every vertex
+//     of that triangle is at 0x1524 with W 1.0f: which one traps was not
+//     visible); array and index draws were not run (not checked).
 // NSOURCE bits as nouveau names them (nvkm/engine/gr/regs.h,
 // NV03_PGRAPH_NSOURCE_*; nv20.c's interrupt handler decodes them with
 // nv04_gr_nsource).  DATA_ERROR for the refused value: envytools' hardware
@@ -63,6 +74,26 @@
 NV2A_MERR_FN uint nv_nsource_notification()     { return 1u << 0; }
 NV2A_MERR_FN uint nv_nsource_data_error()       { return 1u << 1; }
 NV2A_MERR_FN uint nv_nsource_format_exception() { return 1u << 9; }
+NV2A_MERR_FN uint nv_nsource_limit_color()      { return 1u << 4; }
+NV2A_MERR_FN uint nv_nsource_limit_zeta()       { return 1u << 5; }
+
+// Does Kelvin method `m` complete an immediate-mode vertex's position (the
+// last word of a current-attribute method of attribute 0)?
+NV2A_MERR_FN bool nv_vertex_word(uint m) {
+    return m == NV097_SET_VERTEX3F + 8u || m == NV097_SET_VERTEX4F + 12u || m == NV097_SET_VERTEX4S + 4u ||
+           m == NV097_SET_VERTEX_DATA2F_M + 4u || m == NV097_SET_VERTEX_DATA2S || m == NV097_SET_VERTEX_DATA4UB ||
+           m == NV097_SET_VERTEX_DATA4S_M + 4u || m == NV097_SET_VERTEX_DATA4F_M + 12u;
+}
+
+// The NSOURCE such a vertex raises inside SET_BEGIN_END (0: none), from
+// NV_PGRAPH_DEBUG_7 and the SET_COLOR_MASK, SET_DEPTH_TEST_ENABLE and
+// SET_STENCIL_TEST_ENABLE values: a draw that writes nothing.
+NV2A_MERR_FN uint nv_write_nothing_error(uint debug7, uint color_mask, uint depth_test, uint stencil_test) {
+    uint writes = NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) |
+                  NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_ALPHA_WRITE_ENABLE);
+    return NV_TEST(debug7, NV_PGRAPH_DEBUG_7_WRITE_CHECK) && (color_mask & writes) == 0u && depth_test == 0u && stencil_test == 0u
+               ? nv_nsource_limit_color() | nv_nsource_limit_zeta() : 0u;
+}
 
 // The NSOURCE a Kelvin SET_VERTEX_DATA_ARRAY_FORMAT value raises (0: none).
 NV2A_MERR_FN uint nv_vertex_format_error(uint d) {

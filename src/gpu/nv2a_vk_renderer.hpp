@@ -290,7 +290,10 @@ struct PfifoControlBlock {
     // (0: none); imm_loop: 1 while a line loop is drawn in parts.  See parser.
     uint32_t imm_carry;                 // 2795
     uint32_t imm_loop;                  // 2796
-    uint32_t carry_pad[3];              // 2797..2799
+    // NV_PGRAPH_DEBUG_7 (CPU -> GPU): its WRITE_CHECK bit makes a draw that
+    // writes nothing trap (nv2a_method_error.glsl).
+    uint32_t pgraph_debug7;             // 2797
+    uint32_t carry_pad[2];              // 2798..2799
     uint32_t carry_slot;                // 2800
     uint32_t carry_parity;              // 2801
     uint32_t carry_flags;               // 2802
@@ -377,6 +380,7 @@ static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in 
 static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, pgraph_debug7) == 2797 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, zpass_count) == 2537 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, zq_count) == 3926 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, gamma) == 2539 * 4, "mirrored in the shaders");
@@ -1187,6 +1191,7 @@ struct Nv2aVkRenderer {
         uint32_t ramht = 0, pramin_base = 0;
         uint32_t dma_limit = 0xFFFFFFFF;    // the last push buffer word the pusher fetches (see pusher_regs)
         uint32_t pgraph_surface = 0;        // NV_PGRAPH_SURFACE (in/out)
+        uint32_t pgraph_debug7 = 0;         // NV_PGRAPH_DEBUG_7
         // NV_PFB_TILE[8]: { base | valid (bit 0), limit } (2D operations stop
         // at a tile's end).
         uint32_t tiles[16] = {};
