@@ -1135,6 +1135,16 @@ struct Nv2aVkRenderer {
     bool vertex_arena_on = Nv2aVertexArena::on_from_env();
     // Texture source snapshots in the arena (Nv2aTexCache::Snapshots;
     // XERMU_TEXCACHE_SNAPSHOT=0: off).
+    // Whether every batch from now on can read copied pages through
+    // snapshots (Nv2aTexCache::cow): see render().
+    bool cow_ready() const {
+        if (pusher_mode != PusherMode::Cpu || !cpu_pusher || !vertex_arena_on || !snapshots_on || ram_mirror || !guest_ram ||
+            !watch_draw_reads || !texcache.reserve_ok() || (!state_slots_tried && state_slots_max > 1))
+            return false;
+        for (uint32_t s = 0; s < state_slots; ++s)
+            if (!arena_data[s].ptr || arena_data[s].dwords < 4 * Nv2aTexCache::RESERVE_SNAP_DW) return false;
+        return true;
+    }
     bool snapshots_on = [] { const char* e = std::getenv("XERMU_TEXCACHE_SNAPSHOT"); return !e || *e != '0'; }();
     uint32_t slot_size() const { return GpuBufferLayout::TOTAL_SIZE + Nv2aVertexArena::MAP_BYTES + nv2a_vxf::VXF_TABLE_DWORDS * 4u; }
     // Each slot's arena data: MIN_DATA_DWORDS at first, doubled (up to the

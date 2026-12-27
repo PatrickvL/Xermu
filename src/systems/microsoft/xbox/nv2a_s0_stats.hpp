@@ -143,6 +143,9 @@ struct Nv2aS0Stats {
     // guarded until then), and the times a page got that guard anew (each
     // one after an access lifted the last).
     S0Counter rt_reports_lazy, rt_report_guards;
+    // Stores that copied the pages they wrote for the parses still to come
+    // instead of waiting for them (Nv2aLagModelT::copy_on_write).
+    S0Counter rt_store_copies;
 
     // The push buffer store watch (XERMU_PB_STORE_STATS=1).  The pusher's
     // state after its last run: the address of the oldest CACHE1 entry not
@@ -188,7 +191,7 @@ struct Nv2aS0Snapshot {
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0, lag_effect_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0, lag_kick_watches = 0, lag_kick_watch_ns = 0;
     uint64_t rt_jobs = 0, rt_fetch_jobs = 0, rt_scan_jobs = 0, rt_waits[Nv2aS0Stats::RT_N] = {}, rt_wait_ns[Nv2aS0Stats::RT_N] = {};
-    uint64_t rt_reports_lazy = 0, rt_report_guards = 0;
+    uint64_t rt_reports_lazy = 0, rt_report_guards = 0, rt_store_copies = 0;
     uint64_t rt_busy_ns = 0, rt_alive_ns = 0;
     uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
     uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
@@ -352,6 +355,10 @@ struct Nv2aS0Snapshot {
                 if (!rt_waits[k]) continue;
                 snprintf(buf, sizeof buf, " %s %llu (%.2f, %.1f ms)", Nv2aS0Stats::rt_wait_name(k),
                          (unsigned long long)rt_waits[k], double(rt_waits[k]) / fl, double(rt_wait_ns[k]) * 1e-6);
+                s += buf;
+            }
+            if (rt_store_copies) {
+                snprintf(buf, sizeof buf, "; stores copied instead %llu", (unsigned long long)rt_store_copies);
                 s += buf;
             }
             if (rt_reports_lazy) {

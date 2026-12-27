@@ -3486,6 +3486,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (!state_slots_tried && cpu_pusher && state_slots_max > 1 && !ram_mirror && submit_depth >= 2 &&
         (pusher_mode == PusherMode::Cpu || choice.phase == PusherChoice::Decided))
         arm_state_slots();
+    // Copied pages (Nv2aPageCopies), once every batch can read them through
+    // snapshots for good: the CPU parser for good, its state slots armed,
+    // each with arena data that holds the reserve.
+    if (!texcache.cow.ok.load(std::memory_order_relaxed) && !wb_only && cow_ready())
+        texcache.cow.ok.store(true, std::memory_order_release);
     const bool measure_cpu = cpu_pusher && (choice.phase == PusherChoice::Cpu1 || choice.phase == PusherChoice::Cpu2);
     const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
 
@@ -3982,7 +3987,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (hc->batch_zeta[3]) surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
         }
         const ArenaData& data = arena_data[state_slot];
-        const uint32_t used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords, host_state, draws, guest_ram, ram_bytes,
+        // (The copied pages' snapshot reserve left at the end: Nv2aTexCache::cow.)
+        const uint32_t keep = texcache.cow.ok.load(std::memory_order_relaxed) ? Nv2aTexCache::RESERVE_SNAP_DW : 0u;
+        const uint32_t used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords - keep, host_state, draws, guest_ram, ram_bytes,
                                                     arena_writes, arena_stats, arena_masks, arena_snap);
         arena_masks_set = true;
         // The texture decodes' source snapshots after the vertex data.

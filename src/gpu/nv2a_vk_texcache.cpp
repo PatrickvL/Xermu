@@ -970,7 +970,10 @@ void Nv2aTexCache::reset() {
     ids_used = 0;
     index.clear();
     free_space.clear();
-    if (arena_dwords) free_space[0] = arena_dwords & ~15u;
+    // (The copies' reserve at the arena's end, when it is large enough.)
+    reserve_at = arena_dwords >= 8 * RESERVE_DWS ? (arena_dwords - RESERVE_DWS) & ~15u : 0;
+    reserve_used = 0;
+    if (arena_dwords) free_space[0] = (reserve_at ? reserve_at : arena_dwords) & ~15u;
     batch_ranges.clear();
     batch_overflow = false;
     jobs.clear();
@@ -1147,6 +1150,7 @@ void Nv2aTexCache::release(uint32_t id) {
     Entry& e = entries[id];
     if (e.img != NONE) drop_image(id);
     index.erase(e.key);
+    if (e.in_reserve) { e = Entry{}; free_ids.push_back(id); return; }
     uint32_t at = e.arena_dw, n = (e.arena_dws + 15) & ~15u;
     auto next = free_space.lower_bound(at);
     if (next != free_space.end() && next->first == at + n) { n += next->second; next = free_space.erase(next); }
@@ -1159,8 +1163,31 @@ void Nv2aTexCache::release(uint32_t id) {
     free_ids.push_back(id);
 }
 
-uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes) {
-    (void)ds; (void)ext;
+bool Nv2aTexCache::cow_sizes(uint32_t fmt, uint32_t off, uint32_t control1, uint32_t palette, uint32_t rect,
+                             uint32_t ram_bytes, uint32_t& src, uint32_t& dws) const {
+    const uint32_t cf = (fmt >> 8) & 0xFF;
+    const bool lin = fmt_linear(cf);
+    const NvTex t = g_layout.nv_tex_setup(fmt, off, lin ? control1 & 0xFFFF0000u : 0, cf == 0x0B ? palette & ~63u : 0,
+                                          lin ? rect : 0);
+    if (!ram_bytes || uint64_t(t.sx) * t.sy * t.sz > (1u << 24)) return false;
+    const uint64_t bytes = source_bytes(t), lo = off & (ram_bytes - 1);
+    uint64_t texels = 0;
+    for (uint32_t l = 0; l < t.levels && l < 16; ++l) {
+        const glsl::uvec4 s = g_layout.nv_level_size(t, l);
+        texels += uint64_t(s.x) * s.y * s.z;
+    }
+    texels *= t.cube ? 6 : 1;
+    const uint64_t words = std::max(texels, (texels * t.bpp + 3) / 4);
+    if (words > arena_dwords / 2 || lo + bytes > ram_bytes ||
+        (cf == 0x0B && uint64_t(palette & ~63u & (ram_bytes - 1)) + 1024 > ram_bytes))
+        return false;
+    // (As snapshot() takes them: whole dwords, and the palette.)
+    src = uint32_t(bytes + 8 + (cf == 0x0B ? 1024 : 0));
+    dws = uint32_t(words + 16);
+    return true;
+}
+
+uint32_t Nv2aTexCache::lookup(const Key& k, uint32_t ram_bytes, bool reserve) {
     ++stats.lookups;
     if (auto it = index.find(k); it != index.end()) { ++stats.hits; return it->second; }
     const NvTex t = g_layout.nv_tex_setup(k.format, k.offset, k.pitch << 16, k.palette, k.rect);
@@ -1231,8 +1258,19 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     }
     const uint32_t kind_stored = spare ? 1 : kind;
     const uint64_t dws_stored = spare ? total : dws;
+    // (A texture that reads copied pages: for this batch from the copies'
+    // reserve when the arena has no room, cow_sizes() bounds it.)
+    bool in_reserve = false;
     while (!spare && !alloc(uint32_t(dws), at))
-        if (!evict_one(true)) { ++stats.uncached; return NONE; }
+        if (!evict_one(true)) {
+            const uint32_t n = uint32_t((dws + 15) & ~uint64_t(15));
+            if (!reserve || !reserve_at || reserve_used + n > RESERVE_DWS) { ++stats.uncached; return NONE; }
+            at = reserve_at + reserve_used;
+            reserve_used += n;
+            in_reserve = true;
+            ++stats.cow_reserved;
+            break;
+        }
     const uint32_t id = free_ids.back();
     free_ids.pop_back();
     ids_used = std::max(ids_used, id + 1);
@@ -1245,7 +1283,8 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     e.kind = kind_stored == 1 && texbuf && uint64_t(at) + dws_stored <= texbuf_elems ? 4 : kind_stored;
     e.arena_dw = at;
     e.arena_dws = uint32_t(dws_stored);
-    e.host_ok = host_ok;
+    e.host_ok = host_ok && !in_reserve;
+    e.in_reserve = in_reserve;
     e.rgba_spare = spare;
     e.sx = t.sx;
     e.sy = t.sy;
@@ -1388,6 +1427,15 @@ void Nv2aTexCache::rehash(Entry& e, const uint8_t* ram) {
     auto t0 = std::chrono::steady_clock::now();
     uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
     if (e.pal_hi) h ^= rotl(hash_bytes(ram + e.pal_lo, e.pal_hi - e.pal_lo), 17);
+    if (copied(e)) {   // (the bytes the job reads: copied pages over RAM)
+        auto read = [&](uint32_t lo, uint32_t hi) {
+            cow_buf.assign(ram + lo, ram + hi);
+            cow.patch(cow_buf.data(), lo, hi);
+            return hash_bytes(cow_buf.data(), cow_buf.size());
+        };
+        h = read(e.src_lo, e.src_hi);
+        if (e.pal_hi) h ^= rotl(read(e.pal_lo, e.pal_hi), 17);
+    }
     stats.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now() - t0).count());
     stats.hashed_bytes += (e.src_hi - e.src_lo) + (e.pal_hi - e.pal_lo);
@@ -1398,6 +1446,7 @@ void Nv2aTexCache::rehash(Entry& e, const uint8_t* ram) {
 
 void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes) {
     if (!enabled) return;
+    drop_reserved();
     ++batch_serial;
     jobs.clear();
     job_sets.clear();
@@ -1430,7 +1479,19 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     id = last_id[t];
                     host = last_host[t];
                 } else {
-                    id = lookup(k, ds, ext, ram_bytes);
+                    id = lookup(k, ram_bytes);
+                    // (Not cached: the GPU reads RAM.  Unless it reads copied
+                    // pages: then from the copies' reserve, which holds it.)
+                    if (id == NONE && cow.ok.load(std::memory_order_relaxed)) {
+                        Entry src{};
+                        uint32_t size = 0, pal_lo = 0;
+                        if (texture_source(fmt, k.offset, ext[EXT_TEX_CONTROL1 + t], ext[EXT_TEX_PALETTE + t],
+                                           ds[DS_TEX_IMAGE_RECT + t], ram_bytes, src.src_lo, size, pal_lo)) {
+                            src.src_hi = src.src_lo + size;
+                            if (pal_lo != ~0u) { src.pal_lo = pal_lo; src.pal_hi = pal_lo + 1024; }
+                            if (size && guard_ram(src)) id = lookup(k, ram_bytes, true);
+                        }
+                    }
                     if (id != NONE) {
                         Entry& e = entries[id];
                         if (e.epoch != epoch && e.gen_valid && e.hash_valid && watching() && gen_sum(e) == e.gen_sum) {
@@ -1450,29 +1511,42 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                             e.epoch = epoch;
                             rehash(e, ram);
                         }
+                        // Copied pages (Nv2aPageCopies): what this job reads is the copies' bytes,
+                        // decoded from a snapshot; validated anew at the next render.
+                        bool cp = copied(e);
+                        if (cp) e.gen_valid = false;
                         // A linear texture a parsed RAM write changed since its last use (a
                         // render target): this batch reads it from RAM (the direct path, the
                         // same texel() decode), no decode pass, or, where a resident target
                         // holds it exactly, the host image stages sample that target.
                         // Unchanged until its next use, it is decoded then.
-                        const bool direct = lin && e.needs_decode && e.by_write && e.job_batch != batch_serial;
+                        bool direct = lin && e.needs_decode && e.by_write && e.job_batch != batch_serial;
+                        if (direct && !cp && guard_ram(e)) cp = true;
+                        if (cp) direct = false;
                         if (direct && surf.image) host = surf.image(surf.user, fmt, k.offset, k.pitch, k.rect);
                         if (direct) {
                             e.by_write = false;
                             ++(host != NONE ? stats.pool_stages : stats.direct_written);
                         } else if (e.needs_decode && e.job_batch != batch_serial) {
                             // (So too a render target to decode, for a host image stage.)
-                            if (lin && surf.image && nv2a_tex_host_class(ds, ext, t))
+                            if (!cp && lin && surf.image && nv2a_tex_host_class(ds, ext, t))
                                 host = surf.image(surf.user, fmt, k.offset, k.pitch, k.rect);
+                            // (Decode jobs: the copies' reserve kept for entries that read them.)
+                            const size_t room = MAX_JOBS - (cow.ok.load(std::memory_order_relaxed) ? RESERVE_JOBS : 0);
+                            if (host == NONE && !cp && jobs.size() >= room && guard_ram(e)) cp = true;
                             if (host != NONE) {
                                 ++stats.pool_decodes;
-                            } else if (jobs.size() < MAX_JOBS) {
+                            } else if (jobs.size() < (cp ? size_t(MAX_JOBS) : room)) {
                                 uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
                                 j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
                                 j[3] = ext[EXT_TEX_PALETTE + t]; j[4] = ds[DS_TEX_IMAGE_RECT + t];
                                 j[5] = REC_DW + id * REC_DWORDS; j[6] = e.total;
                                 // (A resident target's decode keeps the RAM job's page watches.)
-                                if (!snapshot(j, e, ram, ram_bytes)) e.ram_job_batch = batch_serial;
+                                // (No snapshot: unless the entry reads copied pages after all.)
+                                bool snapped = snapshot(j, e, ram, ram_bytes, cp);
+                                if (!snapped && !cp && guard_ram(e)) snapped = snapshot(j, e, ram, ram_bytes, cp = true);
+                                if (!snapped) e.ram_job_batch = batch_serial;
+                                if (cp) ++stats.cow_entries;
                                 j[12] = NONE;
                                 job_sets.push_back(e.ram_job_batch == batch_serial && surf.source
                                                    ? surf.source(surf.user, e.src_lo, e.src_hi, j) : VK_NULL_HANDLE);
@@ -1524,27 +1598,56 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
     table[0] = 1;
 }
 
+// Entry e's source left to the GPU (direct path, no snapshot, no decode
+// room): watched as GPU-read before the copies are looked at, so that
+// either a store after this waits for the parse and the GPU work (the CPU
+// thread checks the watch after its copy: Nv2aLagModelT::store_parse), or
+// the copy is seen here and the entry takes a snapshot after all (true).
+bool Nv2aTexCache::guard_ram(const Entry& e) {
+    if (!cow.ok.load(std::memory_order_relaxed)) return false;
+    if (ram_watch.watch_gpu) {
+        ram_watch.watch_gpu(ram_watch.user, e.src_lo, e.src_hi - e.src_lo);
+        if (e.pal_hi) ram_watch.watch_gpu(ram_watch.user, e.pal_lo, e.pal_hi - e.pal_lo);
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return copied(e);
+}
+
+// The entries in the copies' reserve: for their batch only.
+void Nv2aTexCache::drop_reserved() {
+    if (!reserve_used) return;
+    for (uint32_t i = 0; i < ids_used; ++i)
+        if (entries[i].live && entries[i].in_reserve) release(i);
+    reserve_used = 0;
+}
+
 // Job j's source snapshot (Snapshots; dwords 7-11: texture dwords' arena
 // index, byte address, byte count; palette's arena index, byte address or
-// NONE), or false (count 0: the decode reads guest RAM).
-bool Nv2aTexCache::snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes) {
+// NONE), or false (count 0: the decode reads guest RAM).  `copied`: the
+// entry reads copied pages (Nv2aPageCopies): the reserve's room, and no
+// GPU-write check (the CPU thread took the copies only where no GPU work
+// may write).  The copies that apply are patched over what RAM gave.
+bool Nv2aTexCache::snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes, bool copied) {
     j[7] = 0; j[8] = 0; j[9] = 0; j[10] = 0; j[11] = NONE;
     if (!snap.data || !ram) return false;
     const uint32_t lo = e.src_lo & ~3u, n = ((e.src_hi + 3u) & ~3u) - lo;
     const uint32_t need = n / 4 + (e.pal_hi ? 256u : 0u);
     if (uint64_t(lo) + n > ram_bytes || (e.pal_hi && uint64_t(e.pal_lo) + 1024u > ram_bytes) ||
-        (snap.gpu_writes && (snap.gpu_writes(snap.user, lo, lo + n) ||
-                             (e.pal_hi && snap.gpu_writes(snap.user, e.pal_lo, e.pal_hi))))) {
+        (!copied && snap.gpu_writes && (snap.gpu_writes(snap.user, lo, lo + n) ||
+                                        (e.pal_hi && snap.gpu_writes(snap.user, e.pal_lo, e.pal_hi))))) {
         ++stats.snapshot_hazards;
         return false;
     }
-    if (need > snap.cap - snap.used) { ++stats.snapshot_full; return false; }
+    const uint32_t keep = copied || !cow.ok.load(std::memory_order_relaxed) ? 0u : RESERVE_SNAP_DW;
+    if (uint64_t(need) + keep > snap.cap - snap.used) { ++stats.snapshot_full; return false; }
     const auto t0 = std::chrono::steady_clock::now();
     std::memcpy(snap.data + snap.used, ram + lo, n);
+    cow.patch(reinterpret_cast<uint8_t*>(snap.data + snap.used), lo, lo + n);
     j[7] = snap.used; j[8] = lo; j[9] = n;
     snap.used += n / 4;
     if (e.pal_hi) {
         std::memcpy(snap.data + snap.used, ram + e.pal_lo, 1024);
+        cow.patch(reinterpret_cast<uint8_t*>(snap.data + snap.used), e.pal_lo, e.pal_lo + 1024);
         j[10] = snap.used; j[11] = e.pal_lo;
         snap.used += 256;
     }
@@ -1885,6 +1988,7 @@ void Nv2aTexCache::end_batch() {
     }
     jobs.clear();
     copies.clear();
+    drop_reserved();
     // The batch's surface / zeta stores ran after its draws.
     if (batch_overflow) invalidate_all();
     for (size_t i = 0; i + 1 < batch_ranges.size(); i += 2) invalidate_range(batch_ranges[i], batch_ranges[i + 1]);

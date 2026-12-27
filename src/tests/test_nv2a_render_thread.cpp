@@ -165,6 +165,29 @@ struct ParserRenderer {
     bool defer_drain = false;
     std::atomic<uint64_t> gpu_done_mt{0};
     bool gpu_pending_mt() { return false; }
+    // (Nv2aTexCache's copied pages, Nv2aPageCopies: a texture's sizes, as a
+    // swizzled 32-bit 2D texture's; the parse of a run with read_n set
+    // reads RAM [read_at, + read_n) as a snapshot does, into `seen`.)
+    struct TexCache {
+        Nv2aPageCopies cow;
+        static bool texture_source(uint32_t fmt, uint32_t off, uint32_t, uint32_t, uint32_t, uint32_t ram_bytes,
+                                   uint32_t& lo, uint32_t& size, uint32_t& pal_lo) {
+            lo = off & (ram_bytes - 1);
+            size = 4u << (NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U) + NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V));
+            pal_lo = ~0u;
+            return true;
+        }
+        bool cow_sizes(uint32_t fmt, uint32_t off, uint32_t c1, uint32_t pal, uint32_t rect, uint32_t ram_bytes,
+                       uint32_t& src, uint32_t& dws) const {
+            uint32_t lo, size, pal_lo;
+            texture_source(fmt, off, c1, pal, rect, ram_bytes, lo, size, pal_lo);
+            src = size + 8;
+            dws = size / 4 + 16;
+            return true;
+        }
+    } texcache;
+    uint32_t read_at = 0, read_n = 0;
+    std::vector<uint8_t> seen;
     void wait_gpu_mt(uint64_t) {}
     void wait_gpu_idle_mt() {}
 
@@ -208,6 +231,10 @@ struct ParserRenderer {
             c->loop_budget = 0;
             cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
             c->dirty_count = 0;
+        }
+        if (read_n && c->status == 0) {
+            seen.assign(guest_ram + read_at, guest_ram + read_at + read_n);
+            texcache.cow.patch(seen.data(), read_at, read_at + read_n);
         }
         if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user, c->status == 0 && !Nv2aVkRenderer::draw_open(state.data())); }
         if (short_at && c->dma_get == short_at) {
@@ -733,6 +760,143 @@ void test_sync_points() {
 // 5. A flip stall as the console shows it (nxdk_low_level_nv2a_tests, PGRAPH
 // Flip Stall): the pusher fetches on to PUT; PGRAPH has FLIP_STALL and the
 // method behind it, neither run, and is busy; CACHE1 holds what follows.
+// Copy on write (Nv2aLagModelT::copy_on_write, Nv2aPageCopies): a store
+// into a page a pending job's kick noted for a texture only copies the page
+// for the parses of the jobs posted before it, which read the old bytes,
+// instead of waiting; the old wait stays for a vertex array's page, a full
+// pool, and a job a trap stops (11ca4582: not consumed, its draw parsed by
+// the job after the acknowledgement).
+void test_copy_on_write() {
+    // A swizzled 32-bit 2D texture of 2^u x 2^v texels at `off` (the test renderer's sizes).
+    auto tex = [](uint32_t off, uint32_t log_u, uint32_t log_v) {
+        Nv2aKickReads::Tex t{};
+        t.fmt = NV_FIELD(NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U, log_u) | NV_FIELD(NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V, log_v);
+        t.off = off;
+        return t;
+    };
+    auto setup = [](Machine& m) {
+        m.lag.guarded = [](void*, uint32_t, uint32_t) { return false; };
+        m.lag.vertex_only = [](void*, uint32_t) { return true; };
+        m.r.texcache.cow.ok = true;
+        m.lag.tex_since = 1;
+    };
+    auto note_tex = [&](Machine& m, uint32_t off, uint32_t log_u, uint32_t log_v) {
+        const uint64_t job = m.lag.worker.posted() + 1;
+        m.lag.note_parse_reader(off, 4u << (log_u + log_v), job, false);
+        m.lag.tex_reads.push_back({job, tex(off, log_u, log_v)});
+    };
+    auto waits = [](Machine& m) { return m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get(); };
+    const uint64_t lag_ticks = render_lag_ticks();
+    {   // The store goes on at once; the pending parse reads the bytes from before it, a later job the new ones.
+        Machine m(true, 0);
+        setup(m);
+        m.w32(0x30000, 0x11111111);
+        m.r.read_at = 0x30000;
+        m.r.read_n = 4;
+        m.r.hold = true;
+        uint32_t put = write_run(m, 0, 8);
+        note_tex(m, 0x30000, 4, 4);   // (1 KB)
+        m.kick(put);
+        m.lag.walk_gap = false;
+        m.lag.store_parse(0x30000, 4);
+        check(waits(m) == 0 && m.nv.s0.rt_store_copies.get() == 1 && m.r.parsed_calls == 0,
+              "copy: a store into a texture's page with its reader pending does not wait");
+        m.w32(0x30000, 0x22222222);   // (the store)
+        m.r.hold = false;
+        m.lag.sync(Nv2aS0Stats::RT_STORE);
+        uint32_t v;
+        memcpy(&v, m.r.seen.data(), 4);
+        check(v == 0x11111111, "copy: the parse reads the page as before the store");
+        put = write_run(m, put, 8);
+        m.kick(put);
+        m.lag.sync(Nv2aS0Stats::RT_STORE);
+        memcpy(&v, m.r.seen.data(), 4);
+        check(v == 0x22222222, "copy: a job posted after the store reads the new bytes");
+        m.lag.barrier();
+    }
+    {   // A vertex array on the same page: the old wait.
+        Machine m(true, 0);
+        setup(m);
+        m.r.hold = true;
+        const uint32_t put = write_run(m, 0, 8);
+        note_tex(m, 0x30000, 4, 4);
+        m.lag.note_parse_reader(0x30800, 64, m.lag.worker.posted() + 1, true);
+        m.kick(put);
+        m.lag.walk_gap = false;
+        std::thread release([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
+        m.lag.store_parse(0x30000, 4);
+        release.join();
+        check(waits(m) == 1 && m.nv.s0.rt_store_copies.get() == 0 && m.r.parsed_calls == 1,
+              "copy: a page a vertex array also reads waits for the parse");
+        m.lag.barrier();
+    }
+    {   // The pool full: the old wait.
+        Machine m(true, 0);
+        setup(m);
+        m.r.hold = true;
+        const uint32_t put = write_run(m, 0, 8);
+        for (uint32_t i = 0; i < 5; ++i) note_tex(m, 0x100000 + i * 0x10000, 7, 7);   // (5 x 16 pages)
+        m.kick(put);
+        m.lag.walk_gap = false;
+        for (uint32_t p = 0; p < Nv2aPageCopies::SLOTS; ++p) m.lag.store_parse(0x100000 + p * 0x1000, 4);
+        check(waits(m) == 0 && m.nv.s0.rt_store_copies.get() == Nv2aPageCopies::SLOTS, "copy: a page per slot");
+        std::thread release([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
+        m.lag.store_parse(0x100000 + Nv2aPageCopies::SLOTS * 0x1000, 4);
+        release.join();
+        check(waits(m) == 1 && m.r.parsed_calls == 1, "copy: with every slot taken, a store waits for the parse");
+        m.lag.barrier();
+    }
+    {   // A trap stops job 1 before its draw: job 1 is not consumed, and the job the
+        // acknowledgement posts parses the draw.  A store after that post: copied, the
+        // draw's parse reads the old bytes; a store while the trap holds (job 2 not yet
+        // posted) goes on as before: job 2 reads the new bytes.
+        for (const bool before_ack : {false, true}) {
+            Machine m(true, 0);
+            setup(m);
+            m.w32(0x30000, 0x11111111);
+            m.r.read_at = 0x30000;
+            m.r.read_n = 4;
+            uint32_t put = 0;
+            m.w32(PB_BASE + put, (1u << 18) | NV097_NO_OPERATION);   // (a trap)
+            m.w32(PB_BASE + put + 4, 1);
+            put += 8;
+            for (const uint32_t op : {NV097_SET_BEGIN_END_OP_TRIANGLES, NV097_SET_BEGIN_END_OP_END}) {
+                m.w32(PB_BASE + put, (1u << 18) | NV097_SET_BEGIN_END);
+                m.w32(PB_BASE + put + 4, op);
+                put += 8;
+            }
+            note_tex(m, 0x30000, 4, 4);
+            m.kick(put);
+            m.lag.walk_gap = false;
+            m.lag.worker.wait_marked(1);
+            check(m.r.ctl()->status == 2 && !m.lag.worker.marked(1, Nv2aRenderWorker::CONSUMED) && m.r.seen.empty(),
+                  "copy, trap: job 1 stopped at the trap, not consumed, nothing read");
+            for (int i = 0; i < 100 && !m.trap_visible(); ++i) m.advance(lag_ticks);
+            m.r.hold = true;
+            if (before_ack) {
+                m.lag.store_parse(0x30000, 4);
+                m.w32(0x30000, 0x22222222);
+            }
+            m.ack_trap();
+            m.lag.walk_gap = false;
+            if (!before_ack) {
+                m.lag.store_parse(0x30000, 4);
+                m.w32(0x30000, 0x22222222);
+            }
+            // (Before it, job 1's parse is all there is to wait for, and done: neither wait nor copy.)
+            check(waits(m) == 0 && m.nv.s0.rt_store_copies.get() == (before_ack ? 0u : 1u), "copy, trap: the store does not wait");
+            m.r.hold = false;
+            m.lag.sync(Nv2aS0Stats::RT_STORE);
+            uint32_t v = 0;
+            if (m.r.seen.size() == 4) memcpy(&v, m.r.seen.data(), 4);
+            check(m.lag.worker.marked(2, Nv2aRenderWorker::CONSUMED) && v == (before_ack ? 0x22222222u : 0x11111111u),
+                  before_ack ? "copy, trap: a store before the acknowledgement: the draw reads the new bytes"
+                             : "copy, trap: a store after it: the draw reads the old bytes");
+            m.lag.barrier();
+        }
+    }
+}
+
 void test_flip_stall() {
     const uint64_t lag_ticks = render_lag_ticks();
     constexpr uint32_t CLEAR_VALUE = 0x186C;   // NV_PGRAPH_COLORCLEARVALUE
@@ -809,6 +973,7 @@ int main() {
     test_worker();
     test_equivalence();
     test_sync_points();
+    test_copy_on_write();
     test_flip_stall();
     test_mismatch();
     test_effect_mismatch();

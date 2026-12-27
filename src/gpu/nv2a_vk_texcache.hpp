@@ -58,11 +58,93 @@
 #include <cstdint>
 #include "nv2a_vertex_arena.hpp"
 #include "nv2a_vk_blocks.hpp"
+#include <atomic>
+#include <cstring>
 #include <map>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
 namespace systems::inline microsoft::xbox {
+
+// Guest RAM pages the CPU thread copied just before a store into them
+// landed (copy on write, Nv2aLagModelT::store_parse): the parses of the
+// jobs posted before the store, up to the copy's tag, read the copy there
+// instead of RAM, as the GPU would have read the page by then.  The CPU
+// thread takes copies (take()) and frees them once job `tag` is parsed
+// (reclaim()); the render thread reads guest RAM first, then the copies
+// that apply to the job it parses (covers(), patch()).  (x86-64 ordering:
+// the copy is published before the guest store runs; the render thread's
+// acquire fence after its RAM read then sees the copy whenever the read saw
+// the store.)
+struct Nv2aPageCopies {
+    static constexpr uint32_t SLOTS = 64;
+    struct Slot {
+        std::atomic<uint64_t> tag{0};   // 0: free
+        uint32_t page = 0;
+        uint8_t data[4096];
+    };
+    std::unique_ptr<Slot[]> slot;       // (made at the first copy)
+    std::atomic<uint64_t> newest{0};    // the highest tag taken
+    // Set by the render thread once every batch can read copied pages
+    // through snapshots (Nv2aVkRenderer::render: the reserves below exist);
+    // the CPU thread takes copies only then.
+    std::atomic<bool> ok{false};
+    uint64_t job = 0;                   // the render thread's: the job it parses (0: none)
+
+    // CPU thread.  Frees the copies whose jobs `parsed(tag)` says are parsed.
+    template <class Parsed> void reclaim(Parsed&& parsed) {
+        if (!slot) return;
+        for (uint32_t i = 0; i < SLOTS; ++i) {
+            const uint64_t t = slot[i].tag.load(std::memory_order_relaxed);
+            if (t && parsed(t)) slot[i].tag.store(0, std::memory_order_relaxed);
+        }
+    }
+    // CPU thread: page `page` (of `ram`) copied for the jobs up to `tag`, or
+    // held already; false: no free slot.
+    bool take(uint32_t page, uint64_t tag, const uint8_t* ram) {
+        if (!slot) slot.reset(new Slot[SLOTS]);
+        Slot* free = nullptr;
+        for (uint32_t i = 0; i < SLOTS; ++i) {
+            const uint64_t t = slot[i].tag.load(std::memory_order_relaxed);
+            if (t == tag && slot[i].page == page) return true;
+            if (!t && !free) free = &slot[i];
+        }
+        if (!free) return false;
+        std::memcpy(free->data, ram + (size_t(page) << 12), 4096);
+        free->page = page;
+        free->tag.store(tag, std::memory_order_release);
+        if (tag > newest.load(std::memory_order_relaxed)) newest.store(tag, std::memory_order_release);
+        return true;
+    }
+    // Render thread: whether a copy applies to bytes [lo, hi) of the job it parses.
+    bool covers(uint32_t lo, uint32_t hi) const {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (!job || hi <= lo || newest.load(std::memory_order_acquire) < job) return false;
+        for (uint32_t i = 0; i < SLOTS; ++i)
+            if (applies(i) && slot[i].page >= lo >> 12 && slot[i].page <= (hi - 1) >> 12) return true;
+        return false;
+    }
+    // Render thread: `dst` holds bytes [lo, hi) read from RAM; the copies
+    // over them (per page the one of the oldest jobs still to parse).
+    void patch(uint8_t* dst, uint32_t lo, uint32_t hi) const {
+        if (!covers(lo, hi)) return;
+        for (uint32_t i = 0; i < SLOTS; ++i) {
+            const uint32_t p = slot[i].page;
+            if (!applies(i) || p < lo >> 12 || p > (hi - 1) >> 12) continue;
+            bool oldest = true;
+            for (uint32_t k = 0; k < SLOTS && oldest; ++k)
+                oldest = k == i || !applies(k) || slot[k].page != p ||
+                         slot[k].tag.load(std::memory_order_relaxed) >= slot[i].tag.load(std::memory_order_relaxed);
+            if (!oldest) continue;
+            const uint32_t a = std::max(lo, p << 12), b = uint32_t(std::min<uint64_t>(hi, (uint64_t(p) + 1) << 12));
+            std::memcpy(dst + (a - lo), slot[i].data + (a & 0xFFFu), b - a);
+        }
+    }
+
+private:
+    bool applies(uint32_t i) const { return slot[i].tag.load(std::memory_order_acquire) >= job; }
+};
 
 struct Nv2aTexCache {
     // Table layout (dwords), mirrored in nv2a_texel.glsl.
@@ -244,6 +326,25 @@ struct Nv2aTexCache {
         bool (*gpu_writes)(void* user, uint32_t lo, uint32_t hi) = nullptr;
         void* user = nullptr;
     } snap;
+    // Copied pages (Nv2aPageCopies) and what each batch keeps for the
+    // textures that read them once cow.ok is set, so that every such texture
+    // decodes from a snapshot: snapshot dwords (RESERVE_SNAP_DW; the vertex
+    // fill and the other snapshots leave them), decode jobs (RESERVE_JOBS)
+    // and arena dwords (RESERVE_DWS: an entry the arena has no room for,
+    // for one batch).  The CPU thread takes copies only for textures within
+    // these (cow_sizes()), and only where no GPU work may write them, so the
+    // snapshot's GPU-write check does not apply to them.  A texture the GPU
+    // would read from RAM instead (direct path, no snapshot, no decode room)
+    // is watched as GPU-read first (guard_ram()): a store after that waits
+    // for the parse and the GPU work, as without copies.
+    Nv2aPageCopies cow;
+    static constexpr uint32_t RESERVE_SNAP_DW = 128 * 1024, RESERVE_JOBS = 64, RESERVE_DWS = 1u << 20;
+    bool reserve_ok() const { return enabled && reserve_at != 0; }
+    // A texture's sizes in the cache: source bytes as snapshot() takes them
+    // (its palette included) and arena dwords (an upper bound); false: one
+    // lookup() never caches.  (Any thread: arena_dwords is fixed.)
+    bool cow_sizes(uint32_t fmt, uint32_t off, uint32_t control1, uint32_t palette, uint32_t rect, uint32_t ram_bytes,
+                   uint32_t& src, uint32_t& dws) const;
     // Resident render targets (the renderer's surface pool): a job that
     // reads guest RAM (no snapshot) whose source a valid colour or zeta
     // target holds reads that target instead (texdecode.comp.glsl; dwords
@@ -334,6 +435,7 @@ private:
         uint32_t sx = 0, sy = 0, levels = 0;    // (host_ok: the image's size)
         uint32_t faces = 1;                     // 6: a cube map (its image's layers)
         bool rgba_spare = false;                // RGBA8 only because the arena had room (rgba_spare below)
+        bool in_reserve = false;                // arena room from the copies' reserve: this batch only
     };
     struct HostImage {
         VkImage image = VK_NULL_HANDLE;
@@ -382,7 +484,14 @@ private:
     std::vector<uint32_t> copies;               // entry ids whose image is (re)filled this batch
     uint8_t host_masks[MAX_DRAWS] = {};
     uint8_t parse_masks[MAX_DRAWS] = {};        // stages whose GPU reads are the arena's only (bit t)
-    bool snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes);
+    bool snapshot(uint32_t* j, const Entry& e, const uint8_t* ram, uint32_t ram_bytes, bool copied);
+    bool copied(const Entry& e) const {
+        return cow.covers(e.src_lo, e.src_hi) || (e.pal_hi && cow.covers(e.pal_lo, e.pal_hi));
+    }
+    bool guard_ram(const Entry& e);
+    void drop_reserved();
+    uint32_t reserve_at = 0, reserve_used = 0;  // the copies' arena reserve (dwords)
+    std::vector<uint8_t> cow_buf;               // (rehash of copied bytes)
     uint16_t host_slots[MAX_DRAWS][4] = {};     // (0xFFFF: none)
     std::vector<uint32_t> slot_gens;            // by slot
     bool make_image(uint32_t id);
@@ -395,7 +504,7 @@ private:
     bool watching() const { return use_watch && ram_watch.watch && ram_watch.gen; }
     uint64_t gen_sum(const Entry& e) const;
     void rehash(Entry& e, const uint8_t* ram);
-    uint32_t lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes);
+    uint32_t lookup(const Key& k, uint32_t ram_bytes, bool reserve = false);
     bool alloc(uint32_t dws, uint32_t& at);
     void release(uint32_t id);
     void invalidate_range(uint32_t lo, uint32_t hi);
@@ -412,6 +521,7 @@ public:
         uint64_t snapshot_full = 0, snapshot_hazards = 0;   // jobs left on guest RAM: no room; GPU writes pending
         uint64_t surface_decodes = 0, surface_reloaded = 0;  // of those: read from a resident target; sent back to RAM
         uint32_t snapshot_max_batch_bytes = 0;
+        uint64_t cow_entries = 0, cow_reserved = 0;          // entries read with copied pages; of those in the arena reserve
     } stats;
 private:
     bool log_stats = false;
