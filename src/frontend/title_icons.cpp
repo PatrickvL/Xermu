@@ -43,7 +43,10 @@ struct TitleIcons::Worker {
     }
 };
 
-TitleIcons::TitleIcons(Reader read) : worker_(std::make_shared<Worker>()) { worker_->read = std::move(read); }
+TitleIcons::TitleIcons(Reader read) : worker_(std::make_shared<Worker>()) {
+    if (!read) read = [](const std::string& path, TitleImage& out) { return read_kept(default_dir(), path, out); };
+    worker_->read = std::move(read);
+}
 
 TitleIcons::~TitleIcons() {
     std::lock_guard<std::mutex> lock(worker_->m);

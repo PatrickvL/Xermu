@@ -34,7 +34,8 @@ public:
     // read_title_image through the images kept in `dir` ("" none).
     static bool read_kept(const std::string& dir, const std::string& path, TitleImage& out);
 
-    explicit TitleIcons(Reader read = [](const std::string& path, TitleImage& out) { return read_kept(default_dir(), path, out); });
+    // `read` empty: read_kept(default_dir(), ...).
+    explicit TitleIcons(Reader read = {});
     ~TitleIcons();
     TitleIcons(const TitleIcons&) = delete;
     TitleIcons& operator=(const TitleIcons&) = delete;

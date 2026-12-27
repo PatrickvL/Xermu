@@ -328,6 +328,7 @@ void add_tsv(std::string_view tsv, Map& out) {
         const size_t nl = tsv.find('\n');
         std::string_view line = tsv.substr(0, nl);
         tsv = nl == std::string_view::npos ? std::string_view() : tsv.substr(nl + 1);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);   // a file with CRLF ends
         std::string f[5];
         for (int i = 0; i < 5 && !line.empty(); ++i) {
             const size_t t = line.find('\t');
