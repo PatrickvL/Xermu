@@ -1,7 +1,7 @@
 # driver: llvmpipe (LLVM 20.1.2, 256 bits); mesa 25.2.8-0ubuntu0.24.04.5
 306dbed19b39e9e55c610eaedafdebe2  Combiner/AlphaFromBlue.png
 0b4e8208816ee3021181d51e178033c6  Combiner/ColorAlphaIndependence.png
-e93ce846d7f1ecb3ef2fb79551ab4369  Combiner/CombinerOps.png
+4c437def15c45e60107245176b845085  Combiner/CombinerOps.png
 065dae6234055f8c89f6792e2d1ab0b9  Combiner/Independence.png
 4819d45d89dc4b8d01cf27ccf616331a  Combiner/InputMappings.png
 0691b134cb8d648cc4ee278983e15c23  Combiner/Mux.png
@@ -10,7 +10,7 @@ e35ab68a57ef4288adcf8e338952dde7  Combiner/SameDestination.png
 fbee354e377d5597225bd931c6434ffb  Combiner/SignedCombinerOps.png
 19816fe74888267542224ed8f4cb708b  Combiner/SignedToUnsignedMapping.png
 78d84c13b539efaf16404b9c50fe0416  Combiner/SpecialInputs.png
-ecc25107b7c48dc2681e1af1d96c8b06  Combiner/SpecularR0Sum.png
+2dacbd7c5d04377dafdd79f4118720c7  Combiner/SpecularR0Sum.png
 bca5dbde14a47d7373325a46ad548386  Combiner/SpecularR0SumFlags.png
 c7ac6f63dd75382c1f0708875b0077e7  Combiner/TextureDestination.png
 4d280e0117509b9fedfb4e4871c71a6e  Combiner/UnboundTexSampler.png
