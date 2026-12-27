@@ -209,7 +209,7 @@ struct ParserRenderer {
             cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
             c->dirty_count = 0;
         }
-        if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user, !Nv2aVkRenderer::draw_open(state.data())); }
+        if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user, c->status == 0 && !Nv2aVkRenderer::draw_open(state.data())); }
         if (short_at && c->dma_get == short_at) {
             c->dma_get -= 8;
             short_at = 0;
@@ -562,14 +562,6 @@ void test_sync_points() {
         m.lag.store_parse(0x70000, 4);
         check(m.r.parsed_calls == 1 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1,
               "store_parse: nor one into a page no job reads");
-        // A page the texture cache also watches (every): a job's parse may
-        // check its entries there without a note, so the store waits for
-        // every job posted.
-        std::thread release2([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
-        m.lag.store_parse(0x70000, 4, true);
-        release2.join();
-        check(m.r.parsed_calls == 2 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 2,
-              "store_parse: one into a page the texture cache watches waits for every job's parse");
         m.r.hold = false;
         m.lag.barrier();
     }
@@ -613,6 +605,38 @@ void test_sync_points() {
         check(m.r.parsed_calls == 3 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 2 &&
               !m.lag.worker.marked(3, Nv2aRenderWorker::CONSUMED),
               "consumed: a draw still open after every job: the store waits for their parses only");
+        m.lag.barrier();
+    }
+    {   // A job a trap stops before its draw: not consumed, as the draw is
+        // parsed by the job that runs once the trap is acknowledged; a store
+        // into the page the first kick noted waits for that job.
+        Machine m(true, 0);
+        uint32_t put = 0;
+        m.w32(PB_BASE + put, (1u << 18) | NV097_NO_OPERATION);   // (a trap: Kelvin's NO_OPERATION with a parameter)
+        m.w32(PB_BASE + put + 4, 1);
+        put += 8;
+        for (const uint32_t op : {NV097_SET_BEGIN_END_OP_TRIANGLES, NV097_SET_BEGIN_END_OP_END}) {
+            m.w32(PB_BASE + put, (1u << 18) | NV097_SET_BEGIN_END);
+            m.w32(PB_BASE + put + 4, op);
+            put += 8;
+        }
+        m.lag.note_parse_reader(0x30000, 64, m.lag.worker.posted() + 1);
+        m.kick(put);
+        m.lag.walk_gap = false;
+        m.lag.worker.wait_marked(1);
+        check(m.r.ctl()->status == 2 && !m.lag.worker.marked(1, Nv2aRenderWorker::CONSUMED),
+              "trap: job 1 stopped at the trap, not consumed");
+        for (int i = 0; i < 100 && !m.trap_visible(); ++i) m.advance(lag_ticks);
+        m.r.hold = true;
+        m.ack_trap();
+        check(m.lag.worker.posted() == 2, "trap: the acknowledgement posts the job that parses the rest");
+        m.lag.walk_gap = false;
+        std::thread release([&] { std::this_thread::sleep_for(std::chrono::milliseconds(50)); m.r.hold = false; });
+        m.lag.store_parse(0x30010, 4);
+        release.join();
+        check(m.r.parsed_calls == 2 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1 &&
+              m.lag.worker.marked(1, Nv2aRenderWorker::CONSUMED),
+              "trap: a store into the page waits for the job that parses the draw");
         m.lag.barrier();
     }
     {   // A commit waits for the job's results, not for the job's GPU part

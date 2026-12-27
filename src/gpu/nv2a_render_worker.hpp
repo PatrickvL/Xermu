@@ -116,7 +116,7 @@ public:
     // every earlier one are marked k or done.  (Jobs that never mark k:
     // their end counts.)  CONSUMED (the NV2A: what every draw so far reads
     // is read, none left open) counts only marks, not a job's end: a job
-    // can end with a draw a later job ends.
+    // can end with a draw, or methods, that a later job parses.
     enum Mark : uint32_t { PARSED, READY, CONSUMED, MARKS };
     void mark_running(Mark k = PARSED) {
         if (!threaded()) return;

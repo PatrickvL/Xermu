@@ -789,8 +789,10 @@ struct Nv2aLagModelT {
     // Per RAM page, the last job whose kick noted a read of it for its parse
     // only (watch_kick_reads' parse_only ranges): a CPU-thread store there
     // waits until the render thread has consumed that job (CONSUMED: every
-    // draw parsed so far ended, its sources read; a draw a kick starts can
-    // end in a later job's), else for every job posted (store_parse).  A
+    // draw fetched so far parsed and ended, its sources read; a draw a kick
+    // starts can end in a later job's, and a job a trap or flip stall stops
+    // leaves the rest of its methods to a later one), else for every job
+    // posted (store_parse).  A
     // page's watch outlives the parse that needed it (the renderer's own
     // watch at the parse, the re-arm at each kick), so most such stores
     // meet no reader still to consume.  (CPU thread only.)
@@ -805,15 +807,16 @@ struct Nv2aLagModelT {
     // (Executor::gpu_flush_parse): waits until the jobs that read them are
     // consumed, or until every job posted has parsed (as a draw left open
     // past the last job: what the store waited for before).  While a kick
-    // the walk did not note in full may be pending (walk_gap), or with
-    // `every` (a page the texture cache also watches: its entries there are
-    // checked at their first use in a render, Nv2aTexCache), for every job.
-    void store_parse(uint32_t pa, uint32_t size, bool every = false) {
+    // the walk did not note in full may be pending (walk_gap), for every
+    // job.  (Pages the texture cache also watches: the same; the textures a
+    // kick's draws sample are noted as its vertex arrays are, and each
+    // render checks the cache's entries anew, Nv2aTexCache::begin_render.)
+    void store_parse(uint32_t pa, uint32_t size) {
         if (!threaded) return;
         const uint64_t posted = worker.posted();
         uint64_t job = posted;
         auto kj = Nv2aRenderWorker::PARSED;
-        if (!walk_gap && !every) {
+        if (!walk_gap) {
             job = 0;
             kj = Nv2aRenderWorker::CONSUMED;
             const uint64_t end = std::min<uint64_t>(uint64_t(pa) + std::max(size, 1u), uint64_t(parse_reader.size()) << 12);
@@ -1683,11 +1686,11 @@ struct PusherSync {
             // A store into a page only vertex fetches read waits for the
             // parses only (the vertex arena copies the arrays there);
             // arena off (XERMU_VK_VERTEX_ARENA=0): for the jobs, GPU work included.
-            void (*flush_parse)(void*, uint32_t, uint32_t, bool) = nullptr;
+            void (*flush_parse)(void*, uint32_t, uint32_t) = nullptr;
             if (renderer->vertex_arena_on)
-                flush_parse = [](void* u, uint32_t pa, uint32_t size, bool every) {
+                flush_parse = [](void* u, uint32_t pa, uint32_t size) {
                     auto* m = static_cast<Nv2aLagModel*>(u);
-                    if (m->r->vertex_arena_on) m->store_parse(pa, size, every);
+                    if (m->r->vertex_arena_on) m->store_parse(pa, size);
                     else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
                 };
             // Deferred render end (with the executor's RAM guard): renders
@@ -1754,7 +1757,7 @@ struct PusherSync {
     // pages wait here.
     void prepare_display() const;
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
-    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool),
+    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t),
                       void* user) = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
@@ -1843,7 +1846,7 @@ struct PusherSync {
         if (!nv) return;
         exec_ptr = &e;
         exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
-        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t, bool), void* user) {
+        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*, uint32_t, uint32_t), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_flush_wanted = wanted;
             ex->gpu_flush = flush;

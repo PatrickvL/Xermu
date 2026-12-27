@@ -4283,7 +4283,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // (The render thread: the run's batches are parsed and their vertex
         // arrays copied; what follows waits for the GPU.)
         if (parsed_hook && c->status != 1 && !wb_only)
-            parsed_hook(parsed_user, cpu_parser.host_state() && !draw_open(cpu_parser.host_state()));
+            parsed_hook(parsed_user, c->status == 0 && cpu_parser.host_state() && !draw_open(cpu_parser.host_state()));
         // (The run's last render: its results, for the render thread.)
         auto ready = [&] {
             if (!ready_hook || c->status == 1 || wb_only) return;
