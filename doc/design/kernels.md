@@ -21,29 +21,10 @@ directly as D:.
 The [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite),
 whose expected results were recorded on a console, runs as ctests when its
 XBE is supplied (`XERMU_TEST_KERNEL_SUITE_XBE`, `XERMU_TEST_KERNEL_SUITE_FULL_XBE`;
-skipped otherwise). The tests' minimum pass counts are:
-
-| Suite | HLE | oxkrnl |
-|---|---|---|
-| original, 87 tests | 85 (`hle_kernel_test_suite`) | 84 (with `XERMU_TEST_KERNEL_SUITE_MIN=84`) |
-| expanded, 378 tests | 331 (`hle_kernel_test_suite_full`) | 331 (`xkernel_test_suite`) |
-
-Two public-key tests need the retail XBE public key, found at run time in a
-BIOS image you supply (`XERMU_TEST_KERNEL_SUITE_BIOS`); without one they are
-reported as skipped.
-
-Measured on 2026-12-15 (main 1df399f to 5e8dde5), expanded suite, no retail
-key: HLE and oxkrnl both pass 332, 1 fails (319 RtlWalkFrameChain walks 11
-frames where 8 are expected), 2 skip for the missing key and 43 are skipped by
-the suite itself.
-
-Measured on 2026-12-23 (main d8cb15e7), the suite's expand-kernel-api-tests
-build of 2026-12-18: HLE and oxkrnl both pass 338 of the 339 tests it
-counts (39 skip themselves); XcVerifyPKCS1Signature fails with the debug key
-and passes on both kernels with the retail key from a user's BIOS. A newer
-build of the suite (a pull request branch at 5b3173d, 100 tests counted),
-run on 2026-12-27 (main 7d0ca25e): 97 of 100 on both kernels
-([status.md](status.md#kernels)).
+skipped otherwise). Two public-key tests need the retail XBE public key,
+found at run time in a BIOS image you supply (`XERMU_TEST_KERNEL_SUITE_BIOS`);
+without one they are reported as skipped. Minimum pass counts, scores and
+skips: [testing.md](testing.md#xbox-kernel-test-suite).
 
 ## HLE kernel
 

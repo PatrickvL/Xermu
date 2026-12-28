@@ -21,4 +21,5 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
 | [releases.md](releases.md) | plan: releases, versioning and branches, the update check per OS, tools to evaluate (waits for the release bar) |
 | [status.md](status.md) | measured state per area, with the commits that recorded it |
+| [testing.md](testing.md) | every test suite: what it covers, score, date, commit, how to run it; open hardware questions |
 | [roadmap.md](roadmap.md) | planned work |

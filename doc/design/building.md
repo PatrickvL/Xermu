@@ -65,6 +65,9 @@ the libraries are built ([cpu-library.md](cpu-library.md)).
 
 ## Tests
 
+Suite scores and how to run the hardware-referenced suites:
+[testing.md](testing.md).
+
 `ctest -LE known-failure` runs the unit tests, the NASM suites (each in
 fastmem and handler mode, the non-Xbox ones also as a generic machine), the
 shader conformance tests and the boot tests. Tests that need data you supply

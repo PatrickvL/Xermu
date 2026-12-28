@@ -280,11 +280,7 @@ effect on the suites they touch in their commit messages, for example:
 Speed-only changes (fragment-shader variants, the pre-transform pass, host
 images) were checked to change no page in either direction.
 
-The round-6 disc, 131 suites, measured on 2026-12-23 (main 82a44dd1):
-4,154 of 4,198 pages match up to raster-edge pixels (98.95 %), with both
-push buffer parsers giving identical images. Earlier, all 115 suites of
-the previous disc on 2026-12-15 (main 1df399f to 5e8dde5): 3833 of 3953
-(96.96 %), 86 suites fully (on 2026-12-11: 3797, 96.05 %, 79 suites).
+Current scores and how to run the three legs: [testing.md](testing.md#nxdk_pgraph_tests-golden-images).
 
 Beyond the golden images, the renderer and the NV2A's registers are checked
 against values read on a console:
@@ -292,18 +288,16 @@ against values read on a console:
 - The **Emusyne hardware research** probe (raddad772; results and notes
   CC-BY-4.0, [emusyne-hw-research](https://github.com/raddad772/emusyne-hw-research))
   reads registers and pixels on a retail console. Xermu runs the same probe
-  and compares its output per section: on 2026-12-28 (main 04717f9a,
-  HLE kernel, probe 2c16bdc) 62 of the 143 sections with a reference
-  match. Its results set, among others, the
+  and compares its output per section ([testing.md](testing.md#emusyne-hardware-probe)).
+  Its results set, among others, the
   vertex fetch decoding of bytes and shorts, ARL, the pixel output
   conversions of the combiners, the PFIFO pusher's method state and
   shadows, PMC_ENABLE, the polygon offset slope and its depth clamp, the
   point sprite r coordinate, and the CPU's CPUID and CR0.ET.
 - abaire's **nxdk_low_level_nv2a_tests** (public domain) check registers
   rather than images: PGRAPH RDI, M2MF strides and notifiers, the PTIMER
-  alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1. On
-  2026-12-23 (main d8cb15e7, suite 973a4cd) 86 of 86 pass with either push
-  buffer parser (on 2026-12-15: 70 of 78).
+  alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1
+  ([testing.md](testing.md#nxdk_low_level_nv2a_tests)).
 - Questions only hardware can answer are written as new nxdk_pgraph_tests
   and run on a console ([nv2a-xemu-lessons.md](nv2a-xemu-lessons.md)).
   The anti-aliased sample points come from the Smoothing_control hardware

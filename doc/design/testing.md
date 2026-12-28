@@ -1,0 +1,294 @@
+# Testing: suites, scores and open hardware questions
+
+This is the one place that records test-suite results. Every figure names
+the date and the commit it was measured on; newer commits may have changed
+it. Figures that were not re-run since are labelled so. Other notes link
+here instead of repeating numbers; per-fix effects stay in the commit
+messages (`git log`, their "Tested:" sections).
+
+## Summary
+
+| Suite | Reference | Score | Measured |
+|---|---|---|---|
+| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,154 of 4,198 pages (98.95 %), CPU and GPU parser identical | 2026-12-23, 82a44dd1 |
+| [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 2026-12-28, 40bdecb8 |
+| [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 2026-12-23, d8cb15e7 |
+| [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 2026-12-28, 6f05b238 |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 62 of 143 referenced sections | 2026-12-28, 04717f9a |
+| [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 527 of 562 (35 known faults) | 2026-12-23, d8cb15e7 |
+| [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 2026-12-23, d8cb15e7 |
+| [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 2026-12-23, d8cb15e7 |
+| [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 2026-12-19, commit not recorded |
+| [ctest](#ctest) | unit, NASM, conformance, boot tests | 359 of 359 run pass (3 skipped) | 2026-12-28, 04717f9a |
+| [Frame md5 gate](#frame-md5-gate) | main's own output | equal to main | per landing |
+
+## nxdk_pgraph_tests golden images
+
+abaire's [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests)
+(MIT) render NV2A state; the
+[golden results](https://github.com/abaire/nxdk_pgraph_tests_golden_results)
+were captured on a console. Covers the 3D engine: combiners, texture
+formats and filtering, vertex programs, fixed-function T&L, fog,
+rasterisation, depth/stencil, blending, surfaces.
+
+- **Round-6 disc, 131 suites, 2026-12-23, 82a44dd1:** 4,154 of 4,198 pages
+  match up to raster-edge pixels (98.95 %); the CPU and GPU push buffer
+  parser legs give identical images.
+- Earlier (not re-run on those discs): 2026-12-19 on f5ec80a1, 4,110 of
+  4,165 (98.68 %), both parsers; 2026-12-15 on 1df399f..5e8dde5, 115
+  suites, 3,833 of 3,953 (96.96 %), 86 suites fully; 2026-12-11 (commit not
+  recorded), 3,797
+  (96.05 %), 79 suites fully.
+- Uber-shader leg: run on targeted suites per change; no full-disc figure
+  recorded.
+
+How to run: `xermu_capture` headless with the `Raw` presentation preset, one
+run per disc page, compared with the goldens; the sweep harness, test XBEs
+and golden images are not in this repository. Three legs:
+
+| Leg | Environment |
+|---|---|
+| CPU parser (default) | none |
+| GPU parser | `XERMU_GPU_MODEL=sync XERMU_PUSHER=gpu` (`XERMU_PUSHER=gpu` alone still runs the CPU parser) |
+| uber shader | `XERMU_FS_VARIANTS=0` |
+
+"Match" counts pages whose only differences are raster-edge pixels.
+CI renders selected pages on lavapipe with exact hashes
+(`tools/ci_frames.py`, CPU parser). Per-question page counts and what each
+round settled: [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md#settled-by-hardware).
+
+## Xbox kernel test suite
+
+The [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
+(GPL-3.0), with results recorded on a console, covers kernel exports:
+dispatcher objects, timers, DPCs/APCs, memory, I/O, Rtl, crypto. Run under
+the HLE kernel and oxkrnl.
+
+- **2026-12-28, 4ba952eb and 40bdecb8:** 339 of 339 counted under both
+  kernels, board 1.2, retail public key from a user-supplied 5838 BIOS.
+  Suite build not recorded in the commits.
+- 2026-12-27, 7d0ca25e, a newer suite build (pull request branch at
+  5b3173d, 100 tests counted): 97 of 100 on both kernels; failing
+  XcVerifyPKCS1Signature (debug key), RtlMultiByteToUnicodeN,
+  RtlUnicodeToMultiByteN. Not re-run since.
+- 2026-12-23, d8cb15e7, expand-kernel-api-tests build of 2026-12-18 (378
+  tests): 338 of 339 counted on both kernels, 39 skip themselves; 339 of
+  339 with the retail key.
+- 2026-12-15, 1df399f..5e8dde5, no retail key: 332 pass, 1 fail
+  (RtlWalkFrameChain), 2 skip for the key, 43 skipped by the suite.
+
+How to run: ctests `hle_kernel_test_suite` (original 87 tests,
+`XERMU_TEST_KERNEL_SUITE_XBE`), `hle_kernel_test_suite_full` (expanded,
+`XERMU_TEST_KERNEL_SUITE_FULL_XBE`) and `xkernel_test_suite` (oxkrnl,
+expanded, `XERMU_TEST_KERNEL_SUITE_XBE`); drivers
+`tools/hle_suite_test.py` and `tools/xkernel_suite_test.py`. Minimum pass
+counts enforced: HLE 85 of 87 and 331 of 378; oxkrnl 84 of 87
+(`XERMU_TEST_KERNEL_SUITE_MIN=84`) and 331 of 378.
+
+Skips: without the suite's XBE the ctests skip. XcVerifyPKCS1Signature and
+XePublicKeyData need the retail XBE public key, found at run time in a BIOS
+the user supplies (`XERMU_TEST_KERNEL_SUITE_BIOS`); without one they report
+skipped. The suite itself skips tests that are dangerous, unobservable or
+devkit-only. Details: [kernels.md](kernels.md#measured-against-the-kernel-test-suite),
+[oxkrnl.md](oxkrnl.md).
+
+## nxdk_low_level_nv2a_tests
+
+abaire's [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests)
+(Unlicense) check NV2A registers rather than images: PGRAPH RDI, M2MF
+strides and notifiers, PTIMER alarm and ratio, PFIFO puller and CACHE1,
+pusher subroutines, context switch, flip stall, vertex shader (vsh).
+
+- **2026-12-23, d8cb15e7, suite 973a4cd:** 86 of 86 with the CPU and the
+  GPU (sync) parser: m2mf 19, pfifo 8, pfifo_kick_latency 1,
+  pfifo_pusher_subroutines 3, pgraph_ctx_switch 1, pgraph_flip_stall 1,
+  ptimer_alarm 16, vsh 37.
+- Earlier, not re-run: 81 of 81, both parsers (2026-12-19; recorded with
+  b19e66e in the coordinator's notes, which does not say whether that is
+  the Xermu or the suite commit); 70 of 78 (2026-12-15, commit not
+  recorded).
+
+How to run: build the suite with nxdk and run each XBE in Xermu headless;
+the run harness is not in this repository. Not counted: the clock and
+xemu_guest_info builds loop until a controller button is pressed, and
+pfifo_cache1 runs to its end; none writes results.
+
+## SingleStepTests 80386 real mode (sst386)
+
+[SingleStepTests 80386](https://github.com/SingleStepTests/80386)
+`v1_ex_real_mode` (386EX hardware captures, public domain): each test sets
+registers and RAM, runs one instruction, and compares registers, flags,
+RAM and, for faults and INT n, the vector and pushed frame. Bus activity
+and cycle counts are not compared. Tests are transposed to the core's flat
+32-bit mode; what cannot be transposed counts as n/a with a reason, never
+as a pass.
+
+- **2026-12-28, d3330c58..6f05b238 (the runner and the CPU fixes after
+  it):** 941 files, 1,758,700 tests: 1,542,832 pass, 0 fail, 215,867 n/a,
+  1 revoked.
+- On 04717f9a, before the fixes: 1,462,612 pass, 58,483 fail in 84 files,
+  22 files crashed.
+
+How to run: `XERMU_SST386_DIR=<suite clone> ctest -R sst386` (or
+`test_sst386 <dir>`). Without the data the test exits 77 and ctest counts
+it skipped. n/a classes: segment loads and far transfers, segment-limit
+#SS/#GP, 16-bit SP/BP/offset wraps, the 386 SIB quirk, CS RPL != 0,
+386-only behaviours; the masks are listed in `src/tests/test_sst386.cpp`.
+
+## Emusyne hardware probe
+
+The probe of [emusyne-hw-research](https://github.com/raddad772/emusyne-hw-research)
+(Emusyne hardware research, raddad772; results and notes CC-BY-4.0) reads
+registers and pixels on a retail console (kernel 1.0.5838.1, board 1.2/1.3
+class): NV2A rendering, PGRAPH/PFIFO/PMC state, system devices (PCI, SMBus,
+IDE, USB, ACPI), CPU (CPUID, MXCSR), sound. Xermu runs the probe's emulator
+build and compares output per section.
+
+- **2026-12-28, 04717f9a, HLE kernel, probe 2c16bdc:** 62 of the 143
+  sections that have a console reference match; 19,605 lines match, 1,923
+  differ, 458 missing, 289 extra. Main gaps: point and line rasterisation,
+  depth and w-buffer values, texture filter rounding, RDI and context
+  load/save, PCI/ACPI/SMBus registers, device timing.
+- Later per-section gains (console build, board 1.2, from commit "Tested:"
+  sections; no full re-run): sy_pci 61 → 111 of 117 lines, sy_pm 0 → 1 of 6
+  sections, sy_hdd 0 → 1 of 31, rdi 8 → 10 of 14, xf_reset 345 → 631 lines,
+  ctx_load 432 → 579 lines, pmc_clear 983 → 987 lines (4ba952eb to
+  40bdecb8, 2026-12-28).
+
+How to run: build the probe with `-DPROBE_EMULATOR`, run its XBE in Xermu
+headless until it prints "complete", and compare with the repository's
+`xbox/reference` files using its `compare.py` (timing lines normalised).
+The harness is not in this repository. Some sections are skipped by the
+emulator build itself (ports E9/EB/5000).
+
+## DSP56300 silicon goldens
+
+The [dsp56300](https://github.com/xemu-project/dsp56300) project (MIT)
+publishes test programs with results captured on MCPX silicon. Reference
+only: none of it is in this tree.
+
+- **2026-12-23, d8cb15e7, goldens 425e1cd:** 527 of 562 cases match; the
+  35 others are known core faults (stack errors, SSH at SP = 0, REP/fault
+  probes, one stack-slot residue); 0 unexpected. First measured 2026-12-01.
+
+How to run: `XERMU_DSP56300_GOLDENS=<clone>/tools/difftest/goldens ctest -R
+apu_dsp_silicon`; skipped without it. Details: [apu.md](apu.md).
+
+## nxdk_low_level_cpu_tests
+
+abaire's [nxdk_low_level_cpu_tests](https://github.com/abaire/nxdk_low_level_cpu_tests):
+x87, MMX, SSE and TestFloat on the console's Pentium III.
+
+- **2026-12-23, d8cb15e7:** 15 of 15 (x87 3, MMX 5, SSE 4, TestFloat 3).
+
+How to run: build with nxdk, run each XBE in Xermu headless; harness not
+in this repository.
+
+## Linux kselftests under Xbox Linux
+
+- **2026-12-23, d8cb15e7:** 57 of 65 under Xbox Linux 5.8. rtcpie fails:
+  Xbox Linux forces the PIT clocksource, so the RTC's emulated periodic
+  interrupt follows 10 ms ticks (69.9 ms where 16 Hz allows 68.75 ms); with
+  `clocksource=tsc` the timers group passes 7 of 7. The other failures are
+  not itemised in the record.
+
+## XODK APU effects
+
+`test_apu_gp_effects` runs XODK's GP effects program (`tests/xodk`, MIT)
+and compares each frame with XODK's `dsp_frame_runner`; with `--runner`,
+XODK's `tests/apu_effects_host` compares with its reference models.
+
+- 2026-12-19: 35 of 35 equal (commit not recorded; not re-run since).
+
+## ctest
+
+`ctest --test-dir build -LE known-failure --output-on-failure`: unit tests,
+NASM suites (fastmem and handler mode), shader conformance tests, boot and
+kernel tests, the frontend UI test driver. Run with
+`XERMU_DEVICE_THREADS=1` and `=0`. Labels: `known-failure` (reasons in
+`XERMU_KNOWN_FAILING_TESTS`, `CMakeLists.txt`), `needs-cpu-backend`,
+`kernel`. More: [building.md](building.md#tests).
+
+- **2026-12-28, 04717f9a:** 359 of 359 passed, 3 skipped.
+- 2026-12-28, cf894143 series: 359 of 360, sst386 skipped without data.
+- 2026-12-28, 40bdecb8: all pass except `vfs`, whose large-file check
+  fails on a nearly full disk (host condition, not a code change).
+
+Skips: tests that need user-supplied data (kernel test suite XBE, BIOS,
+DSP56300 goldens, SingleStepTests data) skip without it. CI runs ctest on
+every push (GCC, Clang ASan/UBSan, MSVC, MinGW under Wine, FreeBSD, Linux
+ARM64); macOS jobs are off since 2026-12-07.
+
+## Frame md5 gate
+
+Before landing, frames and step counts of a candidate are compared with
+main's at fixed guest times, default settings, scripted START/A presses:
+The Simpsons: Road Rage, Ford Racing 2 and Gauntlet: Dark Legacy at 20
+guest seconds, Midtown Madness 3 at 60. Changes meant to alter output
+name the differing titles in their commit. It checks determinism against
+main, not against a console. The script is not in this repository. Latest
+recorded: equal to main d56b71a3 on 40bdecb8 (2026-12-28).
+
+## Open hardware questions
+
+Questions only a console can answer, grouped by the repository a test
+would go to. Nothing here is measured yet; each is a planned test.
+
+### NV2A rendering → [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests)
+
+- **Point coverage at pixel-centre edges.** The Emusyne probe (tx_points,
+  pts_size) and the Point_size goldens disagree on whether a point whose
+  edge lies on a pixel centre covers it. Test: sizes 3 and 4 at x = 100.0,
+  100.5, 100.25, both the fixed-function size register and oPts.
+- **Infinite-viewer specular gate.** With certain falloff curves the
+  console gives no specular where Xermu gives the curve value (probe
+  tx_spec, tx_twoside, tx_lights). Test: the same draw over a grid of
+  curve coefficients.
+- **W limit.** w = 2^24 - 1 draws, 2^24 is culled: is the limit compared
+  before or after the 24-bit conversion?
+- **Specular/spot curve divide precision.** Outputs read slightly below
+  exact; a sweep with exact and inexact quotients would give the divider's
+  width.
+- Round-6 candidates already written up (attribute interpolation
+  precision, lighting arithmetic precision, texture unit reciprocal, fog
+  EXP/EXP2 tables): [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md#needs-hardware).
+
+### NV2A non-rendering and timing → [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests)
+
+Register state and performance-only behaviour (caches, swath, Z-cull,
+timing) go here, not to nxdk_pgraph_tests.
+
+- **Vertex cache.** After an indexed draw the "current" attribute is the
+  last vertex fetched; its size and replacement decide which. Test:
+  element lists that repeat an index after 1 to 32 others.
+- **PGRAPH TRAPPED_ADDR/DATA.** The console seems to update them on every
+  method, not only on a trap.
+- **PMC reset of PGRAPH and PFIFO.** Which registers take which values
+  when the engine's enable bit drops (some PFIFO values are seen in the
+  probe; the full set is unknown).
+- **Context load at start.** CHANNEL_CTX_POINTER/CTX_CONTROL differ at the
+  probe's ctx_load start; presumably a context-switch interrupt Xermu does
+  not raise.
+
+### Kernel API quirks → [xbox_kernel_test_suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
+
+- **IO_STATUS_BLOCK.Information after disk reads.** The console reports
+  the byte count plus a small number that varies by pass and size.
+
+### System and CPU timing → [emusyne-hw-research](https://github.com/raddad772/emusyne-hw-research)
+
+- **Reference console RAM:** 128 MB reported but a 64 MB-style AGP
+  prefetch limit; is it a modded unit?
+- **Port 61:** no refresh toggle seen and bit 3 set; does the MCPX toggle
+  at all?
+- **Board 1.0 MCPX function revisions:** assumed, no 1.0 dump.
+- **GPU AGP register 0x4C:** launch state or set by titles?
+- **Video encoder readback:** per-mode register values the kernel
+  programs.
+- **P6 timing** (planned RDTSC micro-benchmarks on a retail console):
+  REP MOVS/STOS against count, alignment and direction (fast strings);
+  decode patterns and loop minimum; FDIV/FSQRT by precision, integer and
+  SSE divides; microcoded and serialising instructions (CPUID, INT n +
+  IRETD, LOCK ops, FXSAVE, transcendental x87); SSE port overlap; L1/L2,
+  RAM and uncached MMIO latency; a few kernels lifted from game code. The
+  cycle table is not calibrated against hardware until then.

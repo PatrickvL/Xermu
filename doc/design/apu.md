@@ -291,16 +291,15 @@ about half scale) in both device-thread modes.
   cycles a frame against this model's and the console's. With
   `--runner` it is a drop-in for that runner: XODK's
   `tests/apu_effects_host` then compares the output with XODK's reference
-  models (35 of 35 equal, 2026-12-19).
+  models ([testing.md](testing.md#xodk-apu-effects)).
 - `test_apu_dsp_silicon` (optional): the dsp56300 project
   (github.com/xemu-project/dsp56300, MIT) publishes test programs with
   results captured on MCPX silicon (its `tools/difftest/goldens`); none of
   it is in this tree.  With `XERMU_DSP56300_GOLDENS` pointing at a local
   clone's goldens directory, the test runs every case on the interpreter,
   each starting from the silicon state after the previous one, and fails
-  on any difference not in its known list; skipped otherwise.  2026-12-01:
-  527 of 562 cases match.  The known 35 are core faults (stack errors,
-  reading SSH at SP = 0, the REP/fault probes) and one stack-slot residue.
+  on any difference not in its known list; skipped otherwise (score:
+  [testing.md](testing.md#dsp56300-silicon-goldens)).
   Fixed from the comparison: CMPU; LUA into any register; modulo
   addressing (wrap only in the direction of travel, block steps for
   |N| > M+1, a plain add for N = M+1), reverse carry for (Rn)- and -Nn,
