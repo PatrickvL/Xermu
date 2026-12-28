@@ -1353,6 +1353,7 @@ struct Executor {
     // -----------------------------------------------------------------------
     // Privileged-instruction thunks (called from run loop on StopReason::privileged).
     void handle_privileged();
+    void near_branch16(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops);
 
     // The guest's time-stamp counter (RDTSC, RDMSR 0x10).  Without a hook
     // it is the host TSC; a machine sets guest_tsc to a clock of its own,

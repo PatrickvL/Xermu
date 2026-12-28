@@ -128,10 +128,11 @@ void TraceBuilder::emit_call_exit(Emitter& e,
 // ---------------------------------------------------------------------------
 // JCXZ/JECXZ/LOOP/LOOPE/LOOPNE exit.  None of them changes the flags (which
 // stay live into the next trace), so ECX is decremented with LEA and tested
-// with JECXZ (67 E3); JCXZ tests CX through R9 and JRCXZ.  Each outcome
-// ends in a linkable exit:  [LEA] save regs  tests...  path  path
+// with JECXZ (67 E3); JCXZ tests CX through R9 and JRCXZ.  A LOOPcc with a
+// 16-bit address size (67h) counts in CX alone.  Each outcome ends in a
+// linkable exit:  [LEA] save regs  tests...  path  path
 // ---------------------------------------------------------------------------
-void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
+void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m, bool cx16,
                                      uint32_t taken_eip, uint32_t fallthrough_eip) {
     using namespace x64;
     auto exit_to = [&](uint32_t eip) {     // registers saved on the fallback only
@@ -143,10 +144,16 @@ void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
     auto bind = [&](uint8_t* rel8) { assert(e.cur() - rel8 - 1 <= 127); *rel8 = uint8_t(e.cur() - rel8 - 1); };
     const bool loop = m == ZYDIS_MNEMONIC_LOOP || m == ZYDIS_MNEMONIC_LOOPE ||
                       m == ZYDIS_MNEMONIC_LOOPNE;
-    if (loop) lea(e, ECX, mem(RCX, -1));
+    auto movzx_r9d_cx = [&] { e.emit8(0x44); e.emit8(0x0F); e.emit8(0xB7); e.emit8(0xC9); };
+    if (loop && cx16) {                          // CX - 1, upper ECX kept
+        lea(e, R9d, mem(RCX, -1));
+        e.emit8(0x66); e.emit8(0x44); e.emit8(0x89); e.emit8(0xC9);  // MOV CX, R9W
+    } else if (loop) {
+        lea(e, ECX, mem(RCX, -1));
+    }
 
     if (m == ZYDIS_MNEMONIC_JCXZ) {              // CX == 0
-        e.emit8(0x44); e.emit8(0x0F); e.emit8(0xB7); e.emit8(0xC9);  // MOVZX R9D, CX
+        movzx_r9d_cx();
         xchg(e, R9, RCX);
         jrcxz(e);
         uint8_t* zero = e.cur() - 1;
@@ -165,14 +172,17 @@ void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
         exit_to(taken_eip);
         return;
     }
-    // LOOPcc: taken while ECX != 0 (and ZF = 1 / 0 for LOOPE / LOOPNE).
-    e.emit8(0x67); jrcxz(e);
+    // LOOPcc: taken while (E)CX != 0 (and ZF = 1 / 0 for LOOPE / LOOPNE).
+    if (cx16) { movzx_r9d_cx(); xchg(e, R9, RCX); jrcxz(e); }
+    else      { e.emit8(0x67); jrcxz(e); }
     uint8_t* done = e.cur() - 1;
+    if (cx16) xchg(e, R9, RCX);
     uint8_t* cond = nullptr;
     if (m == ZYDIS_MNEMONIC_LOOPE)  { jcc8(e, Cond::ne); cond = e.cur() - 1; }
     if (m == ZYDIS_MNEMONIC_LOOPNE) { jcc8(e, Cond::e);  cond = e.cur() - 1; }
     exit_to(taken_eip);
     bind(done);
+    if (cx16) xchg(e, R9, RCX);
     if (cond) bind(cond);
     exit_to(fallthrough_eip);
 }

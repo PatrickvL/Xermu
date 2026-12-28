@@ -471,6 +471,17 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         // Look up the instruction's class via O(1) dispatch table
         InsnClassFlags icf = lookup_flags(insn.mnemonic);
 
+        // ---- Near branch with a 16-bit operand size: interpreted ----
+        if ((icf & ICF_TERMINATOR) && is_near_branch16(insn)) {
+            emit_save_all_gp(e);
+            emit_save_eflags(e);
+            emit_write_next_eip_imm(e, guest_pc);
+            emit_stop_exit(e, StopReason::privileged);
+            x64::ret(e);
+            done_flag = true;
+            goto advance;
+        }
+
         // ---- Far JMP ptr16:32: the run loop loads CS (a pushed CS, an
         //      interrupt frame's, carries the selector) ----
         if (insn.mnemonic == ZYDIS_MNEMONIC_JMP && ops[0].type == ZYDIS_OPERAND_TYPE_POINTER) {
@@ -563,7 +574,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                         break;
                     }
                 }
-                emit_counter_branch_exit(e, insn.mnemonic, taken_eip, pc_after);
+                emit_counter_branch_exit(e, insn.mnemonic, insn.address_width == 16,
+                                         taken_eip, pc_after);
                 break;
             }
             default: {

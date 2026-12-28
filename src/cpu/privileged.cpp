@@ -263,6 +263,62 @@ bool Executor::user_may_run(const ZydisDecodedInstruction& insn, const ZydisDeco
     }
 }
 
+// Near JMP/CALL/RET/Jcc/LOOPcc/JCXZ with a 16-bit operand size (66h): the
+// new EIP is truncated to 16 bits and CALL/RET move 2-byte stack slots
+// (SDM Vol. 2: JMP, CALL, RET, Jcc, LOOP).  The trace builder sends only
+// these forms here (is_near_branch16).
+void Executor::near_branch16(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    const ZydisMnemonic m = insn.mnemonic;
+    const uint32_t next = ctx.eip + insn.length;
+    uint32_t& esp = ctx.gp[GP_ESP];
+    auto page_fault = [&] {
+        deliver_interrupt(14, ctx.eip, true, ctx.pf_error_code | ((ctx.cs_sel & 3u) ? 4u : 0u));
+    };
+    if (m == ZYDIS_MNEMONIC_RET) {
+        uint16_t ip;
+        if (!read_guest_block(esp, 2, &ip)) return page_fault();
+        esp += 2 + (insn.operand_count_visible ? uint32_t(ops[0].imm.value.u) : 0u);
+        ctx.eip = ip;
+        return;
+    }
+    uint32_t target;
+    if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+        target = next + uint32_t(ops[0].imm.value.s);
+    } else if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        target = ctx.gp[ops[0].reg.value - ZYDIS_REGISTER_AX];
+    } else {
+        uint16_t v;
+        if (!read_guest_block(compute_ea(ops[0], ctx), 2, &v)) return page_fault();
+        target = v;
+    }
+    bool taken = true;
+    const bool zf = ctx.eflags & 0x40u;
+    const uint32_t count_mask = insn.address_width == 16 ? 0xFFFFu : ~0u;
+    uint32_t& ecx = ctx.gp[GP_ECX];
+    switch (m) {
+    case ZYDIS_MNEMONIC_JCXZ: case ZYDIS_MNEMONIC_JECXZ:
+        taken = (ecx & count_mask) == 0;
+        break;
+    case ZYDIS_MNEMONIC_LOOP: case ZYDIS_MNEMONIC_LOOPE: case ZYDIS_MNEMONIC_LOOPNE:
+        ecx = (ecx & ~count_mask) | ((ecx - 1) & count_mask);
+        taken = (ecx & count_mask) != 0 && (m != ZYDIS_MNEMONIC_LOOPE || zf) &&
+                (m != ZYDIS_MNEMONIC_LOOPNE || !zf);
+        break;
+    case ZYDIS_MNEMONIC_CALL: {
+        const uint16_t ip = uint16_t(next);
+        if (!write_guest_block(esp - 2, 2, &ip)) return page_fault();
+        esp -= 2;
+        break;
+    }
+    case ZYDIS_MNEMONIC_JMP:
+        break;
+    default:
+        taken = cond_true(m, ctx.eflags);
+        break;
+    }
+    ctx.eip = taken ? target & 0xFFFFu : next;
+}
+
 // ---------------------------------------------------------------------------
 // Privileged instruction handler — decode and dispatch HLT, IN, OUT, etc.
 // Called from run loop when a trace exits with StopReason::privileged.
@@ -381,6 +437,8 @@ void Executor::handle_privileged() {
         deliver_interrupt(13, ctx.eip, true, 0);
         return;
     }
+
+    if (is_near_branch16(insn)) return near_branch16(insn, ops);
 
     switch (insn.mnemonic) {
     case ZYDIS_MNEMONIC_HLT:

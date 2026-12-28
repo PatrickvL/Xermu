@@ -94,39 +94,6 @@ uint32_t host_popf(uint32_t v) {
     return uint32_t(f);
 }
 
-bool cond_true(ZydisMnemonic m, uint32_t fl) {
-    const bool cf = fl & 0x001, pf = fl & 0x004, zf = fl & 0x040, sf = fl & 0x080, of = fl & 0x800;
-    switch (m) {
-    case ZYDIS_MNEMONIC_JO:   case ZYDIS_MNEMONIC_SETO:   case ZYDIS_MNEMONIC_CMOVO:   return of;
-    case ZYDIS_MNEMONIC_JNO:  case ZYDIS_MNEMONIC_SETNO:  case ZYDIS_MNEMONIC_CMOVNO:  return !of;
-    case ZYDIS_MNEMONIC_JB:   case ZYDIS_MNEMONIC_SETB:   case ZYDIS_MNEMONIC_CMOVB:   return cf;
-    case ZYDIS_MNEMONIC_JNB:  case ZYDIS_MNEMONIC_SETNB:  case ZYDIS_MNEMONIC_CMOVNB:  return !cf;
-    case ZYDIS_MNEMONIC_JZ:   case ZYDIS_MNEMONIC_SETZ:   case ZYDIS_MNEMONIC_CMOVZ:   return zf;
-    case ZYDIS_MNEMONIC_JNZ:  case ZYDIS_MNEMONIC_SETNZ:  case ZYDIS_MNEMONIC_CMOVNZ:  return !zf;
-    case ZYDIS_MNEMONIC_JBE:  case ZYDIS_MNEMONIC_SETBE:  case ZYDIS_MNEMONIC_CMOVBE:  return cf || zf;
-    case ZYDIS_MNEMONIC_JNBE: case ZYDIS_MNEMONIC_SETNBE: case ZYDIS_MNEMONIC_CMOVNBE: return !cf && !zf;
-    case ZYDIS_MNEMONIC_JS:   case ZYDIS_MNEMONIC_SETS:   case ZYDIS_MNEMONIC_CMOVS:   return sf;
-    case ZYDIS_MNEMONIC_JNS:  case ZYDIS_MNEMONIC_SETNS:  case ZYDIS_MNEMONIC_CMOVNS:  return !sf;
-    case ZYDIS_MNEMONIC_JP:   case ZYDIS_MNEMONIC_SETP:   case ZYDIS_MNEMONIC_CMOVP:   return pf;
-    case ZYDIS_MNEMONIC_JNP:  case ZYDIS_MNEMONIC_SETNP:  case ZYDIS_MNEMONIC_CMOVNP:  return !pf;
-    case ZYDIS_MNEMONIC_JL:   case ZYDIS_MNEMONIC_SETL:   case ZYDIS_MNEMONIC_CMOVL:   return sf != of;
-    case ZYDIS_MNEMONIC_JNL:  case ZYDIS_MNEMONIC_SETNL:  case ZYDIS_MNEMONIC_CMOVNL:  return sf == of;
-    case ZYDIS_MNEMONIC_JLE:  case ZYDIS_MNEMONIC_SETLE:  case ZYDIS_MNEMONIC_CMOVLE:  return zf || sf != of;
-    case ZYDIS_MNEMONIC_JNLE: case ZYDIS_MNEMONIC_SETNLE: case ZYDIS_MNEMONIC_CMOVNLE: return !zf && sf == of;
-    default: return false;
-    }
-}
-
-bool is_jcc(ZydisMnemonic m) {
-    switch (m) {
-    case ZYDIS_MNEMONIC_JO: case ZYDIS_MNEMONIC_JNO: case ZYDIS_MNEMONIC_JB: case ZYDIS_MNEMONIC_JNB:
-    case ZYDIS_MNEMONIC_JZ: case ZYDIS_MNEMONIC_JNZ: case ZYDIS_MNEMONIC_JBE: case ZYDIS_MNEMONIC_JNBE:
-    case ZYDIS_MNEMONIC_JS: case ZYDIS_MNEMONIC_JNS: case ZYDIS_MNEMONIC_JP: case ZYDIS_MNEMONIC_JNP:
-    case ZYDIS_MNEMONIC_JL: case ZYDIS_MNEMONIC_JNL: case ZYDIS_MNEMONIC_JLE: case ZYDIS_MNEMONIC_JNLE:
-        return true;
-    default: return false;
-    }
-}
 bool is_setcc(ZydisMnemonic m) {
     return m >= ZYDIS_MNEMONIC_SETB && m <= ZYDIS_MNEMONIC_SETZ && m != ZYDIS_MNEMONIC_SETSSBSY;
 }

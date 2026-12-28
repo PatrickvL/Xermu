@@ -38,6 +38,6 @@ bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
 void emit_push_imm32(Emitter& e, uint32_t value);
 
 // JCXZ/JECXZ/LOOP/LOOPE/LOOPNE exit to `taken_eip` or `fallthrough_eip`,
-// leaving the guest flags unchanged.
-void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
+// leaving the guest flags unchanged; `cx16`: LOOPcc counts in CX (67h).
+void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m, bool cx16,
                               uint32_t taken_eip, uint32_t fallthrough_eip);
