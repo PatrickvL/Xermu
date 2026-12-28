@@ -27,7 +27,11 @@ static constexpr uint8_t LED_STATES       = 0x08;  // write: LED blink pattern
 static constexpr uint8_t CPU_TEMP         = 0x09;  // read: CPU temperature (°C)
 static constexpr uint8_t MB_TEMP          = 0x0A;  // read: motherboard temp (°C)
 static constexpr uint8_t TRAY_EJECT       = 0x0C;  // write: eject/close tray
-static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch register
+// 0x0E-0x10 and 0x1B as Xbox Linux's PIC page and xemu name them.
+static constexpr uint8_t SCRATCH          = 0x0E;  // write: scratch (error code) register
+static constexpr uint8_t SCRATCH_READ     = 0x0F;  // read: what SCRATCH holds
+static constexpr uint8_t FAN_READBACK     = 0x10;  // read: the fan speed (0-50)
+static constexpr uint8_t KERNEL_SCRATCH   = 0x1B;  // read/write: the kernel's flags across reboots
 
 // SMC response values
 // SMC_VERSION reads the PIC version string a character at a time; writing
@@ -51,7 +55,6 @@ static constexpr uint8_t AVPACK_RFU       = 0x03;
 static constexpr uint8_t AVPACK_SVIDEO    = 0x04;
 static constexpr uint8_t AVPACK_COMPOSITE = 0x06;  // standard A/V cable
 static constexpr uint8_t AVPACK_NONE      = 0x07;
-static constexpr uint8_t AVTYPE_COMPOSITE = 0x05;  // composite video output
 
 static constexpr uint8_t CHALLENGE_0      = 0x1C;  // read: boot challenge byte 0
 static constexpr uint8_t CHALLENGE_1      = 0x1D;  // read: boot challenge byte 1
@@ -81,7 +84,6 @@ static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset (
 static constexpr uint8_t POWER_RESET      = 0x01;
 static constexpr uint8_t POWER_CYCLE      = 0x40;
 static constexpr uint8_t POWER_SHUTDOWN   = 0x80;
-static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
 // An AV pack by name (hdtv, composite, svideo, rfu, scart, vga, none; the
 // --av-pack option, settings).
 inline bool av_pack_from_name(const char* name, uint8_t& pack) {
@@ -105,6 +107,7 @@ struct Pic16lcSmc {
     uint8_t led_mode    = 0;
     uint8_t led_states  = 0x01; // default: green
     uint8_t scratch     = 0;
+    uint8_t kernel_scratch = 0;
     uint8_t ver_index   = 0;    // next PIC version string character
     const char* version = pic16lc_smc::PIC_VERSION;   // the board's (3 characters)
     uint8_t reset_eject = 0;
@@ -173,8 +176,10 @@ struct Pic16lcSmc {
         case pic16lc_smc::FAN_SPEED:        return fan_speed;
         case pic16lc_smc::CPU_TEMP:         return 40;   // 40°C
         case pic16lc_smc::MB_TEMP:          return 35;   // 35°C
-        case pic16lc_smc::SCRATCH:          return scratch;
-        case pic16lc_smc::AV_TYPE:          return pic16lc_smc::AVTYPE_COMPOSITE;
+        case pic16lc_smc::SCRATCH:
+        case pic16lc_smc::SCRATCH_READ:     return scratch;
+        case pic16lc_smc::FAN_READBACK:     return fan_speed;
+        case pic16lc_smc::KERNEL_SCRATCH:   return kernel_scratch;
         case pic16lc_smc::INTERRUPT_REASON: {
             const uint8_t r = irq_reason;
             irq_reason = 0;
@@ -205,6 +210,7 @@ struct Pic16lcSmc {
             scratch = v;
             xlog::print(xlog::Level::info, "[smc] scratch %02X\n", v);
             break;
+        case pic16lc_smc::KERNEL_SCRATCH:   kernel_scratch = v; break;
         case pic16lc_smc::SMC_VERSION:      ver_index   = uint8_t(v % 3); break;
         case pic16lc_smc::RESET_ON_EJECT:   reset_eject = v; break;
         case pic16lc_smc::INTERRUPT_ENABLE: irq_enabled = v != 0; break;

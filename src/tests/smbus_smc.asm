@@ -9,10 +9,10 @@
 ;   5. MB temperature = 35 C
 ;   6. Fan speed read (default ~20)
 ;   7. Fan speed write + readback
-;   8. Scratch register write + readback
+;   8. Scratch register write + readback (0x0E; 0x0F and 0x1B in 11)
 ;   9. LED override write (accept silently)
 ;  10. Interrupt reason = 0 (no pending)
-;  11. AV type = 0x05
+;  11. 0x0F reads the 0x0E scratch, 0x1B read/write
 ;  12. Challenge bytes all zero
 ; ===========================================================================
 
@@ -121,10 +121,14 @@ SMB_COMMAND equ 0xC008
     movzx eax, al
     ASSERT_EQ eax, 0
 
-; === 11. AV type ===
+; === 11. 0x0F reads the 0x0E scratch; 0x1B is the kernel's scratch ===
     SMC_READ 0x0F
     movzx eax, al
-    ASSERT_EQ eax, 0x05
+    ASSERT_EQ eax, 0xAB
+    SMC_WRITE 0x1B, 0x04
+    SMC_READ 0x1B
+    movzx eax, al
+    ASSERT_EQ eax, 0x04
 
 ; === 12. Challenge bytes: non-zero (a 1.0 2BL halts on an all-zero challenge) ===
     SMC_READ 0x1C

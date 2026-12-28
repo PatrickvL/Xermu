@@ -37,6 +37,7 @@ static constexpr uint32_t ENABLE    = 0x200;   // subsystem enable
 // turns them on (Emusyne hardware research, raddad772: pmc_clear, inherit).
 static constexpr uint32_t ENABLE_MASK   = 0x13111113;
 static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
+static constexpr uint32_t ENABLE_PGRAPH = 1u << 12;
 
 // BOOT_0: NV2A revision A3, as retail boards 1.0-1.4 read it (xboxdevwiki
 // Xboxen Info; dumped on a 1.0 by ergo720 for nxbx).  The X-code table of the early BIOSes picks the core
@@ -1789,7 +1790,16 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->update_irq();
             return;
         }
-        if (off == pmc::ENABLE) val &= pmc::ENABLE_MASK;
+        if (off == pmc::ENABLE) {
+            val &= pmc::ENABLE_MASK;
+            // PGRAPH held in reset: FIFO access back on, no error source
+            // (Emusyne hardware research, raddad772: pmc_clear's fresh starts
+            // read FIFO 1 and NSOURCE 0 after one; the trapped method stays).
+            if (!(val & pmc::ENABLE_PGRAPH)) {
+                nv->pgraph_regs[pgraph_ctl::FIFO / 4]    = 1;
+                nv->pgraph_regs[pgraph_ctl::NSOURCE / 4] = 0;
+            }
+        }
         if (off / 4 < Nv2aState::PMC_COUNT) nv->pmc_regs[off / 4] = val;
         if (off == pmc::INTR_EN) nv->update_irq();
         return;
@@ -1985,6 +1995,10 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         uint32_t r = off - 0x400000;
         if (r == pgraph_ctl::INTR) {
             nv->pgraph_regs[r / 4] &= ~val;
+            // The error's source clears with its acknowledgement (Emusyne
+            // hardware research, raddad772: NSOURCE reads 0 once pbkit's
+            // handler has taken the error).
+            if (val & pgraph_ctl::INTR_ERROR) nv->pgraph_regs[pgraph_ctl::NSOURCE / 4] = 0;
             nv->update_irq();
             if (nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
             return;
