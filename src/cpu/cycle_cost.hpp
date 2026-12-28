@@ -35,9 +35,9 @@
 // unit that is not fully pipelined (Table 1-1: FMUL one every two cycles,
 // FDIV not pipelined; integer divide [Agner]) or of its taken branches (at
 // most one every two cycles, [Agner]): the out-of-order core (p.1-3, "The
-// Out-of-order Core") runs other µops meanwhile.  An SSE
-// instruction, which Table D-1 gives no µop count for, costs its unit's
-// busy cycles (the throughput column) itself.  The trace builder charges
+// Out-of-order Core") runs other µops meanwhile.  SSE instructions, which
+// Table D-1 gives no µop count for, cost their [Agner] µops, and the trace
+// at least the µops its busier SSE port (0 or 1) takes.  The trace builder charges
 // the cycles of the instructions an exit ran.  Not modelled:
 // dependency latencies (e.g. the 3-cycle load, Table 1-1), the 4-1-1
 // decoder template, cache and TLB misses, mispredicted branches (10-15
@@ -734,10 +734,12 @@ inline constexpr Form FORMS[] = {
 // pipelined unit is busy with one instruction (the reciprocal of the
 // throughput), when that exceeds its µop slots; 0 = none.
 // Units whose busy time a trace sums (TraceCycles): the x87 multiplier and
-// divider, the integer divider, and taken branches.  Their instructions cost
+// divider, the integer divider, the SSE divider, taken branches, and the
+// SSE µops bound to port 0 or 1 (SSE_FORMS).  Their instructions cost
 // their µops in slots, and the trace at least the busy cycles of its busiest
 // unit, so the out-of-order core overlaps other µops with them.
-enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_BRANCH, UNIT_COUNT };
+enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_SSE_DIV, UNIT_BRANCH,
+                     UNIT_PORT0, UNIT_PORT1, UNIT_COUNT };
 struct UnitBusy { Unit unit; uint32_t cycles; };
 
 // The x87 divider's time depends on the precision control (FCW.PC), which
@@ -782,6 +784,12 @@ inline UnitBusy trace_unit_busy(const ZydisDecodedInstruction& insn, const Zydis
     case ZYDIS_MNEMONIC_FMUL: case ZYDIS_MNEMONIC_FMULP: case ZYDIS_MNEMONIC_FIMUL:
         return {UNIT_FP_MUL, 2};
     case ZYDIS_MNEMONIC_FSQRT: return {UNIT_FP_DIV, FSQRT_CYCLES};
+    // Table D-1: the SSE divider (PFMULT unit, port 0), "1 every N cycles"
+    // ([Agner] one to two cycles less: 34 / 56 / 17 / 28).
+    case ZYDIS_MNEMONIC_DIVPS:  return {UNIT_SSE_DIV, 36};
+    case ZYDIS_MNEMONIC_SQRTPS: return {UNIT_SSE_DIV, 58};
+    case ZYDIS_MNEMONIC_DIVSS:  return {UNIT_SSE_DIV, 18};
+    case ZYDIS_MNEMONIC_SQRTSS: return {UNIT_SSE_DIV, 29};
     case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV:
         return {UNIT_INT_DIV, insn.operand_width == 8 ? DIV8_CYCLES
                             : insn.operand_width == 16 ? DIV16_CYCLES : DIV32_CYCLES};
@@ -789,47 +797,87 @@ inline UnitBusy trace_unit_busy(const ZydisDecodedInstruction& insn, const Zydis
     }
 }
 
-// SSE: Table D-1 gives no µop counts, so an SSE instruction costs the
-// cycles its unit is busy with it (the throughput column, "1 every N
-// cycles") in slots, per instruction.
-inline uint32_t unit_busy_cycles(ZydisMnemonic mn) {
-    switch (mn) {
-    // Table D-1, throughput column ("1 every N cycles").
-    case ZYDIS_MNEMONIC_ADDPS: case ZYDIS_MNEMONIC_SUBPS: case ZYDIS_MNEMONIC_CVTSI2SS:
-    case ZYDIS_MNEMONIC_MAXPS: case ZYDIS_MNEMONIC_MINPS: case ZYDIS_MNEMONIC_CMPPS:
-    case ZYDIS_MNEMONIC_MULPS:
-    case ZYDIS_MNEMONIC_RCPPS: case ZYDIS_MNEMONIC_RSQRTPS:
-    case ZYDIS_MNEMONIC_SHUFPS: case ZYDIS_MNEMONIC_UNPCKHPS: case ZYDIS_MNEMONIC_UNPCKLPS:
-    case ZYDIS_MNEMONIC_ANDPS: case ZYDIS_MNEMONIC_ORPS: case ZYDIS_MNEMONIC_XORPS:
-    case ZYDIS_MNEMONIC_PEXTRW: case ZYDIS_MNEMONIC_PSADBW: case ZYDIS_MNEMONIC_MOVNTPS:
-        return 2;
-    case ZYDIS_MNEMONIC_DIVPS:  return 36;
-    case ZYDIS_MNEMONIC_SQRTPS: return 58;
-    case ZYDIS_MNEMONIC_DIVSS:  return 18;
-    case ZYDIS_MNEMONIC_SQRTSS: return 29;
-    // Table D-1 lists these "1 every cycle" (CVTTPS2PI with CVTPS2PI: [estimate]).
-    case ZYDIS_MNEMONIC_ADDSS: case ZYDIS_MNEMONIC_SUBSS: case ZYDIS_MNEMONIC_CVTSS2SI:
-    case ZYDIS_MNEMONIC_CVTTSS2SI: case ZYDIS_MNEMONIC_MAXSS: case ZYDIS_MNEMONIC_MINSS:
-    case ZYDIS_MNEMONIC_CMPSS: case ZYDIS_MNEMONIC_COMISS: case ZYDIS_MNEMONIC_UCOMISS:
-    case ZYDIS_MNEMONIC_MULSS: case ZYDIS_MNEMONIC_CVTPI2PS: case ZYDIS_MNEMONIC_CVTPS2PI:
-    case ZYDIS_MNEMONIC_CVTTPS2PI: case ZYDIS_MNEMONIC_MOVHPS: case ZYDIS_MNEMONIC_MOVLPS:
-    case ZYDIS_MNEMONIC_MOVMSKPS: case ZYDIS_MNEMONIC_MOVSS: case ZYDIS_MNEMONIC_PMOVMSKB:
-    case ZYDIS_MNEMONIC_PSHUFW: case ZYDIS_MNEMONIC_PINSRW: case ZYDIS_MNEMONIC_PMULHUW:
-    case ZYDIS_MNEMONIC_MOVNTQ: case ZYDIS_MNEMONIC_MASKMOVQ: case ZYDIS_MNEMONIC_SFENCE:
-    case ZYDIS_MNEMONIC_PREFETCHNTA: case ZYDIS_MNEMONIC_PREFETCHT0:
-    case ZYDIS_MNEMONIC_PREFETCHT1:  case ZYDIS_MNEMONIC_PREFETCHT2:
-    // "1 every 1/2 cycle", charged as one cycle ([estimate]: the slot sum
-    // has no µop count for them).
-    case ZYDIS_MNEMONIC_PMINUB: case ZYDIS_MNEMONIC_PMINSW: case ZYDIS_MNEMONIC_PMAXUB:
-    case ZYDIS_MNEMONIC_PMAXSW: case ZYDIS_MNEMONIC_PAVGB: case ZYDIS_MNEMONIC_PAVGW:
-    // Not in Table D-1 (RCPSS, RSQRTSS, ANDNPS, MOVHLPS, MOVLHPS, STMXCSR...):
-    // [estimate] one cycle, like the scalar rows.
-    case ZYDIS_MNEMONIC_RCPSS: case ZYDIS_MNEMONIC_RSQRTSS: case ZYDIS_MNEMONIC_MOVHLPS:
-    case ZYDIS_MNEMONIC_MOVLHPS:
-        return 1;
-    case ZYDIS_MNEMONIC_ANDNPS: return 2;   // [estimate] as ANDPS
-    default: return 0;
-    }
+// SSE and the Pentium III's MMX additions, by µops and port pressure.
+// [Agner] µops per form (register, load, store) and how many of them go to
+// port 0 or port 1 alone; the rest go to either ALU port or to the memory
+// ports.  The ports follow Table D-1 (MULPS/MULSS/DIV/SQRT port 0;
+// ADDPS/MAXPS/CMPPS/logic/shuffles/reciprocals port 1).  Each port takes one
+// µop per cycle ([Agner] ch. 6: "XMM add and multiply instructions can
+// execute in parallel because they don't use the same execution port"), so
+// a trace costs at least the µops its busier port takes (TraceCycles), and
+// SSE code overlaps with integer code instead of costing whole cycles.
+// Approximations: CVTPS2PI mm,m128 sends one µop to port 1, not two.
+struct SseForm { ZydisMnemonic mn; uint8_t p0, p1, reg, load, store; };
+inline constexpr SseForm SSE_FORMS[] = {
+    // mn                          p0 p1 reg load store
+    {ZYDIS_MNEMONIC_ADDPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_SUBPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_MAXPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_MINPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_CMPPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_ANDPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_ANDNPS,         0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_ORPS,           0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_XORPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_RCPPS,          0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_RSQRTPS,        0, 2, 2, 4, 0},
+    {ZYDIS_MNEMONIC_SHUFPS,         0, 2, 3, 4, 0},
+    {ZYDIS_MNEMONIC_UNPCKHPS,       0, 2, 4, 4, 0},
+    {ZYDIS_MNEMONIC_UNPCKLPS,       0, 2, 4, 4, 0},
+    {ZYDIS_MNEMONIC_ADDSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_SUBSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_MAXSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_MINSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_CMPSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_COMISS,         0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_UCOMISS,        0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_RCPSS,          0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_RSQRTSS,        0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_CVTPI2PS,       0, 2, 2, 3, 0},
+    {ZYDIS_MNEMONIC_CVTPS2PI,       0, 2, 2, 3, 0},
+    {ZYDIS_MNEMONIC_CVTTPS2PI,      0, 2, 2, 3, 0},
+    {ZYDIS_MNEMONIC_CVTSI2SS,       0, 2, 3, 4, 0},
+    {ZYDIS_MNEMONIC_CVTSS2SI,       0, 1, 2, 3, 0},
+    {ZYDIS_MNEMONIC_CVTTSS2SI,      0, 1, 2, 3, 0},
+    {ZYDIS_MNEMONIC_MULPS,          2, 0, 2, 4, 0},
+    {ZYDIS_MNEMONIC_MULSS,          1, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_DIVPS,          2, 0, 2, 4, 0},   // + the divider (trace_unit_busy)
+    {ZYDIS_MNEMONIC_DIVSS,          1, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_SQRTPS,         2, 0, 2, 4, 0},
+    {ZYDIS_MNEMONIC_SQRTSS,         2, 0, 2, 3, 0},
+    {ZYDIS_MNEMONIC_MOVMSKPS,       1, 0, 1, 0, 0},
+    {ZYDIS_MNEMONIC_MOVSS,          0, 0, 1, 2, 2},
+    {ZYDIS_MNEMONIC_MOVHPS,         0, 0, 1, 1, 2},
+    {ZYDIS_MNEMONIC_MOVLPS,         0, 0, 1, 1, 2},
+    {ZYDIS_MNEMONIC_MOVHLPS,        0, 0, 1, 0, 0},
+    {ZYDIS_MNEMONIC_MOVLHPS,        0, 0, 1, 0, 0},
+    {ZYDIS_MNEMONIC_MOVNTPS,        0, 0, 4, 4, 4},
+    {ZYDIS_MNEMONIC_MOVNTQ,         0, 0, 2, 2, 2},
+    {ZYDIS_MNEMONIC_MASKMOVQ,       0, 0, 3, 3, 3},
+    {ZYDIS_MNEMONIC_SFENCE,         0, 0, 2, 0, 0},
+    {ZYDIS_MNEMONIC_PREFETCHNTA,    0, 0, 1, 1, 0},
+    {ZYDIS_MNEMONIC_PREFETCHT0,     0, 0, 1, 1, 0},
+    {ZYDIS_MNEMONIC_PREFETCHT1,     0, 0, 1, 1, 0},
+    {ZYDIS_MNEMONIC_PREFETCHT2,     0, 0, 1, 1, 0},
+    {ZYDIS_MNEMONIC_PMOVMSKB,       0, 1, 1, 0, 0},
+    {ZYDIS_MNEMONIC_PSHUFW,         0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PEXTRW,         0, 1, 2, 0, 0},
+    {ZYDIS_MNEMONIC_PINSRW,         0, 1, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PMULHUW,        1, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PSADBW,         2, 0, 3, 4, 0},
+    {ZYDIS_MNEMONIC_PAVGB,          0, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PAVGW,          0, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PMINUB,         0, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PMINSW,         0, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PMAXUB,         0, 0, 1, 2, 0},
+    {ZYDIS_MNEMONIC_PMAXSW,         0, 0, 1, 2, 0},
+};
+inline const SseForm* sse_form(ZydisMnemonic mn) {
+    for (const SseForm& f : SSE_FORMS) if (f.mn == mn) return &f;
+    return nullptr;
+}
+inline uint32_t sse_uops(const SseForm& f, bool load, bool store) {
+    return store ? f.store : load ? f.load : f.reg;
 }
 
 // MOVAPS / MOVUPS: throughput per form (load, register, store).  MOVAPS:
@@ -977,10 +1025,11 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
         slots = REP_START * SLOTS_PER_CYCLE;   // elements in the helpers
     } else if (const uint32_t c = sse_move_cycles(mn, load, store)) {
         slots = c * SLOTS_PER_CYCLE;
+    } else if (const SseForm* sf = sse_form(mn)) {
+        slots = sse_uops(*sf, load, store);
     } else {
         const Form* f = find_form(insn, ops);
         slots = f && f->uops ? f->uops : estimate_cycles(mn) * SLOTS_PER_CYCLE;
-        slots = std::max(slots, unit_busy_cycles(mn) * SLOTS_PER_CYCLE);
     }
     // LOCK (and XCHG with memory, which always locks): Table C-1 lists the
     // locked forms as "complex"; [estimate] LOCKED extra cycles.
@@ -1001,9 +1050,15 @@ struct TraceCycles {
     uint32_t busy_max = 0;
     uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
         slots += p6_slots(insn, ops);
-        const UnitBusy u = trace_unit_busy(insn, ops);
-        if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
+        charge(trace_unit_busy(insn, ops));
+        if (const SseForm* f = sse_form(insn.mnemonic)) {
+            charge({UNIT_PORT0, f->p0});
+            charge({UNIT_PORT1, f->p1});
+        }
         return cycles();
+    }
+    void charge(UnitBusy u) {
+        if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
     }
     uint32_t cycles() const {
         return std::max((slots + SLOTS_PER_CYCLE - 1) / SLOTS_PER_CYCLE, busy_max);

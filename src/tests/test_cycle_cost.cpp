@@ -86,6 +86,19 @@ int main() {
     CHECK(trace_cycles({{0x75, 0xFE}}) == 2, "JNZ to itself: 2 cycles per iteration");
     const std::vector<uint8_t> jmp = {0xEB, 0x00};             // jmp short (followed)
     CHECK(trace_cycles({jmp, jmp, jmp}) == 6, "3 taken JMPs: one per 2 cycles, 6 (slots 4)");
+    std::printf("SSE (Agner µops, ports 0 and 1):\n");
+    const std::vector<uint8_t> addps = {0x0F, 0x58, 0xC1};     // addps xmm0, xmm1 (port 1)
+    const std::vector<uint8_t> mulps = {0x0F, 0x59, 0xD3};     // mulps xmm2, xmm3 (port 0)
+    const std::vector<uint8_t> addss = {0xF3, 0x0F, 0x58, 0xC1};
+    const std::vector<uint8_t> mulss = {0xF3, 0x0F, 0x59, 0xD3};
+    CHECK(slots(addps) == 2, "ADDPS xmm,xmm: 2 µops");
+    CHECK(slots({0x0F, 0x58, 0x03}) == 4, "ADDPS xmm,m128: 4 µops");
+    CHECK(slots({0xF3, 0x0F, 0x11, 0x03}) == 2, "MOVSS m32,xmm: 2 µops");
+    CHECK(trace_cycles({addps, mulps}) == 2, "ADDPS + MULPS: different ports, 2 cycles");
+    CHECK(trace_cycles({addps, add_rr, add_rr, add_rr, add_rr}) == 2, "ADDPS + 4 ALU ops: 6 slots, 2 cycles");
+    CHECK(trace_cycles({addps, addps, addps, addps}) == 8, "4 ADDPS: port 1, 8 cycles");
+    CHECK(trace_cycles({addss, mulss, addss, mulss, addss, mulss}) == 3, "3 ADDSS + 3 MULSS: 3 cycles");
+    CHECK(trace_cycles({{0xF3, 0x0F, 0x5E, 0xC1}, mulss}) == 18, "DIVSS + MULSS: the divider, 18 cycles");
     std::printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

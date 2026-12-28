@@ -518,8 +518,9 @@ How much guest time an instruction costs comes from one of two models:
   under the HLE kernel;
   `XERMU_CYCLE_TIME=1` / `0` forces it on or off): each trace exit charges
   the Pentium III cycles of the instructions it ran, from a table built from
-  Intel's P6 optimisation manual (`src/cpu/cycle_cost.hpp`: micro-ops in
-  retire slots, taken branches, busy units for multiply and divide).  The
+  Intel's P6 optimisation manual and Agner Fog's P6 instruction tables
+  (`src/cpu/cycle_cost.hpp`: micro-ops in retire slots, taken branches,
+  busy units for multiply, divide and SSE ports 0 and 1).  The
   table is a lower bound and is **not yet calibrated against hardware**.
   CLI / STI and the STI interrupt shadow run inside traces under it.
 
