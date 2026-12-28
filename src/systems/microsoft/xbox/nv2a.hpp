@@ -775,31 +775,43 @@ struct Nv2aState {
     // The only memories modelled: the vertex constants, select 0x17 (the
     // live constants, kept by whichever pusher parses: rdi_const_read /
     // rdi_const_write reach them, in the state buffer's x, y, z, w dword
-    // order) and select 0xCC (a second bank, in rdi_bank1).  Without hooks
-    // (no renderer) the live bank is rdi_bank0.  Reads of other selects give
-    // 0 and writes are dropped.
+    // order) and select 0xCC, a second bank.  A constant upload by method
+    // and a context load write both banks; an RDI write only its own
+    // (Emusyne hardware research, raddad772: rdi, ctx_load).  So 0xCC reads
+    // the live constants, except a dword an RDI write set apart (rdi_bank1,
+    // rdi_apart; a later upload by method does not join it again here).
+    // Without hooks (no renderer) the live bank is rdi_bank0.  Reads of
+    // other selects give 0 and writes are dropped.
     uint32_t (*rdi_const_read)(void* user, uint32_t dword) = nullptr;
     void (*rdi_const_write)(void* user, uint32_t dword, uint32_t value) = nullptr;
     void* rdi_user = nullptr;
     uint32_t rdi_bank0[pgraph_ctl::RDI_CONSTANT_DWORDS] = {};
     uint32_t rdi_bank1[pgraph_ctl::RDI_CONSTANT_DWORDS] = {};
+    bool rdi_apart[pgraph_ctl::RDI_CONSTANT_DWORDS] = {};
 
     // The state-order dword of an RDI address (dword index): w, z, y, x -> 3 - component.
     static constexpr uint32_t rdi_state_dword(uint32_t address) { return (address & ~3u) | (3u - (address & 3u)); }
+    uint32_t rdi_live(uint32_t d) { return rdi_const_read ? rdi_const_read(rdi_user, d) : rdi_bank0[d]; }
+    void rdi_set_live(uint32_t d, uint32_t v) {
+        if (rdi_const_write) rdi_const_write(rdi_user, d, v);
+        else rdi_bank0[d] = v;
+    }
     uint32_t rdi_bank_read(uint32_t select, uint32_t address) {
         if (address >= pgraph_ctl::RDI_CONSTANT_DWORDS) return 0;
         const uint32_t d = rdi_state_dword(address);
-        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) return rdi_bank1[d];
-        if (select != pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0) return 0;
-        return rdi_const_read ? rdi_const_read(rdi_user, d) : rdi_bank0[d];
+        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) return rdi_apart[d] ? rdi_bank1[d] : rdi_live(d);
+        return select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0 ? rdi_live(d) : 0;
     }
     void rdi_bank_write(uint32_t select, uint32_t address, uint32_t v) {
         if (address >= pgraph_ctl::RDI_CONSTANT_DWORDS) return;
         const uint32_t d = rdi_state_dword(address);
-        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) rdi_bank1[d] = v;
-        else if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0) {
-            if (rdi_const_write) rdi_const_write(rdi_user, d, v);
-            else rdi_bank0[d] = v;
+        if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1) {
+            rdi_bank1[d] = v;
+            rdi_apart[d] = true;
+        } else if (select == pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0) {
+            if (!rdi_apart[d]) rdi_bank1[d] = rdi_live(d);
+            rdi_apart[d] = true;
+            rdi_set_live(d, v);
         }
     }
     // The RDI_INDEX register's select and dword address, and its value after one access.
@@ -835,9 +847,9 @@ struct Nv2aState {
         sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
         const uint32_t base = image + pgraph_ctl::CTX_VSH_CONSTANTS;
         for (uint32_t i = 0; i < pgraph_ctl::RDI_CONSTANT_DWORDS; ++i) {
-            const uint32_t v = pramin_read32(base + i * 4);   // dword i of the context: RDI address i
-            rdi_bank_write(pgraph_ctl::RDI_SELECT_VTX_CONSTANTS0, i, v);
-            rdi_bank_write(pgraph_ctl::RDI_SELECT_VTX_CONSTANTS1, i, v);
+            const uint32_t d = rdi_state_dword(i);   // dword i of the context: RDI address i
+            rdi_set_live(d, pramin_read32(base + i * 4));
+            rdi_apart[d] = false;
         }
     }
 
