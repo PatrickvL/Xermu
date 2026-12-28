@@ -24,6 +24,7 @@
 static constexpr uint32_t CR0_TS       = 0x00000008u;
 static constexpr uint32_t CR0_ET       = 0x00000010u;
 static constexpr uint32_t CR0_FPU_BITS = 0x0000000Eu;  // MP | EM | TS
+static constexpr uint32_t CR0_PG       = 0x80000000u;
 
 // ---------------------------------------------------------------------------
 // Helper: compute effective address from a Zydis memory operand.
@@ -798,8 +799,13 @@ void Executor::handle_privileged() {
             if (cr && gp >= 0) {
                 const uint32_t old = *cr;
                 *cr = ctx.gp[gp];
-                // CR0.ET is hardwired to 1 on the P6 family.
-                if (ops[0].reg.value == ZYDIS_REGISTER_CR0) *cr |= CR0_ET;
+                // CR0.ET is hardwired to 1 on the P6 family.  Under the HLE
+                // page tables paging stays off whatever the title writes
+                // (it reads PG set: see the read below).
+                if (ops[0].reg.value == ZYDIS_REGISTER_CR0) {
+                    *cr |= CR0_ET;
+                    if (hle_paging) *cr &= ~CR0_PG;
+                }
                 // Flush TLB on CR3 write; invalidate all traces when a CR0 write
                 // changes a bit that emitted code depends on (CR0.PG is baked in
                 // at build time).  MP/EM/TS (0x0E) are not: kernels with lazy FPU
@@ -825,7 +831,9 @@ void Executor::handle_privileged() {
             gp = gp_index(ops[0].reg.value);
             if (cr && gp >= 0) {
                 if (cr == &ctx.cr3 && hle_paging && !paging_enabled()) hle_paging(hle_paging_user, CR3_READ, 0);
-                ctx.gp[gp] = *cr;
+                // Under HlePaging CR0 reads PG set, as the console kernel's: the
+                // HLE page tables stand in for the CPU's.
+                ctx.gp[gp] = *cr | (cr == &ctx.cr0 && hle_paging && !paging_enabled() ? CR0_PG : 0u);
                 ctx.eip += insn.length;
                 return;
             }

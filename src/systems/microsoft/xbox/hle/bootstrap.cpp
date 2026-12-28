@@ -226,6 +226,12 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // PsTerminateSystemThread.
     sys.exec->ctx.eflags = 0x0000'0202;
     sys.exec->ctx.gs_base = 0;
+    // Control registers as a console's title reads them (Emusyne hardware
+    // research, kernel 5838: CR0 80010031h, CR4 610h): CR0 PE, ET, NE and
+    // WP (PG reads set: Executor's MOV from CR0 under HlePaging); CR4 PSE,
+    // OSFXSR and OSXMMEXCPT.  WP and PSE do nothing with paging off.
+    sys.exec->ctx.cr0 = 0x0001'0031u;
+    sys.exec->ctx.cr4 = 0x0000'0610u;
     xbe::ps_create_thread(sys.hle_heap, *sys.exec,
                           xbe::PendingThread{hle_title_start(sys, patch_planner, xbe_data, say), 0, STACK_RESERVE,
                                              xbe::xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr)},
