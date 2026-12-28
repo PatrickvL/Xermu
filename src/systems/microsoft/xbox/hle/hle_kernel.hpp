@@ -3199,7 +3199,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         stdcall_cleanup(exec, nargs);
         return true;
     };
-    auto type_of  = [&](uint32_t obj) { return mem.ok(obj, 1) ? mem.rd8(obj) : (uint8_t)0xFF; };
+    auto type_of  = [&](uint32_t obj) { uint8_t t = 0xFF; mem.read(obj, &t, 1); return t; };
     auto signal   = [&](uint32_t obj) { return (int32_t)mem.rd32(obj + 4); };
     auto set_sig  = [&](uint32_t obj, int32_t v) { mem.wr32(obj + 4, (uint32_t)v); };
     auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0u; };
@@ -3349,11 +3349,13 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         switch (type_of(obj)) {
         case EVENT_SYNCHRONIZATION: case TIMER_SYNCHRONIZATION: set_sig(obj, 0); break;
         case SEMAPHORE: set_sig(obj, signal(obj) - 1); break;
-        case MUTANT:
-            if (signal(obj) > 0) mutant_link(obj, current_kthread());
+        case MUTANT: {
+            const uint32_t thread = current_kthread();
+            if (signal(obj) > 0) mutant_link(obj, thread);
             set_sig(obj, signal(obj) - 1);
-            mem.wr32(obj + xboxkrnl::kmutant::OWNER_THREAD, current_kthread());
+            mem.wr32(obj + xboxkrnl::kmutant::OWNER_THREAD, thread);
             break;
+        }
         default: break;
         }
     };

@@ -519,6 +519,12 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by p
 
 void Executor::prepare_host_write(uint32_t pa, uint32_t size, bool stores) {
     if (!size || pa >= ram_size) return;
+    // Plain stores on the CPU thread into one page nobody watches, guards
+    // or runs code from (most HLE object fields): nothing below would act.
+    const uint32_t n = pa >> 12;
+    if (stores && (pa & 0xFFFu) + size <= GUEST_PAGE_SIZE && ram_watched_[n].load(std::memory_order_acquire) == 0 &&
+        !gpu_write_guarded(pa) && !is_code_page(pa) && on_cpu_thread())
+        return;
     if (size > ram_size - pa) size = ram_size - pa;
     // Pending GPU work that reads these pages runs first, as a store from
     // JIT code would (gpu_flush): HLE (NtReadFile's buffer) and C helpers
