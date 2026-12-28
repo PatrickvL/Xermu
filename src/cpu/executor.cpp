@@ -517,7 +517,7 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by p
     memcpy(phys + pa, src, size);
 }
 
-void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
+void Executor::prepare_host_write(uint32_t pa, uint32_t size, bool stores) {
     if (!size || pa >= ram_size) return;
     if (size > ram_size - pa) size = ram_size - pa;
     // Pending GPU work that reads these pages runs first, as a store from
@@ -531,7 +531,7 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     // A page already queued by another thread is writable and needs no
     // second entry.
     for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE) {
-        ram_host_write(p, cpu_thread);
+        ram_host_write(p, cpu_thread, stores);
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
     }

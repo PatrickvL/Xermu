@@ -108,7 +108,7 @@ inline uint32_t guest_mem_alias(const void* ctx, uint32_t va) {
     return unpaged_alias(*static_cast<const GuestContext*>(ctx), va);
 }
 inline void guest_mem_prepare(void* user, uint32_t pa, uint32_t size) {
-    static_cast<Executor*>(user)->prepare_host_write(pa, size);
+    static_cast<Executor*>(user)->prepare_host_write(pa, size, true);
 }
 inline GuestMem guest_mem(Executor& exec) {
     return GuestMem{exec.phys, exec.ram_size, guest_mem_alias, &exec.ctx, guest_mem_prepare, &exec};
@@ -172,14 +172,14 @@ inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
 inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
     if (!len) return gok(exec, va, 0);
     if (uint8_t* p = gpage(exec, va, len)) {
-        exec.prepare_host_write(uint32_t(p - exec.phys), len);
+        exec.prepare_host_write(uint32_t(p - exec.phys), len, true);
         memcpy(p, src, len);
         return true;
     }
     if (!gok(exec, va, len)) return false;
     auto* s = static_cast<const uint8_t*>(src);
     for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) {
-        exec.prepare_host_write(uint32_t(p - exec.phys), n);
+        exec.prepare_host_write(uint32_t(p - exec.phys), n, true);
         memcpy(p, s, n);
         s += n;
         return true;

@@ -804,7 +804,9 @@ struct Executor {
     // CPU thread may protect a page again before the write: call it from
     // the CPU thread, as HLE does).  Plain stores need nothing: they fault
     // on a code page, through every view, phys included.
-    void prepare_host_write(uint32_t pa, uint32_t size);
+    // `stores`: the caller writes with plain stores on this thread, no
+    // system call (see ram_host_write).
+    void prepare_host_write(uint32_t pa, uint32_t size, bool stores = false);
 
     // Run the executor loop from `entry_eip` until the guest halts,
     // `max_steps` traces have been dispatched (0 = unlimited), or
@@ -1236,7 +1238,7 @@ struct Executor {
     // (writable), held open for a host write until the next trace boundary
     // (prepare_host_write; _WANT: watched again then; _NEW: was not watched).
     static constexpr uint8_t RAM_WATCHED = 1, RAM_LIFTED = 2, RAM_HOST = 3, RAM_HOST_WANT = 4, RAM_HOST_NEW = 5;
-    void ram_host_write(uint32_t pa, bool cpu_thread);   // prepare_host_write
+    void ram_host_write(uint32_t pa, bool cpu_thread, bool stores);   // prepare_host_write
     static bool ram_host_held(uint8_t state) { return state == RAM_HOST || state == RAM_HOST_WANT || state == RAM_HOST_NEW; }
     std::vector<uint32_t> ram_host_pages_;   // held open (under ram_watch_mutex_)
     std::atomic<uint32_t> ram_write_gen_[RAM_PAGES] = {};

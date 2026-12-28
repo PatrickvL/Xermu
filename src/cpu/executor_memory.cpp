@@ -761,14 +761,21 @@ void Executor::rearm_gpu_reads() {
     gpu_rearm_.clear();
 }
 
-void Executor::ram_host_write(uint32_t pa, bool cpu_thread) {
+void Executor::ram_host_write(uint32_t pa, bool cpu_thread, bool stores) {
     const uint32_t n = pa >> 12;
     if (n >= RAM_PAGES) return;
     if (gpu_write_guarded(pa)) gpu_guard_fault(pa);   // (the GPU's writes land first)
     // On the CPU thread a page held open stays so until the next trace
     // boundary, which only this thread runs (process_pending_code_writes):
     // no lock for the next write to it.
-    if (cpu_thread && ram_host_held(ram_watched_[n].load(std::memory_order_acquire))) return;
+    const uint8_t seen = ram_watched_[n].load(std::memory_order_acquire);
+    if (cpu_thread && ram_host_held(seen)) return;
+    // A page nobody watches, written with plain stores on the CPU thread
+    // (an HLE kernel object's fields): a watch another thread takes
+    // meanwhile protects it before or after a store; a store after the
+    // protection faults and is noted like a guest store (ram_watch_written).
+    // Only a system call writing it (EFAULT, no fault) needs it held open.
+    if (cpu_thread && stores && seen == 0) return;
     // (Under the lock even for a page nobody watches: a watch asked for on
     // another thread before the host write lands must wait for it too.)
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
