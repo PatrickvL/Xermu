@@ -318,7 +318,11 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_user    = &sys.hle_heap;
     sys.exec->irq_check   = hle_irq_check;   // device interrupts: see run_step
     sys.exec->irq_user    = &sys;
-    sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
+    sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;
+    // PRAMIN as the hardware maps it (the last MB of RAM, top down), where
+    // MmClaimGpuInstanceMemory reports the instance memory.
+    sys.hw->nv2a.pramin_reversed = true;
+    sys.hw->nv2a.pramin_top = sys.exec->ram_size;
     sys.hw->nv2a.pmc_regs[systems::xbox::pmc::ENABLE / 4] = systems::xbox::pmc::ENABLE_LAUNCH;   // as the kernel leaves it
     hle_launch_pic_acpi(*sys.hw);
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
@@ -823,13 +827,6 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;   // see hle_choose_thread
 
     hle_service_smc(sys);
-
-    // --- Wire PRAMIN if needed ---
-    if (sys.hle_heap.gpu_instance_base && !sys.hw->nv2a.pramin_ram) {
-        sys.hw->nv2a.pramin_ram      = sys.exec->phys;
-        sys.hw->nv2a.pramin_ram_base = sys.hle_heap.gpu_instance_base;
-        sys.hw->nv2a.pramin_ram_size = sys.hle_heap.gpu_instance_size;
-    }
 
     // --- Run the current thread: the one the priorities choose ---
     if (const int c = hle_choose_thread(sys); c >= 0 && c < (int)sys.threads.size()) sys.current_thread = c;

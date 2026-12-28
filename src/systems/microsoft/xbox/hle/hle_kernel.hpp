@@ -784,7 +784,6 @@ struct XbeHeap {
     uint32_t hmac_long_key_title = ~0u;   // the title XcHMAC last logged a key over 64 bytes for
 
     // GPU instance memory (set by MmClaimGpuInstanceMemory)
-    uint32_t gpu_instance_base = 0;
     uint32_t gpu_instance_size = 0;
     void*    nv2a_ptr = nullptr;  // pointer to Nv2aState, set during boot
     systems::xbox::SmbusState* smbus_ptr = nullptr;   // the SMBus devices (HalRead/WriteSMBusValue)
@@ -1859,9 +1858,11 @@ struct XbeHeap {
         set_free_pages();   // until set_ram()
     }
 
-    // NV2A instance memory: the 16 pages below the top 64 KB of the first
-    // 64 MB, never handed out (MmClaimGpuInstanceMemory gives them to D3D).
-    static constexpr uint32_t INSTANCE_PA = 0x03FE0000u, INSTANCE_SIZE = 0x10000u;
+    // NV2A instance memory: the 16 pages below the top 64 KB (the padding,
+    // PRAMIN offsets 0-0xFFFF) of the first 64 MB and, with more RAM, of the
+    // RAM; never handed out (MmClaimGpuInstanceMemory gives the RAM top's to
+    // D3D).
+    static constexpr uint32_t INSTANCE_PA = 0x03FE0000u, INSTANCE_SIZE = 0x10000u, INSTANCE_PADDING = 0x10000u;
     // Free lists as the kernel builds them at a title's start: every page
     // from the base given to reset() up to the title's limit, ascending,
     // each at the tail of its colour's list.
@@ -1869,6 +1870,7 @@ struct XbeHeap {
         pages.init(title_ram_limit >> 12);
         for (uint32_t p = next_alloc >> 12; p < pages.size(); ++p) pages.make_free(p, false, false);
         reserve_range(INSTANCE_PA, INSTANCE_SIZE);
+        reserve_range(title_ram_limit - INSTANCE_PADDING - INSTANCE_SIZE, INSTANCE_SIZE);
     }
 
     // Size the allocator for `ram_size` bytes of guest RAM and the XBE's
@@ -6725,38 +6727,21 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t num_bytes = stack_arg(exec, 0);
         uint32_t pad_ptr   = stack_arg(exec, 1);
         xlog::print(xlog::Level::info, "[hle] MmClaimGpuInstanceMemory(0x%X, 0x%X)\n", num_bytes, pad_ptr);
-        // The GPU instance memory is one fixed region: a title that creates
-        // its D3D device again (Halo) claims it again and must get the same
-        // memory, or PRAMIN moves under the GPU's DMA objects.
-        // The NV2A instance memory is a fixed 16-page (0x10000-byte) region
-        // the kernel reserves at the top of RAM.  A title claims part of it;
-        // pbkit passes 0xFFFFFFFF (MAXULONG) to claim it whole.  Clamp so the
-        // request never exceeds the reservation — a literal 0xFFFFFFFF would
-        // allocate (and zero) 4 GB and run off the end of guest RAM.
-        constexpr uint32_t NV2A_INSTANCE_SIZE = 0x10000;
-        uint32_t want = (num_bytes == 0 || num_bytes > NV2A_INSTANCE_SIZE) ? NV2A_INSTANCE_SIZE : num_bytes;
-        uint32_t addr = heap->gpu_instance_base;
-        if (!addr || want > heap->gpu_instance_size) {
-            // The instance pages the kernel keeps at the top of the first
-            // 64 MB, never handed out (XbeHeap::INSTANCE_PA).
-            addr = XbeHeap::INSTANCE_PA + XbeHeap::INSTANCE_SIZE - ((want + 0xFFFu) & ~0xFFFu);
-            if (addr) memset(pptr(exec, addr), 0, want);
-        } else {
-            want = heap->gpu_instance_size;
-        }
-        if (gok(exec, pad_ptr, 4)) {
-            uint32_t pad = 0;
-            gwrite(exec, pad_ptr, &pad, 4);
-        }
-        // Wire PRAMIN to this GPU instance memory in guest RAM
-        heap->gpu_instance_base = addr;
+        // As the kernel: the instance memory's end below the padding (the
+        // RAM top's 64 KB, PRAMIN offsets 0-0xFFFF: PRAMIN runs down from the
+        // RAM top, Nv2aState::pramin_ptr), and the padding's size; D3D and
+        // pbkit place their objects from PRAMIN offset `padding` on
+        // (Emusyne hardware research, raddad772: pmc_clear's RAMHT, RAMFC
+        // and DMA instance).  pbkit passes 0xFFFFFFFF (MAXULONG) to claim it whole.  A
+        // title that creates its D3D device again (Halo) gets the same
+        // memory; what is claimed is zeroed.
+        const uint32_t want = std::min<uint32_t>(num_bytes ? num_bytes : XbeHeap::INSTANCE_SIZE, XbeHeap::INSTANCE_SIZE);
+        const uint32_t end = exec.ram_size - XbeHeap::INSTANCE_PADDING;
+        if (!heap->gpu_instance_size) memset(pptr(exec, end - XbeHeap::INSTANCE_SIZE), 0, XbeHeap::INSTANCE_SIZE);
         heap->gpu_instance_size = want;
-        if (heap->nv2a_ptr) {
-            auto* nv = static_cast<systems::xbox::Nv2aState*>(heap->nv2a_ptr);
-            nv->pramin_ram      = exec.phys;
-            nv->pramin_ram_base = addr;
-            nv->pramin_ram_size = want;
-        }
+        const uint32_t padding = XbeHeap::INSTANCE_PADDING;
+        if (gok(exec, pad_ptr, 4)) gwrite(exec, pad_ptr, &padding, 4);
+        const uint32_t addr = end | 0x80000000u;
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
         return true;
