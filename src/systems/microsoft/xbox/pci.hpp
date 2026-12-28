@@ -7,7 +7,6 @@
 // ---------------------------------------------------------------------------
 #include <cstdint>
 #include <cstring>
-#include <utility>
 
 #include "xbox_constants.hpp"
 #include "../../../../oxkrnl/include/xboxkrnl/pci_boot.hpp"
@@ -44,6 +43,75 @@ static constexpr uint8_t HEADER_BRIDGE         = 0x01;
 static constexpr uint8_t HEADER_MULTI_FUNCTION = 0x80;   // bit 7: functions 1-7 may exist
 } // namespace pci_cfg
 
+// The LPC bridge's ACPI base register: the block's I/O BAR (its BAR0 reads
+// 0; the X-codes write 0x8001 here).
+static constexpr uint8_t LPC_ACPI_BASE = 0x84;
+
+// Config dwords as two retail consoles read them alike when a title runs
+// (kernel 5838: a 1.2/1.3-class board, Emusyne hardware research, raddad772;
+// a 1.6, RadWolfie): command and status (capability list, 66 MHz, fast
+// back-to-back; the command as the boot leaves it), capability pointers and
+// lists (AGP 02h, power management 01h, 08h), the unassigned BARs' type bits,
+// interrupt line, pin, MIN_GNT and MAX_LAT (no pin on the legacy-mode IDE
+// function, no line on SMBus), and the device-specific registers the boot
+// leaves set, meanings unknown apart from the MCPX interrupt routing (0:1.0
+// 0x6C).  Not here: what the two consoles read differently (the AGP bridge's
+// other header bytes look random), the board's dwords (board_profiles.hpp),
+// the RAM-sized ones, the IDE timing (pci_boot.hpp), the NV2A AGP command
+// (0x4C: the retail consoles read 1F000114, titles OR in the 1F) and the LPC
+// bridge's 0x80 (bit 1 hides the MCPX ROM: the boot sets it, hle_launch_pic_acpi).
+struct RetailDword { uint8_t bus, dev, fn, off; uint32_t value; };
+inline constexpr RetailDword RETAIL_DWORDS[] = {
+    {0, 0, 0, 0x04, 0x00100006}, {0, 0, 0, 0x10, 0x40000008}, {0, 0, 0, 0x34, 0x00000040},
+    {0, 0, 0, 0x40, 0x00206002}, {0, 0, 0, 0x44, 0x1F000217}, {0, 0, 0, 0x48, 0x00000014},
+    {0, 0, 0, 0x4C, 0x00000001}, {0, 0, 0, 0x54, 0x10000000}, {0, 0, 0, 0x58, 0xFFFFFFFF},
+    {0, 0, 0, 0x5C, 0xFFFFFFFF}, {0, 0, 0, 0x60, 0x20010008}, {0, 0, 0, 0x64, 0x88880120},
+    {0, 0, 0, 0x68, 0x00000010}, {0, 0, 0, 0x6C, 0x0F0F0F21}, {0, 0, 0, 0x70, 0xFFFFFFFF},
+    {0, 0, 0, 0x74, 0xFFFFFFFF}, {0, 0, 0, 0x78, 0xFFFFFFFF}, {0, 0, 0, 0x7C, 0xFFFFFFFF},
+    {0, 0, 0, 0x80, 0x00000100}, {0, 0, 0, 0x88, 0x00000001}, {0, 0, 0, 0x8C, 0x3FF6F417},
+    {0, 0, 0, 0xB0, 0x00000001}, {0, 0, 0, 0xC0, 0x00033333}, {0, 0, 0, 0xC4, 0x00033333},
+    {0, 0, 0, 0xC8, 0x00000013}, {0, 0, 0, 0xD4, 0x00000001}, {0, 0, 0, 0xD8, 0x07F0FFFF},
+    {0, 0, 0, 0xE0, 0x00400006}, {0, 0, 0, 0xE4, 0x01FF75B7}, {0, 0, 0, 0xF0, 0xF0000001},
+    {0, 0, 3, 0x04, 0x00200000}, {0, 0, 3, 0x40, 0xF0F0C0C0}, {0, 0, 3, 0x68, 0x0000006C},
+    {0, 0, 3, 0x6C, 0x01230801},
+    {0, 1, 0, 0x04, 0x00B0000F}, {0, 1, 0, 0x34, 0x00000050}, {0, 1, 0, 0x44, 0x20000000},
+    {0, 1, 0, 0x48, 0x00000440}, {0, 1, 0, 0x4C, 0x0000FDDE}, {0, 1, 0, 0x50, 0x01E10008},
+    {0, 1, 0, 0x54, 0x88880070}, {0, 1, 0, 0x58, 0x000000A0}, {0, 1, 0, 0x60, 0x00000400},
+    {0, 1, 0, 0x64, 0x00000B0C}, {0, 1, 0, 0x68, 0x00031000}, {0, 1, 0, 0x6C, 0x0E065491},
+    {0, 1, 0, 0x88, 0x0000000F}, {0, 1, 0, 0x8C, 0x48000000}, {0, 1, 0, 0x90, 0x00000080},
+    {0, 1, 0, 0x98, 0x811CED04}, {0, 1, 0, 0x9C, 0x871CC707}, {0, 1, 0, 0xA4, 0x01500044},
+    {0, 1, 0, 0xA8, 0x00150004}, {0, 1, 0, 0xAC, 0x00070001}, {0, 1, 0, 0xB0, 0x02010000},
+    {0, 1, 0, 0xB4, 0x00010F12}, {0, 1, 0, 0xC8, 0x00008F00}, {0, 1, 0, 0xD4, 0x7F7F7F7F},
+    {0, 1, 0, 0xD8, 0x00000F7F}, {0, 1, 0, 0xF0, 0x00000F00},
+    {0, 1, 1, 0x04, 0x00B00001}, {0, 1, 1, 0x10, 0x00000001}, {0, 1, 1, 0x34, 0x00000044},
+    {0, 1, 1, 0x3C, 0x01030100}, {0, 1, 1, 0x44, 0xC0020001},
+    {0, 2, 0, 0x04, 0x00B00006}, {0, 2, 0, 0x34, 0x00000044}, {0, 2, 0, 0x3C, 0x01030101},
+    {0, 2, 0, 0x44, 0xFE020001}, {0, 2, 0, 0x4C, 0x00000002}, {0, 2, 0, 0x50, 0x0000000F},
+    {0, 3, 0, 0x04, 0x00B00006}, {0, 3, 0, 0x34, 0x00000044}, {0, 3, 0, 0x3C, 0x01030109},
+    {0, 3, 0, 0x44, 0xFE020001}, {0, 3, 0, 0x4C, 0x00000003}, {0, 3, 0, 0x50, 0x00000030},
+    {0, 4, 0, 0x04, 0x00B00007}, {0, 4, 0, 0x34, 0x00000044}, {0, 4, 0, 0x3C, 0x14010104},
+    {0, 4, 0, 0x44, 0xFE020001}, {0, 4, 0, 0x4C, 0x00000004},
+    {0, 5, 0, 0x04, 0x00B00006}, {0, 5, 0, 0x34, 0x00000044}, {0, 5, 0, 0x3C, 0x0C010105},
+    {0, 5, 0, 0x44, 0x06020001}, {0, 5, 0, 0x4C, 0x0000050A},   // 0x50-0xFC: APU_PM_CAP
+    {0, 6, 0, 0x04, 0x00B00007}, {0, 6, 0, 0x34, 0x00000044}, {0, 6, 0, 0x3C, 0x05020106},
+    {0, 6, 0, 0x44, 0x06020001}, {0, 6, 0, 0x4C, 0x01010106},
+    {0, 8, 0, 0x04, 0x00A00000}, {0, 8, 0, 0x1C, 0x02800000}, {0, 8, 0, 0x34, 0x00000044},
+    {0, 8, 0, 0x44, 0x00020001}, {0, 8, 0, 0x4C, 0x00000B08}, {0, 8, 0, 0x50, 0x00000D0C},
+    {0, 8, 0, 0x54, 0x00000F0E},
+    {0, 9, 0, 0x04, 0x00B00005}, {0, 9, 0, 0x34, 0x00000044}, {0, 9, 0, 0x3C, 0x01030000},
+    {0, 9, 0, 0x44, 0x00020001}, {0, 9, 0, 0x4C, 0x00000900},
+    {0, 30, 0, 0x04, 0x02200007}, {0, 30, 0, 0x1C, 0x02A000F0},   // 0x1C: I/O window closed
+    {0, 30, 0, 0x44, 0x80000000}, {0, 30, 0, 0x48, 0x00000014},
+    {0, 30, 0, 0x4C, 0x00000001}, {0, 30, 0, 0x54, 0x10000000},
+    {1, 0, 0, 0x04, 0x02B00007}, {1, 0, 0, 0x0C, 0x0000F800}, {1, 0, 0, 0x18, 0x00000008},
+    {1, 0, 0, 0x34, 0x00000060}, {1, 0, 0, 0x3C, 0x01050103}, {1, 0, 0, 0x44, 0x00200002},
+    {1, 0, 0, 0x48, 0x1F000017}, {1, 0, 0, 0x54, 0x00000001}, {1, 0, 0, 0x58, 0x0023D6CE},
+    {1, 0, 0, 0x5C, 0x0000000F}, {1, 0, 0, 0x60, 0x00024401}, {1, 0, 0, 0x80, 0x2B16D065},
+};
+// The APU's power management capability, which reads again at every dword
+// from 0x50 on (0x48, 0x4C read as themselves).
+inline constexpr uint32_t APU_PM_CAP = 0x06020001;
+
 struct PciState {
     uint32_t config_address = 0;
     // 0xCF9: byte accesses inside the CONFIG_ADDRESS dword.  On PC chipsets
@@ -56,14 +124,28 @@ struct PciState {
     // reads back (written value & mask) | its type bits, so writing all
     // ones reads the size mask (PCI 2.2, 6.2.5.1).
     uint32_t bar_mask[2][MAX_DEVS][8][6] = {};
+    // Per BAR: its config register when it is not the standard one (0:
+    // BAR0 + 4 * index), e.g. the LPC bridge's ACPI base at 0x84.
+    uint8_t bar_reg_at[2][MAX_DEVS][8][6] = {};
     // Called after a write that changed a function's command register or
     // one of its BARs (PciBarMap: where the devices decode).
     void (*bars_changed)(void* user, int bus, int dev, int fn) = nullptr;
     void* bars_user = nullptr;
 
+    uint8_t bar_reg(int bus, int dev, int fn, int idx) const {
+        const uint8_t r = bar_reg_at[bus][dev][fn][idx];
+        return r ? r : uint8_t(pci_cfg::BAR0 + 4 * idx);
+    }
+    // The BAR whose register holds byte `off`, -1 for none.
+    int bar_at(int bus, int dev, int fn, int off) const {
+        if ((config[bus][dev][fn][pci_cfg::HEADER_TYPE] & 0x7F) == pci_cfg::HEADER_BRIDGE) return -1;
+        for (int i = 0; i < 6; ++i)
+            if (unsigned(off - bar_reg(bus, dev, fn, i)) < 4u) return i;
+        return -1;
+    }
     uint32_t bar_raw(int bus, int dev, int fn, int idx) const {
         uint32_t v;
-        memcpy(&v, config[bus][dev][fn] + pci_cfg::BAR0 + 4 * idx, 4);
+        memcpy(&v, config[bus][dev][fn] + bar_reg(bus, dev, fn, idx), 4);
         return v;
     }
     // A BAR's address (type bits masked off), size and whether the
@@ -98,41 +180,33 @@ struct PciState {
 
     // A BAR of 'size' bytes (a power of two) at 'value' (address | type
     // bits: bit 0 I/O; memory bit 3 prefetchable).  I/O BARs decode 16
-    // address bits (x86 I/O space).
-    void define_bar(int bus, int dev, int fn, int index, uint32_t value, uint32_t size) {
+    // address bits (x86 I/O space).  `reg`: its config register when not
+    // the standard one.
+    void define_bar(int bus, int dev, int fn, int index, uint32_t value, uint32_t size, uint8_t reg = 0) {
         const bool io = value & 1;
         uint32_t mask = ~(size - 1) & (io ? 0x0000FFFCu : 0xFFFFFFF0u);
         bar_mask[bus][dev][fn][index] = mask;
-        set_bar(bus, dev, fn, uint8_t(pci_cfg::BAR0 + 4 * index), value);
-    }
-
-    void set_irq(int bus, int dev, int fn, uint8_t line, uint8_t pin) {
-        config[bus][dev][fn][pci_cfg::INTERRUPT_LINE] = line;
-        config[bus][dev][fn][pci_cfg::INTERRUPT_PIN]  = pin;
-    }
-
-    void set_subsystem(int bus, int dev, int fn, uint16_t svid, uint16_t sid) {
-        memcpy(config[bus][dev][fn] + pci_cfg::SUBSYSTEM_VID, &svid, 2);
-        memcpy(config[bus][dev][fn] + pci_cfg::SUBSYSTEM_ID, &sid, 2);
+        bar_reg_at[bus][dev][fn][index] = reg;
+        set_bar(bus, dev, fn, bar_reg(bus, dev, fn, index), value);
     }
 
     // The Xbox's PCI topology: device numbers, IDs, class codes and header
     // types as in a retail 1.6's config dump (RadWolfie, kernel 5838) and
-    // the Xbox kernel test suite's HalReadWritePCISpace test; revisions B1
-    // where no console's are known (a board's own: board_profiles.hpp, set
-    // by xbox_apply_board; a Chihiro reads B2 at 0:1.0 and B1 at the other
-    // MCPX functions, a hint for the early boards, not applied to them).  0:0.1 and 0:0.2 read as absent here; on that
-    // console reading them freezes it (not modelled).  BAR sizes from xemu's device models
-    // (APU 512 KB, NVNet 1 KB + 8 ports, ACI 4 KB MMIO, ACPI 256 ports);
-    // interrupt lines from the MCPX routing register 0x0E065491 (USB0 1,
-    // USB1 9, NIC 4, APU 5, ACI 6, IDE 14) and the AGP PIRQ routing (GPU 3).
+    // the Xbox kernel test suite's HalReadWritePCISpace test; revisions as
+    // that 1.6 and a 1.2/1.3-class retail console (Emusyne hardware
+    // research) read them alike (the LPC bridge's and the 1.0's: the
+    // board's, board_profiles.hpp, set by xbox_apply_board).  0:0.1 and
+    // 0:0.2 read as absent here; on that console reading them freezes it
+    // (not modelled).  BAR sizes from xemu's device models (APU 512 KB,
+    // NVNet 1 KB + 8 ports, ACI 4 KB MMIO, ACPI 256 ports); the rest of the
+    // header and the device-specific registers: RETAIL_DWORDS.
     // The addresses are the ones the Xbox kernel uses (fixed; relocating a
     // BAR is not modelled yet: writes change only what config reads see).
     // 'ram_size': the guest RAM (64 MB on a retail console), which two
     // registers show (a retail 1.6 at 64 MB and a Chihiro at 128 MB agree).
     void init_xbox_devices(uint32_t ram_size = 64u << 20) {
         // --- 0:0.0: host bridge; register 0x84: the last RAM address ---
-        set_id(0, 0, 0, 0x10DE, 0x02A5, 0x06, 0x00, 0x00, 0xB1);
+        set_id(0, 0, 0, 0x10DE, 0x02A5, 0x06, 0x00, 0x00, 0xA1);
         config[0][0][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
         const uint32_t ram_top = ram_size - 1;
         memcpy(config[0][0][0] + 0x84, &ram_top, 4);
@@ -140,78 +214,69 @@ struct PciState {
         // --- 0:0.3: memory controller ---
         // nxdk's QueryPerformanceFrequency reads register 0x6C of 0:0.3
         // (slot 0x60): byte 0 a divider, byte 1 a multiplier of the 16.667
-        // MHz crystal, giving the FSB, 133.33 MHz (16.667 / 1 x 8).  The
-        // registers a retail 1.6 and a Chihiro read alike (meanings unknown
-        // apart from those FSB bytes); the revision and the registers they
-        // differ in: the board's (board_profiles.hpp), else 0.
-        set_id(0, 0, 3, 0x10DE, 0x02A6, 0x05, 0x00, 0x00, 0x00);
+        // MHz crystal, giving the FSB, 133.33 MHz (16.667 / 1 x 8)
+        // (RETAIL_DWORDS; the registers boards differ in: the board's,
+        // board_profiles.hpp, else 0).
+        set_id(0, 0, 3, 0x10DE, 0x02A6, 0x05, 0x00, 0x00, 0xA1);
         config[0][0][3][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
-        for (auto [off, v] : {std::pair{0x40, 0xF0F0C0C0u}, {0x68, 0x0000006Cu}, {0x6C, 0x01230801u}})
-            memcpy(config[0][0][3] + off, &v, 4);
 
         // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
         // Revision: the board's (board_profiles.hpp, set by xbox_apply_board);
-        // 0xD4, the MCPX of boards 1.1-1.4, until then.  The kernel derives
+        // 0xD4, the MCPX of boards 1.1-1.4, until then.  Its BAR0 reads 0:
+        // the ACPI block's base is register 0x84.  The kernel derives
         // XboxHardwareInfo's hub flag from it (set up to 0xB3, the 1.0's
         // 0xB2): the 1.0's controllers are behind its internal USB hub
         // (XboxHardware::internal_hub), the later boards' at USB0's root
         // ports.
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xD4);
         config[0][1][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
-        define_bar(0, 1, 0, 0, 0x8001, 0x100);           // ACPI block, I/O 0x8000
+        define_bar(0, 1, 0, 0, 0x8001, 0x100, LPC_ACPI_BASE);   // ACPI block, I/O 0x8000
 
         // --- 0:1.1: SMBus controller ---
-        set_id(0, 1, 1, 0x10DE, 0x01B4, 0x0C, 0x05, 0x00, 0xB1);
+        set_id(0, 1, 1, 0x10DE, 0x01B4, 0x0C, 0x05, 0x00, 0xD1);
         config[0][1][1][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
         define_bar(0, 1, 1, 1, 0xC001, 0x10);            // SMBus host, I/O 0xC000
         define_bar(0, 1, 1, 2, 0xC201, 0x20);            // second host (X-codes: 0xC201)
-        set_irq(0, 1, 1, 11, 1);
 
         // --- 0:2.0 / 0:3.0: USB OHCI #0 / #1 ---
-        set_id(0, 2, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
+        set_id(0, 2, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xD4);
         define_bar(0, 2, 0, 0, USB0_BASE, USB0_SIZE);
-        set_irq(0, 2, 0, 1, 1);
-        set_id(0, 3, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
+        set_id(0, 3, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xD4);
         define_bar(0, 3, 0, 0, USB1_BASE, USB1_SIZE);
-        set_irq(0, 3, 0, 9, 1);
 
         // --- 0:4.0: NVNet Ethernet ---
-        set_id(0, 4, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xB1);
+        set_id(0, 4, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xD2);
         define_bar(0, 4, 0, 0, 0xFEF00000u, 0x400);      // MMIO (1 KB)
         define_bar(0, 4, 0, 1, 0xE001, 0x8);             // I/O 0xE000 (8 ports)
-        set_irq(0, 4, 0, 4, 1);
 
         // --- 0:5.0: MCPX APU ---
-        set_id(0, 5, 0, 0x10DE, 0x01B0, 0x04, 0x01, 0x00, 0xB1);
+        set_id(0, 5, 0, 0x10DE, 0x01B0, 0x04, 0x01, 0x00, 0xD2);
         define_bar(0, 5, 0, 0, APU_BASE, 0x80000);
-        set_irq(0, 5, 0, 5, 1);
 
         // --- 0:6.0: AC'97 controller interface (ACI): mixer and bus master
         //     as I/O (BAR0, BAR1) and both as MMIO (BAR2) ---
-        set_id(0, 6, 0, 0x10DE, 0x01B1, 0x04, 0x01, 0x00, 0xB1);
+        set_id(0, 6, 0, 0x10DE, 0x01B1, 0x04, 0x01, 0x00, 0xD2);
         define_bar(0, 6, 0, 0, ACI_NAM_IO | 1u, ACI_NAM_IO_SIZE);
         define_bar(0, 6, 0, 1, ACI_NABM_IO | 1u, ACI_NABM_IO_SIZE);
         define_bar(0, 6, 0, 2, ACI_BASE, ACI_SIZE);
-        set_irq(0, 6, 0, 6, 1);
         config[0][6][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
 
         // --- 0:6.1: AC'97 modem controller (config space only, no device
         //     behind it): two I/O BARs left unassigned (base 0; their sizes
         //     are not known, so they take no writes), interrupt pin INTB# ---
-        set_id(0, 6, 1, 0x10DE, 0x01C1, 0x07, 0x03, 0x00, 0xB1);
+        set_id(0, 6, 1, 0x10DE, 0x01C1, 0x07, 0x03, 0x00, 0xD1);
         config[0][6][1][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_MULTI_FUNCTION;
         set_bar(0, 6, 1, pci_cfg::BAR0, 1);
         set_bar(0, 6, 1, pci_cfg::BAR1, 1);
-        set_irq(0, 6, 1, 0, 2);
+        config[0][6][1][pci_cfg::INTERRUPT_PIN] = 2;
 
         // --- 0:8.0: PCI-PCI bridge, bus numbers left 0 (forwards nothing) ---
-        set_id(0, 8, 0, 0x10DE, 0x01B8, 0x06, 0x04, 0x00, 0xB1);
+        set_id(0, 8, 0, 0x10DE, 0x01B8, 0x06, 0x04, 0x00, 0xD2);
         config[0][8][0][pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_BRIDGE;
 
         // --- 0:9.0: IDE controller (legacy mode; bus master I/O in BAR4) ---
-        set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xB1);
+        set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xD4);
         define_bar(0, 9, 0, 4, 0xFF61, 0x10);
-        set_irq(0, 9, 0, 14, 1);
         // Timing registers (io_timing.hpp) as the boot leaves them
         // (xboxkrnl/pci_boot.hpp): primary channel on, PIO mode 4 data
         // timing and Ultra DMA mode 2 for every drive; address setup and
@@ -224,7 +289,7 @@ struct PciState {
         memcpy(ide + xboxkrnl::IDE_UDMA_TIMING, &xboxkrnl::IDE_UDMA_TIMING_BOOT, 4);
 
         // --- 0:1e.0: AGP bridge (type 1 header) to bus 1 ---
-        set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xB1);
+        set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xA1);
         uint8_t* agp = config[0][30][0];
         agp[pci_cfg::HEADER_TYPE] = pci_cfg::HEADER_BRIDGE;
         agp[pci_cfg::PRIMARY_BUS] = 0;
@@ -235,7 +300,6 @@ struct PciState {
         // the RAM up to the aperture BAR's size); their other header bytes
         // looked random there and stay 0, and the registers from 0x58 on
         // read all ones.
-        agp[0x1C] = 0xF0; agp[0x1D] = 0x00;                          // I/O base > limit
         const uint16_t mem_base = 0xFD00, mem_limit = 0xFE70;        // 0xFD000000-0xFE7FFFFF
         const uint32_t pf_last = NV2A_APERTURE_BASE + (ram_size < NV2A_APERTURE_SIZE ? ram_size : NV2A_APERTURE_SIZE) - 1;
         const uint16_t pf_base = NV2A_APERTURE_BASE >> 16, pf_limit = uint16_t((pf_last >> 16) & 0xFFF0);
@@ -247,27 +311,13 @@ struct PciState {
         set_id(1, 0, 0, 0x10DE, 0x02A0, 0x03, 0x00, 0x00, 0xA1);
         define_bar(1, 0, 0, 0, NV2A_BASE, NV2A_SIZE);                   // registers
         define_bar(1, 0, 0, 1, NV2A_APERTURE_BASE | 8, NV2A_APERTURE_SIZE); // RAM aperture, prefetchable
-        set_irq(1, 0, 0, 3, 1);
         // AGP command as the boot leaves it (xboxkrnl/pci_boot.hpp).
         memcpy(config[1][0][0] + xboxkrnl::NV2A_AGP_COMMAND, &xboxkrnl::NV2A_AGP_COMMAND_BOOT, 4);
 
-        // Command registers as a title finds them: the MCPX, the X-codes
-        // and the kernel leave decoding enabled (HLE runs no firmware, so
-        // this is the start state).  I/O and memory decoding where the
-        // function has such BARs, bus mastering for the DMA devices.  The
-        // exact values are not read from a console.
-        for (int bus = 0; bus < 2; ++bus)
-            for (int dev = 0; dev < MAX_DEVS; ++dev)
-                for (int fn = 0; fn < 8; ++fn) {
-                    uint16_t cmd = 0;
-                    for (int i = 0; i < 6; ++i)
-                        if (bar_mask[bus][dev][fn][i]) cmd |= (bar_raw(bus, dev, fn, i) & 1) ? 0x1 : 0x2;
-                    config[bus][dev][fn][pci_cfg::COMMAND] = uint8_t(cmd);
-                }
-        for (auto [bus, dev] : {std::pair{0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 9}, {1, 0}})
-            config[bus][dev][0][pci_cfg::COMMAND] |= 0x04;      // bus master
-        config[0][30][0][pci_cfg::COMMAND] = 0x07;              // AGP bridge: forwards I/O, memory, masters
-        config[0][0][0][pci_cfg::COMMAND]  = 0x06;              // host bridge: memory, master
+        // Command, status, capabilities, interrupt and device-specific
+        // registers as a title finds them (RETAIL_DWORDS).
+        for (const RetailDword& d : RETAIL_DWORDS) memcpy(config[d.bus][d.dev][d.fn] + d.off, &d.value, 4);
+        for (int off = 0x50; off < 0x100; off += 4) memcpy(config[0][5][0] + off, &APU_PM_CAP, 4);
     }
 
     // Whether a config write may change byte 'off' (the rest is read-only:
@@ -284,26 +334,30 @@ struct PciState {
 
     void write(int bus, int dev, int fn, int off, uint32_t val, unsigned size) {
         uint8_t* c = config[bus][dev][fn];
-        uint8_t before[0x28];
-        memcpy(before, c, sizeof before);
+        auto decode_state = [&](uint32_t* s) {   // command, then the BARs
+            memcpy(s, c + pci_cfg::COMMAND, 4);
+            for (int i = 0; i < 6; ++i) s[1 + i] = bar_raw(bus, dev, fn, i);
+        };
+        uint32_t before[7], after[7];
+        decode_state(before);
         for (unsigned i = 0; i < size; ++i) {
             const int o = off + int(i);
             const uint8_t b = uint8_t(val >> (8 * i));
-            const bool bridge = (c[pci_cfg::HEADER_TYPE] & 0x7F) == 1;
-            if (!bridge && o >= pci_cfg::BAR0 && o < pci_cfg::BAR0 + 24) {
-                const int idx = (o - pci_cfg::BAR0) >> 2, sh = 8 * (o & 3);
+            if (const int idx = bar_at(bus, dev, fn, o); idx >= 0) {
+                const uint8_t reg = bar_reg(bus, dev, fn, idx);
+                const int sh = 8 * (o - reg);
                 const uint32_t mask = bar_mask[bus][dev][fn][idx];
-                uint32_t cur;
-                memcpy(&cur, c + pci_cfg::BAR0 + 4 * idx, 4);
+                const uint32_t cur = bar_raw(bus, dev, fn, idx);
                 const uint32_t v = (cur & ~(0xFFu << sh)) | (uint32_t(b) << sh);
                 const uint32_t type_bits = (cur & 1) ? 0x3u : 0xFu;
                 const uint32_t bar = (v & mask) | (cur & type_bits);
-                memcpy(c + pci_cfg::BAR0 + 4 * idx, &bar, 4);
+                memcpy(c + reg, &bar, 4);
             } else if (byte_writable(bus, dev, fn, o)) {
                 c[o] = b;
             }
         }
-        if (bars_changed && memcmp(before, c, sizeof before) != 0) bars_changed(bars_user, bus, dev, fn);
+        decode_state(after);
+        if (bars_changed && memcmp(before, after, sizeof before) != 0) bars_changed(bars_user, bus, dev, fn);
     }
 };
 

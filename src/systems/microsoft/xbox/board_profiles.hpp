@@ -37,25 +37,32 @@ struct PciDword {
     uint32_t value;
 };
 
-// The retail 1.6's config dwords where they differ from the default layout
-// (pci.hpp init_xbox_devices), from one console's dump (RadWolfie, kernel
-// 5838): class and revision dwords (0x08), and a memory controller register
-// a Chihiro reads differently (meaning unknown).  The MCPX's own revision
-// (0:1.0) is mcpx_revision.
+// Config dwords a board reads differently from the default layout (pci.hpp
+// init_xbox_devices; the MCPX's own revision, 0:1.0: mcpx_revision).  The
+// retail 1.6 (RadWolfie's dump, kernel 5838) and a 1.2/1.3-class console
+// (Emusyne hardware research, raddad772) differ in two registers of unknown
+// meaning; the 1.0's MCPX functions take a Chihiro's revisions (B1 where its
+// LPC bridge reads the 1.0's B2): a hint, not read on a 1.0.
+inline constexpr PciDword PCI_1_0[] = {
+    {1, 1, 0x08, 0x0C0500B1},   // SMBus
+    {2, 0, 0x08, 0x0C0310B1},   // USB 0
+    {3, 0, 0x08, 0x0C0310B1},   // USB 1
+    {4, 0, 0x08, 0x020000B1},   // NIC
+    {5, 0, 0x08, 0x040100B1},   // APU
+    {6, 0, 0x08, 0x040100B1},   // AC'97
+    {6, 1, 0x08, 0x070300B1},   // AC'97 modem
+    {8, 0, 0x08, 0x060400B1},   // PCI bridge
+    {9, 0, 0x08, 0x01018AB1},   // IDE
+};
+inline constexpr PciDword PCI_1_2[] = {
+    {0, 3, 0x44, 0x00C00000},   // memory controller
+    {0, 3, 0x5C, 0x04070000},
+    {0, 3, 0x64, 0x00E08001},
+    {1, 0, 0xBC, 0x01008001},   // LPC bridge
+};
 inline constexpr PciDword PCI_1_6[] = {
-    {0, 0, 0x08, 0x060000A1},   // host bridge
-    {0, 3, 0x08, 0x050000A1},   // memory controller
-    {0, 3, 0x64, 0x00A08001},
-    {1, 1, 0x08, 0x0C0500D1},   // SMBus
-    {2, 0, 0x08, 0x0C0310D4},   // USB 0
-    {3, 0, 0x08, 0x0C0310D4},   // USB 1
-    {4, 0, 0x08, 0x020000D2},   // NIC
-    {5, 0, 0x08, 0x040100D2},   // APU
-    {6, 0, 0x08, 0x040100D2},   // AC'97
-    {6, 1, 0x08, 0x070300D1},   // AC'97 modem
-    {8, 0, 0x08, 0x060400D2},   // PCI bridge
-    {9, 0, 0x08, 0x01018AD4},   // IDE
-    {30, 0, 0x08, 0x060400A1},  // AGP bridge
+    {0, 3, 0x64, 0x00A08001},   // memory controller
+    {1, 0, 0xBC, 0x00E08001},   // LPC bridge
 };
 
 struct BoardProfile {
@@ -79,13 +86,13 @@ inline constexpr const char* MISSING_XCALIBUR = "output filter not decoded (no p
 
 inline constexpr BoardProfile BOARD_PROFILES[] = {
     {Board::R1_0, "1.0", 0xB2, "P01", VideoEncoder::Conexant, 0xA3, true, 10, 3944, 4627,
-     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
+     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr, PCI_1_0},
     {Board::R1_1, "1.1", 0xD4, "P05", VideoEncoder::Conexant, 0xA3, false, 11, 4817, 4972,
      BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
     {Board::R1_2, "1.2", 0xD4, "P11", VideoEncoder::Conexant, 0xA3, false, 11, 5101, 5713,
-     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
+     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr, PCI_1_2},
     {Board::R1_3, "1.3", 0xD4, "P11", VideoEncoder::Conexant, 0xA3, false, 11, 5101, 5713,
-     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr},
+     BOARD_MCPX | BOARD_SMC | BOARD_GPU, nullptr, PCI_1_2},
     {Board::R1_4, "1.4", 0xD4, "P11", VideoEncoder::Focus, 0xA3, false, 11, 5101, 5713,
      BOARD_MCPX | BOARD_SMC | BOARD_GPU, MISSING_FOCUS},
     {Board::R1_5, "1.5", 0xD4, "P11", VideoEncoder::Focus, 0xA3, false, 11, 5101, 5713, 0, MISSING_FOCUS},

@@ -307,9 +307,9 @@ void test_pci_layout() {
     CHECK((cfg_rd(*p, 0, 6, 1, 0x3C) >> 8 & 0xFF) == 2);      // INTB#
     CHECK((cfg_rd(*p, 0, 1, 0, 8) & 0xFF) == 0xD4);          // LPC: MCPX of boards 1.1-1.4
     CHECK((cfg_rd(*p, 0, 30, 0, 0x0C) >> 16 & 0xFF) == 0x01); // AGP: bridge header
-    // Interrupt lines (MCPX routing / AGP PIRQ).
+    // Interrupt lines (MCPX routing / AGP PIRQ; the legacy-mode IDE function has none).
     struct { int bus, dev; uint8_t irq; } irqs[] = {{0, 2, 1}, {0, 3, 9}, {0, 4, 4}, {0, 5, 5},
-                                                    {0, 6, 6}, {0, 9, 14}, {1, 0, 3}};
+                                                    {0, 6, 6}, {0, 9, 0}, {1, 0, 3}};
     for (auto& q : irqs) CHECK((cfg_rd(*p, q.bus, q.dev, 0, 0x3C) & 0xFF) == q.irq);
     // IDs are read-only.
     cfg_wr(*p, 0, 4, 0, 0, 0x12345678u);
@@ -317,7 +317,7 @@ void test_pci_layout() {
     // BAR sizing: all ones reads the size mask with the type bits, then the
     // address is restored.
     struct { int bus, dev, fn, reg; uint32_t addr, mask; } bars[] = {
-        {0, 1, 0, 0x10, 0x00008001u, 0x0000FF01u},   // ACPI, 256 ports
+        {0, 1, 0, 0x84, 0x00008001u, 0x0000FF01u},   // ACPI, 256 ports (base register 0x84)
         {0, 1, 1, 0x14, 0x0000C001u, 0x0000FFF1u},   // SMBus, 16 ports
         {0, 2, 0, 0x10, 0xFED00000u, 0xFFFFF000u},   // USB0, 4 KB
         {0, 4, 0, 0x10, 0xFEF00000u, 0xFFFFFC00u},   // NIC MMIO, 1 KB
@@ -358,6 +358,11 @@ void test_pci_layout() {
     auto q = std::make_unique<PciState>();
     q->init_xbox_devices(128u << 20);
     CHECK(cfg_rd(*q, 0, 0, 0, 0x84) == 0x07FFFFFFu && cfg_rd(*q, 0, 30, 0, 0x24) == 0xF7F0F000u);
+    CHECK(cfg_rd(*p, 0, 1, 0, 0x10) == 0);                  // LPC BAR0: none
+    CHECK(cfg_rd(*p, 0, 5, 0, 0x44) == 0x06020001u && cfg_rd(*p, 0, 5, 0, 0xFC) == 0x06020001u);   // APU PM cap
+    CHECK(cfg_rd(*p, 1, 0, 0, 0x04) == 0x02B00007u);        // GPU command and status
+    cfg_wr(*p, 1, 0, 0, 0x04, 0xFFFF0007u);                  // status is not written
+    CHECK(cfg_rd(*p, 1, 0, 0, 0x04) == 0x02B00007u);
     // Device-specific registers keep what is written (LPC 0x80: ROM hide).
     cfg_wr(*p, 0, 1, 0, 0x80, 0x2);
     CHECK(cfg_rd(*p, 0, 1, 0, 0x80) == 0x2);

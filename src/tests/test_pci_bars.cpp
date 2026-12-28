@@ -54,8 +54,8 @@ void test_start_state() {
     CHECK((m.cfg(0, 9, 0, 4) & 0x7) == 0x5);     // IDE: I/O + bus master
     CHECK((m.cfg(0, 2, 0, 4) & 0x7) == 0x6);     // USB0: memory + bus master
     CHECK((m.cfg(0, 1, 1, 4) & 0x7) == 0x1);     // SMBus: I/O
-    CHECK((m.cfg(0, 1, 0, 4) & 0x7) == 0x1);     // LPC (ACPI): I/O
-    CHECK((m.cfg(1, 0, 0, 4) & 0x7) == 0x6);     // GPU
+    CHECK((m.cfg(0, 1, 0, 4) & 0xF) == 0xF);     // LPC (ACPI): I/O, memory, master, special cycles
+    CHECK((m.cfg(1, 0, 0, 4) & 0x7) == 0x7);     // GPU
     uint32_t base = 0;
     CHECK(m.hw->bars.decoded_at(0, 9, 0, 4, &base) && base == 0xFF60);
     CHECK(m.hw->bars.decoded_at(0, 2, 0, 0, &base) && base == systems::xbox::USB0_BASE);
@@ -87,9 +87,13 @@ void test_io_moves() {
     CHECK(m.exec->io_read(0xC404, 1) == (0x55u << 1 | 1));
     CHECK(m.exec->io_read(0xC004, 1) == 0xFFFFFFFFu);
 
-    // The ACPI block to 0x9000: GPE0_EN (0x22) and the PM timer move.
+    // The ACPI block to 0x9000 (its base register, 0x84; BAR0 reads 0):
+    // GPE0_EN (0x22) and the PM timer move.
     const uint32_t en = m.exec->io_read(0x8022, 2);
     m.cfg_w(0, 1, 0, 0x10, 0x9000);
+    CHECK(m.cfg(0, 1, 0, 0x10) == 0 && m.exec->io_read(0x8022, 2) == en);
+    m.cfg_w(0, 1, 0, 0x84, 0x9000);
+    CHECK(m.cfg(0, 1, 0, 0x84) == 0x9001);
     CHECK(m.exec->io_read(0x9022, 2) == en);
     CHECK(m.exec->io_read(0x8022, 2) == 0xFFFFFFFFu);
     for (int i = 0; i < 1000; ++i) systems::xbox::hw_tick_callback(m.hw.get());

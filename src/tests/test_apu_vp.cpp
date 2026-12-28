@@ -583,7 +583,7 @@ static void test_aci_inputs() {
     const uint32_t bar2 = pci_io_read_cfc(0xCFC, 4, pci.get());
     pci_io_write_cf8(0xCF8, 0x80000000u | (6u << 11) | 0x3C, 4, pci.get());
     const uint32_t irq = pci_io_read_cfc(0xCFC, 4, pci.get()) & 0xFFFF;
-    CHECK(id == 0x01B110DE && cls == 0x040100B1 && bar2 == ACI_BASE && irq == 0x0106,
+    CHECK(id == 0x01B110DE && cls == 0x040100D2 && bar2 == ACI_BASE && irq == 0x0106,
           "ACI PCI entry: id %08X class %08X BAR2 %08X irq %04X", id, cls, bar2, irq);
 }
 

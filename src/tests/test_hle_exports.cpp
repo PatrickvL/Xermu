@@ -480,8 +480,8 @@ static void test_pci_space() {
     CHECK(k.rd32(b) == 0xC001);
     k.call(46, {1, 0, 0x0A, b, 2, 0});                       // NV2A class 0300
     CHECK(k.rd16(b) == 0x0300);
-    k.call(46, {0, 9, 0x3B, b, 3, 0});                       // unaligned, across dwords:
-    CHECK(k.ram[b] == 0 && k.ram[b + 1] == 14 && k.ram[b + 2] == 1);   // 0x3B, IRQ line, pin
+    k.call(46, {0, 2, 0x3B, b, 3, 0});                       // unaligned, across dwords:
+    CHECK(k.ram[b] == 0 && k.ram[b + 1] == 1 && k.ram[b + 2] == 1);    // USB0: 0x3B, IRQ line, pin
     k.wr32(b, 0xFFFFFFFFu);
     k.call(46, {0, 9, 0x20, b, 4, 1});                       // IDE BAR4 sizing
     k.call(46, {0, 9, 0x20, b, 4, 0});

@@ -13,7 +13,7 @@
 ;   9. USB0 BAR0 = 0xFED00000
 ;  10. USB1 BAR0 = 0xFED08000
 ;  11. IDE: vendor 0x10DE, device 0x01BC
-;  12. IDE IRQ line = 14
+;  12. IDE interrupt register = 0x01030000 (legacy mode: no line, no pin)
 ;  13. AGP bridge: header type 0x01
 ;  14. AGP bridge: secondary bus = 1
 ;  15. Bus 1 Dev 0: NV2A BAR0 = 0xFD000000
@@ -93,10 +93,9 @@ ORG 0x1000
     shr ecx, 16
     ASSERT_EQ ecx, 0x01BC
 
-; === 12. IDE IRQ line ===
+; === 12. IDE interrupt register (legacy mode: no line, no pin) ===
     PCI_READ 0x8000483C       ; bus 0, dev 9, fn 0, offset 0x3C
-    and eax, 0xFF
-    ASSERT_EQ eax, 14
+    ASSERT_EQ eax, 0x01030000
 
 ; === 13. AGP bridge header type ===
     PCI_READ 0x8000F00C       ; bus 0, dev 30, fn 0, offset 0x0C
