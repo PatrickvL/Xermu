@@ -119,8 +119,8 @@ inline NmClass nm_class(const ZydisDecodedInstruction& insn) {
 // an instruction the guest CPU lacks carries 66h and the bytes with every
 // 66h turned into DS (3Eh: same length, a null prefix for flat memory and
 // in 64-bit mode) decode as a supported form on MMX registers, that form is
-// the result (ok), and `bytes->raw` points at those bytes; otherwise
-// `bytes->raw` is `code`.
+// the result (ok), and `bytes->raw` points at those bytes; so it does for
+// 82 /r, as 80 /r; otherwise `bytes->raw` is `code`.
 // ---------------------------------------------------------------------------
 enum class GuestDecode : uint8_t { ok, undecodable, not_p3 };
 
@@ -137,7 +137,18 @@ struct GuestBytes {
     b.raw = code;
     if (avail > ZYDIS_MAX_INSTRUCTION_LENGTH) avail = ZYDIS_MAX_INSTRUCTION_LENGTH;
     if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, code, avail, &insn, ops))) return GuestDecode::undecodable;
-    if (guest_isa_supported(insn)) return GuestDecode::ok;
+    if (guest_isa_supported(insn)) {
+        // 82 /r (the 80 /r group's alias, valid in 32-bit code) raises #UD in
+        // 64-bit mode: it is decoded and run as the 80 form.
+        if (insn.opcode_map == ZYDIS_OPCODE_MAP_DEFAULT && insn.opcode == 0x82) {
+            std::memcpy(b.patched, code, insn.length);
+            b.patched[insn.raw.prefix_count] = 0x80;
+            b.raw = b.patched;
+            if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, b.patched, insn.length, &insn, ops)))
+                return GuestDecode::undecodable;
+        }
+        return GuestDecode::ok;
+    }
     // (Zydis counts a 66h it reads as a mandatory prefix in raw.prefix_count
     // but not in ZYDIS_ATTRIB_HAS_OPERANDSIZE.)
     std::memcpy(b.patched, code, insn.length);
