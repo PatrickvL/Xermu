@@ -700,8 +700,9 @@ struct Nv2aVkRenderer {
     void fs_stop();
     void fs_collect();     // after a fence wait: destroys the retired pipelines
     // The pipeline for CPU-known draw slot `draw` (its snapshot's key): the
-    // variant if ready, else the uber pipeline.
-    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices);
+    // variant if ready, else the uber pipeline.  zmono: no draw before it in
+    // the render pass raised a depth (its key may take RK_EARLY_DEPTH).
+    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono);
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
     std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)

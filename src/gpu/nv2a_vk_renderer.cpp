@@ -1717,7 +1717,7 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     return uber_pipeline(vxf, lean_ok, xf_class);
 }
 
-VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices) {
+VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono) {
     if (!fs_on) return uber_pipeline_for(draw, vxf);
     const auto* base = read_state();
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
@@ -1728,7 +1728,8 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t ver
     const uint32_t* regs = version < 256u ? reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::VSTATE_OFFSET) +
                                                 size_t(version) * GpuBufferLayout::VSTATE_REG_DWORDS
                                           : nullptr;
-    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs, fs_scissor);
+    Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs, fs_scissor);
+    if (zmono && key.sc[Nv2aFsKey::RASTER] && nv2a_early_depth_ok(ds, ext)) key.sc[Nv2aFsKey::RASTER] |= RK_EARLY_DEPTH;
     if (key.generic()) { ++fs_stats.generic_draws; return uber_pipeline_for(draw, vxf); }
     for (unsigned t = 0; t < 4; ++t)
         if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
@@ -3072,9 +3073,15 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         // images keeps the set bound.
         fs_draw_pipes.resize(range->count);
         fs_draw_sets.resize(range->count);
-        bool have_pipes = true;
+        // (zmono: no depth rose in the render pass so far, nv2a_early_depth_ok().)
+        bool have_pipes = true, zmono = true;
+        const auto* draw_ds = reinterpret_cast<const uint32_t*>(read_state() + GpuBufferLayout::DRAW_STATE_OFFSET);
+        const auto* draw_ext = reinterpret_cast<const uint32_t*>(read_state() + GpuBufferLayout::DRAW_EXT_OFFSET);
         for (uint32_t i = range->first; i < end; ++i) {
-            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(cmds[i].first_instance, vxf, cmds[i].vertex_count) : VK_NULL_HANDLE;
+            const size_t d = cmds[i].first_instance;
+            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(uint32_t(d), vxf, cmds[i].vertex_count, zmono) : VK_NULL_HANDLE;
+            if (cmds[i].instance_count)
+                zmono = zmono && nv2a_depth_never_rises(draw_ds + d * nv2a_rec::DRAW_STATE_DWORDS, draw_ext + d * GpuBufferLayout::DRAW_EXT_DWORDS);
             if (cmds[i].instance_count && !q) have_pipes = false;
             fs_draw_pipes[i - range->first] = q;
             fs_draw_sets[i - range->first] = cmds[i].instance_count ? stage_set_for(cmds[i].first_instance) : VK_NULL_HANDLE;

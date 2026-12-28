@@ -115,6 +115,7 @@ const uint RK_ALPHA_TEST = 0x1000u; // SET_ALPHA_TEST_ENABLE
 const uint RK_DEPTH_TEST = 0x2000u; // the depth test
 const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
 const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surface
+const uint RK_EARLY_DEPTH = 0x10000u; // a failed depth test known before the colour (nv2a_fs_key.hpp nv2a_early_depth_ok())
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 // Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
@@ -1769,13 +1770,47 @@ bool point_sprite() {
     return (prim == 1u || fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
 }
 
-void main() {
-    tk_setup();
-    g_draw = v_draw_idx;
-    g_rk = SC_RASTER;
-    g_d0 = ds4(DS_SURFACE_FORMAT);
-    g_e0 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS) >> 2];
-    select_vstate_versions(g_e0[EXT_VSTATE]);
+// The depth test's inputs (main(): before the colour with an early depth
+// test, else after it, as the texture stages may replace the depth).
+uint g_zkind = 0u, g_control0 = 0u, g_z = 0u;   // (CONTROL0, ZETA_KIND; test_depth())
+uvec4 g_d16 = uvec4(0u);   // the snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK
+bool g_depth_test = false, g_zlive = true;   // (g_zlive: depth_range_test())
+void depth_inputs(uint prim) {
+    // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
+    uvec4 e28 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CULL_FACE) >> 2];
+    g_zkind = e28.w;
+    g_control0 = e28.z;
+    g_d16 = ds4(DS_DEPTH_TEST);
+    g_depth_test = rk(RK_DEPTH_TEST) && g_d16.x != 0u && g_zkind != 0u;
+    g_zrange = vec2(uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX)));
+    if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, g_control0);   // (a constant condition: uniform control flow)
+    g_zlive = depth_range_test(g_control0);
+    g_z = g_depth_test ? test_depth(g_zkind, g_control0) : 0u;
+}
+
+#ifndef NV2A_PORTABLE
+// Early depth: whether the fragment may pass the depth test, against the
+// zeta target read outside the interlock (a value no lower than the one it
+// meets there, nv2a_depth_never_rises()).
+bool early_depth_pass() {
+    if (!g_zlive) return false;
+    uint word = imageLoad(zt, ivec2(gl_FragCoord.xy)).r;
+    return !g_depth_test || compare(g_d16.y, g_z, g_zkind == 1u ? word & 0xFFFFu : word >> 8);
+}
+
+// Whether b holds for all four fragments of the pixel quad: the fine
+// derivatives compare each with its row and column neighbours, then each
+// result with its row neighbour's.  (In uniform control flow.)
+bool quad_all(bool b) {
+    float f = b ? 1.0 : 0.0;
+    float e = dFdxFine(f) == 0.0 && dFdyFine(f) == 0.0 ? 1.0 : 0.0;
+    return b && e == 1.0 && dFdxFine(e) == 0.0;
+}
+#endif
+
+// The fragment's colour: the texture stages, the register combiners and the
+// final combiner, then a smoothed line's coverage (uncovered: none).
+vec4 fragment_color(out bool uncovered) {
     uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);
     uint stages = clamp(NV_GET(control, NV097_SET_COMBINER_CONTROL_ITERATION_COUNT), 1u, 8u);
     bool factor0_per_stage = NV_TEST(control, NV097_SET_COMBINER_CONTROL_FACTOR0);
@@ -1817,11 +1852,6 @@ void main() {
     vec4 org1 = nv_unorm8(vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u));
     regs[4] = q8c((back_colors ? v_bcolor0 : v_color0) + org0);
     regs[5] = q8c((back_colors ? v_bcolor1 : v_color1) + org1);
-    uint prim = g_d0[DS_PRIMITIVE];
-    // Polygons in LINE / POINT fill mode are drawn as lines / points (the
-    // vertex shader culls them and picks their colours by their facing).
-    uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
-    bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
     for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
         if (!tex_is_unorm8(t)) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
@@ -1893,7 +1923,7 @@ void main() {
         lgrad = vec2(dFdx(v_lsmooth.x), dFdy(v_lsmooth.x));
         agrad = vec2(dFdx(v_lalong), dFdy(v_lalong));
     }
-    bool uncovered = false;
+    uncovered = false;
     if (rk(RK_LINE_SMOOTH) && v_lsmooth.y > 0.0) {
         float rs = float(max(scale, 1u));
         vec2 aaf = vec2(aa_factor(g_d0[DS_SURFACE_FORMAT]));
@@ -1917,12 +1947,41 @@ void main() {
         uncovered = n == 0.0;
         color.a *= uncovered ? 0.0 : nv_unorm8(32.0 * n - 1.0);
     }
+    return color;
+}
 
+void main() {
+    tk_setup();
+    g_draw = v_draw_idx;
+    g_rk = SC_RASTER;
+    g_d0 = ds4(DS_SURFACE_FORMAT);
+    g_e0 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS) >> 2];
+    select_vstate_versions(g_e0[EXT_VSTATE]);
+    uint prim = g_d0[DS_PRIMITIVE];
+    // Early depth (RK_EARLY_DEPTH, nv2a_fs_key.hpp nv2a_early_depth_ok()):
+    // the depth first; a pixel quad whose fragments all fail the depth test
+    // against the zeta target as read now (or are helpers) leaves its colour
+    // uncomputed (the quad: its derivatives stay whole).
+    bool early = !OPT_COST && (g_rk & RK_EARLY_DEPTH) != 0u;
+    bool skip = false;
+#ifndef NV2A_PORTABLE
+    if (early) {
+        depth_inputs(prim);
+        skip = quad_all(gl_HelperInvocation || !early_depth_pass());
+    }
+#endif
+    vec4 color = vec4(0.0);
+    bool uncovered = false;
+    if (!skip) color = fragment_color(uncovered);
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(x + EXT_CULL_FACE) >> 2];
-    bool live = !g_clip_kill && !uncovered && !(v_wneg > 0.0);
+    // (Polygons in LINE / POINT fill mode are drawn as lines / points: the
+    // vertex shader culls them and picks their colours by their facing.)
+    uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+    bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
+    bool live = !skip && !g_clip_kill && !uncovered && !(v_wneg > 0.0);
     // (A keyed variant's pipeline culls these faces in the rasteriser:
     // Nv2aFsKey::CULL, nv2a_cull_key().)
     if (g_rk == 0u && g_e0[EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
@@ -1965,19 +2024,17 @@ void main() {
             live = false;   // multisample off: the pixel's centre
         }
     }
-    uint zkind = e28.w, control0 = e28.z;
-    // (The snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK.)
-    uvec4 d16 = ds4(DS_DEPTH_TEST);
-    bool depth_test = rk(RK_DEPTH_TEST) && d16.x != 0u && zkind != 0u;
+    if (!early) depth_inputs(prim);
+    uint zkind = g_zkind, control0 = g_control0;
+    uvec4 d16 = g_d16;
+    bool depth_test = g_depth_test;
     bool stencil_test = rk(RK_STENCIL) && e12.w != 0u && zkind == 2u;
-    g_zrange = vec2(uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX)));
-    if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, control0);   // (a constant condition, as above)
-    if (!depth_range_test(control0)) live = false;
+    if (!g_zlive) live = false;
 
     // Its surface row is drawn (the store pass writes back only those):
     // read first, so that only the row's first fragment writes the dword.
     if (live && gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] == 0u) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
-    uint z = depth_test ? test_depth(zkind, control0) : 0u;
+    uint z = g_z;
     uint sfmt = SC_SURFACE_ON ? SC_SURFACE_COLOR : g_d0[DS_SURFACE_FORMAT] & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
     vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, DS_BLEND_ENABLE) == 0u ? color

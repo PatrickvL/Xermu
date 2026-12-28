@@ -165,6 +165,31 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     return k;
 }
 
+// Early depth (RASTER bit RK_EARLY_DEPTH, nv2a_draw.frag.glsl): a fragment
+// whose depth fails against the zeta value it reads before its colour
+// fails at its turn in the interlock too, when no depth in the zeta target
+// rose since the render pass began (every draw before it in the pass
+// passes nv2a_depth_never_rises()): the value it read is then never below
+// the one it meets.  Such a fragment then changes nothing when the draw
+// has a LESS or LEQUAL depth test, writes no stencil and takes its depth
+// from the rasteriser (no DOT_ZW stage), so its colour may go uncomputed.
+constexpr uint32_t RK_EARLY_DEPTH = 0x10000u;
+inline bool nv2a_depth_never_rises(const uint32_t* ds, const uint32_t* ext) {
+    using namespace nv2a_rec;
+    return !ds[DS_DEPTH_TEST] || !ext[EXT_ZETA_KIND] || !ds[DS_DEPTH_MASK] ||
+           (ds[DS_DEPTH_FUNC] >= NV097_SET_DEPTH_FUNC_V_NEVER && ds[DS_DEPTH_FUNC] <= NV097_SET_DEPTH_FUNC_V_LEQUAL);
+}
+inline bool nv2a_early_depth_ok(const uint32_t* ds, const uint32_t* ext) {
+    using namespace nv2a_rec;
+    const uint32_t stages = ext[EXT_SHADER_STAGES];
+    return ds[DS_DEPTH_TEST] && ext[EXT_ZETA_KIND] &&
+           (ds[DS_DEPTH_FUNC] == NV097_SET_DEPTH_FUNC_V_LESS || ds[DS_DEPTH_FUNC] == NV097_SET_DEPTH_FUNC_V_LEQUAL) &&
+           !(ext[EXT_STENCIL_TEST] && ext[EXT_ZETA_KIND] == 2u && NV_TEST(ext[EXT_CONTROL0], NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE) &&
+             (ext[EXT_STENCIL_MASK] & 0xFFu) != 0u) &&
+           NV_GET(stages, NV097_SET_SHADER_STAGE_PROGRAM_STAGE2) != NV097_SET_SHADER_STAGE_PROGRAM_STAGE2_DOT_ZW &&
+           NV_GET(stages, NV097_SET_SHADER_STAGE_PROGRAM_STAGE3) != NV097_SET_SHADER_STAGE_PROGRAM_STAGE3_DOT_ZW;
+}
+
 // The cull word of a draw (key index CULL): the faces the rasteriser drops,
 // in the pipeline's terms (VkCullModeFlagBits: bit 0 its front faces,
 // counter-clockwise on screen, bit 1 its back faces); 0 = none.  Exactly the

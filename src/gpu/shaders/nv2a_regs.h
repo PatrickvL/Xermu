@@ -293,6 +293,9 @@
 #define NV097_SET_BLEND_EQUATION_V_FUNC_ADD_SIGNED     0xF006u
 #define NV097_SET_DEPTH_FUNC                           0x0354u
 #define NV097_SET_DEPTH_FUNC_V_NEVER                   0x0200u
+#define NV097_SET_DEPTH_FUNC_V_LESS                    0x0201u
+#define NV097_SET_DEPTH_FUNC_V_EQUAL                   0x0202u
+#define NV097_SET_DEPTH_FUNC_V_LEQUAL                  0x0203u
 #define NV097_SET_DEPTH_FUNC_V_ALWAYS                  0x0207u
 #define NV097_SET_COLOR_MASK                           0x0358u
 #define NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE         0:0
@@ -581,6 +584,10 @@
 #define NV097_SET_COMBINER_CONTROL_FACTOR1             16:16
 #define NV097_SET_SHADOW_DEPTH_FUNC                    0x1E6Cu
 #define NV097_SET_SHADER_STAGE_PROGRAM                 0x1E70u
+#define NV097_SET_SHADER_STAGE_PROGRAM_STAGE2          14:10
+#define NV097_SET_SHADER_STAGE_PROGRAM_STAGE2_DOT_ZW    0x0Au
+#define NV097_SET_SHADER_STAGE_PROGRAM_STAGE3          19:15
+#define NV097_SET_SHADER_STAGE_PROGRAM_STAGE3_DOT_ZW    0x0Au
 #define NV097_SET_DOT_RGBMAPPING                       0x1E74u
 #define NV097_SET_SHADER_OTHER_STAGE_INPUT             0x1E78u
 #define NV097_SET_TRANSFORM_DATA                       0x1E80u   // [4]
