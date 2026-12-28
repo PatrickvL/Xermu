@@ -752,7 +752,7 @@ inline void emit_fastmem_op(Emitter& e, uint8_t guest_enc,
 
 // MOVZX r32, [R12+R14]  for 8/16-bit loads with zero-extension
 // When esp_in_r8=true: use R8D as destination (REX.R=1, reg=0) for guest ESP.
-// dst16: 16-bit destination (66 prefix; byte source only).
+// dst16: 16-bit destination (66 prefix).
 inline void emit_fastmem_movzx(Emitter& e, uint8_t guest_enc, unsigned src_bits,
                                 bool esp_in_r8 = false, bool dst16 = false) {
     uint8_t rex = esp_in_r8 ? 0x47u : 0x43u;
@@ -980,11 +980,11 @@ inline void emit_sub_ctx_esp(Emitter& e, uint32_t amount) {
     emit_adjust_ctx_esp(e, -int32_t(amount));
 }
 
-// R14D = guest ESP - 4: the slot a push writes.  ESP itself is updated
+// R14D = guest ESP - size: the slot a push writes.  ESP itself is updated
 // (emit_sub_ctx_esp) only after the store, so a #PF leaves it unchanged.
-inline void emit_push_slot_to_r14(Emitter& e) {
+inline void emit_push_slot_to_r14(Emitter& e, int32_t size = 4) {
     x64::mov(e, x64::R14d, x64::mem(x64::R13, gp_offset(GP_ESP)));
-    x64::lea(e, x64::R14d, x64::mem(x64::R14, -4));
+    x64::lea(e, x64::R14d, x64::mem(x64::R14, -size));
 }
 
 inline void emit_add_ctx_esp(Emitter& e, uint32_t amount) {

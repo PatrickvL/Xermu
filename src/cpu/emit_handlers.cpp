@@ -134,6 +134,14 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         bool src_esp = (insn.operand_count_visible >= 2 &&
                         ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                         ops[1].reg.value == ZYDIS_REGISTER_ESP);
+        // MOV SP, imm16 (B8+r, no ModRM): MOV R14W, imm16 on the loaded ESP.
+        if (ops[0].reg.value == ZYDIS_REGISTER_SP && ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+            const uint16_t imm = (uint16_t)ops[1].imm.value.u;
+            emit_load_esp_to_r14(e);
+            e.emit8(0x66); e.emit8(0x41); e.emit8(0xBE); e.emit8(uint8_t(imm)); e.emit8(uint8_t(imm >> 8));
+            emit_store_r14_to_esp(e);
+            return true;
+        }
         // 16-bit SP: the general substitution (R14 stands in for ESP).
         for (int i = 0; i < 2 && i < (int)insn.operand_count_visible; ++i)
             if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER && ops[i].reg.value == ZYDIS_REGISTER_SP)
@@ -224,12 +232,27 @@ static bool emit_alu_esp_reg(Emitter& e,
     for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
         if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
             is_guest_sp(ops[i].reg.value) &&
-            (ops[i].actions & ZYDIS_OPERAND_ACTION_WRITE))
+            (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))   // CMOVcc, SHLD: a conditional write
             esp_is_dst = true;
     }
 
     // Load guest ESP from ctx into R14D.
     emit_load_esp_to_r14(e);
+
+    // MOVZX/MOVSX ESP/SP, AH..BH: a REX prefix (for R14) turns AH..BH into
+    // SPL..DIL, so the byte is read from the register parked in ctx->scratch
+    // (no flags change).
+    if ((insn.mnemonic == ZYDIS_MNEMONIC_MOVZX || insn.mnemonic == ZYDIS_MNEMONIC_MOVSX) &&
+        names_high_byte_reg(insn, ops)) {
+        const uint8_t base = uint8_t(ops[1].reg.value - ZYDIS_REGISTER_AH);   // AH..BH: EAX..EBX
+        x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::Gpr{x64::Reg(base), false});
+        if (insn.operand_width == 16) e.emit8(0x66);
+        // movzx/movsx r14(w), byte [r13 + scratch + 1]
+        e.emit8(0x45); e.emit8(0x0F); e.emit8(insn.mnemonic == ZYDIS_MNEMONIC_MOVZX ? 0xB6 : 0xBE);
+        e.emit8(0xB5); e.emit32(uint32_t(offsetof(GuestContext, scratch) + 1));
+        emit_store_r14_to_esp(e);
+        return true;
+    }
 
     // Re-encode the instruction replacing ESP (encoding 4) with R14 (encoding 6).
     // For mod=11 instructions, the raw layout is:
@@ -493,6 +516,7 @@ bool emit_handler_enter(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_imm(e, alloc_size);
     emit_ccall_arg2_imm(e, nesting);
+    emit_ccall_arg3_imm(e, insn.operand_width / 8);
     emit_call_abs_keep_flags(e, reinterpret_cast<void*>(enter_helper));
     emit_load_all_gp(e);
     emit_restore_kept_flags(e);
@@ -625,21 +649,25 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
     }
 
     // PUSH [mem]: load the operand, park it in ctx->scratch (the store's
-    // translation may call C), then store it in the new stack slot.
+    // translation may call C), then store it in the new stack slot.  A word
+    // (operand-size prefix): ESP - 2.
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+        const uint8_t w = insn.operand_width == 16 ? 2 : 4;
         if (!emit_ea_to_r14(e, ops[0])) return false;
-        emit_guest_access(e, GuestAccess{4, true, false});
+        emit_guest_access(e, GuestAccess{w, true, false});
         e.add_mem_site((uint32_t)e.pos);
+        if (w == 2) e.emit8(0x66);
         x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
         x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
 
-        emit_push_slot_to_r14(e);
-        emit_guest_access(e, GuestAccess{4, false, true});
+        emit_push_slot_to_r14(e, w);
+        emit_guest_access(e, GuestAccess{w, false, true});
         x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
         e.add_mem_site((uint32_t)e.pos);
+        if (w == 2) e.emit8(0x66);
         x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
-        emit_guest_access_done(e, GuestAccess{4, false, true});
-        emit_sub_ctx_esp(e, 4);
+        emit_guest_access_done(e, GuestAccess{w, false, true});
+        emit_sub_ctx_esp(e, w);
         return true;
     }
 
@@ -692,24 +720,28 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
     // POP [mem]: load [ESP] and park it in ctx->scratch; the destination
     // address is computed with ESP already incremented (as on hardware), but
     // ESP is only committed after the store, so a #PF leaves it unchanged.
+    // A word (operand-size prefix): ESP + 2.
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
+        const uint8_t w = insn.operand_width == 16 ? 2 : 4;
         emit_load_esp_to_r14(e);
-        emit_guest_access(e, GuestAccess{4, true, false});
+        emit_guest_access(e, GuestAccess{w, true, false});
         e.add_mem_site((uint32_t)e.pos);
+        if (w == 2) e.emit8(0x66);
         x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
         x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
 
         const bool esp_based = ops[0].mem.base == ZYDIS_REGISTER_ESP;
-        if (esp_based) emit_add_ctx_esp(e, 4);
+        if (esp_based) emit_add_ctx_esp(e, w);
         const bool ea_ok = emit_ea_to_r14(e, ops[0]);
-        if (esp_based) emit_sub_ctx_esp(e, 4);
+        if (esp_based) emit_sub_ctx_esp(e, w);
         if (!ea_ok) return false;
-        emit_guest_access(e, GuestAccess{4, false, true});
+        emit_guest_access(e, GuestAccess{w, false, true});
         x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
         e.add_mem_site((uint32_t)e.pos);
+        if (w == 2) e.emit8(0x66);
         x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
-        emit_guest_access_done(e, GuestAccess{4, false, true});
-        emit_add_ctx_esp(e, 4);
+        emit_guest_access_done(e, GuestAccess{w, false, true});
+        emit_add_ctx_esp(e, w);
         return true;
     }
 
@@ -760,11 +792,16 @@ bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 // emit_handler_leave — LEAVE = MOV ESP, EBP; POP EBP
 // ---------------------------------------------------------------------------
-bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                         GuestContext* /*ctx*/, bool /*save_flags*/) {
     // Step 1: ctx->gp[ESP] = EBP (host EBP register, which is guest EBP)
     x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::EBP);
+    // LEAVE with the operand-size prefix: POP BP (a word, ESP + 2).
+    if (insn.operand_width == 16) {
+        emit_stack16_call(e, reinterpret_cast<void*>(pop16_reg_helper), GP_EBP);
+        return true;
+    }
 
     // Step 2: POP EBP — read dword from [ESP], write to EBP, ESP += 4
     emit_load_esp_to_r14(e);
@@ -960,14 +997,14 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     uint8_t dst_enc = 0;
     if (!reg32_enc(ops[0].reg.value, dst_enc)) {
-        // 16-bit dest (MOVZX AX, BYTE [mem]): the 66-prefixed host form
-        // writes only the low 16 bits, exactly as on x86-32.
-        if (!guest_reg_enc(ops[0].reg.value, dst_enc) || dst_enc == GP_ESP)
-            return false;
+        // 16-bit dest (MOVZX AX, BYTE/WORD [mem]): the 66-prefixed host
+        // form writes only the low 16 bits, exactly as on x86-32.
+        if (!guest_reg_enc(ops[0].reg.value, dst_enc)) return false;
+        if (dst_enc == GP_ESP) return emit_memory_form(e, insn, ops, raw, 1);   // SP: R8 stands in
         if (!emit_ea_to_r14(e, ops[1])) return false;
         emit_guest_access(e, guest_access_of(ops[1]));
         uint32_t patch_start = (uint32_t)e.pos;
-        emit_fastmem_movzx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
+        emit_fastmem_movzx(e, dst_enc, ops[1].size, /*esp_in_r8=*/false, /*dst16=*/true);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, guest_access_of(ops[1]));
@@ -1006,13 +1043,13 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     uint8_t dst_enc = 0;
     if (!reg32_enc(ops[0].reg.value, dst_enc)) {
-        // 16-bit dest (MOVSX AX, BYTE [mem]): 66-prefixed host form.
-        if (!guest_reg_enc(ops[0].reg.value, dst_enc) || dst_enc == GP_ESP)
-            return false;
+        // 16-bit dest (MOVSX AX, BYTE/WORD [mem]): 66-prefixed host form.
+        if (!guest_reg_enc(ops[0].reg.value, dst_enc)) return false;
+        if (dst_enc == GP_ESP) return emit_memory_form(e, insn, ops, raw, 1);   // SP: R8 stands in
         if (!emit_ea_to_r14(e, ops[1])) return false;
         emit_guest_access(e, guest_access_of(ops[1]));
         uint32_t patch_start = (uint32_t)e.pos;
-        emit_fastmem_movsx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
+        emit_fastmem_movsx(e, dst_enc, ops[1].size, /*esp_in_r8=*/false, /*dst16=*/true);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, guest_access_of(ops[1]));

@@ -556,23 +556,25 @@ void popad_helper(GuestContext* ctx, uint32_t size) {
 // ENTER helper.
 // ---------------------------------------------------------------------------
 
-void enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting) {
+void enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting, uint32_t size) {
+    // `size`: the operand size, 2 (66h) or 4; a 16-bit ENTER sets BP alone.
     nesting &= 0x1F;
-    uint32_t esp = ctx->gp[GP_ESP] - 4;
+    uint32_t esp = ctx->gp[GP_ESP] - size;
     uint32_t ebp = ctx->gp[GP_EBP];
-    if (!guest_write(ctx, esp, ebp)) return;                     // PUSH EBP
+    if (!guest_write(ctx, esp, ebp, size)) return;               // PUSH (E)BP
     const uint32_t frame_ptr = esp;
     if (nesting > 0) {
         for (uint32_t i = 1; i < nesting; ++i) {                 // outer frame pointers
-            ebp -= 4;
-            esp -= 4;
+            ebp -= size;
+            esp -= size;
             uint32_t v;
-            if (!guest_read(ctx, ebp, v) || !guest_write(ctx, esp, v)) return;
+            if (!guest_read(ctx, ebp, v, size) || !guest_write(ctx, esp, v, size)) return;
         }
-        esp -= 4;
-        if (!guest_write(ctx, esp, frame_ptr)) return;
+        esp -= size;
+        if (!guest_write(ctx, esp, frame_ptr, size)) return;
     }
-    ctx->gp[GP_EBP] = frame_ptr;
+    const uint32_t keep = size == 2 ? 0xFFFF0000u : 0u;
+    ctx->gp[GP_EBP] = (ctx->gp[GP_EBP] & keep) | (frame_ptr & ~keep);
     ctx->gp[GP_ESP] = esp - alloc_size;
 }
 
