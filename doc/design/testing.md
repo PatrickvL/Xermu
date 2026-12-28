@@ -14,7 +14,7 @@ messages (`git log`, their "Tested:" sections).
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-28, 40bdecb8 |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-23, d8cb15e7 |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
-| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 62 of 143 referenced sections | 43.4 % | 2026-12-28, 04717f9a |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 64 of 143 referenced sections | 44.8 % | 2026-12-28, 40bdecb8 + probe batch |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 527 of 562 (35 known faults) | 93.8 % | 2026-12-23, d8cb15e7 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 87.7 % | 2026-12-23, d8cb15e7 |
@@ -154,6 +154,13 @@ build and compares output per section.
   sections, sy_hdd 0 → 1 of 31, rdi 8 → 10 of 14, xf_reset 345 → 631 lines,
   ctx_load 432 → 579 lines, pmc_clear 983 → 987 lines (4ba952eb to
   40bdecb8, 2026-12-28).
+- **2026-12-28, 40bdecb8, emulator build, full run:** 63 of 143 sections;
+  20,070 lines match, 1,492 differ, 424 missing, 255 extra.
+- **2026-12-28, 40bdecb8 with the probe batch (FXSAVE MXCSR_MASK, fog
+  register alpha, wrap before scaling, lighting rounding), emulator build:**
+  64 of 143; 20,098 lines match, 1,472 differ, 416 missing, 167 extra.
+  sy_mxcsr now matches; px_c8 50 → 53 of 55 lines, tx_coords 100 → 112 of
+  118, tx_lights 47 → 48 of 55, tx_twoside 12 → 16 of 20.
 
 How to run: build the probe with `-DPROBE_EMULATOR`, run its XBE in Xermu
 headless until it prints "complete", and compare with the repository's
@@ -244,8 +251,6 @@ would go to. Nothing here is measured yet; each is a planned test.
   console gives no specular where Xermu gives the curve value (probe
   tx_spec, tx_twoside, tx_lights). Test: the same draw over a grid of
   curve coefficients.
-- **W limit.** w = 2^24 - 1 draws, 2^24 is culled: is the limit compared
-  before or after the 24-bit conversion?
 - **Specular/spot curve divide precision.** Outputs read slightly below
   exact; a sweep with exact and inexact quotients would give the divider's
   width.
