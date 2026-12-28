@@ -337,6 +337,25 @@ void color_write_words() {
         check(((nv2a_raster_key(ds, ext, regs) & 0x10u) != 0u) == c.bit, "smoothing bit");
     }
     regs[NV097_SET_SMOOTHING_CONTROL_VS] = 0;
+    // RGB dead: the mask writes no RGB, or the blend weighs the source RGB by ZERO.
+    const struct { uint32_t mask, blend, sf, df, eq, logic; bool bit; } rd[] = {
+        {0x01000000u, 0, 0, 0, 0, 1, true},
+        {0x01010101u, 0, 0, 0, 0, 0, false},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_FUNC_ADD, 0, true},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA, NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT, 0, true},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_FUNC_ADD, 1, false},
+        {0x01010101u, 0, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_FUNC_ADD, 0, false},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_FUNC_ADD, 0, false},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR, NV097_SET_BLEND_EQUATION_V_FUNC_ADD, 0, false},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_MAX, 0, false},
+        {0x01010101u, 1, NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE, NV097_SET_BLEND_EQUATION_V_FUNC_ADD_SIGNED, 0, false},
+    };
+    for (const auto& c : rd) {
+        ds[DS_COLOR_MASK] = c.mask; ds[DS_BLEND_ENABLE] = c.blend; ds[DS_BLEND_SFACTOR] = c.sf; ds[DS_BLEND_SFACTOR + 1] = c.df;
+        ds[DS_BLEND_EQUATION] = c.eq; regs[NV097_SET_LOGIC_OP_ENABLE_VS] = c.logic;
+        check(((nv2a_raster_key(ds, ext, regs) & RK_RGB_DEAD) != 0u) == c.bit, "RGB dead bit");
+    }
+    regs[NV097_SET_LOGIC_OP_ENABLE_VS] = 0;
 }
 
 // The cull word (nv2a_cull_key): the rasteriser drops a face exactly where

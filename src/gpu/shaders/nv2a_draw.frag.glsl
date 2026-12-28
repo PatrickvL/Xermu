@@ -116,6 +116,7 @@ const uint RK_DEPTH_TEST = 0x2000u; // the depth test
 const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
 const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surface
 const uint RK_EARLY_DEPTH = 0x10000u; // a failed depth test known before the colour (nv2a_fs_key.hpp nv2a_early_depth_ok())
+const uint RK_RGB_DEAD = 0x20000u;   // no stored channel reads the colour's RGB (nv2a_fs_key.hpp nv2a_rgb_dead())
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 // Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
@@ -1904,6 +1905,8 @@ vec4 fragment_color(out bool uncovered) {
     float alpha = alpha_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_G));
     vec4 color = q8(vec4(rgb, alpha));
     if (rk(RK_CSC)) color = csc(color);
+    // (RK_RGB_DEAD: 0, so that only the terms feeding the alpha remain.)
+    if ((g_rk & RK_RGB_DEAD) != 0u) color.rgb = vec3(0.0);
     // Smoothed lines (see the vertex shader): alpha times the surface
     // pixel's coverage, the count n of its eight points within the half
     // width (the sample's distance moved to each along its gradient): n / 8

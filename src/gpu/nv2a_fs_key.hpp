@@ -111,6 +111,30 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // NAME_VS, nv2a_slots.h), or null (generic).
 // scissor: the rectangle the draw's fragments are bound to, [x, y, width,
 // height] in surface samples (the batch's surface clip), or null (none).
+// RGB dead (RASTER bit RK_RGB_DEAD, nv2a_draw.frag.glsl): no channel the
+// draw stores depends on the final combiner's RGB (only its alpha, for the
+// alpha test, the smoothing and the stored alpha), so the shader may leave
+// it 0 and the compiler drop every RGB term that feeds no alpha.  Either the
+// colour mask writes none of R, G, B (each channel of the blend, logic op
+// and dither reads only its own), or the blend (no logic op replacing it)
+// weighs the source by ZERO in an equation that multiplies it by its factor
+// (ADD, SUBTRACT, REVERSE_SUBTRACT; not MIN, MAX or the signed ones), and
+// the destination factor reads no source RGB.  (The combiner's colour is
+// finite, q8(), so its product with 0 is 0 either way.)  Unlike the other
+// bits, a set bit takes code out.
+constexpr uint32_t RK_RGB_DEAD = 0x20000u;
+inline bool nv2a_rgb_dead(const uint32_t* ds, bool logic_op) {
+    using namespace nv2a_rec;
+    constexpr uint32_t rgb = NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) |
+                             NV_PLACE(NV097_SET_COLOR_MASK_BLUE_WRITE_ENABLE);
+    if ((ds[DS_COLOR_MASK] & rgb) == 0u) return true;
+    const uint32_t eq = ds[DS_BLEND_EQUATION], df = ds[DS_BLEND_SFACTOR + 1u];
+    return ds[DS_BLEND_ENABLE] && !logic_op && ds[DS_BLEND_SFACTOR] == NV097_SET_BLEND_FUNC_SFACTOR_V_ZERO &&
+           (eq == NV097_SET_BLEND_EQUATION_V_FUNC_ADD || eq == NV097_SET_BLEND_EQUATION_V_FUNC_SUBTRACT ||
+            eq == NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT) &&
+           df != NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR && df != NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_COLOR;
+}
+
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
                                 const uint32_t* scissor = nullptr) {
     using namespace nv2a_rec;
@@ -162,6 +186,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (ds[DS_DEPTH_TEST] && ext[EXT_ZETA_KIND]) k |= 0x2000u;                            // depth test, a zeta
     if (ds[DS_BLEND_ENABLE]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
     if (regs[NV097_SET_DITHER_ENABLE_VS] && NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
+    if (nv2a_rgb_dead(ds, (k & 0x80u) != 0u)) k |= RK_RGB_DEAD;
     return k;
 }
 
