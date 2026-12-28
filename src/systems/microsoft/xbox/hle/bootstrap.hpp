@@ -699,14 +699,22 @@ inline bool load_image_pages(XboxSystem& sys, uint32_t lo, uint32_t size, const 
 
 inline bool hle_irq_check(void* user);   // run_step's interrupt timing (below)
 
-// The interrupt controllers' masks and the ACPI block as the kernel leaves
-// them when a title starts (measured on a console, kernel 1.0.5838.1:
-// Emusyne hardware research, raddad772, sy_pm and mk_e9).  The HLE calls the
-// ISRs itself (hle_irq_check), so the masks only change what a title reads;
-// GPE0_STS bit 6 is not the SMC's EXTSMI and raises no SCI.
+// The interrupt controllers' masks, the ACPI block and the LPC bridge's
+// register 0x80 as the boot leaves them when a title starts (measured on a
+// console, kernel 1.0.5838.1: Emusyne hardware research, raddad772, sy_pm,
+// sy_pci and mk_e9).  The HLE calls the ISRs itself (hle_irq_check), so the
+// masks only change what a title reads; GPE0_STS bit 6 is not the SMC's
+// EXTSMI and raises no SCI.  The trigger modes: level for IRQ 1, 3, 11 and
+// 12 (USB0, GPU, SMBus, SCI).  The GPIO registers 0x80C0-0x80D9 (pin set-up,
+// meanings unknown; 0x80C0 bit 5 is the encoder's field and follows the
+// vblanks).
 inline void hle_launch_pic_acpi(XboxHardware& hw) {
     hw.pic.master.imr = 0xF0;
     hw.pic.slave.imr  = 0xA6;
+    hw.pic.master.write_elcr(0x0A);
+    hw.pic.slave.write_elcr(0x18);
+    static constexpr uint32_t LPC_0x80_LAUNCH = 0x04000802;   // bit 1: the MCPX ROM hidden (pci.hpp)
+    memcpy(hw.pci.config[0][1][0] + 0x80, &LPC_0x80_LAUNCH, 4);
     AcpiState& a = hw.acpi;
     a.pm1a_sts = 0x0100;
     a.pm1a_en  = 0x0001;
@@ -719,6 +727,10 @@ inline void hle_launch_pic_acpi(XboxHardware& hw) {
     a.other[0x41] = 0x04;
     a.other[0x46] = 0x01;
     a.other[0x49] = 0x08;
+    static constexpr uint8_t GPIO_LAUNCH[26] = {0x41, 0x68, 0x68, 0x68, 0x48, 0x60, 0x28, 0x28, 0x28,
+                                                0x48, 0x48, 0x65, 0x60, 0x68, 0x48, 0x48, 0x48, 0x60,
+                                                0x68, 0x44, 0x68, 0x68, 0x44, 0x00, 0x44, 0x60};
+    memcpy(a.gpio, GPIO_LAUNCH, sizeof GPIO_LAUNCH);
     a.update_sci();
 }
 

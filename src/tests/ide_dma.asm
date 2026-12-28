@@ -2,7 +2,7 @@
 ; ide_dma.asm — IDE Bus Master DMA register tests (--xbox mode).
 ;
 ; Tests the Bus Master interface at BAR4 (0xFF60):
-;   1. BM status default = 0x60 (drives DMA capable)
+;   1. BM status default = 0x00 (the DMA-capable bits are software's)
 ;   2. BM command default = 0x00
 ;   3. BM PRDT address default = 0
 ;   4. Write PRDT address, read back (dword-aligned)
@@ -10,7 +10,7 @@
 ;   6. BM status W1C for error bit
 ;   7. BM status W1C for IRQ bit
 ;   8. BM status DMA-capable bits writable
-;   9. Secondary channel BM status default = 0x60
+;   9. Secondary channel BM status default = 0x00
 ;  10. Stop command clears active bit
 ; ===========================================================================
 
@@ -26,11 +26,11 @@ BM_PRDT    equ BM_BASE + 0x04
 
 BM2_STATUS equ BM_BASE + 0x0A   ; secondary channel status
 
-; === 1. BM status default = 0x60 ===
+; === 1. BM status default = 0x00 (no DMA-capable bits at launch) ===
     mov dx, BM_STATUS
     in  al, dx
     movzx eax, al
-    ASSERT_EQ eax, 0x60
+    ASSERT_EQ eax, 0x00
 
 ; === 2. BM command default = 0x00 ===
     mov dx, BM_CMD
@@ -90,11 +90,11 @@ BM2_STATUS equ BM_BASE + 0x0A   ; secondary channel status
     mov al, 0x60
     out dx, al
 
-; === 9. Secondary channel BM status default = 0x60 ===
+; === 9. Secondary channel BM status default = 0x00 ===
     mov dx, BM2_STATUS
     in  al, dx
     movzx eax, al
-    ASSERT_EQ eax, 0x60
+    ASSERT_EQ eax, 0x00
 
 ; === 10. Stop command clears active bit ===
     ; Start then stop

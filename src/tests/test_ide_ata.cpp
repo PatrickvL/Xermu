@@ -283,7 +283,7 @@ void test_read_dma() {
     CHECK(memcmp(&r.ram[0x10000], &r.disk[2 * 512], 512) == 0);
     CHECK(memcmp(&r.ram[0x20000], &r.disk[3 * 512], 1024) == 0);
     CHECK(r.irq);
-    CHECK(r.bm_in8(BM_STATUS) == (chip::ata::bm::STAT_DMA0_CAP | chip::ata::bm::STAT_DMA1_CAP | chip::ata::bm::STAT_IRQ));
+    CHECK(r.bm_in8(BM_STATUS) == chip::ata::bm::STAT_IRQ);   // the capability bits start clear
     CHECK(r.in8(STATUS) == chip::ata::status::DRDY_DSC);
     CHECK(r.in8(COUNT) == 0);
     CHECK(r.lba() == 4);

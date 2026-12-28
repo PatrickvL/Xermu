@@ -12,8 +12,9 @@
 //
 // Priorities are fully nested: a request interrupts only when its line has
 // a higher priority (lower number) than every line in service.  The master's
-// IR2 is the slave's INT output.  ELCR masks are xemu's (the PIIX ones):
-// IRQ 0-2, 8 and 13 are always edge triggered.
+// IR2 is the slave's INT output.  ELCR masks: IRQ 0, 2, 8 and 13 are always
+// edge triggered (xemu's PIIX masks, which also hold IRQ 1 to edge; the
+// MCPX's kernel sets IRQ 1 to level: Emusyne hardware research, sy_pm).
 //
 // Other chips reach it only through IrqLine (chip_link.hpp): irq_line(n).
 #include "chip/chip_link.hpp"
@@ -138,7 +139,7 @@ struct PicPair {
     I8259 master, slave;
 
     PicPair() {
-        master.elcr_mask = 0xF8;
+        master.elcr_mask = 0xFA;
         slave.elcr_mask  = 0xDE;
     }
 

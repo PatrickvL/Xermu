@@ -252,7 +252,10 @@ struct AtaBus {
 
     // Bus Master DMA state
     uint8_t  bm_cmd     = 0;     // command register
-    uint8_t  bm_status  = ata::bm::STAT_DMA0_CAP | ata::bm::STAT_DMA1_CAP;
+    // Status: the DMA-capable bits (5, 6) are software's and start clear; a
+    // console's title reads 00h after the kernel's transfers (Emusyne
+    // hardware research, sy_hdd).
+    uint8_t  bm_status  = 0;
     uint32_t bm_prdt    = 0;     // PRDT base address
 
     AtaBus() = default;

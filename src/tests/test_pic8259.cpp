@@ -101,7 +101,7 @@ static void elcr_masks() {
     PicPair p;
     elcr_io_write(0x4D0, 0xFF, 1, &p);
     elcr_io_write(0x4D1, 0xFF, 1, &p);
-    CHECK(elcr_io_read(0x4D0, 1, &p) == 0xF8);   // IRQ 0-2 edge only
+    CHECK(elcr_io_read(0x4D0, 1, &p) == 0xFA);   // IRQ 0 and 2 edge only
     CHECK(elcr_io_read(0x4D1, 1, &p) == 0xDE);   // IRQ 8 and 13 edge only
 }
 
