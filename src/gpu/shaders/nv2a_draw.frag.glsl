@@ -1841,7 +1841,10 @@ vec4 fragment_color(out bool uncovered) {
     // (Its bytes as q8() of the unpacked colour gave them.)
     uint fogb = ds(g_draw, DS_FOG_COLOR);
     precise vec4 fogc = nv_unorm8(vec4(fogb & 0xFFu, (fogb >> 8) & 0xFFu, (fogb >> 16) & 0xFFu, 0u));
-    regs[3] = vec4(fogc.rgb, nv_unorm8(fog));
+    // The fog factor is register 3's alpha in the final combiner only: the
+    // general stages read 0 there (Emusyne hardware research, raddad772:
+    // probe px_c8, fog off and on).
+    regs[3] = vec4(fogc.rgb, 0.0);
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
@@ -1880,6 +1883,7 @@ vec4 fragment_color(out bool uncovered) {
     // SET_SPECULAR_FOG_FACTOR 0 / 1.
     regs[1] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR));
     regs[2] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR + 1u));
+    regs[3].a = nv_unorm8(fog);
     uint cw0 = SC_COMB_ON ? SC_CW0 : ds(g_draw, DS_SPEC_FOG_CW0);
     uint cw1 = SC_COMB_ON ? SC_CW1 : ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_E)), f = color_input(NV_GET(cw1, NV097_SET_COMBINER_SPECULAR_FOG_CW1_F));
