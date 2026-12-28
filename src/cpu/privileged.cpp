@@ -29,9 +29,11 @@ static constexpr uint32_t CR0_FPU_BITS = 0x0000000Eu;  // MP | EM | TS
 // Helper: compute effective address from a Zydis memory operand.
 // ---------------------------------------------------------------------------
 static uint32_t compute_ea(const ZydisDecodedOperand& op, const GuestContext& ctx) {
-    uint32_t ea = 0;
+    // FS/GS add their base; the other segments are flat (emit_ea_to_r14).
+    uint32_t ea = op.mem.segment == ZYDIS_REGISTER_FS ? ctx.fs_base
+                : op.mem.segment == ZYDIS_REGISTER_GS ? ctx.gs_base : 0;
     if (op.mem.disp.has_displacement)
-        ea = (uint32_t)(int32_t)op.mem.disp.value;
+        ea += (uint32_t)(int32_t)op.mem.disp.value;
     if (op.mem.base != ZYDIS_REGISTER_NONE) {
         uint8_t enc;
         if (reg32_enc(op.mem.base, enc))
@@ -43,6 +45,13 @@ static uint32_t compute_ea(const ZydisDecodedOperand& op, const GuestContext& ct
             ea += ctx.gp[enc] * op.mem.scale;
     }
     return ea;
+}
+
+// REP or REPNE: on INS/OUTS both repeat (F2 acts as REP).
+static bool rep_prefixed(const ZydisDecodedInstruction& insn) {
+    for (uint8_t i = 0; i < insn.raw.prefix_count; ++i)
+        if (insn.raw.prefixes[i].value == 0xF2 || insn.raw.prefixes[i].value == 0xF3) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -864,8 +873,10 @@ void Executor::handle_privileged() {
                 return;
             }
 
-            // MOV r16, sreg — read segment register
+            // MOV r16, sreg — read segment register.  MOV r32, sreg: a P6
+            // zeroes the upper word (SDM, MOV).
             int gi = gp_index(ops[0].reg.value);
+            const uint32_t keep = gi < 0 ? 0xFFFF0000u : 0u;
             if (gi < 0) {
                 uint8_t enc;
                 if (reg32_enc((ZydisRegister)(ops[0].reg.value +
@@ -875,7 +886,7 @@ void Executor::handle_privileged() {
             if (gi >= 0) {
                 uint16_t* sp = seg_sel_ptr(ops[1].reg.value);
                 if (sp) {
-                    ctx.gp[gi] = (ctx.gp[gi] & 0xFFFF0000u) | *sp;
+                    ctx.gp[gi] = (ctx.gp[gi] & keep) | *sp;
                     ctx.eip += insn.length;
                     return;
                 }
@@ -1097,7 +1108,7 @@ void Executor::handle_privileged() {
         unsigned sz = (insn.mnemonic == ZYDIS_MNEMONIC_INSB) ? 1 :
                       (insn.mnemonic == ZYDIS_MNEMONIC_INSW) ? 2 : 4;
         if (!io_permitted(port, sz)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
-        bool has_rep = (insn.attributes & ZYDIS_ATTRIB_HAS_REP) != 0;
+        bool has_rep = rep_prefixed(insn);
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0; // direction flag
         int step = df ? -(int)sz : (int)sz;
@@ -1146,7 +1157,7 @@ void Executor::handle_privileged() {
         unsigned sz = (insn.mnemonic == ZYDIS_MNEMONIC_OUTSB) ? 1 :
                       (insn.mnemonic == ZYDIS_MNEMONIC_OUTSW) ? 2 : 4;
         if (!io_permitted(port, sz)) { deliver_interrupt(13, ctx.eip, true, 0); return; }
-        bool has_rep = (insn.attributes & ZYDIS_ATTRIB_HAS_REP) != 0;
+        bool has_rep = rep_prefixed(insn);
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0;
         int step = df ? -(int)sz : (int)sz;
@@ -1289,8 +1300,11 @@ void Executor::handle_privileged() {
 
     // ---- BCD instructions: invalid in 64-bit long mode ----
 
+    // DAA/DAS (SDM): the high-digit adjust tests the AL the instruction
+    // started with, not the one the low-digit adjust left.
     case ZYDIS_MNEMONIC_DAA: {
-        uint8_t al = (uint8_t)ctx.gp[GP_EAX];
+        const uint8_t old_al = (uint8_t)ctx.gp[GP_EAX];
+        uint8_t al = old_al;
         uint32_t ef = ctx.eflags;
         bool old_cf = (ef & 1) != 0;
         bool old_af = (ef & 0x10) != 0;
@@ -1298,11 +1312,10 @@ void Executor::handle_privileged() {
         if ((al & 0x0F) > 9 || old_af) {
             al += 6;
             ef |= 0x10; // AF
-            if (old_cf || al < 6) ef |= 1; // CF
         } else {
             ef &= ~0x10u;
         }
-        if (al > 0x9F || old_cf) {
+        if (old_al > 0x99 || old_cf) {
             al += 0x60;
             ef |= 1; // CF
         }
@@ -1319,7 +1332,8 @@ void Executor::handle_privileged() {
     }
 
     case ZYDIS_MNEMONIC_DAS: {
-        uint8_t al = (uint8_t)ctx.gp[GP_EAX];
+        const uint8_t old_al = (uint8_t)ctx.gp[GP_EAX];
+        uint8_t al = old_al;
         uint32_t ef = ctx.eflags;
         bool old_cf = (ef & 1) != 0;
         bool old_af = (ef & 0x10) != 0;
@@ -1332,7 +1346,7 @@ void Executor::handle_privileged() {
         } else {
             ef &= ~0x10u;
         }
-        if (al > 0x9F || old_cf) {
+        if (old_al > 0x99 || old_cf) {
             al -= 0x60;
             ef |= 1;
         }
@@ -1347,37 +1361,35 @@ void Executor::handle_privileged() {
         return;
     }
 
+    // AAA/AAS (SDM): AX + 106h / AX - 6, AH - 1: the AL adjust carries or
+    // borrows into AH.
     case ZYDIS_MNEMONIC_AAA: {
-        uint8_t al = (uint8_t)ctx.gp[GP_EAX];
-        uint8_t ah = (uint8_t)(ctx.gp[GP_EAX] >> 8);
+        uint16_t ax = (uint16_t)ctx.gp[GP_EAX];
         uint32_t ef = ctx.eflags;
-        if ((al & 0x0F) > 9 || (ef & 0x10)) {
-            al += 6;
-            ah += 1;
+        if ((ax & 0x0F) > 9 || (ef & 0x10)) {
+            ax += 0x106;
             ef |= 0x11; // AF + CF
         } else {
             ef &= ~0x11u;
         }
-        al &= 0x0F;
-        ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFFFFu) | al | ((uint32_t)ah << 8);
+        ax &= 0xFF0F;
+        ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFFFFu) | ax;
         ctx.eflags = ef;
         ctx.eip += insn.length;
         return;
     }
 
     case ZYDIS_MNEMONIC_AAS: {
-        uint8_t al = (uint8_t)ctx.gp[GP_EAX];
-        uint8_t ah = (uint8_t)(ctx.gp[GP_EAX] >> 8);
+        uint16_t ax = (uint16_t)ctx.gp[GP_EAX];
         uint32_t ef = ctx.eflags;
-        if ((al & 0x0F) > 9 || (ef & 0x10)) {
-            al -= 6;
-            ah -= 1;
+        if ((ax & 0x0F) > 9 || (ef & 0x10)) {
+            ax = uint16_t(ax - 6 - 0x100);
             ef |= 0x11;
         } else {
             ef &= ~0x11u;
         }
-        al &= 0x0F;
-        ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFFFFu) | al | ((uint32_t)ah << 8);
+        ax &= 0xFF0F;
+        ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFFFFu) | ax;
         ctx.eflags = ef;
         ctx.eip += insn.length;
         return;
@@ -1435,11 +1447,33 @@ void Executor::handle_privileged() {
         ctx.eip += insn.length;
         return;
 
-    case ZYDIS_MNEMONIC_BOUND:
-        // BOUND r32, m32&32: check array index.  Xbox code rarely uses this;
-        // for now, always pass (no #BR).
+    case ZYDIS_MNEMONIC_BOUND: {
+        // BOUND r, m: #BR (vector 5, a fault) unless lower <= index <= upper,
+        // signed, the bounds a pair of operand-size words at m.
+        const unsigned size = insn.operand_width / 8;
+        uint8_t bounds[8] = {};
+        if (!read_guest_block(compute_ea(ops[1], ctx), 2 * size, bounds)) {
+            deliver_interrupt(14, ctx.eip, true, ctx.pf_error_code | ((ctx.cs_sel & 3u) ? 4u : 0u));
+            return;
+        }
+        int32_t index, lower, upper;
+        if (size == 2) {
+            int16_t w[2];
+            std::memcpy(w, bounds, 4);
+            index = int16_t(ctx.gp[ops[0].reg.value - ZYDIS_REGISTER_AX]);
+            lower = w[0]; upper = w[1];
+        } else {
+            index = int32_t(ctx.gp[ops[0].reg.value - ZYDIS_REGISTER_EAX]);
+            std::memcpy(&lower, bounds, 4);
+            std::memcpy(&upper, bounds + 4, 4);
+        }
+        if (index < lower || index > upper) {
+            deliver_interrupt(5, ctx.eip, false, 0);
+            return;
+        }
         ctx.eip += insn.length;
         return;
+    }
 
     case ZYDIS_MNEMONIC_ARPL: {
         // ARPL r/m16, r16: adjust RPL field.  Rarely used on Xbox.
