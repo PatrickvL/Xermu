@@ -435,6 +435,18 @@ bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
     if (rmw) emit_pad_to(e, (uint32_t)site, 5);
     if (esp_written) emit_store_r8_to_esp(e);
     e.add_mem_site((uint32_t)site, rmw ? uint8_t(e.pos - site) : 0, rmw);
+    // FXSAVE's MXCSR_MASK is the guest CPU's, not the host's: a Pentium III
+    // has no DAZ (bit 6), 0000FFBFh (Emusyne hardware research, raddad772:
+    // probe sy_mxcsr).  The store goes to the same [R12+R14] image, also in
+    // the cold copy of a page-straddling save (emit_guest_access_done).
+    //     mov dword [r12+r14+28], 0000FFBFh
+    if (insn.mnemonic == ZYDIS_MNEMONIC_FXSAVE) {
+        static constexpr uint32_t P3_MXCSR_MASK = 0xFFBF;
+        static constexpr uint8_t FXSAVE_MXCSR_MASK_OFFSET = 28;
+        for (uint8_t b : { uint8_t(0x43), uint8_t(0xC7), uint8_t(0x44), uint8_t(0x34), FXSAVE_MXCSR_MASK_OFFSET })
+            e.emit8(b);
+        e.emit32(P3_MXCSR_MASK);
+    }
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }

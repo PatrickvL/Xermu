@@ -27,6 +27,9 @@ AREA2 equ 0x4400
     ; MXCSR is at offset 24, XMM0 at offset 160.
     mov eax, [AREA + 24]
     ASSERT_EQ eax, 0x7F80
+    ; MXCSR_MASK: the Pentium III's (no DAZ), whatever the host's.
+    mov eax, [AREA + 28]
+    ASSERT_EQ eax, 0xFFBF
     mov eax, [AREA + 160]
     ASSERT_EQ eax, 0x11223344
     mov eax, [AREA + 172]
