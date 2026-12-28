@@ -8,19 +8,19 @@ messages (`git log`, their "Tested:" sections).
 
 ## Summary
 
-| Suite | Reference | Score | Measured |
-|---|---|---|---|
-| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,154 of 4,198 pages (98.95 %), CPU and GPU parser identical | 2026-12-23, 82a44dd1 |
-| [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 2026-12-28, 40bdecb8 |
-| [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 2026-12-23, d8cb15e7 |
-| [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 2026-12-28, 6f05b238 |
-| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 62 of 143 referenced sections | 2026-12-28, 04717f9a |
-| [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 527 of 562 (35 known faults) | 2026-12-23, d8cb15e7 |
-| [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 2026-12-23, d8cb15e7 |
-| [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 2026-12-23, d8cb15e7 |
-| [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 2026-12-19, commit not recorded |
-| [ctest](#ctest) | unit, NASM, conformance, boot tests | 359 of 359 run pass (3 skipped) | 2026-12-28, 04717f9a |
-| [Frame md5 gate](#frame-md5-gate) | main's own output | equal to main | per landing |
+| Suite | Reference | Score | % | Measured |
+|---|---|---|--:|---|
+| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,154 of 4,198 pages, CPU and GPU parser identical | 98.95 % | 2026-12-23, 82a44dd1 |
+| [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-28, 40bdecb8 |
+| [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-23, d8cb15e7 |
+| [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 62 of 143 referenced sections | 43.4 % | 2026-12-28, 04717f9a |
+| [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 527 of 562 (35 known faults) | 93.8 % | 2026-12-23, d8cb15e7 |
+| [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
+| [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 87.7 % | 2026-12-23, d8cb15e7 |
+| [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 100 % | 2026-12-19, commit not recorded |
+| [ctest](#ctest) | unit, NASM, conformance, boot tests | 359 of 359 run pass (3 skipped) | 100 % | 2026-12-28, 04717f9a |
+| [Frame md5 gate](#frame-md5-gate) | main's own output | equal to main | n/a | per landing |
 
 ## nxdk_pgraph_tests golden images
 
