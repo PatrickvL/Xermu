@@ -843,7 +843,7 @@ uint32_t string_lods_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    const RepCycles charge(ctx, rep_mode, p6_cost::REP_CMPS_SCAS);
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_CMPS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& edi = ctx->gp[GP_EDI];
@@ -870,7 +870,7 @@ uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_scas_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    const RepCycles charge(ctx, rep_mode, p6_cost::REP_CMPS_SCAS);
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_SCAS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     const uint32_t eax = ctx->gp[GP_EAX];
     uint32_t& edi = ctx->gp[GP_EDI];

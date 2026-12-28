@@ -1666,11 +1666,13 @@ if(NASM_EXECUTABLE)
             set(runner_args --xbox --no-hle --steps 4000000000)
         endif()
         # CLI/STI inline: a PIC and PIT without an HLE handler, as under a
-        # guest kernel; also without the Xbox heuristics.
+        # guest kernel; also without the Xbox heuristics.  Under cycle time
+        # the step limit counts cycles: test 7's million CLI/STI iterations
+        # take 11 cycles each (STI 17 µops), past the default 10 million.
         if(test_name STREQUAL "if_inline")
-            set(runner_args --xbox --no-hle)
+            set(runner_args --xbox --no-hle --steps 40000000)
             add_test(NAME ${test_name}_generic
-                     COMMAND test_runner --generic --xbox --no-hle ${bin_file})
+                     COMMAND test_runner --generic ${runner_args} ${bin_file})
         endif()
         # Each program runs in both memory modes.
         add_test(NAME ${test_name}

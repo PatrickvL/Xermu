@@ -476,7 +476,7 @@ bool Executor::init(MmioMap* mmio) {
     tlb.flush();
 
     // Initialize guest FPU state to clean defaults.
-    static constexpr uint16_t FPU_CW_INIT  = 0x037F; // all exceptions masked, double precision, round-nearest
+    static constexpr uint16_t FPU_CW_INIT  = 0x037F; // the FNINIT value: all exceptions masked, 64-bit (extended) precision, round-nearest
     static constexpr uint32_t SSE_MXCSR_INIT = 0x1F80; // all exceptions masked, round-nearest
     memcpy(ctx.guest_fpu + 0, &FPU_CW_INIT, 2);
     memcpy(ctx.guest_fpu + 24, &SSE_MXCSR_INIT, 4);

@@ -1,6 +1,7 @@
 // test_cycle_cost: cycle time's Pentium III costs (src/cpu/cycle_cost.hpp):
-// rows of Intel's Table C-1, the taken-branch cycle, and a trace's busiest
-// unit (FMUL one every two cycles, FDIV not pipelined) against its slots.
+// rows of Intel's Table C-1 and Agner Fog's tables, the taken-branch cycle,
+// and a trace's busiest unit (FMUL one every two cycles, FDIV not pipelined,
+// one taken branch per two cycles) against its slots.
 #include "cycle_cost.hpp"
 #include <cstdio>
 #include <initializer_list>
@@ -49,10 +50,23 @@ int main() {
     CHECK(slots({0xD1, 0xD0}) == 2, "RCL rm16/32,1: 2");
     CHECK(slots({0x0F, 0xBF, 0x03}) == 1, "MOVSX r16/32,m16: 1");
     CHECK(slots(fmul) == 1, "FMUL ST(i): 1 (the unit time is the trace's)");
+    CHECK(slots({0x58}) == 2, "POP r16/32: 2");
+    CHECK(slots({0x0F, 0x49, 0xC3}) == 2, "CMOVNS r,r: 2, as every CMOVcc r,r (Agner)");
+    CHECK(slots({0x11, 0x03}) == 6, "ADC m,r: 6 (Agner)");
+    CHECK(slots({0xFB}) == 17, "STI: 17 (Agner)");
+    CHECK(slots({0x9C}) == 16, "PUSHFD: 16 (Agner)");
+    CHECK(slots({0xC1, 0xD0, 0x05}) == 8, "RCL r,imm8: 8 (Agner, r8 form)");
+    CHECK(slots({0x0F, 0xA3, 0x03}) == 8, "BT m,r: 8 (Agner)");
+    CHECK(slots({0xDF, 0x33}) == 169, "FBSTP m80: 169 (Agner)");
+    CHECK(slots({0xCD, 0x2D}) == 90, "INT imm8: 30 cycles, a gate transfer (estimate)");
+    CHECK(slots({0x0F, 0x10, 0x03}) == 12, "MOVUPS xmm,m128: 4 cycles (Agner)");
+    CHECK(slots({0x0F, 0x11, 0x03}) == 12, "MOVUPS m128,xmm: 4 cycles (Agner)");
+    CHECK(slots({0xF3, 0xAE}) == 36, "REP SCASB: the 12-cycle start (elements in the helper)");
     std::printf("Taken branches (p.1-6):\n");
     CHECK(slots({0x75, 0xFB}) == 4, "JNZ backward: 1 µop + 1 cycle");
     CHECK(slots({0x75, 0x05}) == 1, "JNZ forward: 1 µop");
     CHECK(slots({0xC3}) == 7, "RET near: 4 µops + 1 cycle");
+    CHECK(slots({0xE2, 0xFE}) == 14, "LOOP backward: 11 µops (Agner) + 1 cycle");
     std::printf("Traces:\n");
     CHECK(trace_cycles({add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr}) == 3,
           "8 ALU ops: 8 slots = 3 cycles");
@@ -65,6 +79,13 @@ int main() {
     CHECK(trace_cycles({fmul, fmul}) == 4, "2 FMUL: 4 cycles");
     CHECK(trace_cycles({fdiv, add_rr, add_rr, add_rr}) == 32, "FDIV + 3 ALU ops: the divider, 32 cycles");
     CHECK(trace_cycles({fdiv, fmul}) == 32, "FDIV + FMUL: different units, 32 cycles");
+    CHECK(trace_cycles({{0xD9, 0xFA}}) == 58, "FSQRT: 58 cycles at 53-bit precision (estimate)");
+    CHECK(trace_cycles({{0xF6, 0xF3}}) == 12, "DIV r8: 12 cycles (Agner)");
+    CHECK(trace_cycles({{0x66, 0xF7, 0xF3}}) == 21, "DIV r16: 21 cycles (Agner)");
+    CHECK(trace_cycles({{0xF7, 0xF3}, add_rr}) == 37, "DIV r32 + ALU op: 37 cycles (Agner)");
+    CHECK(trace_cycles({{0x75, 0xFE}}) == 2, "JNZ to itself: 2 cycles per iteration");
+    const std::vector<uint8_t> jmp = {0xEB, 0x00};             // jmp short (followed)
+    CHECK(trace_cycles({jmp, jmp, jmp}) == 6, "3 taken JMPs: one per 2 cycles, 6 (slots 4)");
     std::printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
 }

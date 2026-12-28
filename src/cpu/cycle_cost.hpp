@@ -19,8 +19,13 @@
 //              the microcode sequencer, count not given).
 //   Table C-2  "MMX Technology Instruction to Decoder Specification".
 //   Table D-1  "Streaming SIMD Extensions Throughput and Latency".
+// Figures marked [Agner] come from Agner Fog, "Instruction tables", section
+// "Intel Pentium II and Pentium III" (µops per port, latency, reciprocal
+// throughput, measured on those processors), and from his
+// "microarchitecture" manual, chapter 6; they fill the rows 245127-001 calls
+// "complex" and correct a few where the two disagree (noted per row).
 // Intel publishes no cycles per instruction, so how these figures combine
-// is our model, and every figure not in 245127-001 is marked [estimate]
+// is our model, and every figure in neither source is marked [estimate]
 // (our own estimate, not measured on an Xbox; no hardware validation yet).
 //
 // Model: a throughput sum.  An instruction costs its µops (Table C-1/C-2)
@@ -28,8 +33,9 @@
 // branch (p.1-6).  A trace (TraceCycles) costs its slots in whole cycles,
 // rounded up, or, if more, the busy cycles of its busiest x87 or integer
 // unit that is not fully pipelined (Table 1-1: FMUL one every two cycles,
-// FDIV not pipelined; integer divide [estimate]): the out-of-order core
-// (p.1-3, "The Out-of-order Core") runs other µops meanwhile.  An SSE
+// FDIV not pipelined; integer divide [Agner]) or of its taken branches (at
+// most one every two cycles, [Agner]): the out-of-order core (p.1-3, "The
+// Out-of-order Core") runs other µops meanwhile.  An SSE
 // instruction, which Table D-1 gives no µop count for, costs its unit's
 // busy cycles (the throughput column) itself.  The trace builder charges
 // the cycles of the instructions an exit ran.  Not modelled:
@@ -50,10 +56,14 @@ inline constexpr uint32_t SLOTS_PER_CYCLE = 3;   // [245127] p.1-4
 
 // REP string instructions charge their start in p6_slots and each element
 // in the string helpers (jit_helpers.cpp), in whole cycles.  Table C-1 lists
-// every REP form as "complex": [estimate].
-inline constexpr uint32_t REP_MOVS_STOS = 1;  // per element, [estimate] (fast strings)
-inline constexpr uint32_t REP_LODS      = 2;  // [estimate]
-inline constexpr uint32_t REP_CMPS_SCAS = 3;  // [estimate]
+// every REP form as "complex".
+inline constexpr uint32_t REP_START     = 12; // [Agner] SCAS/CMPS 12 (LODS 10; MOVS/STOS not given)
+inline constexpr uint32_t REP_MOVS_STOS = 1;  // per element, [estimate] (fast strings; [Agner]
+                                              // "ca. 6n" / "ca. 5n", faster under conditions he
+                                              // does not quantify: needs a hardware measurement)
+inline constexpr uint32_t REP_LODS      = 6;  // [Agner] REP LODS 10+6n
+inline constexpr uint32_t REP_SCAS      = 7;  // [Agner] REP(N)E SCAS 12+7n
+inline constexpr uint32_t REP_CMPS      = 9;  // [Agner] REP(N)E CMPS 12+9n
 
 // One row of Table C-1 or C-2.  key: the explicit operands in order, 1 the
 // constant 1 of a shift or rotate, r register (general, MMX, x87 stack), s segment register, c control or
@@ -70,10 +80,10 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_AAD, "", 3},                                     // C-1
     {ZYDIS_MNEMONIC_AAM, "", 4},                                     // C-1
     {ZYDIS_MNEMONIC_AAS, "", 1},                                     // C-1
-    {ZYDIS_MNEMONIC_ADC, "Bi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_ADC, "Br", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_ADC, "mi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_ADC, "mr", 4},                                   // C-1
+    {ZYDIS_MNEMONIC_ADC, "Bi", 6},                                   // C-1 4; [Agner] ADC m,r/i 6 (3 ALU + load + store address + store data)
+    {ZYDIS_MNEMONIC_ADC, "Br", 6},                                   // C-1 4; [Agner] ADC m,r/i 6
+    {ZYDIS_MNEMONIC_ADC, "mi", 6},                                   // C-1 4; [Agner] ADC m,r/i 6
+    {ZYDIS_MNEMONIC_ADC, "mr", 6},                                   // C-1 4; [Agner] ADC m,r/i 6
     {ZYDIS_MNEMONIC_ADC, "rB", 3},                                   // C-1
     {ZYDIS_MNEMONIC_ADC, "ri", 2},                                   // C-1
     {ZYDIS_MNEMONIC_ADC, "rm", 3},                                   // C-1
@@ -103,19 +113,19 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_BSR, "rr", 2},                                   // C-1
     {ZYDIS_MNEMONIC_BSWAP, "r", 2},                                  // C-1
     {ZYDIS_MNEMONIC_BT, "mi", 2},                                    // C-1
-    {ZYDIS_MNEMONIC_BT, "mr", 0},                                    // C-1
+    {ZYDIS_MNEMONIC_BT, "mr", 8},                                    // C-1 complex; [Agner] BT m,r 8
     {ZYDIS_MNEMONIC_BT, "ri", 1},                                    // C-1
     {ZYDIS_MNEMONIC_BT, "rr", 1},                                    // C-1
     {ZYDIS_MNEMONIC_BTC, "mi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_BTC, "mr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_BTC, "mr", 10},                                  // C-1 complex; [Agner] BTC m,r 10
     {ZYDIS_MNEMONIC_BTC, "ri", 1},                                   // C-1
     {ZYDIS_MNEMONIC_BTC, "rr", 1},                                   // C-1
     {ZYDIS_MNEMONIC_BTR, "mi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_BTR, "mr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_BTR, "mr", 10},                                  // C-1 complex; [Agner] BTR m,r 10
     {ZYDIS_MNEMONIC_BTR, "ri", 1},                                   // C-1
     {ZYDIS_MNEMONIC_BTR, "rr", 1},                                   // C-1
     {ZYDIS_MNEMONIC_BTS, "mi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_BTS, "mr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_BTS, "mr", 10},                                  // C-1 complex; [Agner] BTS m,r 10
     {ZYDIS_MNEMONIC_BTS, "ri", 1},                                   // C-1
     {ZYDIS_MNEMONIC_BTS, "rr", 1},                                   // C-1
     {ZYDIS_MNEMONIC_CALL, "W", 0},                                   // C-1
@@ -127,7 +137,7 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_CDQ, "", 1},                                     // C-1
     {ZYDIS_MNEMONIC_CLC, "", 1},                                     // C-1
     {ZYDIS_MNEMONIC_CLD, "", 4},                                     // C-1
-    {ZYDIS_MNEMONIC_CLI, "", 0},                                     // C-1
+    {ZYDIS_MNEMONIC_CLI, "", 9},                                     // C-1 complex; [Agner] 9
     {ZYDIS_MNEMONIC_CLTS, "", 0},                                    // C-1
     {ZYDIS_MNEMONIC_CMC, "", 1},                                     // C-1
     {ZYDIS_MNEMONIC_CMOVB, "rm", 3},                                 // C-1
@@ -151,7 +161,7 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_CMOVNP, "rm", 3},                                // C-1
     {ZYDIS_MNEMONIC_CMOVNP, "rr", 2},                                // C-1
     {ZYDIS_MNEMONIC_CMOVNS, "rm", 3},                                // C-1
-    {ZYDIS_MNEMONIC_CMOVNS, "rr", 3},                                // C-1
+    {ZYDIS_MNEMONIC_CMOVNS, "rr", 2},                                // C-1 prints 3, every other CMOVcc r,r 2; [Agner] CMOVcc r,r 2
     {ZYDIS_MNEMONIC_CMOVNZ, "rm", 3},                                // C-1
     {ZYDIS_MNEMONIC_CMOVNZ, "rr", 2},                                // C-1
     {ZYDIS_MNEMONIC_CMOVO, "rm", 3},                                 // C-1, count missing in the PDF copy: as the AND/OR (CMOVcc) rows
@@ -189,15 +199,15 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_DIV, "m", 4},                                    // C-1
     {ZYDIS_MNEMONIC_DIV, "r", 4},                                    // C-1
     {ZYDIS_MNEMONIC_EMMS, "", 0},                                    // C-2
-    {ZYDIS_MNEMONIC_ENTER, "", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_ENTER, "", 14},                                  // C-1 complex; [Agner] ENTER i,0 14
     {ZYDIS_MNEMONIC_F2XM1, "", 0},                                   // C-1
     {ZYDIS_MNEMONIC_FABS, "", 1},                                    // C-1
     {ZYDIS_MNEMONIC_FADD, "D", 2},                                   // C-1
     {ZYDIS_MNEMONIC_FADD, "Q", 2},                                   // C-1
     {ZYDIS_MNEMONIC_FADD, "rr", 1},                                  // C-1
     {ZYDIS_MNEMONIC_FADDP, "rr", 1},                                 // C-1
-    {ZYDIS_MNEMONIC_FBLD, "T", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_FBSTP, "T", 0},                                  // C-1
+    {ZYDIS_MNEMONIC_FBLD, "T", 40},                                  // C-1 complex; [Agner] 40
+    {ZYDIS_MNEMONIC_FBSTP, "T", 169},                                // C-1 complex; [Agner] 169
     {ZYDIS_MNEMONIC_FCHS, "", 3},                                    // C-1
     {ZYDIS_MNEMONIC_FCMOVB, "r", 2},                                 // C-1
     {ZYDIS_MNEMONIC_FCMOVBE, "r", 2},                                // C-1
@@ -333,7 +343,7 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_INSB, "", 0},                                    // C-1
     {ZYDIS_MNEMONIC_INSD, "", 0},                                    // C-1
     {ZYDIS_MNEMONIC_INSW, "", 0},                                    // C-1
-    {ZYDIS_MNEMONIC_INT, "", 3},                                     // C-1
+    {ZYDIS_MNEMONIC_INT, "", 0},                                     // C-1 "INTN" 3, the decoder's part only: estimate_cycles
     {ZYDIS_MNEMONIC_INT1, "", 0},                                    // C-1
     {ZYDIS_MNEMONIC_INT3, "", 0},                                    // C-1
     {ZYDIS_MNEMONIC_INTO, "", 0},                                    // C-1
@@ -378,9 +388,9 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_LLDT, "r", 0},                                   // C-1
     {ZYDIS_MNEMONIC_LMSW, "W", 0},                                   // C-1
     {ZYDIS_MNEMONIC_LMSW, "r", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_LOOP, "j", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_LOOPE, "j", 4},                                  // C-1
-    {ZYDIS_MNEMONIC_LOOPNE, "j", 4},                                 // C-1
+    {ZYDIS_MNEMONIC_LOOP, "j", 11},                                  // C-1 4; [Agner] 11
+    {ZYDIS_MNEMONIC_LOOPE, "j", 11},                                 // C-1 4; [Agner] LOOP(N)E 11
+    {ZYDIS_MNEMONIC_LOOPNE, "j", 11},                                // C-1 4; [Agner] LOOP(N)E 11
     {ZYDIS_MNEMONIC_LSL, "W", 0},                                    // C-1
     {ZYDIS_MNEMONIC_LSL, "r", 0},                                    // C-1
     {ZYDIS_MNEMONIC_LSS, "rW", 0},                                   // C-1
@@ -482,11 +492,11 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_PMULLW, "rQ", 2},                                // C-2
     {ZYDIS_MNEMONIC_PMULLW, "rr", 1},                                // C-2
     {ZYDIS_MNEMONIC_POP, "m", 0},                                    // C-1
-    {ZYDIS_MNEMONIC_POP, "r", 3},                                    // C-1
+    {ZYDIS_MNEMONIC_POP, "r", 2},                                    // C-1 POP r16/32 2 (POP eSP 3, rare: not told apart); [Agner] 2
     {ZYDIS_MNEMONIC_POP, "s", 0},                                    // C-1
     {ZYDIS_MNEMONIC_POPAD, "", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_POPF, "", 0},                                    // C-1
-    {ZYDIS_MNEMONIC_POPFD, "", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_POPF, "", 17},                                   // C-1 complex; [Agner] POPF(D) 17
+    {ZYDIS_MNEMONIC_POPFD, "", 17},                                  // C-1 complex; [Agner] POPF(D) 17
     {ZYDIS_MNEMONIC_POR, "rQ", 2},                                   // C-2
     {ZYDIS_MNEMONIC_POR, "rr", 1},                                   // C-2
     {ZYDIS_MNEMONIC_PSLLD, "rQ", 2},                                 // C-2
@@ -544,28 +554,28 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_PUSH, "r", 3},                                   // C-1
     {ZYDIS_MNEMONIC_PUSH, "s", 4},                                   // C-1
     {ZYDIS_MNEMONIC_PUSHAD, "", 0},                                  // C-1
-    {ZYDIS_MNEMONIC_PUSHF, "", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_PUSHFD, "", 0},                                  // C-1
+    {ZYDIS_MNEMONIC_PUSHF, "", 16},                                  // C-1 complex; [Agner] PUSHF(D) 16
+    {ZYDIS_MNEMONIC_PUSHFD, "", 16},                                 // C-1 complex; [Agner] PUSHF(D) 16
     {ZYDIS_MNEMONIC_PXOR, "rQ", 2},                                  // C-2
     {ZYDIS_MNEMONIC_PXOR, "rr", 1},                                  // C-2
     {ZYDIS_MNEMONIC_RCL, "B1", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "Bi", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "Br", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCL, "Bi", 10},                                  // C-1 complex; [Agner] RCL m8,i/CL 10
+    {ZYDIS_MNEMONIC_RCL, "Br", 10},                                  // C-1 complex; [Agner] RCL m8,i/CL 10
     {ZYDIS_MNEMONIC_RCL, "m1", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "mi", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "mr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCL, "mi", 9},                                   // C-1 complex; [Agner] RCL m16/32,i/CL 9
+    {ZYDIS_MNEMONIC_RCL, "mr", 9},                                   // C-1 complex; [Agner] RCL m16/32,i/CL 9
     {ZYDIS_MNEMONIC_RCL, "r1", 2},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "ri", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCL, "rr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCL, "ri", 8},                                   // C-1 complex; [Agner] RCL r8,i/CL 8, r16/32 6: the larger
+    {ZYDIS_MNEMONIC_RCL, "rr", 8},                                   // C-1 complex; [Agner] RCL r8,i/CL 8, r16/32 6: the larger
     {ZYDIS_MNEMONIC_RCR, "B1", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "Bi", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "Br", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCR, "Bi", 10},                                  // C-1 complex; [Agner] RCR m8,i/CL 10
+    {ZYDIS_MNEMONIC_RCR, "Br", 10},                                  // C-1 complex; [Agner] RCR m8,i/CL 10
     {ZYDIS_MNEMONIC_RCR, "m1", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "mi", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "mr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCR, "mi", 9},                                   // C-1 complex; [Agner] RCR m16/32,i/CL 9
+    {ZYDIS_MNEMONIC_RCR, "mr", 9},                                   // C-1 complex; [Agner] RCR m16/32,i/CL 9
     {ZYDIS_MNEMONIC_RCR, "r1", 2},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "ri", 0},                                   // C-1
-    {ZYDIS_MNEMONIC_RCR, "rr", 0},                                   // C-1
+    {ZYDIS_MNEMONIC_RCR, "ri", 8},                                   // C-1 complex; [Agner] RCR r8,i/CL 8, r16/32 6: the larger
+    {ZYDIS_MNEMONIC_RCR, "rr", 8},                                   // C-1 complex; [Agner] RCR r8,i/CL 8, r16/32 6: the larger
     {ZYDIS_MNEMONIC_RDMSR, "", 0},                                   // C-1
     {ZYDIS_MNEMONIC_RDPMC, "", 0},                                   // C-1
     {ZYDIS_MNEMONIC_RDTSC, "", 0},                                   // C-1
@@ -600,10 +610,10 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_SAR, "r1", 1},                                   // C-1
     {ZYDIS_MNEMONIC_SAR, "ri", 1},                                   // C-1
     {ZYDIS_MNEMONIC_SAR, "rr", 1},                                   // C-1
-    {ZYDIS_MNEMONIC_SBB, "Bi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_SBB, "Br", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_SBB, "mi", 4},                                   // C-1
-    {ZYDIS_MNEMONIC_SBB, "mr", 4},                                   // C-1
+    {ZYDIS_MNEMONIC_SBB, "Bi", 6},                                   // C-1 4; [Agner] SBB m,r/i 6
+    {ZYDIS_MNEMONIC_SBB, "Br", 6},                                   // C-1 4; [Agner] SBB m,r/i 6
+    {ZYDIS_MNEMONIC_SBB, "mi", 6},                                   // C-1 4; [Agner] SBB m,r/i 6
+    {ZYDIS_MNEMONIC_SBB, "mr", 6},                                   // C-1 4; [Agner] SBB m,r/i 6
     {ZYDIS_MNEMONIC_SBB, "rB", 3},                                   // C-1
     {ZYDIS_MNEMONIC_SBB, "ri", 2},                                   // C-1
     {ZYDIS_MNEMONIC_SBB, "rm", 3},                                   // C-1
@@ -677,7 +687,7 @@ inline constexpr Form FORMS[] = {
     {ZYDIS_MNEMONIC_SMSW, "r", 4},                                   // C-1
     {ZYDIS_MNEMONIC_STC, "", 1},                                     // C-1
     {ZYDIS_MNEMONIC_STD, "", 4},                                     // C-1
-    {ZYDIS_MNEMONIC_STI, "", 0},                                     // C-1
+    {ZYDIS_MNEMONIC_STI, "", 17},                                    // C-1 complex; [Agner] 17
     {ZYDIS_MNEMONIC_STOSB, "", 3},                                   // C-1
     {ZYDIS_MNEMONIC_STOSD, "", 3},                                   // C-1
     {ZYDIS_MNEMONIC_STOSW, "", 3},                                   // C-1
@@ -724,28 +734,57 @@ inline constexpr Form FORMS[] = {
 // pipelined unit is busy with one instruction (the reciprocal of the
 // throughput), when that exceeds its µop slots; 0 = none.
 // Units whose busy time a trace sums (TraceCycles): the x87 multiplier and
-// divider and the integer divider.  Their instructions cost their µops in
-// slots, and the trace at least the busy cycles of its busiest unit, so the
-// out-of-order core overlaps other µops with them.
-enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_COUNT };
+// divider, the integer divider, and taken branches.  Their instructions cost
+// their µops in slots, and the trace at least the busy cycles of its busiest
+// unit, so the out-of-order core overlaps other µops with them.
+enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_BRANCH, UNIT_COUNT };
 struct UnitBusy { Unit unit; uint32_t cycles; };
-inline UnitBusy trace_unit_busy(ZydisMnemonic mn) {
-    switch (mn) {
-    // Table 1-1, FDIV: double precision 32 cycles, not pipelined.  The
-    // precision control (single 18, extended 38) is not modelled: [estimate]
-    // that titles run with double precision.
+
+// The x87 divider's time depends on the precision control (FCW.PC), which
+// the trace builder does not see (a trace may run under several control
+// words).  Charged: 53-bit (double) precision, the control word the HLE
+// kernel starts threads with (0x027F).
+// FDIV: Table 1-1, double precision 32 cycles, not pipelined (single 18,
+// extended 38; [Agner] the same latencies, reciprocal throughput one less).
+inline constexpr uint32_t FDIV_CYCLES = 32;
+// FSQRT: not in 245127-001.  [Agner] 69 at 64-bit precision, "faster for
+// lower precision"; SQRTSS (24-bit) takes 29 (Table D-1).  [estimate] 53-bit
+// by linear interpolation in the precision bits: 29 + 40 * 29 / 40 = 58.
+inline constexpr uint32_t FSQRT_CYCLES = 58;
+// Integer divide: [Agner] reciprocal throughput 12 / 21 / 37 for 8 / 16 /
+// 32-bit operands (register or memory); not pipelined.
+inline constexpr uint32_t DIV8_CYCLES = 12, DIV16_CYCLES = 21, DIV32_CYCLES = 37;
+// Taken branch: [Agner] JMP, Jcc taken, CALL, RET reciprocal throughput 2
+// (one taken branch per two cycles at most; "tight loops ... minimum two
+// clock cycles per iteration").
+inline constexpr uint32_t TAKEN_BRANCH_CYCLES = 2;
+
+// Branches counted taken: unconditional transfers, and conditional ones
+// when backward (loop branches, statically predicted taken, [245127]
+// p.1-6); forward conditional branches count as not taken.
+inline bool counted_taken(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    switch (insn.mnemonic) {
+    case ZYDIS_MNEMONIC_JMP: case ZYDIS_MNEMONIC_CALL: case ZYDIS_MNEMONIC_RET: return true;
+    default:
+        return insn.meta.category == ZYDIS_CATEGORY_COND_BR && insn.operand_count_visible > 0 &&
+               ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ops[0].imm.is_relative && ops[0].imm.value.s < 0;
+    }
+}
+
+inline UnitBusy trace_unit_busy(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    if (counted_taken(insn, ops)) return {UNIT_BRANCH, TAKEN_BRANCH_CYCLES};
+    switch (insn.mnemonic) {
     case ZYDIS_MNEMONIC_FDIV:  case ZYDIS_MNEMONIC_FDIVP:  case ZYDIS_MNEMONIC_FIDIV:
     case ZYDIS_MNEMONIC_FDIVR: case ZYDIS_MNEMONIC_FDIVRP: case ZYDIS_MNEMONIC_FIDIVR:
-        return {UNIT_FP_DIV, 32};
+        return {UNIT_FP_DIV, FDIV_CYCLES};
     // Table 1-1, FMUL: one every two cycles (footnote 1: pipelined once
     // every two clock cycles).
     case ZYDIS_MNEMONIC_FMUL: case ZYDIS_MNEMONIC_FMULP: case ZYDIS_MNEMONIC_FIMUL:
         return {UNIT_FP_MUL, 2};
-    // FSQRT runs on the divider; its time is not in 245127-001: [estimate].
-    case ZYDIS_MNEMONIC_FSQRT: return {UNIT_FP_DIV, 38};
-    // Integer divide: Table C-1 gives 3-4 µops, its latency is not in
-    // 245127-001; not pipelined: [estimate] 39 cycles (32-bit operand).
-    case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV: return {UNIT_INT_DIV, 39};
+    case ZYDIS_MNEMONIC_FSQRT: return {UNIT_FP_DIV, FSQRT_CYCLES};
+    case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV:
+        return {UNIT_INT_DIV, insn.operand_width == 8 ? DIV8_CYCLES
+                            : insn.operand_width == 16 ? DIV16_CYCLES : DIV32_CYCLES};
     default: return {UNIT_NONE, 0};
     }
 }
@@ -793,10 +832,15 @@ inline uint32_t unit_busy_cycles(ZydisMnemonic mn) {
     }
 }
 
-// Table D-1, MOVAPS / MOVUPS: throughput per form (load, register, store).
+// MOVAPS / MOVUPS: throughput per form (load, register, store).  MOVAPS:
+// Table D-1.  MOVUPS memory forms: [Agner] reciprocal throughput 4 for both
+// (load: 4 µops on the one load port; store: 4 each on the store-address
+// and store-data ports, plus 1); Table D-1's 2 / 3 are less than those
+// single ports allow.
+inline constexpr uint32_t MOVUPS_MEM_CYCLES = 4;
 inline uint32_t sse_move_cycles(ZydisMnemonic mn, bool load, bool store) {
     if (mn == ZYDIS_MNEMONIC_MOVAPS) return load || store ? 2 : 1;
-    if (mn == ZYDIS_MNEMONIC_MOVUPS) return store ? 3 : load ? 2 : 1;  // register form [estimate] as MOVAPS
+    if (mn == ZYDIS_MNEMONIC_MOVUPS) return load || store ? MOVUPS_MEM_CYCLES : 1;  // register form as MOVAPS
     return 0;
 }
 
@@ -815,16 +859,12 @@ inline uint32_t estimate_cycles(ZydisMnemonic mn) {
     case ZYDIS_MNEMONIC_LLDT:   case ZYDIS_MNEMONIC_LTR:
     case ZYDIS_MNEMONIC_MOV:    return 20;   // MOV to/from CR and DR
     case ZYDIS_MNEMONIC_IRETD:  return 30;
-    case ZYDIS_MNEMONIC_INT1:   case ZYDIS_MNEMONIC_INT3:
-    case ZYDIS_MNEMONIC_INTO:   return 30;
-    case ZYDIS_MNEMONIC_CLI:    case ZYDIS_MNEMONIC_STI:  return 3;
+    case ZYDIS_MNEMONIC_INT:    case ZYDIS_MNEMONIC_INT1:   // a gate transfer through the IDT, as IRETD
+    case ZYDIS_MNEMONIC_INT3:   case ZYDIS_MNEMONIC_INTO:   return 30;
     case ZYDIS_MNEMONIC_HLT:    return 1;
     case ZYDIS_MNEMONIC_IN:     case ZYDIS_MNEMONIC_OUT:  return 1;   // the bus time is charged as I/O cost
-    case ZYDIS_MNEMONIC_PUSHFD: case ZYDIS_MNEMONIC_PUSHF:  return 3;
-    case ZYDIS_MNEMONIC_POPFD:  case ZYDIS_MNEMONIC_POPF:   return 8;
     case ZYDIS_MNEMONIC_PUSHAD: case ZYDIS_MNEMONIC_POPAD:
     case ZYDIS_MNEMONIC_PUSHA:  case ZYDIS_MNEMONIC_POPA:   return 8;
-    case ZYDIS_MNEMONIC_ENTER:  return 12;
     case ZYDIS_MNEMONIC_CALL:   return 2;    // indirect and far forms
     case ZYDIS_MNEMONIC_RET:    return 2;    // RET imm16
     case ZYDIS_MNEMONIC_JMP:    return 2;    // far forms
@@ -832,9 +872,6 @@ inline uint32_t estimate_cycles(ZydisMnemonic mn) {
     case ZYDIS_MNEMONIC_XCHG:   return 3;    // with memory (it also locks: LOCKED below)
     case ZYDIS_MNEMONIC_CMPXCHG:  case ZYDIS_MNEMONIC_XADD: return 4;
     case ZYDIS_MNEMONIC_CMPXCHG8B: return 6;
-    case ZYDIS_MNEMONIC_RCL:    case ZYDIS_MNEMONIC_RCR:  return 8;
-    case ZYDIS_MNEMONIC_BT:     case ZYDIS_MNEMONIC_BTC:
-    case ZYDIS_MNEMONIC_BTR:    case ZYDIS_MNEMONIC_BTS:  return 8;   // with a register bit offset into memory
     case ZYDIS_MNEMONIC_MOVSB:  case ZYDIS_MNEMONIC_MOVSW:  case ZYDIS_MNEMONIC_MOVSD: return 3;
     case ZYDIS_MNEMONIC_LODSB:  case ZYDIS_MNEMONIC_LODSW:  case ZYDIS_MNEMONIC_LODSD: return 2;
     case ZYDIS_MNEMONIC_CMPSB:  case ZYDIS_MNEMONIC_CMPSW:  case ZYDIS_MNEMONIC_CMPSD: return 4;
@@ -855,7 +892,6 @@ inline uint32_t estimate_cycles(ZydisMnemonic mn) {
     case ZYDIS_MNEMONIC_LDMXCSR: return 8;    // Table D-1: "microcode", no count
     case ZYDIS_MNEMONIC_STMXCSR: return 4;    // Table D-1: "microcode", no count
     case ZYDIS_MNEMONIC_EMMS:    return 6;    // Table C-2: "complex"
-    case ZYDIS_MNEMONIC_FBLD:   case ZYDIS_MNEMONIC_FBSTP:  return 3;
     case ZYDIS_MNEMONIC_FIADD:  case ZYDIS_MNEMONIC_FISUB:  case ZYDIS_MNEMONIC_FISUBR:
     case ZYDIS_MNEMONIC_FICOM:  case ZYDIS_MNEMONIC_FICOMP: case ZYDIS_MNEMONIC_FIMUL:
     case ZYDIS_MNEMONIC_FIDIV:  case ZYDIS_MNEMONIC_FIDIVR: return 3;   // the unit time is added
@@ -938,7 +974,7 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
     }
     uint32_t slots;
     if (rep) {
-        slots = 12 * SLOTS_PER_CYCLE;   // the REP start: [estimate]; elements in the helpers
+        slots = REP_START * SLOTS_PER_CYCLE;   // elements in the helpers
     } else if (const uint32_t c = sse_move_cycles(mn, load, store)) {
         slots = c * SLOTS_PER_CYCLE;
     } else {
@@ -951,19 +987,7 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
     if (load && store && ((insn.attributes & ZYDIS_ATTRIB_HAS_LOCK) || mn == ZYDIS_MNEMONIC_XCHG))
         slots += LOCKED * SLOTS_PER_CYCLE;
     // [245127] p.1-6: a taken branch, predicted, loses one fetch cycle.
-    // Unconditional transfers are taken; conditional ones are counted taken
-    // when backward (loop branches, statically predicted taken), not taken
-    // when forward.
-    switch (mn) {
-    case ZYDIS_MNEMONIC_JMP: case ZYDIS_MNEMONIC_CALL: case ZYDIS_MNEMONIC_RET:
-        slots += SLOTS_PER_CYCLE;
-        break;
-    default:
-        if (insn.meta.category == ZYDIS_CATEGORY_COND_BR && insn.operand_count_visible > 0 &&
-            ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ops[0].imm.is_relative && ops[0].imm.value.s < 0)
-            slots += SLOTS_PER_CYCLE;
-        break;
-    }
+    if (counted_taken(insn, ops)) slots += SLOTS_PER_CYCLE;
     return slots;
 }
 
@@ -977,7 +1001,7 @@ struct TraceCycles {
     uint32_t busy_max = 0;
     uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
         slots += p6_slots(insn, ops);
-        const UnitBusy u = trace_unit_busy(insn.mnemonic);
+        const UnitBusy u = trace_unit_busy(insn, ops);
         if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
         return cycles();
     }
