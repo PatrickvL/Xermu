@@ -23,9 +23,10 @@ void check(bool ok, const char* what) {
     if (!ok) ++g_failures;
 }
 
-std::unique_ptr<Executor> make() {
+std::unique_ptr<Executor> make(bool cycle_time = false) {
     auto e = make_test_executor();
     e->set_machine_options(true);
+    e->cycle_time_default = cycle_time;
     e->hle_handler = hle_noop;
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     e->ctx.gp[GP_ESP] = 0x8000;
@@ -83,6 +84,36 @@ int main() {
         const RunExit why = e->run(0x1000, 4096);
         check(why == RunExit::yielded, "polling loop: yields within 4096 steps");
         e->destroy();
+    }
+    {
+        // The polling loop entered from another trace, twice:
+        //     cmp esp, 0 ; jne l ; hlt ; (nops) ; l: (the polling loop)
+        // At the second entry the first trace's exit is linked to the loop,
+        // or not without trace linking: the guest yields at the same point
+        // of its time (device ticks and the cycles since) either way.  (Under
+        // the step model a linked exit counts no step: no such guest time.)
+        const uint8_t code[] = { 0x83, 0xFC, 0x00, 0x75, 0x0B, 0xF4, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
+                                 0x90, 0x90, 0x90, 0xA1, 0x00, 0x30, 0x00, 0x00, 0x85, 0xC0, 0x74, 0xF7, 0xF4 };
+        uint64_t at[2][2] = {};
+        bool yielded = true, cycle_time = true;
+        for (int linked = 0; linked < 2; ++linked) {
+            auto e = make(true);
+            e->link_traces = linked != 0;
+            static uint64_t ticks;
+            ticks = 0;
+            e->tick_fn = [](void*) { ++ticks; };
+            e->tick_period = 1024;
+            e->load_guest(0x1000, code, sizeof code);
+            cycle_time = e->ctx.cycle_time;
+            for (int entry = 0; entry < 2; ++entry) {
+                yielded &= e->run(0x1000, 1'000'000) == RunExit::yielded;
+                at[linked][entry] = ticks * 1024 + e->tick_counter;
+            }
+            e->destroy();
+        }
+        check(yielded, "polling loop entered twice: yields each time");
+        check(!cycle_time || (at[0][0] == at[1][0] && at[0][1] == at[1][1]),
+              "polling loop entered twice: yields at the same guest time, linked or not");
     }
     {
         // mov ecx, 0x7FFFFFFF ; l: dec ecx ; jnz l ; hlt
@@ -167,8 +198,8 @@ int main() {
         // xor ebx,ebx ; l: add ebx, 3 ; cmp ebx, 100000 ; jb l ; hlt
         { "add 3; cmp; jb: first value past the limit", { 0x31, 0xDB, 0x83, 0xC3, 0x03, 0x81, 0xFB, 0xA0, 0x86, 0x01, 0x00, 0x72, 0xF5, 0xF4 },
           GP_EBX, 100002, 0x41, 0x00, true },
-        // mov eax, -1000 ; l: inc eax ; cmp eax, 10 ; jl l ; hlt
-        { "inc; cmp; jl: signed", { 0xB8, 0x18, 0xFC, 0xFF, 0xFF, 0x40, 0x83, 0xF8, 0x0A, 0x7C, 0xFA, 0xF4 },
+        // mov eax, -100000 ; l: inc eax ; cmp eax, 10 ; jl l ; hlt
+        { "inc; cmp; jl: signed", { 0xB8, 0x60, 0x79, 0xFE, 0xFF, 0x40, 0x83, 0xF8, 0x0A, 0x7C, 0xFA, 0xF4 },
           GP_EAX, 10, 0x40, 0x40, true },
         // mov ecx, 100000 ; l: dec ecx ; cmp ecx, 5 ; jne l ; hlt
         { "dec; cmp; jne: stops at the compare value", { 0xB9, 0xA0, 0x86, 0x01, 0x00, 0x49, 0x83, 0xF9, 0x05, 0x75, 0xFA, 0xF4 },

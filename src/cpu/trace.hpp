@@ -50,6 +50,12 @@ struct Trace {
             if (!links[i].ic && links[i].target_eip == guest_eip) return true;
         return false;
     }
+    // Whether `slot` (GuestContext::exit_slot) is this trace's own back edge.
+    bool is_back_edge(const uint8_t* slot) const {
+        for (int i = 0; i < num_links; ++i)
+            if (!links[i].ic && links[i].target_eip == guest_eip && links[i].jmp_rel32 == slot) return true;
+        return false;
+    }
 
     // Block linking: up to 2 exit edges.
     static constexpr int MAX_LINKS = 2;

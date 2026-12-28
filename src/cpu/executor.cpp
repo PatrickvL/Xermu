@@ -1321,7 +1321,6 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // scan for CMP immediate and fast-forward the counter register.
     uint32_t spin_eip    = 0;
     uint32_t spin_count  = 0;
-    uint32_t spin_iters  = 0;   // loop iterations since the last evaluation
     uint32_t spin_regs[8] = {};  // registers one iteration before the threshold
     uint32_t stale_eip   = 0;   // tracks repeated spin triggers at same addr
     uint32_t stale_count = 0;
@@ -1337,7 +1336,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool     vif;
         uint64_t steps;
         uint32_t ticks;
-        uint32_t spin[5];   // the spin heuristics' state
+        uint32_t spin[4];   // the spin heuristics' state
     };
     struct PollWatch {
         uint32_t  eip = 0;          // the poll's IN, or a CLI / STI (0: no candidate)
@@ -1406,7 +1405,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         now.tick_epoch = ff_tick_epoch_;
         now.steps  = steps;
         now.ticks  = tick_counter;
-        const uint32_t spin_now[5] = { spin_eip, spin_count, spin_iters, stale_eip, stale_count };
+        const uint32_t spin_now[4] = { spin_eip, spin_count, stale_eip, stale_count };
         std::memcpy(now.spin, spin_now, sizeof now.spin);
         if (poll.eip) {
             const PollState& at = poll.at;
@@ -1517,6 +1516,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             prev_trace = nullptr;
             ++ff_epoch_;
         }
+        // Pending hardware IRQs: looked at before an exit request, which
+        // the check may make itself (an HLE handler ending the run at a
+        // device tick): the run then ends at this boundary, at the tick, not
+        // at the next one, wherever a missing link or cache entry ends the
+        // next dispatch.
+        bool has_irq = irq_check ? irq_check(irq_user) : (pending_irq != 0);
         // A plain load first: the locked exchange only when a request is
         // pending (this check runs on every dispatch).
         if (exit_requested_.load(std::memory_order_relaxed) &&
@@ -1540,7 +1545,6 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
             shadow = (slow & BOUNDARY_STI_SHADOW) != 0;
         }
-        bool has_irq = irq_check ? irq_check(irq_user) : (pending_irq != 0);
         bool step_one = shadow && has_irq && ctx.virtual_if;
         if (step_one && stats) stats->add(CpuStats::IRQ_SHADOW);
         if (has_irq && ctx.virtual_if && !step_one) {
@@ -1879,8 +1883,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // (registers before and after) is always one iteration: a polling
             // loop changes nothing in one iteration, but what it polls may
             // change over a thousand.  Loops of several traces run linked.
+            // Under an HLE handler loops run linked up to the device tick,
+            // where the heuristics sample them (below): only the sampled
+            // iteration runs alone.
             if (spin_fast_forward && t->links_to_self() &&
-                (!t->loop_computes() || (spin_eip == eip && spin_count == SPIN_THRESHOLD - 1)))
+                ((spin_eip == eip && spin_count == SPIN_THRESHOLD - 1) || (!hle_handler && !t->loop_computes())))
                 budget = 0;
         }
         ctx.link_budget = budget;
@@ -1986,9 +1993,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // These heuristics rewrite guest state and are tuned for the code
         // the machine runs; without spin_fast_forward every loop runs as
         // written.
+        // Under an HLE handler, whose yields and counter skips cost no guest
+        // time, the iteration judged is one sampled at a device tick (below),
+        // run alone: where else a dispatch ends depends on the links and
+        // cache entries in place, host state, not the guest's.  (Under a
+        // guest kernel the skips count the time of what they skip, so where
+        // they start changes nothing the guest sees.)
         if (!spin_fast_forward) {
             // no spin heuristics
-        } else if (ctx.eip == eip) {
+        } else if (hle_handler ? spin_eip == eip && spin_count == SPIN_THRESHOLD - 1 && t->is_back_edge(ctx.exit_slot)
+                               : ctx.eip == eip) {
             // Back at the start of a wait loop on RAM that was skipped up to
             // the device tick since, in the state the skip left, with that
             // tick all that changed: a proof that runs the skipped
@@ -2006,14 +2020,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     t->compute_streak = 0;
                     spin_eip   = eip;
                     spin_count = 0;
-                    spin_iters = 0;
                 }
             }
             if (reskipped) {
                 // (skipped again)
             } else if (spin_eip == eip) {
                 ++spin_count;
-                spin_iters += 1 + linked_iterations;
                 if (spin_count == SPIN_THRESHOLD - 1)
                     std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);
                 if (spin_count >= SPIN_THRESHOLD) {
@@ -2140,14 +2152,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // Only in HLE mode — BIOS loops are legitimate.
                     if (hle_handler) {
                         if (stale_eip == eip) {
-                            // In units of SPIN_THRESHOLD iterations (a linked
-                            // loop runs many per dispatch).
-                            stale_count += std::max<uint32_t>(1, spin_iters / SPIN_THRESHOLD);
-                            // A loop that only waits yields soon; one that
+                            // A loop that only waits yielded above; one that
                             // computes (in registers or memory: a delay loop
-                            // counting in a stack variable) only after ~1M
-                            // iterations, for fairness.
-                            if (stale_count >= (changed == 0 && !stores ? 64u : 65536u)) {
+                            // counting in a stack variable) after 4096
+                            // samples (device ticks, about 6 ms) in a row,
+                            // for fairness.
+                            if (++stale_count >= 4096) {
                                 static int stale_diag = 0;
                                 if (stale_diag < 3) {
                                     stale_diag++;
@@ -2162,22 +2172,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         }
                     }
                     spin_count = 0;
-                    spin_iters = 0;
                 }
             } else {
                 spin_eip = eip;
                 spin_count = 1;
-                spin_iters = 1 + linked_iterations;
             }
         } else {
             spin_count = 0;
-            spin_iters = 0;
         }
 
         // MMIO accesses of the trace (MmioMap costs).
         charge_io_steps();
 
         // Periodic device tick (e.g. PIT timer).
+        const uint32_t tick_epoch = ff_tick_epoch_;
         if (ctx.cycle_time) {
             if (tick_period) {
                 uint64_t tc = uint64_t(tick_counter) + cycles;
@@ -2193,6 +2201,23 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             fire_tick();
             ++ff_epoch_;
             ++ff_tick_epoch_;
+        }
+
+        // Under an HLE handler: a dispatch that crossed a device tick or ran
+        // out of its budget (points no host state moves) through a loop's
+        // back edge samples the loop: its next iteration runs alone and is
+        // judged above.  (A dispatch that starts a cycle short of the tick
+        // has no budget to run out of.)
+        if (spin_fast_forward && hle_handler && (ran_out || ff_tick_epoch_ != tick_epoch) && ctx.exit_slot &&
+            ctx.stop_reason == StopReason::none) {
+            // (The dispatch's own trace, or one it went on to; this runs at
+            // most once per device tick.)
+            const Trace* loop = t->guest_eip == ctx.eip ? t : tcache.lookup(ctx.eip);
+            if (loop && loop->is_back_edge(ctx.exit_slot)) {
+                spin_eip   = ctx.eip;
+                spin_count = SPIN_THRESHOLD - 1;
+                std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);
+            }
         }
 
         // Privileged instruction stop: decode and handle in the run loop.
