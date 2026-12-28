@@ -2208,7 +2208,26 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // HLE only: the ticks are free device time, which a guest kernel
             // (whose own timer interrupts preempt it) sees as time passing
             // faster than its code runs.
-            if (false) {}  // EXPERIMENT: cycle2 heuristic off
+            if (hle_handler) {
+                uint32_t& prev_eip2    = cycle_prev_eip_;
+                uint32_t& cycle2_count = cycle_count_;
+                if (ctx.eip == prev_eip2 && ctx.eip != eip) {
+                    if (++cycle2_count >= 100) {
+                        cycle2_count = 0;
+                        // Fire device ticks to advance time while CPU is stuck.
+                        // Use burst mode (no VBLANK) to avoid re-asserting IRQs
+                        // that the guest is actively trying to clear.
+                        ++ff_epoch_;
+                        if (TickFn burst = tick_fn_burst ? tick_fn_burst : tick_fn) {
+                            for (int t = 0; t < 100; ++t)
+                                burst(tick_user);
+                        }
+                    }
+                } else {
+                    cycle2_count = 0;
+                }
+                prev_eip2 = eip;
+            }
         }
 
         // MMIO accesses of the trace (MmioMap costs).
