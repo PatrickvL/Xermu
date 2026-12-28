@@ -161,7 +161,6 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
     exec.register_io(0x4D1, elcr_io_read, elcr_io_write, &hw->pic);
 
     exec.tick_fn       = hw_tick_callback;
-    exec.tick_fn_burst = hw_tick_burst_callback;
     exec.tick_user     = hw;
     exec.tick_period   = DEVICE_STEPS_PER_TICK;
 

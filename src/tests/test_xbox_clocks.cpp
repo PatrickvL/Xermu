@@ -109,8 +109,8 @@ void test_pm_timer_against_pit() {
 
 // Real-time pacing (XboxHardware::realtime, as the emulation thread sets
 // it): the tick callbacks hold the device clock to the wall clock, within a
-// few milliseconds at every point, through instruction ticks and burst ticks
-// alike.  Without a pacer the device clock runs as fast as the host ticks.
+// few milliseconds at every point.  Without a pacer the device clock runs
+// as fast as the host ticks.
 void test_realtime_pacing() {
     using clock = std::chrono::steady_clock;
     std::printf("Real-time pacing\n");
@@ -126,8 +126,7 @@ void test_realtime_pacing() {
     constexpr uint64_t kTicks = systems::xbox::DEVICE_TICKS_PER_SECOND / 5;   // 200 ms of device time
     double max_lead_ms = -1e9;
     for (uint64_t i = 0; i < kTicks; ++i) {
-        if (i % 2) systems::xbox::hw_tick_callback(m.hw.get());
-        else systems::xbox::hw_tick_burst_callback(m.hw.get());
+        systems::xbox::hw_tick_callback(m.hw.get());
         if (i % 256 == 0) {
             const double guest_ms = double(m.hw->device_time - t0) * 1e3 / systems::xbox::DEVICE_TICKS_PER_SECOND;
             const double wall_ms = std::chrono::duration<double, std::milli>(clock::now() - w0).count();

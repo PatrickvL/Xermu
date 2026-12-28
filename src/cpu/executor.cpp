@@ -1337,7 +1337,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool     vif;
         uint64_t steps;
         uint32_t ticks;
-        uint32_t spin[7];   // the spin heuristics' state
+        uint32_t spin[5];   // the spin heuristics' state
     };
     struct PollWatch {
         uint32_t  eip = 0;          // the poll's IN, or a CLI / STI (0: no candidate)
@@ -1406,8 +1406,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         now.tick_epoch = ff_tick_epoch_;
         now.steps  = steps;
         now.ticks  = tick_counter;
-        const uint32_t spin_now[7] = { spin_eip, spin_count, spin_iters, stale_eip, stale_count,
-                                       cycle_prev_eip_, cycle_count_ };
+        const uint32_t spin_now[5] = { spin_eip, spin_count, spin_iters, stale_eip, stale_count };
         std::memcpy(now.spin, spin_now, sizeof now.spin);
         if (poll.eip) {
             const PollState& at = poll.at;
@@ -2173,61 +2172,6 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         } else {
             spin_count = 0;
             spin_iters = 0;
-
-            // Slow-spin detection: track backward-edge targets across CALL
-            // boundaries.  Loops containing function calls reset spin_count
-            // on forward edges but the backward-edge target repeats.
-            // After enough repetitions, fire tick so interrupts can preempt.
-            // NOTE: Disabled for now — the high-frequency tick firing adds
-            // overhead to legitimate long init loops (PGRAPH channel setup).
-            // VBlank IRQs fire naturally through tick_period mechanism.
-            #if 0
-            if (ctx.eip < eip && hle_handler) {
-                static uint32_t slow_target = 0;
-                static uint32_t slow_count = 0;
-                if (ctx.eip == slow_target) {
-                    if (++slow_count >= 64) {
-                        // Fire ticks to let VBlank/timer IRQs preempt the spin
-                        if (tick_fn) {
-                            for (int t = 0; t < 100; ++t)
-                                fire_tick();
-                        }
-                        slow_count = 0;
-                    }
-                } else {
-                    slow_target = ctx.eip;
-                    slow_count = 1;
-                }
-            }
-            #endif
-
-            // Multi-trace cycle detection: catch 2-4 trace ping-pong loops
-            // that the single-trace detector misses (e.g. BST cycles in kernel).
-            // When detected, fire extra device ticks so timer IRQs can preempt
-            // the stuck code via the normal interrupt delivery mechanism.
-            // HLE only: the ticks are free device time, which a guest kernel
-            // (whose own timer interrupts preempt it) sees as time passing
-            // faster than its code runs.
-            if (hle_handler) {
-                uint32_t& prev_eip2    = cycle_prev_eip_;
-                uint32_t& cycle2_count = cycle_count_;
-                if (ctx.eip == prev_eip2 && ctx.eip != eip) {
-                    if (++cycle2_count >= 100) {
-                        cycle2_count = 0;
-                        // Fire device ticks to advance time while CPU is stuck.
-                        // Use burst mode (no VBLANK) to avoid re-asserting IRQs
-                        // that the guest is actively trying to clear.
-                        ++ff_epoch_;
-                        if (TickFn burst = tick_fn_burst ? tick_fn_burst : tick_fn) {
-                            for (int t = 0; t < 100; ++t)
-                                burst(tick_user);
-                        }
-                    }
-                } else {
-                    cycle2_count = 0;
-                }
-                prev_eip2 = eip;
-            }
         }
 
         // MMIO accesses of the trace (MmioMap costs).

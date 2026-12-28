@@ -215,7 +215,7 @@ struct Executor {
     // RAM mirror at 0x0C000000 in the fastmem window.
     bool           ram_aliases = false;
     // spin_fast_forward: the run loop's spin-loop heuristics (fast-forwarding
-    // delay and polling loops, yielding stale spins, burst ticks): a speed
+    // delay and polling loops, yielding stale spins): a speed
     // option, tuned for the code the machine runs.
     bool           spin_fast_forward = false;
     // halt_sentinels: halt on a jump outside RAM below 0xF0000000 under an
@@ -331,7 +331,6 @@ struct Executor {
     // Called every tick_period traces; tick_period=0 disables.
     using TickFn = void(*)(void*);
     TickFn   tick_fn        = nullptr;
-    TickFn   tick_fn_burst  = nullptr;  // burst mode: skip VBLANK (for spin-detect)
     void*    tick_user      = nullptr;
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
@@ -835,11 +834,6 @@ struct Executor {
     void log_executed_insn();
     void apply_insn_trace();
     InsnTrace insn_trace_ = InsnTrace::off;
-
-    // Multi-trace cycle detector state (run loop); per executor, and kept
-    // across run() calls.
-    uint32_t cycle_prev_eip_ = 0;
-    uint32_t cycle_count_    = 0;
 
     // Interpret the 16-bit real-mode boot stub (reset vector → far JMP to PM).
     // Sets ctx.eip to the 32-bit protected mode entry point.

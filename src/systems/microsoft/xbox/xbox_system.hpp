@@ -381,30 +381,6 @@ inline void hw_tick_callback(void* user) {
     hw->commit_device_events();
 }
 
-// Burst tick: same as hw_tick_callback but skips VBLANK (tick_timer).
-// Used by spin-detection to advance PIT/RTC time without re-asserting
-// NV2A interrupts that the guest is actively trying to acknowledge.
-inline void hw_tick_burst_callback(void* user) {
-    auto* hw = static_cast<XboxHardware*>(user);
-    // Time spent spinning is time on hardware: the device clock, the
-    // device events due by then, APU frames and kernel time advance as in
-    // hw_tick_callback.  Only VBLANKs are not re-asserted.
-    ++hw->device_time;
-    hw_pace(hw);
-    hw->commit_device_events();
-    hw->pit.advance_to(device_time_cycles(hw->device_time, PitState::PIT_HZ));
-    // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
-    hw->usb0.tick();
-    hw->usb1.tick();
-    hw->nvnet.tick();
-    apu_device_tick(hw->apu, hw->device_time);
-    hw->ac97.device_tick();
-    hw->ide.tick(hw->device_time);
-    hw->cmos.tick();
-    hw_tick_kernel_time(hw);
-    hw->commit_device_events();
-}
-
 // The IDE drives' bytes, for the frontend's activity overlay.
 inline void ide_activity(void*, AtaBus::Io what, uint32_t bytes) {
     switch (what) {

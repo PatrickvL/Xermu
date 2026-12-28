@@ -129,13 +129,8 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // idle CPU: it must not fast-forward to the next interrupt as an HLT
     // does (up to 1024 ticks, ~1.4 ms, each: they took more than half of
     // the device time of Kabuki Warriors, which switches threads often, and its
-    // movie ran at about 40 % speed).  And the ticks the executor adds for
-    // a spinning loop (its multi-trace cycle detector) are time like any
-    // other: they count toward the next vblank (the burst tick skips it;
-    // Kabuki Warriors, spinning for a vblank-driven flip counter, saw about a third
-    // of its vblanks).
+    // movie ran at about 40 % speed).
     sys.exec->hle_halt_fast_forward = false;
-    sys.exec->tick_fn_burst = nullptr;
 
     // Copy raw file into RAM at the load PA for load_xbe to parse.
     uint32_t load_pa = 0x1000;
