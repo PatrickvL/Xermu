@@ -391,7 +391,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             // =4 also dumps the vertex program (from its start slot to the
             // final flag) and the non-zero program constants.
             const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
-            const uint32_t* prog = pg + 0xA0000 / 4;
+            const uint32_t* prog = pg + GpuBufferLayout::VS_PROGRAM_OFFSET / 4;
             const float* cst = reinterpret_cast<const float*>(prog + 136 * 4);
             uint32_t start = std::min<uint32_t>(pg[NV097_SET_TRANSFORM_PROGRAM_START_SLOT], 135);
             for (uint32_t s = start; s < 136; ++s) {

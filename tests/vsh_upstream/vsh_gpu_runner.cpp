@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "vsh_job.h"
+#include "gpu/nv2a_draw_record.hpp"
 
 #define CHECK(x)                                                                 \
     do {                                                                         \
@@ -156,9 +157,9 @@ int main(int argc, char** argv) {
     VkPipeline pipe;
     CHECK(vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &cpci, nullptr, &pipe));
 
-    // nv2a_common.glsl's state layout: the program starts at byte 0xA0000 and the
-    // constants follow it; 0xB0000 bytes covers both.
-    const VkDeviceSize state_bytes = 0xB0000;
+    // nv2a_common.glsl's state layout: the program and its constants, to the
+    // end of their area.
+    const VkDeviceSize state_bytes = (systems::xbox::nv2a_rec::VS_PROGRAM_DW + systems::xbox::nv2a_rec::VS_PROGRAM_DWORDS) * 4u;
     Buffer state = make_buffer(dev, pd, state_bytes);
     Buffer ram = make_buffer(dev, pd, 64);
     Buffer job = make_buffer(dev, pd, job_bytes);

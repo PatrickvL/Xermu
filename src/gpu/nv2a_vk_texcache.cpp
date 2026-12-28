@@ -23,8 +23,7 @@ namespace systems::inline microsoft::xbox {
 namespace {
 
 // Draw state snapshot / extension record fields (nv2a_common.glsl).
-using namespace nv2a_rec;   // (the record fields and sizes, nv2a_draw_record.hpp)
-constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_EXT_DW = 0xC0000 / 4;
+using namespace nv2a_rec;   // (the record fields, sizes and areas, nv2a_draw_record.hpp)
 
 using NvTex = glsl::TexDecode::NvTex;
 glsl::TexDecode g_layout;   // (layout only: no RAM)

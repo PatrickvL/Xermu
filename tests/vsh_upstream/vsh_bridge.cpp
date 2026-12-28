@@ -79,8 +79,8 @@ struct Vsh {
 #include "gpu/shaders/nv2a_vsh.glsl"
 };
 
-// Absolute dword addresses as nv2a_vsh.glsl reads them (VS_PROGRAM_DW = 0xA0000 / 4).
-constexpr uint kProgBase = 0xA0000u / 4u;
+// Absolute dword addresses as nv2a_vsh.glsl reads them.
+constexpr uint kProgBase = Vsh::VS_PROGRAM_DW;
 uint g_split_count = 0;
 std::vector<uint> g_prog_words(kProgBase + 136u * 4u + 16u, 0u);
 

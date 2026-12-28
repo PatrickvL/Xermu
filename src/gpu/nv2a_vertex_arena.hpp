@@ -38,15 +38,15 @@
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aVertexArena {
-    static constexpr uint32_t MAX_DRAWS   = 1024;
+    static constexpr uint32_t MAX_DRAWS   = nv2a_rec::MAX_DRAWS;
     static constexpr uint32_t MASK_DW     = 0;
     static constexpr uint32_t BASE_DW     = MAX_DRAWS;
     static constexpr uint32_t MAP_BYTES   = MAX_DRAWS * 17 * 4;
     static constexpr uint32_t MIN_DATA_DWORDS = 1u << 20;   // 4 MB
 
     // The draw state record fields read (nv2a_common.glsl).
-    static constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4;
-    static constexpr uint32_t SCRATCH_DW = 0x200000 / 4, MAX_SCRATCH = 1u << 20;
+    static constexpr uint32_t DRAW_STATE_DW = nv2a_rec::DRAW_STATE_DW;
+    static constexpr uint32_t SCRATCH_DW = nv2a_rec::SCRATCH_DW, MAX_SCRATCH = nv2a_rec::MAX_SCRATCH;
 
     // On unless XERMU_VK_VERTEX_ARENA=0 (off: the draws read guest RAM).
     static bool on_from_env() {

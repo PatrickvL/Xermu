@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
 // nv2a_draw_record.glsl — the fields of a draw's two state records (DS_*:
 // its snapshot in DRAW_STATE, EXT_*: its extension record in DRAW_EXT), as
-// dword offsets.  One list for the shaders (through nv2a_common.glsl) and
-// the C++ code (nv2a_draw_record.hpp): only CONST uint lines.
+// dword offsets, and the state buffer areas they and the draw slots size.
+// One list for the shaders (through nv2a_common.glsl) and the C++ code
+// (nv2a_draw_record.hpp): only CONST uint lines.
 // ---------------------------------------------------------------------------
 // Per-draw snapshot fields, dword offsets.
 CONST uint DRAW_STATE_DWORDS  = 128;
@@ -95,3 +96,19 @@ CONST uint EXT_COST_PASSED    = 70;   // pixels past the alpha, depth and stenci
 CONST uint EXT_ZPASS_SEQ      = 71;   // the draw's place in the report ring
 CONST uint EXT_ZPASS_PASSED   = 72;   // its samples past the depth and stencil tests
 CONST uint EXT_VREADS         = 73;   // the inputs the draw's program or fixed function reads (bit per v register; fixed_function_reads())
+
+// The state buffer's areas that follow the batch's draw slots, in dwords
+// (nv2a_common.glsl; GpuBufferLayout): from the draw commands to the vertex
+// state versions, each sized by MAX_DRAWS where it is per draw.  A batch
+// ends before its draws run out (pushbuf_parse.glsl batch_end_reason).
+CONST uint MAX_DRAWS          = 1024;
+CONST uint DRAW_CMD_DW        = 0x10000 / 4;                     // [MAX_DRAWS] 4-dword commands, then
+CONST uint DRAW_CARRY_DW      = DRAW_CMD_DW + MAX_DRAWS * 4;     // a carry dword per draw (nv2a_common.glsl)
+CONST uint DRAW_STATE_DW      = DRAW_CARRY_DW + MAX_DRAWS;
+CONST uint VS_PROGRAM_DW      = DRAW_STATE_DW + MAX_DRAWS * DRAW_STATE_DWORDS;
+CONST uint VS_PROGRAM_DWORDS  = 0x20000 / 4;                     // the program, its constants and versions, the drawn rows
+CONST uint DRAW_EXT_DW        = VS_PROGRAM_DW + VS_PROGRAM_DWORDS;
+CONST uint IMMEDIATE_DW       = DRAW_EXT_DW + MAX_DRAWS * DRAW_EXT_DWORDS;   // [3840][16] vec4
+CONST uint SCRATCH_DW         = IMMEDIATE_DW + 0xF0000 / 4;      // indices / inline vertex data
+CONST uint MAX_SCRATCH        = 1u << 20;
+CONST uint VSTATE_DW          = SCRATCH_DW + MAX_SCRATCH;

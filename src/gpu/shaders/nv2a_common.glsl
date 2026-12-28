@@ -60,34 +60,29 @@ layout(set = 0, binding = 9) readonly buffer VarenaBuffer { uint d[]; } varena;
 #include "nv2a_regs.h"
 #include "nv2a_slots.h"
 
-// State buffer layout, in dwords.
+// State buffer layout, in dwords; the areas from the draw commands to the
+// vertex state versions: nv2a_draw_record.glsl.
+#include "nv2a_draw_record.glsl"
 CONST uint PGRAPH_DW      = 0;
 CONST uint CTL_DW         = 0x08000 / 4;
-CONST uint DRAW_CMD_DW    = 0x10000 / 4;
-CONST uint DRAW_STATE_DW  = 0x20000 / 4;
-CONST uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
+// VS_PROGRAM_DW: the vertex program's 136 slots × 4 dwords, then
 CONST uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
 // The batch's vertex program versions (pushbuf_parse.glsl snapshot_vprog()):
 // the 136 slots as a program draw found them, MAX_VPROG copies after the
-// constants (to byte 0xAF480).  Each program draw names its version
+// constants (to byte 0xF480 of the area).  Each program draw names its version
 // (EXT_VPROG); run_program() reads the one at g_vsh_program.
 CONST uint VPROG_DWORDS   = 136 * 4;
-CONST uint VPROG_DW       = VS_PROGRAM_DW + 0x800;     // (byte 0xA2000)
+CONST uint VPROG_DW       = VS_PROGRAM_DW + 0x800;
 CONST uint MAX_VPROG      = 25;
 uint vprog_base(uint v) { return VPROG_DW + v * VPROG_DWORDS; }
 uint g_vsh_program = VS_PROGRAM_DW;   // the slots run_program() runs
 // The batch's drawn surface rows, one dword each (row y at y % MAX_ROWS):
 // the load pass zeroes them, every live fragment sets its row, the store
 // pass skips the rows still 0 (nothing to write back there).
-CONST uint ROWS_DRAWN_DW  = VS_PROGRAM_DW + 0x4000;   // (byte 0xB0000)
+CONST uint ROWS_DRAWN_DW  = VS_PROGRAM_DW + 0x4000;
 CONST uint MAX_ROWS       = 4096;
-CONST uint MAX_DRAWS      = 1024;
-// Per draw, after the draw commands: carryover slot [2:0], value buffer
-// [3], outputs initialised from the carried values [31:16].
-CONST uint DRAW_CARRY_DW  = DRAW_CMD_DW + MAX_DRAWS * 4;
-// A draw's records: their fields (DS_*, EXT_*) and sizes.
-CONST uint DRAW_EXT_DW        = 0xC0000 / 4;
-#include "nv2a_draw_record.glsl"
+// Per draw, its carry dword (DRAW_CARRY_DW + draw): carryover slot [2:0],
+// value buffer [3], outputs initialised from the carried values [31:16].
 
 // Current vertex attribute values (SET_VERTEX_DATA*), 16 × vec4, kept by
 // the parser after the method registers.
@@ -215,12 +210,9 @@ CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlo
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 CONST uint CARRY_OUTPUTS      = 1u << 5;
-CONST uint IMMEDIATE_DW       = 0x110000 / 4;   // [3840][16] vec4
-CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
 // (The immediate vertices end where the scratch starts: 4096 of them ran
 // 256 into it.)
 CONST uint MAX_IMMEDIATE      = (SCRATCH_DW - IMMEDIATE_DW) / 64u;
-CONST uint MAX_SCRATCH        = 1u << 20;
 
 // Vertex state versions.  A register version holds the registers of the
 // register file's vertex state block (nv2a_slots.h: VS_SLOTS dwords, the
@@ -229,7 +221,6 @@ CONST uint MAX_SCRATCH        = 1u << 20;
 // of the block, a register at its NAME_VS; a constant version the 192
 // vertex program constants.  Each draw names the versions it uses
 // (EXT_VSTATE).
-CONST uint VSTATE_DW          = 0x600000 / 4;
 CONST uint MAX_VSTATE         = 256;
 CONST uint VSTATE_REG_DWORDS  = VS_SLOTS + 64u;
 uint vstate_base(uint v) { return VSTATE_DW + v * VSTATE_REG_DWORDS; }   // register version v

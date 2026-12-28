@@ -19,12 +19,12 @@ namespace systems::inline microsoft::xbox {
 // The state buffer's layout (GpuBufferLayout, nv2a_common.glsl; the
 // renderer asserts these against GpuBufferLayout).
 struct Nv2aXfLayout {
-    static constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = nv2a_rec::DRAW_EXT_DWORDS;
-    static constexpr uint32_t VSTATE_DW = 0x600000 / 4, MAX_VSTATE = 256;
+    static constexpr uint32_t DRAW_EXT_DW = nv2a_rec::DRAW_EXT_DW, DRAW_EXT_DWORDS = nv2a_rec::DRAW_EXT_DWORDS;
+    static constexpr uint32_t VSTATE_DW = nv2a_rec::VSTATE_DW, MAX_VSTATE = 256;
     static constexpr uint32_t VSTATE_REG_DWORDS = VS_SLOTS + 64;   // a version: the vertex state block, the current attributes
     // The versions (registers, constant pages, page tables), then the texture records, then the state's end.
     static constexpr uint32_t TEXREC_DW = VSTATE_DW + MAX_VSTATE * (VSTATE_REG_DWORDS + 768 + 16);
-    static constexpr uint32_t STATE_END_DW = TEXREC_DW + 1024 * 4 * 20;
+    static constexpr uint32_t STATE_END_DW = TEXREC_DW + nv2a_rec::MAX_DRAWS * 4 * 20;
 };
 
 // `state`: the state buffer's dwords.  3 (every part) for a vertex state

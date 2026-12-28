@@ -36,25 +36,28 @@
 //      display mode the CPU side reports.
 //
 // State buffer layout (host-visible, persistently mapped):
+// (MAX_DRAWS draw slots; the areas from the draw commands on follow each
+// other, in this order, nv2a_draw_record.glsl):
 //   [0x00000 .. 0x08000)  PGRAPH state (method registers, by offset / 4)
 //   [0x08000 .. 0x10000)  Control block + dirty list
-//   [0x10000 .. 0x20000)  Indirect draw commands
-//   [0x20000 .. 0xA0000)  Per-draw state snapshots (1024 × 512 B)
-//   [0xA0000 .. 0xC0000)  Vertex program + constants
-//   [0xC0000 ..0x110000)  Per-draw extension records (1024 × 320 B)
-//   [0x100000..0x200000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
-//                         BEGIN/END), 4096 × 16 attributes × vec4
-//   [0x200000..0x600000)  Vertex scratch: the batch's indices (one per dword)
-//                         and inline vertex data, copied out of the push
+//   [0x10000 ..        )  Indirect draw commands (16 B) and carry dwords
+//                         (4 B), per draw
+//                         Per-draw state snapshots (512 B per draw)
+//                         Vertex program + constants (128 KB)
+//                         Per-draw extension records (320 B per draw)
+//                         Immediate-mode vertices (SET_VERTEX_DATA* inside
+//                         BEGIN/END), 3840 × 16 attributes × vec4
+//                         Vertex scratch (4 MB): the batch's indices (one per
+//                         dword) and inline vertex data, copied out of the push
 //                         buffer so that a primitive split over several
 //                         method commands stays one draw
-//   [0x600000..0x79F000)  Vertex state versions: copies of the vertex
+//                         Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
 //                         current attributes: 256 × 876 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
-//   [0x79F000..0x7EF000)  Per-draw texture records (1024 × 4 stages × 80 B):
+//                         Per-draw texture records (4 stages × 80 B per draw):
 //                         each sampled stage's texture layout, worked out by
 //                         the parser for the draw fragment shader
 // All offsets are mirrored in the shaders.
@@ -102,29 +105,26 @@ struct GpuBufferLayout {
     static constexpr uint32_t CTL_OFFSET           = PGRAPH_STATE_OFFSET + PGRAPH_STATE_SIZE;
     static constexpr uint32_t CTL_SIZE             = 32 * 1024;
 
-    static constexpr uint32_t DRAW_CMD_OFFSET      = CTL_OFFSET + CTL_SIZE;
-    static constexpr uint32_t DRAW_CMD_SIZE        = 64 * 1024;    // 1024 × 16 B, then the
-                                                                   // per-draw carry dwords
+    static constexpr uint32_t MAX_DRAWS            = nv2a_rec::MAX_DRAWS;
 
-    static constexpr uint32_t DRAW_STATE_OFFSET    = DRAW_CMD_OFFSET + DRAW_CMD_SIZE;
-    static constexpr uint32_t DRAW_STATE_SIZE      = 512 * 1024;   // 1024 × 512 B
+    static constexpr uint32_t DRAW_CMD_OFFSET      = nv2a_rec::DRAW_CMD_DW * 4;
+    static constexpr uint32_t DRAW_CMD_SIZE        = MAX_DRAWS * 20;   // 16 B commands, then the carry dwords
 
-    static constexpr uint32_t VS_PROGRAM_OFFSET    = DRAW_STATE_OFFSET + DRAW_STATE_SIZE;
-    static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants, program versions
+    static constexpr uint32_t DRAW_STATE_OFFSET    = nv2a_rec::DRAW_STATE_DW * 4;
+    static constexpr uint32_t DRAW_STATE_SIZE      = MAX_DRAWS * nv2a_rec::DRAW_STATE_DWORDS * 4;
+
+    static constexpr uint32_t VS_PROGRAM_OFFSET    = nv2a_rec::VS_PROGRAM_DW * 4;
+    static constexpr uint32_t VS_PROGRAM_SIZE      = nv2a_rec::VS_PROGRAM_DWORDS * 4;   // 136 slots + 192 constants, program versions
     static constexpr uint32_t ROWS_DRAWN_OFFSET    = VS_PROGRAM_OFFSET + 0x10000;   // (ROWS_DRAWN_DW: a flag per surface row)
     static constexpr uint32_t ROWS_DRAWN_SIZE      = 4 * 4096;
 
-    static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
+    static constexpr uint32_t DRAW_EXT_OFFSET      = nv2a_rec::DRAW_EXT_DW * 4;
     static constexpr uint32_t DRAW_EXT_DWORDS      = nv2a_rec::DRAW_EXT_DWORDS;
-    static constexpr uint32_t DRAW_EXT_SIZE        = 1024 * DRAW_EXT_DWORDS * 4;   // 1024 × 320 B
+    static constexpr uint32_t DRAW_EXT_SIZE        = MAX_DRAWS * DRAW_EXT_DWORDS * 4;
 
-    static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
-    static constexpr uint32_t IMMEDIATE_SIZE       = 0xF0000;      // 4096 vertices × 16 attributes (256 KB) fit
-
-    static constexpr uint32_t SCRATCH_OFFSET       = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
-    static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
-
-    static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
+    static constexpr uint32_t IMMEDIATE_OFFSET     = nv2a_rec::IMMEDIATE_DW * 4;
+    static constexpr uint32_t SCRATCH_OFFSET       = nv2a_rec::SCRATCH_DW * 4;
+    static constexpr uint32_t VSTATE_OFFSET        = nv2a_rec::VSTATE_DW * 4;
     // 256 versions: registers (VSTATE_REG_DWORDS), constant pages (768),
     // constant page tables (16), see nv2a_common.glsl.
     static constexpr uint32_t VSTATE_REG_DWORDS    = Nv2aXfLayout::VSTATE_REG_DWORDS;
@@ -133,20 +133,19 @@ struct GpuBufferLayout {
     // Per-draw texture records: 4 stages × 20 dwords (nv2a_texlayout.glsl).
     static constexpr uint32_t TEXREC_OFFSET        = VSTATE_OFFSET + VSTATE_SIZE;
     static constexpr uint32_t TEXREC_DWORDS        = 20;
-    static constexpr uint32_t TEXREC_SIZE          = 1024 * 4 * TEXREC_DWORDS * 4;   // 1024 × 320 B
+    static constexpr uint32_t TEXREC_SIZE          = MAX_DRAWS * 4 * TEXREC_DWORDS * 4;
 
     static constexpr uint32_t TOTAL_SIZE           = TEXREC_OFFSET + TEXREC_SIZE;
-
-    static constexpr uint32_t MAX_DRAWS            = 1024;
 };
-// Mirrored in nv2a_common.glsl.
+// Mirrored in nv2a_common.glsl.  The areas start on state slot blocks
+// (Nv2aStateSlots: its batch-local areas and statistics regions).
 static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
-              GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
-              GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
-              GpuBufferLayout::IMMEDIATE_OFFSET == 0x110000 &&
-              GpuBufferLayout::SCRATCH_OFFSET == 0x200000 &&
-              GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
+              GpuBufferLayout::DRAW_STATE_OFFSET == GpuBufferLayout::DRAW_CMD_OFFSET + GpuBufferLayout::DRAW_CMD_SIZE &&
+              GpuBufferLayout::DRAW_EXT_OFFSET == GpuBufferLayout::VS_PROGRAM_OFFSET + GpuBufferLayout::VS_PROGRAM_SIZE &&
+              GpuBufferLayout::SCRATCH_OFFSET + nv2a_rec::MAX_SCRATCH * 4 == GpuBufferLayout::VSTATE_OFFSET &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
+static_assert(GpuBufferLayout::MAX_DRAWS % Nv2aCpuPusher::BLOCK_DWORDS == 0, "the areas start on state slot blocks");
+static_assert(GpuBufferLayout::MAX_DRAWS <= 1024, "a carry owner's draw: 10 bits (pushbuf_parse.glsl CTL_CARRY_OWNER)");
 // The vertex arena's map follows each slot's state (nv2a_common.glsl VARENA_*).
 // The state buffer's batch-local areas (dwords; Nv2aStateSlots::set_local):
 // the draw commands with their carry dwords and the draw records, the
