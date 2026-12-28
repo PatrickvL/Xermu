@@ -8,8 +8,11 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
 
 - Pentium III (Coppermine) instruction set: x87, MMX and SSE; later
   extensions raise #UD, as on the real CPU. Paging with a soft TLB,
-  self-modifying-code detection, block linking, an indirect-branch cache.
-- Cycle-time timing by default under guest kernels (c3f5ff7). Host time to
+  self-modifying-code detection, block linking, an indirect-branch cache
+  (two-way since 34df9f47: in Morrowind's in-game window its misses fell
+  from about 350k to 11k per second).
+- Cycle-time timing by default under guest kernels (c3f5ff7), the HLE
+  kernel (d5c16be2) and BIOS boots (af99a5ed). Host time to
   20 guest seconds under oxkrnl, cycle time off → on, for example: Zapper
   252 → 17 s, Rayman Arena 216 → 17 s, Gauntlet: Dark Legacy 80 → 14 s,
   Halo 14 → 9 s; a title check of 25 titles found none worse in reach or
@@ -29,7 +32,7 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
 ## Kernels
 
 - Kernel test suite minimum pass counts enforced by ctest: HLE 85 of 87 and
-  331 of 378 (expanded suite); oxkrnl 84 of 87 and 332 of 378
+  331 of 378 (expanded suite); oxkrnl 84 of 87 and 331 of 378
   ([kernels.md](kernels.md#measured-against-the-kernel-test-suite)).
 - Expanded suite measured on 2026-12-23 (main d8cb15e7; the suite's
   expand-kernel-api-tests build of 2026-12-18, 378 tests): HLE and oxkrnl
@@ -38,6 +41,13 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   XcVerifyPKCS1Signature, needs the retail public key: with a debug key it
   fails (its signature decodes only with the retail key), with the retail
   key from a user's BIOS it passes on both kernels (339 of 339).
+- On 2026-12-27 (main 7d0ca25e), with a newer build of the suite (a pull
+  request branch at 5b3173d that counts 100 tests): 97 of 100 on both
+  kernels. The three that fail: XcVerifyPKCS1Signature (debug key, as
+  above), RtlMultiByteToUnicodeN and RtlUnicodeToMultiByteN. Fixed
+  for that run: Unicode case mapping as the retail kernel's table
+  (f0a50674), RtlCaptureContext (7d0ca25e), RtlCreateUnicodeString
+  (6af66381), oxkrnl pool blocks above 0xFD8 bytes (0917b8bb).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-01: Halo reaches its
   first level, Blowout its mission select (dc8ba82, [oxkrnl.md](oxkrnl.md#games-under-the-kernel)).
 - oxkrnl in `xermu_capture --xkernel` runs of 2026-12-14 (120 guest
@@ -63,6 +73,9 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
 - The surface store writes back only rows that fragments reached (b0b491c):
   on the Dolphin sample its GPU time fell by about 40 % (normalised for the
   GPU clock), golden results unchanged.
+- nxdk_pgraph_tests, round-6 disc, 131 suites, measured on 2026-12-23
+  (main 82a44dd1): 4,154 of 4,198 pages match up to raster-edge pixels
+  (98.95 %); the CPU and the GPU push buffer parser give identical images.
 - nxdk_pgraph_tests, all 115 suites, measured on 2026-12-15 (main 1df399f to
   5e8dde5): 3833 of 3953 images match up to raster-edge pixels (96.96 %), 119 differ, 1 missing; 86
   suites match fully. On 2026-12-11: 3797 (96.05 %), 79 suites fully. Newly
@@ -77,7 +90,23 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   pfifo_cache1 and xemu_guest_info builds write no results and are not
   counted: clock and xemu_guest_info run until a controller button is
   pressed; pfifo_cache1 runs to its end.
+- The Emusyne hardware research probe (2c16bdc), HLE kernel, on
+  2026-12-28 (main 04717f9a): 62 of the 143 sections that have a console
+  reference match; 19,605 compared lines match, 1,923 differ, 458 are
+  missing and 289 extra.
 - Golden-image results per fix: see [nv2a-renderer.md](nv2a-renderer.md#checking-accuracy).
+
+## Speed
+
+Real-time factor (guest time over wall time, unprofiled 45 s windows on a
+fixed input route per title, HLE kernel, default settings) on main
+ce4c76b9, 2026-12-28, with an Intel Xe GPU (Mesa ANV, on AC, GPU clock
+pinned at 1000 MHz): Jet Set
+Radio Future 1.53x (0.64x with its 720p and widescreen patches), Gauntlet:
+Dark Legacy 1.63x (one window), Galleon 1.58x, Zapper 1.50-1.55x, The
+Simpsons: Road Rage 1.09-1.10x, Midtown Madness 3 1.02x, Ford Racing 2
+0.91-0.92x. Morrowind's window in that table turned out to show a loading
+screen, so its figure is left out here.
 
 ## APU
 

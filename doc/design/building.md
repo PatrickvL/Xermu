@@ -75,8 +75,13 @@ shader conformance tests and the boot tests. Tests that need data you supply
 production code (use `xlog`).
 
 CI (`.github/workflows/ci.yml`) builds and tests every push with GCC,
-Clang with ASan/UBSan, MSVC, a MinGW build run under Wine, on FreeBSD, on
-macOS (Intel and Apple silicon), and natively on Linux ARM64.
+Clang with ASan/UBSan, MSVC, a MinGW build run under Wine, on FreeBSD, and
+natively on Linux ARM64; it builds the guest kernel with clang on Linux and
+Windows, and renders pages of the nxdk_pgraph_tests disc on lavapipe
+(`tools/ci_frames.py`: hardware captures and exact hashes, with the CPU
+push buffer parser). The macOS jobs have been switched off since
+2026-12-07 (5e5aca4f: the hosted macOS runners kept failing); the
+`Release` workflow still builds the macOS package.
 
 ## Packages
 
@@ -188,7 +193,7 @@ The headless tools always log to the console.
 | `XERMU_VK_SUBMIT_MS=<ms>` | GPU time the renderer aims for per submission (default 50) |
 | `XERMU_HOST_PERF=1` | log the renderer's `[host-perf]` measurements at info level (without the rest of the debug log) |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
-| `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc\|all` | test the renderer's fallbacks for missing GPU features |
+| `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc,timeline\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_VK_PIPELINE_STATS=1` | log the driver's statistics of each compiled draw pipeline (instructions, spills, SIMD width; drivers with `VK_KHR_pipeline_executable_properties`) |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |

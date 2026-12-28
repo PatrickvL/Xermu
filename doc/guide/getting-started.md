@@ -6,8 +6,9 @@
   Mac, or an Apple silicon Mac through Rosetta 2. Xermu's CPU emulation
   generates x86-64 code, so ARM computers cannot run titles yet (see
   [Compatibility](compatibility.md#host-platforms)).
-- **A GPU with a Vulkan 1.2 driver.** Every current desktop driver works, and
-  so do the software renderer lavapipe and, on macOS, MoltenVK. Some optional
+- **A GPU with a Vulkan 1.2 driver.** Every current desktop driver has what
+  Xermu needs, and so do the software renderer lavapipe and, on macOS,
+  MoltenVK (where no frame has been drawn yet). Some optional
   features make rendering faster or more exact; Xermu detects them and falls
   back when they are missing.
 - **Your titles**: an extracted game folder, a disc image, or an archive of
@@ -36,8 +37,9 @@ On Windows, use `cmake -B build -A x64` and `cmake --build build --config Releas
 Details for each OS (FreeBSD packages, macOS and MoltenVK), the build
 options and the tests are in [building.md](../design/building.md).
 
-CI also builds test packages (a Linux `.tar.gz` and AppImage, a Windows
-`.zip`, a macOS `.dmg`) as workflow artifacts. They contain the `xermu`
+The `Release` workflow, run by hand on GitHub, builds test packages (a
+Linux `.tar.gz` and AppImage, a Windows `.zip`, a macOS `.dmg`) as workflow
+artifacts. They contain the `xermu`
 program, the README and the licence, and nothing from Microsoft: no kernels,
 BIOS images or keys.
 
@@ -85,7 +87,8 @@ Rosetta 2. The app loads MoltenVK from inside `Xermu.app`. The test package
 is signed ad hoc, not notarised: the first start needs **Open Anyway** in
 System Settings → Privacy & Security.
 
-Tested so far, in CI on macOS 15: the CPU and device tests pass on Intel and
+Tested so far, in CI on macOS 15 until the macOS jobs were switched off on
+2026-12-07: the CPU and device tests pass on Intel and
 under Rosetta 2, and the packaged app starts and finds its GPU on Apple
 silicon. **No title has been run on a Mac yet.** Apple has named macOS 27 as
 the last release with Rosetta 2 for apps like this, so a native ARM64

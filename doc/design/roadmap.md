@@ -24,8 +24,8 @@ Every item follows these rules:
 | Area | Plan | State |
 |---|---|---|
 | Titles in-game | Both kernels (HLE and oxkrnl) run available titles to gameplay without crashes, slowdowns or endless loops, with correct graphics and sound. This comes before everything else | Under way |
-| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) is the default under guest kernels since c3f5ff7 and under HLE since the HLE timing comparison and title check. The table is not yet calibrated against hardware | Done (guest kernels and HLE) |
-| Device threads | APU (done) and GPU emulation on their own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests | Partly under way |
+| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) is the default under guest kernels since c3f5ff7, under HLE since d5c16be2 and for BIOS boots since af99a5ed. The table is not yet calibrated against hardware | Done (guest kernels, HLE, BIOS boots) |
+| Device threads | Device emulation on its own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests. The GPU's parse and render run on a render thread (default since da419de3); the APU's frames went back to the CPU thread (82a44dd1), where their guest RAM reads happen at a guest time | Partly done |
 | Tiled memory | Memory stays linear; exact read-back of the PFB/PGRAPH tile, pitch and Z-compression registers; the renderer uses them as hints | Planned |
 | Renderer placement | Each bit-exact stage runs on whichever processor (CPU or GPU) measures faster on the machine, as the push buffer parser already does. Guest results never depend on the placement | Partly under way |
 | Presentation presets | The Faithful / Authentic / Custom settings exist; the effects do not yet. Core set first: geometry, cable softness, colour, gamma and levels, scanlines, mask, bloom, curvature, vignette, generic monitor presets. Later: persistence, convergence, dot crawl, noise. Encoder and composite models are labelled approximations until hardware captures exist | Settings in, effects planned |
@@ -48,11 +48,12 @@ out here (see [arm64-host.md](arm64-host.md)).
 
 ### 2.0 Compatibility
 
-The wiki lists xemu at about 81 % of reported titles playable, against seven
-commercial titles that Xermu has shown reaching gameplay. That is the
-"Titles in-game" item above and comes first. A public compatibility list,
-generated from capture results and listing only tested titles, would
-make Xermu's state visible.
+The wiki lists xemu at about 81 % of reported titles playable; when this
+section was written (2026-12-04), Xermu had shown seven commercial titles
+reaching gameplay, and more than thirty by 2026-12 ([compatibility
+list](../guide/compatibility.md)). That is the "Titles in-game" item above
+and comes first. The website has a gallery of every title tested, with how
+far each got.
 
 ### 2.1 High reward, moderate effort
 
@@ -61,7 +62,7 @@ make Xermu's state visible.
 | Save states | xemu, xbased | A versioned per-device serialiser: CPU, RAM, NV2A registers, video memory read back from the GPU, APU (voice processor, DSP), USB, IDE, timers, kernel state. Taken only at a quiet point (GPU drained, device threads parked); the JIT cache is flushed on restore. Guest kernels first (oxkrnl, nboxkrnl), since their state is in guest memory; HLE kernel objects after. The file is sectioned per device, each section CRC-checked and versioned, so a newer Xermu can load or cleanly refuse an older state. Test: snapshot, restore and run must give the same state hash as an uninterrupted run in deterministic mode. Today only the CPU and RAM can be snapshotted, through the lib86cpu-compatible API |
 | Memory unit | xemu, Cxbx-Reloaded | A USB mass-storage device in the controller's expansion slot, backed by a FATX image or a host folder. Import of xemu's memory-unit images and of saves from an xemu hard disk image (unscheduled) |
 | Save manager | none fully (Cxbx-Reloaded partly) | Frontend list, import, export and delete of saves per title ID, on the hard disk and memory units, built on the existing FATX code |
-| Widescreen and frame-rate hacks | xemu, xbased, Cxbx-Reloaded (frame rate); xemu, Cxbx-Reloaded (widescreen) | A per-title patch database, applied only outside the Faithful preset and refused while online. Widescreen patches the projection per title; frame-rate unlocks are per title |
+| Widescreen and frame-rate hacks | xemu, xbased, Cxbx-Reloaded (frame rate); xemu, Cxbx-Reloaded (widescreen) | **Written:** community game patches (.JMP, IPS, BPS) fetched on request, by category, widescreen and HD resolution only for the games picked, frame-rate patches off online ([Settings > Patches](../guide/settings.md#game-patches)). The on-screen effect of the patches has not been tested |
 | Per-title profiles | xbased | Settings overlays keyed by the title ID in the XBE certificate. The push buffer parser choice is already made per title |
 | Overrides database | none | A shipped database of per-title fixes and known-good settings, applied through the profiles |
 | Post-processing | xbased (filters, FXAA/SMAA, sharp bilinear, Lanczos, FSR 1) | Scaling to the window (integer, sharp bilinear, Lanczos, FSR 1) and optional FXAA or SMAA, next to the presentation presets. Consider librashader, so that RetroArch shader chains work without ReShade |
@@ -110,7 +111,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 |---|---|---|
 | Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box; plan in [releases.md](releases.md) |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
-| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time ([running titles](../guide/running-titles.md)), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
+| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), and CHD through libchdr (876aad6b), read a block at a time ([running titles](../guide/running-titles.md)), as image wrappers in the VFS format registry. Titles boot from CCI images made by Xermu's test scripts. Still to do: try images made by Repackinator, `ciso.py` and `chdman` (compressed CHD hunks are untested), and check the licences of the code libchdr bundles. A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |
 | Disc speed | – | A choice between the drive's real timing, today's instant loading and steps between (unscheduled; never faster than real while online) |
 | Clear title caches | – | A frontend action that empties the hard disk's X, Y and Z cache partitions, which titles rebuild (unscheduled) |
@@ -124,7 +125,7 @@ them cheaper here than elsewhere. All are offline-only.
 
 | Feature | Plan |
 |---|---|
-| Input recording and playback | Record controller input per frame with the machine configuration; replay it deterministically |
+| Input recording and playback | **Written:** the frontend records controller 1 to an input script (**Record controller input**, `XERMU_INPUT_RECORD`) that `xermu_capture --input-script` replays headless. Planned: playback in the frontend, with the machine configuration |
 | Frame advance | Step one emulated frame at a time while paused |
 | Fast forward | Run unthrottled; refused while online |
 | Rewind | A ring of save states (needs 2.1 Save states) |
@@ -152,7 +153,7 @@ change notes to learn, and copy no code. Everything below is unscheduled.
 | Pipeline prebuild | Record the NV2A pipeline keys a title used, and build those pipelines before its first frame on the next start, so it does not stutter while they compile |
 | Fast pipeline linking | Use `VK_EXT_graphics_pipeline_library`, where the driver has it, to link pipelines from prebuilt parts; detected at run time with the current path as fallback |
 | Driver quirks | A per-driver bitmask of known Vulkan driver problems and their work-arounds, chosen from the driver's ID and version at start-up |
-| Mods and cheats | Patches to guest virtual addresses, an overlay that replaces a title's files without touching the disc, and IPS patches. Offline only, through `online_safe_allows()`, never in the Faithful defaults |
+| Mods and cheats | IPS patches and ETM trainers are written (game patches, above). Planned: patches to guest virtual addresses and an overlay that replaces a title's files without touching the disc. Offline only, never in the Faithful defaults |
 | Headset | The Xbox Live Communicator (see 2.2) |
 
 Not to adopt: hacks keyed on title IDs, and fixes that search guest memory

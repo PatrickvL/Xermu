@@ -15,7 +15,7 @@ compromise that.
              │ video encoder), IDE + DVD, USB OHCI, NVNet + NAT, AC'97, flash  │
              │   │                 │                         │                  │
              │   ▼                 ▼                         ▼                  │
-             │ kernel: HLE (C++)   NV2A: push buffer parser  APU ── device thread│
+             │ kernel: HLE (C++)   NV2A: push buffer parser  APU                 │
              │ or a guest kernel   (CPU or GPU) ─▶ Vulkan    (voices, GP/EP DSP) │
              └────────────────────────────────────┬─────────────────────────────┘
                                                   ▼

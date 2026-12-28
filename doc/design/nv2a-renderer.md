@@ -40,21 +40,25 @@ it runs on and picks the faster one (the push buffer parser does this now).
 
 ## The state buffer
 
-One host-visible, persistently mapped buffer (about 7.75 MB, layout in
-`GpuBufferLayout`, mirrored by `shaders/nv2a_common.glsl`) holds:
+A host-visible, persistently mapped buffer (about 7.9 MB, layout in
+`GpuBufferLayout`, mirrored by `shaders/nv2a_common.glsl` and
+`shaders/nv2a_draw_record.glsl`; one per state slot, 25 with the default
+24 state slots) holds:
 
 - the PGRAPH method registers;
 - the PFIFO control block: pusher registers, the 128-entry CACHE1 ring,
   the dirty list, the clear list, 2D state, gamma and overlay state;
-- 1024 indirect draw commands with a 512-byte state snapshot and a
-  256-byte extension record each;
+- 1024 indirect draw commands with a 512-byte state snapshot, a
+  320-byte extension record and a 320-byte texture record each (the draw
+  slot count is one constant, `MAX_DRAWS`, that sizes these areas);
 - the vertex program and its constants, immediate-mode vertices, and a
   4 MB scratch area for indices and inline vertex data;
 - 256 vertex-state versions, so a state change between draws does not end
   a batch.
 
 A batch ends when the colour surface changes, when a clear follows draws,
-or when its 1024 draw slots are full. A run of clears with no draws between
+or when its draw slots run out (no new draw starts past 960 of the 1024
+slots). A run of clears with no draws between
 them is one batch (up to 256 clears).
 
 ## Parsing the push buffer
@@ -104,8 +108,13 @@ With device threads on, the parse and render of each input run as a job on
 a **render thread** (`XERMU_VK_RENDER_THREAD`, on by default); the effects
 still commit at the same due times, so the guest sees the same state as
 with the thread off. The emulation thread waits for the render thread only
-at a commit whose job is not done, at a barrier, at a CPU store into a page
-a pending job reads (the RAM watch), and at a PGRAPH RDI access. A batch's
+at a commit whose job is not done (unless the stall scanner, which walks
+the run's methods at the input, already has all of the run's effects), at a
+barrier, at a CPU store into a page a pending job reads (the RAM watch),
+and at a PGRAPH RDI access. A store into a page that pending jobs read only
+as a texture copies the page first (64 slots of 4 KB) instead of waiting:
+those jobs' parses read the copy, later jobs read RAM (bb9f11b6); a page a
+vertex array also reads, or a full pool, still waits. A batch's
 vertex arrays are copied out of guest RAM at the parse into a **vertex
 arena** (`XERMU_VK_VERTEX_ARENA`), and a render's surface store is deferred
 until something reads its pages. `XERMU_GPU_MODEL=sync` brings back the
@@ -148,9 +157,10 @@ load, store, clear and cull modes.
   the older batched submissions). A submission is bounded to about 50 ms of
   GPU time, measured with timestamps (`XERMU_VK_SUBMIT_MS`), so a long batch
   does not trip a driver timeout.
-- **Submissions in flight.** Up to two submissions are in flight: a
-  batch's later raster parts are recorded and submitted while the earlier
-  ones still run (`XERMU_VK_SUBMIT_DEPTH=1` waits for each at once).
+- **Submissions in flight.** Up to 24 submissions are in flight
+  (8138ec6e): a batch's later raster parts are recorded and submitted
+  while the earlier ones still run (`XERMU_VK_SUBMIT_DEPTH=1` waits for
+  each at once).
 - **Host cost.** At debug log level a meter (`src/gpu/host_perf.hpp`)
   reports per half second of host time the shares the GPU was busy, the CPU
   waited for it and the renderer worked, so a host speed change (power
@@ -270,9 +280,11 @@ effect on the suites they touch in their commit messages, for example:
 Speed-only changes (fragment-shader variants, the pre-transform pass, host
 images) were checked to change no page in either direction.
 
-All 115 suites, measured on 2026-12-15 (main 1df399f to 5e8dde5): 3833 of 3953
-images match up to raster-edge pixels (96.96 %), 119 differ, 1 missing; 86 suites match fully (on
-2026-12-11: 3797, 96.05 %, 79 suites).
+The round-6 disc, 131 suites, measured on 2026-12-23 (main 82a44dd1):
+4,154 of 4,198 pages match up to raster-edge pixels (98.95 %), with both
+push buffer parsers giving identical images. Earlier, all 115 suites of
+the previous disc on 2026-12-15 (main 1df399f to 5e8dde5): 3833 of 3953
+(96.96 %), 86 suites fully (on 2026-12-11: 3797, 96.05 %, 79 suites).
 
 Beyond the golden images, the renderer and the NV2A's registers are checked
 against values read on a console:
@@ -280,7 +292,9 @@ against values read on a console:
 - The **Emusyne hardware research** probe (raddad772; results and notes
   CC-BY-4.0, [emusyne-hw-research](https://github.com/raddad772/emusyne-hw-research))
   reads registers and pixels on a retail console. Xermu runs the same probe
-  and compares its output per section. Its results set, among others, the
+  and compares its output per section: on 2026-12-28 (main 04717f9a,
+  HLE kernel, probe 2c16bdc) 62 of the 143 sections with a reference
+  match. Its results set, among others, the
   vertex fetch decoding of bytes and shorts, ARL, the pixel output
   conversions of the combiners, the PFIFO pusher's method state and
   shadows, PMC_ENABLE, the polygon offset slope and its depth clamp, the
@@ -288,9 +302,8 @@ against values read on a console:
 - abaire's **nxdk_low_level_nv2a_tests** (public domain) check registers
   rather than images: PGRAPH RDI, M2MF strides and notifiers, the PTIMER
   alarm and ratio, and PFIFO's puller stop and 127-entry CACHE1. On
-  2026-12-15, 70 of 78 pass with either push buffer parser; the misses are
-  two PTIMER alarm tests and six vertex-shader tests (RCP, RCC and RSQ 1 ulp
-  high, three knock-on failures).
+  2026-12-23 (main d8cb15e7, suite 973a4cd) 86 of 86 pass with either push
+  buffer parser (on 2026-12-15: 70 of 78).
 - Questions only hardware can answer are written as new nxdk_pgraph_tests
   and run on a console ([nv2a-xemu-lessons.md](nv2a-xemu-lessons.md)).
   The anti-aliased sample points come from the Smoothing_control hardware
@@ -302,8 +315,9 @@ code in DMA_STATE as envytools documents it, and raises the DMA_PUSHER
 interrupt. Each Kelvin method's parse path is
 decided by one generated code per method (`nv2a_method_code.glsl`).
 
-Known gaps: RCP/RSQ precision in the vertex unit, field parity, the guest flicker
-filter, and the hardware unknowns listed in
+Known gaps: the sections the Emusyne probe still finds different (among
+them point and line rasterisation, w-buffer values and texture filter
+rounding), field parity, the guest flicker filter, and the hardware unknowns listed in
 [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md).
 
 ## Source map
@@ -335,7 +349,7 @@ more; lavapipe allows exactly 128 MB.
 
 Everything else is optional. `Nv2aVkRenderer::prepare_device()` picks the paths
 when the device is created, and logs them on the `[nv2a_vk] path:` line.
-`XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc` (or `all`) forces the fallbacks on
+`XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc,timeline` (or `all`) forces the fallbacks on
 a device that has the features, for testing.
 
 | Optional feature | Without it | Cost |
@@ -355,7 +369,9 @@ extension), and one for host-image sampling. The renderer creates pipelines
 only for the forms the device can run; the other fallbacks use the same
 modules. Fragment-shader variants are specialisations of these modules.
 
-The renderer does not use timeline semaphores, subgroup operations,
+Timeline semaphores (Vulkan 1.2 `timelineSemaphore`) are used where the
+device has them, with fences otherwise (`XERMU_VK_DISABLE=timeline` forces
+the fences). The renderer does not use subgroup operations,
 buffer device address, 8/16-bit storage, 64-bit types,
 float controls, `vertexPipelineStoresAndAtomics` (the vertex shader reads its
 buffers read-only), formatless storage images, or extended dynamic state. Its

@@ -279,20 +279,28 @@ page, so linked jumps cannot reach code that is no longer mapped there.
 
 Exits with a known target end in a `JMP rel32` link slot that initially falls
 through to the exit stub.  Once the target trace exists, the slot is patched to
-jump straight to it.  Backward edges (loops) are linked only on generic
-machines (`Executor::xbox == false`): their slot is preceded by a flag-neutral
-check that decrements `ctx.link_budget` and exits when it reaches zero.  The
+jump straight to it.  Backward edges (loops) are linked through a slot preceded by a flag-neutral
+check that decrements `ctx.link_budget` and exits when it reaches zero (with
+cycle time, the check is on the cycles left before the next device tick).  The
 run loop sets the budget before each dispatch (bounded by the step limit and
 the next device tick) and counts the iterations as dispatched traces, so ticks,
-interrupts and `request_exit` stay on schedule.  On an Xbox the spin heuristics
-need loops to come back to the run loop, so loops are not linked there.
+interrupts and `request_exit` stay on schedule.  A loop still comes back to
+the run loop at the budget's end or the device tick, with EIP at its start,
+so the spin heuristics see it repeat in chunks.  Under the HLE kernel they
+judge a loop only where a dispatch crosses the device tick or runs out of
+budget through the loop's own back edge, points that do not depend on which
+links or cache entries exist, so a run's frames do not change with them
+(ce4c76b9; the HLE two-trace cycle detector, which judged dispatch
+boundaries, is gone since 6c8b4d86).  Guest kernels keep judging per
+iteration: their skips charge the skipped time.
 
 Exits whose target is only known at run time (RET, JMP/CALL through a
 register or memory) jump to a shared stub that looks the target up in a
-4096-entry indirect branch cache (`GuestContext::ibtc`, indexed by the low EIP
-bits and filled by the run loop) and jumps straight to the cached trace.  It
-uses the same budget, so it is also limited to generic machines.  Every
-invalidation, unlink or translation reset clears the cache.
+4096-entry indirect branch cache (`GuestContext::ibtc`: 2048 sets of two
+entries, the set chosen by a multiplicative hash of the target, since
+34df9f47; filled by the run loop) and jumps straight to the cached trace.  It
+uses the same budget.  Every invalidation, unlink or translation reset clears
+the cache.
 
 ### 2.8 Faults
 

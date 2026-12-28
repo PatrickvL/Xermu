@@ -55,10 +55,10 @@ to up to eight bins, each at its own volume.
 
 ### Threads and cost
 
-Each frame's work (the SE's voice-list scan, the VP, the GP and EP runs) is
-a job on the APU thread; its guest-visible results are committed on the CPU
-thread one frame later (see the header of `mcpx_apu.hpp`).
-`XERMU_DEVICE_THREADS=0` runs it inline with the same results.
+Each frame's work (the SE's voice-list scan, the VP, the GP and EP runs)
+runs on the CPU thread (since 82a44dd1; before, it was a job on an APU
+thread, measured below); its guest-visible results are committed one frame
+later through the device event queue (see the header of `mcpx_apu.hpp`).
 
 The DSP JIT is on by default (`XERMU_DSP_JIT=0` turns it off;
 `XERMU_DSP_JIT_STATS=1` prints block counts when a core goes away).  Each

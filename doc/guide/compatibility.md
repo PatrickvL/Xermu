@@ -14,7 +14,7 @@ x86-64 code.
 | SteamOS / Steam Deck | The AppImage's dependency check has been tested. Gaming Mode support is written but **not yet tried on a Deck**. |
 | Windows x64 | CI builds with MSVC and runs the tests on Windows Server 2022, and runs the tests of a MinGW build under Wine. |
 | FreeBSD 14 amd64 | CI builds it, frontend included, and runs the tests. The frontend is untested on real hardware. |
-| macOS (Intel, or Apple silicon through Rosetta 2) | CI runs the tests on macOS 15 and starts the packaged app. **No title has been run on a Mac yet.** |
+| macOS (Intel, or Apple silicon through Rosetta 2) | CI ran the tests on macOS 15 and started the packaged app until 2026-12-07, when the macOS CI jobs were switched off (the hosted runners kept failing); the release workflow still builds the package. **No title has been run on a Mac yet.** |
 | Linux ARM64 | Builds and runs the tests that need no guest code. No titles: a native ARM64 CPU backend is planned, not started. |
 
 ## Titles
@@ -73,8 +73,11 @@ and Fuzion Frenzy plays a minigame; in captures of 2026-12-01 Blowout
 reaches its mission select ([oxkrnl.md](../design/oxkrnl.md#games-under-the-kernel))
 and Smashing Drive its title screen. Sound was not checked in these runs.
 
-**Known issues**: many titles run below real-time speed (Gauntlet: Dark
-Legacy in-game, for example); speed is a main focus of current work. "Reaches
+**Known issues**: many titles run below real-time speed (in measurements of
+2026-12-28 on main ce4c76b9, Ford Racing 2 ran at 0.91x and Jet Set Radio
+Future with its 720p patch at 0.64x; see
+[status.md](../design/status.md#speed)); speed is a main focus of current
+work. "Reaches
 gameplay" means the scripted run got there, not that the title can be
 played through.
 

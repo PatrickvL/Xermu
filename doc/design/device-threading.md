@@ -16,16 +16,19 @@ time. Every ctest runs in both modes.
 
 ## What runs on a device thread
 
-- **The APU** (`src/chip/sound/mcpx_apu/mcpx_apu.hpp`, a `DeviceWorker` named "APU"): each audio
-  frame's voice-list scan and sample generation, and the GP DSP; the EP's DMA
-  reads guest RAM from that thread too.
-
 - **The NV2A render thread** (on by default with device threads,
   `XERMU_VK_RENDER_THREAD`): under the lag model each kick's parse and
   render run as a job; their guest-visible effects commit at their due
   device time ([nv2a-renderer.md](nv2a-renderer.md#lag-model-and-render-thread)).
 
 The renderer's other helper threads only compile pipelines.
+
+The APU's frames (voice-list scan, sample generation, the GP and EP DSPs)
+ran on a device thread until 82a44dd1; they now run on the CPU thread,
+because on the APU thread a frame read guest RAM when the host got to it,
+not at a guest time (Ford Racing 2 reached its first kick at a different
+step on a loaded machine). The APU's worker and its threaded mode remain
+for the unit tests (`test_apu_dsp`).
 
 ## How results are committed
 

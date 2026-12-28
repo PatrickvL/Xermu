@@ -176,8 +176,8 @@ The Vulkan renderer that executes PGRAPH work is described in
 
 The MCPX APU at `0xFE800000`: the voice processor's front end and voice
 lists, sample generation into the 32 mixbins, the GP and EP DSP56300 cores
-running DirectSound's microcode (interpreter plus JIT), their DMA, and the
-APU thread.  The AC'97 controller at `0xFEC00000` plays the result to the
+running DirectSound's microcode (interpreter plus JIT) and their DMA, run
+on the CPU thread.  The AC'97 controller at `0xFEC00000` plays the result to the
 host audio sink (SDL3 in the frontend, a WAV file with `XERMU_AUDIO_WAV`).
 Status, signal path, costs and open items: [apu.md](apu.md).
 

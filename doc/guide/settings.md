@@ -73,8 +73,11 @@ source over HTTPS (curl) into the `titledb` folder beside the patch folder,
 and nothing is downloaded until you press it. **Update** fetches only what
 changed (xdb's files are checked against their git hashes; a failed file
 keeps its old copy and is fetched again on the next Update). Pointing at a
-title in the library shows its serial, region, release date and editions. A
-title the databases do not know keeps its XBE's name.
+title in the library shows its serial, region, release date and editions,
+and the publisher named by its title ID's two-letter code (a table built
+into Xermu, from XboxDevWiki; shown also for titles the databases do not
+know; not yet checked on screen). A title the databases do not know keeps
+its XBE's name.
 
 ## Display
 
@@ -184,7 +187,7 @@ What the emulated console reports to games.
 - **Push buffer parser**: where the GPU's command stream is parsed. Auto
   (the default) measures the CPU and the GPU on the running title and keeps
   the faster; both give the same picture.
-- **Device threads**: emulate the sound hardware on its own thread (the
+- **Device threads**: run the GPU's renderer on its own thread (the
   default). Off is slower and fully deterministic, for debugging.
 - **Record controller input**: write controller 1's input to a script the
   headless capture tool replays (device threads are then off); see
@@ -200,15 +203,22 @@ installed) or imports a folder or archive you downloaded, and lists each
 source with its licence status. To turn patches on for one title,
 right-click it in the library and choose **Game patches...** (gamepad: X):
 the window checks each patch against the title's XBE and shows its notes,
-author, source and licence. **Settings → Patches → Enabled** lists the
-patches enabled, per title, to remove one.
+author, source and licence. **Settings → Patches → How they apply** sets
+each category (Widescreen, HD resolution, Frame rate, Bug fixes,
+Translations) to **Use automatically** (every game that has such a patch
+gets it) or **Only for games I pick**; Cheats & trainers and Other are
+always picked per game. By default only Bug fixes apply automatically;
+widescreen and HD resolution patches apply only to the games you pick
+(16087b44).
 
 ETM trainers (Cheats & trainers) can be fetched the same way; one turned on
 for a game runs before the game starts, under HLE and the open kernel (see
 [tools/patches/README.md](../../tools/patches/README.md#trainers-etm)).
 
-Nothing is applied unless you enable it, and only to the XBE the patch was
-made for. Patches are off while the network is on (see
+Nothing is applied before you fetch or import a source, and a patch applies
+only to the XBE it was made for (an IPS patch, which checks nothing, only
+when picked for the game). While the network is on, only Widescreen and HD
+resolution patches stay on; the others are off (see
 [fair play](#fair-play-online)). Every kernel gets them. The on-screen effect
 of the patches has not been tested yet. Details and the command-line tool:
 [tools/patches/README.md](../../tools/patches/README.md).
@@ -253,14 +263,15 @@ while the network is connected:
   online or not.
 - **Fast disc loading is off.**
 - **Anything that changes game code, game logic or speed** (patches, cheats,
-  frame-rate unlocks, fast-forward, overclocking) is refused online. None
-  of these exist in Xermu yet; when they are added, each must pass the same
-  online check.
+  frame-rate unlocks, fast-forward, overclocking) is refused online: game
+  patches other than widescreen and HD resolution, and trainers, are off
+  while the network is on. Fast-forward and overclocking do not exist in
+  Xermu yet; when they are added, each must pass the same online check.
 - **Presentation-only options stay available**: the presentation presets
   now, and upscaling, anti-aliasing and filtering when they arrive.
-- **Planned options that could give an advantage**, such as widescreen or
-  field-of-view patches and texture or mesh replacement packs, will be off
-  online, with a one-line notice.
+- **Widescreen and HD resolution patches** count as presentation and stay
+  on online. Field-of-view patches fall in the Other category and are off
+  online; planned texture or mesh replacement packs will be off online too.
 - A title whose XBE does not match its own digests (a modified game) gets a
   warning when it goes online.
 

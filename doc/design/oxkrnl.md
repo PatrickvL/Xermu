@@ -600,10 +600,11 @@ the Xbox kernel test suite's default.xbe built with the expanded tests of
 its pull request 126) boots the suite that way with a config.txt that
 turns off its video output, its per-check lines and its timings; the
 whole suite (378 tests) then runs in about 104M instructions, and at
-least `XERMU_TEST_KERNEL_SUITE_MIN` (332) of its tests must pass.
-RtlWalkFrameChain does not: it walks 11 frames where a console was seen
-walking 8 (with an older build of the suite, so the expected count may
-not hold for this build).  XcVerifyPKCS1Signature and XePublicKeyData
+least `XERMU_TEST_KERNEL_SUITE_MIN` (331) of its tests must pass.
+In the 2026-12-15 run RtlWalkFrameChain failed (11 frames where a console
+was seen walking 8); in the 2026-12-23 run (main d8cb15e7, the suite build
+of 2026-12-18) it passed, and only XcVerifyPKCS1Signature failed, for want
+of the retail key ([kernels.md](kernels.md#measured-against-the-kernel-test-suite)).  XcVerifyPKCS1Signature and XePublicKeyData
 need the retail XBE public key, which Xermu does not ship: oxkrnl's
 XePublicKeyData has the key header and a zero modulus unless the loader
 hands it the key (`XK_BOOT_HAVE_PUBKEY`).  `boot_xkernel` takes it from
