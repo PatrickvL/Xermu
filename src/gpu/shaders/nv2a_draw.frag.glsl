@@ -698,6 +698,16 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     vec3 dx = dFdx(p0), dy = dFdy(p0);
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
     if (host || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
+    // Wrap (address mode 1) takes the coordinate's fraction before it is
+    // scaled to texels, so a coordinate far from 0 keeps the fraction bits
+    // it has (Emusyne hardware research, raddad772: probe tx_coords, u =
+    // 2^17 .. 2^21 + (10.5 + k/32) / 64 on 64 texels filters halfway
+    // between two texels).  (The derivatives above are taken unwrapped, and
+    // two or more anisotropic taps keep the unwrapped coordinate:
+    // Texture_anisotropy Anisotropy-8 reads 144 pixels further off the
+    // golden with them wrapped.)
+    vec3 wbase = g_tex.d.lin ? vec3(0.0) : mix(vec3(0.0), floor(uvw) * vec3(g_tex.size), equal(modes, uvec3(NV097_SET_TEXTURE_ADDRESS_U_WRAP)));
+    vec3 pw = p0 - wbase;
     float rho = max(length(dx), length(dy));
     // Anisotropy (CONTROL0 [5:4] = N): the level of max(major / 2^N, minor)
     // and 2^N bilinear taps of equal weight spaced evenly along the major
@@ -780,15 +790,15 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
             uint l = i == 0u ? l0 : l1;
             vec4 s = vec4(0.0);
             [[dont_unroll]] for (uint j = 0u; j < ntap; j++) {
-                vec3 p = p0 + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
+                vec3 p = (ntap == 1u ? pw : p0) + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
                 s += sample_host_level(t, face, l, p / float(1u << l), linear, modes);
             }
             float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
             r += wl / float(ntap) * s;
         }
     } else if (host) {
-        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, face, l0, p0 / float(1u << l0), linear, modes);
-        if (nlev == 2u) r += lf * sample_host_level(t, face, l1, p0 / float(1u << l1), linear, modes);
+        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, face, l0, pw / float(1u << l0), linear, modes);
+        if (nlev == 2u) r += lf * sample_host_level(t, face, l1, pw / float(1u << l1), linear, modes);
     } else
 #endif
     // (Not [[dont_unroll]]: a single level's loop goes away.)
@@ -798,11 +808,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         if (TK_HAS_ANISO) {
             // (Only a stage keyed for anisotropy, class bit 13, compiles the taps.)
             [[dont_unroll]] for (uint j = 0u; j < ntap; j++) {
-                vec3 p = p0 + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
+                vec3 p = (ntap == 1u ? pw : p0) + ((float(j) + 0.5) / float(ntap) - 0.5) * major;
                 if (TK_HAS_NONHOST) s += sample_level(face, l, p / float(1u << l), linear && conv == 0u, modes, conv);
             }
         } else
-        if (TK_HAS_NONHOST) s = sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
+        if (TK_HAS_NONHOST) s = sample_level(face, l, pw / float(1u << l), linear && conv == 0u, modes, conv);
         float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
         if (TK_HAS_ANISO) wl /= float(ntap);
         r += wl * s;

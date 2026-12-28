@@ -505,6 +505,7 @@
 #define NV097_SET_TEXTURE_FORMAT_BASE_SIZE_P           31:28
 #define NV097_SET_TEXTURE_ADDRESS                      0x1B08u
 #define NV097_SET_TEXTURE_ADDRESS_CYLWRAP_U            4:4
+#define NV097_SET_TEXTURE_ADDRESS_U_WRAP               1u      // address mode 1 (each of U [3:0], V [11:8], P [19:16])
 #define NV097_SET_TEXTURE_CONTROL0                     0x1B0Cu
 #define NV097_SET_TEXTURE_CONTROL0_COLOR_KEY_OPERATION 1:0
 #define NV097_SET_TEXTURE_CONTROL0_ALPHA_KILL_ENABLE    2:2
