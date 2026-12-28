@@ -106,6 +106,22 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
 vec4 g_eye_pos;
 vec3 g_eye_normal;
 
+// The lights' contributions add up as the MAC's truncated sums: without
+// them five lights of Lighting_accumulation Directional-5 and Point-5 read
+// a step high where the hardware rounds them down.
+vec3 hw_add3(vec3 a, vec3 b) { return vec3(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z)); }
+
+// The specular and spot curves' divide lands below the exact quotient, also
+// where that is exact: a curve value of 1/16 times a light colour of 8 reads
+// 7Fh where N.L = 0.5 times 1 reads 80h, and 64 / 127 reads 80h (Emusyne
+// hardware research, raddad772: probes tx_spec2, tx_spec spot rows,
+// tx_lights).  64 units (2^-17 of the value) is a fit to those, not a
+// known divider width.
+float hw_curve(float a, float b) {
+    float q = hw_div1(a, b);
+    return q == 0.0f ? q : uintBitsToFloat(floatBitsToUint(q) - 64u);
+}
+
 void eye_space(vec4 position, vec3 normal, vec4 weights) {
     uint skin = vs_read(NV097_SET_SKIN_MODE);
     // 1 = 2G, 2 = 2, 3 = 3G, 4 = 3, 5 = 4G, 6 = 4 matrices.
@@ -243,21 +259,21 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                 // (hardware, Lighting spotlight AttenSpotEdge_C0,
                 // AttenSpotScale_Inf with the factor / 2^122).
                 if (bits_isinf(att) || (lit && den == 0.0f)) att = lit ? uintBitsToFloat(0x7F800000u) : 0.0f;
-                else spot = lit ? clamp(hw_div1(hw_add1(sv, sf.x), den), 0.0f, 1.0f) : 0.0f;
+                else spot = lit ? clamp(hw_curve(hw_add1(sv, sf.x), den), 0.0f, 1.0f) : 0.0f;
             }
         }
         float pf = 0.0;
         vec3 k = half_built ? sp2 : sp;
         float x = half_built ? ndh * ndh : ndh;
         if (ndl > 0.0f && x > -k.x) {
-            float den = k.y * x + k.z;
-            pf = den == 0.0f ? 10000.0f : clamp((x + k.x) / den, -10000.0f, 10000.0f);
+            float den = hw_mad1(k.y, x, k.z);
+            pf = den == 0.0f ? 10000.0f : clamp(hw_curve(hw_add1(x, k.x), den), -10000.0f, 10000.0f);
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
-        c0 += hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att));
-        c0 += hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att));
-        c1 += hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att));
+        c0 = hw_add3(c0, hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att)));
+        c0 = hw_add3(c0, hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att)));
+        c1 = hw_add3(c1, hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att)));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.w);   // (SPECULAR_ENABLE: see specular_outputs())
