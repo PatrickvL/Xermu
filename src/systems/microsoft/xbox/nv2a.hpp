@@ -37,6 +37,7 @@ static constexpr uint32_t ENABLE    = 0x200;   // subsystem enable
 // turns them on (Emusyne hardware research, raddad772: pmc_clear, inherit).
 static constexpr uint32_t ENABLE_MASK   = 0x13111113;
 static constexpr uint32_t ENABLE_LAUNCH = 0x01110000;
+static constexpr uint32_t ENABLE_PFIFO  = 1u << 8;
 static constexpr uint32_t ENABLE_PGRAPH = 1u << 12;
 
 // BOOT_0: NV2A revision A3, as retail boards 1.0-1.4 read it (xboxdevwiki
@@ -128,6 +129,24 @@ static constexpr uint32_t RAMHT         = 0x0210;
 static constexpr uint32_t RAMFC         = 0x0214;
 static constexpr uint32_t RAMRO         = 0x0218;
 static constexpr uint32_t DMA           = 0x0508;
+
+static constexpr uint32_t DELAY_0       = 0x0040;
+static constexpr uint32_t DMA_TIMESLICE = 0x0044;
+static constexpr uint32_t RUNOUT_PUT    = 0x0410;
+static constexpr uint32_t RUNOUT_GET    = 0x0420;
+static constexpr uint32_t SIZE          = 0x050C;
+static constexpr uint32_t CACHE1_DMA_CTL = 0x1230;
+// What these registers read once PMC_ENABLE has held PFIFO in reset (Emusyne
+// hardware research, raddad772: pmc_clear, development kit).
+struct RegValue { uint32_t reg, value; };
+inline constexpr RegValue RESET_VALUES[] = {
+    { RAMHT, 0x00000100 }, { RAMFC, 0x008A0110 }, { DELAY_0, 0 }, { DMA_TIMESLICE, 0x01000000 },
+    { SIZE, 0 }, { RUNOUT_PUT, 0 }, { RUNOUT_GET, 0 }, { CACHE1_PUT, 0 }, { CACHE1_GET, 0 },
+    { INTR_EN, 0 }, { MODE, 0 }, { DMA, 0 }, { CACHE1_PUSH1, 0 }, { CACHE1_DMA_PUT, 0 },
+    { CACHE1_DMA_GET, 0 }, { CACHE1_DMA_INSTANCE, 0 }, { CACHE1_DMA_CTL, 0x80000000 },
+    { CACHE1_DMA_STATE, 0 }, { CACHE1_ENGINE, 0 }, { CACHE1_DMA_FETCH, 0x00006078 },
+    { CACHE1_DMA_PUSH, 0x00000100 }, { CACHE1_PULL0, 0 }, { CACHE1_PUSH0, 0 }, { CACHES, 0 },
+};
 
 // Status bits
 static constexpr uint32_t STATUS_IDLE     = 0x10;    // CACHE1_STATUS / RUNOUT idle
@@ -1108,6 +1127,18 @@ struct Nv2aState {
     // not end the time slice there (that would abandon the ISR's run), it
     // is taken after the ISR returns.)
     bool pusher_sync_in_release = false;
+    // PMC_ENABLE holds PFIFO in reset: its registers take the values a
+    // console reads then, the pusher's own state follows them.
+    void reset_pfifo() {
+        if (pusher_barrier) pusher_barrier(lag_user, true);
+        for (const auto& [reg, value] : pfifo::RESET_VALUES) pfifo_regs[reg / 4] = value;
+        fifo_get = 0;
+        fifo_get_valid = cache1_pointers_written = false;
+        fifo_run = {};
+        dma_state_written = true;
+        pull0_written(0);
+        update_irq();
+    }
     void resume_fifo(Nv2aS0Stats::Cause cause) {
         if (pusher_input) {   // the lag model: a release is an input event
             if (pull0_stopped) return;   // (the puller's re-enable runs it, CACHE1_PULL0)
@@ -1799,6 +1830,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
                 nv->pgraph_regs[pgraph_ctl::FIFO / 4]    = 1;
                 nv->pgraph_regs[pgraph_ctl::NSOURCE / 4] = 0;
             }
+            if ((nv->pmc_regs[pmc::ENABLE / 4] & pmc::ENABLE_PFIFO) && !(val & pmc::ENABLE_PFIFO)) nv->reset_pfifo();
         }
         if (off / 4 < Nv2aState::PMC_COUNT) nv->pmc_regs[off / 4] = val;
         if (off == pmc::INTR_EN) nv->update_irq();

@@ -11,8 +11,8 @@ messages (`git log`, their "Tested:" sections).
 | Suite | Reference | Score | % | Measured |
 |---|---|---|--:|---|
 | [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,154 of 4,198 pages, CPU and GPU parser identical | 98.95 % | 2026-12-23, 82a44dd1 |
-| [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-28, 40bdecb8 |
-| [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-23, d8cb15e7 |
+| [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
+| [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
 | [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 64 of 143 referenced sections | 44.8 % | 2026-12-28, 40bdecb8 + probe batch |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
@@ -64,7 +64,9 @@ The [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_s
 dispatcher objects, timers, DPCs/APCs, memory, I/O, Rtl, crypto. Run under
 the HLE kernel and oxkrnl.
 
-- **2026-12-28, 4ba952eb and 40bdecb8:** 339 of 339 counted under both
+- **2026-12-29, PFIFO reset on afbb60f1:** 339 of 339 counted under both
+  kernels, same key and suite build as below.
+- 2026-12-28, 4ba952eb and 40bdecb8: 339 of 339 counted under both
   kernels, board 1.2, retail public key from a user-supplied 5838 BIOS.
   Suite build not recorded in the commits.
 - 2026-12-27, 7d0ca25e, a newer suite build (pull request branch at
@@ -99,7 +101,13 @@ abaire's [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv
 strides and notifiers, PTIMER alarm and ratio, PFIFO puller and CACHE1,
 pusher subroutines, context switch, flip stall, vertex shader (vsh).
 
-- **2026-12-23, d8cb15e7, suite 973a4cd:** 86 of 86 with the CPU and the
+- **2026-12-29, PFIFO reset on afbb60f1, suite 973a4cd:** 86 of 86, both
+  parsers. Newer builds, CPU and GPU parser alike: pgraph_errors 4 of 4
+  (suite cfc2e84); from branches not yet upstream, pmc_reset 2 of 2 (1 of
+  2 before), pgraph_trapped 2 of 2 and pgraph_ctx_switch with the
+  context-control cases 2 of 3 (CTX_CONTROL / CHANNEL_CTX_POINTER after
+  pbkit's load still fail: no context switch interrupt).
+- 2026-12-23, d8cb15e7, suite 973a4cd: 86 of 86 with the CPU and the
   GPU (sync) parser: m2mf 19, pfifo 8, pfifo_kick_latency 1,
   pfifo_pusher_subroutines 3, pgraph_ctx_switch 1, pgraph_flip_stall 1,
   ptimer_alarm 16, vsh 37.
