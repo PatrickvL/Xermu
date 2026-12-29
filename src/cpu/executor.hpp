@@ -386,7 +386,39 @@ struct Executor {
     uint64_t poll_skipped = 0;   // polling-loop iterations skipped (counted as run)
     void add_pure_io_read(uint16_t first, uint16_t count);
     bool io_read_is_pure(uint16_t port) const;
-    bool poll_iteration_repeats(uint32_t poll_eip, bool at_head = false);
+    // What one iteration proved by poll_iteration_repeats(at_head) touched:
+    // each load and store (physical address, size, the value in memory) and
+    // the state at each instruction (the points a dispatch may end at).
+    struct LoopAccess { uint32_t pa, value; uint8_t size; };
+    struct LoopPoint  { uint32_t eip, eflags, gp[8]; bool vif; };
+    struct LoopRecord {
+        uint32_t n_access = 0, n_point = 0;
+        std::array<LoopAccess, 32> access {};
+        std::array<LoopPoint, 64>  point {};
+    };
+    bool poll_iteration_repeats(uint32_t poll_eip, bool at_head = false, LoopRecord* rec = nullptr);
+    // Wait loops of several traces (cycle time; executor.cpp, "loop skip"):
+    // one proved iteration (rec), its cycles measured once by running it a
+    // trace per dispatch (per), then skipped at the first dispatch after
+    // each device tick while the state is one of its points and the memory
+    // it touches is unchanged.
+    struct LoopSkip {
+        LoopRecord rec;
+        uint64_t per = 0;   // the iteration's cycles (0: none measured)
+        uint32_t anchor = 0, code_gen = 0, fs_base = 0, gs_base = 0, cr3 = 0;
+        bool     measuring = false;
+        uint32_t meas_dispatches = 0, meas_epoch = 0, meas_tick_epoch = 0;
+        uint64_t meas_steps = 0;
+        uint32_t retry_at = 0;   // (tick epoch) no proof before this after a failure
+        uint64_t seen[8] {};     // the last device ticks' states (loop_state_key)
+        uint32_t seen_next = 0;
+    };
+    LoopSkip loop_skip_;
+    std::atomic<uint32_t> code_gen_{0};   // bumped whenever traces are dropped
+    uint64_t loop_state_key() const;
+    bool loop_skip_holds() const;
+    bool loop_skip_learn(uint64_t steps);
+    void loop_skip_measure(uint64_t steps);
     struct PureIoRange { uint16_t first, count; };
     std::vector<PureIoRange> pure_io_;
     // Bumped by whatever can make the next loop iteration differ from the

@@ -78,6 +78,7 @@ void Executor::invalidate_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (!is_code_page(page)) return;
     if (stats) stats->add_shared(CpuStats::CODE_PAGE_INVALIDATED);
+    code_gen_.fetch_add(1, std::memory_order_relaxed);
     clear_code_page(page);
     // Make the page writable again, in every view (unless a write watch
     // keeps it protected).

@@ -35,9 +35,86 @@ bool Executor::io_read_is_pure(uint16_t port) const {
     return false;
 }
 
+// Loop skip (executor.cpp): the state that decides an iteration, hashed:
+// registers, flags, IF and the place.
+uint64_t Executor::loop_state_key() const {
+    uint64_t h = (uint64_t(ctx.eip) << 1 | (ctx.virtual_if ? 1u : 0u)) ^ (uint64_t(ctx.eflags) << 33);
+    for (const uint32_t r : ctx.gp) h = (h ^ r) * 0x100000001B3ull;
+    return h;
+}
+
+// The guest is at one of the proved iteration's points, in its state, and
+// the memory the iteration touches holds what it did: from here the guest
+// runs that iteration (turned to start here) over and over, until a device
+// tick, a device thread or an interrupt changes something.
+bool Executor::loop_skip_holds() const {
+    const LoopSkip& ls = loop_skip_;
+    if (ls.code_gen != code_gen_.load(std::memory_order_relaxed) || ls.fs_base != ctx.fs_base ||
+        ls.gs_base != ctx.gs_base || ls.cr3 != ctx.cr3)
+        return false;
+    const LoopRecord& r = ls.rec;
+    auto at = [&](const LoopPoint& pt) {
+        return pt.eip == ctx.eip && pt.eflags == ctx.eflags && pt.vif == ctx.virtual_if &&
+               std::memcmp(pt.gp, ctx.gp, sizeof pt.gp) == 0;
+    };
+    uint32_t i = 0;
+    while (i < r.n_point && !at(r.point[i])) ++i;
+    if (i == r.n_point) return false;
+    for (uint32_t k = 0; k < r.n_access; ++k) {
+        const LoopAccess& a = r.access[k];
+        if (std::memcmp(phys + a.pa, &a.value, a.size) != 0) return false;
+    }
+    return true;
+}
+
+// At a state seen at one of the last device ticks too (a loop that came
+// back to it): prove that the iteration from here repeats, then measure its
+// cycles by running it once, a trace per dispatch (loop_skip_measure).
+bool Executor::loop_skip_learn(uint64_t steps) {
+    LoopSkip& ls = loop_skip_;
+    const uint64_t key = loop_state_key();
+    bool seen = false;
+    for (const uint64_t k : ls.seen) seen |= k == key;
+    ls.seen[ls.seen_next++ % 8] = key;
+    if (!seen || int32_t(ff_tick_epoch_ - ls.retry_at) < 0) return false;
+    ls.per = 0;
+    if (!poll_iteration_repeats(ctx.eip, true, &ls.rec)) {
+        ls.retry_at = ff_tick_epoch_ + 64;
+        return false;
+    }
+    ls.anchor   = ctx.eip;
+    ls.code_gen = code_gen_.load(std::memory_order_relaxed);
+    ls.fs_base  = ctx.fs_base;
+    ls.gs_base  = ctx.gs_base;
+    ls.cr3      = ctx.cr3;
+    ls.measuring       = true;
+    ls.meas_dispatches = 0;
+    ls.meas_epoch      = ff_epoch_;
+    ls.meas_tick_epoch = ff_tick_epoch_;
+    ls.meas_steps      = steps;
+    return true;
+}
+
+// After each dispatch of the measured iteration: back at its start, in its
+// state, with nothing but its own traces run, the steps it took are its
+// cycles (the same linked or not: every trace exit charges its own).
+void Executor::loop_skip_measure(uint64_t steps) {
+    LoopSkip& ls = loop_skip_;
+    if (ctx.stop_reason != StopReason::none || ff_epoch_ != ls.meas_epoch || ff_tick_epoch_ != ls.meas_tick_epoch ||
+        ++ls.meas_dispatches > ls.rec.n_point) {
+        ls.measuring = false;
+        ls.retry_at  = ff_tick_epoch_ + 64;
+        return;
+    }
+    if (ctx.eip != ls.anchor) return;
+    ls.measuring = false;
+    if (loop_skip_holds()) ls.per = steps - ls.meas_steps;
+    else ls.retry_at = ff_tick_epoch_ + 64;
+}
+
 #ifndef XERMU_POLL_INTERP
 
-bool Executor::poll_iteration_repeats(uint32_t, bool) { return false; }
+bool Executor::poll_iteration_repeats(uint32_t, bool, LoopRecord*) { return false; }
 
 #else
 
@@ -57,7 +134,7 @@ namespace {
                  "lea 128(%%rsp), %%rsp"                                     \
                  __VA_ARGS__ : "cc", "memory")
 
-enum class Alu { add, adc, sub, sbb, cmp, and_, or_, xor_, test, inc, dec, neg };
+enum class Alu { add, adc, sub, sbb, cmp, and_, or_, xor_, test, inc, dec, neg, shl, shr, sar };
 
 template <typename T>
 T host_alu(Alu op, T a, T b, uint64_t& f) {
@@ -74,6 +151,9 @@ T host_alu(Alu op, T a, T b, uint64_t& f) {
     case Alu::inc:  POLL_HOST_OP("inc %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
     case Alu::dec:  POLL_HOST_OP("dec %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
     case Alu::neg:  POLL_HOST_OP("neg %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
+    case Alu::shl:  POLL_HOST_OP("shl %%cl, %[a]", : [a] "+q"(a), [f] "+r"(f) : "c"(uint8_t(b))); break;
+    case Alu::shr:  POLL_HOST_OP("shr %%cl, %[a]", : [a] "+q"(a), [f] "+r"(f) : "c"(uint8_t(b))); break;
+    case Alu::sar:  POLL_HOST_OP("sar %%cl, %[a]", : [a] "+q"(a), [f] "+r"(f) : "c"(uint8_t(b))); break;
     }
     return a;
 }
@@ -119,8 +199,10 @@ RegRef reg_ref(ZydisRegister r) {
 // there.  Loads and stores outside RAM (MMIO) end the proof (no skip).
 // CLI and STI set IF as they run; a CLI or STI at poll_eip ends the
 // iteration as the IN does (an idle loop that opens an interrupt window
-// and polls RAM: the 4627 kernel's).
-bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
+// and polls RAM: the 4627 kernel's).  With rec, an at_head proof also
+// notes what the iteration touched and its state at each instruction (no
+// proof when either does not fit).
+bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecord* rec) {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
     if (stats) stats->add(CpuStats::POLL_PROOF);
 
@@ -130,6 +212,13 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
     bool     vif = ctx.virtual_if;
     uint32_t eip = ctx.eip;
     const bool paging = paging_enabled();
+    if (rec) rec->n_access = rec->n_point = 0;
+    auto note = [&](uint32_t pa, unsigned size, uint32_t v) {
+        if (!rec) return true;
+        if (rec->n_access == rec->access.size()) return false;
+        rec->access[rec->n_access++] = { pa, v, uint8_t(size) };
+        return true;
+    };
 
     // Guest VA -> PA without side effects (a page walk, not the soft TLB,
     // whose contents depend on its size), within one page, in RAM.
@@ -148,13 +237,13 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         if (!map(va, size, false, pa)) return false;
         v = 0;
         std::memcpy(&v, phys + pa, size);
-        return true;
+        return note(pa, size, v);
     };
     // A store must leave memory as it is.
     auto store = [&](uint32_t va, unsigned size, uint32_t v) {
         uint32_t pa;
         if (!map(va, size, true, pa)) return false;
-        return std::memcmp(phys + pa, &v, size) == 0;
+        return std::memcmp(phys + pa, &v, size) == 0 && note(pa, size, v);
     };
     auto get_reg = [&](const RegRef& r) -> uint32_t {
         const uint32_t v = gp[r.idx];
@@ -289,6 +378,14 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
             // Back at the loop's start.
             return fl == ctx.eflags && vif == ctx.virtual_if && std::memcmp(gp, ctx.gp, sizeof gp) == 0;
         }
+        if (rec) {
+            if (rec->n_point == rec->point.size()) return false;
+            LoopPoint& pt = rec->point[rec->n_point++];
+            pt.eip = eip;
+            pt.eflags = fl;
+            pt.vif = vif;
+            std::memcpy(pt.gp, gp, sizeof gp);
+        }
         if (!at_head && eip == poll_eip) {
             // Back at the poll: its IN (or CLI / STI) ends the iteration.
             if (m == ZYDIS_MNEMONIC_CLI || m == ZYDIS_MNEMONIC_STI) {
@@ -353,6 +450,17 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         case ZYDIS_MNEMONIC_NOT:
             if (!read_op(ops[0], a) || !write_op(ops[0], ~a)) return false;
             break;
+        case ZYDIS_MNEMONIC_SHL: case ZYDIS_MNEMONIC_SHR: case ZYDIS_MNEMONIC_SAR: {
+            // By an immediate or CL (the 1-form has the count as an operand too).
+            if (!read_op(ops[0], a) || !read_op(ops[1], b)) return false;
+            uint64_t f = fl;
+            const uint32_t r = alu_sized(m == ZYDIS_MNEMONIC_SHL ? Alu::shl : m == ZYDIS_MNEMONIC_SHR ? Alu::shr
+                                                                                                     : Alu::sar,
+                                         ops[0].size, a, b, f);
+            fl = uint32_t(f);
+            if (!write_op(ops[0], r)) return false;
+            break;
+        }
         case ZYDIS_MNEMONIC_PUSH:
             if (d.operand_width != 32 || !read_op(ops[0], a)) return false;
             if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) a = uint32_t(ops[0].imm.value.s);
@@ -372,8 +480,8 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
             break;
         case ZYDIS_MNEMONIC_CLI: vif = false; break;
         case ZYDIS_MNEMONIC_STI: vif = true;  break;
-        case ZYDIS_MNEMONIC_IN:
-            if (!pure_in(d.len, ops)) return false;
+        case ZYDIS_MNEMONIC_IN:   // (a port's value is no memory the loop skip can check)
+            if (rec || !pure_in(d.len, ops)) return false;
             continue;
         case ZYDIS_MNEMONIC_JMP:
         case ZYDIS_MNEMONIC_CALL: {

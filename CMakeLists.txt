@@ -1417,7 +1417,7 @@ target_link_libraries(test_poll_loop PRIVATE xermu_cpu)
 xermu_warnings(test_poll_loop)
 # One test per loop shape: under Rosetta 2 the first five together take about 90 s,
 # near CI's 120 s per test.
-foreach(poll_case cromwell_wait ke_stall popcnt_refused count_in_memory ram_wait ram_wait_rare)
+foreach(poll_case cromwell_wait ke_stall popcnt_refused count_in_memory ram_wait ram_wait_rare call_wait)
     list(LENGTH poll_cases_done poll_index)
     add_test(NAME poll_loop_${poll_case} COMMAND test_poll_loop ${poll_index})
     list(APPEND poll_cases_done ${poll_case})

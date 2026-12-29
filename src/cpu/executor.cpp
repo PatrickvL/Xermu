@@ -596,6 +596,7 @@ void Executor::sync_nm() {
 
 void Executor::reset_translations() {
     if (stats) stats->add(CpuStats::TRANSLATION_RESET);
+    code_gen_.fetch_add(1, std::memory_order_relaxed);
     // Keep where the traces' code was (page_dropped_code_), before the trace
     // cache and arena drop them: every trace on the page's list, as
     // code_overlaps counts them; merged, so repeated resets do not grow the
@@ -803,6 +804,7 @@ void Executor::arm_inline_cache(uint8_t* slot, uint32_t eip) {
 // rare (only on SMC) so the O(N) scan is acceptable.
 void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
     ++ff_epoch_;
+    code_gen_.fetch_add(1, std::memory_order_relaxed);
     link_miss_clear();
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& src = arena.pool[i];
@@ -1493,10 +1495,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // fit before the next device tick and the step limit as run, after a
     // proof that one repeats (with `again`, running the last skip's
     // instructions); notes the skip in ram_skip.
-    auto ram_wait_skip = [&](uint64_t per, bool again) {
+    // The iterations of `per` steps that fit before the next device tick
+    // (the one after them runs for real and crosses it) and the step limit.
+    auto skip_room = [&](uint64_t per) {
         const uint64_t room = uint64_t(tick_period) > tick_counter + per ? tick_period - tick_counter - per : 0;
         uint64_t n = room / per;
         if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per) : 0;
+        return n;
+    };
+    auto ram_wait_skip = [&](uint64_t per, bool again) {
+        const uint64_t n = skip_room(per);
         if (!n) {
             if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
             return false;
@@ -1515,6 +1523,33 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         ram_skip.path       = poll_path_;
         ram_skip.valid      = true;
         return true;
+    };
+    // Loop skip: a wait loop of several traces (a call to a status function
+    // and a compare, D3D's GetVisibilityTestResult spin) changes nothing
+    // until a device tick, a device thread or an interrupt does.  At the
+    // first dispatch after a tick (loop_try: its EIP), with none of the
+    // latter pending: in a state of the proved iteration (loop_skip_holds),
+    // the iterations that fit before the next tick are counted as run, as
+    // ram_wait_skip does; else a state seen at an earlier tick starts a proof
+    // and the measuring of the iteration's cycles (cycle time: the same
+    // whatever the links).  Within a tick nothing else runs on this thread,
+    // and the skipped iterations store only what memory already holds.
+    uint32_t loop_try = ~0u;
+    loop_skip_.measuring = false;   // (a measure the last run left unfinished)
+    auto loop_skip_try = [&](bool irq) {
+        LoopSkip& ls = loop_skip_;
+        if (!ctx.cycle_time || !spin_fast_forward || !poll_fast_forward || !tick_period || ls.measuring || irq ||
+            device_events_pending_.load(std::memory_order_acquire))
+            return;
+        if (ls.per && loop_skip_holds()) {
+            if (const uint64_t n = skip_room(ls.per)) {
+                steps        += n * ls.per;
+                tick_counter += uint32_t(n * ls.per);
+                poll_skipped += n;
+            }
+            return;
+        }
+        loop_skip_learn(steps);
     };
     while (!ctx.halted) {
         if (yield_pending) {
@@ -1654,6 +1689,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (t && t->self_check && stats) stats->add(CpuStats::SELF_CHECK);
         if (t && t->self_check && !self_check_ok(t)) {
             if (stats) stats->add(CpuStats::SELF_CHECK_CHANGED);
+            code_gen_.fetch_add(1, std::memory_order_relaxed);
             t->valid = false;
             if (!step_one) tcache.invalidate(eip);
             t = nullptr;
@@ -1870,11 +1906,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
 
+        if (eip == loop_try) loop_skip_try(has_irq);
+        loop_try = ~0u;
+
         // Execute the trace.
         // Linked loop iterations allowed in this dispatch: bounded by the
         // step limit and the next device tick, so both stay on schedule.
+        // (One trace while the loop skip measures an iteration.)
         uint32_t budget = 0;
-        if (ctx.link_back_edges && stop_at_eip == ~0u && !step_one) {
+        if (ctx.link_back_edges && stop_at_eip == ~0u && !step_one && !loop_skip_.measuring) {
             uint64_t b = LINK_BUDGET;
             if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
             if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));
@@ -2195,13 +2235,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // out of its budget (points no host state moves) through a loop's
         // back edge samples the loop: its next iteration runs alone and is
         // judged above.  (A dispatch that starts a cycle short of the tick
-        // has no budget to run out of.)
-        if (spin_fast_forward && hle_handler && (ran_out || ff_tick_epoch_ != tick_epoch) && ctx.exit_slot &&
-            ctx.stop_reason == StopReason::none) {
+        // has no budget to run out of.)  Any other dispatch that ends there
+        // looks for the loop skip at the next one, as does the end of the
+        // iteration it measured.
+        if (loop_skip_.measuring) {
+            loop_skip_measure(steps);
+            if (loop_skip_.per && !loop_skip_.measuring) loop_try = ctx.eip;
+        }
+        if ((ran_out || ff_tick_epoch_ != tick_epoch) && ctx.stop_reason == StopReason::none) {
             // (The dispatch's own trace, or one it went on to; this runs at
             // most once per device tick.)
-            const Trace* loop = t->guest_eip == ctx.eip ? t : tcache.lookup(ctx.eip);
-            if (loop && loop->is_back_edge(ctx.exit_slot)) {
+            const Trace* loop = !ctx.exit_slot ? nullptr : t->guest_eip == ctx.eip ? t : tcache.lookup(ctx.eip);
+            if (!loop || !loop->is_back_edge(ctx.exit_slot)) {
+                loop_try = ctx.eip;
+            } else if (spin_fast_forward && hle_handler) {
                 spin_eip   = ctx.eip;
                 spin_count = SPIN_THRESHOLD - 1;
                 std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);

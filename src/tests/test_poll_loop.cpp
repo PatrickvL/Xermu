@@ -7,11 +7,13 @@
 // count stored in memory, popfd), and a loop that counts its iterations in
 // memory (never the same state twice: runs as written), and a wait on a RAM
 // word the device tick writes (no port: the at_head proof), and one on a word
-// that changes every eighth tick only (skipped again right after each tick).  Each with free
+// that changes every eighth tick only (skipped again right after each tick), and
+// that wait through a call with pushes and shifts, several traces, under cycle
+// time (the loop skip, measured and then skipped after each tick).  Each with free
 // port reads and with reads that take device time (Executor::io_cost): the
 // skip counts their time too.
 //
-// usage: test_poll_loop [case]  (case 0-5: that loop shape only; none: all).
+// usage: test_poll_loop [case]  (case 0-6: that loop shape only; none: all).
 // CI runs one test per case: under Rosetta 2 all of them together take
 // about 90 s, near its 120 s per test.
 
@@ -54,9 +56,10 @@ struct Result {
     std::vector<uint8_t> mem;
 };
 
-Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost) {
+Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost, bool cycle) {
     auto e = make_test_executor();
     e->set_machine_options(true);
+    e->cycle_time_default = cycle;
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     g_ticks = 0;
     g_ram = e->ram;
@@ -94,7 +97,7 @@ bool same(const Result& a, const Result& b) {
 } // namespace
 
 int main(int argc, char** argv) {
-    struct Case { const char* what; std::vector<uint8_t> code; bool skips; };
+    struct Case { const char* what; std::vector<uint8_t> code; bool skips; bool cycle = false; };
     const Case cases[] = {
         // top: call rd ; mov esi, eax
         // l:   call rd ; sub eax, esi ; cmp eax, 20000 ; jb l ; inc ebx ; jmp top
@@ -141,6 +144,16 @@ int main(int argc, char** argv) {
         { "a wait loop on RAM that changes every eighth tick",
           { 0xA1, 0x14, 0x30, 0x00, 0x00, 0x39, 0x05, 0x14, 0x30, 0x00, 0x00, 0x74, 0xF8, 0x43, 0xEB, 0xF0 },
           true },
+        // The same wait through a status function, under cycle time:
+        // top: mov esi, [0x3014]
+        // l:   push 0 ; push esi ; call f ; test eax, eax ; je l ; inc ebx ; jmp top
+        // f:   mov ecx, [esp+4] ; mov edx, [0x3014] ; shl edx, 4 ; shr edx, 4
+        //      xor eax, eax ; cmp edx, ecx ; setne al ; ret 8
+        { "a wait of several traces (call, pushes, shifts) on RAM, cycle time",
+          { 0x8B, 0x35, 0x14, 0x30, 0x00, 0x00, 0x6A, 0x00, 0x56, 0xE8, 0x07, 0x00, 0x00, 0x00, 0x85, 0xC0,
+            0x74, 0xF4, 0x43, 0xEB, 0xEB, 0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x15, 0x14, 0x30, 0x00, 0x00, 0xC1,
+            0xE2, 0x04, 0xC1, 0xEA, 0x04, 0x31, 0xC0, 0x39, 0xCA, 0x0F, 0x95, 0xC0, 0xC2, 0x08, 0x00 },
+          true, true },
     };
     const int n_cases = int(sizeof cases / sizeof cases[0]);
     const int only = argc > 1 ? std::atoi(argv[1]) : -1;
@@ -157,8 +170,8 @@ int main(int argc, char** argv) {
         bool all_same = true;
         uint64_t skipped = 0;
         for (uint64_t steps : budgets) {
-            const Result off = run(c.code, steps, false, io_cost);
-            const Result on = run(c.code, steps, true, io_cost);
+            const Result off = run(c.code, steps, false, io_cost, c.cycle);
+            const Result on = run(c.code, steps, true, io_cost, c.cycle);
             if (off.skipped) all_same = false;
             if (!same(on, off)) {
                 all_same = false;
