@@ -14,7 +14,7 @@ messages (`git log`, their "Tested:" sections).
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
-| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 66 of 143 referenced sections | 46.2 % | 2026-12-29, d0d97bd1 + probe batch 3 |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 68 of 143 referenced sections | 47.6 % | 2026-12-29, 7e95fbdc + aliased lines |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 59 of 65; the other 6 explained, none an emulator gap | 90.8 % | 2026-12-29, 236c967d |
@@ -46,6 +46,13 @@ rasterisation, depth/stencil, blending, surfaces.
   Inline_array_attribute_alignment Mid_Packed (one far triangle not
   drawn, cause not found), 3D_primitive LineLoop-inlinearrays-ls (line
   ends), Specular_back SpecParams_FF_Pow2_0 (two triangles).
+- Aliased lines (multisample enable clear) follow the Emusyne probe's
+  console lines since 2026-12-29 (lines with the enable set keep the
+  quad). 2D_Lines, 3D_primitive,
+  Antialiasing_tests, Line_width, Edge_flag, Smoothed_line_coverage,
+  Smoothing_control, ZPass_pixel_count, W_param and Overlapping_draw_modes
+  give main's CPU-parser pages on the CPU parser, GPU parser and uber legs
+  (3D_primitive LineLoop-inlinearrays-ls still differs by 33 pixels).
 - 2026-12-23, 82a44dd1: 4,154 of 4,198 (98.95 %); the CPU and GPU push
   buffer parser legs give identical images.
 - Earlier (not re-run on those discs): 2026-12-19 on f5ec80a1, 4,110 of
@@ -191,6 +198,10 @@ build and compares output per section.
   px_r8_formats and px_r20 match in every data line and error count, and
   differ only by their error lines: the reference run logged 40 error
   lines in all and none after px_c8.
+- **2026-12-29, 7e95fbdc with aliased line coverage (multisample enable
+  clear), emulator build, full run:** 68 of 143; 20,175 lines match, 1,391
+  differ, 420 missing, 185 extra. px_lines (69 → 128 of 128 lines) and
+  px_r17 (17 → 18 of 18) now match; px_r19 27 → 39 of 40.
 
 How to run: build the probe with `-DPROBE_EMULATOR`, run its XBE in Xermu
 headless until it prints "complete", and compare with the repository's
