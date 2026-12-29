@@ -68,12 +68,14 @@ static uint32_t descriptor_limit(const uint8_t d[8]) {
 }
 
 bool Executor::read_gdt_descriptor(uint16_t sel, uint8_t desc[8]) {
-    const uint32_t desc_off = ctx.gdtr_base + (uint32_t)(sel >> 3) * 8;
-    uint32_t pa = desc_off;
-    if (paging_enabled()) {
-        pa = translate_va(desc_off, false);
-        if (pa == ~0u) return false;
-    }
+    return read_descriptor_at(ctx.gdtr_base + (uint32_t)(sel >> 3) * 8, desc);
+}
+
+// The 8 descriptor bytes at linear address `la`: from RAM or, for a table in
+// ROM (a boot ROM's GDT at the top of 4 GB), through the MMIO bus.
+bool Executor::read_descriptor_at(uint32_t la, uint8_t desc[8]) {
+    uint32_t pa = la;
+    if (paging_enabled() && (pa = translate_va(la, false)) == ~0u) return false;
     if (in_ram(pa, 8)) {
         memcpy(desc, phys + pa, 8);
     } else if (ctx.mmio) {
@@ -107,11 +109,7 @@ bool Executor::read_table_descriptor(uint16_t sel, uint8_t desc[8]) {
         return false;   // the null selector
     }
     if (off + 7 > limit) return false;
-    uint32_t pa = base + off;
-    if (paging_enabled() && (pa = translate_va(base + off, false)) == ~0u) return false;
-    if (!in_ram(pa, 8)) return false;
-    memcpy(desc, ram + pa, 8);
-    return true;
+    return read_descriptor_at(base + off, desc);
 }
 
 static uint32_t selector_fault(uint32_t vector, uint16_t sel) { return (vector << 16) | (sel & 0xFFFCu); }

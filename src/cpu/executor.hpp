@@ -1527,8 +1527,10 @@ struct Executor {
     uint32_t load_segment_base(uint16_t sel);
     // The descriptor a selector names in the GDT (false: none readable).
     bool read_gdt_descriptor(uint16_t sel, uint8_t desc[8]);
-    // LAR / LSL / VERR / VERW: the descriptor a selector names in the GDT or
-    // LDT, within the table's limit (false: none).
+    // The descriptor at a table's linear address, from RAM or ROM (MMIO).
+    bool read_descriptor_at(uint32_t la, uint8_t desc[8]);
+    // The descriptor a selector names in the GDT or LDT, within the table's
+    // limit (false: none).
     bool read_table_descriptor(uint16_t sel, uint8_t desc[8]);
     // IRET to an outer level: the checks of the new CS and SS (0: they
     // pass, else the fault as GuestContext::fault_code).
