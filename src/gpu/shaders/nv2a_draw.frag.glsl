@@ -119,6 +119,7 @@ const uint RK_EARLY_DEPTH = 0x10000u; // a failed depth test known before the co
 const uint RK_RGB_DEAD = 0x20000u;   // no stored channel reads the colour's RGB (nv2a_fs_key.hpp nv2a_rgb_dead())
 const uint RK_LINE = 0x40000u;       // a line draw with the multisample enable clear: the aliased line's pixels (nv2a_line.glsl)
 const uint RK_BLEND_ALPHA = 0x80000u; // the blend is SRC_ALPHA, ONE_MINUS_SRC_ALPHA, FUNC_ADD (nv2a_fs_key.hpp nv2a_blend_alpha())
+const uint RK_ZFIXED = 0x100000u;    // CONTROL0: no float zeta, no w depth (nv2a_fs_key.hpp RK_ZFIXED)
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 // Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
@@ -1796,7 +1797,8 @@ void depth_inputs(uint prim) {
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CULL_FACE) >> 2];
     g_zkind = e28.w;
-    g_control0 = e28.z;
+    g_control0 = (g_rk & RK_ZFIXED) != 0u
+               ? e28.z & ~(NV_PLACE(NV097_SET_CONTROL0_Z_FORMAT) | NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) : e28.z;
     g_d16 = ds4(DS_DEPTH_TEST);
     g_depth_test = rk(RK_DEPTH_TEST) && g_d16.x != 0u && g_zkind != 0u;
     g_zrange = vec2(uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX)));

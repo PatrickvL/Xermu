@@ -150,6 +150,12 @@ inline bool nv2a_blend_alpha(const uint32_t* ds) {
            ds[DS_BLEND_EQUATION] == NV097_SET_BLEND_EQUATION_V_FUNC_ADD;
 }
 
+// Fixed depth (RASTER bit RK_ZFIXED, nv2a_draw.frag.glsl): CONTROL0 has
+// neither the float zeta format nor perspective (w) depth; the shader then
+// compiles neither path of fragment_depth().
+constexpr uint32_t RK_ZFIXED = 0x100000u;
+constexpr uint32_t NV2A_ZFIXED_OFF = NV_PLACE(NV097_SET_CONTROL0_Z_FORMAT) | NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE);
+
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
                                 const uint32_t* scissor = nullptr) {
     using namespace nv2a_rec;
@@ -205,6 +211,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if ((smc & 0xFu) == 0u && ds[DS_PRIMITIVE] >= NV097_SET_BEGIN_END_OP_LINES &&
         (ds[DS_PRIMITIVE] <= NV097_SET_BEGIN_END_OP_LINE_STRIP || ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_LINE)) k |= RK_LINE;
     if (nv2a_blend_alpha(ds)) k |= RK_BLEND_ALPHA;
+    if ((ext[EXT_CONTROL0] & NV2A_ZFIXED_OFF) == 0u) k |= RK_ZFIXED;
     return k;
 }
 
