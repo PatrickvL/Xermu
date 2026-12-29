@@ -153,6 +153,7 @@ CONST uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
 CONST uint CTL_IMM_CARRY      = CTL_DW + 2795; // see PfifoControlBlock::imm_carry
 CONST uint CTL_IMM_LOOP       = CTL_DW + 2796; // see PfifoControlBlock::imm_loop
 CONST uint CTL_PGRAPH_DEBUG_7 = CTL_DW + 2797; // see PfifoControlBlock::pgraph_debug7
+CONST uint CTL_EDGE_OFF       = CTL_DW + 2798; // see PfifoControlBlock::edge_off
 // Vertex output carryover (see PfifoControlBlock::carry_slot and the
 // parser's carry_* functions).
 CONST uint CTL_CARRY_SLOT     = CTL_DW + 2800;
@@ -210,9 +211,9 @@ CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlo
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 CONST uint CARRY_OUTPUTS      = 1u << 5;
-// (The immediate vertices end where the scratch starts: 4096 of them ran
-// 256 into it.)
-CONST uint MAX_IMMEDIATE      = (SCRATCH_DW - IMMEDIATE_DW) / 64u;
+// (The immediate vertices end where their edge flags start: 4096 of them
+// ran 256 into the scratch.)
+CONST uint MAX_IMMEDIATE      = (IMM_EDGE_DW - IMMEDIATE_DW) / 64u;
 
 // Vertex state versions.  A register version holds the registers of the
 // register file's vertex state block (nv2a_slots.h: VS_SLOTS dwords, the

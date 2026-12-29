@@ -389,7 +389,7 @@ void main() {
     // its facing: culling and two-sided colours are the polygon's), are
     // transformed first; the vertex's own outputs are the last's.
     uint pre = 0xFFFFFFFFu, pre2 = 0xFFFFFFFFu;
-    bool odd = false;
+    bool odd = false, edge_off = false;
     if (vw(VW_LINES) && prim == 1u) {
         first = last = lv / 6u;
     } else if (fill_point) {
@@ -404,6 +404,15 @@ void main() {
             a = fill_corner(draw, prim, fe, 0u, m, odd);
             b = fill_corner(draw, prim, fe, 1u, m, odd);
             pre = fill_corner(draw, prim, fe, 2u, m, odd);
+            // Immediate mode: a triangle's, quad's or polygon's edge a -> a + 1
+            // is drawn only where vertex a's SET_EDGE_FLAG is set; quad strips
+            // and fans draw every edge (pgraph Edge_flag; Emusyne hardware
+            // research, raddad772: px_r19, quads never draw their diagonal).
+            // Triangle strips are untested: taken as the fan.
+            if ((prim == 5u || prim == 8u || prim == 10u) && ds(draw, DS_DRAW_KIND) == 3u) {
+                uint r = ds(draw, DS_FIRST) + a;
+                edge_off = ((gpu.data[IMM_EDGE_DW + r / 32u] >> (r % 32u)) & 1u) != 0u;
+            }
         } else {
             uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
             a = prim == 2u ? seg * 2u : seg;
@@ -530,7 +539,7 @@ void main() {
     // Fill modes: the polygon's facing from three consecutive corners (a b c
     // in its winding); culled polygons draw nothing, and both colour pairs
     // take the facing's (the fragment shader's facing is the quad's).
-    bool fill_cull = false;
+    bool fill_cull = edge_off;
     // A zero-length line, or a triangle of zero area with a vertex behind
     // the eye (w < 0), draws nothing, compared on a 1/16-pixel grid of the
     // screen positions.  Vulkan clips the homogeneous positions instead,

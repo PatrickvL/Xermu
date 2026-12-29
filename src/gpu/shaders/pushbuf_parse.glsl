@@ -1442,6 +1442,12 @@ void arrays_to_indexed() {
 
 void immediate_vertex() { g_imm_req = true; }
 
+// Immediate record n's edge flag (IMM_EDGE_DW: set where SET_EDGE_FLAG is 0).
+void imm_edge_store(uint n, bool off) {
+    uint w = IMM_EDGE_DW + n / 32u, b = 1u << (n % 32u);
+    gpu.data[w] = off ? gpu.data[w] | b : gpu.data[w] & ~b;
+}
+
 // Immediate mode: snapshot the current attributes as one vertex.
 void immediate_vertex_now() {
     if (pg_read(NV097_SET_BEGIN_END) == 0u) return;
@@ -1458,6 +1464,7 @@ void immediate_vertex_now() {
         for (uint c = 0u; c < 4u; c++)
             gpu.data[IMMEDIATE_DW + n * 64u + a * 4u + c] = s_reg[S_ATTR + a * 4u + c];
     }
+    imm_edge_store(n, gpu.data[CTL_EDGE_OFF] != 0u);
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
         gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n) {
@@ -1675,6 +1682,7 @@ void eval_put_vertex(uint at) {
         gpu.data[IMMEDIATE_DW + n * 64u + c] = eval_mem[at + c];
         gpu.data[IMMEDIATE_DW + n * 64u + 8u + c] = c < 3u ? eval_mem[at + 4u + c] : floatBitsToUint(1.0f);
     }
+    imm_edge_store(n, false);
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
         gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n)
@@ -1894,6 +1902,9 @@ void kelvin_method(uint method, uint d, uint addr) {
     case NV097_SET_BEGIN_END:   // (the pending draw was flushed before)
         gpu.data[CTL_IMM_ATTR_MASK] = 0u;
         if (d != 0u) { attr_carry_begin(); comb_check(); }
+        break;
+    case NV097_SET_EDGE_FLAG:   // (power-on 1: kept as its inverse)
+        gpu.data[CTL_EDGE_OFF] = d == 0u ? 1u : 0u;
         break;
     case NV097_LAUNCH_TRANSFORM_PROGRAM:
         launch_transform_program(d);
@@ -2344,6 +2355,7 @@ void parse_begin() {
             for (uint i = 0u; i < k; i++) {
                 uint src = ((imm_carry >> (16u * i)) & 0xFFFFu) - 1u;
                 for (uint w = 0u; w < 64u; w++) gpu.data[IMMEDIATE_DW + i * 64u + w] = gpu.data[IMMEDIATE_DW + src * 64u + w];
+                imm_edge_store(i, ((gpu.data[IMM_EDGE_DW + src / 32u] >> (src % 32u)) & 1u) != 0u);
             }
             // (A line loop's first vertex, record 0, is not part of the draw.)
             uint loop = gpu.data[CTL_IMM_LOOP];

@@ -292,7 +292,9 @@ struct PfifoControlBlock {
     // NV_PGRAPH_DEBUG_7 (CPU -> GPU): its WRITE_CHECK bit makes a draw that
     // writes nothing trap (nv2a_method_error.glsl).
     uint32_t pgraph_debug7;             // 2797
-    uint32_t carry_pad[2];              // 2798..2799
+    // SET_EDGE_FLAG is 0 (the immediate records' IMM_EDGE_DW bits; power-on 1).
+    uint32_t edge_off;                  // 2798
+    uint32_t carry_pad;                 // 2799
     uint32_t carry_slot;                // 2800
     uint32_t carry_parity;              // 2801
     uint32_t carry_flags;               // 2802

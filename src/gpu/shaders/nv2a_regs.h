@@ -434,6 +434,7 @@
 #define NV097_SET_WEIGHT1F                             0x169Cu
 #define NV097_SET_WEIGHT2F                             0x16A0u
 #define NV097_SET_WEIGHT3F                             0x16B0u
+#define NV097_SET_EDGE_FLAG                            0x16BCu
 #define NV097_SET_WEIGHT4F                             0x16C0u
 #define NV097_SET_VERTEX_DATA_ARRAY_OFFSET             0x1720u
 #define NV097_SET_VERTEX_DATA_ARRAY_OFFSET_ADDRESS     27:0

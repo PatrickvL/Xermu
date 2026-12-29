@@ -14,7 +14,7 @@ messages (`git log`, their "Tested:" sections).
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
-| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 68 of 143 referenced sections | 47.6 % | 2026-12-29, 7e95fbdc + aliased lines |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 69 of 143 referenced sections | 48.3 % | 2026-12-29, aef91264 + edge flags |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 59 of 65; the other 6 explained, none an emulator gap | 90.8 % | 2026-12-29, 236c967d |
@@ -202,6 +202,10 @@ build and compares output per section.
   clear), emulator build, full run:** 68 of 143; 20,175 lines match, 1,391
   differ, 420 missing, 185 extra. px_lines (69 → 128 of 128 lines) and
   px_r17 (17 → 18 of 18) now match; px_r19 27 → 39 of 40.
+- **2026-12-29, aef91264 with immediate-mode edge flags (SET_EDGE_FLAG in
+  the LINE polygon mode), emulator build, full run:** 69 of 143; 20,176
+  lines match, 1,390 differ, 420 missing, 185 extra. px_r19 now matches
+  (40 of 40); no other section changed.
 
 How to run: build the probe with `-DPROBE_EMULATOR`, run its XBE in Xermu
 headless until it prints "complete", and compare with the repository's
