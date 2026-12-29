@@ -533,7 +533,7 @@ vec4 transform_vertex(uint draw, uint s) {
 // Point size in pixels.  Without SET_POINT_PARAMS_ENABLE it is
 // SET_POINT_SIZE (6.3) for vertex programs too (oPts is ignored; the parser
 // drops values above 0x1FF and those sent inside BEGIN/END).  With it, a
-// vertex program's oPts.x + 1/16, or the fixed function's distance
+// vertex program's oPts.x (at least 1), or the fixed function's distance
 // attenuation of SET_POINT_PARAMS (a, b, c, size range, -, -, scale bias,
 // min size): the attenuation taken to the multiple of 1/128 below it, times
 // the range, plus the min size, clamped to [min, min + range], + 1/16 when
@@ -545,13 +545,10 @@ float point_size(bool program) {
     float size;
     float sixteenth = vs_read(NV097_SET_POINT_SMOOTH_ENABLE) == 0u ? 1.0f / 16.0f : 0.0f;
     if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
+        // (0: the pixel holding the point, see the draw vertex shader.)
         size = float(NV_GET(vs_read(NV097_SET_POINT_SIZE), NV097_SET_POINT_SIZE_V)) / 8.0f;
-        // A vertex program's 63.0 and up draw 64 pixels wide (ZPass_pixel_count
-        // ZPassPointSizeVS-0x01F8: 64 x 64, where every other whole size n
-        // draws n x n; 0x01FF 63.875 also 64).
-        size = program ? (size <= 0.0f ? 1.0f : size >= 63.0f ? 64.0f : size) : max(size, 1.0f);
     } else if (program) {
-        size = min(max(o_regs[6].x, 1.0f) + sixteenth, 63.9375f);
+        size = min(max(o_regs[6].x, 1.0f), 63.9375f);
     } else {
         // The distance is r² · RSQ(r²) and the size RSQ of the MAC's sum
         // (hardware, Point_params Detailed_FF: the host's square roots draw

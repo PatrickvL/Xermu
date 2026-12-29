@@ -601,7 +601,19 @@ void main() {
         // whatever the anti-aliasing (Point_sprite AntiAliasedSurface: the
         // same sprites on CENTER_1, CENTER_CORNER_2 and SQUARE_OFFSET_4),
         // the corner as sprite coordinate.
-        screen.xy += (corner - 0.5) * POINT_SIZE(program);
+        // Without SET_POINT_SMOOTH_ENABLE a pixel centre exactly on the
+        // square's edge is covered on all four sides, but only on the left
+        // and top for a power-of-two size (hardware, Point_size
+        // PointSmoothOff_*: at pixel centres 6 px points draw 7 pixels wide,
+        // 2 and 4 px points 2 and 4; at pixel corners 3 px draws 4 and 1 px
+        // 1): the square grows or moves up-left by 1/256 pixel.  Size 0
+        // covers the pixel that holds the point (PointSmoothOff_01_VS: a
+        // point at a pixel corner draws the pixel below right of it).
+        float ps = POINT_SIZE(program);
+        if (ps == 0.0) { screen.xy = floor(screen.xy) + 0.5; ps = 1.0; }
+        float tie = vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u ? 0.0 : 1.0 / 256.0;
+        bool pow2 = (floatBitsToUint(ps) & 0x7FFFFFu) == 0u;
+        screen.xy += (corner - 0.5) * ps + (pow2 ? vec2(-tie) : (corner * 2.0 - 1.0) * tie);
         v_point = corner;
     } else if (line) {
         // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
