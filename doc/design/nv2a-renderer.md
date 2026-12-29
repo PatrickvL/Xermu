@@ -139,6 +139,18 @@ conformance test that runs the C++ build against references:
 | `nv2a_filter.glsl` | the integer bilinear filter | `nv2a_filter` |
 | the parser's `mark_dirty` | texture cache invalidation | `nv2a_texcache_dirty` |
 
+Lookup tables (`NV_FMT_RECORD`, `NAMED_ATTRIBUTE`, `NV_METHOD_CODE`, the
+dither mask, the fog EXP / EXP2 tables, the RCP / RSQ estimates, ILU
+EXPP / LOGP) are defined once as `CONST_ARRAY`s. C++ indexes them
+directly; shaders read them through `CTAB` / `CTAB4` (`nv2a_tables.glsl`)
+from one read-only storage buffer at set 0 binding 12, which
+`Nv2aCpuPusher::fill_const_tables()` fills at device init. A
+constant-initialised array indexed at run time becomes a per-invocation
+copy in glslang's SPIR-V; Mesa moves it to constant data, but Intel's
+Windows compiler fills it in scratch memory on every invocation (Ford
+Racing 2's fragment shader: 13.3 ns per fragment on Iris Xe against 1.8
+on ANV before 36adcb1a). New shaders should not add such arrays.
+
 ## Drawing
 
 An iteration runs a clear pass (compute, on guest RAM), a surface load

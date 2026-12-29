@@ -19,7 +19,7 @@ messages (`git log`, their "Tested:" sections).
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 59 of 65; the other 6 explained, none an emulator gap | 90.8 % | 2026-12-29, 236c967d |
 | [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 100 % | 2026-12-19, commit not recorded |
-| [ctest](#ctest) | unit, NASM, conformance, boot tests | 359 of 359 run pass (3 skipped) | 100 % | 2026-12-28, 04717f9a |
+| [ctest](#ctest) | unit, NASM, conformance, boot tests | 362 of 362 run pass (4 skipped) | 100 % | 2026-12-29, 36adcb1a |
 | [Frame md5 gate](#frame-md5-gate) | main's own output | equal to main | n/a | per landing |
 
 ## nxdk_pgraph_tests golden images
@@ -46,6 +46,16 @@ rasterisation, depth/stencil, blending, surfaces.
   Inline_array_attribute_alignment Mid_Packed (one far triangle not
   drawn, cause not found), 3D_primitive LineLoop-inlinearrays-ls (line
   ends), Specular_back SpecParams_FF_Pow2_0 (two triangles).
+- **2026-12-29, hardware rules from abaire's console runs (c6750896,
+  2f5a9a6f, b4578197 on 36adcb1a), 26 affected suites, all 3 legs; no
+  full-disc re-run, so the summary figure above is still afbb60f1's:**
+  ZPassLineWidth (#463) 144 of 144 lines (main 128); the 8 Point_size
+  PointSmoothOff pages pixel-exact; Lighting_accumulation
+  ColorPrecision-Threshold 65 of 65 cells (main 12). Differing pixels
+  against the goldens went down in every changed suite (Shade_model
+  3,973,411 → 2,936,591, Lighting_normals 199,926 → 99,505, Line_width
+  835,641 → 822,445, 3D_primitive 3,606,051 → 3,596,054); no page went
+  from ok to BAD. Rules: [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md#settled-by-hardware).
 - Aliased lines (multisample enable clear) follow the Emusyne probe's
   console lines since 2026-12-29 (lines with the enable set keep the
   quad). 2D_Lines, 3D_primitive,
@@ -299,7 +309,10 @@ kernel tests, the frontend UI test driver. Run with
 `XERMU_KNOWN_FAILING_TESTS`, `CMakeLists.txt`), `needs-cpu-backend`,
 `kernel`. More: [building.md](building.md#tests).
 
-- **2026-12-28, 04717f9a:** 359 of 359 passed, 3 skipped.
+- **2026-12-29, 36adcb1a:** 362 of 362 passed, 4 skipped (data not
+  configured). On b4578197 361 of 361 with `vfs` excluded (nearly full
+  disk, see below).
+- 2026-12-28, 04717f9a: 359 of 359 passed, 3 skipped.
 - 2026-12-28, cf894143 series: 359 of 360, sst386 skipped without data.
 - 2026-12-28, 40bdecb8: all pass except `vfs`, whose large-file check
   fails on a nearly full disk (host condition, not a code change).
@@ -317,7 +330,10 @@ The Simpsons: Road Rage, Ford Racing 2 and Gauntlet: Dark Legacy at 20
 guest seconds, Midtown Madness 3 at 60. Changes meant to alter output
 name the differing titles in their commit. It checks determinism against
 main, not against a console. The script is not in this repository. Latest
-recorded: equal to main d56b71a3 on 40bdecb8 (2026-12-28).
+recorded: 36adcb1a equal to main 517ea738 (2026-12-29, also Galleon and
+Morrowind); b4578197 changes Gauntlet (63 pixels, at most 2 levels) and
+Midtown Madness 3 (9 pixels, 1 level) by the colour rounding rule, Road
+Rage and Ford Racing 2 equal.
 
 ## Open hardware questions
 
@@ -326,19 +342,19 @@ would go to. Nothing here is measured yet; each is a planned test.
 
 ### NV2A rendering → [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests)
 
-- **Point coverage at pixel-centre edges.** The Emusyne probe (tx_points,
-  pts_size) and the Point_size goldens disagree on whether a point whose
-  edge lies on a pixel centre covers it. Test: sizes 3 and 4 at x = 100.0,
-  100.5, 100.25, both the fixed-function size register and oPts.
 - **Infinite-viewer specular gate.** With certain falloff curves the
   console gives no specular where Xermu gives the curve value (probe
   tx_spec, tx_twoside, tx_lights). Test: the same draw over a grid of
   curve coefficients.
-- **Specular/spot curve divide precision.** Outputs read slightly below
-  exact; a sweep with exact and inexact quotients would give the divider's
-  width.
+- **Spot curve precision.** The specular curve's precision is settled
+  (ColorPrecision-Threshold, 2026-12-29); the spot curve uses the same
+  rule in Xermu but no page checks it on its own.
+- **Interpolated colour width.** Xermu truncates interpolated vertex
+  colours to 15 mantissa bits before rounding to 8, a fit to gradient
+  pages (Line_width, Shade_model); a ramp read back per pixel would give
+  the interpolator's width.
 - Round-6 candidates already written up (attribute interpolation
-  precision, lighting arithmetic precision, texture unit reciprocal, fog
+  precision, texture unit reciprocal, fog
   EXP/EXP2 tables): [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md#needs-hardware).
 
 ### NV2A non-rendering and timing → [nxdk_low_level_nv2a_tests](https://github.com/abaire/nxdk_low_level_nv2a_tests)

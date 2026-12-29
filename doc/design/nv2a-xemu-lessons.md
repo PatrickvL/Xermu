@@ -430,6 +430,24 @@ disc against the published goldens.
 - **ABS_PLANAR fog and the fog plane's w** (Fog_eye_space_W): see the fog
   distance row. *Xermu:* 34/38 → 38/38 (MVZeroW-abs_planar-*, ConstEyePos-lin,
   ConstEyePosSign-lin).
+- **Thin aliased lines** (ZPassLineWidth, PRs #460 and #463, `@tc` per
+  line): no 1-pixel minimum. A line covers the pixels whose centres lie
+  less than width / 2 away, plus those exactly width / 2 above it
+  (horizontal) or to its right (vertical); widths 1/8 and 1/2 off a pixel
+  centre draw nothing, and every ZPASS report equals the pixels drawn.
+  *Xermu* (c6750896): 144 of 144 lines, all 3 legs (main 517ea738: 128,
+  its 16 misses all multisampled widths 1/8 and 1/2 drawing one pixel).
+  Line_width Line_0000.1-.7: 1761-3304 → 194-1152 px off, the rest one
+  colour level (interpolated-colour rounding, a fit) and about 15 isolated
+  pixels per page on sloped lines.
+- **Unsmoothed line coverage** (Smoothing UnsmoothedLineCoverage, PR #462):
+  vertices floored to 1/16 pixel; a centre on the edge is covered only
+  when the line lies to its left or directly below it; multisample off:
+  per major-axis step, the width measured along the minor axis, start
+  pixel drawn, end pixel not; multisample on: a rectangle with
+  perpendicular ends, thickness width × (major + minor / 2) / length.
+  *Xermu:* 48 of 48 cells on main already (truncation to 1/16 equals the
+  floor for positive screen coordinates).
 - **Smoothed line coverage** (Smoothed_line_coverage, raw samples): per
   pixel (every sample of a pixel alike), n/8 coverage stores 32n - 1, a
   one-pixel box filter across the line, vertical lines centred 1/8 pixel
@@ -634,8 +652,17 @@ entries give main fc1dee17 and the change.
 - **VS point size with point params.** *Hardware* (Point_size
   VSPointSize_Clamp): oPts 3, 31, 33 and 63 draw 4, 32, 34 and 64 wide
   centred on a pixel corner, and 3, 31, 33 and 63 wide centred on a pixel
-  centre. 62.5 draws 62 / 63, and 64 and 100 draw 64 / 63. That is oPts +
-  1/16, capped at 63.9375. *Xermu:* BAD 192 → 0 px.
+  centre. 62.5 draws 62 / 63, and 64 and 100 draw 64 / 63. First fitted
+  as oPts + 1/16, capped at 63.9375 (BAD 192 → 0 px). Since 2026-12-29
+  (2f5a9a6f) the point edge rule below explains it instead: oPts acts as
+  SET_POINT_SIZE, capped at 63.9375, and the +1/16 is gone.
+- **Point edges.** *Hardware* (Point_size PointSmoothOff_* `@tc`, PR
+  #461): without point smoothing a pixel centre exactly on the square's
+  edge is covered on all four sides, except for power-of-two sizes (left
+  and top only); size 0 covers the one pixel holding the point; the fixed
+  function's +0.53125 acts as +0.5. *Xermu:* the square grows (or, for a
+  power of two, moves up-left) by 1/256 pixel in `nv2a_draw.vert.glsl`;
+  the 8 PointSmoothOff pages 2-5354 px → 0 px off.
 - **Fixed-function point size precision.** *Hardware* (PointParams_FF,
   mean width over 16 sub-pixel phases):
   - 16, 8, 4, 10, 14 and 6 read 1/16 less.
@@ -790,12 +817,6 @@ render. The list is meant to become new tests for abaire's repository.
   in turn, at several triangle sizes and positions (including across
   x = 320 and other multiples of 32), would show the reference point and the
   step precision.
-- **Lighting arithmetic precision** (round 6 candidate). VertexSide's
-  specular (93.5027 / 255 exactly) reads 0x5D; ColorPrecision-HalfStep
-  allows any offset below 1/16 of a step. A sweep of N.H that puts the
-  specular factor at k + 0.5 + j / 4096 for several k (and the same through
-  diffuse N.L) would show whether the error is absolute, relative (about
-  2^-15) or a truncation of the factor.
 - **Texture unit reciprocal** (round 6 candidate). ExplicitQ_UnitRatio's
   q 3C64703D needs 1 / q at or above the exact value, unlike the vertex
   unit's RCP. A page of explicit-q quads at c = N q for many significands of
