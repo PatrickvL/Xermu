@@ -654,8 +654,14 @@ void main() {
             v_psa = vec4(la, lb);
             v_psc = vec4(hw, 0.0, -1.0, 0.0);
         } else {
-            // 1/8 .. 7/8 draw 1 wide.
-            float width = lw >= 0x200u ? 1.0 : lw == 0u ? 0.0 : max(float(lw) / 8.0, 1.0);
+            // No minimum: a line covers the pixel centres less than half its
+            // width away (plus the ties below), so a thin line away from a
+            // centre draws nothing (hardware, ZPass_pixel_count
+            // ZPassLineSubpixel: widths 1/8 and 4/8 at y or x = whole + k/16
+            // are 1 pixel thick at 2 and 8 of the 16 k, else empty).  Smoothed
+            // lines keep 1/8 .. 7/8 at 1 wide.
+            float width = lw >= 0x200u ? 1.0 : lw == 0u ? 0.0 : float(lw) / 8.0;
+            if (smooth_line && width > 0.0) width = max(width, 1.0);
             // Diagonal lines are wider: the half width is (w / 2) (max + min / 2)
             // / length of the segment's |dx|, |dy| (an approximate length over
             // the exact one).  Line_width pages: 9.5 / 21 / 45 degree edges
