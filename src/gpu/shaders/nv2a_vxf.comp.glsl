@@ -11,6 +11,7 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #include "nv2a_common.glsl"
+#include "nv2a_convert.glsl"
 #include "nv2a_vxf_table.glsl"
 
 layout(local_size_x = 64) in;

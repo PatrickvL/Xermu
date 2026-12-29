@@ -106,24 +106,61 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
 vec4 g_eye_pos;
 vec3 g_eye_normal;
 
-// The lit colours add up in fixed point, each term truncated to 16 fraction
-// bits: a sum that lands on an exact half step reads down, a single term
-// there reads up (Material_color_source: emission 0.46 + ambient 0.04 reads
-// 7Fh; Emusyne hardware research, raddad772, probe tx_lights: N.L 0.5 times
-// 1 reads 80h).  A fit to those, not a known accumulator width; it also
-// keeps the five-light sums of Lighting_accumulation a step low.
-float lit_term1(float x) { return floor(x * 65536.0f) * (1.0f / 65536.0f); }
-vec3 lit_term(vec3 x) { return vec3(lit_term1(x.x), lit_term1(x.y), lit_term1(x.z)); }
+// The lit colours' arithmetic (hardware: Lighting_accumulation
+// ColorPrecision-Threshold, the lowest input giving each colour byte for
+// 14 sources).  Each input is rounded to 13 mantissa bits, halves up,
+// with the carry passing through the low 8 of them only: a value whose low
+// 8 bits there are all ones is truncated instead (just below 0.5 stays
+// below).  The terms add up in order, from the scene ambient colour on;
+// each step's result is truncated to 13 mantissa bits (nv_trunc13), a
+// product (a light's colour times its factor) is added exact.
+float lit_in(float x) {
+    uint b = floatBitsToUint(x);
+    if ((b & 0x7F800000u) == 0x7F800000u) return x;
+    if ((b & 0x200u) != 0u && (b & 0x3FC00u) != 0x3FC00u) b += 0x400u;
+    return uintBitsToFloat(b & 0xFFFFFC00u);
+}
+vec3 lit_in3(vec3 v) { return vec3(lit_in(v.x), lit_in(v.y), lit_in(v.z)); }
 
-// The specular and spot curves' divide lands below the exact quotient, also
-// where that is exact: a curve value of 1/16 times a light colour of 8 reads
-// 7Fh where N.L = 0.5 times 1 reads 80h, and 64 / 127 reads 80h (Emusyne
-// hardware research, raddad772: probes tx_spec2, tx_spec spot rows,
-// tx_lights).  64 units (2^-17 of the value) is a fit to those, not a
-// known divider width.
+// acc + a b truncated to 13 mantissa bits, of the exact sum (a, b, acc: 13
+// mantissa bits each; exact while the terms have one sign).  a b is the
+// sum of two exact products (a's top 10 and low 4 significant bits times
+// b), added with error-free sums: acc + a b = s + e exactly.  Only an s on
+// the 13-bit grid can truncate wrong, when e takes the sum below it.
+// Infinities, NaNs and huge or tiny terms take hw_mul1() (0 times infinity
+// is 0) and are truncated as they come.
+float lit_mad(float acc, float a, float b) {
+    float m = max(max(abs(a), abs(b)), abs(acc));
+    float n = min(abs(a), abs(b));
+    if (!(m < 1.0e15f) || !(n > 1.0e-15f)) return nv_trunc13(acc + hw_mul1(a, b));
+    float ah = uintBitsToFloat(floatBitsToUint(a) & 0xFFFFC000u);
+    precise float p1 = ah * b;
+    precise float p2 = (a - ah) * b;
+    precise float t = p1 + p2;
+    precise float tb = t - p1;
+    precise float e1 = (p1 - (t - tb)) + (p2 - tb);
+    precise float s = acc + t;
+    precise float sb = s - acc;
+    precise float e2 = (acc - (s - sb)) + (t - sb);
+    precise float e = e1 + e2;
+    float r = nv_trunc13(s);
+    bool below = s > 0.0f ? e < 0.0f : e > 0.0f;
+    return r == s && s != 0.0f && below ? uintBitsToFloat(floatBitsToUint(r) - 0x400u) : r;
+}
+vec3 lit_mad3(vec3 acc, vec3 a, vec3 b) { return vec3(lit_mad(acc.x, a.x, b.x), lit_mad(acc.y, a.y, b.y), lit_mad(acc.z, a.z, b.z)); }
+
+// The specular and spot curves' divide: the quotient rounded to 13
+// mantissa bits (lit_in), then times 1 - 2^-13, truncated: two 13-bit
+// steps lower, one where that crosses a power of two (hardware,
+// ColorPrecision-Threshold: N.H through the curve (0, 0, 1) times a
+// specular colour of 1 or 0.8; an exact 0.5 reads 7Fh; also probes tx_spec2,
+// tx_spec spot rows, tx_lights (Emusyne hardware research, raddad772): a
+// curve value of 1/16 times a light colour of 8 reads 7Fh, 64 / 127 80h).
 float hw_curve(float a, float b) {
-    float q = hw_div1(a, b);
-    return q == 0.0f ? q : uintBitsToFloat(floatBitsToUint(q) - 64u);
+    float q = lit_in(hw_div1(a, b));
+    uint u = floatBitsToUint(q);
+    if (q == 0.0f || (u & 0x7F800000u) == 0x7F800000u) return q;
+    return uintBitsToFloat(u - ((u & 0x7FFC00u) == 0u ? 0x400u : 0x800u));
 }
 
 void eye_space(vec4 position, vec3 normal, vec4 weights) {
@@ -144,7 +181,7 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
         ep += w * p;
         n += w * q;
     }
-    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0f) n = normalize(n);
+    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0f) n = hw_scale3(n, hw_rsq1(hw_dot3(n, n)));
     g_eye_pos = ep;
     g_eye_normal = n;
 }
@@ -198,15 +235,9 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     // from vertex colours; then it is rebuilt from them.
     vec3 emission_col = XYZ(material_source(emission_src, vec4(0.0), diffuse, specular));
     vec3 ambient_col = XYZ(material_source(ambient_src, vec4(0.0), diffuse, specular));
-    vec3 c0;
-    if (emission_src == 0u || ambient_src == 0u) {
-        c0 = scene;
-        if (emission_src != 0u) c0 += emission_col * emission;
-        else if (ambient_src != 0u) c0 += ambient_col * emission;
-    } else {
-        c0 = emission_col + ambient_col * emission;
-    }
-    c0 = lit_term(c0);
+    vec3 c0 = lit_in3(emission_src == 0u || ambient_src == 0u ? scene : emission_col);
+    if (emission_src != 0u || ambient_src != 0u)
+        c0 = lit_mad3(c0, lit_in3(emission_src != 0u && ambient_src == 0u ? emission_col : ambient_col), lit_in3(emission));
     vec3 c1 = vec3(0.0);
     vec3 amat = ambient_src == 0u ? vec3(1.0) : ambient_col;
     vec3 dmat = diffuse_src == 0u ? vec3(1.0) : XYZ(material_source(diffuse_src, vec4(1.0), diffuse, specular));
@@ -229,8 +260,8 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             // every curve within 1 of 255; "infinite H -z N +n": N·H < 0
             // still lights where the curve is positive there).
             vec3 dir = vs_vec3(l + LIGHT_DIRECTION);
-            ndl = max(dot(n, dir), 0.0);
-            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : dot(n, vs_vec3(l + LIGHT_HALF_VECTOR));
+            ndl = max(hw_dot3(n, dir), 0.0);
+            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : hw_dot3(n, vs_vec3(l + LIGHT_HALF_VECTOR));
             half_built = local_eye;
         } else {
             vec3 vp = vs_vec3(l + LIGHT_POSITION) - p;
@@ -276,9 +307,11 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
-        c0 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att)));
-        c0 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att)));
-        c1 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att)));
+        // (The factors and colours beyond one each, i.e. attenuation, spot
+        // and material colours, multiply first; untested.)
+        c0 = lit_mad3(c0, vec3(lit_in(hw_mul1(spot, att))), lit_in3(vs_vec3(lc + LIGHT_AMBIENT) * amat));
+        c0 = lit_mad3(c0, vec3(lit_in(hw_mul1(hw_mul1(ndl, spot), att))), lit_in3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat));
+        c1 = lit_mad3(c1, vec3(lit_in(hw_mul1(hw_mul1(pf, spot), att))), lit_in3(vs_vec3(lc + LIGHT_SPECULAR) * smat));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.w);   // (SPECULAR_ENABLE: see specular_outputs())

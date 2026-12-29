@@ -72,14 +72,28 @@ bool nv_mux_lsb(float a) {
     return (n & 1) != 0;
 }
 
-// A vertex colour channel in [0, 1] becomes 8 bits truncated to 16
-// fraction bits, then rounded half up: (100.5 / 255 in fp32) reads 100,
-// (100 + 9/16) / 255 reads 101, an exact half (k / 4096 with 255 k / 4096
-// on a half) rounds up (probe px_r2, px_r2_32).
-float nv_colour8(float x) {
-    uint t = uint(clamp(x, 0.0f, 1.0f) * 65536.0f);   // (truncates)
-    return float((t * 255u + 32768u) >> 16);
+// The vertex colours' format: 13 mantissa bits, truncated (the low 10 bits
+// of an fp32 cleared; infinities and NaNs kept).  Hardware: Lighting_
+// accumulation ColorPrecision-Threshold (unlit and vertex program colours;
+// the lit colours' sums, nv2a_xform.glsl).
+float nv_trunc13(float x) {
+    uint b = floatBitsToUint(x);
+    return (b & 0x7F800000u) == 0x7F800000u ? x : uintBitsToFloat(b & 0xFFFFFC00u);
 }
+
+// A colour channel in [0, 1] to the nearest byte, halves up (t * 255 + 0.5
+// is exact for a 13-bit mantissa: 14 by 8 significant bits).
+float nv_round8(float x) {
+    precise float y = clamp(x, 0.0f, 1.0f) * 255.0f + 0.5f;
+    return floor(y);
+}
+
+// A vertex colour channel in [0, 1] becomes 8 bits: truncated to 13
+// mantissa bits, then rounded to the nearest byte, halves up (hardware:
+// Lighting_accumulation ColorPrecision-Threshold, the lowest colour giving
+// each byte; also probes px_r2 / px_r2_32: (100 + k/16) / 255 in fp32 reads
+// 100 up to k = 8, an exact half k / 4096 rounds up).
+float nv_colour8(float x) { return nv_round8(nv_trunc13(x)); }
 
 // SET_LOGIC_OP (n = op - 0x1500, GL order: CLEAR, AND, AND_REVERSE, COPY,
 // ... SET) on one channel of `bits` bits (5, 6 or 8): s and d are its 8-bit

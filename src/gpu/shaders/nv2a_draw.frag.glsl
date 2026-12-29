@@ -1190,13 +1190,15 @@ vec4  q9(vec4 v)  { precise vec4 x = v * 255.0; precise vec4 r = nv_unorm8(clamp
 vec3  q9(vec3 v)  { precise vec3 x = v * 255.0; precise vec3 r = nv_unorm8(clamp(round(x), -255.0, 255.0)); return r; }
 float q9(float v) { precise float x = v * 255.0; precise float r = nv_unorm8(clamp(round(x), -255.0, 255.0)); return r; }
 vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = nv_unorm8(round(x)); return r; }
-// The vertex colours to 8 bits: the colour truncated to 16 fraction bits,
-// then rounded half up (hardware: Emusyne hardware research, raddad772,
-// probes px_r2 / px_r2_32: flat colours (100 + k/8) / 255 and (100 + k/16)
-// / 255 store 100 up to 100.5 and 101 from 100.5625 on, 101 at 101.5, while
-// an exact half (k / 4096 ramps) rounds up).  See nv_colour8()
-// (nv2a_convert.glsl, also used by the vertex shader).
-vec4  q8c(vec4 v) { return nv_unorm8(vec4(nv_colour8(v.r), nv_colour8(v.g), nv_colour8(v.b), nv_colour8(v.a))); }
+// The interpolated vertex colours to 8 bits: truncated to 15 mantissa bits,
+// then rounded half up (nv_round8()).  The vertex shader truncated them to
+// 13 bits (vertex_colour()), so a flat colour rounds exactly (hardware,
+// ColorPrecision-Threshold); the 15 bits are a fit to gradients
+// (3D_primitive, Line_width, Shade_model, Specular: rounding the
+// interpolated colour exactly reads a step high in places), not a known
+// interpolator width.
+float q8c1(float v) { return nv_round8(uintBitsToFloat(floatBitsToUint(v) & 0xFFFFFF00u)); }
+vec4  q8c(vec4 v) { return nv_unorm8(vec4(q8c1(v.r), q8c1(v.g), q8c1(v.b), q8c1(v.a))); }
 
 
 // Input mappings as f(v) * scale + bias, no switch: with run-time control

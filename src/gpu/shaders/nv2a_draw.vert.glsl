@@ -334,14 +334,14 @@ vec2 quad_corner(uint k) {
 
 
 // Colour outputs: NaN -> 1 (a program's -NaN -> 0), clamped; a program's
-// rounded to 8 bits.
-// A lit colour is exact: the 16-bit truncation of nv_colour8() alone reads
-// x.5 / 255 down (Lighting_accumulation ColorPrecision-HalfStep), while 0.5
-// reads 80h (Emusyne hardware research, raddad772: probes tx_lights and
-// tx_twoside).  The curves' divide is what lands below (hw_curve()).
+// rounded to 8 bits (nv_colour8()), the fixed function's truncated to 13
+// mantissa bits (the fragment shader rounds the interpolated colour, q8c).
+// (Truncating the interpolated colour to 13 bits instead puts gradients a
+// step low against the hardware: Line_width, 3D_primitive.)
 vec4 vertex_colour(vec4 c, bool program) {
     c = clamp(nan_colour(c, program), 0.0, 1.0);
-    return program ? nv_unorm8(vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a))) : c;   // (see q8c, fragment shader)
+    return program ? nv_unorm8(vec4(nv_colour8(c.r), nv_colour8(c.g), nv_colour8(c.b), nv_colour8(c.a)))
+                   : vec4(nv_trunc13(c.r), nv_trunc13(c.g), nv_trunc13(c.b), nv_trunc13(c.a));
 }
 
 // The attributes polygon smoothing extrapolates: the colours as the

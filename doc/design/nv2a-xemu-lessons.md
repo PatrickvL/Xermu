@@ -698,17 +698,21 @@ compares section by section (differing lines main -> this change).
   the per-pixel fog distance or the mix is not exact yet. Resolved by
   FactorCurves (Rounds 3-5): f is truncated to 12 fraction bits before the
   1/4096 is added, which keeps Fog_gen's off-grid factors one step lower.
-- **Lit colour sum.** *Hardware* (probe tx_lights: N.L = k / 256 times a
-  light of 1 reads k / 256 x 255 rounded half up, 0.5 -> 80h; Material color
-  source FromVertexSpecular_me0_15 / _me0_5, Emissive_me0_15 / _me0_5:
-  emission 0.4 + 0.4 x 0.15 plus a light ambient term 0.1 x 0.4, exactly
-  0.5 in fp32, reads 7Fh). *Xermu:* each term of the lit colour (emission
-  and ambient base, every light's ambient, diffuse and specular) is
-  truncated to 16 fraction bits and the terms add exactly; a single term
-  on a half step still reads up. Fitted to these two sources, not a known
-  accumulator width. The four pages go back to their state before the
-  probe batch (865 / 877 pixels off at all), the probe sections are
-  unchanged.
+- **Lit colour sum.** *Hardware* (nxdk_pgraph_tests Lighting_accumulation
+  ColorPrecision-Threshold, the lowest input giving each byte for 14 colour
+  sources): unlit and vertex program colours are truncated to 13 mantissa
+  bits; with lighting each input is rounded to 13 mantissa bits, halves up,
+  the carry passing through the low 8 of them only; the terms add in order
+  from the scene ambient colour, each step truncated to 13 bits, a product
+  added exact; the specular curve's output acts as if times 1 - 2^-13; the
+  byte is the nearest, halves up. *Xermu:* `lit_in()`, `lit_mad()` and
+  `hw_curve()` in `nv2a_xform.glsl`, `nv_trunc13()` / `nv_colour8()` in
+  `nv2a_convert.glsl`; test_nv2a_xform reproduces the table (the VS row is
+  the unlit one). The spot curve shares `hw_curve()` (untested on its
+  own). Interpolated colours are truncated to 15 mantissa bits before
+  rounding: a fit to gradient pages, not a known width. The normalised normal and an infinite
+  light's N.L and N.H use the MAC's dot and RSQ (Lighting_normals
+  RotatedModelView: 0.7 x N.L must read B2h, i.e. N.L just below 1).
 - **Open from the probe:** X1A7 X bit on draws that leave the colour unchanged
   (px_r3, px_r9: the surface store skips pixels equal to RAM's decoded colour);
   point-sprite coordinate blue channel (px_r15); interpolated vertex colour

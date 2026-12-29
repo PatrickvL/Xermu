@@ -78,6 +78,7 @@ struct Xform {
     struct Varena { VarenaData d; } varena;
 
 #include "gpu/shaders/nv2a_common.glsl"
+#include "gpu/shaders/nv2a_convert.glsl"
 
 #include "gpu/shaders/nv2a_xform_draw.glsl"
     struct Vxf { Data data; } vxf;
@@ -667,6 +668,68 @@ int main() {
         }
         if (bad) { std::printf("FAIL records by vertex index: %u\n", bad); g_fail++; }
         g_state[dsb + Xform::DS_DRAW_KIND] = g_state[dsb + Xform::DS_FIRST] = 0u;
+    }
+    // Colour precision (hardware, nxdk_pgraph_tests Lighting_accumulation ColorPrecision-Threshold): per
+    // colour source, the lowest fp32 t whose colour byte is x + 1, as the test finds it by bisection: the
+    // unlit colour (nv_colour8()) and the lit ones (fixed_function_lighting() with one or two infinite
+    // lights, direction and half vector (0, 0, 1), specular curve (0, 0, 1), then nv_colour8()).
+    {
+        Xform x = make();
+        const uint vs = x.vstate_base(0u);
+        for (uint i = NV097_SET_MATERIAL_EMISSION_VS; i < ATTR_VS; i++) g_state[vs + i] = 0u;
+        g_state[vs + NV097_SET_LIGHT_ENABLE_MASK_VS] = 1u | 1u << 2;   // lights 0 and 1 infinite
+        g_state[vs + NV097_SET_LIGHT_CONTROL_VS] = NV_FIELD(NV097_SET_LIGHT_CONTROL_SEPARATE_SPECULAR, 1u);
+        g_state[vs + NV097_SET_NORMALIZATION_ENABLE_VS] = 0u;
+        for (uint k = 0; k < 2u; k++) setf(vs + NV097_SET_SPECULAR_PARAMS_VS + k * 3u + 2u, 1.0f);
+        for (uint l = 0; l < 2u; l++) {
+            setf(vs + NV097_SET_LIGHT_VS + l * LIGHT_SLOT_STRIDE + Xform::LIGHT_HALF_VECTOR + 2u, 1.0f);
+            setf(vs + NV097_SET_LIGHT_VS + l * LIGHT_SLOT_STRIDE + Xform::LIGHT_DIRECTION + 2u, 1.0f);
+        }
+        x.select_vstate(0u);
+        x.g_eye_pos = vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        enum Input { kUnlit, kAmbient, kNDotL, kMaterial, kNDotH };
+        struct Row { const char* name; Input in; float ambient, d0, d1, spec; uint want[5]; };
+        const Row rows[] = {
+            {"off", kUnlit, 0, 0, 0, 0, {0x3C20A400u, 0x3EFBFC00u, 0x3EFE0000u, 0x3F000000u, 0x3F404400u}},
+            {"amb", kAmbient, 0, 0, 0, 0, {0x3C20A200u, 0x3EFBFA00u, 0x3EFDFE00u, 0x3F000000u, 0x3F404200u}},
+            {"N.L", kNDotL, 0, 1, 0, 0, {0x3C20A200u, 0x3EFBFA00u, 0x3EFDFE00u, 0x3F000000u, 0x3F404200u}},
+            {"mat", kMaterial, 0, 1, 0, 0, {0x3C20A200u, 0x3EFBFA00u, 0x3EFDFE00u, 0x3F000000u, 0x3F404200u}},
+            {"N.L*.75", kNDotL, 0, 0.75f, 0, 0, {0x3C562E00u, 0x3F280000u, 0x3F295600u, 0x3F2AAA00u, 0x3F802E00u}},
+            {"N.L*1.3", kNDotL, 0, 1.3f, 0, 0, {0x3BF72200u, 0x3EC1D200u, 0x3EC36200u, 0x3EC4EA00u, 0x3F13E600u}},
+            {"amb+.25", kAmbient, 0, 0.25f, 0, 0, {0u, 0x3E77F600u, 0x3E7C0000u, 0x3E800000u, 0x3F004200u}},
+            {"amb+.2+.11", kAmbient, 0, 0.2f, 0.11f, 0, {0u, 0x3E3A8A00u, 0x3E3E9200u, 0x3E429200u, 0x3EE1D200u}},
+            {".15+N.L*.6", kNDotL, 0.15f, 0.6f, 0, 0, {0u, 0x3F11FE00u, 0x3F13AE00u, 0x3F155600u, 0x3F803A00u}},
+            {".4+N.L*.35", kNDotL, 0.4f, 0.35f, 0, 0, {0u, 0x3E86D200u, 0x3E8C9200u, 0x3E924A00u, 0x3F806200u}},
+            {"2 lights", kNDotL, 0.06f, 0.5f, 0.37f, 0, {0u, 0x3EFE5600u, 0x3F005200u, 0x3F017A00u, 0x3F4B5600u}},
+            {"N.H", kNDotH, 0, 0, 0, 1, {0x3C20AA00u, 0x3EFC0200u, 0x3EFE0600u, 0x3F000600u, 0x3F404A00u}},
+            {"N.H*.8", kNDotH, 0, 0, 0, 0.8f, {0x3C48D600u, 0x3F1D8600u, 0x3F1ECA00u, 0x3F200A00u, 0x3F705E00u}},
+        };
+        const uint steps[5] = {2u, 125u, 126u, 127u, 191u};
+        for (const Row& r : rows) {
+            g_state[vs + NV097_SET_COLOR_MATERIAL_VS] = r.in == kMaterial ? 1u << 4 : 0u;   // (diffuse [5:4] from the vertex diffuse)
+            for (uint c = 0; c < 3u; c++) {
+                setf(vs + NV097_SET_LIGHT_VS + Xform::LIGHT_DIFFUSE + c, r.d0);
+                setf(vs + NV097_SET_LIGHT_VS + LIGHT_SLOT_STRIDE + Xform::LIGHT_DIFFUSE + c, r.d1);
+                setf(vs + NV097_SET_LIGHT_VS + Xform::LIGHT_SPECULAR + c, r.spec);
+            }
+            auto byte = [&](float t) {
+                if (r.in == kUnlit) return x.nv_colour8(t);
+                for (uint c = 0; c < 3u; c++) setf(vs + NV097_SET_SCENE_AMBIENT_COLOR_VS + c, r.in == kAmbient ? t : r.ambient);
+                x.g_eye_normal = vec3(0.0f, 0.0f, r.in == kNDotL || r.in == kNDotH ? t : 1.0f);
+                vec4 d0, d1;
+                x.fixed_function_lighting(vec4(0.0f, 0.0f, 0.0f, 1.0f), vec3(0.0f), vec4(t, t, t, 1.0f), vec4(0.0f), false, d0, d1);
+                return x.nv_colour8(r.in == kNDotH ? d1.x : d0.x);
+            };
+            for (uint k = 0; k < 5u; k++) {
+                if (r.want[k] == 0u) continue;
+                uint lo = 0x00800000u, hi = 0x3FC00000u;   // (positive floats order as their bits)
+                while (hi - lo > 1u) {
+                    const uint mid = lo + (hi - lo) / 2u;
+                    (byte(uintBitsToFloat(mid)) > float(steps[k]) ? hi : lo) = mid;
+                }
+                if (hi != r.want[k]) { std::printf("FAIL colour threshold %s x = %u: %08X, want %08X\n", r.name, steps[k], hi, r.want[k]); g_fail++; }
+            }
+        }
     }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;

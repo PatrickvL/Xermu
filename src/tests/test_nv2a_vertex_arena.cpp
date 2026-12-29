@@ -85,6 +85,7 @@ struct Xform {
     struct Varena { VarenaData d; } varena;
 
 #include "gpu/shaders/nv2a_common.glsl"
+#include "gpu/shaders/nv2a_convert.glsl"
 
 #include "gpu/shaders/nv2a_xform_draw.glsl"
 };
