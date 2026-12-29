@@ -233,6 +233,11 @@ static void port61_channel2() {
     p.tick(2);
     CHECK(sysctl_read(0x61, 1, &m) & 0x20);          // OUT 2 high
     CHECK((sysctl_read(0x61, 1, &m) & 0x03) == 0x01);
+    // Refresh toggle (bit 4): steady between refresh requests, flips every 18 clocks.
+    const uint32_t r = sysctl_read(0x61, 1, &m) & 0x10;
+    CHECK((sysctl_read(0x61, 1, &m) & 0x10) == r);
+    p.tick(18);
+    CHECK((sysctl_read(0x61, 1, &m) & 0x10) != r);
 }
 
 // The fast path: run(n) equals n single clocks, over random programming.

@@ -13,34 +13,34 @@ namespace systems::inline microsoft::xbox {
 // Bits:
 //   [0] Timer 2 gate      (R/W, PIT channel 2's GATE input)
 //   [1] Speaker data       (R/W)
-//   [4] Refresh toggle     (RO, toggles)
+//   [4] Refresh toggle     (RO, flips at each DRAM refresh request)
 //   [5] Timer 2 output     (RO, PIT channel 2's OUT)
 //   [6] I/O channel check  (RO)
 //   [7] Parity check       (RO)
 
 struct MiscIoState {
-    static constexpr uint8_t REFRESH_TOGGLE = 0x10; // bit 4: refresh toggle
+    // Bit 4 follows guest time: a refresh request every 18 PIT input clocks
+    // (15.09 us, the PC/AT refresh rate), not each read.
+    static constexpr uint8_t REFRESH_TOGGLE = 0x10;
+    static constexpr uint32_t REFRESH_CLOCKS = 18;
 
-    uint8_t sysctl        = 0x00;  // bits 0-1 as written, bit 4 the refresh toggle
+    uint8_t sysctl        = 0x00;  // bits 0-1 as written
     uint8_t post_code     = 0x00;  // last POST code written to 0x80
-    uint32_t sysctl_reads = 0;     // count reads for toggle
-    PitState* pit         = nullptr;  // channel 2: gate (bit 0) and OUT (bit 5)
+    PitState* pit         = nullptr;  // channel 2: gate (bit 0) and OUT (bit 5); the time base
 };
 
 inline uint32_t sysctl_read(uint16_t, unsigned, void* user) {
     auto* s = static_cast<MiscIoState*>(user);
-    // Toggle refresh bit (bit 4) on each read, mimicking hardware behavior.
-    s->sysctl ^= MiscIoState::REFRESH_TOGGLE;
-    s->sysctl_reads++;
-    if (s->pit) s->pit->catch_up();
-    const bool out2 = s->pit && s->pit->out(2);
-    return (s->sysctl & 0x13u) | (out2 ? 0x20u : 0u);
+    if (!s->pit) return s->sysctl & 0x03u;
+    s->pit->catch_up();
+    const bool refresh = (s->pit->counted / MiscIoState::REFRESH_CLOCKS) & 1;
+    return (s->sysctl & 0x03u) | (refresh ? MiscIoState::REFRESH_TOGGLE : 0u) | (s->pit->out(2) ? 0x20u : 0u);
 }
 
 inline void sysctl_write(uint16_t, uint32_t val, unsigned, void* user) {
     auto* s = static_cast<MiscIoState*>(user);
     // Only bits 0-1 are writable (timer gate, speaker data).
-    s->sysctl = (s->sysctl & 0xFC) | (uint8_t)(val & 0x03);
+    s->sysctl = (uint8_t)(val & 0x03);
     if (s->pit) { s->pit->catch_up(); s->pit->set_gate(2, val & 1); }
 }
 
