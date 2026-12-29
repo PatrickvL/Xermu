@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // SPIRV-Tools' optimiser over a module (specialize_spirv()): the spec constants'
@@ -176,8 +177,17 @@ bool write_cache_file(const std::string& dir, const std::string& path, const voi
 // driver (IGC) does not fold them this far: Ford Racing 2's variants were
 // ~11k SIMD8 instructions with ~6 KB of scratch per thread, ~1k and none
 // pre-specialised (draw 13.3 -> 2.4 ns per fragment, Iris Xe).  On
-// failure: the module as built.
-bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInfo& si, std::vector<uint32_t>& out) {
+// failure or timeout: the module as built.
+enum class SpecResult { ok, failed, timed_out };
+
+// The optimiser's deadline per variant.  SPIRV-Tools cannot be cancelled, and
+// a pass that never ends must hold neither the variant worker nor exit
+// (fs_stop() joins the workers): SPIRV-Tools f289d047 did not finish one of
+// these in 25 minutes.  v2026.3.rc1 takes ~2 s per variant, ~5 s cold with the
+// emulator running beside it (i7-1370P).
+constexpr std::chrono::seconds SPEC_DEADLINE{45};
+
+SpecResult specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInfo& si, std::vector<uint32_t>& out) {
     // The module's boolean spec constants (OpSpecConstantTrue / False with a SpecId): SPIRV-Tools
     // takes their values as "true" / "false" (a bit pattern leaves them at their default).
     std::unordered_map<uint32_t, uint32_t> spec_id_of;   // (result id -> SpecId)
@@ -242,9 +252,9 @@ bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInf
     // (Once per run: trimmed to XERMU_VK_SPEC_CACHE_MB; a variant's file is ~1 MB.)
     static const bool trimmed = (trim_cache_dir(cache_dir, ".spv", "XERMU_VK_SPEC_CACHE_MB"), true);
     (void)trimmed;
-    std::string cache_file;
-    if (!cache_dir.empty()) {
-        uint64_t h = 1469598103934665603ull;
+    // The key: the module, the constants and the passes.
+    uint64_t h = 1469598103934665603ull;
+    {
         auto mix = [&](const void* p, size_t len) {
             for (size_t i = 0; i < len; ++i) { h ^= static_cast<const uint8_t*>(p)[i]; h *= 1099511628211ull; }
         };
@@ -254,6 +264,16 @@ bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInf
         for (const auto& [id, v] : kv) { mix(&id, sizeof id); mix(v.data(), v.size()); mix(":", 1); }
         mix(flag_text.data(), flag_text.size());
         mix("v3", 2);   // (v1: boolean constants left at their defaults; v2: no file header)
+    }
+    // The keys that timed out this session: the module as built from then on (not kept on disk).
+    static std::mutex timed_out_mu;
+    static std::unordered_set<uint64_t> timed_out;
+    {
+        std::lock_guard<std::mutex> lk(timed_out_mu);
+        if (timed_out.count(h)) return SpecResult::timed_out;
+    }
+    std::string cache_file;
+    if (!cache_dir.empty()) {
         char name[32];
         std::snprintf(name, sizeof name, "/%016llx.spv", static_cast<unsigned long long>(h));
         cache_file = cache_dir + name;
@@ -261,15 +281,53 @@ bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInf
             std::error_code ec;
             std::filesystem::last_write_time(std::filesystem::path(cache_file),
                                              std::filesystem::file_time_type::clock::now(), ec);
-            return true;
+            return SpecResult::ok;
         }
     }
-    if (!run_spirv_opt(words, n, values, flags, out)) return false;
+    // The optimiser on a thread of its own, waited for until SPEC_DEADLINE.  The thread owns
+    // everything it touches (the job: its input, output, constants, passes and the abandoned
+    // flag); past the deadline it is left to finish, or not, alone and drops its result: no
+    // cache write, nothing of the renderer's.  Exit does not wait for it.
+    struct Job {
+        std::vector<uint32_t> in, out;
+        std::unordered_map<uint32_t, std::string> values;
+        std::vector<std::string> flags;
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = false, ok = false;
+        std::atomic<bool> abandoned{false};
+    };
+    auto job = std::make_shared<Job>();
+    job->in.assign(words, words + n);
+    job->values = values;
+    job->flags = flags;
+    std::thread([job] {
+        const bool ok = run_spirv_opt(job->in.data(), job->in.size(), job->values, job->flags, job->out);
+        if (job->abandoned.load(std::memory_order_acquire)) return;   // (its data goes with the last owner)
+        {
+            std::lock_guard<std::mutex> lk(job->m);
+            job->ok = ok;
+            job->done = true;
+        }
+        job->cv.notify_one();
+    }).detach();
+    {
+        std::unique_lock<std::mutex> lk(job->m);
+        if (!job->cv.wait_for(lk, SPEC_DEADLINE, [&] { return job->done; })) {
+            job->abandoned.store(true, std::memory_order_release);
+            lk.unlock();
+            std::lock_guard<std::mutex> tl(timed_out_mu);
+            timed_out.insert(h);
+            return SpecResult::timed_out;
+        }
+    }
+    if (!job->ok) return SpecResult::failed;
+    out = std::move(job->out);
     if (!cache_file.empty()) {
         const SpecFileHeader hdr = spec_file_header(out);
         write_cache_file(cache_dir, cache_file, &hdr, sizeof hdr, out.data(), out.size() * 4);
     }
-    return true;
+    return SpecResult::ok;
 }
 
 // The host's physical RAM in bytes, 0 when unknown.
@@ -1668,11 +1726,12 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     if (fs_pre_specialize && key && !lean) {
         std::vector<uint32_t> spec;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool ok = specialize_spirv(fs, fs_words, frag_spec, spec);
-        xlog::print(xlog::Level::info, "[nv2a_vk] specialised fs: %s, %zu -> %zu words in %.0f ms\n", ok ? "ok" : "failed",
+        const SpecResult r = specialize_spirv(fs, fs_words, frag_spec, spec);
+        xlog::print(xlog::Level::info, "[nv2a_vk] specialised fs: %s, %zu -> %zu words in %.0f ms\n",
+                    r == SpecResult::ok ? "ok" : r == SpecResult::failed ? "failed" : "timed out (the module as built)",
                     fs_words, spec.size(),
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-        if (ok) {
+        if (r == SpecResult::ok) {
             vkDestroyShaderModule(device, fm, nullptr);
             fm = create_shader(device, spec.data(), spec.size());
             stages[1].module = fm;
