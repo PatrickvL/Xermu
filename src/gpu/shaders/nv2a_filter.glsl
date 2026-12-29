@@ -25,13 +25,12 @@ uint nv_filter_weight(float frac) { return uint(floor(frac * 256.0f)); }
 // infinite precision.  v = M * 2^(e - 23) with M the 24-bit significand, so
 // v * 16711680 = M * 255 * 2^(e - 7), M * 255 < 2^32: an integer product and
 // a rounding shift (e <= 0: v <= 1).  (In float the product loses the bits
-// that decide S: a float has 24, S needs 24 plus the error's.)
+// that decide S: a float has 24, S needs 24 plus the error's.)  Without
+// branches: the shift by sh - 1 keeps the rounding bit, (t + 1) / 2 adds it.
 uint nv_unorm_sum(float v) {
     uint b = floatBitsToUint(v);
-    if (v <= 0.0f) return 0u;
-    int e = int((b >> 23) & 0xFFu) - 127;
+    int sh = 134 - int((b >> 23) & 0xFFu);           // 7 - e
     uint m = ((b & 0x7FFFFFu) | 0x800000u) * 255u;
-    int sh = 7 - e;
-    if (sh > 32) return 0u;                          // v < 2^-25: S < 1/2
-    return (sh == 32 ? 0u : m >> uint(sh)) + ((m >> uint(sh - 1)) & 1u);
+    uint t = m >> uint(clamp(sh - 1, 0, 31));
+    return v > 0.0f && sh <= 32 ? (t + 1u) >> 1 : 0u;   // (sh > 32: v < 2^-25, S < 1/2)
 }
