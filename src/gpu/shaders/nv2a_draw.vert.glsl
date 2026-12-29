@@ -261,7 +261,7 @@ float w_offset_slope(vec2 p[3], vec3 w) {
                   (q.z - q.x) * e1.x - (q.y - q.x) * e2.x) / det;
     // The triangle clipped to the window rectangle (pixels lo..hi inclusive).
     uint h = vs_read(NV097_SET_WINDOW_CLIP_HORIZONTAL), v = vs_read(NV097_SET_WINDOW_CLIP_VERTICAL);
-    // (either order; both axes at once: VERTICAL's YMIN / YMAX are HORIZONTAL's XMIN / XMAX bits)
+    // (either order (a reversed HORIZONTAL is refused); both axes at once: VERTICAL's YMIN / YMAX are HORIZONTAL's XMIN / XMAX bits)
     vec2 a = vec2(NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN));
     vec2 b = vec2(NV_GET(uvec2(h, v), NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX));
     vec2 lo = min(a, b), hi = max(a, b) + 1.0;

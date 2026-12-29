@@ -788,6 +788,15 @@ void attr_carry_resolve(uint mask) { PROF_ZONE(PC_ATTR);
     }
 }
 
+// The active general combiner stages' outputs make a DRAW_ARRAYS trap
+// (nv2a_method_error.glsl): taken at each parse's start and at each BEGIN.
+bool g_comb_invalid;
+void comb_check() {
+    uint n = min(NV_GET(pg_read(NV097_SET_COMBINER_CONTROL), NV097_SET_COMBINER_CONTROL_ITERATION_COUNT), 8u), ns = 0u;
+    for (uint s = 0u; s < n; s++) ns |= nv_combiner_output_error(pg_read_n(NV097_SET_COMBINER_COLOR_OCW, s), pg_read_n(NV097_SET_COMBINER_ALPHA_OCW, s));
+    g_comb_invalid = ns != 0u;
+}
+
 // A draw's attributes without an array take the current values.
 void attr_carry_begin() {
     attr_carry_resolve(~array_attributes() & 0xFFFFu);
@@ -1884,7 +1893,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         break;
     case NV097_SET_BEGIN_END:   // (the pending draw was flushed before)
         gpu.data[CTL_IMM_ATTR_MASK] = 0u;
-        if (d != 0u) attr_carry_begin();
+        if (d != 0u) { attr_carry_begin(); comb_check(); }
         break;
     case NV097_LAUNCH_TRANSFORM_PROGRAM:
         launch_transform_program(d);
@@ -2076,7 +2085,7 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
 // per draw.
 void begin_end_pass1(uint d) {
     gpu.data[CTL_IMM_ATTR_MASK] = 0u;
-    if (d != 0u) attr_carry_begin();
+    if (d != 0u) { attr_carry_begin(); comb_check(); }
     pg_write(NV097_SET_BEGIN_END, d);
 }
 
@@ -2264,6 +2273,11 @@ bool g_write_check;
 // A trap to the CPU (PGRAPH ERROR interrupt, `nsource` its NV_PGRAPH_NSOURCE
 // bits): PGRAPH waits until it is handled, while the pusher goes on fetching
 // into CACHE1.
+// The NSOURCE an MC_CHECKED method raises (0: none).
+uint checked_error(uint method, uint d) {
+    return method == NV097_DRAW_ARRAYS && g_comb_invalid ? nv_nsource_state_invalid() : nv_method_value_error(method, d);
+}
+
 void pgraph_trap(uint subch, uint method, uint d, uint nsource) {
     gpu.data[CTL_TRAP_PENDING] = nsource;
     gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
@@ -2291,6 +2305,7 @@ void parse_begin() {
     }
     g_dma_limit = gpu.data[CTL_DMA_LIMIT];
     g_write_check = NV_TEST(gpu.data[CTL_PGRAPH_DEBUG_7], NV_PGRAPH_DEBUG_7_WRITE_CHECK);
+    comb_check();
     g_dirty_floor = gpu.data[CTL_DIRTY_COUNT];
 #ifndef NV2A_CPP
     zpass_resolve();   // (the previous batch's report list)
@@ -2518,8 +2533,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             uint me = method_entry(method);   // (one load: the code and the slot)
             uint mc = !prefetch && kelvin ? me >> MC_SHIFT : MC_GENERAL;
             bool start = false;
-            if (mc == MC_DRAW_ARRAYS && nv_draw_arrays_error(d) != 0u) {
-                mc = MC_CHECKED;   // (a start index the hardware refuses: a method error, below)
+            if (mc == MC_DRAW_ARRAYS && (g_comb_invalid || nv_draw_arrays_error(d) != 0u)) {
+                mc = MC_CHECKED;   // (a start index or a combiner state the hardware refuses: a method error, below)
             } else if (mc == MC_DRAW_ARRAYS) {
                 // Extends the pending range, or starts one when none is pending
                 // (else the general path flushes the pending draw first).
@@ -2560,8 +2575,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     } else {
                         gpu.data[CTL_PENDING_COUNT] += NV_GET(d, NV097_DRAW_ARRAYS_COUNT) + 1u;
                     }
-                } else if (mc == MC_CHECKED && nv_method_value_error(method, d) != 0u) {
-                    pgraph_trap(subch, method, d, nv_method_value_error(method, d));   // (refused: not stored)
+                } else if (mc == MC_CHECKED && checked_error(method, d) != 0u) {
+                    pgraph_trap(subch, method, d, checked_error(method, d));   // (refused: not stored)
                 } else if (mc != MC_DEPTH_FUNC || (d >= NV097_SET_DEPTH_FUNC_V_NEVER && d <= NV097_SET_DEPTH_FUNC_V_ALWAYS)) {
                     // (a depth function outside NEVER..ALWAYS is ignored: the old one stays)
                     uint slot = me & MC_SLOT_MASK;
@@ -2645,9 +2660,10 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 begin_end_pass1(d);
                 continue;   // (method_done() has nothing to do for it)
             }
-            // A vertex of a draw that writes nothing, a clear of a swizzled
-            // colour surface and a surface pitch that is not a multiple of
-            // 64 trap instead of running (nv2a_method_error.glsl).
+            // A vertex of a draw that writes nothing, a clear the colour
+            // surface refuses, a surface pitch that is not a multiple of 64
+            // and a reversed window clip trap instead of running
+            // (nv2a_method_error.glsl).
             if (g_write_check && kelvin && nv_vertex_word(method) && pg_read(NV097_SET_BEGIN_END) != 0u) {
                 uint ns = nv_write_nothing_error(gpu.data[CTL_PGRAPH_DEBUG_7], pg_read(NV097_SET_COLOR_MASK),
                                                  pg_read(NV097_SET_DEPTH_TEST_ENABLE), pg_read(NV097_SET_STENCIL_TEST_ENABLE));
@@ -2657,7 +2673,8 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                     continue;
                 }
             }
-            if (kelvin && (method == NV097_CLEAR_SURFACE || method == NV097_SET_SURFACE_PITCH)) {
+            if (kelvin && (method == NV097_CLEAR_SURFACE || method == NV097_SET_SURFACE_PITCH ||
+                           method - NV097_SET_WINDOW_CLIP_HORIZONTAL < NV097_SET_WINDOW_CLIP_VERTICAL - NV097_SET_WINDOW_CLIP_HORIZONTAL)) {
                 uint ns = method == NV097_CLEAR_SURFACE ? nv_clear_format_error(pg_read(NV097_SET_SURFACE_FORMAT), d)
                                                         : nv_method_value_error(method, d);
                 if (ns != 0u) {

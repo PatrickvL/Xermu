@@ -367,6 +367,25 @@ struct Nv2aStallScanner {
     // SET_COLOR_MASK, SET_DEPTH_TEST_ENABLE, SET_STENCIL_TEST_ENABLE and
     // SET_BEGIN_END, followed from the parser's at a resync.
     uint32_t color_mask = 0, depth_test = 0, stencil_test = 0, begin_end = 0;
+    // The general combiner words a DRAW_ARRAYS traps on (nv_combiner_output_error):
+    // SET_COMBINER_COLOR_OCW [0-7], _ALPHA_OCW [0-7] and _CONTROL, followed
+    // from the parser's at a resync (sync_combiners()); taken at each BEGIN.
+    uint32_t comb_ocw[16] = {}, comb_ctl = 0;
+    bool comb_invalid = false;
+    void comb_check() {
+        uint32_t ns = 0;
+        for (uint32_t s = 0, n = std::min<uint32_t>(NV_GET(comb_ctl, NV097_SET_COMBINER_CONTROL_ITERATION_COUNT), 8u); s < n; ++s)
+            ns |= nv2a_merr::nv_combiner_output_error(comb_ocw[s], comb_ocw[8 + s]);
+        comb_invalid = ns != 0u;
+    }
+    void sync_combiners(const uint32_t* regs) {
+        for (uint32_t s = 0; s < 8; ++s) {
+            comb_ocw[s] = regs[NV097_SET_COMBINER_COLOR_OCW_SLOT + s];
+            comb_ocw[8 + s] = regs[NV097_SET_COMBINER_ALPHA_OCW_SLOT + s];
+        }
+        comb_ctl = regs[NV097_SET_COMBINER_CONTROL_SLOT];
+        comb_check();
+    }
     // The executed methods' other guest-visible effects, for the lag model's
     // commits that do not wait for the parser (Nv2aLagModelT::post): the
     // mirrored methods' values (the registers that read them back),
@@ -460,11 +479,14 @@ struct Nv2aStallScanner {
                                NV097_SET_SURFACE_CLIP_VERTICAL, NV097_SET_SURFACE_FORMAT, NV097_SET_SURFACE_PITCH,
                                NV097_SET_SURFACE_COLOR_OFFSET, NV097_SET_SURFACE_ZETA_OFFSET, NV097_SET_DEPTH_TEST_ENABLE,
                                NV097_SET_STENCIL_TEST_ENABLE, NV097_SET_COLOR_MASK, NV097_CLEAR_SURFACE, NV097_SET_BEGIN_END,
-                               NV097_ARRAY_ELEMENT16, NV097_ARRAY_ELEMENT32})
+                               NV097_ARRAY_ELEMENT16, NV097_ARRAY_ELEMENT32, NV097_SET_COMBINER_CONTROL})
                 no(x, 4u);
             no(NV097_SET_FLIP_READ, NV097_FLIP_INCREMENT_WRITE + 4u - NV097_SET_FLIP_READ);
             no(NV097_SET_COMBINER_ALPHA_ICW, 32u);
             no(NV097_SET_COMBINER_COLOR_ICW, 32u);
+            no(NV097_SET_COMBINER_ALPHA_OCW, 32u);
+            no(NV097_SET_COMBINER_COLOR_OCW, 32u);
+            no(NV097_SET_WINDOW_CLIP_HORIZONTAL, NV097_SET_WINDOW_CLIP_VERTICAL - NV097_SET_WINDOW_CLIP_HORIZONTAL);
             no(NV097_SET_VERTEX_DATA_ARRAY_OFFSET, 4u * NV097_VERTEX_ATTRIBUTES);
             no(NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 4u * NV097_VERTEX_ATTRIBUTES);
             no(NV097_SET_TEXTURE_OFFSET, NV097_TEXTURE_STRIDE * NV097_TEXTURE_STAGES);
@@ -684,7 +706,15 @@ struct Nv2aStallScanner {
             case NV097_SET_COLOR_MASK: color_mask = d; break;
             case NV097_SET_DEPTH_TEST_ENABLE: depth_test = d; break;
             case NV097_SET_STENCIL_TEST_ENABLE: stencil_test = d; break;
-            case NV097_SET_BEGIN_END: if (d == 0u || begin_end == 0u) begin_end = d; break;   // (a BEGIN while one is open: ignored)
+            case NV097_SET_BEGIN_END:   // (a BEGIN while one is open: ignored)
+                if (d != 0u && begin_end == 0u) comb_check();
+                if (d == 0u || begin_end == 0u) begin_end = d;
+                break;
+            case NV097_SET_COMBINER_CONTROL: comb_ctl = d; break;
+            case NV097_DRAW_ARRAYS:
+                if (comb_invalid) trap(method, d, nv2a_merr::nv_nsource_state_invalid());
+                else value_ok(method, d);
+                break;
             case NV097_CLEAR_SURFACE:
                 if (const uint32_t ns = nv2a_merr::nv_clear_format_error(surf_fmt, d)) trap(method, d, ns);
                 break;
@@ -706,7 +736,11 @@ struct Nv2aStallScanner {
             case NV097_SET_CLEAR_RECT_VERTICAL: if (value_ok(method, d)) mirrors[3] = d; break;
             case NV097_SET_TEXTURE_PALETTE: if (value_ok(method, d)) mirrors[4] = d; break;
             case NV097_SET_OCCLUDE_ZSTENCIL_EN: if (value_ok(method, d)) mirrors[5] = d; break;
-            default: value_ok(method, d); break;
+            default:
+                if (method - NV097_SET_COMBINER_ALPHA_OCW < 32u) comb_ocw[8 + (method - NV097_SET_COMBINER_ALPHA_OCW) / 4u] = d;
+                else if (method - NV097_SET_COMBINER_COLOR_OCW < 32u) comb_ocw[(method - NV097_SET_COMBINER_COLOR_OCW) / 4u] = d;
+                value_ok(method, d);
+                break;
             }
         }
         return stall != 0u ? stall : (pc == 0u && get == e.put && qcount == 0u) ? uint32_t(IDLE) : uint32_t(MORE);

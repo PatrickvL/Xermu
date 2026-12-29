@@ -241,7 +241,7 @@
 #define NV097_SET_FOG_COLOR                            0x02A8u
 #define NV097_SET_WINDOW_CLIP_TYPE                     0x02B4u
 #define NV097_SET_WINDOW_CLIP_TYPE_EXCLUSIVE           0:0   // 1: outside all rectangles
-#define NV097_SET_WINDOW_CLIP_HORIZONTAL               0x02C0u   // [8], inclusive bounds in either order
+#define NV097_SET_WINDOW_CLIP_HORIZONTAL               0x02C0u   // [8], inclusive bounds; XMIN > XMAX refused
 #define NV097_SET_WINDOW_CLIP_HORIZONTAL_XMIN          11:0
 #define NV097_SET_WINDOW_CLIP_HORIZONTAL_XMAX          27:16
 #define NV097_SET_WINDOW_CLIP_VERTICAL                 0x02E0u   // [8]

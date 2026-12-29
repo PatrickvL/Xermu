@@ -1052,6 +1052,7 @@ struct Nv2aLagModelT {
         scan.depth_test = regs[NV097_SET_DEPTH_TEST_ENABLE_SLOT];
         scan.stencil_test = regs[NV097_SET_STENCIL_TEST_ENABLE_SLOT];
         scan.begin_end = regs[NV097_SET_BEGIN_END_SLOT];
+        scan.sync_combiners(regs);
         scan.ref = c->ref;
         scan.pgraph_ref = c->pgraph_ref;
         scan.ref_seen = c->ref_seen;
