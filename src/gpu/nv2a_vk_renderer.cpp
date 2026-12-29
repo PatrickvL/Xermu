@@ -2968,7 +2968,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     if (!raster || !raster_passes) {
         // Parser only (see `raster`).  The profiler's queries are still
         // written: the remaining phases time as zero.
-        for (uint32_t p = P::CLEAR; p < P::PHASES; ++p) {
+        for (uint32_t p = P::CLEAR; p <= P::STORE; ++p) {
             if (p == P::DRAW) {
                 profiler.begin_draw_stats(cmd, iteration);
                 profiler.end_draw_stats(cmd, iteration);
@@ -3962,7 +3962,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // The postponed store in a submission of its own.
     flush_store = [&] {
         s0_kind = NS_BATCH_LAST;
-        submission(0, [&] { record_pending_store(cmd_render); }, false);
+        submission(0, [&] { profiler.span(cmd_render, Nv2aVkProfiler::STORE, [&] { record_pending_store(cmd_render); }); }, false);
         own_release(timeline.submitted);
     };
     // After a submission whose parse took parse_ns: the next dispatches'
@@ -4177,13 +4177,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
             submission(store ? 1 + last(~0u) : 1, [&] {
                 draw_stamp_query = chunk_fast && load && submit_ts_pool && rec_iter == 0 ? ts_base + 3 : ~0u;
-                if (flush) record_pending_store(cmd_render);
+                if (flush) profiler.span(cmd_render, Nv2aVkProfiler::STORE, [&] { record_pending_store(cmd_render); });
                 rows_from_slot = chain ? pend.slot : ~0u;
                 record_iteration(cmd_render, rec_iter, false, true, &r, load, store && !postpone);
                 if (store) record_zpass_copies(cmd_render, draws);
                 group_iters = rec_iter + 1;
                 rows_from_slot = ~0u;
-                if (postpone) record_save(cmd_render, clip == pend.clip ? clip : nullptr);
+                if (postpone) profiler.span(cmd_render, Nv2aVkProfiler::SAVE, [&] { record_save(cmd_render, clip == pend.clip ? clip : nullptr); });
                 raster_done();
                 if (store) last(1u);
             }, store && !slotted, taken, &r, ahead_ok && load && store);

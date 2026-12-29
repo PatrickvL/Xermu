@@ -6,8 +6,10 @@
 // its passes (parse, surface clear, load, texture decode, vertex
 // pre-transform, draw, store), and the draw pass is wrapped in a
 // pipeline-statistics query (vertex invocations, clipped primitives,
-// fragment invocations) when the device supports them.  The
-// CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
+// fragment invocations) when the device supports them.  Work recorded
+// outside an iteration's marks is timed as a span (span()): a postponed
+// store flushed before an iteration counts as store, its save copies as
+// save.  The CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
 // is timed too, and each submission's GPU time from its first command to
 // its last: submit-wait beyond that is submission latency or another
 // process's GPU work (timings then are not valid).  One summary line is
@@ -27,13 +29,15 @@
 namespace systems::inline microsoft::xbox {
 
 struct Nv2aVkProfiler {
-    // GPU phases of one pusher iteration, in recording order.
-    enum Phase : uint32_t { PARSE, CLEAR, LOAD, DECODE, VXF, DRAW, STORE, PHASES };
+    // GPU phases of one pusher iteration, in recording order (PARSE..STORE:
+    // MARKS timestamps per iteration), then SAVE, timed by spans only.
+    enum Phase : uint32_t { PARSE, CLEAR, LOAD, DECODE, VXF, DRAW, STORE, SAVE, PHASES };
+    static constexpr uint32_t MARKS = STORE + 2;
     // CPU phases of render().
     enum CpuPhase : uint32_t { RAM_SYNC, SUBMIT_WAIT, WRITE_BACK, CPU_PARSE, CPU_PHASES };
 
     static const char* phase_name(uint32_t p) {
-        static const char* n[PHASES] = { "parse", "clear", "load", "decode", "vxf", "draw", "store" };
+        static const char* n[PHASES] = { "parse", "clear", "load", "decode", "vxf", "draw", "store", "save" };
         return n[p];
     }
     static const char* cpu_name(uint32_t p) {
@@ -79,7 +83,7 @@ struct Nv2aVkProfiler {
         VkQueryPoolCreateInfo qi = {};
         qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = iters * (PHASES + 1) + 4;   // + the submission's first and last command, + mark_pre()'s two
+        qi.queryCount = queries();
         // One set of pools per submission slot (submissions in flight, see
         // Nv2aVkRenderer::SUBMIT_SLOTS).
         for (uint32_t k = 0; k < SLOTS; ++k)
@@ -138,9 +142,10 @@ struct Nv2aVkProfiler {
         submit_iters = slot_iters[slot] = n < iters ? n : iters;
         slot_pre[slot] = false;
         cur_slot = slot;
-        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1) + 4);
+        slot_spans[slot] = 0;
+        vkCmdResetQueryPool(cmd, ts_pool, 0, queries());
         if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1));
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts_pool, iters * MARKS);
     }
     // The iterations a submission wrote, when begin_submit() could not tell.
     void set_iters(uint32_t slot, uint32_t n) { if (on()) slot_iters[slot % SLOTS] = n < iters ? n : iters; }
@@ -148,19 +153,30 @@ struct Nv2aVkProfiler {
     // iterations (end = 0 before them, 1 after): their time counts as VXF.
     void mark_pre(VkCommandBuffer cmd, uint32_t end) {
         if (!on()) return;
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1) + 2 + end);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * MARKS + 2 + end);
         slot_pre[cur_slot] = true;
+    }
+    // Around `record`, work outside the iterations' marks (follows a full
+    // barrier and ends with one): its time counts as phase `p`.
+    template <class F> void span(VkCommandBuffer cmd, Phase p, F&& record) {
+        const uint32_t k = on() ? slot_spans[cur_slot] : MAX_SPANS;
+        if (k >= MAX_SPANS) { record(); return; }
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, span_query(k));
+        record();
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, span_query(k) + 1);
+        span_phase[cur_slot][k] = uint8_t(p);
+        slot_spans[cur_slot] = k + 1;
     }
     // After the submission's last command.
     void end_commands(VkCommandBuffer cmd) {
         if (!on()) return;
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1) + 1);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * MARKS + 1);
     }
     // Timestamp `point` (0 = before PARSE, p + 1 = after phase p) of
     // iteration `i`; each follows a full barrier, so it times the phase.
     void mark(VkCommandBuffer cmd, uint32_t i, uint32_t point) {
         if (!on()) return;
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, i * (PHASES + 1) + point);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, i * MARKS + point);
     }
     void begin_draw_stats(VkCommandBuffer cmd, uint32_t i) {
         if (stats_pool) vkCmdBeginQuery(cmd, stats_pool, i, 0);
@@ -175,37 +191,40 @@ struct Nv2aVkProfiler {
         slot %= SLOTS;
         const VkQueryPool tsp = ts_pools[slot], stp = stats_pools[slot];
         const uint32_t iters = slot_iters[slot];   // the queries written
-        uint32_t n = iters * (PHASES + 1);
+        const uint32_t n = iters * MARKS;
         uint64_t ts[256];
-        if (n == 0 || n > 256) return;
-        if (vkGetQueryPoolResults(device, tsp, 0, n, sizeof ts, ts, sizeof(uint64_t),
-                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+        if (n > 256) return;
+        if (n && vkGetQueryPoolResults(device, tsp, 0, n, sizeof ts, ts, sizeof(uint64_t),
+                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
             return;
         for (uint32_t i = 0; i < iters; ++i)
-            for (uint32_t p = 0; p < PHASES; ++p) {
-                uint64_t a = ts[i * (PHASES + 1) + p], b = ts[i * (PHASES + 1) + p + 1];
-                const double ns = double((b - a) & tick_mask) * ns_per_tick;
+            for (uint32_t p = 0; p + 1 < MARKS; ++p) {
+                const double ns = ticks_ns(ts[i * MARKS + p], ts[i * MARKS + p + 1]);
                 window.gpu_ns[p] += ns;
                 if (p == PARSE && ns > window.max_parse_ns) window.max_parse_ns = ns;
             }
+        const uint32_t spans = slot_spans[slot];
+        if (spans && vkGetQueryPoolResults(device, tsp, span_query(0), 2 * spans, sizeof ts, ts, sizeof(uint64_t),
+                                           VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+            for (uint32_t k = 0; k < spans; ++k) window.gpu_ns[span_phase[slot][k]] += ticks_ns(ts[2 * k], ts[2 * k + 1]);
         window.iterations += iters;
         window.submits += 1;
         uint64_t pre[2];
         if (slot_pre[slot] &&
-            vkGetQueryPoolResults(device, tsp, this->iters * (PHASES + 1) + 2, 2, sizeof pre, pre, sizeof(uint64_t),
+            vkGetQueryPoolResults(device, tsp, this->iters * MARKS + 2, 2, sizeof pre, pre, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
-            window.gpu_ns[VXF] += double((pre[1] - pre[0]) & tick_mask) * ns_per_tick;
+            window.gpu_ns[VXF] += ticks_ns(pre[0], pre[1]);
         uint64_t span[2];
-        if (vkGetQueryPoolResults(device, tsp, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
+        if (vkGetQueryPoolResults(device, tsp, this->iters * MARKS, 2, sizeof span, span, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
         {
-            const double ns = double((span[1] - span[0]) & tick_mask) * ns_per_tick;
+            const double ns = ticks_ns(span[0], span[1]);
             window.span_ns += ns;
             if (ns > window.max_span_ns) window.max_span_ns = ns;
         }
         if (stp) {
             uint64_t st[64 * 3];
-            if (iters <= 64 &&
+            if (iters && iters <= 64 &&
                 vkGetQueryPoolResults(device, stp, 0, iters, sizeof st, st, 3 * sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
                 for (uint32_t i = 0; i < iters; ++i) {   // results in bit order
@@ -249,6 +268,14 @@ struct Nv2aVkProfiler {
     }
 
 private:
+    // Per submission slot: iterations * MARKS marks, the submission's first
+    // and last command, mark_pre()'s two, then two per span (a flushed
+    // store and save copies per batch, at most).
+    static constexpr uint32_t MAX_SPANS = 32;
+    uint32_t queries() const { return iters * MARKS + 4 + 2 * MAX_SPANS; }
+    uint32_t span_query(uint32_t k) const { return iters * MARKS + 4 + 2 * k; }
+    double ticks_ns(uint64_t a, uint64_t b) const { return double((b - a) & tick_mask) * ns_per_tick; }
+
     struct Totals {
         double gpu_ns[PHASES] = {};
         double cpu_ns[CPU_PHASES] = {};
@@ -320,6 +347,8 @@ private:
     uint32_t    submit_iters = 0;
     uint32_t    slot_iters[SLOTS] = {};
     bool     slot_pre[SLOTS] = {};   // mark_pre() wrote the slot's two queries
+    uint32_t slot_spans[SLOTS] = {};   // span()s recorded
+    uint8_t  span_phase[SLOTS][MAX_SPANS] = {};
     uint32_t cur_slot = 0;
     float       ns_per_tick = 1.0f;
     uint64_t    tick_mask  = ~0ull;
