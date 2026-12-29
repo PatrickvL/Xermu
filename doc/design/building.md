@@ -201,7 +201,7 @@ The headless tools always log to the console.
 | `XERMU_VK_SUBMIT_MS=<ms>` | GPU time the renderer aims for per submission (default 50) |
 | `XERMU_HOST_PERF=1` | log the renderer's `[host-perf]` measurements at info level (without the rest of the debug log) |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
-| `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc,timeline\|all` | test the renderer's fallbacks for missing GPU features |
+| `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,uab,bc,timeline\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_VK_PIPELINE_STATS=1` | log the driver's statistics of each compiled draw pipeline (instructions, spills, SIMD width; drivers with `VK_KHR_pipeline_executable_properties`) |
 | `XERMU_VK_SPECIALIZE=0\|1` | pre-specialise the draw fragment shader's variants with SPIRV-Tools before the driver compiles them (constants frozen, inlined, dead code removed); default on for Intel's Windows driver, which does not fold specialisation constants far enough itself (~10x fewer instructions, no scratch); a build without `XERMU_SPIRV_OPT` logs that it is not built in and goes on without |
 | `XERMU_VK_SPEC_CACHE=<dir>\|0` | where the pre-specialised modules are kept (default: Xermu's cache directory, `spirv-spec`; ~1 MB per variant); 0: no disk cache |

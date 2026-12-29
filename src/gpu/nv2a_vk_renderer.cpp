@@ -475,6 +475,23 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     c.host_images = c.interlock && v12.shaderSampledImageArrayNonUniformIndexing && v12.runtimeDescriptorArray &&
                     props.limits.maxPerStageDescriptorSampledImages >= 64 &&
                     props.limits.maxDescriptorSetSampledImages >= 64 && !vk_feature_disabled("hostimg");
+    {
+        // (Fewer than 1024 host image slots beside the 16 other sampled images: Road Rage evicted
+        // and re-made host images all the time with 184, each drop waiting for the GPU.)
+        VkPhysicalDeviceVulkan12Properties p12 = {};
+        p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+        VkPhysicalDeviceProperties2 pp2 = {};
+        pp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        pp2.pNext = &p12;
+        vkGetPhysicalDeviceProperties2(phys, &pp2);
+        const uint32_t plain = std::min(props.limits.maxPerStageDescriptorSampledImages,
+                                        props.limits.maxDescriptorSetSampledImages);
+        const uint32_t uab = std::min({ p12.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                                        p12.maxDescriptorSetUpdateAfterBindSampledImages,
+                                        p12.maxPerStageUpdateAfterBindResources });
+        c.host_images_uab = c.host_images && v12.descriptorBindingSampledImageUpdateAfterBind &&
+                            plain < 1024u + 16u && uab >= 1024u + 64u && !vk_feature_disabled("uab");
+    }
     c.timeline = v12.timelineSemaphore && !vk_feature_disabled("timeline");
 
     if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
@@ -489,6 +506,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.vk12.drawIndirectCount = c.draw_indirect_count;
     setup.vk12.shaderSampledImageArrayNonUniformIndexing = c.host_images;
     setup.vk12.runtimeDescriptorArray = c.host_images;
+    setup.vk12.descriptorBindingSampledImageUpdateAfterBind = c.host_images_uab;
     setup.vk12.timelineSemaphore = c.timeline;
     setup.features = {};
     setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -742,6 +760,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
     pci.maxSets = nsets;
     pci.poolSizeCount = 5;
     pci.pPoolSizes = sizes;
+    if (caps.host_images_uab) pci.flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     if (vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool2) != VK_SUCCESS) { desc_pool2 = VK_NULL_HANDLE; return fail("descriptor pool"); }
     VkDescriptorSetLayout layouts[MAX_STATE_SLOTS + 1];
     for (uint32_t s = 0; s < nsets; ++s) layouts[s] = dsl;
@@ -1251,6 +1270,18 @@ bool Nv2aVkRenderer::create_descriptors() {
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     dci.bindingCount = 13;
     dci.pBindings = b;
+    // (caps.host_images_uab: the host images' array update-after-bind, so its descriptors
+    // count against the update-after-bind limits; written as before, between submits.)
+    VkDescriptorBindingFlags bflags[13] = {};
+    bflags[9] = VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+    VkDescriptorSetLayoutBindingFlagsCreateInfo bfci = {};
+    bfci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO;
+    bfci.bindingCount = 13;
+    bfci.pBindingFlags = bflags;
+    if (caps.host_images_uab) {
+        dci.pNext = &bfci;
+        dci.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+    }
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
     // Set 1: a combined image sampler per texture stage.
@@ -1324,6 +1355,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     pci.maxSets = nsets;
     pci.poolSizeCount = 5;
     pci.pPoolSizes = sizes;
+    if (caps.host_images_uab) pci.flags |= VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
     vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
 
     VkDescriptorSetLayout layouts[MAX_STATE_SLOTS];
@@ -2626,10 +2658,12 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     {
         // The host images' descriptor array: as many as the limits leave
         // beside the other bindings, at most 1024 (none without the feature).
+        // (Update-after-bind, caps.host_images_uab: its limits, 1024 there.)
         VkPhysicalDeviceProperties props;
         vkGetPhysicalDeviceProperties(physical, &props);
-        const uint32_t lim = std::min(props.limits.maxPerStageDescriptorSampledImages,
-                                      props.limits.maxDescriptorSetSampledImages);
+        const uint32_t lim = caps.host_images_uab ? 1024u + 16u
+                                                  : std::min(props.limits.maxPerStageDescriptorSampledImages,
+                                                             props.limits.maxDescriptorSetSampledImages);
         const uint32_t n = caps.host_images && lim > 32 ? std::min(lim - 16, 1024u) : 0u;
         if (!texcache.init_host_images(device, physical, queue, queue_family, n)) return false;
     }

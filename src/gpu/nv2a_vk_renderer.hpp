@@ -914,6 +914,11 @@ struct Nv2aVkRenderer {
         // texture cache's host images (the draw fragment shader's
         // NV2A_HOST_IMAGES build).  XERMU_VK_DISABLE=hostimg turns it off.
         bool host_images = false;
+        // The host images' array (set 0 binding 10) update-after-bind, where
+        // the plain limits leave fewer than 1024 slots and the update-after-
+        // bind ones do not (Intel's Windows driver: 200 sampled images per
+        // stage, 1048576 update-after-bind).  XERMU_VK_DISABLE=uab turns it off.
+        bool host_images_uab = false;
         // Timeline semaphores (Vulkan 1.2 timelineSemaphore): the
         // submissions' completion (GpuTimeline).  Else fences.
         // XERMU_VK_DISABLE=timeline turns it off.

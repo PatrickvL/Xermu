@@ -355,7 +355,7 @@ more; lavapipe allows exactly 128 MB.
 
 Everything else is optional. `Nv2aVkRenderer::prepare_device()` picks the paths
 when the device is created, and logs them on the `[nv2a_vk] path:` line.
-`XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc,timeline` (or `all`) forces the fallbacks on
+`XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,uab,bc,timeline` (or `all`) forces the fallbacks on
 a device that has the features, for testing.
 
 | Optional feature | Without it | Cost |
