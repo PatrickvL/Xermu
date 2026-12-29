@@ -394,7 +394,7 @@ struct Nv2aStallScanner {
     // stat_methods), and NV097_SET_ZPASS_PIXEL_COUNT_ENABLE (a counting
     // draw logs for the report list).  Followed from the parser's at a
     // resync, like the stop state.
-    uint32_t mirrors[6] = {};   // (in pgraph_ctl::METHOD_MIRRORS' order)
+    uint32_t mirrors[7] = {};   // (in pgraph_ctl::METHOD_MIRRORS' order)
     uint32_t ref = 0, pgraph_ref = 0, ref_seen = 0, methods = 0, zpass_en = 0;
     // The semaphore releases' RAM writes (address, value), as the parser
     // logs them (pushbuf_parse.glsl: the semaphore context and offset
@@ -473,7 +473,7 @@ struct Nv2aStallScanner {
                                NV097_SET_CONTEXT_DMA_SEMAPHORE, NV097_SET_SEMAPHORE_OFFSET, NV097_BACK_END_WRITE_SEMAPHORE_RELEASE,
                                NV097_SET_ZPASS_PIXEL_COUNT_ENABLE, NV097_CLEAR_REPORT_VALUE, NV097_GET_REPORT,
                                NV097_SET_ZSTENCIL_CLEAR_VALUE, NV097_SET_COLOR_CLEAR_VALUE, NV097_SET_CLEAR_RECT_HORIZONTAL,
-                               NV097_SET_CLEAR_RECT_VERTICAL, NV097_SET_OCCLUDE_ZSTENCIL_EN, NV097_DRAW_ARRAYS,
+                               NV097_SET_CLEAR_RECT_VERTICAL, NV097_SET_OCCLUDE_ZSTENCIL_EN, NV097_SET_SMOOTHING_CONTROL, NV097_DRAW_ARRAYS,
                                NV097_SET_COMBINER_SPECULAR_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW1,
                                NV097_SET_CONTEXT_DMA_COLOR, NV097_SET_CONTEXT_DMA_ZETA, NV097_SET_SURFACE_CLIP_HORIZONTAL,
                                NV097_SET_SURFACE_CLIP_VERTICAL, NV097_SET_SURFACE_FORMAT, NV097_SET_SURFACE_PITCH,
@@ -736,6 +736,7 @@ struct Nv2aStallScanner {
             case NV097_SET_CLEAR_RECT_VERTICAL: if (value_ok(method, d)) mirrors[3] = d; break;
             case NV097_SET_TEXTURE_PALETTE: if (value_ok(method, d)) mirrors[4] = d; break;
             case NV097_SET_OCCLUDE_ZSTENCIL_EN: if (value_ok(method, d)) mirrors[5] = d; break;
+            case NV097_SET_SMOOTHING_CONTROL: if (value_ok(method, d)) mirrors[6] = d; break;
             default:
                 if (method - NV097_SET_COMBINER_ALPHA_OCW < 32u) comb_ocw[8 + (method - NV097_SET_COMBINER_ALPHA_OCW) / 4u] = d;
                 else if (method - NV097_SET_COMBINER_COLOR_OCW < 32u) comb_ocw[(method - NV097_SET_COMBINER_COLOR_OCW) / 4u] = d;

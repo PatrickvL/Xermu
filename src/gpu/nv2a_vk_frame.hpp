@@ -80,7 +80,8 @@ inline void pusher_fetch_effects(Nv2aPusherEffects& e, uint32_t status, uint32_t
 // (and Nv2aStallScanner::mirrors').
 inline constexpr uint32_t MIRROR_SLOTS[] = { NV097_SET_ZSTENCIL_CLEAR_VALUE_SLOT, NV097_SET_COLOR_CLEAR_VALUE_SLOT,
                                              NV097_SET_CLEAR_RECT_HORIZONTAL_SLOT, NV097_SET_CLEAR_RECT_VERTICAL_SLOT,
-                                             TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0), NV097_SET_OCCLUDE_ZSTENCIL_EN_SLOT };
+                                             TEX_SLOT(NV097_SET_TEXTURE_PALETTE, 0), NV097_SET_OCCLUDE_ZSTENCIL_EN_SLOT,
+                                             NV097_SET_SMOOTHING_CONTROL_SLOT };
 static_assert(std::size(MIRROR_SLOTS) == std::size(pgraph_ctl::METHOD_MIRRORS) &&
               std::size(MIRROR_SLOTS) == std::size(Nv2aStallScanner().mirrors) &&
               pgraph_ctl::METHOD_MIRRORS[0].method == NV097_SET_ZSTENCIL_CLEAR_VALUE &&
@@ -88,7 +89,8 @@ static_assert(std::size(MIRROR_SLOTS) == std::size(pgraph_ctl::METHOD_MIRRORS) &
               pgraph_ctl::METHOD_MIRRORS[2].method == NV097_SET_CLEAR_RECT_HORIZONTAL &&
               pgraph_ctl::METHOD_MIRRORS[3].method == NV097_SET_CLEAR_RECT_VERTICAL &&
               pgraph_ctl::METHOD_MIRRORS[4].method == NV097_SET_TEXTURE_PALETTE &&
-              pgraph_ctl::METHOD_MIRRORS[5].method == NV097_SET_OCCLUDE_ZSTENCIL_EN, "the mirrored methods' slots, in their order");
+              pgraph_ctl::METHOD_MIRRORS[5].method == NV097_SET_OCCLUDE_ZSTENCIL_EN &&
+              pgraph_ctl::METHOD_MIRRORS[6].method == NV097_SET_SMOOTHING_CONTROL, "the mirrored methods' slots, in their order");
 template <class R> Nv2aPusherEffects pusher_effects(R& r, const Nv2aVkRenderer::PusherRegs& p) {
     Nv2aPusherEffects e;
     e.dma_get = p.dma_get;

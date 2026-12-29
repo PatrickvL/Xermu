@@ -256,6 +256,9 @@ inline constexpr MethodMirror METHOD_MIRRORS[] = {
     // → 0x401A84 bits 2:1: values 0-3 read back 0, 2, 4, 6 on a console
     // (nxdk_low_level_nv2a_tests PR #30; the method changes speed there, not output).
     { NV097_SET_OCCLUDE_ZSTENCIL_EN,   0x1A84, 1 },
+    // → NV_PGRAPH_ANTIALIASING (0x401800): the multisample bundle on NV20-class
+    // PGRAPH (envytools hwtest pgraph_state.cc, BUNDLE_MULTISAMPLE, mask FFFF0111).
+    { NV097_SET_SMOOTHING_CONTROL,     0x1800 },
 };
 } // namespace pgraph_ctl
 
@@ -1097,6 +1100,7 @@ struct Nv2aState {
         case NV097_SET_CLEAR_RECT_VERTICAL / 4:
         case NV097_SET_TEXTURE_PALETTE / 4:
         case NV097_SET_OCCLUDE_ZSTENCIL_EN / 4:
+        case NV097_SET_SMOOTHING_CONTROL / 4:
             for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
                 if (m.method == method * 4) pgraph_regs[m.reg / 4] = param << m.shift;
             return false;

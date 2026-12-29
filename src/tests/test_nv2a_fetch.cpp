@@ -488,7 +488,7 @@ void inert_case() {
     env.ram = ram.data();
     env.ram_mask = uint32_t(ram.size() - 1);
     struct Seen {
-        uint32_t get, pc, methods, data_shadow, surface, surf_fmt, zpass_en, ref_seen, fmt2d, op2d, sem_ctx, sem_offset, mirrors[6], cls[8];
+        uint32_t get, pc, methods, data_shadow, surface, surf_fmt, zpass_en, ref_seen, fmt2d, op2d, sem_ctx, sem_offset, mirrors[7], cls[8];
         size_t sems, vtx, sfc, tex;
         uint32_t trap, uncovered, fault, in_draw, draw_open, other;
         uint32_t regs[72];
