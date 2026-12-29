@@ -19,7 +19,10 @@ ctest --test-dir build -LE known-failure --output-on-failure
 ```
 
 - **Windows**: the Visual Studio generator (`cmake -B build -A x64`) and
-  `--config Release`.
+  `--config Release`. With Ninja and the tests on, cap the parallel jobs
+  (`cmake --build build -j 6`): at Ninja's default job count, measured at 22
+  on a 32 GB machine, MSVC ran out of compiler heap (C1060) in the heaviest
+  test files.
 - **FreeBSD 14** (amd64): base clang, after
   `pkg install cmake ninja pkgconf git nasm vulkan-loader libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver libxkbcommon wayland wayland-protocols evdev-proto`
   (add `llvm19` for `lld-link`).
