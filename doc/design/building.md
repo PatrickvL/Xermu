@@ -206,6 +206,8 @@ The headless tools always log to the console.
 | `XERMU_VK_SPECIALIZE=0\|1` | pre-specialise the draw fragment shader's variants with SPIRV-Tools before the driver compiles them (constants frozen, inlined, dead code removed); default on for Intel's Windows driver, which does not fold specialisation constants far enough itself (~10x fewer instructions, no scratch); a build without `XERMU_SPIRV_OPT` logs that it is not built in and goes on without |
 | `XERMU_VK_SPEC_CACHE=<dir>\|0` | where the pre-specialised modules are kept (default: Xermu's cache directory, `spirv-spec`; ~1 MB per variant); 0: no disk cache |
 | `XERMU_VK_SPEC_CACHE_MB=<n>` | that cache's size, trimmed oldest-used first at start-up (default 1024) |
+| `XERMU_VK_PIPELINE_CACHE=<dir>\|0` | where the Vulkan pipeline cache is kept, one file per GPU (default: Xermu's cache directory, `vk-pipeline`); discarded when the driver version changes; 0: not kept between runs |
+| `XERMU_VK_PIPELINE_CACHE_MB=<n>` | that folder's size, trimmed oldest-used first at start-up (default 1024) |
 | `XERMU_VK_SPECIALIZE_PASSES="<spirv-opt flags>"`, `XERMU_VK_SPECIALIZE_DUMP=<dir>` | tuning: the passes after the freeze; each variant's input module and constants written to the directory |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |

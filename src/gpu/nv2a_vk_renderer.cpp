@@ -109,6 +109,65 @@ namespace systems::inline microsoft::xbox {
 
 namespace {
 
+// A folder of Xermu's cache directory, next to the VFS cache (vfs.cpp
+// default_cache_dir()); the knob named overrides it ("0": none).  "" when none.
+std::string xermu_cache_dir(const char* knob, const char* name) {
+    if (const char* e = getenv(knob); e && *e) return std::string(e[0] == '0' && !e[1] ? "" : e);
+#if defined(_WIN32)
+    if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\Xermu\\cache\\" + name;
+#elif defined(__APPLE__)
+    if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/Library/Caches/Xermu/" + name;
+#else
+    if (const char* e = getenv("XDG_CACHE_HOME"); e && *e) return std::string(e) + "/xermu/" + name;
+    if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.cache/xermu/" + name;
+#endif
+    return std::string();
+}
+
+// A cache folder's files with the extension trimmed to the knob's MB (default
+// 1024), the least recently used first (a hit touches its file), down to three
+// quarters of it.  Once per folder and run.
+void trim_cache_dir(const std::string& dir, const char* ext, const char* mb_knob) {
+    if (dir.empty()) return;
+    const char* e = getenv(mb_knob);
+    const uint64_t cap = uint64_t(e && *e ? std::strtoull(e, nullptr, 10) : 1024ull) << 20;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<std::pair<fs::file_time_type, std::pair<fs::path, uint64_t>>> files;
+    uint64_t total = 0;
+    for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file(ec) || it->path().extension() != ext) continue;
+        const uint64_t sz = it->file_size(ec);
+        files.push_back({ it->last_write_time(ec), { it->path(), sz } });
+        total += sz;
+    }
+    if (total <= cap) return;
+    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& f : files) {
+        if (total <= cap / 4 * 3) break;
+        if (fs::remove(f.second.first, ec)) total -= f.second.second;
+    }
+}
+
+// A cache file written whole or not at all: a temporary file of this writer's
+// own, then renamed over the old one (a crash leaves the old one).
+bool write_cache_file(const std::string& dir, const std::string& path, const void* a, size_t a_len,
+                      const void* b = nullptr, size_t b_len = 0) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(fs::path(dir), ec);
+    static std::atomic<uint32_t> seq{0};
+    const std::string tmp = path + "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) +
+                            "." + std::to_string(seq++) + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (!f) return false;
+    bool ok = std::fwrite(a, 1, a_len, f) == a_len && (!b_len || std::fwrite(b, 1, b_len, f) == b_len);
+    ok = std::fclose(f) == 0 && ok;
+    if (ok) fs::rename(fs::path(tmp), fs::path(path), ec);
+    if (!ok || ec) { fs::remove(fs::path(tmp), ec); return false; }
+    return true;
+}
+
 // The draw fragment shader's variants pre-specialised (fs_pre_specialize:
 // drivers that do not fold specialisation constants themselves): the
 // constants written into the module (SPIRV-Tools: set the defaults, freeze
@@ -179,43 +238,9 @@ bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInf
     // The disk cache, next to the VFS cache in Xermu's cache directory (XERMU_VK_SPEC_CACHE
     // overrides it, "0": off): the result keyed by the module, the constants and the passes,
     // so that each variant is optimised once per machine.
-    static const std::string cache_dir = [] {
-        if (const char* e = getenv("XERMU_VK_SPEC_CACHE"); e && *e) return std::string(e[0] == '0' && !e[1] ? "" : e);
-#if defined(_WIN32)
-        if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\Xermu\\cache\\spirv-spec";
-#elif defined(__APPLE__)
-        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/Library/Caches/Xermu/spirv-spec";
-#else
-        if (const char* e = getenv("XDG_CACHE_HOME"); e && *e) return std::string(e) + "/xermu/spirv-spec";
-        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.cache/xermu/spirv-spec";
-#endif
-        return std::string();
-    }();
-    // (Once per run: the cache trimmed to XERMU_VK_SPEC_CACHE_MB, default 1024, the oldest
-    // used files first, down to three quarters of it; a variant's file is ~1 MB.)
-    static const bool trimmed = [] {
-        if (cache_dir.empty()) return true;
-        const char* e = getenv("XERMU_VK_SPEC_CACHE_MB");
-        const uint64_t cap = uint64_t(e && *e ? std::strtoull(e, nullptr, 10) : 1024ull) << 20;
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        std::vector<std::pair<fs::file_time_type, std::pair<fs::path, uint64_t>>> files;
-        uint64_t total = 0;
-        for (fs::directory_iterator it(fs::path(cache_dir), ec), end; !ec && it != end; it.increment(ec)) {
-            if (!it->is_regular_file(ec) || it->path().extension() != ".spv") continue;
-            const uint64_t sz = it->file_size(ec);
-            files.push_back({ it->last_write_time(ec), { it->path(), sz } });
-            total += sz;
-        }
-        if (total > cap) {
-            std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-            for (const auto& f : files) {
-                if (total <= cap / 4 * 3) break;
-                if (fs::remove(f.second.first, ec)) total -= f.second.second;
-            }
-        }
-        return true;
-    }();
+    static const std::string cache_dir = xermu_cache_dir("XERMU_VK_SPEC_CACHE", "spirv-spec");
+    // (Once per run: trimmed to XERMU_VK_SPEC_CACHE_MB; a variant's file is ~1 MB.)
+    static const bool trimmed = (trim_cache_dir(cache_dir, ".spv", "XERMU_VK_SPEC_CACHE_MB"), true);
     (void)trimmed;
     std::string cache_file;
     if (!cache_dir.empty()) {
@@ -241,17 +266,8 @@ bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInf
     }
     if (!run_spirv_opt(words, n, values, flags, out)) return false;
     if (!cache_file.empty()) {
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(cache_dir), ec);
-        const std::string tmp = cache_file + "." + std::to_string(reinterpret_cast<uintptr_t>(&out)) + ".tmp";
-        if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
-            const SpecFileHeader hdr = spec_file_header(out);
-            const bool ok = std::fwrite(&hdr, sizeof hdr, 1, f) == 1 &&
-                            std::fwrite(out.data(), 4, out.size(), f) == out.size();
-            std::fclose(f);
-            std::filesystem::rename(std::filesystem::path(tmp), std::filesystem::path(cache_file), ec);
-            if (!ok || ec) std::filesystem::remove(std::filesystem::path(tmp), ec);
-        }
+        const SpecFileHeader hdr = spec_file_header(out);
+        write_cache_file(cache_dir, cache_file, &hdr, sizeof hdr, out.data(), out.size() * 4);
     }
     return true;
 }
@@ -1722,12 +1738,147 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     gp.renderPass = pass;
     if (caps.pipeline_stats) gp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
-    vk_check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, &p),
-             "graphics pipeline");
+    {
+        std::shared_lock<std::shared_mutex> lk(pipe_cache_rw);   // (not during a save)
+        vk_check(vkCreateGraphicsPipelines(device, pipe_cache, 1, &gp, nullptr, &p),
+                 "graphics pipeline");
+    }
+    if (p) pipe_cache_built();
     if (caps.pipeline_stats && p) log_pipeline_stats(p);
     vkDestroyShaderModule(device, vm, nullptr);
     vkDestroyShaderModule(device, fm, nullptr);
     return p;
+}
+
+// ---- The pipeline cache on disk ----
+// Every pipeline the renderer builds goes through one VkPipelineCache, kept in
+// Xermu's cache directory (XERMU_VK_PIPELINE_CACHE overrides it, "0": not kept),
+// one file per device, <vendor>-<device>.bin: a header of ours (vendorID,
+// deviceID, driverVersion, pipelineCacheUUID, data size), then the driver's
+// data.  Loaded only when ours and the driver's own header match the device;
+// else the cache starts empty and the next save replaces the file.  Saved
+// whole (a temporary file renamed over it) every PIPE_CACHE_SAVE_EVERY new
+// pipelines, so that a crash keeps most of a session's, and at shutdown.  The
+// folder is trimmed like spirv-spec's (XERMU_VK_PIPELINE_CACHE_MB, default
+// 1024).  Without it, every run compiled every pipeline again: Intel's Windows
+// driver took ~7 s per draw fragment variant on an Iris Xe.
+namespace {
+struct PipeCacheFileHeader {
+    char magic[8];
+    uint32_t vendor, device, driver, size;
+    uint8_t uuid[VK_UUID_SIZE];
+};
+constexpr char PIPE_CACHE_MAGIC[8] = { 'X', 'e', 'r', 'm', 'u', 'P', 'C', '1' };
+constexpr uint32_t PIPE_CACHE_SAVE_EVERY = 8;
+}
+
+void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
+    pipe_cache_ids[0] = props.vendorID;
+    pipe_cache_ids[1] = props.deviceID;
+    pipe_cache_ids[2] = props.driverVersion;
+    std::memcpy(pipe_cache_uuid, props.pipelineCacheUUID, VK_UUID_SIZE);
+    pipe_cache_dir = xermu_cache_dir("XERMU_VK_PIPELINE_CACHE", "vk-pipeline");
+    pipe_cache_path.clear();
+    pipe_cache_new = 0;
+    pipe_cache_saves = 0;
+    std::vector<uint8_t> data;
+    const char* status = "not kept on disk (XERMU_VK_PIPELINE_CACHE=0)";
+    if (!pipe_cache_dir.empty()) {
+        trim_cache_dir(pipe_cache_dir, ".bin", "XERMU_VK_PIPELINE_CACHE_MB");
+        char name[32];
+        std::snprintf(name, sizeof name, "/%04x-%04x.bin", props.vendorID, props.deviceID);
+        pipe_cache_path = pipe_cache_dir + name;
+        status = "new (no file yet)";
+        if (FILE* f = std::fopen(pipe_cache_path.c_str(), "rb")) {
+            PipeCacheFileHeader h = {};
+            if (std::fread(&h, sizeof h, 1, f) != 1 || std::memcmp(h.magic, PIPE_CACHE_MAGIC, sizeof h.magic)) {
+                status = "started empty (not a pipeline cache file)";
+            } else if (h.vendor != props.vendorID || h.device != props.deviceID || h.driver != props.driverVersion ||
+                       std::memcmp(h.uuid, props.pipelineCacheUUID, VK_UUID_SIZE)) {
+                status = "started empty (written by another driver version)";
+            } else {
+                data.resize(h.size);
+                VkPipelineCacheHeaderVersionOne vh = {};
+                if (h.size < sizeof vh || std::fread(data.data(), 1, h.size, f) != h.size) {
+                    status = "started empty (file cut short)";
+                } else {
+                    std::memcpy(&vh, data.data(), sizeof vh);
+                    status = vh.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && vh.vendorID == props.vendorID &&
+                             vh.deviceID == props.deviceID &&
+                             !std::memcmp(vh.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE)
+                        ? nullptr : "started empty (the driver's header does not match)";
+                }
+            }
+            std::fclose(f);
+            if (status) data.clear();
+        }
+    }
+    VkPipelineCacheCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.empty() ? nullptr : data.data();
+    if (vkCreatePipelineCache(device, &ci, nullptr, &pipe_cache) != VK_SUCCESS && !data.empty()) {
+        status = "started empty (the driver refused the file)";
+        data.clear();
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        if (vkCreatePipelineCache(device, &ci, nullptr, &pipe_cache) != VK_SUCCESS) pipe_cache = VK_NULL_HANDLE;
+    }
+    if (!pipe_cache) {
+        status = "none (vkCreatePipelineCache failed)";
+        pipe_cache_path.clear();
+    }
+    if (!status) {   // (used: the trim keeps it longest)
+        status = "loaded";
+        std::error_code ec;
+        std::filesystem::last_write_time(std::filesystem::path(pipe_cache_path),
+                                         std::filesystem::file_time_type::clock::now(), ec);
+    }
+    pipe_cache_loaded = pipe_cache_saved = data.size();
+    xlog::print(xlog::Level::info, "[nv2a_vk] pipeline cache: %s, %.1f MB%s%s\n", status, data.size() / 1048576.0,
+                pipe_cache_path.empty() ? "" : " - ", pipe_cache_path.c_str());
+}
+
+void Nv2aVkRenderer::pipe_cache_built() {
+    if (!pipe_cache) return;
+    if ((pipe_cache_new.fetch_add(1, std::memory_order_relaxed) + 1) % PIPE_CACHE_SAVE_EVERY == 0 ||
+        pipe_cache_save_due.load(std::memory_order_relaxed))
+        pipe_cache_save(false);
+}
+
+void Nv2aVkRenderer::pipe_cache_save(bool wait) {
+    if (!pipe_cache || pipe_cache_path.empty()) return;
+    std::unique_lock<std::shared_mutex> lk(pipe_cache_rw, std::defer_lock);
+    if (wait) {
+        lk.lock();
+    } else if (!lk.try_lock()) {   // (a build is running: the next pipe_cache_built() saves)
+        pipe_cache_save_due.store(true, std::memory_order_relaxed);
+        return;
+    }
+    pipe_cache_save_due.store(false, std::memory_order_relaxed);
+    std::vector<uint8_t> data;
+    VkResult r = VK_INCOMPLETE;
+    for (int tries = 0; r == VK_INCOMPLETE && tries < 4; ++tries) {   // (it may grow in between)
+        size_t n = 0;
+        if (vkGetPipelineCacheData(device, pipe_cache, &n, nullptr) != VK_SUCCESS || n < sizeof(VkPipelineCacheHeaderVersionOne))
+            return;
+        data.resize(n + (n >> 3));
+        n = data.size();
+        r = vkGetPipelineCacheData(device, pipe_cache, &n, data.data());
+        data.resize(n);
+    }
+    if (r != VK_SUCCESS || data.size() == pipe_cache_saved) return;   // (the same size: nothing new)
+    PipeCacheFileHeader h = {};
+    std::memcpy(h.magic, PIPE_CACHE_MAGIC, sizeof h.magic);
+    h.vendor = pipe_cache_ids[0];
+    h.device = pipe_cache_ids[1];
+    h.driver = pipe_cache_ids[2];
+    h.size = uint32_t(data.size());
+    std::memcpy(h.uuid, pipe_cache_uuid, VK_UUID_SIZE);
+    if (write_cache_file(pipe_cache_dir, pipe_cache_path, &h, sizeof h, data.data(), data.size())) {
+        pipe_cache_saved = data.size();
+        ++pipe_cache_saves;
+    }
 }
 
 // ---- Draw fragment shader variants (nv2a_fs_key.hpp) ----
@@ -2040,8 +2191,12 @@ VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t 
     ci.layout = layout;
     if (caps.pipeline_stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
-    vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
-             "compute pipeline");
+    {
+        std::shared_lock<std::shared_mutex> lk(pipe_cache_rw);   // (not during a save)
+        vk_check(vkCreateComputePipelines(device, pipe_cache, 1, &ci, nullptr, &p),
+                 "compute pipeline");
+    }
+    if (p) pipe_cache_built();
     vkDestroyShaderModule(device, m, nullptr);
     if (caps.pipeline_stats && p) log_pipeline_stats(p);
     return p;
@@ -2356,6 +2511,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: not pre-specialised (SPIRV-Tools not built in: XERMU_SPIRV_OPT=OFF)\n");
         }
         if (fs_pre_specialize) xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: pre-specialised (SPIRV-Tools)\n");
+        pipe_cache_open(p2.properties);
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
                                                              p2.properties.limits.maxComputeWorkGroupInvocations));
@@ -2514,6 +2670,14 @@ void Nv2aVkRenderer::destroy() {
     // The builds first: they use the device and write the pipeline handles.
     stop_threads();
     if (!device) return;
+    if (pipe_cache) {
+        pipe_cache_save(true);
+        xlog::print(xlog::Level::info, "[nv2a_vk] pipeline cache: %u pipelines built through it, %.1f MB at open, "
+                    "%.1f MB at the last of %u saves\n", pipe_cache_new.load(), pipe_cache_loaded / 1048576.0,
+                    pipe_cache_saved / 1048576.0, pipe_cache_saves);
+        vkDestroyPipelineCache(device, pipe_cache, nullptr);
+        pipe_cache = VK_NULL_HANDLE;
+    }
     profiler.destroy();
     if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
     submit_ts_pool = VK_NULL_HANDLE;

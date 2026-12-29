@@ -85,6 +85,8 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
+#include <string>
 #include <unordered_map>
 #include <chrono>
 #include <cstddef>
@@ -978,6 +980,23 @@ struct Nv2aVkRenderer {
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
     bool fs_pre_specialize = false;          // draw fragment variants through specialize_spirv() (init() picks it)
+    // The pipeline cache, kept on disk (pipe_cache_open(), nv2a_vk_renderer.cpp):
+    // every pipeline the renderer builds goes through it.
+    VkPipelineCache pipe_cache = VK_NULL_HANDLE;
+    std::string pipe_cache_dir, pipe_cache_path;   // ("": not kept on disk)
+    uint32_t pipe_cache_ids[3] = {};               // vendorID, deviceID, driverVersion
+    uint8_t pipe_cache_uuid[VK_UUID_SIZE] = {};
+    // Pipeline builds hold it shared, a save exclusively: Intel's Windows driver
+    // crashed in vkGetPipelineCacheData while another thread built a pipeline
+    // through the same (loaded) cache.
+    std::shared_mutex pipe_cache_rw;
+    std::atomic<uint32_t> pipe_cache_new{0};       // pipelines built through it this run
+    std::atomic<bool> pipe_cache_save_due{false};  // (a save put off: a build was running)
+    size_t pipe_cache_loaded = 0, pipe_cache_saved = 0;   // (bytes: at open, at the last save)
+    uint32_t pipe_cache_saves = 0;                 // (pipe_cache_saved / _saves: under pipe_cache_rw)
+    void pipe_cache_open(const VkPhysicalDeviceProperties& props);
+    void pipe_cache_built();                 // after each pipeline: a save every few
+    void pipe_cache_save(bool wait);         // (!wait: put off while a build runs)
     // The push buffer parser runs on the CPU (Nv2aCpuPusher: the GLSL
     // parser's source compiled as C++) between the submissions, writing the same
     // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu
