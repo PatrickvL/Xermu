@@ -153,6 +153,47 @@ set(VULKAN_HEADERS_INSTALL_DIR "${vulkan_headers_SOURCE_DIR}" CACHE PATH "" FORC
 FetchContent_MakeAvailable(volk)
 
 # ---------------------------------------------------------------------------
+# SPIRV-Tools' optimizer — the renderer pre-specialises the draw fragment
+# shader's variants with it where the driver does not fold specialisation
+# constants itself (nv2a_vk_renderer.cpp specialize_spirv()).  Pinned to
+# v2026.3.rc1 and the SPIRV-Headers commit its DEPS names (glslang 15.2.0's
+# known_good f289d047 did not finish optimising one variant in 25 minutes;
+# this one takes ~2 s).  XERMU_SPIRV_OPT: on for Windows and Linux; off on
+# macOS (MoltenVK goes through MSL, whose compiler folds function constants
+# itself) and elsewhere.  Off: neither project is fetched or built, and the
+# renderer builds without the optimiser (run_spirv_opt(): not available).
+# ---------------------------------------------------------------------------
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(_xermu_spirv_opt_default ON)
+else()
+    set(_xermu_spirv_opt_default OFF)
+endif()
+option(XERMU_SPIRV_OPT "Build SPIRV-Tools to pre-specialise draw fragment variants" ${_xermu_spirv_opt_default})
+if(XERMU_SPIRV_OPT)
+FetchContent_Declare(spirv_headers
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Headers.git
+    GIT_TAG        29981f65241605e08b0ede4cfeb999fe3b723c6a
+)
+set(SPIRV_HEADERS_SKIP_EXAMPLES ON CACHE BOOL "" FORCE)
+set(SPIRV_HEADERS_SKIP_INSTALL  ON CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(spirv_headers)
+FetchContent_Declare(spirv_tools
+    GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Tools.git
+    GIT_TAG        b707790a898e44038547df54580022fc1cf89c3d   # v2026.3.rc1
+)
+set(SPIRV-Headers_SOURCE_DIR "${spirv_headers_SOURCE_DIR}" CACHE PATH "" FORCE)
+set(SPIRV_SKIP_TESTS         ON  CACHE BOOL "" FORCE)
+set(SPIRV_SKIP_EXECUTABLES   ON  CACHE BOOL "" FORCE)
+set(SPIRV_WERROR             OFF CACHE BOOL "" FORCE)
+set(SKIP_SPIRV_TOOLS_INSTALL ON  CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(spirv_tools)
+# (Only SPIRV-Tools-opt and what it links get built, not reduce / link / lint /
+# diff / the shared library: out of "all", built when a target needs them.)
+set_property(DIRECTORY "${spirv_headers_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+set_property(DIRECTORY "${spirv_tools_SOURCE_DIR}" PROPERTY EXCLUDE_FROM_ALL TRUE)
+endif()
+
+# ---------------------------------------------------------------------------
 # glslang — builds glslangValidator for offline GLSL→SPIR-V compilation
 # ---------------------------------------------------------------------------
 FetchContent_Declare(glslang
@@ -874,6 +915,10 @@ target_include_directories(xermu_nv2a_vk PRIVATE src src/cpu ${CMAKE_CURRENT_BIN
 target_link_libraries(xermu_nv2a_vk PUBLIC xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers
                                     PRIVATE xermu_xbox_media)
 xermu_warnings(xermu_nv2a_vk)
+if(XERMU_SPIRV_OPT)   # (run_spirv_opt(), nv2a_vk_renderer.cpp)
+    target_link_libraries(xermu_nv2a_vk PRIVATE SPIRV-Tools-opt)
+    target_compile_definitions(xermu_nv2a_vk PRIVATE XERMU_SPIRV_OPT=1)
+endif()
 
 add_executable(xermu src/main.cpp
     src/frontend/app.cpp

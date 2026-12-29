@@ -977,6 +977,7 @@ struct Nv2aVkRenderer {
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
+    bool fs_pre_specialize = false;          // draw fragment variants through specialize_spirv() (init() picks it)
     // The push buffer parser runs on the CPU (Nv2aCpuPusher: the GLSL
     // parser's source compiled as C++) between the submissions, writing the same
     // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu

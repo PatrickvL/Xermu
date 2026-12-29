@@ -4,8 +4,9 @@
 
 CMake 3.21 or newer and a C++20 compiler: GCC, Clang or MSVC on x86-64
 Linux, FreeBSD or Windows, or Apple Clang on macOS. CMake fetches Zydis,
-SDL3, Dear ImGui, the Vulkan headers, volk and glslang. NASM is needed only
-for the assembly tests; `lld-link` (LLVM) for the guest kernel in `oxkrnl/`.
+SDL3, Dear ImGui, the Vulkan headers, volk, glslang and, on Windows and
+Linux, SPIRV-Tools (with SPIRV-Headers; its build needs Python 3). NASM is needed only for the
+assembly tests; `lld-link` (LLVM) for the guest kernel in `oxkrnl/`.
 
 Running the frontend needs a Vulkan 1.2 driver with
 `fragmentStoresAndAtomics` (every desktop driver, lavapipe and MoltenVK);
@@ -57,6 +58,7 @@ macOS 12 to 14 are the deployment target but untested.
 |---|---|---|
 | `XERMU_BUILD_FRONTEND` | on (top level) | `xermu` frontend and `xermu_capture` (SDL3, ImGui, Vulkan) |
 | `XERMU_BUILD_TESTS` | on (top level) | tests and `test_runner` |
+| `XERMU_SPIRV_OPT` | on (Windows, Linux) | SPIRV-Tools, to pre-specialise the draw fragment variants (`XERMU_VK_SPECIALIZE`); off: not fetched or built, and the variants go to the driver as built. Off on macOS (MoltenVK translates to MSL, whose compiler folds the constants) |
 | `XERMU_BUILD_EXAMPLES` | on (top level) | examples of the public CPU interface |
 | `XERMU_WARNINGS_AS_ERRORS` | off | warnings as errors (CI turns it on) |
 | `XERMU_DISASM` | off | disassembly in the instruction trace (Zydis formatter) |
@@ -201,6 +203,10 @@ The headless tools always log to the console.
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc,timeline\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_VK_PIPELINE_STATS=1` | log the driver's statistics of each compiled draw pipeline (instructions, spills, SIMD width; drivers with `VK_KHR_pipeline_executable_properties`) |
+| `XERMU_VK_SPECIALIZE=0\|1` | pre-specialise the draw fragment shader's variants with SPIRV-Tools before the driver compiles them (constants frozen, inlined, dead code removed); default on for Intel's Windows driver, which does not fold specialisation constants far enough itself (~10x fewer instructions, no scratch); a build without `XERMU_SPIRV_OPT` logs that it is not built in and goes on without |
+| `XERMU_VK_SPEC_CACHE=<dir>\|0` | where the pre-specialised modules are kept (default: Xermu's cache directory, `spirv-spec`; ~1 MB per variant); 0: no disk cache |
+| `XERMU_VK_SPEC_CACHE_MB=<n>` | that cache's size, trimmed oldest-used first at start-up (default 1024) |
+| `XERMU_VK_SPECIALIZE_PASSES="<spirv-opt flags>"`, `XERMU_VK_SPECIALIZE_DUMP=<dir>` | tuning: the passes after the freeze; each variant's input module and constants written to the directory |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |

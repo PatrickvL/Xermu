@@ -31,10 +31,230 @@
 #ifdef __GLIBC__
 #include <malloc.h>   // (malloc_trim)
 #endif
+#include <filesystem>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+// SPIRV-Tools' optimiser over a module (specialize_spirv()): the spec constants'
+// defaults set and frozen, then the passes.  false: it failed, or SPIRV-Tools is
+// not built in (CMake XERMU_SPIRV_OPT=OFF: macOS, whose MoltenVK goes through MSL
+// and folds function constants itself), as spirv_opt_built_in() says.
+#ifdef XERMU_SPIRV_OPT
+#include <spirv-tools/optimizer.hpp>
+namespace {
+constexpr bool spirv_opt_built_in() { return true; }
+bool run_spirv_opt(const uint32_t* words, size_t n, const std::unordered_map<uint32_t, std::string>& values,
+                   const std::vector<std::string>& flags, std::vector<uint32_t>& out) {
+    spvtools::Optimizer opt(SPV_ENV_VULKAN_1_2);
+    opt.SetMessageConsumer([](spv_message_level_t, const char*, const spv_position_t&, const char*) {});
+    opt.RegisterPass(spvtools::CreateSetSpecConstantDefaultValuePass(values));
+    opt.RegisterPass(spvtools::CreateFreezeSpecConstantValuePass());
+    if (!opt.RegisterPassesFromFlags(flags)) return false;
+    spvtools::ValidatorOptions vo;
+    spvtools::OptimizerOptions oo;
+    oo.set_run_validator(false);
+    oo.set_validator_options(vo);
+    return opt.Run(words, n, &out, oo);
+}
+}
+#else
+namespace {
+constexpr bool spirv_opt_built_in() { return false; }
+bool run_spirv_opt(const uint32_t*, size_t, const std::unordered_map<uint32_t, std::string>&,
+                   const std::vector<std::string>&, std::vector<uint32_t>&) { return false; }
+}
+#endif
+
+// The spirv-spec cache's files: a header (magic, word count, FNV-1a of the
+// words), then the words.  A file that is cut short or not what was written
+// (read_spec_file(): false) is deleted, and the variant is specialised again.
+namespace {
+struct SpecFileHeader {
+    uint32_t magic, words;
+    uint64_t hash;
+};
+constexpr uint32_t SPEC_FILE_MAGIC = 0x31565053u;   // "SPV1"
+uint64_t spec_words_hash(const uint32_t* w, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    const auto* p = reinterpret_cast<const uint8_t*>(w);
+    for (size_t i = 0; i < n * 4; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    return h;
+}
+SpecFileHeader spec_file_header(const std::vector<uint32_t>& w) {
+    return { SPEC_FILE_MAGIC, uint32_t(w.size()), spec_words_hash(w.data(), w.size()) };
+}
+bool read_spec_file(const std::string& path, std::vector<uint32_t>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    SpecFileHeader h = {};
+    bool ok = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == SPEC_FILE_MAGIC && h.words > 5 &&
+              h.words < (64u << 20);   // (a variant: ~250k words)
+    if (ok) {
+        out.resize(h.words);
+        ok = std::fread(out.data(), 4, out.size(), f) == out.size() && std::fgetc(f) == EOF &&
+             out[0] == 0x07230203u && spec_words_hash(out.data(), out.size()) == h.hash;
+    }
+    std::fclose(f);
+    if (!ok) {
+        out.clear();
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(path), ec);
+    }
+    return ok;
+}
+}
 
 namespace systems::inline microsoft::xbox {
 
 namespace {
+
+// The draw fragment shader's variants pre-specialised (fs_pre_specialize:
+// drivers that do not fold specialisation constants themselves): the
+// constants written into the module (SPIRV-Tools: set the defaults, freeze
+// them) and the module optimised (inlining, constant propagation, dead
+// branches and code removed) before the driver sees it.  Intel's Windows
+// driver (IGC) does not fold them this far: Ford Racing 2's variants were
+// ~11k SIMD8 instructions with ~6 KB of scratch per thread, ~1k and none
+// pre-specialised (draw 13.3 -> 2.4 ns per fragment, Iris Xe).  On
+// failure: the module as built.
+bool specialize_spirv(const uint32_t* words, size_t n, const VkSpecializationInfo& si, std::vector<uint32_t>& out) {
+    // The module's boolean spec constants (OpSpecConstantTrue / False with a SpecId): SPIRV-Tools
+    // takes their values as "true" / "false" (a bit pattern leaves them at their default).
+    std::unordered_map<uint32_t, uint32_t> spec_id_of;   // (result id -> SpecId)
+    std::vector<uint32_t> bool_ids;
+    for (size_t i = 5; i < n;) {
+        const uint32_t wc = words[i] >> 16, op = words[i] & 0xFFFFu;
+        if (wc == 0 || i + wc > n) break;
+        if (op == 71u && wc >= 4 && words[i + 2] == 1u) spec_id_of[words[i + 1]] = words[i + 3];   // OpDecorate SpecId
+        if ((op == 48u || op == 49u) && wc >= 3) bool_ids.push_back(words[i + 2]);                  // OpSpecConstantTrue / False
+        i += wc;
+    }
+    std::unordered_map<uint32_t, bool> is_bool;
+    for (uint32_t id : bool_ids)
+        if (auto it = spec_id_of.find(id); it != spec_id_of.end()) is_bool[it->second] = true;
+    std::unordered_map<uint32_t, std::string> values;
+    for (uint32_t i = 0; i < si.mapEntryCount; ++i) {
+        const VkSpecializationMapEntry& e = si.pMapEntries[i];
+        uint32_t v = 0;
+        std::memcpy(&v, static_cast<const uint8_t*>(si.pData) + e.offset, std::min<size_t>(e.size, 4));
+        values[e.constantID] = is_bool.count(e.constantID) ? std::string(v ? "true" : "false") : std::to_string(v);
+    }
+    if (const char* d = getenv("XERMU_VK_SPECIALIZE_DUMP")) {   // (offline pass tuning: spirv-opt input)
+        static std::atomic<uint32_t> seq{0};
+        std::string base = std::string(d) + "/fs_" + std::to_string(seq++);
+        if (FILE* f = std::fopen((base + ".spv").c_str(), "wb")) { std::fwrite(words, 4, n, f); std::fclose(f); }
+        if (FILE* f = std::fopen((base + ".spec").c_str(), "w")) {
+            for (const auto& [id, v] : values) {
+                char kv[48];
+                const int len = std::snprintf(kv, sizeof kv, "%u:%s ", id, v.c_str());
+                if (len > 0) std::fwrite(kv, 1, std::min<size_t>(size_t(len), sizeof kv - 1), f);
+            }
+            std::fclose(f);
+        }
+    }
+    // The passes after the freeze: XERMU_VK_SPECIALIZE_PASSES (spirv-opt flags, space-separated),
+    // else everything inlined, the constants propagated, dead branches and code removed (the
+    // full -O set costs ~10 s per variant, this ~2 s; the driver makes the same size of both).
+    static const std::string flag_text = [] {
+        const char* e = getenv("XERMU_VK_SPECIALIZE_PASSES");
+        return std::string(e && *e ? e
+            : "--fold-spec-const-op-composite --merge-return --inline-entry-points-exhaustive "
+              "--eliminate-dead-functions --private-to-local --eliminate-local-single-block "
+              "--eliminate-local-single-store --ccp --eliminate-dead-branches --merge-blocks "
+              "--eliminate-dead-code-aggressive --ssa-rewrite --ccp --eliminate-dead-branches "
+              "--merge-blocks --eliminate-dead-code-aggressive --scalar-replacement=0 --ssa-rewrite --ccp "
+              "--simplify-instructions --eliminate-dead-branches --merge-blocks --eliminate-dead-code-aggressive");
+    }();
+    static const std::vector<std::string> flags = [] {
+        std::vector<std::string> v;
+        for (size_t i = 0; i < flag_text.size();) {
+            size_t j = flag_text.find(' ', i);
+            if (j == std::string::npos) j = flag_text.size();
+            if (j > i) v.push_back(flag_text.substr(i, j - i));
+            i = j + 1;
+        }
+        return v;
+    }();
+    // The disk cache, next to the VFS cache in Xermu's cache directory (XERMU_VK_SPEC_CACHE
+    // overrides it, "0": off): the result keyed by the module, the constants and the passes,
+    // so that each variant is optimised once per machine.
+    static const std::string cache_dir = [] {
+        if (const char* e = getenv("XERMU_VK_SPEC_CACHE"); e && *e) return std::string(e[0] == '0' && !e[1] ? "" : e);
+#if defined(_WIN32)
+        if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\Xermu\\cache\\spirv-spec";
+#elif defined(__APPLE__)
+        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/Library/Caches/Xermu/spirv-spec";
+#else
+        if (const char* e = getenv("XDG_CACHE_HOME"); e && *e) return std::string(e) + "/xermu/spirv-spec";
+        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.cache/xermu/spirv-spec";
+#endif
+        return std::string();
+    }();
+    // (Once per run: the cache trimmed to XERMU_VK_SPEC_CACHE_MB, default 1024, the oldest
+    // used files first, down to three quarters of it; a variant's file is ~1 MB.)
+    static const bool trimmed = [] {
+        if (cache_dir.empty()) return true;
+        const char* e = getenv("XERMU_VK_SPEC_CACHE_MB");
+        const uint64_t cap = uint64_t(e && *e ? std::strtoull(e, nullptr, 10) : 1024ull) << 20;
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::vector<std::pair<fs::file_time_type, std::pair<fs::path, uint64_t>>> files;
+        uint64_t total = 0;
+        for (fs::directory_iterator it(fs::path(cache_dir), ec), end; !ec && it != end; it.increment(ec)) {
+            if (!it->is_regular_file(ec) || it->path().extension() != ".spv") continue;
+            const uint64_t sz = it->file_size(ec);
+            files.push_back({ it->last_write_time(ec), { it->path(), sz } });
+            total += sz;
+        }
+        if (total > cap) {
+            std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (const auto& f : files) {
+                if (total <= cap / 4 * 3) break;
+                if (fs::remove(f.second.first, ec)) total -= f.second.second;
+            }
+        }
+        return true;
+    }();
+    (void)trimmed;
+    std::string cache_file;
+    if (!cache_dir.empty()) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void* p, size_t len) {
+            for (size_t i = 0; i < len; ++i) { h ^= static_cast<const uint8_t*>(p)[i]; h *= 1099511628211ull; }
+        };
+        mix(words, n * 4);
+        std::vector<std::pair<uint32_t, std::string>> kv(values.begin(), values.end());
+        std::sort(kv.begin(), kv.end());
+        for (const auto& [id, v] : kv) { mix(&id, sizeof id); mix(v.data(), v.size()); mix(":", 1); }
+        mix(flag_text.data(), flag_text.size());
+        mix("v3", 2);   // (v1: boolean constants left at their defaults; v2: no file header)
+        char name[32];
+        std::snprintf(name, sizeof name, "/%016llx.spv", static_cast<unsigned long long>(h));
+        cache_file = cache_dir + name;
+        if (read_spec_file(cache_file, out)) {   // (used: the trim keeps it longest)
+            std::error_code ec;
+            std::filesystem::last_write_time(std::filesystem::path(cache_file),
+                                             std::filesystem::file_time_type::clock::now(), ec);
+            return true;
+        }
+    }
+    if (!run_spirv_opt(words, n, values, flags, out)) return false;
+    if (!cache_file.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(cache_dir), ec);
+        const std::string tmp = cache_file + "." + std::to_string(reinterpret_cast<uintptr_t>(&out)) + ".tmp";
+        if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+            const SpecFileHeader hdr = spec_file_header(out);
+            const bool ok = std::fwrite(&hdr, sizeof hdr, 1, f) == 1 &&
+                            std::fwrite(out.data(), 4, out.size(), f) == out.size();
+            std::fclose(f);
+            std::filesystem::rename(std::filesystem::path(tmp), std::filesystem::path(cache_file), ec);
+            if (!ok || ec) std::filesystem::remove(std::filesystem::path(tmp), ec);
+        }
+    }
+    return true;
+}
 
 // The host's physical RAM in bytes, 0 when unknown.
 uint64_t host_ram_bytes() {
@@ -1427,6 +1647,21 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
         fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
     const VkSpecializationInfo frag_spec = { Nv2aFsKey::COUNT, fs_entries, sizeof fk.sc, fk.sc };
     stages[1].pSpecializationInfo = &frag_spec;
+    // (Variants only: the uber and lean pipelines read their state at run time, and
+    // inlining all of that made them larger, not smaller.)
+    if (fs_pre_specialize && key && !lean) {
+        std::vector<uint32_t> spec;
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = specialize_spirv(fs, fs_words, frag_spec, spec);
+        xlog::print(xlog::Level::info, "[nv2a_vk] specialised fs: %s, %zu -> %zu words in %.0f ms\n", ok ? "ok" : "failed",
+                    fs_words, spec.size(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        if (ok) {
+            vkDestroyShaderModule(device, fm, nullptr);
+            fm = create_shader(device, spec.data(), spec.size());
+            stages[1].module = fm;
+        }
+    }
     // The vertex shader's: constants 3 / 4, the transform parts compiled in
     // (nv2a_xform.glsl XF_PROGRAM / XF_FIXED; other shaders declare none).
     // and constant 5, the draw's vertex word (nv2a_draw.vert.glsl SC_VERT; 0 = every path).
@@ -2111,6 +2346,16 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: %s%s\n", pusher_mode_name(pusher_mode),
                     pusher_mode == PusherMode::Auto ? " (measured on the title: CPU or GPU)" : "");
         parser_lanes = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 1u : 128u;
+        // The draw fragment shader's variants pre-specialised (specialize_spirv()) on Intel's
+        // Windows driver, which does not fold specialisation constants far enough itself;
+        // XERMU_VK_SPECIALIZE=0 / 1 overrides it.
+        fs_pre_specialize = p12.driverID == VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS;
+        if (const char* e = getenv("XERMU_VK_SPECIALIZE"); e && *e) fs_pre_specialize = *e != '0';
+        if (fs_pre_specialize && !spirv_opt_built_in()) {
+            fs_pre_specialize = false;
+            xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: not pre-specialised (SPIRV-Tools not built in: XERMU_SPIRV_OPT=OFF)\n");
+        }
+        if (fs_pre_specialize) xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: pre-specialised (SPIRV-Tools)\n");
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
                                                              p2.properties.limits.maxComputeWorkGroupInvocations));
