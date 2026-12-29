@@ -2729,7 +2729,8 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     z[10] = 1;
     const int i = surf_pool.find(z);
     // (Not with the zeta on the colour's RAM: the colour store changes both.)
-    if (i < 0 || !surf_pool.e[i].valid() || !surf_pool.holds(i, z) || !pool_pages_unchanged(surf_pool.e[i], -1) ||
+    // (Its colour held: the batch reads no zeta, which stays as it is.)
+    if (i < 0 || !surf_pool.e[i].part[0] || !surf_pool.holds(i, z) || !pool_pages_unchanged(surf_pool.e[i], 0) ||
         (surf_pool.e[i].lo[1] < hi[0] && lo[0] < surf_pool.e[i].hi[1]))
         return;
     std::memcpy(key, z, sizeof z);
@@ -2737,19 +2738,40 @@ void Nv2aVkRenderer::surface_key(const PfifoControlBlock* c, uint32_t key[Nv2aSu
     hi[1] = surf_pool.e[i].hi[1];
 }
 
+// Whether the RAM write [a, a + size) is one of batch c's clears (the
+// parser's clear(): a colour or zeta clear's rows, a swizzled surface's
+// whole RAM).  The clear is drawn into the batch's target, whose store
+// writes that RAM: for the batch's own entry it counts as the store.
+static bool batch_clear_write(const PfifoControlBlock* c, uint32_t a, uint32_t size) {
+    const uint32_t n = std::min(c->clear[0], PfifoControlBlock::CLEAR_SLOTS);
+    for (uint32_t k = 0; k < n; ++k) {
+        // (Slot: 4 offset, 5 pitch, 6 format, 7-10 x0 y0 x1 y1, 12 flags, 13 zeta offset, 14 zeta pitch | kind << 16.)
+        const uint32_t* s = k == 0 ? c->clear : c->clear_list[k - 1];
+        const bool swz = Nv2aSurfacePool::swizzled(s[6]);
+        const auto rows = [&](uint32_t base, uint32_t pitch, uint32_t bpp) {
+            return a == base + (swz ? 0u : s[8] * pitch) && (swz || size == (s[10] - s[8] - 1u) * pitch + s[9] * bpp);
+        };
+        if (NV_GET(s[12], NV097_CLEAR_SURFACE_COLOR) && rows(s[4], s[5], nv2a_color_bpp(s[6]))) return true;
+        if (NV_GET(s[12], NV097_CLEAR_SURFACE_ZETA) && rows(s[13], s[14] & 0xFFFFu, nv2a_zeta_bpp(s[14] >> 16))) return true;
+    }
+    return false;
+}
+
 void Nv2aVkRenderer::surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own_stores) {
     const uint32_t n = c->dirty_count;
     from = std::min(from, n);
     if (!surf_pool.any_valid()) return;
     if (n > PfifoControlBlock::MAX_DIRTY) { surf_pool.invalidate_all(); return; }
-    // (The batch's own surface stores: the list's last entries; they keep
-    // the entry of the batch's own key, the one it draws into.)
+    // (The batch's own surface stores: the list's last entries; they and
+    // its clears keep the entry of the batch's own key, the one it draws
+    // into.)
     const uint32_t own = own_stores && c->dispatch[0] && c->dispatch[1] ? std::min(n - from, c->batch_zeta[3] ? 2u : 1u) : 0u;
     uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
     surface_key(c, key, lo, hi);
     for (uint32_t i = from; i < n; ++i) {
         const uint64_t a = c->dirty[i * 2], b = a + c->dirty[i * 2 + 1];
-        surf_pool.written(a, b, i >= n - own ? key : nullptr);
+        const bool mine = own && (i >= n - own || batch_clear_write(c, c->dirty[i * 2], c->dirty[i * 2 + 1]));
+        surf_pool.written(a, b, mine ? key : nullptr);
     }
 }
 
@@ -2843,6 +2865,7 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     const bool usable = on && render_scale <= 1 && texcache.use_watch && w.watched && w.gen && c->dispatch[0] && c->dispatch[1] &&
                         hi[0] <= ram_bytes && hi[1] <= ram_bytes && x1 <= rt_width && y1 <= rt_height;
     int i = surf_pool.find(key);
+    load_skip = 0;
     if (!usable) {
         // The full-size target; no entry keeps this key.
         if (i >= 0) surf_pool.e[i].set_valid(false);
@@ -2853,7 +2876,17 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     }
     // (The surface's entry too small for this extent: given up.)
     if (i >= 0 && (surf_pool.e[i].width < x1 || surf_pool.e[i].height < y1)) { surf_pool.drop(i); i = -1; }
-    const bool resident = i >= 0 && surf_pool.e[i].valid() && surf_pool.holds(i, key) && pool_pages_unchanged(surf_pool.e[i], -1);
+    // The parts the batch needs that its entry does not hold (the zeta
+    // only when its draws use it): the load reads only those.
+    const bool kept = i >= 0 && surf_pool.holds(i, key);
+    bool need[2];
+    for (int s = 0; s < 2; ++s)
+        need[s] = (s == 0 || c->batch_zeta[3]) && !(kept && surf_pool.e[i].part[s] && pool_pages_unchanged(surf_pool.e[i], s));
+    const bool resident = kept && !need[0] && !need[1];
+    load_skip = kept ? (need[0] ? 0u : 1u) | (need[1] ? 0u : 2u) : 0u;
+    // (A zeta neither loaded nor held stays as it was: a batch without one
+    // on an entry with one, surface_key().)
+    const bool zeta = !kept || c->batch_zeta[3] || surf_pool.e[i].part[1];
     if (resident) {
         ++surf_pool.skipped;
         if (i > 0) ++surf_pool.pool_hits;
@@ -2874,6 +2907,7 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // watched now (the batch's surfaces are, watch_sources), else none.
     auto& x = surf_pool.e[i];
     x.set_valid(true);
+    x.part[1] = zeta;
     x.gens.clear();
     for (int s = 0; s < 2; ++s) {
         x.lo[s] = lo[s];
@@ -2957,8 +2991,11 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // Surface passes: a = mode, b = internal render scale (1 = native).
     // (A later part of a batch's draws continues on the render targets.)
     if (surface_load) {
+        // (Targets that keep a part, which the load below skips: the
+        // clears also go into them.)
+        const uint32_t targets = range && load_skip ? 1u : 0u;
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
-        pc = { SURFACE_CLEAR, render_scale, 0, 0 };
+        pc = { SURFACE_CLEAR, render_scale, 0, targets };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
         vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
         barrier_all(cmd);
@@ -2966,7 +3003,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         // clear_slots), in order.
         const uint32_t clears = range ? std::min(ctl()->clear[0], PfifoControlBlock::CLEAR_SLOTS) : 1;
         for (uint32_t n = 1; n < clears; ++n) {
-            pc = { SURFACE_CLEAR, render_scale, n, 0 };
+            pc = { SURFACE_CLEAR, render_scale, n, targets };
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
             vkCmdDispatchIndirect(cmd, sbuf,
                                   ctl_off + offsetof(PfifoControlBlock, clear_list) + VkDeviceSize(n - 1) * 64 + 4);
@@ -2989,7 +3026,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         barrier_all(cmd);
     } else if (surface_load) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
-        pc = { SURFACE_LOAD, render_scale, 0, 0 };
+        pc = { SURFACE_LOAD, render_scale, 0, range ? load_skip : 0u };
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
         vkCmdDispatchIndirect(cmd, sbuf, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);

@@ -150,6 +150,8 @@ int main() {
         key_of(cl, a); key_of(cl, b); b[2] = swz;
         const int ia = q.added(640, 480); q.assign(ia, a);
         check(q.find(b) < 0, "a swizzled surface at a pitch-linear one's address: its own entry");
+        b[2] = a[2] | NV_FIELD(NV097_SET_SURFACE_FORMAT_ANTI_ALIASING, 2u);
+        check(q.find(b) == ia, "another anti-aliasing mode: the same entry");
     }
 
     p.invalidate_all();

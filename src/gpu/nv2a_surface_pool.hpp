@@ -78,9 +78,13 @@ struct Nv2aSurfacePool {
                 if (e[i].part[s] && e[i].lo[s] <= lo && hi <= e[i].hi[s] && lo < hi) { *part = s; return int(i); }
         return -1;
     }
-    // Key fields 3..6: the extent.
+    // Key fields 3..6: the extent.  Not the format's anti-aliasing: the
+    // load and store address the surface's samples alike (a target holds
+    // them as pixels), so both modes' targets hold the same image.
     static bool same_surface(const uint32_t* a, const uint32_t* b) {
-        return std::memcmp(a, b, 3 * 4) == 0 && std::memcmp(a + 7, b + 7, (KEY_DW - 7) * 4) == 0;
+        constexpr uint32_t aa = NV_PLACE(NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+        return a[0] == b[0] && a[1] == b[1] && ((a[2] ^ b[2]) & ~aa) == 0 &&
+               std::memcmp(a + 7, b + 7, (KEY_DW - 7) * 4) == 0;
     }
     // Whether SET_SURFACE_FORMAT word `format` is swizzled.
     static bool swizzled(uint32_t format) {

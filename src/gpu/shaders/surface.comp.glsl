@@ -7,7 +7,8 @@
 //                 surface clip rectangle (the NV2A clips there).
 // mode 4 (store by rows): the same, one workgroup per surface row.
 // mode 2 (clear): one of the batch's colour / Z / stencil clears, in RAM
-//                 (before the load; see clear_slot).
+//                 (before the load; see clear_slot), and in the targets
+//                 when they are resident (no load).
 // mode 3 (cull):  zero the instance count of the draw command slots past
 //                 the batch's draw count, for devices that draw a fixed
 //                 MAX_DRAWS slots (no drawIndirectCount, or the portable
@@ -39,7 +40,7 @@ layout(push_constant) uniform PushConstants {
     uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull, 4 = store by rows
     uint scale;    // internal render scale (1 = native)
     uint clear_slot; // clear: n = the batch's clear n (0: CTL_CLEAR, else CTL_CLEAR_LIST slot n - 1)
-    uint pc_pad1;
+    uint targets;  // clear: also the resident targets (clear_pixel()); load: parts it skips (bit 0 colour, 1 zeta)
 };
 
 // The clear's parameters (layout of PfifoControlBlock::clear).
@@ -142,32 +143,49 @@ ClearPrep clear_prep(uint cb) {
     return c;
 }
 
-// One cleared pixel of a surface: v under mask m.  A pixel written whole
-// needs no read.  16 bpp written whole: pixel x even writes the dword of
-// pixels x and x + 1 when both are cleared and share it (a plain store
-// instead of two atomics each); x + 1 then writes nothing.  (Pixels x and
-// x + 1 are adjacent in both layouts: x's bit 0 is the swizzle's first.)
-void clear_write(uint addr, uint bpp, uint v, uint m, uint x, ClearPrep c) {
+// One cleared pixel of a surface: v under mask m; returns the pixel's new
+// value.  A pixel written whole needs no read.  16 bpp written whole: pixel
+// x even writes the dword of pixels x and x + 1 when both are cleared and
+// share it (a plain store instead of two atomics each); x + 1 then writes
+// nothing.  (Pixels x and x + 1 are adjacent in both layouts: x's bit 0 is
+// the swizzle's first.)
+uint clear_write(uint addr, uint bpp, uint v, uint m, uint x, ClearPrep c) {
     if (bpp == 4u) {
-        ram_write32(addr, m == 0xFFFFFFFFu ? v : (ram_read32(addr) & ~m) | (v & m));
-        return;
+        uint w = m == 0xFFFFFFFFu ? v : (ram_read32(addr) & ~m) | (v & m);
+        ram_write32(addr, w);
+        return w;
     }
-    if (bpp == 1u) { ram_write8_masked(addr, v); return; }
+    if (bpp == 1u) { ram_write8_masked(addr, v); return v & 0xFFu; }
     bool pair = m == 0xFFFFu && ((addr ^ (x << 1)) & 2u) == 0u;   // (x even starts a dword)
-    if (pair && (x & 1u) == 0u && x + 1u < c.end.x) { ram_write32(addr, (v & 0xFFFFu) * 0x10001u); return; }
-    if (pair && (x & 1u) != 0u && x > c.origin.x) return;
+    if (pair && (x & 1u) == 0u && x + 1u < c.end.x) { ram_write32(addr, (v & 0xFFFFu) * 0x10001u); return v & 0xFFFFu; }
+    if (pair && (x & 1u) != 0u && x > c.origin.x) return v & 0xFFFFu;
+    uint w = m == 0xFFFFu ? v & 0xFFFFu : (ram_read16(addr) & ~m) | (v & m);
     ram_write16_masked(addr, v, m);
+    return w;
 }
 
-void clear_pixel() {
+// Clear pixel (x, y) of the batch's surfaces; with `targets` (the batch's
+// surfaces resident: no load follows, surface_resident()) the targets too,
+// as the load reads the cleared pixel (scale 1).
+void clear_pixel(bool targets) {
     ClearPrep c = clear_prep(clear_base());
     uint x = gl_GlobalInvocationID.x + c.origin.x;
     uint y = gl_GlobalInvocationID.y + c.origin.y;
     if (x >= c.end.x || y >= c.end.y) return;
-    if (c.zmask != 0u)
-        clear_write(pixel_address(c.zaddr, c.zpitch, c.format, x, y, c.zbpp), c.zbpp, c.zvalue, c.zmask, x, c);
-    if (c.cmask != 0u)
-        clear_write(pixel_address(c.caddr, c.cpitch, c.format, x, y, c.cbpp), c.cbpp, c.cvalue, c.cmask, x, c);
+    ivec2 p = ivec2(x, y);
+    uint za = pixel_address(c.zaddr, c.zpitch, c.format, x, y, c.zbpp);
+    uint ca = pixel_address(c.caddr, c.cpitch, c.format, x, y, c.cbpp);
+    uint zw = c.zmask != 0u ? clear_write(za, c.zbpp, c.zvalue, c.zmask, x, c) : 0u;
+    uint cw = c.cmask != 0u ? clear_write(ca, c.cbpp, c.cvalue, c.cmask, x, c) : 0u;
+    if (!targets || any(greaterThanEqual(p, imageSize(rt)))) return;
+    // (A zeta pixel on the colour's: RAM holds the colour, written last.)
+    if (c.zmask != 0u) imageStore(zt, p, uvec4(c.cmask != 0u && za == ca && c.zbpp == c.cbpp ? cw : zw));
+    if (c.cmask != 0u) {
+        uint fmt = c.format & 0xFu;
+        vec4 f = nv_unorm8(vec4(surface_color_decode(cw, fmt, c.cbpp)));
+        if (surface_drawn_flag(fmt)) f.a = 0.0;
+        imageStore(rt, p, f);
+    }
 }
 
 // The colour surface pixel at `addr` as the render target holds it (8-bit
@@ -280,12 +298,15 @@ void surface_pixel(uint mode, uint x, uint y) {
     ivec2 p = ivec2(x * s, y * s);
 
     if (mode == 0u) {
-        vec4 f = nv_unorm8(vec4(load_color(addr, fmt, bpp)));
-        if (surface_drawn_flag(fmt)) f.a = 0.0;          // not drawn yet
-        for (uint j = 0u; j < s; j++)
-            for (uint i = 0u; i < s; i++)
-                imageStore(rt, p + ivec2(i, j), f);
-        zeta_pixel(true, format, x, y, p, s);
+        // (A part the resident target holds is not loaded: targets.)
+        if ((targets & 1u) == 0u) {
+            vec4 f = nv_unorm8(vec4(load_color(addr, fmt, bpp)));
+            if (surface_drawn_flag(fmt)) f.a = 0.0;          // not drawn yet
+            for (uint j = 0u; j < s; j++)
+                for (uint i = 0u; i < s; i++)
+                    imageStore(rt, p + ivec2(i, j), f);
+        }
+        if ((targets & 2u) == 0u) zeta_pixel(true, format, x, y, p, s);
         return;
     }
 
@@ -349,7 +370,7 @@ void store_pair(uint x, uint y) {
 }
 
 void main() {
-    if (mode == 2u) { clear_pixel(); return; }
+    if (mode == 2u) { clear_pixel(targets != 0u); return; }
     if (mode == 3u) {
         uint slot = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
         if (slot < MAX_DRAWS && slot >= gpu.data[CTL_DRAW_COUNT])

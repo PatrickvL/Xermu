@@ -1485,6 +1485,7 @@ private:
     bool make_pool_entry(uint32_t w, uint32_t h);
     void bind_surface_set(VkCommandBuffer cmd);
     bool load_resident = false;   // record_iteration: skip the load pass
+    uint32_t load_skip = 0;       // the load pass skips these parts (bit 0 colour, 1 zeta; surface_resident())
     // A CPU-known batch's store, postponed while the render's next batch may
     // continue on the same resident entry (state slots only): that batch then
     // takes the drawn rows over (rows_from_slot) and stores both; else the
