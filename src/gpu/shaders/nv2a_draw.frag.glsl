@@ -1832,11 +1832,16 @@ bool early_depth_pass() {
 
 // Whether b holds for all four fragments of the pixel quad: the fine
 // derivatives compare each with its row and column neighbours, then each
-// result with its row neighbour's.  (In uniform control flow.)
+// result with its row neighbour's.  (In uniform control flow; each
+// derivative is taken unconditionally: GLSL's && evaluates its right side
+// in a branch, where a derivative is undefined, and IGC on Windows then
+// returned true for quads with a passing fragment: Galleon's variants.)
 bool quad_all(bool b) {
     float f = b ? 1.0 : 0.0;
-    float e = dFdxFine(f) == 0.0 && dFdyFine(f) == 0.0 ? 1.0 : 0.0;
-    return b && e == 1.0 && dFdxFine(e) == 0.0;
+    float fx = dFdxFine(f), fy = dFdyFine(f);
+    float e = fx == 0.0 && fy == 0.0 ? 1.0 : 0.0;
+    float ex = dFdxFine(e);
+    return b && e == 1.0 && ex == 0.0;
 }
 #endif
 
