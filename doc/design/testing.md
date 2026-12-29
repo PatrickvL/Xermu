@@ -14,7 +14,7 @@ messages (`git log`, their "Tested:" sections).
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
-| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 64 of 143 referenced sections | 44.8 % | 2026-12-28, 40bdecb8 + probe batch |
+| [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 66 of 143 referenced sections | 46.2 % | 2026-12-29, d0d97bd1 + probe batch 3 |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 59 of 65; the other 6 explained, none an emulator gap | 90.8 % | 2026-12-29, 236c967d |
@@ -183,6 +183,14 @@ build and compares output per section.
   64 of 143; 20,098 lines match, 1,472 differ, 416 missing, 167 extra.
   sy_mxcsr now matches; px_c8 50 → 53 of 55 lines, tx_coords 100 → 112 of
   118, tx_lights 47 → 48 of 55, tx_twoside 12 → 16 of 20.
+- **2026-12-29, d0d97bd1, emulator build, full run:** 64 of 143; 20,093
+  lines match, 1,469 differ, 424 missing, 175 extra. With probe batch 3
+  (sample masks of 0, method errors for partial 16-bit clears, reversed
+  window clips and combiner alpha conflicts): 66 of 143; 20,103 match,
+  1,463 differ, 420 missing, 186 extra. px_c7 and px_r4 now match;
+  px_r8_formats and px_r20 match in every data line and error count, and
+  differ only by their error lines: the reference run logged 40 error
+  lines in all and none after px_c8.
 
 How to run: build the probe with `-DPROBE_EMULATOR`, run its XBE in Xermu
 headless until it prints "complete", and compare with the repository's
