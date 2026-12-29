@@ -152,7 +152,7 @@ int main() {
         exec->load_guest(0x4000, fault_in, sizeof fault_in);
         exec->load_guest(0x4100, fault_handler, sizeof fault_handler);
         exec->run(0x4000, 1000);
-        check(exec->hle_idt_base == PD + 0x4000 && exec->ctx.gp[GP_ECX] == marker2 &&
+        check(exec->hle_idt_base == CONTIGUOUS_MEMORY_BASE + PD + 0x4000 && exec->ctx.idtr_base == exec->hle_idt_base && exec->ctx.gp[GP_ECX] == marker2 &&
               exec->ctx.gp[GP_EDX] == 0x13572468u && rd32(*exec, 0x5000) == 2 && exec->ctx.cr2 == 0x41001010u,
               "title #PF handler", mode);
 

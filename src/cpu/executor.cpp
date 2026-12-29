@@ -473,6 +473,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.eflags       = 0x00000002;  // reserved bit always set
     ctx.virtual_if   = true;
     ctx.halted       = false;
+    shutdown         = false;
     tlb.flush();
 
     // Initialize guest FPU state to clean defaults.
@@ -968,68 +969,62 @@ void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
 //   [6..7]  offset bits 16-31
 // ---------------------------------------------------------------------------
 
+void Executor::delivery_fault(uint8_t vector, uint8_t fault, uint32_t error) {
+    if (delivery_fault_logs_ < 8) {
+        ++delivery_fault_logs_;
+        xlog::print(xlog::Level::error, "[exec] delivering vector %u at EIP=%08X raised vector %u (error %04X)\n",
+                    vector, ctx.eip, fault, error);
+    }
+    // SDM Vol. 3 6.15 (interrupt 8): a contributory exception (#DE, #TS,
+    // #NP, #SS, #GP) during a contributory one, or a #PF or contributory
+    // exception during a #PF, is a double fault; one during #DF shuts the
+    // CPU down.  EIP is the instruction's (INT n's own, not the next).
+    auto contributory = [](uint8_t v) { return v == 0 || (v >= 10 && v <= 13); };
+    if (vector == 8) {
+        xlog::print(xlog::Level::error, "[exec] triple fault at EIP=%08X: CPU shutdown\n", ctx.eip);
+        shutdown = true;
+        ctx.halted = true;
+        return;
+    }
+    if ((contributory(vector) || vector == 14) && (contributory(fault) || (vector == 14 && fault == 14)))
+        deliver_interrupt(8, ctx.eip, true, 0);
+    else
+        deliver_interrupt(fault, ctx.eip, true, error);
+}
+
 void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
                                   bool has_error, uint32_t error_code) {
     ++ff_epoch_;
-    // HLE without an IDT: CPU exceptions go to the HLE kernel's dispatcher,
-    // except the #PF a title with its own handler takes (hle_paging): gate
-    // 14 of the IDT the HLE shows it.
-    uint32_t idt_base = ctx.idtr_base, idt_limit = ctx.idtr_limit;
-    if (idt_limit == 0 && vector == 14 && hle_idt_base) { idt_base = hle_idt_base; idt_limit = 0x7FF; }
-    else if (hle_exception && ctx.idtr_limit == 0 && vector < 32 &&
-             hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
+    // HLE: CPU exceptions whose gate is still the HLE kernel's go to its
+    // dispatcher (hle_takes).
+    if (hle_exception && vector < 32 && hle_takes(vector) &&
+        hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
         return;
-    uint32_t idt_offset = (uint32_t)vector * 8;
-    if (idt_offset + 7 > idt_limit) {
-        xlog::print(xlog::Level::error, "[exec] IDT vector %u exceeds limit (%u) at EIP=0x%08X\n",
-                vector, idt_limit, return_eip);
-        ctx.halted = true;
-        return;
-    }
+    // A gate the IDT cannot give: #GP (beyond the limit) or #NP (not
+    // present) with the vector's IDT error code, IDT bit and EXT (an
+    // exception or hardware interrupt, which resumes where it was raised;
+    // not INT n).
+    const uint32_t idt_error = (uint32_t)vector * 8 + 2 + (return_eip == ctx.eip ? 1 : 0);
+    const uint32_t idt_offset = (uint32_t)vector * 8;
+    if (idt_offset + 7 > ctx.idtr_limit) { delivery_fault(vector, 13, idt_error); return; }
 
-    uint32_t desc_addr = idt_base + idt_offset;
-    uint32_t desc_pa = desc_addr;
+    // The IDTR base is linear: the page tables, or unpaged the views of RAM.
+    const uint32_t desc_addr = ctx.idtr_base + idt_offset;
+    uint32_t desc_pa = unpaged_alias(ctx, desc_addr);
     if (paging_enabled()) {
         desc_pa = translate_va(desc_addr, false);
-        if (desc_pa == ~0u) {
-            // Diagnostic: dump PDE for the failing VA.
-            uint32_t pdi = (desc_addr >> 22) & 0x3FF;
-            uint32_t pde_pa = (ctx.cr3 & 0xFFFFF000u) + pdi * 4;
-            uint32_t pde = 0;
-            if (in_ram(pde_pa, 4))
-                memcpy(&pde, phys + pde_pa, 4);
-            xlog::print(xlog::Level::error, "[exec] IDT descriptor VA %08X page fault (vector=%u CR2=%08X CR3=%08X PDE[%03X]=%08X)\n",
-                    desc_addr, vector, ctx.cr2, ctx.cr3, pdi, pde);
-            ctx.halted = true;
-            return;
-        }
+        if (desc_pa == ~0u) { ctx.cr2 = desc_addr; delivery_fault(vector, 14, 0); return; }
     }
-    if (!in_ram(desc_pa, 8)) {
-        xlog::print(xlog::Level::error, "[exec] IDT descriptor PA %08X out of range\n", desc_pa);
-        ctx.halted = true;
-        return;
+    // Parse gate descriptor (none outside RAM: not present).
+    uint16_t offset_lo = 0, selector = 0, offset_hi = 0;
+    uint8_t  type_attr = 0;
+    if (in_ram(desc_pa, 8)) {
+        memcpy(&offset_lo, phys + desc_pa + 0, 2);
+        memcpy(&selector,  phys + desc_pa + 2, 2);
+        memcpy(&type_attr, phys + desc_pa + 5, 1);
+        memcpy(&offset_hi, phys + desc_pa + 6, 2);
     }
-
-    // Parse gate descriptor.
-    uint16_t offset_lo, selector, offset_hi;
-    uint8_t  type_attr;
-    memcpy(&offset_lo, phys + desc_pa + 0, 2);
-    memcpy(&selector,  phys + desc_pa + 2, 2);
-    memcpy(&type_attr, phys + desc_pa + 5, 1);
-    memcpy(&offset_hi, phys + desc_pa + 6, 2);
-
-    if (!(type_attr & 0x80)) {
-        xlog::print(xlog::Level::error, "[exec] IDT vector %u not present (type_attr=0x%02X desc_pa=0x%08X return_eip=0x%08X current_eip=0x%08X)\n",
-                vector, type_attr, desc_pa, return_eip, ctx.eip);
-        // Dump 8 bytes of the IDT entry
-        uint8_t idt_bytes[8];
-        memcpy(idt_bytes, phys + desc_pa, 8);
-        xlog::print(xlog::Level::error, "[exec] IDT[%u] bytes: %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                vector, idt_bytes[0], idt_bytes[1], idt_bytes[2], idt_bytes[3],
-                idt_bytes[4], idt_bytes[5], idt_bytes[6], idt_bytes[7]);
-        ctx.halted = true;
-        return;
-    }
+    if (!(type_attr & 0x80)) { delivery_fault(vector, 11, idt_error); return; }
 
     uint32_t handler = ((uint32_t)offset_hi << 16) | offset_lo;
 
@@ -1316,7 +1311,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                              x->trace_io_mark_ = x->io_steps_;
                          }, this };
     ctx.eip    = entry_eip;
-    ctx.halted = false;
+    ctx.halted = shutdown;
+    if (shutdown) return RunExit::halted;
     sync_nm();
 
     uint64_t steps = 0;
@@ -2245,6 +2241,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 // interrupt arrives.  ctx.eip already points where execution
                 // resumes: past the HLT, or wherever the HLE handler left it.
                 // Error stops leave it at the instruction that failed.
+                if (shutdown) break;   // a triple fault: no interrupt wakes the CPU
                 if (ctx.halted && hle_halted_ && !hle_halt_fast_forward) {
                     hle_halted_ = false;   // an HLE handler's halt: no ticks here
                 } else if (ctx.halted) {
@@ -2333,7 +2330,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             prev_trace = nullptr;
             // HLE without an IDT: the HLE kernel's dispatcher (if any)
             // takes it, else nothing can handle it; halt.
-            if (hle_handler && ctx.idtr_limit == 0 && !hle_exception) {
+            if (hle_handler && !hle_exception && hle_takes(6)) {
                 log_guest_state(xlog::Level::error, "#UD with no IDT (HLE)");
                 ctx.halted = true;
                 break;

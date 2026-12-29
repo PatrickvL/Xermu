@@ -219,7 +219,7 @@ private:
                     // (HalReturnToFirmware, a bug check).
                     const bool stopped = (boot_mode == BootMode::LleKernel || boot_mode == BootMode::Lle) &&
                                          !sys->exec->ctx.virtual_if;
-                    if (eip == 0xFFFF'FFFFu || stopped) {
+                    if (eip == 0xFFFF'FFFFu || stopped || sys->exec->shutdown) {
                         halt_eip_.store(eip, std::memory_order_relaxed);
                         halt_eax_.store(sys->exec->ctx.gp[GP_EAX], std::memory_order_relaxed);
                         halted_flag.store(true, std::memory_order_release);

@@ -601,7 +601,7 @@ void Executor::handle_privileged() {
         // LGDT [mem] — load GDT base+limit from 6-byte memory operand
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
-            uint32_t pa = ea;
+            uint32_t pa = unpaged_alias(ctx, ea);   // (linear: the views of RAM unpaged)
             if (paging_enabled()) {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
@@ -621,7 +621,7 @@ void Executor::handle_privileged() {
     case ZYDIS_MNEMONIC_LIDT: {
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
-            uint32_t pa = ea;
+            uint32_t pa = unpaged_alias(ctx, ea);
             if (paging_enabled()) {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
@@ -743,7 +743,7 @@ void Executor::handle_privileged() {
         // SGDT [mem] — store GDT base+limit to 6-byte memory operand
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
-            uint32_t pa = ea;
+            uint32_t pa = unpaged_alias(ctx, ea);
             if (paging_enabled()) {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
@@ -764,17 +764,17 @@ void Executor::handle_privileged() {
         // SIDT [mem] — store IDT base+limit to 6-byte memory operand
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
-            uint32_t pa = ea;
+            uint32_t pa = unpaged_alias(ctx, ea);
             if (paging_enabled()) {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            uint16_t limit = ctx.idtr_limit;
-            uint32_t base = ctx.idtr_base;
-            if (limit == 0 && hle_paging && !paging_enabled()) {   // the HLE's IDT for the title
+            if (ctx.idtr_limit == 0 && hle_paging && !paging_enabled()) {   // the HLE's IDT becomes the IDTR
                 hle_paging(hle_paging_user, SIDT, 0);
-                if (hle_idt_base) { limit = 0x7FF; base = hle_idt_base; }
+                if (hle_idt_base) { ctx.idtr_base = hle_idt_base; ctx.idtr_limit = 0x7FF; }
             }
+            const uint16_t limit = ctx.idtr_limit;
+            const uint32_t base = ctx.idtr_base;
             if (in_ram(pa, 6)) {
                 memcpy(phys + pa, &limit, 2);
                 memcpy(phys + pa + 2, &base, 4);
@@ -1078,7 +1078,7 @@ void Executor::handle_privileged() {
         // Debug traps: deliver through IDT.
         // In HLE/XBE mode with no IDT set up, treat INT3 as "thread exit":
         // halt so the test_runner can dispatch pending threads.
-        if (hle_handler && ctx.idtr_limit == 0) {
+        if (hle_handler && hle_takes(insn.mnemonic == ZYDIS_MNEMONIC_INT3 ? 3 : 1)) {
             ctx.eip += insn.length;
             ctx.halted = true;
             return;
@@ -1109,7 +1109,7 @@ void Executor::handle_privileged() {
         // and friends).  With no debugger attached the Xbox kernel returns to
         // the next instruction; print BREAKPOINT_PRINT (EAX = 1) strings,
         // ECX -> ANSI_STRING {USHORT Length, MaximumLength; PCHAR Buffer}.
-        if (hle_handler && ctx.idtr_limit == 0 && vector == 0x2D) {
+        if (hle_handler && vector == 0x2D && hle_takes(0x2D)) {
             if (ctx.gp[GP_EAX] == 1 && in_ram(ctx.gp[GP_ECX], 8)) {
                 uint16_t len;
                 uint32_t buf;

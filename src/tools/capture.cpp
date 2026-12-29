@@ -834,7 +834,7 @@ int capture_main(int argc, char** argv) {
         if (xkernel) {   // a kernel of its own: plain execution, real interrupts
             sys.exec->ctx.halted = false;
             sys.exec->run(sys.exec->ctx.eip, opt.step_size);
-            alive = !(sys.exec->ctx.halted && !sys.exec->ctx.virtual_if);   // halted with interrupts off
+            alive = !(sys.exec->ctx.halted && !sys.exec->ctx.virtual_if) && !sys.exec->shutdown;   // halted with interrupts off
         } else {
             alive = systems::xbox::run_step(sys, opt.step_size);
         }

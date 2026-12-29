@@ -1036,9 +1036,9 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
         return false;
     }
 
-    // --- Check for error stops ---
+    // --- Check for error stops (and a triple fault's shutdown) ---
     const StopReason sr = sys.exec->ctx.stop_reason;
-    if (sr == StopReason::invalid_opcode || sr == StopReason::divide_error) {
+    if (sr == StopReason::invalid_opcode || sr == StopReason::divide_error || sys.exec->shutdown) {
         sys.running = false;
         return false;
     }

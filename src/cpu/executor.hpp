@@ -778,13 +778,31 @@ struct Executor {
     // page tables the title edits itself.  For PAGE it returns true when the
     // page is still missing and the title has its own page-fault handler:
     // the access takes a #PF (mem_resolve, the host fault handler) instead
-    // of floating.  SIDT with no IDT of the CPU's (SIDT) asks for the IDT
-    // the title sees, hle_idt_base (0: none); its gate 14 takes those #PFs.
+    // of floating.  SIDT with no IDT (SIDT) asks for the HLE's IDT: it
+    // becomes the IDTR, base hle_idt_base (0: none), every gate to
+    // hle_idt_gate; its gate 14 takes those #PFs.
     enum HlePagingOp { CR3_READ, CR3_LOAD, PAGE, SIDT };
     using HlePagingFn = bool(*)(void* user, HlePagingOp op, uint32_t va);
     HlePagingFn hle_paging = nullptr;
     void*       hle_paging_user = nullptr;
     uint32_t    hle_idt_base = 0;
+    uint32_t    hle_idt_gate = 0;
+    // HLE: the HLE kernel takes `vector` itself (host side): no IDT yet, or
+    // the HLE's IDT with the vector's gate still its own.  A gate the title
+    // wrote, or an IDT it loaded, is delivered as the CPU does.
+    bool hle_takes(uint8_t vector) const {
+        if (ctx.idtr_limit == 0) return true;
+        if (!hle_idt_base || ctx.idtr_base != hle_idt_base) return false;
+        const uint32_t pa = unpaged_alias(ctx, hle_idt_base + 8u * vector);
+        uint32_t lo, hi;
+        if (!in_ram(pa, 8)) return false;
+        memcpy(&lo, phys + pa, 4);
+        memcpy(&hi, phys + pa + 4, 4);
+        return ((hi & 0xFFFF0000u) | (lo & 0xFFFFu)) == hle_idt_gate;
+    }
+    // A triple fault (an exception while delivering #DF) shut the CPU down:
+    // run() returns at once until reset.
+    bool shutdown = false;
 
     // -----------------------------------------------------------------------
     // Allocate guest memory and the code cache, and start routing host faults
@@ -1445,6 +1463,10 @@ struct Executor {
     //   error_code   — hardware error code (only if has_error == true)
     void deliver_interrupt(uint8_t vector, uint32_t return_eip,
                            bool has_error = false, uint32_t error_code = 0);
+    // Delivering `vector` raised exception `fault` (error code `error`):
+    // the CPU's fault chain, to #DF and on to shutdown.
+    void delivery_fault(uint8_t vector, uint8_t fault, uint32_t error);
+    uint32_t delivery_fault_logs_ = 0;   // (logged only the first few)
 
     // Raise a pending hardware IRQ line (checked at trace boundaries).
     void raise_irq(unsigned irq_line) { pending_irq |= (1u << irq_line); }

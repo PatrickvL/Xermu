@@ -309,6 +309,39 @@ void test_unknown_msr_gp(MemoryMode mode) {
     }
 }
 
+// A gate the IDT cannot give raises the CPU's fault chain (SDM Vol. 3 6.15):
+// INT 40h through a not-present gate is #NP(40h*8+2); #NP's own gate missing
+// makes a #DF (error 0, EIP the INT's).  With an IDT of 8 gates nothing past
+// #GP's limit check is deliverable: #GP -> #DF -> triple fault, the CPU shuts
+// down and the run ends.
+void test_idt_fault_chain(MemoryMode mode) {
+    const uint32_t IDT = 0x5000, HANDLER = 0x2000;
+    const std::vector<uint8_t> h = { 0xBF, 0x08, 0x00, 0x00, 0x00, 0xF4 };   // mov edi, 8 ; hlt
+    const std::vector<uint8_t> c = { 0xCD, 0x40, 0xBF, 0x01, 0x00, 0x00, 0x00, 0xF4 };   // int 40h ; mov edi, 1 ; hlt
+    for (const uint16_t limit : { uint16_t(0x7FF), uint16_t(0x3F) }) {
+        auto e = make(mode);
+        const uint8_t gate[8] = { uint8_t(HANDLER), uint8_t(HANDLER >> 8), uint8_t(e->ctx.cs_sel),
+                                  uint8_t(e->ctx.cs_sel >> 8), 0, 0x8E, 0, 0 };
+        e->load_guest(IDT + 8 * 8, gate, sizeof gate);
+        e->ctx.idtr_base = IDT; e->ctx.idtr_limit = limit;
+        e->load_guest(HANDLER, h.data(), h.size());
+        e->load_guest(CODE, c.data(), c.size());
+        e->ctx.gp[GP_EDI] = 0;
+        e->ctx.gp[GP_ESP] = 0x8000;
+        const RunExit why = e->run(CODE, 100);
+        uint32_t frame[2] = {};
+        std::memcpy(frame, e->phys + e->ctx.gp[GP_ESP], sizeof frame);
+        if (limit == 0x7FF)
+            check(e->ctx.gp[GP_EDI] == 8 && frame[0] == 0 && frame[1] == CODE && !e->shutdown,
+                  "INT 40h, gates 40h and 11 not present: #DF at the INT");
+        else
+            check(why == RunExit::halted && e->shutdown && e->ctx.gp[GP_EDI] == 0 &&
+                  e->run(CODE, 100) == RunExit::halted && e->ctx.gp[GP_EDI] == 0,
+                  "INT 40h past an 8-gate IDT: triple fault, shutdown");
+        e->destroy();
+    }
+}
+
 // IA32_PAT (0x277), which CPUID leaf 1 reports: reads its power-up value, keeps
 // what WRMSR writes (the retail BIOS writes it before it sets up an IDT).
 void test_pat_msr(MemoryMode mode) {
@@ -450,6 +483,7 @@ int main() {
         test_perf_msrs(mode);
         test_unknown_msr_gp(mode);
         test_pat_msr(mode);
+        test_idt_fault_chain(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

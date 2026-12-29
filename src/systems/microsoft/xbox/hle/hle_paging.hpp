@@ -57,8 +57,9 @@ struct HlePaging {
         e.hle_paging_user = this;
     }
 
-    // The IDT the title sees (SIDT), made on the first SIDT: every gate a
-    // ring-0 interrupt gate to `kernel_gate` (the HLE kernel's).  A title
+    // The HLE's IDT, made on the first SIDT, which loads it into the IDTR:
+    // every gate a ring-0 interrupt gate to `kernel_gate` (the HLE kernel's;
+    // Executor::hle_takes).  A title
     // that puts its own handler in gate 14 (Fable's demand paging) takes a
     // #PF for a missing page of the paged user range there, as on the Xbox
     // (Executor::hle_paging); one that passes the fault on reaches
@@ -75,7 +76,8 @@ struct HlePaging {
             memcpy(exec->phys + pa + 8 * v, &lo, 4);
             memcpy(exec->phys + pa + 8 * v + 4, &hi, 4);
         }
-        exec->hle_idt_base = pa;
+        exec->hle_idt_base = CONTIGUOUS_MEMORY_BASE + pa;   // a kernel address, as the console's
+        exec->hle_idt_gate = kernel_gate;
         xlog::print(xlog::Level::info, "[hle] paging: the title reads the IDT; at %08X\n", pa);
     }
     // A missing page at `va` goes to the title's own page-fault handler.
