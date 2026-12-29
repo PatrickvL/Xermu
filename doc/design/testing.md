@@ -15,7 +15,7 @@ messages (`git log`, their "Tested:" sections).
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-23, d8cb15e7 |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
 | [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 64 of 143 referenced sections | 44.8 % | 2026-12-28, 40bdecb8 + probe batch |
-| [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 527 of 562 (35 known faults) | 93.8 % | 2026-12-23, d8cb15e7 |
+| [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
 | [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 87.7 % | 2026-12-23, d8cb15e7 |
 | [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 100 % | 2026-12-19, commit not recorded |
@@ -174,9 +174,10 @@ The [dsp56300](https://github.com/xemu-project/dsp56300) project (MIT)
 publishes test programs with results captured on MCPX silicon. Reference
 only: none of it is in this tree.
 
-- **2026-12-23, d8cb15e7, goldens 425e1cd:** 527 of 562 cases match; the
-  35 others are known core faults (stack errors, SSH at SP = 0, REP/fault
-  probes, one stack-slot residue); 0 unexpected. First measured 2026-12-01.
+- **2026-12-29, 2a09fee0, goldens 425e1cd:** 562 of 562 cases match. The
+  last 35 were the stack-error delivery (taken after a shadow of fetch
+  words, REP inside it, SE latched) and DO FOREVER's LC count.
+- 2026-12-23, d8cb15e7: 527 of 562. First measured 2026-12-01.
 
 How to run: `XERMU_DSP56300_GOLDENS=<clone>/tools/difftest/goldens ctest -R
 apu_dsp_silicon`; skipped without it. Details: [apu.md](apu.md).

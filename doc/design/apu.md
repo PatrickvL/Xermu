@@ -298,7 +298,7 @@ about half scale) in both device-thread modes.
   it is in this tree.  With `XERMU_DSP56300_GOLDENS` pointing at a local
   clone's goldens directory, the test runs every case on the interpreter,
   each starting from the silicon state after the previous one, and fails
-  on any difference not in its known list; skipped otherwise (score:
+  on any difference; skipped otherwise (score:
   [testing.md](testing.md#dsp56300-silicon-goldens)).
   Fixed from the comparison: CMPU; LUA into any register; modulo
   addressing (wrap only in the direction of travel, block steps for
@@ -309,7 +309,10 @@ about half scale) in both device-thread modes.
   IFcc / IFcc.U (were decoded as register moves); MAX/MAXM set C when no
   transfer happens; multiply-with-shift counts 0 and >= 24 give 0; one
   DO-loop end per instruction (nested loops sharing LA); SC counts pushes
-  and pops; CLB, EXTRACT(U), INSERT, MERGE, NORMF and VSL emulated.
+  and pops; CLB, EXTRACT(U), INSERT, MERGE, NORMF and VSL emulated; a
+  stack error is taken after a shadow of fetch-stream words that depends
+  on the instruction (REP and its instruction count two), with SE set no
+  further stack error is taken; DO FOREVER decrements LC every pass.
   `test_apu_dsp` has own programs for each of these rules.  Ultra
   Bust-A-Move, Galleon and Halo (HLE, 8000 steps): WAV identical before
   and after these fixes.
