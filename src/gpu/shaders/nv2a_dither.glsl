@@ -14,6 +14,8 @@
 // green, has its own.  The table is those goldens' masks.
 // ---------------------------------------------------------------------------
 
+#include "nv2a_tables.glsl"   // (CTAB: the table's accessor)
+
 // [set (0 red / blue, 1 green)][n - 1][row pair]: rows 2k (bits 15:0) and
 // 2k + 1 (bits 31:16), bit x = pixel column x.
 CONST_ARRAY(uint, NV_DITHER_MASK, 112)
@@ -32,12 +34,13 @@ CONST_ARRAY(uint, NV_DITHER_MASK, 112)
     0xF55FAFFAu, 0xF55FAFFAu, 0xF5FFAFAAu, 0xF5FFAFAAu, 0x55FFFFAAu, 0x55FFFFAAu, 0x5555FFFFu, 0x5555FFFFu,   // green, 6/8
     0xFFFFEBBEu, 0xFFFFBEEBu, 0xFFFFEBEEu, 0xFFFFBEBBu, 0xFFFFBBEEu, 0xFFFFEEBBu, 0xFFFFBBBBu, 0xFFFFEEEEu    // green, 7/8
 CONST_ARRAY_END;
+uint nv_dither_mask(uint i) { return CTAB(NV_DITHER_MASK, CT_DITHER_MASK, i); }   // (nv2a_tables.glsl)
 
 // Whether surface pixel (x, y) stores one more than the truncated field,
 // for n eighths dropped (0..7) in pattern set `set`.
 bool nv_dither_inc(uint set, uint n, uint x, uint y) {
     if (n == 0u) return false;
-    uint w = NV_DITHER_MASK[(set * 7u + n - 1u) * 8u + ((y >> 1) & 7u)];
+    uint w = nv_dither_mask((set * 7u + n - 1u) * 8u + ((y >> 1) & 7u));
     return ((w >> (((y & 1u) << 4) + (x & 15u))) & 1u) != 0u;
 }
 

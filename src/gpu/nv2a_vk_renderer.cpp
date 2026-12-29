@@ -266,6 +266,9 @@ bool Nv2aVkRenderer::create_state_buffer() {
         xlog::print(xlog::Level::error, "[nv2a_vk] no memory for the state buffer\n");
         return false;
     }
+    // The constant tables (binding 12, nv2a_tables.glsl), filled once.
+    if (!arena_alloc(const_tables, Nv2aCpuPusher::CONST_TABLE_DWORDS)) return false;
+    Nv2aCpuPusher::fill_const_tables(const_tables.ptr);
     // The arena data of slot 0 (without the memory: the arena off).
     if (!arena_alloc(arena_dummy, 1024)) return false;
     if (vertex_arena_on && !arena_alloc(arena_data[0], arena_want)) {
@@ -434,7 +437,7 @@ bool Nv2aVkRenderer::arm_state_slots() {
     // The descriptor sets, then the texture cache's tables.
     const uint32_t nsets = n;   // (slots 1..n-1, the save slot)
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * nsets },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
         { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
@@ -877,14 +880,15 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // 6 its texture cache table (whole buffers with one slot), 7, 8 the arena,
 // 9 its vertex arena data.
 void Nv2aVkRenderer::write_slot_set(uint32_t s) {
-    VkDescriptorBufferInfo bi[4] = {
+    VkDescriptorBufferInfo bi[5] = {
         { slot_buffer(s), slot_buf_offset(s), s ? VkDeviceSize(slot_size()) : VK_WHOLE_SIZE },
         { vxf_buffer, vxf_records > 1 ? VkDeviceSize(s) * VXF_HEADER_DWORDS * 4u : 0u, VK_WHOLE_SIZE },   // (its header region first)
         { texcache.table_buf, texcache.table_offset(s % texcache.slot_count()), texcache.table_range() },
-        { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet wr[5] = {};
-    const uint32_t bindings[4] = { 0, 5, 6, 7 };
-    for (uint32_t i = 0; i < 4; ++i) {
+        { texcache.arena_buf, 0, VK_WHOLE_SIZE },
+        { const_tables.buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet wr[6] = {};
+    const uint32_t bindings[5] = { 0, 5, 6, 7, 12 };
+    for (uint32_t i = 0; i < 5; ++i) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[i].dstSet = desc_sets[s];
         wr[i].dstBinding = bindings[i];
@@ -892,13 +896,13 @@ void Nv2aVkRenderer::write_slot_set(uint32_t s) {
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         wr[i].pBufferInfo = &bi[i];
     }
-    wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr[4].dstSet = desc_sets[s];
-    wr[4].dstBinding = 8;
-    wr[4].descriptorCount = 1;
-    wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    wr[4].pTexelBufferView = &texcache.arena_view;
-    vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
+    wr[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr[5].dstSet = desc_sets[s];
+    wr[5].dstBinding = 8;
+    wr[5].descriptorCount = 1;
+    wr[5].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    wr[5].pTexelBufferView = &texcache.arena_view;
+    vkUpdateDescriptorSets(device, 6, wr, 0, nullptr);
     arena_write_set(s);
 }
 
@@ -906,9 +910,10 @@ bool Nv2aVkRenderer::create_descriptors() {
     // 6, 7: the decoded-texture cache's table and arena, 8: the arena as an
     // R8G8B8A8_UNORM texel buffer (nv2a_vk_texcache.hpp).
     // 9: the state slot's vertex arena data (arena_data).
+    // 12: the constant tables (nv2a_tables.glsl; const_tables).
     // 10: the texture cache's host images (sampled images), 11: their 9
     // samplers (nv2a_vk_texcache.hpp).
-    VkDescriptorSetLayoutBinding b[12] = {};
+    VkDescriptorSetLayoutBinding b[13] = {};
     for (uint32_t i : { 0u, 1u, 6u, 7u }) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -943,10 +948,14 @@ bool Nv2aVkRenderer::create_descriptors() {
     b[11].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     b[11].descriptorCount = 1;
     b[11].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    b[12].binding = 12;
+    b[12].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[12].descriptorCount = 1;
+    b[12].stageFlags = VK_SHADER_STAGE_ALL;
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 12;
+    dci.bindingCount = 13;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -1010,7 +1019,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     // scanout's display_set.
     const uint32_t nsets = state_slots + 1;
     VkDescriptorPoolSize sizes[5] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7 * nsets },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
         { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
         { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
@@ -2396,6 +2405,7 @@ void Nv2aVkRenderer::destroy() {
     for (ArenaData& a : arena_retired) arena_free(a);
     arena_retired.clear();
     arena_free(arena_dummy);
+    arena_free(const_tables);
     device = VK_NULL_HANDLE;
 }
 
@@ -4569,14 +4579,16 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
     }
     // The scanout's set: binding 0 the state buffer, binding 1 (the RAM
     // binding of the other passes) the display slots.
-    // (Binding 9: the arena placeholder.)
-    VkDescriptorBufferInfo bi[3] = { { state_buffer, 0, VK_WHOLE_SIZE }, { display_buffer, 0, VK_WHOLE_SIZE },
-                                     { arena_dummy.buf, 0, VkDeviceSize(arena_dummy.dwords) * 4 } };
-    VkWriteDescriptorSet wr[3] = {};
-    for (uint32_t i = 0; i < 3; ++i) {
+    // (Binding 9: the arena placeholder; 12: the constant tables.)
+    VkDescriptorBufferInfo bi[4] = { { state_buffer, 0, VK_WHOLE_SIZE }, { display_buffer, 0, VK_WHOLE_SIZE },
+                                     { arena_dummy.buf, 0, VkDeviceSize(arena_dummy.dwords) * 4 },
+                                     { const_tables.buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet wr[4] = {};
+    const uint32_t display_bindings[4] = { 0, 1, 9, 12 };
+    for (uint32_t i = 0; i < 4; ++i) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[i].dstSet = display_set;
-        wr[i].dstBinding = i < 2 ? i : 9;
+        wr[i].dstBinding = display_bindings[i];
         wr[i].descriptorCount = 1;
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         wr[i].pBufferInfo = &bi[i];
@@ -4594,7 +4606,7 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
         cp[i].dstSet = display_set;
         cp[i].descriptorCount = 1;
     }
-    vkUpdateDescriptorSets(device, 3, wr, 7, cp);
+    vkUpdateDescriptorSets(device, 4, wr, 7, cp);
     texcache.fill_host_bindings(display_set);
     return true;
 }

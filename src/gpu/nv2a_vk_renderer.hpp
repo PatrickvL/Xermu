@@ -1164,6 +1164,7 @@ struct Nv2aVkRenderer {
     };
     ArenaData arena_data[MAX_STATE_SLOTS];
     ArenaData arena_dummy;
+    ArenaData const_tables;   // binding 12: the shaders' constant tables (nv2a_tables.glsl)
     std::vector<ArenaData> arena_retired;
     uint32_t arena_want = Nv2aVertexArena::MIN_DATA_DWORDS;   // the size slots grow to at their next batch
     bool arena_grow_failed = false;

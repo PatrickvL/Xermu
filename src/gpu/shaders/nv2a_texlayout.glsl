@@ -21,6 +21,8 @@ uint nv_fmt_depth(uint cf) {
     return t < 8u ? 1u + ((t >> 1) & 1u) : 0u;
 }
 
+#include "nv2a_tables.glsl"   // (CTAB: the table's accessor)
+
 // A colour format's record (formats 0x00..0x41; [66]: every other code),
 // everything nv_tex_setup() derives from the format code alone.  A word per
 // channel (R, G, B, A): [4:0] the channel's field shift in the raw texel
@@ -101,6 +103,7 @@ CONST_ARRAY(uvec4, NV_FMT_RECORD, 67)
     uvec4(0x9203FF18u, 0x0203FF10u, 0x0203FF08u, 0x0203FF00u),   // 0x41
     uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u)    // the rest: A8R8G8B8
 CONST_ARRAY_END;
+uvec4 nv_fmt_record(uint i) { return CTAB4(NV_FMT_RECORD, CT_FMT_RECORD, i); }   // (nv2a_tables.glsl)
 
 // A stage's texture: its layout from TEXTURE_FORMAT, OFFSET, CONTROL1,
 // PALETTE and IMAGE_RECT.
@@ -131,7 +134,7 @@ NvTex nv_tex_format(uint cf) {
     NvTex t;
     t.cf = cf;
     // The format's record: its texel size, classes and channel fields.
-    uvec4 r = NV_FMT_RECORD[t.cf < 66u ? t.cf : 66u];
+    uvec4 r = nv_fmt_record(t.cf < 66u ? t.cf : 66u);
     t.bpp = r.x >> 29;
     t.lin = (r.x & 0x10000000u) != 0u;
     t.dxt = (r.x & 0x08000000u) != 0u;

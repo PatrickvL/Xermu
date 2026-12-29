@@ -71,6 +71,10 @@ struct Nv2aCpuPusher {
     // The shared source's mark_dirty (pushbuf_parse.glsl) on a state
     // buffer (its control block's dirty list; test_nv2a_texcache_dirty).
     static void mark_dirty(uint32_t* state, uint32_t start, uint32_t size);
+    // The constant tables' buffer (nv2a_tables.glsl, binding 12): fills
+    // `d` (CONST_TABLE_DWORDS dwords) with the shared source's tables.
+    static constexpr uint32_t CONST_TABLE_DWORDS = 1712;
+    static void fill_const_tables(uint32_t* d);
 
     // The parser reads only a host-memory copy of the state buffer (mapped
     // GPU memory can be uncached or write-combined for CPU reads: ~130 ns per

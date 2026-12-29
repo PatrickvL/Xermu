@@ -35,6 +35,8 @@
 // checks it against them.
 // ---------------------------------------------------------------------------
 
+#include "nv2a_tables.glsl"   // (CTAB: the table's accessor)
+
 // The named current-attribute methods (SET_VERTEX3F .. SET_WEIGHT4F), by
 // code: {method, attribute, kind (0 = float, 1 = two s16 per dword, 2 = 4
 // unorm bytes, 3 = two s16 per dword normalized as S1), components}.  The components a method leaves out take (0, 0,
@@ -51,6 +53,7 @@ CONST_ARRAY(uvec4, NAMED_ATTRIBUTE, 32)
     uvec4(NV097_SET_TEXCOORD3_2F, 12u, 0u, 2u), uvec4(NV097_SET_TEXCOORD3_2S, 12u, 1u, 2u), uvec4(NV097_SET_TEXCOORD3_4F, 12u, 0u, 4u), uvec4(NV097_SET_TEXCOORD3_4S, 12u, 1u, 4u),
     uvec4(NV097_SET_FOG_COORD, 5u, 0u, 1u),                                                                          // FOG
     uvec4(NV097_SET_WEIGHT1F, 1u, 0u, 1u), uvec4(NV097_SET_WEIGHT2F, 1u, 0u, 2u), uvec4(NV097_SET_WEIGHT3F, 1u, 0u, 3u), uvec4(NV097_SET_WEIGHT4F, 1u, 0u, 4u) CONST_ARRAY_END;   // WEIGHT
+uvec4 nv_named_attribute(uint i) { return CTAB4(NAMED_ATTRIBUTE, CT_NAMED_ATTRIBUTE, i); }   // (nv2a_tables.glsl)
 
 CONST uint MC_ATTRS = 32u;   // entries 0..31 (code MC_ATTR): NAMED_ATTRIBUTE indexes
 CONST uint MC_SHIFT = 11u, MC_SLOT_MASK = 0x7FFu;   // an entry: code << MC_SHIFT | slot
@@ -222,3 +225,4 @@ CONST_ARRAY(uint, NV_METHOD_CODE, 1024)
     0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, // 0x1F80
     0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u, 0x1C551C55u  // 0x1FC0
 CONST_ARRAY_END;
+uint nv_method_code(uint i) { return CTAB(NV_METHOD_CODE, CT_METHOD_CODE, i); }   // (nv2a_tables.glsl)

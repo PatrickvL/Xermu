@@ -19,6 +19,8 @@ int a0;
 float canon_nan(float v) { return (floatBitsToUint(v) & 0x7FFFFFFFu) > 0x7F800000u ? uintBitsToFloat(0x7FFFFFFFu) : v; }
 vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v.z), canon_nan(v.w)); }
 
+#include "nv2a_tables.glsl"   // (CTAB: the table's accessor)
+
 // RCP: hw_rcp1() (nv2a_common.glsl, shared with the texture unit); RSQ
 // follows the same structure.
 // m 2^-23 in [1, 4) (an odd exponent's mantissa doubled), c / 128 its
@@ -35,10 +37,11 @@ CONST_ARRAY(uint, HW_RSQ_EST, 32)
     0x5859595Au, 0x56565757u, 0x53545455u, 0x51525253u, 0x4F505051u, 0x4D4E4E4Fu, 0x4C4C4D4Du, 0x4A4A4B4Bu,
     0x4949494Au, 0x47484848u, 0x46464647u, 0x45454546u, 0x43444444u, 0x42434343u, 0x41414242u, 0x40404141u
 CONST_ARRAY_END;
+uint hw_rsq_est(uint i) { return CTAB(HW_RSQ_EST, CT_RSQ_EST, i); }   // (nv2a_tables.glsl)
 uint hw_rsq_mant(uint m) {
     uint odd = m >> 24;
     uint i = (odd << 6) | ((m >> (17u + odd)) & 0x3Fu);
-    uint q = (HW_RSQ_EST[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu;
+    uint q = (hw_rsq_est(i >> 2) >> ((i & 3u) * 8u)) & 0xFFu;
     uint hi, lo, ph, pl;
     umulExtended(m, q * q, hi, lo);
     umulExtended(q, 0u - lo, ph, pl);
@@ -196,11 +199,13 @@ CONST_ARRAY(uint, ILU_LOGP, 33)
     0x33AD3u, 0x354F7u, 0x36EA9u, 0x387E9u, 0x3A0BDu, 0x3B928u, 0x3D12Bu, 0x3E8D5u,
     0x3FFFFu
 CONST_ARRAY_END;
+uint ilu_expp(uint i) { return CTAB(ILU_EXPP, CT_ILU_EXPP, i); }   // (nv2a_tables.glsl)
+uint ilu_logp(uint i) { return CTAB(ILU_LOGP, CT_ILU_LOGP, i); }
 // 2^f's mantissa fraction (23 bits) for f in [0, 1): f truncated to 13
 // bits, the table interpolated linearly between its 32 entries.
 uint ilu_expp_frac(float f) {
     uint F = min(uint(f * 8192.0f), 8191u), j = F >> 8u, r = F & 255u;
-    uint a = ILU_EXPP[j], b = ILU_EXPP[j + 1u];
+    uint a = ilu_expp(j), b = ilu_expp(j + 1u);
     return a + (((b - a) * r) >> 8u);
 }
 // LOG.z of a normal float: e + the table's log2 of the mantissa (its
@@ -209,7 +214,7 @@ uint ilu_expp_frac(float f) {
 float ilu_logp_z(uint a) {
     int e = int(a >> 23u) - 127;
     uint F = (a & 0x7FFFFFu) >> 10u, j = F >> 8u, r = F & 255u;
-    uint la = ILU_LOGP[j], lb = ILU_LOGP[j + 1u];
+    uint la = ilu_logp(j), lb = ilu_logp(j + 1u);
     uint N = la * 256u + (lb - la) * r;                     // log2(m) * 2^26
     if (e == 0) {
         if (N == 0u) return 0.0f;

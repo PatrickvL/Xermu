@@ -28,6 +28,7 @@
 #define PROF_COUNT(expr)
 #define PROF_METHOD(kelvin, method)
 #endif
+#include "nv2a_tables.glsl"   // (the constant tables' buffer and accessors)
 
 // Specialization constants: use them directly (in run-time expressions),
 // never in constant expressions (a `const` initialised from them, which
@@ -298,6 +299,22 @@ uvec2 aa_factor(uint surface_format) {
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
+
+// (Outside the draw-only block: the C++ parser fills the tables buffer
+// from them, nv2a_tables.glsl.)
+// The exponential modes' factors at x = −j/64, in 1/255 (round(255 · 2^(−j/4))
+// for EXP / EXP_ABS, round(255 · 2^(−32 (j/64)²)) for EXP2 / EXP2_ABS).
+CONST_ARRAY(uint, NV_FOG_EXP, 33)
+    255u, 214u, 180u, 152u, 128u, 107u, 90u, 76u, 64u, 54u, 45u, 38u, 32u, 27u, 23u, 19u, 16u,
+    13u, 11u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 3u, 2u, 2u, 2u, 1u, 1u, 1u
+CONST_ARRAY_END;
+CONST_ARRAY(uint, NV_FOG_EXP2, 33)
+    255u, 254u, 250u, 243u, 234u, 223u, 210u, 196u, 180u, 164u, 148u, 132u, 117u, 102u, 88u, 75u, 64u,
+    53u, 44u, 36u, 29u, 23u, 19u, 15u, 11u, 9u, 7u, 5u, 4u, 3u, 2u, 1u, 1u
+CONST_ARRAY_END;
+uint nv_fog_exp(uint i)  { return CTAB(NV_FOG_EXP, CT_FOG_EXP, i); }     // (nv2a_tables.glsl)
+uint nv_fog_exp2(uint i) { return CTAB(NV_FOG_EXP2, CT_FOG_EXP2, i); }
+
 #ifndef NV2A_WRITABLE
 // Draw shaders: the vertex state version of the draw being shaded.
 uint g_vstate_regs, g_vstate_consts;
@@ -318,17 +335,6 @@ uint vs_at(uint i) { return gpu.data[g_vstate_regs + i]; }
 // Fog: x = t + b − 1.5 for t = fog distance · SET_FOG_PARAMS scale and b
 // the SET_FOG_PARAMS bias, rounded down to 1/4096.
 float fog_x(float t) { return t + uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)) - 1.5f; }
-
-// The exponential modes' factors at x = −j/64, in 1/255 (round(255 · 2^(−j/4))
-// for EXP / EXP_ABS, round(255 · 2^(−32 (j/64)²)) for EXP2 / EXP2_ABS).
-CONST_ARRAY(uint, NV_FOG_EXP, 33)
-    255u, 214u, 180u, 152u, 128u, 107u, 90u, 76u, 64u, 54u, 45u, 38u, 32u, 27u, 23u, 19u, 16u,
-    13u, 11u, 9u, 8u, 7u, 6u, 5u, 4u, 3u, 3u, 2u, 2u, 2u, 1u, 1u, 1u
-CONST_ARRAY_END;
-CONST_ARRAY(uint, NV_FOG_EXP2, 33)
-    255u, 254u, 250u, 243u, 234u, 223u, 210u, 196u, 180u, 164u, 148u, 132u, 117u, 102u, 88u, 75u, 64u,
-    53u, 44u, 36u, 29u, 23u, 19u, 15u, 11u, 9u, 7u, 5u, 4u, 3u, 2u, 1u, 1u
-CONST_ARRAY_END;
 
 // The 8-bit fog factor of t per SET_FOG_MODE, from k = x · 4096 (hardware,
 // Fog_eye_space_W FactorCurves: the factor at every k of 0 .. 2047 for EXP,
@@ -356,7 +362,7 @@ uint fog_factor8(float t) {
     uint a = uint(abs(k)), j = a >> 6, m = a & 63u;
     if (a >= 2048u) return 0u;
     bool e2 = mode == NV097_SET_FOG_MODE_V_EXP2 || mode == NV097_SET_FOG_MODE_V_EXP2_ABS;
-    uint n0 = e2 ? NV_FOG_EXP2[j] : NV_FOG_EXP[j], n1 = e2 ? NV_FOG_EXP2[j + 1u] : NV_FOG_EXP[j + 1u];
+    uint n0 = e2 ? nv_fog_exp2(j) : nv_fog_exp(j), n1 = e2 ? nv_fog_exp2(j + 1u) : nv_fog_exp(j + 1u);
     return n0 - ((n0 - n1) * m + 31u) / 64u;
 }
 #endif
@@ -392,9 +398,10 @@ CONST_ARRAY(uint, HW_RCP_EST, 16)
     0x797B7D7Fu, 0x73747678u, 0x6D6E6F71u, 0x67686A6Bu, 0x62636566u, 0x5E5F6061u, 0x5A5B5C5Du, 0x56575859u,
     0x52535455u, 0x4F505152u, 0x4C4D4E4Eu, 0x494A4B4Cu, 0x47484849u, 0x45454646u, 0x42434344u, 0x40414142u
 CONST_ARRAY_END;
+uint hw_rcp_est(uint i) { return CTAB(HW_RCP_EST, CT_RCP_EST, i); }   // (nv2a_tables.glsl)
 uint hw_rcp_mant(uint m) {
     uint i = (m >> 17) & 0x3Fu;
-    uint q = (HW_RCP_EST[i >> 2] >> ((i & 3u) * 8u)) & 0xFFu;
+    uint q = (hw_rcp_est(i >> 2) >> ((i & 3u) * 8u)) & 0xFFu;
     uint d = 0x80000000u - m * q;
     uint t = (q * (d >> 7) + ((q * (d & 0x7Fu)) >> 7)) >> 17;
     uint e = 0u - m * t;                            // 2^36 - m t (mod 2^32)

@@ -325,7 +325,7 @@ vec4 current_attribute(uint i) {
 
 // The method entries' copy.
 void method_code_init(uint lane) {
-    for (uint i = lane; i < 1024u; i += PARSE_LANES) s_mcode[i] = NV_METHOD_CODE[i];
+    for (uint i = lane; i < 1024u; i += PARSE_LANES) s_mcode[i] = nv_method_code(i);
     g_work += (1024u + PARSE_LANES - 1u) / PARSE_LANES;
     memoryBarrierShared(); barrier();
 }
@@ -1549,7 +1549,7 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
 // SET_VERTEX_DATA4UB, kelvin_method()).  me: its method entry.
 uvec4 attribute_word(uint me, uint method) {
     if (me < MC_ATTRS) {   // a named one (NAMED_ATTRIBUTE)
-        uvec4 e = NAMED_ATTRIBUTE[me];
+        uvec4 e = nv_named_attribute(me);
         return uvec4(e.y, e.z, e.w, (method - e.x) / 4u);
     }
     uint i = (method - NV097_SET_VERTEX_DATA2F_M) / 4u;

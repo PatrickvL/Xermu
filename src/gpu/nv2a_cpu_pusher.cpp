@@ -499,6 +499,39 @@ void Parser::cpp_note_unhandled(uint method) {
 
 } // namespace
 
+// The constant tables' buffer (nv2a_tables.glsl): each CONST_ARRAY at its
+// CT_* offset, so the shaders read the same data the C++ build indexes.
+#define CT_FILL(name, off)                                                          \
+    static_assert((off) * 4 + sizeof(Parser::name) <= CT_DWORDS * 4, #name); \
+    std::memcpy(d + (off), Parser::name, sizeof(Parser::name))
+static_assert(CT_DWORDS == Nv2aCpuPusher::CONST_TABLE_DWORDS, "the tables buffer size");
+void Nv2aCpuPusher::fill_const_tables(uint32_t* d) {
+    static_assert(sizeof(Parser::NV_FMT_RECORD[0]) == 16 && CT_FMT_RECORD % 4 == 0 &&
+                  CT_NAMED_ATTRIBUTE % 4 == 0, "uvec4 tables: 16-byte aligned");
+    static_assert(CT_FMT_RECORD + 4 * 67 <= CT_NAMED_ATTRIBUTE &&
+                  CT_NAMED_ATTRIBUTE + 4 * 32 <= CT_METHOD_CODE &&
+                  CT_METHOD_CODE + 1024 <= CT_DITHER_MASK &&
+                  CT_DITHER_MASK + 112 <= CT_FOG_EXP &&
+                  CT_FOG_EXP + 33 <= CT_FOG_EXP2 &&
+                  CT_FOG_EXP2 + 33 <= CT_RCP_EST &&
+                  CT_RCP_EST + 16 <= CT_RSQ_EST &&
+                  CT_RSQ_EST + 32 <= CT_ILU_EXPP &&
+                  CT_ILU_EXPP + 33 <= CT_ILU_LOGP &&
+                  CT_ILU_LOGP + 33 <= CT_DWORDS, "the tables do not overlap");
+    std::memset(d, 0, CT_DWORDS * 4);
+    CT_FILL(NV_FMT_RECORD, CT_FMT_RECORD);
+    CT_FILL(NAMED_ATTRIBUTE, CT_NAMED_ATTRIBUTE);
+    CT_FILL(NV_METHOD_CODE, CT_METHOD_CODE);
+    CT_FILL(NV_DITHER_MASK, CT_DITHER_MASK);
+    CT_FILL(NV_FOG_EXP, CT_FOG_EXP);
+    CT_FILL(NV_FOG_EXP2, CT_FOG_EXP2);
+    CT_FILL(HW_RCP_EST, CT_RCP_EST);
+    CT_FILL(HW_RSQ_EST, CT_RSQ_EST);
+    CT_FILL(ILU_EXPP, CT_ILU_EXPP);
+    CT_FILL(ILU_LOGP, CT_ILU_LOGP);
+}
+#undef CT_FILL
+
 void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id, uint8_t* ram_copy) {
     const bool prof = g_prof.on;
     std::chrono::steady_clock::time_point t_start;

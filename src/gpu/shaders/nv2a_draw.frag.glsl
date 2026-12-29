@@ -1202,13 +1202,20 @@ vec4  q8c(vec4 v) { return nv_unorm8(vec4(nv_colour8(v.r), nv_colour8(v.g), nv_c
 // Input mappings as f(v) * scale + bias, no switch: with run-time control
 // words (the generic pipeline) all eight share one multiply-add; constant
 // words fold to the single mapping as before.
+// The scale and bias are selects, not float[8] tables: a table indexed at
+// run time is a per-invocation copy that Intel's Windows compiler keeps in
+// scratch memory (see nv2a_tables.glsl).
+//   mapping  0   1   2   3   4      5     6   7
+//   scale    1  -1   2  -2   1     -1     1  -1
+//   bias     0   1  -1   1  -h      h     0   0     (h = 128 / 255)
 vec4 apply_mapping(vec4 v, uint mapping) {
-    const float SC[8] = float[8](1.0, -1.0, 2.0, -2.0, 1.0, -1.0, 1.0, -1.0);
+    uint m = mapping & 7u;
     // (The half bias is 128 / 255, see output_mapping().)
-    const float BI[8] = float[8](0.0, 1.0, -1.0, 1.0, -128.0 / 255.0, 128.0 / 255.0, 0.0, 0.0);
+    float sc = ((m & 1u) != 0u ? -1.0 : 1.0) * ((m >> 1) == 1u ? 2.0 : 1.0);
+    float bi = m == 1u || m == 3u ? 1.0 : m == 2u ? -1.0 : m == 4u ? -128.0 / 255.0 : m == 5u ? 128.0 / 255.0 : 0.0;
     vec4 lo = max(v, 0.0);
     vec4 f = mapping >= 6u ? v : mapping >= 2u ? lo : min(lo, 1.0);
-    precise vec4 r = f * SC[mapping & 7u] + BI[mapping & 7u];
+    precise vec4 r = f * sc + bi;
     return r;
 }
 
@@ -1233,10 +1240,14 @@ float alpha_input(uint b) {
 // 254.5 rounded, and Texture signed component tests' "h" readout, a signed
 // byte s read as 2s / 255 times HALFBIAS_NEGATE(0) plus it, stores 255,
 // 192, 127, 1 and 64 for 7F, 40, FF, 81 and C0.
+//   m       0   1   2   3   4   5   6    7
+//   scale   1   1   2   2   4   1   0.5  1
+//   bias    0  -h   0  -h   0   0   0    0
 vec4 output_mapping(vec4 v, uint m) {
-    const float SC[8] = float[8](1.0, 1.0, 2.0, 2.0, 4.0, 1.0, 0.5, 1.0);
-    const float BI[8] = float[8](0.0, -128.0 / 255.0, 0.0, -128.0 / 255.0, 0.0, 0.0, 0.0, 0.0);
-    precise vec4 r = (v + BI[m & 7u]) * SC[m & 7u];
+    m &= 7u;
+    float sc = m == 2u || m == 3u ? 2.0 : m == 4u ? 4.0 : m == 6u ? 0.5 : 1.0;
+    float bi = m == 1u || m == 3u ? -128.0 / 255.0 : 0.0;
+    precise vec4 r = (v + bi) * sc;
     return r;
 }
 
