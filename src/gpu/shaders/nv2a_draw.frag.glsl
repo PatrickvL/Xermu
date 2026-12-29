@@ -118,6 +118,7 @@ const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surf
 const uint RK_EARLY_DEPTH = 0x10000u; // a failed depth test known before the colour (nv2a_fs_key.hpp nv2a_early_depth_ok())
 const uint RK_RGB_DEAD = 0x20000u;   // no stored channel reads the colour's RGB (nv2a_fs_key.hpp nv2a_rgb_dead())
 const uint RK_LINE = 0x40000u;       // a line draw with the multisample enable clear: the aliased line's pixels (nv2a_line.glsl)
+const uint RK_BLEND_ALPHA = 0x80000u; // the blend is SRC_ALPHA, ONE_MINUS_SRC_ALPHA, FUNC_ADD (nv2a_fs_key.hpp nv2a_blend_alpha())
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 // Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
@@ -1553,7 +1554,10 @@ void raster_ops(ivec2 p, uvec2 sp, vec4 color, vec4 bsrc, uint z, bool live, uin
             bool dither = rk(RK_DITHER16) && vs_read(NV097_SET_DITHER_ENABLE) != 0u;
             bool logic = rk(RK_LOGIC_OP) && vs_read(NV097_SET_LOGIC_OP_ENABLE) != 0u;
             // (The snapshot's dwords 12-15: SET_BLEND_ENABLE, _FUNC_SFACTOR, _FUNC_DFACTOR, _EQUATION.)
-            uvec4 d12 = rk(RK_BLEND) ? ds4(DS_BLEND_ENABLE) : uvec4(0u);
+            uvec4 d12 = (g_rk & RK_BLEND_ALPHA) != 0u
+                      ? uvec4(1u, NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA, NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_ALPHA,
+                              NV097_SET_BLEND_EQUATION_V_FUNC_ADD)
+                      : rk(RK_BLEND) ? ds4(DS_BLEND_ENABLE) : uvec4(0u);
             bool blending = d12.x != 0u && !logic;   // SET_BLEND_ENABLE (the logic op replaces it)
             if (blending) {
                 // (SET_BLEND_COLOR: read where a factor names it.)

@@ -139,6 +139,17 @@ inline bool nv2a_rgb_dead(const uint32_t* ds, bool logic_op) {
            df != NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_COLOR && df != NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_COLOR;
 }
 
+// Alpha blend (RASTER bit RK_BLEND_ALPHA, nv2a_draw.frag.glsl): the blend
+// is on with SRC_ALPHA, ONE_MINUS_SRC_ALPHA and FUNC_ADD, the common one;
+// the shader then takes these factors as constants (no factor switches).
+constexpr uint32_t RK_BLEND_ALPHA = 0x80000u;
+inline bool nv2a_blend_alpha(const uint32_t* ds) {
+    using namespace nv2a_rec;
+    return ds[DS_BLEND_ENABLE] && ds[DS_BLEND_SFACTOR] == NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA &&
+           ds[DS_BLEND_SFACTOR + 1u] == NV097_SET_BLEND_FUNC_SFACTOR_V_ONE_MINUS_SRC_ALPHA &&
+           ds[DS_BLEND_EQUATION] == NV097_SET_BLEND_EQUATION_V_FUNC_ADD;
+}
+
 inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const uint32_t* regs,
                                 const uint32_t* scissor = nullptr) {
     using namespace nv2a_rec;
@@ -193,6 +204,7 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (nv2a_rgb_dead(ds, (k & 0x80u) != 0u)) k |= RK_RGB_DEAD;
     if ((smc & 0xFu) == 0u && ds[DS_PRIMITIVE] >= NV097_SET_BEGIN_END_OP_LINES &&
         (ds[DS_PRIMITIVE] <= NV097_SET_BEGIN_END_OP_LINE_STRIP || ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_LINE)) k |= RK_LINE;
+    if (nv2a_blend_alpha(ds)) k |= RK_BLEND_ALPHA;
     return k;
 }
 
