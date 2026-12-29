@@ -196,8 +196,11 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
 // rose since the render pass began (every draw before it in the pass
 // passes nv2a_depth_never_rises()): the value it read is then never below
 // the one it meets.  Such a fragment then changes nothing when the draw
-// has a LESS or LEQUAL depth test, writes no stencil and takes its depth
-// from the rasteriser (no DOT_ZW stage), so its colour may go uncomputed.
+// has a LESS or LEQUAL depth test, takes its depth from the rasteriser (no
+// DOT_ZW stage) and writes no stencil where the depth fails: no stencil
+// write, or KEEP for both a failed stencil test and a failed depth test
+// (the ZPASS op is a passing fragment's only), so its colour may go
+// uncomputed.
 constexpr uint32_t RK_EARLY_DEPTH = 0x10000u;
 inline bool nv2a_depth_never_rises(const uint32_t* ds, const uint32_t* ext) {
     using namespace nv2a_rec;
@@ -206,11 +209,14 @@ inline bool nv2a_depth_never_rises(const uint32_t* ds, const uint32_t* ext) {
 }
 inline bool nv2a_early_depth_ok(const uint32_t* ds, const uint32_t* ext) {
     using namespace nv2a_rec;
+    static_assert(EXT_STENCIL_OP_FAIL == EXT_STENCIL_FUNC + (NV097_SET_STENCIL_OP_FAIL - NV097_SET_STENCIL_FUNC) / 4u &&
+                  EXT_STENCIL_OP_ZFAIL == EXT_STENCIL_OP_FAIL + 1u);
     const uint32_t stages = ext[EXT_SHADER_STAGES];
     return ds[DS_DEPTH_TEST] && ext[EXT_ZETA_KIND] &&
            (ds[DS_DEPTH_FUNC] == NV097_SET_DEPTH_FUNC_V_LESS || ds[DS_DEPTH_FUNC] == NV097_SET_DEPTH_FUNC_V_LEQUAL) &&
            !(ext[EXT_STENCIL_TEST] && ext[EXT_ZETA_KIND] == 2u && NV_TEST(ext[EXT_CONTROL0], NV097_SET_CONTROL0_STENCIL_WRITE_ENABLE) &&
-             (ext[EXT_STENCIL_MASK] & 0xFFu) != 0u) &&
+             (ext[EXT_STENCIL_MASK] & 0xFFu) != 0u &&
+             (ext[EXT_STENCIL_OP_FAIL] != NV097_SET_STENCIL_OP_V_KEEP || ext[EXT_STENCIL_OP_ZFAIL] != NV097_SET_STENCIL_OP_V_KEEP)) &&
            NV_GET(stages, NV097_SET_SHADER_STAGE_PROGRAM_STAGE2) != NV097_SET_SHADER_STAGE_PROGRAM_STAGE2_DOT_ZW &&
            NV_GET(stages, NV097_SET_SHADER_STAGE_PROGRAM_STAGE3) != NV097_SET_SHADER_STAGE_PROGRAM_STAGE3_DOT_ZW;
 }
