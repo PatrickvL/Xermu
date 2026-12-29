@@ -116,13 +116,23 @@ int main() {
               "polling loop entered twice: yields at the same guest time, linked or not");
     }
     {
-        // mov ecx, 0x7FFFFFFF ; l: dec ecx ; jnz l ; hlt
-        const uint8_t code[] = { 0xB9, 0xFF, 0xFF, 0xFF, 0x7F, 0x49, 0x75, 0xFD, 0xF4 };
-        auto e = make();
-        e->load_guest(0x1000, code, sizeof code);
-        e->run(0x1000, 100'000);
-        check(e->ctx.gp[GP_ECX] == 0 && e->ctx.eip >= 0x1008, "delay loop: fast-forwarded");
-        e->destroy();
+        // mov ecx, N ; l: dec ecx ; jnz l ; hlt
+        // The skipped iterations count as run, under HLE too: a loop longer
+        // than the step limit stops there.
+        for (const uint32_t n : { 50'000u, 0x7FFFFFFFu }) {
+            const uint8_t code[] = { 0xB9, uint8_t(n), uint8_t(n >> 8), uint8_t(n >> 16), uint8_t(n >> 24),
+                                     0x49, 0x75, 0xFD, 0xF4 };
+            auto e = make();
+            e->load_guest(0x1000, code, sizeof code);
+            e->run(0x1000, 100'000);
+            if (n < 100'000)
+                check(e->ctx.gp[GP_ECX] == 0 && e->ctx.eip >= 0x1008 && e->counter_loop_skipped > 0,
+                      "delay loop: fast-forwarded");
+            else
+                check(e->ctx.gp[GP_ECX] >= n - 100'000 && e->counter_loop_skipped > 0,
+                      "delay loop: skipped iterations take steps");
+            e->destroy();
+        }
     }
     {
         // push 0 ; mov dword [esp], 1000000

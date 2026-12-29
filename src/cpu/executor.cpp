@@ -1471,6 +1471,24 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                !device_events_pending_.load(std::memory_order_acquire) &&
                !(irq_check ? irq_check(irq_user) : pending_irq != 0);
     };
+    // Counts `skip` skipped loop iterations of `per` steps each as run (steps
+    // and device ticks), bounded by the step limit and, under a guest kernel
+    // with interrupts on, one iteration short of the next device tick: that
+    // iteration runs for real and ticks, and the interrupt it raises is taken
+    // before the next one, as when the loop runs.  (HLE takes interrupts at
+    // its own run_step boundaries.)  Returns the iterations counted.
+    auto charge_skip = [&](uint64_t skip, uint64_t per) {
+        if (max_steps) skip = steps + 1 < max_steps ? std::min<uint64_t>(skip, (max_steps - steps - 1) / per) : 0;
+        if (!hle_handler && tick_period && ctx.virtual_if)
+            skip = std::min<uint64_t>(skip, (tick_period - 1 - std::min(tick_counter, tick_period - 1)) / per);
+        steps += skip * per;
+        if (tick_period) {
+            uint64_t tc = tick_counter + skip * per;
+            for (; tc >= tick_period; tc -= tick_period) fire_tick();
+            tick_counter = uint32_t(tc);
+        }
+        return skip;
+    };
     // Counts the iterations (of `per` steps) of the wait loop at ctx.eip that
     // fit before the next device tick and the step limit as run, after a
     // proof that one repeats (with `again`, running the last skip's
@@ -1832,15 +1850,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // A delay loop counting a stack slot down to zero (Halo's
         // wait spins through one of 400 iterations, over and over) does
         // nothing but let time pass.  Skip all but its last iteration and
-        // count the skipped ones as executed (steps and device ticks), so
-        // device time moves exactly as if they had run; the last iteration
-        // runs for real and leaves the registers, the slot and the flags.
-        // Under a guest kernel (no HLE handler), with interrupts enabled, a
-        // skip stops one iteration short of the next device tick: that
-        // iteration runs for real and ticks, and the interrupt it raises is
-        // taken before the next one, as when the loop runs.  Then the loop
-        // is entered, and skipped, again.  (HLE takes interrupts at its own
-        // run_step boundaries and keeps the unbounded skip.)
+        // count the skipped ones as executed (charge_skip), so device time
+        // moves exactly as if they had run; the last iteration runs for real
+        // and leaves the registers, the slot and the flags.
         if (spin_fast_forward) {
             if (t->countdown == 2) {
                 const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
@@ -1848,21 +1860,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 if (read_guest_block(slot, 4, &count) && count > 1) {
                     // Steps per iteration: 1, or with cycle time its cycles.
                     const uint64_t per = ctx.cycle_time ? std::max<uint32_t>(1, t->loop_cycles) : 1;
-                    uint64_t skip = count - 1;
-                    if (max_steps) skip = std::min<uint64_t>(skip, (max_steps - steps - 1) / per);
-                    if (!hle_handler && tick_period && ctx.virtual_if)
-                        skip = std::min<uint64_t>(skip, (tick_period - 1 - std::min(tick_counter, tick_period - 1)) / per);
-                    if (skip) {
+                    if (const uint64_t skip = charge_skip(count - 1, per)) {
                         const uint32_t left = count - uint32_t(skip);
                         write_guest_block(slot, 4, &left);
-                        steps += skip * per;
                         countdown_skipped += skip;
                         ++ff_epoch_;
-                        if (tick_period) {
-                            uint64_t tc = tick_counter + skip * per;
-                            for (; tc >= tick_period; tc -= tick_period) fire_tick();
-                            tick_counter = uint32_t(tc);
-                        }
                     }
                 }
             }
@@ -1995,12 +1997,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // These heuristics rewrite guest state and are tuned for the code
         // the machine runs; without spin_fast_forward every loop runs as
         // written.
-        // Under an HLE handler, whose yields and counter skips cost no guest
-        // time, the iteration judged is one sampled at a device tick (below),
+        // Under an HLE handler, whose yields cost no guest time, the iteration judged is one sampled at a device tick (below),
         // run alone: where else a dispatch ends depends on the links and
-        // cache entries in place, host state, not the guest's.  (Under a
-        // guest kernel the skips count the time of what they skip, so where
-        // they start changes nothing the guest sees.)
+        // cache entries in place, host state, not the guest's.  (The skips
+        // count the time of what they skip, so where they start changes
+        // nothing the guest sees.)
         if (!spin_fast_forward) {
             // no spin heuristics
         } else if (hle_handler ? spin_eip == eip && spin_count == SPIN_THRESHOLD - 1 && t->is_back_edge(ctx.exit_slot)
@@ -2068,25 +2069,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         if (counter_loop::match(loop_decoder, phys + code_pa, t->guest_len, eip, shape)) {
                             const unsigned r = unsigned(shape.reg - ZYDIS_REGISTER_EAX);
                             const uint64_t left = counter_loop::iterations_left(shape, ctx.gp[r], (ctx.eflags & 1) != 0);
-                            uint64_t skip = left ? left - 1 : 0;
-                            // Under a guest kernel the skipped iterations take
-                            // their time, as the delay-loop skip above: steps
-                            // and device ticks, up to one iteration short of the
-                            // next tick while interrupts are on.  (HLE keeps the
-                            // free skip of the step model.)
-                            if (skip && !hle_handler) {
-                                const uint64_t per = ctx.cycle_time ? std::max<uint32_t>(1, t->loop_cycles) : 1;
-                                if (max_steps) skip = steps + 1 < max_steps ? std::min<uint64_t>(skip, (max_steps - steps - 1) / per) : 0;
-                                if (tick_period && ctx.virtual_if)
-                                    skip = std::min<uint64_t>(skip, (tick_period - 1 - std::min(tick_counter, tick_period - 1)) / per);
-                                steps += skip * per;
-                                if (tick_period) {
-                                    uint64_t tc = tick_counter + skip * per;
-                                    for (; tc >= tick_period; tc -= tick_period) fire_tick();
-                                    tick_counter = uint32_t(tc);
-                                }
-                            }
-                            if (skip) {
+                            // The skipped iterations take their time, as the
+                            // delay-loop skip above.
+                            const uint64_t per = ctx.cycle_time ? std::max<uint32_t>(1, t->loop_cycles) : 1;
+                            if (const uint64_t skip = charge_skip(left ? left - 1 : 0, per)) {
                                 ctx.gp[r] += uint32_t(skip) * shape.step;
                                 counter_loop_skipped += skip;
                                 ++ff_epoch_;

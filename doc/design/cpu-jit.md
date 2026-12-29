@@ -525,7 +525,9 @@ How much guest time an instruction costs comes from one of two models:
   CLI / STI and the STI interrupt shadow run inside traces under it.
 
 Fast-forwarding never changes the result: a counting loop's exit iteration
-is computed exactly (`src/cpu/counter_loop.hpp`); loops that only poll
+is computed exactly (`src/cpu/counter_loop.hpp`), and its skipped
+iterations count as run (steps, cycles and device ticks) under every kernel,
+HLE included; loops that only poll
 timer ports, or wait on RAM, skip ahead to the next device tick
 (`src/cpu/poll_loop.cpp`); HLT skips device ticks until the next interrupt.
 Each has a unit test (`test_counter_loop`, `test_poll_loop`), and
