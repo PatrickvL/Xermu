@@ -10,9 +10,7 @@
 // Every case starts from the silicon state after the previous case (so one
 // difference does not cascade), runs from its start to its end address on
 // the interpreter and compares every register, the memory words that differ
-// from the bank's fill pattern and the stack slots.  kKnown lists the cases
-// that still differ; a known case that now matches fails the test too, so
-// the list only shrinks.
+// from the bank's fill pattern and the stack slots.  Every case must match.
 #include "chip/sound/mcpx_apu/mcpx_dsp.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -31,20 +29,6 @@ using namespace chip::dsp563xx;
 using namespace chip;
 
 namespace {
-
-// Still different from silicon: core faults (stack errors, SSH reads at
-// SP = 0, the REP/fault interaction probes) and one stack-slot residue.
-const char* const kKnown[] = {
-    "enddo_fv_restore",
-    "fault_btst_ssh_sp0", "fault_read_ssh_sp0", "fault_bset_ssh_sp0", "fault_sr_mask", "fault_straddle",
-    "fault_push_overflow", "fault_pop_mem", "fault_jsr_overflow", "fault_sp_write_se", "fault_sp_write_se_2w",
-    "fault_rts_underflow", "fault_rti_underflow", "fault_se_fastvec", "fault_do_overflow", "fault_enddo_underflow",
-    "fault_sp_bset_se", "fault_jsr_ovf_slot0", "fault_rep_after_budget", "fault_rep_shadow_mid",
-    "fault_rep_shadow_edge", "fault_rep_shadow_big", "fault_rep_shadow_zero", "fault_rep_probe_base",
-    "fault_rep_probe_d0", "fault_rep_probe_d1", "fault_rep_probe_d2", "fault_rep_probe_d3", "fault_rep_probe_d4",
-    "fault_rep_probe_d5", "fault_rep_probe_d6", "fault_rep_probe_d7", "fault_rep_probe_d1c1",
-    "fault_rep_probe_d1c0", "fault_rep_reader",
-};
 
 uint32_t pr(void*, uint32_t) { return 0; }
 void pw(void*, uint32_t, uint32_t) {}
@@ -171,12 +155,11 @@ int main() {
         printf("test_apu_dsp_silicon: XERMU_DSP56300_GOLDENS not set (a dsp56300 tools/difftest/goldens dir): skipped\n");
         return 77;
     }
-    const std::set<std::string> known(std::begin(kKnown), std::end(kKnown));
     std::vector<std::filesystem::path> banks;
     for (const auto& e : std::filesystem::directory_iterator(root))
         if (e.is_directory() && std::filesystem::exists(e.path() / "results_hw.txt")) banks.push_back(e.path());
     std::sort(banks.begin(), banks.end());
-    int total = 0, same = 0, unexpected = 0, fixed = 0;
+    int total = 0, same = 0;
     for (const auto& dir : banks) {
         auto c = std::make_unique<Core>();                    // fresh memories per bank
         // Goldens: case -> key -> value.
@@ -232,7 +215,7 @@ int main() {
             if (!(ss >> k >> name >> s >> e >> max_steps) || k != "case" || !gold.count(name)) continue;
             if (!prev.empty()) resync(*c, gold[prev], bk, mem, stack);
             prev = name;
-            c->halted = false; c->exc_pending = 0; c->rep_count = 0; c->idle = false;
+            c->halted = false; c->exc_pending = 0; c->fault_left = -1; c->rep_count = 0; c->idle = false;
             c->pc = hex(s);
             const uint32_t end = hex(e);
             for (uint64_t n = 0; c->pc != end && n < max_steps && !c->halted; ++n) step(*c);
@@ -253,18 +236,10 @@ int main() {
                 diffs += "    " + key + " " + a + " (silicon " + b + ")\n";
             }
             ++total;
-            const bool is_known = known.count(name) != 0;
-            if (diffs.empty()) {
-                ++same;
-                if (is_known) { ++fixed; printf("%s/%s: matches silicon now; remove it from kKnown\n", dir.filename().string().c_str(), name.c_str()); }
-            } else if (!is_known) {
-                ++unexpected;
-                printf("%s/%s: differs from silicon\n%s", dir.filename().string().c_str(), name.c_str(), diffs.c_str());
-            }
+            if (diffs.empty()) ++same;
+            else printf("%s/%s: differs from silicon\n%s", dir.filename().string().c_str(), name.c_str(), diffs.c_str());
         }
     }
-    printf("test_apu_dsp_silicon: %d/%d cases match silicon, %zu known differences, %d unexpected, %d newly matching\n",
-           same, total, known.size(), unexpected, fixed);
-    if (total == 0) return 1;
-    return unexpected || fixed ? 1 : 0;
+    printf("test_apu_dsp_silicon: %d/%d cases match silicon\n", same, total);
+    return total && same == total ? 0 : 1;
 }

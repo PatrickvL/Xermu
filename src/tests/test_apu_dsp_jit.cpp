@@ -286,7 +286,7 @@ bool same(const Core& a, const Core& b, char* what, size_t n) {
 #define CMP(f) if (memcmp(&a.f, &b.f, sizeof(a.f)) != 0) { snprintf(what, n, "%s", #f); return false; }
     CMP(xmem) CMP(ymem) CMP(pmem) CMP(pc) CMP(xy) CMP(acc) CMP(r) CMP(n) CMP(m) CMP(sr) CMP(omr)
     CMP(sp) CMP(la) CMP(lc) CMP(vba) CMP(sc) CMP(sz) CMP(ep) CMP(ssh) CMP(ssl) CMP(rep_count)
-    CMP(rep_saved_lc) CMP(exc_pending) CMP(fast_irq) CMP(fast_irq_end) CMP(fast_irq_ret)
+    CMP(rep_saved_lc) CMP(exc_pending) CMP(fault_left) CMP(fast_irq) CMP(fast_irq_end) CMP(fast_irq_ret)
     CMP(cycles) CMP(instructions) CMP(idle) CMP(halted) CMP(warn_budget)
 #undef CMP
     return true;

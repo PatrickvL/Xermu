@@ -1054,7 +1054,9 @@ static void test_stack() {
     c->warn_budget = 0;
     step(*c);
     CHECK((c->sp & (kSpSE | kSpUF)) == (kSpSE | kSpUF), "underflow sp=%X", c->sp);
-    CHECK(c->pc == kVecStackError, "stack error vectored, pc=$%X", c->pc);
+    // Taken 8 stream words after the MOVEC: seven NOPs run, the eighth is the saved PC.
+    for (int i = 0; i < 7; ++i) step(*c);
+    CHECK(c->pc == kVecStackError && c->fault_left < 0, "stack error vectored, pc=$%X", c->pc);
 }
 
 static void test_addressing() {

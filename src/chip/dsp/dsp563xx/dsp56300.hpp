@@ -136,6 +136,7 @@ struct Core {
     uint32_t rep_count = 0;         // REP: run the next instruction this often (kRepSkip: not at all)
     uint32_t rep_saved_lc = 0;
     uint32_t exc_pending = 0;       // bit v: exception at vector 2v pending
+    int32_t  fault_left = -1;       // a stack error's shadow: fetch-stream words left (-1: none)
     bool     fast_irq = false;      // executing a fast interrupt's two words
     uint32_t fast_irq_end = 0, fast_irq_ret = 0;
 
@@ -409,17 +410,30 @@ inline uint64_t read_acc48(Core& c, uint32_t i) {
 
 // ============================== Stack ======================================
 
-inline void stack_error(Core& c, bool underflow) {
-    c.sp |= kSpSE | (underflow ? kSpUF : 0u);
+inline uint32_t insn_words(uint32_t op);
+
+// A stack error at the instruction at PC is taken `span` fetch-stream words
+// after that instruction's first word: the words in between run (branches
+// followed), the instruction that does not fit is annulled and becomes the
+// saved PC (MCPX silicon, dsp56300 difftest banks b17-b23).
+inline void arm_stack_error(Core& c, uint32_t span) {
     c.exc_pending |= 1u << (kVecStackError / 2);
-    if (warn_ok(c))
-        xlog::print(xlog::Level::warning, "[%s] stack %s at pc=$%04X\n",
-                    c.name, underflow ? "underflow" : "overflow", c.pc);
+    c.fault_left = int32_t(span - insn_words(c.pc < c.psize ? c.pmem[c.pc] : 0));
+    if (warn_ok(c)) xlog::print(xlog::Level::warning, "[%s] stack error at pc=$%04X\n", c.name, c.pc);
 }
 
-inline void push(Core& c, uint32_t hi, uint32_t lo) {
+// With SE already set, further stack errors take no exception (silicon).
+inline void stack_error(Core& c, bool underflow, uint32_t span) {
+    const bool latched = c.sp & kSpSE;
+    c.sp |= kSpSE | (underflow ? kSpUF : 0u);
+    if (!latched) arm_stack_error(c, span);
+}
+
+// Spans (see arm_stack_error): pushes 9 (JSR family, MOVEC to SSH), DO's 5;
+// pops 8 (MOVEC from SSH), bit operations on SSH 7, ENDDO 6, RTS/RTI 3.
+inline void push(Core& c, uint32_t hi, uint32_t lo, uint32_t span = 9) {
     uint32_t p = (c.sp & 0xF) + 1;
-    if (p > 0xF) stack_error(c, false);
+    if (p > 0xF) stack_error(c, false, span);
     p &= 0xF;
     c.sp = (c.sp & ~0xFu) | p;
     c.sc = (c.sc + 1) & 0x1F;                // SC counts every push and pop (not SP writes)
@@ -427,11 +441,11 @@ inline void push(Core& c, uint32_t hi, uint32_t lo) {
     c.ssl[p] = lo & kMask24;
 }
 
-inline void pop(Core& c, uint32_t& hi, uint32_t& lo) {
+inline void pop(Core& c, uint32_t& hi, uint32_t& lo, uint32_t span = 8) {
     uint32_t p = c.sp & 0xF;
     hi = c.ssh[p];
     lo = c.ssl[p];
-    if (p == 0) stack_error(c, true);
+    if (p == 0) stack_error(c, true, span);
     c.sp = (c.sp & ~0xFu) | ((p - 1) & 0xF);
     c.sc = (c.sc - 1) & 0x1F;
 }
@@ -493,7 +507,10 @@ inline void reg_write(Core& c, uint32_t id, uint32_t v) {
     case kRegSZ:  c.sz = v; return;
     case kRegSR:  c.sr = v & kSrWritable; return;
     case kRegOMR: c.omr = v; return;
-    case kRegSP:  c.sp = v & 0x3F; return;
+    case kRegSP:                                // setting SE is a stack error (UF alone is not)
+        if (v & ~c.sp & kSpSE) arm_stack_error(c, 6);
+        c.sp = v & 0x3F;
+        return;
     case kRegSSH: push(c, v, c.ssl[(c.sp + 1) & 0xF]); return;
     case kRegSSL: c.ssl[c.sp & 0xF] = v; return;
     case kRegLA:  c.la = v; return;
@@ -1440,6 +1457,7 @@ inline BitLoc brbit_loc(Core& c, uint32_t op) {
 }
 
 inline uint32_t bit_read(Core& c, const BitLoc& l) {
+    if (l.is_reg && l.reg == kRegSSH) { uint32_t hi, lo; pop(c, hi, lo, 7); return hi; }
     return l.is_reg ? reg_read(c, l.reg) : mem_read(c, l.space, l.addr);
 }
 
@@ -1567,13 +1585,13 @@ inline void op_branch(Core& c, uint32_t op) {
 // loop's last instruction and to rely on the loop going on after it.
 inline void op_rts(Core& c, uint32_t) {
     uint32_t hi, lo;
-    pop(c, hi, lo);
+    pop(c, hi, lo, 3);
     c.npc = hi & kMask24;
 }
 
 inline void op_rti(Core& c, uint32_t) {
     uint32_t hi, lo;
-    pop(c, hi, lo);
+    pop(c, hi, lo, 3);
     c.sr = lo & kSrWritable;
     jump(c, hi);
 }
@@ -1594,10 +1612,10 @@ inline void start_loop(Core& c, uint32_t count, uint32_t last, bool forever) {
         c.cycles += 3;                     // annulled DO (manual A.2.6.6)
         return;
     }
-    push(c, c.la, c.lc);
+    push(c, c.la, c.lc, 5);
     c.la = last & kMask24;
     if (!forever) c.lc = count & kMask24;
-    push(c, c.npc, c.sr);
+    push(c, c.npc, c.sr, 5);
     c.sr |= kSrLF;
     if (forever) c.sr |= kSrFV; else c.sr &= ~kSrFV;
     if ((last & kMask24) == (c.npc & kMask24)) c.cycles++;   // one-instruction loop (manual A.2.6.5)
@@ -1605,9 +1623,9 @@ inline void start_loop(Core& c, uint32_t count, uint32_t last, bool forever) {
 
 inline void end_loop(Core& c) {
     uint32_t hi, lo;
-    pop(c, hi, lo);
+    pop(c, hi, lo, 6);
     c.sr = (c.sr & ~(kSrLF | kSrFV)) | (lo & (kSrLF | kSrFV));
-    pop(c, c.la, c.lc);
+    pop(c, c.la, c.lc, 6);
 }
 
 // DO / DOR / REP with #xxx, S:ea, S:aa or register count.
@@ -2021,6 +2039,14 @@ inline bool ea_valid(Ea ea, uint32_t op) {
     }
 }
 
+// The pattern of a non-parallel instruction word (null: illegal).
+inline const CompiledPattern* pattern_of(uint32_t op) {
+    static const PatternTable table;
+    for (const CompiledPattern& p : table.p)
+        if ((op & p.mask) == p.match && ea_valid(p.ea, op)) return &p;
+    return nullptr;
+}
+
 // The +pru / +lab / +lim cycle of the ea MMMRRR, where `add` marks the column.
 constexpr uint32_t ea_time(uint32_t mode, uint32_t add) {
     const uint32_t mmm = (mode >> 3) & 7, rrr = mode & 7;
@@ -2047,11 +2073,33 @@ inline uint32_t timing(uint32_t op) {
         return 1 + ea_time(op >> 8, kAll);                    // X:R / R:Y
     }
     if ((op & 0xFE4000) == 0x080000) return 1 + ea_time(op >> 8, kTimePru);   // A,X:ea X0,A ...
-    static const PatternTable table;
-    for (const CompiledPattern& p : table.p)
-        if ((op & p.mask) == p.match && ea_valid(p.ea, op))
-            return p.t + (p.ea != Ea::none ? ea_time(op >> 8, p.add) : 0);
+    if (const CompiledPattern* p = pattern_of(op))
+        return p->t + (p->ea != Ea::none ? ea_time(op >> 8, p->add) : 0);
     return 5;                                                 // illegal
+}
+
+// Words of the instruction `op` (1, or 2 with an extension word).
+inline uint32_t insn_words(uint32_t op) {
+    op &= kMask24;
+    const bool abs = ((op >> 11) & 7) == 6;                   // ea MMMRRR: absolute / immediate
+    if (op >= 0x100000) {                                     // parallel move: an ea, or not
+        if (op & 0x800000) return 1;                          // X: and Y:
+        if (op & 0x400000) return 1 + (abs && (op & 0x4000));
+        if (op & 0x200000) return 1;
+        return 1 + abs;                                       // X:R / R:Y
+    }
+    if ((op & 0xFE4000) == 0x080000) return 1 + abs;
+    const CompiledPattern* p = pattern_of(op);
+    if (!p) return 1;
+    if (p->ea != Ea::none) return 1 + abs;
+    const Handler f = p->fn;
+    const bool ext = f == op_jbit || f == op_brbit || f == op_move_long_disp || f == op_nop_ext ||
+                     f == op_do_forever || (f == op_loop && ((op >> 4) & 3) != 2) ||
+                     (f == op_branch && (op & 0xFFF800) == 0x0D1000) ||        // Bcc/BScc/BRA/BSR +xxxx
+                     (op & 0xFFFFF0) == 0x0140C0 || (op & 0xFFFFC0) == 0x0141C0 ||   // ALU / MPY #xxxx
+                     (op & 0xFFFE00) == 0x0C1800 ||                             // EXTRACT(U) / INSERT #
+                     (op & 0xFFFFE0) == 0x044040;                               // LRA xxxx
+    return 1 + ext;
 }
 
 inline Handler decode(uint32_t op) {
@@ -2073,10 +2121,8 @@ inline Handler decode(uint32_t op) {
         return par_xr_ry;                     // 0001....
     }
     if ((op & 0xFE4000) == 0x080000) return par_class2;
-    static const PatternTable table;
-    for (const CompiledPattern& p : table.p)
-        if ((op & p.mask) == p.match && ea_valid(p.ea, op)) return p.fn;
-    return op_illegal;
+    const CompiledPattern* p = pattern_of(op);
+    return p ? p->fn : op_illegal;
 }
 
 // ============================== Execution ==================================
@@ -2096,6 +2142,7 @@ inline void reset(Core& c) {
     memset(c.ssl, 0, sizeof(c.ssl));
     c.rep_count = 0;
     c.exc_pending = 0;
+    c.fault_left = -1;
     c.fast_irq = false;
     c.idle = false;
     c.halted = false;
@@ -2135,6 +2182,21 @@ inline void service_exception(Core& c) {
     }
 }
 
+// An armed stack error lets the next instruction run while it fits in the
+// shadow; REP and its instruction count two words, however often it runs,
+// and leave at most one more (MCPX silicon, dsp56300 difftest bank b23).
+inline bool stack_error_shadow(Core& c) {
+    if (c.fault_left < 0) return false;
+    if (c.rep_count) return true;                    // in a REP: never taken there
+    const uint32_t op = c.pc < c.psize ? c.pmem[c.pc] : 0;
+    const bool rep = (op & 0xFF0030) == 0x060020;    // REP (the DO/DOR/REP group's REP forms)
+    const int32_t w = int32_t(insn_words(op) + rep);
+    if (w > c.fault_left) { c.fault_left = -1; return false; }
+    c.fault_left -= w;
+    if (rep && c.fault_left > 1) c.fault_left = 1;
+    return true;
+}
+
 // After an instruction: the end of a DO loop, a fast interrupt's return, a
 // pending exception.
 inline void step_tail(Core& c) {
@@ -2145,9 +2207,10 @@ inline void step_tail(Core& c) {
         // loop per instruction: when an inner loop sharing LA with an outer one
         // ends, the outer one goes on past LA without its end check (MCPX
         // silicon, dsp56300 difftest bank b21).
+        // DO FOREVER counts LC too, without the test (manual, DO FOREVER note 2).
         if (!c.branched && c.pc == ((c.la + 1) & kMask24)) {
-            if (c.sr & kSrFV) c.pc = c.ssh[c.sp & 0xF];
-            else if ((c.lc = (c.lc - 1) & kMask24) != 0) c.pc = c.ssh[c.sp & 0xF];
+            c.lc = (c.lc - 1) & kMask24;
+            if (c.lc || (c.sr & kSrFV)) c.pc = c.ssh[c.sp & 0xF];
             else end_loop(c);
         }
     }
@@ -2155,7 +2218,7 @@ inline void step_tail(Core& c) {
         c.fast_irq = false;
         c.pc = c.fast_irq_ret;
     }
-    if (c.exc_pending && !c.fast_irq) service_exception(c);
+    if (c.exc_pending && !c.fast_irq && !stack_error_shadow(c)) service_exception(c);
 }
 
 // Execute one instruction.

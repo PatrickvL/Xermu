@@ -172,7 +172,7 @@ void h_do(Core* c, uint32_t count, uint32_t last, uint32_t npc) {           // D
     c->npc = npc;
     start_loop(*c, count, last, false);
 }
-uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo); return hi; }     // RTS
+uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo, 3); return hi; }     // RTS
 
 // ---- Blocks -------------------------------------------------------------------
 
@@ -2191,6 +2191,12 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // iteration, by any path, fits the budget, else through the chain
     // table); after the last, the loop's stack entry is popped (when the
     // stack holds it: else the interpreter's turn).
+    auto dec_lc = [&] {                                       // LC - 1 (a DO FOREVER pass)
+        x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
+        x64::alu(a, Alu::sub, x64::ECX, 1);
+        x64::and_(a, x64::ECX, int32_t(kMask24));
+        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
+    };
     auto emit_end = [&](uint32_t lf) {
         const InsInfo& li = ins[nodes[lf].i];
         const uint32_t cycles = cyc_before[lf] + li.cycles;      // this path's
@@ -2232,8 +2238,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
             x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
             x64::cmp(a, x64::RAX, int32_t(next));
             a.jcc(Cond::be, no);
-            enc::bt(a, kSr, 16);                                  // FV: no count
-            a.jcc(Cond::b, fv);
+            const int fv_count = a.label();
+            enc::bt(a, kSr, 16);                                  // FV: counts, no test
+            a.jcc(Cond::b, fv_count);
             x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
             x64::alu(a, Alu::sub, x64::ECX, 1);
             x64::and_(a, x64::ECX, int32_t(kMask24));
@@ -2247,6 +2254,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
             enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
             enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ntotal));
             a.jmp(body);
+            a.bind(fv_count);
+            dec_lc();
+            a.jmp(fv);
             a.bind(no);
         }
         materialize(int(lf));
@@ -2262,8 +2272,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         x64::mov(a, x64::EDX, Gen::core(DSP_OFF(sp)));
         x64::and_(a, x64::EDX, 0xF);                          // EDX = stack pointer
         x64::mov(a, kT[0], x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh)));   // loop start
-        enc::bt(a, kSr, 16);                                  // FV: no count
-        a.jcc(Cond::b, back);
+        const int fv_count = a.label();
+        enc::bt(a, kSr, 16);                                  // FV: counts, no test
+        a.jcc(Cond::b, fv_count);
         x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
         x64::alu(a, Alu::sub, x64::ECX, 1);
         x64::and_(a, x64::ECX, int32_t(kMask24));
@@ -2286,6 +2297,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         a.bind(other);                                        // as after a jump to the start
         x64::and_(a, kT[0], int32_t(kMask24));
         exit_seq(a, 0, cycles, ntotal, kExitBranch, epilogue, kT[0], j.chain);
+        a.bind(fv_count);
+        dec_lc();
+        a.jmp(back);
         a.bind(last_iter);                                    // end_loop: two stack entries
         x64::cmp(a, x64::EDX, 2);
         a.jcc(Cond::b, to_cpp);
