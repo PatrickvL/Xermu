@@ -195,7 +195,7 @@ set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_regs.h ${SHADER_DIR}/nv2a_slots.h ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_draw_record.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl ${SHADER_DIR}/nv2a_vxf_spec.glsl ${SHADER_DIR}/nv2a_vxf_table.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_ramht.glsl ${SHADER_DIR}/nv2a_method_error.glsl ${SHADER_DIR}/nv2a_method_code.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl ${SHADER_DIR}/nv2a_texlayout.glsl ${SHADER_DIR}/nv2a_texfmt.glsl
-    ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl ${SHADER_DIR}/nv2a_surface_word.glsl ${SHADER_DIR}/nv2a_dither.glsl ${SHADER_DIR}/nv2a_convert.glsl ${SHADER_DIR}/nv2a_cost.glsl)
+    ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl ${SHADER_DIR}/nv2a_surface_word.glsl ${SHADER_DIR}/nv2a_dither.glsl ${SHADER_DIR}/nv2a_line.glsl ${SHADER_DIR}/nv2a_convert.glsl ${SHADER_DIR}/nv2a_cost.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -1343,6 +1343,12 @@ target_include_directories(test_nv2a_dither PRIVATE src)
 xermu_warnings(test_nv2a_dither)
 xermu_shader_cpp(test_nv2a_dither)
 add_test(NAME nv2a_dither COMMAND test_nv2a_dither)
+# Aliased line coverage (nv2a_line.glsl, compiled as C++).
+add_executable(test_nv2a_line src/tests/test_nv2a_line.cpp)
+target_include_directories(test_nv2a_line PRIVATE src)
+xermu_warnings(test_nv2a_line)
+xermu_shader_cpp(test_nv2a_line)
+add_test(NAME nv2a_line COMMAND test_nv2a_line)
 # The GPU time model's costs (nv2a_cost.glsl, compiled as C++) against XODK's console numbers.
 add_executable(test_nv2a_cost src/tests/test_nv2a_cost.cpp)
 target_include_directories(test_nv2a_cost PRIVATE src)

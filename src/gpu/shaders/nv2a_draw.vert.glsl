@@ -417,6 +417,12 @@ void main() {
         if (flat_shade) first = provoking = provoking_vertex(prim, lv, provoking_first);
     }
     uint iters = fill_point ? 3u : fill_line ? 3u : line || flat_shade ? 2u : 1u;
+    // With SET_SMOOTHING_CONTROL's multisample enable [3:0] clear, a line is
+    // smoothed (SET_LINE_SMOOTH_ENABLE, not the LINE polygon mode's) or
+    // aliased (nv2a_line.glsl); with it set, the quad below.
+    bool ms_off = (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
+    bool smooth_line = line && !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && ms_off;
+    bool aliased_line = line && !smooth_line && ms_off;
     // ZMIN_MAX_CONTROL CULL_NEAR_FAR_EN [0]: a primitive whose vertices all
     // lie before CLIP_MIN or all beyond CLIP_MAX (screen z before the
     // polygon offset, also with w-buffering) is culled whole.  Only needed
@@ -461,7 +467,6 @@ void main() {
     // SET_SMOOTHING_CONTROL's multisample enable [3:0] off (every sample
     // takes the coverage of its pixel's centre): the triangle's coverage in
     // the fragment shader needs all three vertices (see where v_psa is set).
-    bool ms_off = (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
     bool tri = prim >= 5u && !fill_line && !fill_point;
     bool psmooth = vw(VW_PSMOOTH) && tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || aa.x > 1.0);
     // Cylinder wrap of u (SET_TEXTURE_ADDRESS bit 4; stage t's in bit t
@@ -509,6 +514,12 @@ void main() {
             if (ii == 0u) ps_r0 = ps_pack(program); else ps_r1 = ps_pack(program);
             o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
         }
+        if (aliased_line && corner.x == 0.0 && ii + 2u == iters + extra) {   // the line's end (extrapolated from, below)
+            vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
+            SPECULAR_OUTPUTS(program);
+            ps_r0 = ps_pack(program); ps_r1 = ps_r0;
+            o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
+        }
         if (sv == provoking) {
             vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
             SPECULAR_OUTPUTS(program);
@@ -536,7 +547,9 @@ void main() {
     // smaller |w| dominates the interpolation either way).
     vec2 w_range = vec2(0.0f, uintBitsToFloat(0x7F7FFFFFu));
     if (line) {
-        if (all(equal(round(other.xy * 16.0), round(screen.xy * 16.0)))) fill_cull = true;
+        // (An aliased line's ends snap to the nearest, ties down, nv2a_line.glsl.)
+        if (aliased_line ? all(equal(ceil(other.xy * 16.0 - 0.5), ceil(screen.xy * 16.0 - 0.5)))
+                         : all(equal(round(other.xy * 16.0), round(screen.xy * 16.0)))) fill_cull = true;
     } else if (prim >= 5u && !fill_point && (floatBitsToUint(screen.w) & 0x80000000u) != 0u) {
         vec4 sa = tri_s0, sb = tri_s1;
         if (extra != 2u) {
@@ -593,44 +606,83 @@ void main() {
         // FFFFFFFF are thin, 0063.7 is not.)
         uint lw = vs_read(NV097_SET_LINE_WIDTH);
         // Width 0 draws nothing (Line_width Line_0000.0, ZPass_pixel_count
-        // ZPassLineWidth-0x0000: no pixel counted); 1/8 .. 7/8 draw 1 wide.
-        float width = lw >= 0x200u ? 1.0 : lw == 0u ? 0.0 : max(float(lw) / 8.0, 1.0);
-        // Diagonal lines are wider: the half width is (w / 2) (max + min / 2)
-        // / length of the segment's |dx|, |dy| (an approximate length over
-        // the exact one).  Line_width pages: 9.5 / 21 / 45 degree edges
-        // measure 1.07 / 1.12 / 1.08 times w, axis-aligned ones w.
-        vec2 ad = abs(d);
-        if (dot(d, d) > 0.0) width *= (max(ad.x, ad.y) + 0.5 * min(ad.x, ad.y)) / length(d);
-        // SET_LINE_SMOOTH_ENABLE with SET_SMOOTHING_CONTROL's multisample
-        // enable [3:0] clear: the coverage of eight points per pixel (every
-        // sample of a pixel alike), which the fragment shader counts and
-        // multiplies into alpha.  The quad grows by a pixel on each side, so
-        // that every sample of a pixel with coverage is drawn.  v_lsmooth:
-        // the distance from the line's centre and the half width, in pixels.
-        // The points of a vertical line sit 1/8 pixel to the left of a
-        // horizontal one's (hardware, Smoothed_line_coverage: a vertical
-        // line at offset k stores what a horizontal one stores at k + 1/8:
-        // the line moves right here).  A y-major line (|dy| >= |dx|) takes
-        // its distance 1/8 pixel further up as well, which only a slanted one
-        // shows (Line_width AntiAliasedSurfaceLS_*: both diagonals at widths
-        // 1, 1.5, 2 and 4); not its ends, which hardware cuts as here at a
-        // vertical line but one point differently at the steep diagonal's.
-        bool smooth_line = !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
-        float k = smooth_line && width > 0.0 ? 2.0 : 0.0;
-        screen.xy += nrm * (corner.y - 0.5) * (width + k);
-        // Ties: an edge on a pixel centre covers it on the right, not the
-        // left (Line_width 0003.0 / 0005.0: a vertical line at x = 160.0
-        // draws 159..161 / 158..162).
-        screen.x += smooth_line ? 0.125 : 1.0 / 256.0;
-        if (smooth_line) {
-            vec2 up = vec2(0.0, abs(d.y) >= abs(d.x) ? 0.125 : 0.0);
-            v_lsmooth = vec2((corner.y - 0.5) * (width + k) - dot(nrm, up), 0.5 * width);
-            // The ends cut the same points (see the fragment shader): the
-            // quad grows a pixel along the segment.
-            float len = length(d);
-            if (len > 0.0) {
-                screen.xy += d / len * (corner.x * 2.0 - 1.0);
-                v_lalong = corner.x + (corner.x * 2.0 - 1.0) / len;
+        // ZPassLineWidth-0x0000: no pixel counted).
+        // An aliased line: a parallelogram over the pixels it can cover,
+        // the major axis from a pixel before the start to the end, across it
+        // the half width plus a pixel; the fragment shader picks the pixels
+        // (nv2a_line.glsl: ends on the 1/16 grid, v_psa; the half width in
+        // 1/16 pixels, v_psc.x; v_psc.z -1).  The start's attributes are
+        // extrapolated a pixel back (perspective-correct unless CONTROL0
+        // TEXTURE_PERSPECTIVE_ENABLE is off).  Ends 1024 pixels apart and
+        // more, or far off screen, keep the quad below.
+        vec2 la = ceil((corner.x == 0.0 ? screen.xy : other.xy) * 16.0 - 0.5);
+        vec2 lb = ceil((corner.x == 0.0 ? other.xy : screen.xy) * 16.0 - 0.5);
+        vec2 ld = lb - la, lad = abs(ld);
+        if (aliased_line && all(lessThan(lad, vec2(16384.0))) && all(lessThan(max(abs(la), abs(lb)), vec2(262144.0)))) {
+            if (lw == 0u) fill_cull = true;
+            float hw = lw >= 0x200u ? 8.0 : float(lw);
+            bool xm = lad.x >= lad.y;
+            float dj = max(xm ? lad.x : lad.y, 1.0);
+            vec2 across = (xm ? vec2(0.0, 1.0) : vec2(1.0, 0.0)) * ((hw / 16.0 + 1.0) * (corner.y * 2.0 - 1.0));
+            if (corner.x == 0.0) {
+                float e = 16.0 / dj;
+                vec2 lam = vec2(1.0 + e, -e);
+                bool ps_persp = NV_TEST(dext(g_draw, EXT_CONTROL0), NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE);
+                vec2 lw2 = vec2(screen.w, other.w);
+                if (!ps_persp || (all(greaterThan(lw2, vec2(0.0))) && all(lessThan(lw2, vec2(1e30))))) {
+                    vec2 iw = ps_persp ? lam / lw2 : lam;
+                    float isum = ps_persp ? iw.x + iw.y : 1.0;
+                    if (isum > 0.0) {
+                        ps_iw = vec3(iw, 0.0); ps_isum = isum;
+                        if (ps_persp) screen.w = 1.0 / isum;
+                        screen.z = lam.x * screen.z + lam.y * other.z;
+                    }
+                }
+                screen.xy = (la - ld / dj * 16.0) / 16.0 + across;
+            } else {
+                screen.xy = lb / 16.0 + across;
+            }
+            v_psa = vec4(la, lb);
+            v_psc = vec4(hw, 0.0, -1.0, 0.0);
+        } else {
+            // 1/8 .. 7/8 draw 1 wide.
+            float width = lw >= 0x200u ? 1.0 : lw == 0u ? 0.0 : max(float(lw) / 8.0, 1.0);
+            // Diagonal lines are wider: the half width is (w / 2) (max + min / 2)
+            // / length of the segment's |dx|, |dy| (an approximate length over
+            // the exact one).  Line_width pages: 9.5 / 21 / 45 degree edges
+            // measure 1.07 / 1.12 / 1.08 times w, axis-aligned ones w.
+            vec2 ad = abs(d);
+            if (dot(d, d) > 0.0) width *= (max(ad.x, ad.y) + 0.5 * min(ad.x, ad.y)) / length(d);
+            // SET_LINE_SMOOTH_ENABLE with SET_SMOOTHING_CONTROL's multisample
+            // enable [3:0] clear: the coverage of eight points per pixel (every
+            // sample of a pixel alike), which the fragment shader counts and
+            // multiplies into alpha.  The quad grows by a pixel on each side, so
+            // that every sample of a pixel with coverage is drawn.  v_lsmooth:
+            // the distance from the line's centre and the half width, in pixels.
+            // The points of a vertical line sit 1/8 pixel to the left of a
+            // horizontal one's (hardware, Smoothed_line_coverage: a vertical
+            // line at offset k stores what a horizontal one stores at k + 1/8:
+            // the line moves right here).  A y-major line (|dy| >= |dx|) takes
+            // its distance 1/8 pixel further up as well, which only a slanted one
+            // shows (Line_width AntiAliasedSurfaceLS_*: both diagonals at widths
+            // 1, 1.5, 2 and 4); not its ends, which hardware cuts as here at a
+            // vertical line but one point differently at the steep diagonal's.
+            float k = smooth_line && width > 0.0 ? 2.0 : 0.0;
+            screen.xy += nrm * (corner.y - 0.5) * (width + k);
+            // Ties: an edge on a pixel centre covers it on the right, not the
+            // left (Line_width 0003.0 / 0005.0: a vertical line at x = 160.0
+            // draws 159..161 / 158..162).
+            screen.x += smooth_line ? 0.125 : 1.0 / 256.0;
+            if (smooth_line) {
+                vec2 up = vec2(0.0, abs(d.y) >= abs(d.x) ? 0.125 : 0.0);
+                v_lsmooth = vec2((corner.y - 0.5) * (width + k) - dot(nrm, up), 0.5 * width);
+                // The ends cut the same points (see the fragment shader): the
+                // quad grows a pixel along the segment.
+                float len = length(d);
+                if (len > 0.0) {
+                    screen.xy += d / len * (corner.x * 2.0 - 1.0);
+                    v_lalong = corner.x + (corner.x * 2.0 - 1.0) / len;
+                }
             }
         }
     }

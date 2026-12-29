@@ -123,6 +123,10 @@ struct Nv2aFsAxes { bool combiner = true, texture = true, raster = true; };
 // finite, q8(), so its product with 0 is 0 either way.)  Unlike the other
 // bits, a set bit takes code out.
 constexpr uint32_t RK_RGB_DEAD = 0x20000u;
+// Line (RASTER bit RK_LINE): a LINES / LINE_LOOP / LINE_STRIP draw, or
+// polygons in the LINE mode, with SET_SMOOTHING_CONTROL's multisample enable
+// clear: the aliased line's pixel test.
+constexpr uint32_t RK_LINE = 0x40000u;
 inline bool nv2a_rgb_dead(const uint32_t* ds, bool logic_op) {
     using namespace nv2a_rec;
     constexpr uint32_t rgb = NV_PLACE(NV097_SET_COLOR_MASK_RED_WRITE_ENABLE) | NV_PLACE(NV097_SET_COLOR_MASK_GREEN_WRITE_ENABLE) |
@@ -187,6 +191,8 @@ inline uint32_t nv2a_raster_key(const uint32_t* ds, const uint32_t* ext, const u
     if (ds[DS_BLEND_ENABLE]) k |= 0x4000u;                                       // SET_BLEND_ENABLE
     if (regs[NV097_SET_DITHER_ENABLE_VS] && NV_GET(ds[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR) <= 3u) k |= 0x8000u;   // a 16-bit colour surface
     if (nv2a_rgb_dead(ds, (k & 0x80u) != 0u)) k |= RK_RGB_DEAD;
+    if ((smc & 0xFu) == 0u && ds[DS_PRIMITIVE] >= NV097_SET_BEGIN_END_OP_LINES &&
+        (ds[DS_PRIMITIVE] <= NV097_SET_BEGIN_END_OP_LINE_STRIP || ext[EXT_POLYGON_MODE] == NV097_SET_FRONT_POLYGON_MODE_V_LINE)) k |= RK_LINE;
     return k;
 }
 

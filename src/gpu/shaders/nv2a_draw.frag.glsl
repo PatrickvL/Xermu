@@ -117,6 +117,7 @@ const uint RK_BLEND = 0x4000u;      // SET_BLEND_ENABLE
 const uint RK_DITHER16 = 0x8000u;   // SET_DITHER_ENABLE on a 16-bit colour surface
 const uint RK_EARLY_DEPTH = 0x10000u; // a failed depth test known before the colour (nv2a_fs_key.hpp nv2a_early_depth_ok())
 const uint RK_RGB_DEAD = 0x20000u;   // no stored channel reads the colour's RGB (nv2a_fs_key.hpp nv2a_rgb_dead())
+const uint RK_LINE = 0x40000u;       // a line draw with the multisample enable clear: the aliased line's pixels (nv2a_line.glsl)
 uint g_rk = 0u;
 bool rk(uint bit) { return g_rk == 0u || (g_rk & bit) != 0u; }
 // Specialization constants 6 - 9 (Nv2aFsKey::SURFACE_ON .. MASK): the
@@ -140,6 +141,7 @@ layout(constant_id = 15) const bool OPT_COST = false;
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
 #include "nv2a_dither.glsl"
+#include "nv2a_line.glsl"
 
 // A8R8G8B8 → (r, g, b, a).
 vec4 unpack_color(uint c) {
@@ -2027,6 +2029,14 @@ void main() {
     if (rk(RK_WINDOW_CLIP) && !window_clip_pass(sp)) live = false;
     if (rk(RK_STIPPLE) && prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
     if (rk(RK_SMOOTHING)) smoothing_control(sp, color, live);
+    if (rk(RK_LINE) && v_psc.z < 0.0) {
+        // An aliased line (nv2a_draw.vert.glsl): its pixels, in pixels as
+        // polygon smoothing's below (3D_primitive *-ps: a 1-pixel line
+        // covers both samples of a CENTER_CORNER_2 pixel).
+        ivec2 pc = ivec2(sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u));
+        ivec4 e = ivec4(v_psa);
+        if (!nv_line_covers(e.x, e.y, e.z, e.w, int(v_psc.x), pc.x, pc.y)) live = false;
+    }
     if (rk(RK_POLY_SMOOTH) && v_psc.z > 0.0) {
         // In pixels: every sample of an anti-aliased surface's pixel alike
         // (Smoothing_control MultisampleEdges NoMS, NoMS PS rows).
