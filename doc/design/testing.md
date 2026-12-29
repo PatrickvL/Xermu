@@ -10,7 +10,7 @@ messages (`git log`, their "Tested:" sections).
 
 | Suite | Reference | Score | % | Measured |
 |---|---|---|--:|---|
-| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,154 of 4,198 pages, CPU and GPU parser identical | 98.95 % | 2026-12-23, 82a44dd1 |
+| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,158 of 4,198 pages, CPU parser | 99.05 % | 2026-12-29, afbb60f1 |
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
@@ -31,9 +31,23 @@ were captured on a console. Covers the 3D engine: combiners, texture
 formats and filtering, vertex programs, fixed-function T&L, fog,
 rasterisation, depth/stencil, blending, surfaces.
 
-- **Round-6 disc, 131 suites, 2026-12-23, 82a44dd1:** 4,154 of 4,198 pages
-  match up to raster-edge pixels (98.95 %); the CPU and GPU push buffer
-  parser legs give identical images.
+- **Round-6 disc, 131 suites, 2026-12-29, afbb60f1, CPU parser leg:**
+  4,158 of 4,198 pages match up to raster-edge pixels (99.05 %). Of the
+  four more than on 82a44dd1, one (Color_Zeta_Disable MaskOff_ZB, a test
+  with only a depth golden) was not run before. The 40 others: rasteriser
+  attribute and w interpolation (W_buffering 14, W_param 5, Alpha_func 2:
+  open hardware questions), vertex cache (Overlapping_draw_modes 3),
+  vertex-program lighting that is not deterministic on hardware
+  (Specular, Specular_back ControlFlags_VS), Color_zeta_overlap 2 (marked
+  nondeterministic by the test), Texture_BRDF 3 (the test loads no vertex
+  program), Texgen_normal_map 2 (coordinates at exactly 1.0, hardware
+  question), Texture_anisotropy 2, ExplicitQ_UnitRatio (texture unit
+  reciprocal), Image_blit BlitBeyondWidth (tiled memory beyond the pitch),
+  Inline_array_attribute_alignment Mid_Packed (one far triangle not
+  drawn, cause not found), 3D_primitive LineLoop-inlinearrays-ls (line
+  ends), Specular_back SpecParams_FF_Pow2_0 (two triangles).
+- 2026-12-23, 82a44dd1: 4,154 of 4,198 (98.95 %); the CPU and GPU push
+  buffer parser legs give identical images.
 - Earlier (not re-run on those discs): 2026-12-19 on f5ec80a1, 4,110 of
   4,165 (98.68 %), both parsers; 2026-12-15 on 1df399f..5e8dde5, 115
   suites, 3,833 of 3,953 (96.96 %), 86 suites fully; 2026-12-11 (commit not
