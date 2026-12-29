@@ -330,13 +330,13 @@ void color_write_words() {
     check(k.sc[Nv2aFsKey::MASK_ON] == 1 && k.sc[Nv2aFsKey::MASK] == 0x00010100u, "colour mask enables");
     k = nv2a_fs_key_for(ds, ext, true, axes, 0, nullptr);   // (no vertex state: the generic raster word)
     check(!k.sc[Nv2aFsKey::SURFACE_ON] && !k.sc[Nv2aFsKey::MASK_ON], "generic without a raster word");
-    const struct { uint32_t smc; bool bit; } sm[] = { {0, false}, {0xFFFF0000u, false}, {0xFFFF0001u, false}, {0xFFFE0000u, true},
+    const struct { uint32_t smc; bool bit; } sm[] = { {0, true}, {0xFFFF0000u, false}, {0xFFFF0001u, false}, {0xFFFE0000u, true},
                                                      {0xFFFF0010u, true}, {0xFFFF0100u, true} };
     for (const auto& c : sm) {
         regs[NV097_SET_SMOOTHING_CONTROL_VS] = c.smc;
         check(((nv2a_raster_key(ds, ext, regs) & 0x10u) != 0u) == c.bit, "smoothing bit");
     }
-    regs[NV097_SET_SMOOTHING_CONTROL_VS] = 0;
+    regs[NV097_SET_SMOOTHING_CONTROL_VS] = 0xFFFF0000u;
     // RGB dead: the mask writes no RGB, or the blend weighs the source RGB by ZERO.
     const struct { uint32_t mask, blend, sf, df, eq, logic; bool bit; } rd[] = {
         {0x01000000u, 0, 0, 0, 0, 1, true},

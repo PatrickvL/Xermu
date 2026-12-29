@@ -1631,9 +1631,9 @@ bool stipple_pass(uvec2 sp) {
 }
 
 // Window clip: SET_WINDOW_CLIP_HORIZONTAL / _VERTICAL [i] hold rectangle
-// i's inclusive bounds [11:0] and [27:16] in surface pixels, in either
-// order: a reversed pair spans the same pixels as the ordered one (Emusyne
-// hardware research, raddad772: px_r20 set 3, 20..10 x 20..30, draws 10..20).
+// i's inclusive bounds [11:0] and [27:16] in surface pixels.  A reversed
+// HORIZONTAL is refused (nv2a_method_error.glsl); a reversed VERTICAL was
+// not measured and counts in either order.
 // SET_WINDOW_CLIP_TYPE 0 (inclusive) draws inside any rectangle, 1
 // (exclusive) only outside all of them.
 // (sp: the pixel in surface samples, main(); the multisample factors are 1
@@ -1693,11 +1693,11 @@ uint poly_smooth_count(ivec2 pc) {
 // to coverage writes round(alpha * N / 255) of a block's N samples: pixels
 // in the order top left, bottom right, top right, bottom left, by sample
 // groups (bottom right, bottom left, top right, top left samples; right
-// then left).  Alpha opaque then makes the alpha 1 before blending.  (0,
-// as before any SET_SMOOTHING_CONTROL, is left out: pbkit and D3D set it.)
+// then left).  Alpha opaque then makes the alpha 1 before blending.  Masks
+// of 0 write nothing, the multisample enable on or off (Emusyne hardware
+// research, raddad772: px_r4, modes 0-2).
 void smoothing_control(uvec2 sp, inout vec4 color, inout bool live) {
     uint smc = vs_read(NV097_SET_SMOOTHING_CONTROL);
-    if (smc == 0u) return;
     uvec2 aaf = aa_factor(g_d0[DS_SURFACE_FORMAT]);
     uvec2 px = sp >> (aaf - 1u), sub = sp & (aaf - 1u);   // (factors 1 or 2)
     uint sbit = sub.x + sub.y * 2u;
