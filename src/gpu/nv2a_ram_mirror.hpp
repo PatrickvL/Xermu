@@ -1,5 +1,5 @@
 // Copy mode's RAM mirror (Nv2aVkRenderer::ram_mirror): what the GPU wrote,
-// back into RAM, when its dirty list overflowed.
+// back into RAM.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -32,6 +32,21 @@ inline void nv2a_write_back_changed(uint8_t* ram, uint8_t* ref, const uint8_t* m
         }
         for (; i < end; ++i)
             if (mirror[i] != ref[i]) ram[i] = ref[i] = mirror[i];
+    }
+}
+
+// The GPU's dirty list (start, size pairs; more than `max` entries: it
+// overflowed, all of RAM is compared): the bytes in its ranges the GPU
+// changed.  Only those: a listed range may hold bytes the mirror never got,
+// such as a fence write the lag model makes in RAM itself at its due time
+// (Nv2aCpuPusher::fence_log), which copying the range whole would undo.
+inline void nv2a_write_back_dirty(uint8_t* ram, uint8_t* ref, const uint8_t* mirror, uint32_t bytes,
+                                  const uint32_t* dirty, uint32_t count, uint32_t max) {
+    if (count > max) { nv2a_write_back_changed(ram, ref, mirror, bytes); return; }
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t start = dirty[i * 2];
+        if (start < bytes)
+            nv2a_write_back_changed(ram + start, ref + start, mirror + start, std::min(dirty[i * 2 + 1], bytes - start));
     }
 }
 

@@ -459,6 +459,21 @@ void test_write_back_changed() {
     check(ram[0x1010] == 0x03, "a byte written back once is not written again");
 }
 
+// Copy mode, the dirty list: a listed range the mirror did not get whole (a
+// semaphore release the lag model made in RAM at its due time) keeps RAM's
+// value; the GPU's bytes in the range go back.
+void test_write_back_dirty() {
+    std::printf("Copy mode: a dirty range writes back only the GPU's bytes\n");
+    const uint32_t bytes = 2 * 4096;
+    std::vector<uint8_t> ram(bytes, 0), mirror(bytes, 0), ref(bytes, 0);
+    std::memcpy(&ram[0x1000], "\x05\x00\x00\x00", 4);   // the fence commit, past the mirror
+    mirror[0x1008] = 0xAA;                               // the GPU, in the same range
+    const uint32_t dirty[] = { 0x1000u, 16u, 0x1FFCu, 64u };   // (the last one clipped at RAM's end)
+    systems::xbox::nv2a_write_back_dirty(ram.data(), ref.data(), mirror.data(), bytes, dirty, 2, 2);
+    check(ram[0x1000] == 0x05 && ram[0x1008] == 0xAA, "the release kept, the GPU's byte written back");
+    check(ref == mirror, "the reference follows the mirror");
+}
+
 }  // namespace
 
 // Paged fastmem (guest pages mapped at their VAs): a guard unmaps every VA
@@ -748,6 +763,7 @@ int main() {
     test_gpu_read_serials();
     test_ram_copy_changed();
     test_write_back_changed();
+    test_write_back_dirty();
     if (g_failures) { std::printf("%d FAILED\n", g_failures); return 1; }
     std::printf("nv2a coherence: all checks passed\n");
     return 0;

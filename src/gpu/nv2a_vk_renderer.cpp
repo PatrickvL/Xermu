@@ -3389,21 +3389,9 @@ void Nv2aVkRenderer::write_back_owned() {
 // imported RAM, and the mirror's copies stay current (sync_ram_to_gpu).
 void Nv2aVkRenderer::write_back_dirty() {
     if (!ram_mirror || !guest_ram) return;
-    uint8_t* const ram = import_view ? static_cast<uint8_t*>(import_view) : guest_ram;
-    PfifoControlBlock* c = ctl();
-    if (c->dirty_count > PfifoControlBlock::MAX_DIRTY) {
-        // Overflow: the bytes the GPU changed (the render thread runs
-        // beside the guest, whose stores meanwhile stay).
-        nv2a_write_back_changed(ram, mirror_ref.data(), ram_mirror, ram_bytes);
-        return;
-    }
-    for (uint32_t i = 0; i < c->dirty_count; ++i) {
-        uint32_t start = c->dirty[i * 2], size = c->dirty[i * 2 + 1];
-        if (start >= ram_bytes) continue;
-        size = std::min(size, ram_bytes - start);
-        memcpy(mirror_ref.data() + start, ram_mirror + start, size);
-        memcpy(ram + start, mirror_ref.data() + start, size);
-    }
+    const PfifoControlBlock* c = ctl();
+    nv2a_write_back_dirty(import_view ? static_cast<uint8_t*>(import_view) : guest_ram, mirror_ref.data(), ram_mirror,
+                          ram_bytes, c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY);
 }
 
 namespace glsl {
