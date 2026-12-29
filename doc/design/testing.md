@@ -17,7 +17,7 @@ messages (`git log`, their "Tested:" sections).
 | [Emusyne hardware probe](#emusyne-hardware-probe) | console register and pixel reads | 64 of 143 referenced sections | 44.8 % | 2026-12-28, 40bdecb8 + probe batch |
 | [DSP56300 silicon goldens](#dsp56300-silicon-goldens) | MCPX DSP results | 562 of 562 | 100 % | 2026-12-29, 2a09fee0 |
 | [nxdk_low_level_cpu_tests](#nxdk_low_level_cpu_tests) | console CPU results | 15 of 15 | 100 % | 2026-12-23, d8cb15e7 |
-| [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 57 of 65 | 87.7 % | 2026-12-23, d8cb15e7 |
+| [Linux kselftests](#linux-kselftests-under-xbox-linux) | upstream self-checks | 59 of 65; the other 6 explained, none an emulator gap | 90.8 % | 2026-12-29, 236c967d |
 | [XODK APU effects](#xodk-apu-effects) | XODK reference models | 35 of 35 | 100 % | 2026-12-19, commit not recorded |
 | [ctest](#ctest) | unit, NASM, conformance, boot tests | 359 of 359 run pass (3 skipped) | 100 % | 2026-12-28, 04717f9a |
 | [Frame md5 gate](#frame-md5-gate) | main's own output | equal to main | n/a | per landing |
@@ -194,11 +194,48 @@ in this repository.
 
 ## Linux kselftests under Xbox Linux
 
-- **2026-12-23, d8cb15e7:** 57 of 65 under Xbox Linux 5.8. rtcpie fails:
-  Xbox Linux forces the PIT clocksource, so the RTC's emulated periodic
-  interrupt follows 10 ms ticks (69.9 ms where 16 Hz allows 68.75 ms); with
-  `clocksource=tsc` the timers group passes 7 of 7. The other failures are
-  not itemised in the record.
+The 5.8 kernel's selftests (x86, timers, breakpoints, ptrace, futex,
+membarrier, proc, rtc, exec, vm; 65 programs, static musl builds) run from
+the kernel's initramfs under Cromwell, results on the serial console.
+
+- **2026-12-29, 236c967d:** 59 of 65 pass,
+  1 is skipped, 5 fail. Main 43f59e58 with the same image: 58 of 65 (the
+  difference is `x86:ldt_gdt_32`, fixed by 236c967d).
+- 2026-12-23, d8cb15e7: 57 of 65 with the earlier image.
+
+Changes since 2026-12-23:
+
+- Emulator fix: `x86:ldt_gdt_32`. Loading DS, ES, FS or GS did not check
+  the descriptor, so a selector whose TLS entry `set_thread_area` had just
+  cleared stayed loaded (the kernel relies on the load faulting).
+- Harness fixes, not emulator progress: `vm:on-fault-limit` now runs as
+  `nobody`, as upstream's `run_vmtests.sh` does (root's `CAP_IPC_LOCK`
+  bypasses the limit under test). `exec:execveat` had 12 failed checks
+  because the image had no `/dev/fd`; 1 is left (below). `posix_timers`
+  passed by its exit code but printed `[FAIL]` for the ITIMER_PROF check,
+  because musl's `brk()` always fails; it is now built with one that calls
+  the kernel, and the check passes. Each test's output is now written to
+  the console line by line, so long outputs are no longer cut off.
+
+The other six, none an emulator gap:
+
+| Test | Result | Cause | Class |
+|---|---|---|---|
+| `timers:rtcpie` | fail | Xbox Linux forces the PIT clocksource, which high-resolution timers cannot use, so the RTC core's periodic timer fires on 10 ms ticks: 16 Hz periods measure about 70 ms where at most 68.75 ms is allowed. With `clocksource=tsc` the timers group passes 7 of 7 (2026-12-23, d8cb15e7). | kernel configuration |
+| `proc:proc-self-syscall` | fail | 5.8 bug on 32-bit kernels: `collect_syscall()` stores the `unsigned long` arguments into a `u64` array, so `/proc/self/syscall` prints fd and buffer as one 64-bit number (`0xbfba602000000003`). | kernel bug |
+| `ptrace:vmaccess` | fail (`attach`) | The `attach` case waits for a de_thread / cred_guard_mutex deadlock fix that 5.8 does not have; the same binary also times out on an x86-64 host running Linux 6.1. | kernel limitation |
+| `proc:proc-pid-vm` | skip | The test is x86-64 only. | expected |
+| `proc:thread-self` | fail | musl's `clone()` refuses `CLONE_THREAD` (EINVAL); with a raw clone, the test's one-page thread stack overflows in musl's `snprintf`. Same on an x86-64 host. | test environment (libc) |
+| `exec:execveat` | 1 check fails | The long-path script check expects bash's exit code (127 or 126); busybox `sh` exits 2, as dash does on the host. | test environment (shell) |
+
+The kernel rows follow from the kernel's own code and would take the same
+path on a console running this kernel; that is reasoned from the source,
+not measured on a console.
+
+How to run: the image (kernel `.config`, initramfs list, busybox, the test
+binaries and the initrd overlay with the harness fixes) is kept outside the
+repository; `XERMU_TEST_CROMWELL=<cromwell.bin> XERMU_TEST_LINUX_ISO=<iso>
+XERMU_TEST_LINUX_GUEST_S=600 build/test_linux_boot`.
 
 ## XODK APU effects
 
