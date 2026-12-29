@@ -698,6 +698,17 @@ compares section by section (differing lines main -> this change).
   the per-pixel fog distance or the mix is not exact yet. Resolved by
   FactorCurves (Rounds 3-5): f is truncated to 12 fraction bits before the
   1/4096 is added, which keeps Fog_gen's off-grid factors one step lower.
+- **Lit colour sum.** *Hardware* (probe tx_lights: N.L = k / 256 times a
+  light of 1 reads k / 256 x 255 rounded half up, 0.5 -> 80h; Material color
+  source FromVertexSpecular_me0_15 / _me0_5, Emissive_me0_15 / _me0_5:
+  emission 0.4 + 0.4 x 0.15 plus a light ambient term 0.1 x 0.4, exactly
+  0.5 in fp32, reads 7Fh). *Xermu:* each term of the lit colour (emission
+  and ambient base, every light's ambient, diffuse and specular) is
+  truncated to 16 fraction bits and the terms add exactly; a single term
+  on a half step still reads up. Fitted to these two sources, not a known
+  accumulator width. The four pages go back to their state before the
+  probe batch (865 / 877 pixels off at all), the probe sections are
+  unchanged.
 - **Open from the probe:** X1A7 X bit on draws that leave the colour unchanged
   (px_r3, px_r9: the surface store skips pixels equal to RAM's decoded colour);
   point-sprite coordinate blue channel (px_r15); interpolated vertex colour

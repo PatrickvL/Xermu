@@ -106,10 +106,14 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
 vec4 g_eye_pos;
 vec3 g_eye_normal;
 
-// The lights' contributions add up as the MAC's truncated sums: without
-// them five lights of Lighting_accumulation Directional-5 and Point-5 read
-// a step high where the hardware rounds them down.
-vec3 hw_add3(vec3 a, vec3 b) { return vec3(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z)); }
+// The lit colours add up in fixed point, each term truncated to 16 fraction
+// bits: a sum that lands on an exact half step reads down, a single term
+// there reads up (Material_color_source: emission 0.46 + ambient 0.04 reads
+// 7Fh; Emusyne hardware research, raddad772, probe tx_lights: N.L 0.5 times
+// 1 reads 80h).  A fit to those, not a known accumulator width; it also
+// keeps the five-light sums of Lighting_accumulation a step low.
+float lit_term1(float x) { return floor(x * 65536.0f) * (1.0f / 65536.0f); }
+vec3 lit_term(vec3 x) { return vec3(lit_term1(x.x), lit_term1(x.y), lit_term1(x.z)); }
 
 // The specular and spot curves' divide lands below the exact quotient, also
 // where that is exact: a curve value of 1/16 times a light colour of 8 reads
@@ -202,6 +206,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     } else {
         c0 = emission_col + ambient_col * emission;
     }
+    c0 = lit_term(c0);
     vec3 c1 = vec3(0.0);
     vec3 amat = ambient_src == 0u ? vec3(1.0) : ambient_col;
     vec3 dmat = diffuse_src == 0u ? vec3(1.0) : XYZ(material_source(diffuse_src, vec4(1.0), diffuse, specular));
@@ -271,9 +276,9 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
-        c0 = hw_add3(c0, hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att)));
-        c0 = hw_add3(c0, hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att)));
-        c1 = hw_add3(c1, hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att)));
+        c0 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_AMBIENT) * amat, hw_mul1(spot, att)));
+        c0 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_DIFFUSE) * dmat, hw_mul1(hw_mul1(ndl, spot), att)));
+        c1 += lit_term(hw_scale3(vs_vec3(lc + LIGHT_SPECULAR) * smat, hw_mul1(hw_mul1(pf, spot), att)));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.w);   // (SPECULAR_ENABLE: see specular_outputs())
