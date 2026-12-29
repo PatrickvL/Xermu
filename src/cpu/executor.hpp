@@ -1514,6 +1514,9 @@ struct Executor {
     // A far JMP or RETF: the checks of the new CS (0: it passes, else the
     // fault as GuestContext::fault_code).  `ret`: RETF (RPL may be outer).
     uint32_t far_cs_check(uint16_t cs, bool ret);
+    // MOV / POP / LDS / LES of a data segment register: the checks of the
+    // new selector (0: it passes, else the fault as GuestContext::fault_code).
+    uint32_t data_seg_check(uint16_t sel);
     void segment_check(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops);
 
     // CPL 3 (only Xbox Linux runs code there): may it run this privileged

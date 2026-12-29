@@ -129,6 +129,19 @@ static uint32_t code_descriptor_check(Executor& x, uint16_t cs, unsigned level) 
     return 0;
 }
 
+// MOV / POP / LDS / LES of DS, ES, FS or GS: a non-null selector names a
+// present data or readable code segment the CPL and RPL may use (SDM, MOV).
+uint32_t Executor::data_seg_check(uint16_t sel) {
+    if (ctx.gdtr_limit == 0 || (sel & ~3u) == 0) return 0;   // HLE flat model, null selector
+    uint8_t d[8];
+    if (!read_table_descriptor(sel, d)) return selector_fault(13, sel);
+    const unsigned type = d[5] & 0x1F, dpl = (d[5] >> 5) & 3, cpl = ctx.cs_sel & 3u;
+    if (!(type & 0x10) || (type & 0x0A) == 0x08) return selector_fault(13, sel);  // system, execute-only
+    if ((type & 0x0C) != 0x0C && (dpl < cpl || dpl < (sel & 3u))) return selector_fault(13, sel);
+    if (!(d[5] & 0x80)) return selector_fault(11, sel);                         // #NP
+    return 0;
+}
+
 uint32_t Executor::far_cs_check(uint16_t cs, bool ret) {
     const unsigned cpl = ctx.cs_sel & 3u, rpl = cs & 3u;
     // No GDT loaded (the HLE flat model): only the running code segment,
@@ -925,6 +938,11 @@ void Executor::handle_privileged() {
                     else if (ctx.mmio)
                         val = (uint16_t)ctx.mmio->read(pa, 2);
                 }
+                if (sp != &ctx.ss_sel && sp != &ctx.cs_sel)
+                    if (const uint32_t f = data_seg_check(val)) {
+                        deliver_interrupt(uint8_t(f >> 16), ctx.eip, true, f & 0xFFFFu);
+                        return;
+                    }
                 *sp = val;
                 // Update segment base for FS/GS from GDT.
                 if (ops[0].reg.value == ZYDIS_REGISTER_FS ||
@@ -1318,6 +1336,11 @@ void Executor::handle_privileged() {
             uint16_t val = 0;
             if (in_ram(pa, 2))  memcpy(&val, phys + pa, 2);
             else if (ctx.mmio)  val = (uint16_t)ctx.mmio->read(pa, 2);
+            if (sel != &ctx.ss_sel)
+                if (const uint32_t f = data_seg_check(val)) {
+                    deliver_interrupt(uint8_t(f >> 16), ctx.eip, true, f & 0xFFFFu);
+                    return;
+                }
             *sel = val;
             if (ops[0].reg.value == ZYDIS_REGISTER_FS) ctx.fs_base = load_segment_base(val);
             if (ops[0].reg.value == ZYDIS_REGISTER_GS) ctx.gs_base = load_segment_base(val);
@@ -1353,6 +1376,10 @@ void Executor::handle_privileged() {
             } else if (ctx.mmio) {
                 offset = ctx.mmio->read(pa, 4);
                 sel    = (uint16_t)ctx.mmio->read(pa + 4, 2);
+            }
+            if (const uint32_t f = data_seg_check(sel)) {
+                deliver_interrupt(uint8_t(f >> 16), ctx.eip, true, f & 0xFFFFu);
+                return;
             }
             ctx.gp[dst_enc] = offset;
             if (insn.mnemonic == ZYDIS_MNEMONIC_LES)
