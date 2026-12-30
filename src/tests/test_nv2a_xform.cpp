@@ -682,7 +682,7 @@ int main() {
         g_state[vs + NV097_SET_NORMALIZATION_ENABLE_VS] = 0u;
         for (uint k = 0; k < 2u; k++) setf(vs + NV097_SET_SPECULAR_PARAMS_VS + k * 3u + 2u, 1.0f);
         for (uint l = 0; l < 2u; l++) {
-            setf(vs + NV097_SET_LIGHT_VS + l * LIGHT_SLOT_STRIDE + Xform::LIGHT_HALF_VECTOR + 2u, 1.0f);
+            setf(vs + NV097_SET_LIGHT_VS + l * LIGHT_SLOT_STRIDE + Xform::LIGHT_HALF_ATTENUATION + 2u, 1.0f);
             setf(vs + NV097_SET_LIGHT_VS + l * LIGHT_SLOT_STRIDE + Xform::LIGHT_DIRECTION + 2u, 1.0f);
         }
         x.select_vstate(0u);

@@ -63,9 +63,11 @@ uint xf_draw_class(uint draw) {
 // before any of it changes).  Light i's block is LIGHT_SLOT_STRIDE slots
 // from light 0's; its registers, in slots from the block's start:
 
+// LIGHT_HALF_ATTENUATION: INFINITE_HALF_VECTOR and LOCAL_ATTENUATION share
+// it, the last written (pushbuf_parse.glsl kelvin_method()).
 CONST uint LIGHT_AMBIENT = 0u, LIGHT_DIFFUSE = 3u, LIGHT_SPECULAR = 6u,
-           LIGHT_HALF_VECTOR = 10u, LIGHT_DIRECTION = 13u, LIGHT_SPOT_FALLOFF = 16u,
-           LIGHT_SPOT_DIRECTION = 19u, LIGHT_POSITION = 23u, LIGHT_ATTENUATION = 26u;
+           LIGHT_DIRECTION = 13u, LIGHT_SPOT_FALLOFF = 16u,
+           LIGHT_SPOT_DIRECTION = 19u, LIGHT_POSITION = 23u, LIGHT_HALF_ATTENUATION = 26u;
 
 #define pg_float(m) uintBitsToFloat(vs_at(m##_VS))
 // Vectors of consecutive vertex state words (matrix rows, light and
@@ -206,18 +208,23 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec3 emission = vs_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION_VS : NV097_SET_MATERIAL_EMISSION_VS);
     float alpha = diffuse_src == 0u ? (back ? pg_float(NV097_SET_BACK_MATERIAL_ALPHA) : pg_float(NV097_SET_MATERIAL_ALPHA))
                 : diffuse_src == 2u ? specular.w : diffuse.w;
-    // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
+    // Specular power factor (x + L) / (M·x + N) (patent US6417851).
     // SET_SPECULAR_PARAMS holds two triplets: the second approximates half
     // the power of the first (D3D: "the second triplet of power 2p is the
-    // first of power p").  A half vector the light unit builds per vertex
-    // (local lights) is not normalised: it evaluates the second triplet on
-    // (N·H)² / (H·H), i.e. cos² at half the power (Lighting_accumulation
-    // Point-*, SpecParams_FF at low powers).  The factor is not clamped
-    // at 0: a negative denominator gives a negative factor, which takes
-    // light off the sum (InvMechAssault; Lighting_control: the meshes'
-    // unnormalised normals push N·H past MechAssault's pole, and without
-    // SEPARATE_SPECULAR the negative specular darkens the diffuse it is
-    // added to).  Only x <= -L and the unlit side give 0.
+    // first of power p").  An infinite light under an infinite viewer
+    // takes the first on x = N·H, H its INFINITE_HALF_VECTOR, a negative
+    // N·H too; a half vector the light unit builds per vertex (a local
+    // light, or LOCALEYE) the second on x = (N·H)², 0 for N·H < 0
+    // (Lighting_accumulation Point-*, SpecParams_FF at low powers).  The
+    // factor is 0 where the numerator is not positive and on the unlit
+    // side (N·L < 0; N·L = 0 is lit), not clamped to 1 (hardware, abaire's
+    // console runs, nxdk_pgraph_tests #464: Specular SpecParams_FF,
+    // Limits).  A negative denominator gives a negative factor, which
+    // takes light off the sum: #464's pages read it as 0 (one light,
+    // SEPARATE_SPECULAR: the colour clamps), but Lighting_control's pages
+    // without SEPARATE_SPECULAR darken the diffuse it is added to, and
+    // SpecParams_FF InvMechAssault / Specular_back's point light loses
+    // what the other light's negative factor takes off.
     uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK_VS : NV097_SET_SPECULAR_PARAMS_VS;
     vec3 sp = vs_vec3(spm), sp2 = vs_vec3(spm + 3u);
 
@@ -225,7 +232,10 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec3 p = XYZ(ep) / ep.w;
     vec3 n = back ? -eye_normal(normal) : eye_normal(normal);
     bool local_eye = NV_TEST(vs_read(NV097_SET_LIGHT_CONTROL), NV097_SET_LIGHT_CONTROL_LOCALEYE);
-    vec3 vp_eye = vec3(0.0);
+    // The eye direction of a local light's half vector: towards the eye
+    // with LOCALEYE, else SET_EYE_DIRECTION as given (hardware, #464:
+    // Specular Limits, Point rows).
+    vec3 vp_eye = pg_vec3(NV097_SET_EYE_DIRECTION);
     if (local_eye) {
         vec4 eye = pg_vec4(NV097_SET_EYE_POSITION);
         vp_eye = normalize(XYZ(eye) / eye.w - p);
@@ -250,28 +260,25 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         uint lc = back ? NV097_SET_BACK_LIGHT_VS + i * BACK_LIGHT_SLOT_STRIDE : l;   // the light's colours
         float att = 1.0, spot = 1.0, ndl, ndh;
         bool half_built = false;   // the half vector comes from the light unit
+        vec3 ha = vs_vec3(l + LIGHT_HALF_ATTENUATION);
         if (kind == 1u) {
             // The direction is used as given, not normalised (Specular
             // ControlFlags_FF: D3D-style (1, 0, 1) lights the quads
             // sqrt(2) times brighter than the unit direction).
-            // A local viewer evaluates the second triplet on (N·H)², as a
-            // local light does; an infinite viewer the first on N·H, not
-            // clamped at 0 (Emusyne hardware research, raddad772: tx_spec2,
-            // every curve within 1 of 255; "infinite H -z N +n": N·H < 0
-            // still lights where the curve is positive there).
+            // (Infinite viewer, N·H < 0: also Emusyne hardware research,
+            // raddad772: tx_spec2 "infinite H -z N +n".)
             vec3 dir = vs_vec3(l + LIGHT_DIRECTION);
-            ndl = max(hw_dot3(n, dir), 0.0);
-            ndh = local_eye ? max(dot(n, normalize(normalize(dir) + vp_eye)), 0.0) : hw_dot3(n, vs_vec3(l + LIGHT_HALF_VECTOR));
+            ndl = hw_dot3(n, dir);
+            ndh = local_eye ? dot(n, normalize(normalize(dir) + vp_eye)) : hw_dot3(n, ha);
             half_built = local_eye;
         } else {
             vec3 vp = vs_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
             if (!(d <= uintBitsToFloat(vs_at(l + LIGHT_LOCAL_RANGE)))) continue;   // LOCAL_RANGE
             vp = normalize(vp);
-            vec3 a = vs_vec3(l + LIGHT_ATTENUATION);
-            att = 1.0f / (a.x + a.y * d + a.z * d * d);
-            ndl = max(dot(n, vp), 0.0);
-            ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
+            att = 1.0f / (ha.x + ha.y * d + ha.z * d * d);
+            ndl = dot(n, vp);
+            ndh = dot(n, normalize(vp + vp_eye));
             half_built = true;
             if (kind == 3u) {
                 // Spot: s = spotDir·VP + w, clamped to 1, factor
@@ -301,10 +308,10 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         float pf = 0.0;
         vec3 k = half_built ? sp2 : sp;
         float x = half_built ? ndh * ndh : ndh;
-        if (ndl > 0.0f && x > -k.x) {
-            float den = hw_mad1(k.y, x, k.z);
-            pf = den == 0.0f ? 10000.0f : clamp(hw_curve(hw_add1(x, k.x), den), -10000.0f, 10000.0f);
-        }
+        float num = hw_add1(x, k.x), den = hw_mad1(k.y, x, k.z);
+        if (ndl >= 0.0f && (!half_built || ndh >= 0.0f) && num > 0.0f)
+            pf = den == 0.0f ? 10000.0f : clamp(hw_curve(num, den), -10000.0f, 10000.0f);
+        ndl = max(ndl, 0.0f);
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
         // (The factors and colours beyond one each, i.e. attenuation, spot

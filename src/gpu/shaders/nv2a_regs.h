@@ -399,8 +399,10 @@
 #define NV097_SET_TRANSFORM_CONSTANT_END               0x0C00u
 #define NV097_SET_BACK_LIGHT                           0x0C00u
 #define NV097_SET_LIGHT                                0x1000u
+#define NV097_SET_LIGHT_INFINITE_HALF_VECTOR           0x1028u   // + NV097_LIGHT_STRIDE * light
 #define NV097_SET_LIGHT_SPOT_DIRECTION                 0x104Cu   // + NV097_LIGHT_STRIDE * light
 #define NV097_SET_LIGHT_LOCAL_POSITION                 0x105Cu   // + NV097_LIGHT_STRIDE * light
+#define NV097_SET_LIGHT_LOCAL_ATTENUATION              0x1068u   // + NV097_LIGHT_STRIDE * light
 #define NV097_SET_STIPPLE_CONTROL                      0x147Cu
 #define NV097_SET_STIPPLE_PATTERN                      0x1480u   // [32]
 #define NV097_SET_VERTEX3F                             0x1500u
@@ -459,6 +461,7 @@
 #define NV097_GET_REPORT                               0x17D0u
 #define NV097_GET_REPORT_OFFSET                        23:0
 #define NV097_GET_REPORT_TYPE                          31:24
+#define NV097_SET_EYE_DIRECTION                        0x17E0u
 #define NV097_SET_SHADER_CLIP_PLANE_MODE               0x17F8u
 #define NV097_SET_BEGIN_END                            0x17FCu
 #define NV097_SET_BEGIN_END_OP_END                     0u

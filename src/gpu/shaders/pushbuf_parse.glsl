@@ -1860,6 +1860,26 @@ void kelvin_method(uint method, uint d, uint addr) {
         }
         return;
     }
+    // A light's INFINITE_HALF_VECTOR and LOCAL_ATTENUATION share their
+    // storage: dwords 0 and 1 of either are latched, dword 2 of either
+    // stores the latch and itself as both, the last written (hardware,
+    // abaire's console runs, nxdk_pgraph_tests #464: Specular
+    // HalfVectorAttenuation).  The latch is the half vector's slots 0 and
+    // 1, the shared vector the attenuation's (nv2a_xform.glsl).
+    const uint LIGHT_HALF_DW = (NV097_SET_LIGHT_INFINITE_HALF_VECTOR - NV097_SET_LIGHT) / 4u;
+    const uint LIGHT_ATTEN_DW = (NV097_SET_LIGHT_LOCAL_ATTENUATION - NV097_SET_LIGHT) / 4u;
+    uint lw = (method - NV097_SET_LIGHT) / 4u, lo = lw % (NV097_LIGHT_STRIDE / 4u);
+    uint c = min(lo - LIGHT_HALF_DW, lo - LIGHT_ATTEN_DW);   // the dword of either (unsigned: 3 and up when neither)
+    if (lw < NV097_LIGHT_STRIDE / 4u * NV097_LIGHTS && c < 3u) {
+        uint latch = method_slot(method) - lo + LIGHT_HALF_DW, both = latch - LIGHT_HALF_DW + LIGHT_ATTEN_DW;
+        if (c < 2u) { s_set(latch + c, d); return; }
+        for (uint i = 0u; i < 3u; i++) {
+            uint v = i < 2u ? pg_slot(latch + i) : d;
+            if (pg_slot(both + i) != v) vstate_regs_dirty = true;
+            s_set(both + i, v);
+        }
+        return;
+    }
     // Vertex program / constant upload windows.
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM_END) {
         if (vs_program_write_pos < 136u * 4u) {

@@ -346,10 +346,6 @@ would go to. Nothing here is measured yet; each is a planned test.
 
 ### NV2A rendering → [nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests)
 
-- **Infinite-viewer specular gate.** With certain falloff curves the
-  console gives no specular where Xermu gives the curve value (probe
-  tx_spec, tx_twoside, tx_lights). Test: the same draw over a grid of
-  curve coefficients.
 - **Spot curve precision.** The specular curve's precision is settled
   (ColorPrecision-Threshold, 2026-12-29); the spot curve uses the same
   rule in Xermu but no page checks it on its own.

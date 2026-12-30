@@ -63,7 +63,7 @@ struct Codes {
     // A method the general path takes: object, notifier, flip, semaphore
     // and surface methods, uploads, vertices, draws (but DRAW_ARRAYS),
     // reports, clears, the evaluator (the CPU parser reports it), state that
-    // is also a transform constant row.
+    // is also a transform constant row, a light's half vector and attenuation.
     bool general(uint m) {
         if (m == NV097_DRAW_ARRAYS) return false;
         if (m < 0x0140u || m == NV_SET_CONTEXT_DMA_NOTIFIES || m == NV097_SET_CONTEXT_DMA_COLOR ||   // (0x0140: no method; below it object, notify, flip)
@@ -71,6 +71,9 @@ struct Codes {
         return (m >= NV097_SET_SURFACE_CLIP_HORIZONTAL && m <= NV097_SET_SURFACE_ZETA_OFFSET) ||
                (m >= NV097_SET_WINDOW_CLIP_HORIZONTAL && m < NV097_SET_ALPHA_TEST_ENABLE) ||   // window clip
                m == NV097_SET_POINT_SIZE ||
+               (m >= NV097_SET_LIGHT && m < NV097_LIGHT_N(NV097_SET_LIGHT, NV097_LIGHTS) &&   // a light's shared half
+                ((m - NV097_SET_LIGHT_INFINITE_HALF_VECTOR) % NV097_LIGHT_STRIDE < 12u ||   // vector and attenuation
+                 (m - NV097_SET_LIGHT_LOCAL_ATTENUATION) % NV097_LIGHT_STRIDE < 12u)) ||
                xf_row_dword(m) != 0u ||                                              // transform constant rows
                (m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
                (m >= NV097_SET_VERTEX3F && m < NV097_SET_WEIGHT2F) || named_attribute(m) < MC_ATTRS ||   // named attributes

@@ -130,10 +130,10 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792). An infinite light's direction is used as given, **not normalised** (xemu normalises): Specular ControlFlags_FF's (1, 0, 1) light is √2 brighter on hardware, 65k bad pixels → 227. **Two triplets:** SET_SPECULAR_PARAMS holds six values; the second triplet approximates half the first's power. A half vector the light unit builds per vertex (local lights) is evaluated as (N·H)² / (H·H) with the second triplet, i.e. cos² at half the power, as if H were never normalised; infinite lights use the first triplet on N·(LIGHT_HALF_VECTOR). The factor is **not clamped at 0**: a negative denominator (N·H past the pole, e.g. unnormalised normals) gives a negative factor that takes light off the sum; only N·H ≤ −L and N·L ≤ 0 give 0 (xemu zeroes a negative denominator). Intel: SpecParams_FF_* 13/13 (Specular), Specular_back 12/13 (Pow2_0 keeps ~40 core pixels), Lighting_accumulation 10/10, Lighting_control 32/32 | specular_tests.cpp |
+| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792). An infinite light's direction is used as given, **not normalised** (xemu normalises): Specular ControlFlags_FF's (1, 0, 1) light is √2 brighter on hardware, 65k bad pixels → 227. **Two triplets:** SET_SPECULAR_PARAMS holds six values; the second triplet approximates half the first's power. A half vector the light unit builds per vertex (local lights) is evaluated as (N·H)² / (H·H) with the second triplet, i.e. cos² at half the power, as if H were never normalised; infinite lights use the first triplet on N·H with H = INFINITE_HALF_VECTOR, a negative N·H too; INFINITE_HALF_VECTOR and LOCAL_ATTENUATION share one register (see "Round 7" under "Settled by hardware"). The factor is **not clamped at 0**: a negative denominator (N·H past the pole, e.g. unnormalised normals) gives a negative factor that takes light off the sum; only a numerator ≤ 0 and N·L < 0 give 0 (N·L = 0 is lit; xemu zeroes a negative denominator). Intel: SpecParams_FF_* 13/13 (Specular), Specular_back 12/13 (Pow2_0 keeps ~40 core pixels), Lighting_accumulation 10/10, Lighting_control 32/32 | specular_tests.cpp |
 | Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792). A zero denominator gives an **infinite** factor (xemu: 1), and the light unit's products follow 0 · Inf = 0: FoFixed (0, 0, 0) and AtFixed (0, 0, 0) (attenuation 1/0) saturate exactly the light colour components that are not 0 (78k core pixels → 9k / 16k). A zero denominator saturates inside the inner cone (s ≥ 1) too (FoFixed (0, 0, 0)); otherwise s ≥ 1 gives 1 (the steep D3D falloffs turn their denominator negative just past s = 1). Lighting_spotlight 23/24 (the falloff-ring pages were the pixel centre); AtFixed (0, 0, 0) still lights a wider disc than hardware (see "Settled by hardware") | lighting_spotlight_tests.cpp |
 | Light range | 34ed0f75de | Local lights contribute only for d ≤ `LOCAL_RANGE` | a (2c76792); Lighting_range 3/3 with the pixel centre (the 600–800 pixels were the range boundary half a pixel off) | lighting_range_tests.cpp |
-| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); Lighting_control 32/32: the twelve pages without SEPARATE_SPECULAR (and the NoSpec ones) were the negative specular factor added to the diffuse (see the specular power row) | lighting_control_tests.cpp |
+| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); with LOCALEYE a negative N·H gives 0; without it a local light's half vector is normalize(L + SET_EYE_DIRECTION), the eye direction as given (Round 7); Lighting_control 32/32: the twelve pages without SEPARATE_SPECULAR (and the NoSpec ones) were the negative specular factor added to the diffuse (see the specular power row) | lighting_control_tests.cpp |
 | Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours. The back side takes its sources from `SET_COLOR_MATERIAL` [15:8], from the front vertex colours | a (2c76792): Material_color_source 28/28, Lighting_normals 28/28. Back sources [15:8], and the back light colours, back scene ambient / material and SET_SPECULAR_PARAMS_BACK are versioned per draw (they were read live, the batch's last value): Lighting_Two_Sided 1 → 4/4 (TwoSidedLighting's ~970 pixels were the pixel centre: pixel-identical now). Lighting_accumulation 10/10: Point-2/4/5's off-axis point-light specular was the second specular triplet (see the specular power row) | material_color_source_tests.cpp, lighting_two_sided_tests.cpp |
 | Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
@@ -700,6 +700,49 @@ entries give main fc1dee17 and the change.
   Color_zeta_overlap ZetaIntoColor / ColorIntoZeta_ZB print
   "Nondeterministic". AnisoTaps-1/2/4/8, DXT1_GreenTopEnd,
   QuantizationPoint and PerspectiveOff_W are ok.
+
+### Round 7 (nxdk_pgraph_tests #464, specular, hardware results 2026-12)
+
+abaire's console runs, written up in the Specular `@tc` notes (upstream
+b7f2e3890). HalfVectorAttenuation and Limits have no published goldens yet:
+"Xermu" compares their readouts with the notes, on a disc built at that
+commit (CPU parser, GPU parser and uber shader byte-identical).
+
+- **Half vector and attenuation share a register.** *Hardware*
+  (HalfVectorAttenuation): a light's SET_LIGHT_INFINITE_HALF_VECTOR and
+  SET_LIGHT_LOCAL_ATTENUATION are one register; dwords 0 and 1 of either are
+  latched and the write of dword 2 of either stores all three, so the last
+  completed write is both the half vector and the attenuation. Other lights
+  and the other light registers do not touch it. *Xermu:* the parser
+  (`kelvin_method()`) latches and stores the same way; every readout of the
+  page equals the note (main: the half vector never changed, the point
+  light read its own attenuation).
+- **Specular limits.** *Hardware* (Limits, SpecParams_FF): an infinite light
+  under an infinite viewer gives (x + p0) / (p1 x + p2) on x = N.H, a
+  negative N.H too, params 3-5 unused, not clamped to 1; with LOCALEYE (and
+  for local lights) x = (N.H)^2 on params 3-5, 0 for N.H < 0. N.L = 0 is
+  lit, N.L < 0 not. A local light's half vector without LOCALEYE is
+  normalize(L + SET_EYE_DIRECTION), the eye direction as given (0 for
+  N.H < 0); with LOCALEYE the eye direction has no effect. *Xermu:* all
+  readouts follow these rules (main: N.L = 0 rows black, the LOCALEYE
+  N.H < 0 row lit, the eye direction ignored).
+- **Negative denominator.** The notes give 0 where the numerator or the
+  denominator is negative. The pages show it with one light under
+  SEPARATE_SPECULAR, where a negative factor also reads 0 (the colour
+  clamps). Xermu keeps the negative factor for a positive numerator over a
+  negative denominator: making it 0 turned (CPU parser) 12 Lighting_control pages
+  without SEPARATE_SPECULAR (the darkened diffuse), Specular
+  SpecParams_FF_InvMechAssault and five Specular_back SpecParams_FF pages
+  (the other light's sum) from ok to BAD. A numerator ≤ 0 gives 0.
+- **Golden pages.** Specular, Specular_back and the six Lighting suites,
+  all three legs, against main a90c71da: Specular_back
+  SpecParams_FF_Pow2_0 BAD → ok (37 core pixels → 0); Specular
+  SpecParams_FF_Pow0_1 / Pow1_0 2 → 0; no page from ok to BAD.
+- **Probe Q2** (Emusyne hardware research, raddad772: tx_spec, tx_twoside,
+  tx_lights, the infinite-viewer specular that the console left black):
+  tx_spec 27 → 30 of 30 and tx_twoside 16 → 20 of 20 lines match, tx_lights
+  48 → 50 of 55 (the rest: the 7F/80 rounding and the FFFFFFFF light cases).
+  Which of the rules above it takes was not isolated.
 
 ### Emusyne hardware probe (Emusyne hardware research, raddad772, CC-BY-4.0)
 
