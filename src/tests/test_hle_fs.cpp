@@ -204,6 +204,40 @@ static void test_directory_enumeration(HleFs& fs, const fsys::path& hdd) {
     CHECK(order == "XboxLive.int XGame.int ZZ.int Z_.int ");
     fs.close(h);
 
+    // A new entry takes the slot of one deleted in the same directory (the
+    // lowest such slot), else comes last; a move to another directory frees
+    // its slot and takes a new one there (FATX on the retail kernel).
+    for (const char* n : { "Y:\\m.t", "Y:\\Z.t", "Y:\\a.t", "Y:\\B.t" }) {
+        CHECK(fs.create(n, 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+        fs.close(h);
+    }
+    CHECK(fs.remove_path("Y:\\Z.t", 0) == SUCCESS);
+    CHECK(fs.remove_path("Y:\\m.t", 0) == SUCCESS);
+    for (const char* n : { "Y:\\c.t", "Y:\\y.t", "Y:\\d.t" }) {
+        CHECK(fs.create(n, 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+        fs.close(h);
+    }
+    auto list_t = [&](const char* dir) {
+        std::string s;
+        CHECK(fs.create(dir, 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+        d = fs.get(h);
+        for (bool first = true; d && fs.next_dir_entry(*d, "*.t", first, name, st); first = false) s += name + " ";
+        fs.close(h);
+        return s;
+    };
+    CHECK(list_t("Y:\\") == "c.t y.t a.t B.t d.t ");
+    CHECK(fs.create("Y:\\sub", 0, GENERIC_WRITE, CREATE, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+    fs.close(h);
+    CHECK(fs.create("Y:\\sub\\e.t", 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+    fs.close(h);
+    CHECK(fs.create("Y:\\a.t", 0, GENERIC_READ | GENERIC_WRITE, OPEN, 0, h).status == SUCCESS);
+    CHECK(fs.rename(*fs.get(h), "Y:\\sub\\a.t", 0, false) == SUCCESS);
+    fs.close(h);
+    CHECK(list_t("Y:\\sub") == "e.t a.t ");
+    CHECK(fs.create("Y:\\f.t", 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+    fs.close(h);
+    CHECK(list_t("Y:\\") == "c.t y.t f.t B.t d.t ");
+
     CHECK(HleFs::wildcard_match("*.*", "anything"));
     CHECK(HleFs::wildcard_match("cache0??.map", "CACHE012.MAP"));
     CHECK(!HleFs::wildcard_match("cache0??.map", "cache0123.map"));

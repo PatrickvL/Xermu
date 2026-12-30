@@ -630,7 +630,7 @@ public:
             h.img = img;
         } else if ((exists && is_dir) || (!exists && want_dir)) {
             if (!exists && !std::filesystem::create_directory(r.host, ec)) return { ACCESS_DENIED, 0 };
-            if (!exists) { stamp(r.host); created_order_[r.host] = ++created_count_; }
+            if (!exists) { stamp(r.host); created_order_[r.host] = new_slot(r.host); }
             h.dir = true;
         } else {
             const char* mode = (info == OPENED) ? (h.writable ? "r+b" : "rb") : "w+b";
@@ -641,7 +641,7 @@ public:
             }
             if (!h.fp) return { ACCESS_DENIED, 0 };
             if (info != OPENED) { h.writable = true; stamp(r.host); }
-            if (!exists) created_order_[r.host] = ++created_count_;
+            if (!exists) created_order_[r.host] = new_slot(r.host);
         }
         h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
         share_add(h.share_key, h.share_held, h.share_allows, +1);
@@ -841,7 +841,13 @@ public:
         if (was_open) { fclose(h.fp); h.fp = nullptr; }
         std::filesystem::rename(h.host, r.host, ec);
         const bool ok = !ec;
-        if (ok) { move_guest_times(h.host, r.host); h.host = r.host; }
+        if (ok) {
+            // Into another directory: a new slot there, the old one freed.
+            const bool moved = parent_of(h.host) != parent_of(r.host) && created_order_.count(h.host);
+            move_guest_times(h.host, r.host);
+            if (moved) { free_slot(h.host, created_order_[r.host]); created_order_[r.host] = new_slot(r.host); }
+            h.host = r.host;
+        }
         if (was_open) {
             h.fp = fopen(h.host.c_str(), h.writable ? "r+b" : "rb");
             if (!h.fp) return fs_status::ACCESS_DENIED;
@@ -896,12 +902,32 @@ public:
     std::unordered_map<std::string, uint64_t> guest_times_;
     // A file or directory went (`to` empty) or moved: so do the guest times
     // of it and of everything under it.
-    // Entries created in this session, in creation order: a FATX directory
-    // lists its entries in slot order, so a new entry comes after the older ones.
+    // The directory slots of the entries created in this session: a FATX
+    // directory lists its entries in slot order, so a new entry comes after
+    // the older ones, or takes the slot of one deleted in the same directory
+    // (the lowest such slot; both seen on the retail kernel).
     std::unordered_map<std::string, uint64_t> created_order_;
+    std::unordered_map<std::string, std::vector<uint64_t>> free_slots_;   // by directory
     uint64_t created_count_ = 0;
+    static std::string parent_of(const std::string& host) { return host.substr(0, host.find_last_of("/\\")); }
+    void free_slot(const std::string& host, uint64_t slot) { free_slots_[parent_of(host)].push_back(slot); }
+    uint64_t new_slot(const std::string& host) {
+        auto it = free_slots_.find(parent_of(host));
+        if (it == free_slots_.end() || it->second.empty()) return ++created_count_;
+        auto low = std::min_element(it->second.begin(), it->second.end());
+        const uint64_t slot = *low;
+        it->second.erase(low);
+        return slot;
+    }
     void move_guest_times(const std::string& from, const std::string& to) {
         move_keys(guest_times_, from, to);
+        if (to.empty()) {
+            if (auto it = created_order_.find(from); it != created_order_.end()) free_slot(from, it->second);
+            for (auto it = free_slots_.begin(); it != free_slots_.end(); )   // a removed directory's own
+                it = it->first.compare(0, from.size(), from) == 0 &&
+                     (it->first.size() == from.size() || it->first[from.size()] == '/' || it->first[from.size()] == '\\')
+                     ? free_slots_.erase(it) : std::next(it);
+        }
         move_keys(created_order_, from, to);
     }
     static void move_keys(std::unordered_map<std::string, uint64_t>& map, const std::string& from, const std::string& to) {
@@ -990,7 +1016,7 @@ public:
             // finds its copies in this order.  Unreal Championship builds its
             // game-type list from Z:\System\*.int in this order, and its linear
             // level streams were recorded with it.
-            // Entries this session created follow, in creation order (FATX slot order).
+            // Entries this session created follow, in slot order (FATX).
             auto created = [&](const std::string& n) {
                 auto it = created_order_.find(h.host + "/" + n);
                 return it == created_order_.end() ? 0 : it->second;
