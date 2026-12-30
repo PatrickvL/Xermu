@@ -1079,6 +1079,25 @@ struct XbeHeap {
         for (const auto& e : w) fs.push_back(e.second);
         return fs;
     }
+    // Whether the retrying wait of thread `fs` may be satisfied now by the
+    // objects it waits on: one of them signaled, or for a wait for all of
+    // them, every one (a mutant the thread owns already is not seen here:
+    // that wait retries as a blocked thread does).  A wait for all with one
+    // object signaled kept a thread of higher priority ready, retrying and
+    // failing, and the threads below it never ran: Cold War's copy thread
+    // waits for its read and write events while its I/O thread, one
+    // priority lower, had the read's completion APC queued.
+    bool wait_objects_signaled(const uint8_t* ram, uint32_t ram_size, uint32_t fs) const {
+        const auto on = waiting_on.find(fs);
+        if (on == waiting_on.end() || on->second.empty()) return false;
+        const bool all = waiting_all.count(fs) != 0;
+        for (const uint32_t key : on->second) {
+            int32_t state = 0;
+            if (key + 8 <= ram_size) memcpy(&state, ram + key + 4, 4);
+            if ((state > 0) != all) return !all;
+        }
+        return all;
+    }
     // An object was signaled (its SignalState raised): as NT's KiWaitTest,
     // the threads waiting on it for any of their objects are satisfied now,
     // oldest wait first, while the object stays signaled: all of them for a

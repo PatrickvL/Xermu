@@ -528,6 +528,29 @@ static void test_signal_satisfies_waiters(Kernel& k) {
     CHECK(k.rd32(block + 4) == 0 && k.heap.pulsed.count(A));
     CHECK(sync_wait() && k.exec.ctx.gp[GP_EAX] == 0x1234u);
     CHECK(!k.heap.waiting_on.count(A) && !k.heap.pulsed.count(A) && !k.heap.wait_order.count(A));
+
+    // A retrying wait may be satisfied (the scheduler's readiness) when one
+    // of its objects is signaled, a wait for all of them when every one is.
+    const uint32_t handles = SCRATCH + 0xC0;
+    for (int i = 0; i < 2; ++i) {
+        CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == X_STATUS_SUCCESS);
+        k.wr32(handles + 4 * i, k.rd32(out));
+    }
+    auto wait_two = [&](uint32_t fs, uint32_t wait_type) {
+        k.exec.ctx.fs_base = fs;
+        k.exec.ctx.eip = 0x80011100u;
+        k.call(ORD_NtWaitForMultipleObjectsEx, {2, handles, wait_type, 1, 0, 0});
+        k.exec.ctx.fs_base = FS_BASE;
+        return k.exec.ctx.eip != 0x80011100u - 7;
+    };
+    CHECK(!wait_two(A, 0 /*WaitAll*/) && !wait_two(B, 1 /*WaitAny*/));
+    CHECK(!k.heap.wait_objects_signaled(k.ram.data(), RAM_SIZE, A) && !k.heap.wait_objects_signaled(k.ram.data(), RAM_SIZE, B));
+    CHECK(k.call(ORD_NtSetEvent, {k.rd32(handles + 4), prev}) == X_STATUS_SUCCESS);
+    CHECK(!k.heap.wait_objects_signaled(k.ram.data(), RAM_SIZE, A) && k.heap.wait_objects_signaled(k.ram.data(), RAM_SIZE, B));
+    CHECK(k.call(ORD_NtSetEvent, {k.rd32(handles), prev}) == X_STATUS_SUCCESS);
+    CHECK(k.heap.wait_objects_signaled(k.ram.data(), RAM_SIZE, A));
+    CHECK(wait_two(A, 0) && wait_two(B, 1));
+    for (int i = 0; i < 2; ++i) CHECK(k.call(ORD_NtClose, {k.rd32(handles + 4 * i)}) == X_STATUS_SUCCESS);
 }
 
 // A relative timeout longer than KeTickCount can count to (INFINITE ms, as

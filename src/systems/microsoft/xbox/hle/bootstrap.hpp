@@ -1375,17 +1375,9 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
         if (pa + 4 <= sys.exec->ram_size) memcpy(&now, sys.exec->phys + pa, 4);
         if ((int32_t)(now - dl->second) >= 0) return true;
     }
-    // An object it waits on is signaled (a wait for all of them may still
-    // fail: it then retries and is blocked again).
-    const auto on = heap.waiting_on.find(t.fs_base);
-    if (on != heap.waiting_on.end() && !on->second.empty()) {
-        for (const uint32_t pa : on->second) {
-            int32_t sig = 0;
-            if (pa + 8 <= sys.exec->ram_size) memcpy(&sig, sys.exec->phys + pa + 4, 4);
-            if (sig > 0) return true;
-        }
-        return false;
-    }
+    // The objects it waits on are signaled (XbeHeap::wait_objects_signaled).
+    if (const auto on = heap.waiting_on.find(t.fs_base); on != heap.waiting_on.end() && !on->second.empty())
+        return heap.wait_objects_signaled(sys.exec->phys, sys.exec->ram_size, t.fs_base);
     // A wait whose objects are not known here (I/O): ready when anything
     // was signaled since it failed, unless it only sleeps.
     return dl == heap.wait_deadline.end() && t.blocked_gen != sys.signal_gen;
