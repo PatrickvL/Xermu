@@ -482,8 +482,24 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             fault_addr = base + pa;   // SMC / write watch / GPU write guard: as through the PA window
             vwin_store = true;
             break;
+        case Executor::VwinFault::failed: {
+            // A RAM page the window could not map or open for writing (the
+            // host's mapping limits): the instruction takes the TLB path in
+            // line (its trace is built anew) and runs again from there, so
+            // its access reaches RAM with the TLB path's page crossing, SMC
+            // and RAM watches.  Not emulated: the MMIO map has no RAM.
+            const uint32_t geip = t->guest_eip_at(jit_rip);
+            if (geip != ~0u) {
+                count(CpuStats::FAULT_OTHER);
+                exec->vwin_resolve_in_line(t, geip);
+                exec->ctx.next_eip = geip;
+                regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
+                return Result::resume;
+            }
+            vwin_pa = pa;
+            break;
+        }
         case Executor::VwinFault::not_ram:
-        case Executor::VwinFault::failed:
             vwin_pa = pa;
             break;
         }

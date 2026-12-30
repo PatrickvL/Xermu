@@ -1238,16 +1238,22 @@ void Executor::vwin_protect_run(uint32_t first, uint32_t count, bool writable) {
     if (!vwin_on()) return;
     // The aliases that change, gathered while their VPNs are adjacent and
     // change the same way; each run: one call, then its entries.  (A VPN
-    // maps one RAM page: it is met at most once here.)
+    // maps one RAM page: it is met at most once here.)  A run the host
+    // cannot change is unmapped instead (after the walk, which reads the
+    // alias lists): its entries would say an access the window does not
+    // give, or give one they do not say (a store missing SMC); unmapped,
+    // its next access faults it in afresh (vwin_fault_in).
     uint32_t run_vpn = 0, run_len = 0;
     bool run_rw = false;
+    std::vector<uint32_t> unmap;
     auto flush = [&] {
         if (!run_len) return;
-        platform::window_protect(vwin_, uint64_t(run_vpn) << 12, size_t(run_len) * GUEST_PAGE_SIZE,
-                                 run_rw ? platform::WindowProt::read_write : platform::WindowProt::read);
+        const bool ok = platform::window_protect(vwin_, uint64_t(run_vpn) << 12, size_t(run_len) * GUEST_PAGE_SIZE,
+                                                 run_rw ? platform::WindowProt::read_write : platform::WindowProt::read);
         mprotect_calls.fetch_add(1, std::memory_order_relaxed);
         mprotect_pages.fetch_add(run_len, std::memory_order_relaxed);
         for (uint32_t v = run_vpn; v < run_vpn + run_len; ++v) {
+            if (!ok) { unmap.push_back(v); continue; }
             uint32_t& e = vwin_page_[v];
             e = run_rw ? (e | VW_RW) : (e & ~uint32_t(VW_RW));
         }
@@ -1265,4 +1271,5 @@ void Executor::vwin_protect_run(uint32_t first, uint32_t count, bool writable) {
             run_rw  = rw;
         }
     flush();
+    for (const uint32_t v : unmap) vwin_unmap_locked(v);
 }
