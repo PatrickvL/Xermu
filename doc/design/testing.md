@@ -10,7 +10,7 @@ messages (`git log`, their "Tested:" sections).
 
 | Suite | Reference | Score | % | Measured |
 |---|---|---|--:|---|
-| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,158 of 4,198 pages, CPU parser | 99.05 % | 2026-12-29, afbb60f1 |
+| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,158 of 4,198 pages, CPU parser, GPU parser and uber legs | 99.05 % | 2026-12-30, a90c71da |
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
@@ -31,8 +31,12 @@ were captured on a console. Covers the 3D engine: combiners, texture
 formats and filtering, vertex programs, fixed-function T&L, fog,
 rasterisation, depth/stencil, blending, surfaces.
 
-- **Round-6 disc, 131 suites, 2026-12-29, afbb60f1, CPU parser leg:**
-  4,158 of 4,198 pages match up to raster-edge pixels (99.05 %). Of the
+- **Round-6 disc, 131 suites, 2026-12-30, a90c71da, all 3 legs:**
+  4,158 of 4,198 pages match up to raster-edge pixels (99.05 %) on the
+  CPU parser, GPU parser and uber legs alike; the three legs give
+  identical images on all 4,198 pages. The same 40 pages as on afbb60f1
+  fail (causes in the next bullet); no page changed state.
+- 2026-12-29, afbb60f1, CPU parser leg: 4,158 of 4,198 (99.05 %). Of the
   four more than on 82a44dd1, one (Color_Zeta_Disable MaskOff_ZB, a test
   with only a depth golden) was not run before. The 40 others: rasteriser
   attribute and w interpolation (W_buffering 14, W_param 5, Alpha_func 2:
@@ -47,8 +51,8 @@ rasterisation, depth/stencil, blending, surfaces.
   drawn, cause not found), 3D_primitive LineLoop-inlinearrays-ls (line
   ends), Specular_back SpecParams_FF_Pow2_0 (two triangles).
 - **2026-12-29, hardware rules from abaire's console runs (c6750896,
-  2f5a9a6f, b4578197 on 36adcb1a), 26 affected suites, all 3 legs; no
-  full-disc re-run, so the summary figure above is still afbb60f1's:**
+  2f5a9a6f, b4578197 on 36adcb1a), 26 affected suites, all 3 legs
+  (full disc re-run on a90c71da: first bullet):**
   ZPassLineWidth (#463) 144 of 144 lines (main 128); the 8 Point_size
   PointSmoothOff pages pixel-exact; Lighting_accumulation
   ColorPrecision-Threshold 65 of 65 cells (main 12). Differing pixels
@@ -70,8 +74,8 @@ rasterisation, depth/stencil, blending, surfaces.
   suites, 3,833 of 3,953 (96.96 %), 86 suites fully; 2026-12-11 (commit not
   recorded), 3,797
   (96.05 %), 79 suites fully.
-- Uber-shader leg: run on targeted suites per change; no full-disc figure
-  recorded.
+- Uber-shader leg: first full-disc figure on a90c71da (first bullet);
+  before that run on targeted suites per change only.
 
 How to run: `xermu_capture` headless with the `Raw` presentation preset, one
 run per disc page, compared with the goldens; the sweep harness, test XBEs
