@@ -89,8 +89,10 @@ bool read_spec_file(const std::string& path, std::vector<uint32_t>& out) {
     FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     SpecFileHeader h = {};
+    std::error_code ec;   // (the file's size first: nothing allocated from a bad header)
     bool ok = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == SPEC_FILE_MAGIC && h.words > 5 &&
-              h.words < (64u << 20);   // (a variant: ~250k words)
+              h.words < (64u << 20) &&   // (a variant: ~250k words)
+              std::filesystem::file_size(path, ec) == sizeof h + uintmax_t(h.words) * 4u && !ec;
     if (ok) {
         out.resize(h.words);
         ok = std::fread(out.data(), 4, out.size(), f) == out.size() && std::fgetc(f) == EOF &&
@@ -1887,6 +1889,8 @@ void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
             } else if (h.vendor != props.vendorID || h.device != props.deviceID || h.driver != props.driverVersion ||
                        std::memcmp(h.uuid, props.pipelineCacheUUID, VK_UUID_SIZE)) {
                 status = "started empty (written by another driver version)";
+            } else if (std::error_code ec; std::filesystem::file_size(pipe_cache_path, ec) != sizeof h + uintmax_t(h.size) || ec) {
+                status = "started empty (file size unlike its header's)";   // (nothing allocated from a bad size)
             } else {
                 data.resize(h.size);
                 VkPipelineCacheHeaderVersionOne vh = {};
