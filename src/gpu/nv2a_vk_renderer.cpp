@@ -3973,9 +3973,11 @@ void Nv2aVkRenderer::write_back_dirty() {
 
 namespace glsl {
 struct Cost {   // (nv2a_cost.glsl as C++)
+#pragma push_macro("CONST")
+#undef CONST
 #define CONST static constexpr
 #include "gpu/shaders/nv2a_cost.glsl"
-#undef CONST
+#pragma pop_macro("CONST")
 };
 } // namespace glsl
 
