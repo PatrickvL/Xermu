@@ -372,6 +372,26 @@ static void test_query_information(Kernel& k) {
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == INVALID_PARAMETER);
     CHECK(k.rd32(iosb) == 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
+
+    // FileBasicInformation sets the last write time the guest reads back;
+    // a time of 0 leaves it as it is.
+    const uint32_t foa = object_attributes(k, "\\Device\\Harddisk0\\Partition1\\times.bin");
+    CHECK(k.call(ORD_NtCreateFile, {out, 0xC0000000u, foa, iosb, 0, 0, 0, 5 /*FILE_OVERWRITE_IF*/, 0x40}) == X_STATUS_SUCCESS);
+    const uint32_t f = k.rd32(out);
+    auto set_write_time = [&](uint32_t lo, uint32_t hi) {
+        for (uint32_t o = 0; o < 40; o += 4) k.wr32(info + o, 0);
+        k.wr32(info + 16, lo);
+        k.wr32(info + 20, hi);
+        return k.call(ORD_NtSetInformationFile, {f, iosb, info, 40, 4});
+    };
+    auto write_time = [&] {
+        CHECK(k.call(ORD_NtQueryInformationFile, {f, iosb, info, 56, 34 /*FileNetworkOpenInformation*/}) == X_STATUS_SUCCESS);
+        return (uint64_t)k.rd32(info + 20) << 32 | k.rd32(info + 16);
+    };
+    CHECK(set_write_time(0x77FA4000u, 0x01C16D68u) == X_STATUS_SUCCESS && k.pops == 5);
+    CHECK(write_time() == 0x01C16D6877FA4000ull);
+    CHECK(set_write_time(0, 0) == X_STATUS_SUCCESS && write_time() == 0x01C16D6877FA4000ull);
+    CHECK(k.call(ORD_NtClose, {f}) == X_STATUS_SUCCESS);
 }
 
 static void test_query_directory(Kernel& k) {

@@ -2807,7 +2807,17 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t status = SUCCESS;
         if (!h) status = INVALID_HANDLE;
         else switch (cls) {
-        case 4:  break;                                                  // FileBasicInformation: times/attributes
+        case 4: {                                                        // FileBasicInformation
+            // The last write time, unless 0 (left as it is), as the guest
+            // reads it back (one time per file here; FATX keeps it in 2 s
+            // steps, not modeled).  Fable stamps each file it unpacks to
+            // the utility drive with its source's time and unpacks again a
+            // file whose time differs: over its own open handle, which
+            // failed with a sharing violation.  Attributes: not kept.
+            const uint64_t t = (uint64_t)mem.rd32(info + 20) << 32 | mem.rd32(info + 16);
+            if (t && !h->volume && !fs.device_read_only(h->device)) fs.set_time(h->host, t);
+            break;
+        }
         case 10: {                                                       // FileRenameInformation
             bool replace = mem.rd8(info) != 0;
             std::string to = mem.object_string(info + 8);

@@ -944,9 +944,14 @@ public:
         for (auto& [k, t] : moved) map[k] = t;
     }
     void stamp(const std::string& host) {
-        if (!guest_now || host.empty()) return;
-        guest_times_[host] = guest_now();
-        const int64_t unix_100ns = (int64_t)guest_times_[host] - FILETIME_UNIX_EPOCH;
+        if (guest_now) set_time(host, guest_now());
+    }
+    // The file's time (FILETIME) for the guest, and the host's for later
+    // sessions: a write's stamp, or NtSetInformationFile's FileBasicInformation.
+    void set_time(const std::string& host, uint64_t filetime) {
+        if (host.empty()) return;
+        guest_times_[host] = filetime;
+        const int64_t unix_100ns = (int64_t)filetime - FILETIME_UNIX_EPOCH;
         const auto ft = std::filesystem::file_time_type(std::chrono::duration_cast<std::filesystem::file_time_type::duration>(
             std::chrono::nanoseconds((unix_100ns + file_clock_offset_100ns()) * 100)));
         std::error_code ec;
