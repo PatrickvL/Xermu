@@ -997,6 +997,13 @@ struct Nv2aVkRenderer {
     std::shared_mutex pipe_cache_rw;
     std::atomic<uint32_t> pipe_cache_new{0};       // pipelines built through it this run
     std::atomic<bool> pipe_cache_save_due{false};  // (a save put off: a build was running)
+    // A save put off too long (pipe_cache_save_overdue): the variant workers'
+    // builds pass this gate first, so that one holding it while it waits for
+    // the exclusive lock holds off their new builds (they ran back to back
+    // while variants were queued, and every periodic save was put off).
+    std::mutex pipe_cache_turnstile;
+    std::atomic<int64_t> pipe_cache_saved_at{0};   // steady_clock ticks: the open or the last save
+    void pipe_cache_save_overdue();          // variant workers, after a build: a save put off too long
     size_t pipe_cache_loaded = 0, pipe_cache_saved = 0;   // (bytes: at open, at the last save)
     uint32_t pipe_cache_saves = 0;                 // (pipe_cache_saved / _saves: under pipe_cache_rw)
     void pipe_cache_open(const VkPhysicalDeviceProperties& props);

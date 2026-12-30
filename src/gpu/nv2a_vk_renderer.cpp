@@ -172,6 +172,11 @@ bool write_cache_file(const std::string& dir, const std::string& path, const voi
     return true;
 }
 
+// A variant worker: its builds pass Nv2aVkRenderer::pipe_cache_turnstile
+// (the render thread's do not, so that it never waits for a save's turn).
+thread_local bool tl_pipe_cache_turnstile = false;
+int64_t steady_ticks() { return std::chrono::steady_clock::now().time_since_epoch().count(); }
+
 // The draw fragment shader's variants pre-specialised (fs_pre_specialize:
 // drivers that do not fold specialisation constants themselves): the
 // constants written into the module (SPIRV-Tools: set the defaults, freeze
@@ -1836,6 +1841,7 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     if (caps.pipeline_stats) gp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
     {
+        if (tl_pipe_cache_turnstile) std::lock_guard<std::mutex> gate(pipe_cache_turnstile);   // (an overdue save first)
         std::shared_lock<std::shared_mutex> lk(pipe_cache_rw);   // (not during a save)
         vk_check(vkCreateGraphicsPipelines(device, pipe_cache, 1, &gp, nullptr, &p),
                  "graphics pipeline");
@@ -1857,7 +1863,8 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
 // are given); else the cache starts empty and the next save replaces the
 // file.  Saved whole (a temporary file renamed over it) every
 // PIPE_CACHE_SAVE_EVERY new pipelines, so that a crash keeps most of a
-// session's, and at shutdown.  The
+// session's (put off while a build runs; put off PIPE_CACHE_SAVE_OVERDUE, a
+// variant worker waits for its turn), and at shutdown.  The
 // folder is trimmed like spirv-spec's (XERMU_VK_PIPELINE_CACHE_MB, default
 // 1024).  Without it, every run compiled every pipeline again: Intel's Windows
 // driver took ~7 s per draw fragment variant on an Iris Xe.
@@ -1870,6 +1877,8 @@ struct PipeCacheFileHeader {
 };
 constexpr char PIPE_CACHE_MAGIC[8] = { 'X', 'e', 'r', 'm', 'u', 'P', 'C', '2' };   // (PC1: no hash)
 constexpr uint32_t PIPE_CACHE_SAVE_EVERY = 8;
+// A save put off this long (builds running back to back) waits for the lock.
+constexpr auto PIPE_CACHE_SAVE_OVERDUE = std::chrono::seconds(30);
 }
 
 void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
@@ -1939,6 +1948,7 @@ void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
                                          std::filesystem::file_time_type::clock::now(), ec);
     }
     pipe_cache_loaded = pipe_cache_saved = data.size();
+    pipe_cache_saved_at.store(steady_ticks(), std::memory_order_relaxed);
     xlog::print(xlog::Level::info, "[nv2a_vk] pipeline cache: %s, %.1f MB%s%s\n", status, data.size() / 1048576.0,
                 pipe_cache_path.empty() ? "" : " - ", pipe_cache_path.c_str());
 }
@@ -1948,6 +1958,15 @@ void Nv2aVkRenderer::pipe_cache_built() {
     if ((pipe_cache_new.fetch_add(1, std::memory_order_relaxed) + 1) % PIPE_CACHE_SAVE_EVERY == 0 ||
         pipe_cache_save_due.load(std::memory_order_relaxed))
         pipe_cache_save(false);
+}
+
+void Nv2aVkRenderer::pipe_cache_save_overdue() {
+    if (!pipe_cache_save_due.load(std::memory_order_relaxed) ||
+        steady_ticks() - pipe_cache_saved_at.load(std::memory_order_relaxed) <
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(PIPE_CACHE_SAVE_OVERDUE).count())
+        return;
+    std::lock_guard<std::mutex> gate(pipe_cache_turnstile);   // (the workers' new builds wait)
+    if (pipe_cache_save_due.load(std::memory_order_relaxed)) pipe_cache_save(true);   // (not saved meanwhile)
 }
 
 void Nv2aVkRenderer::pipe_cache_save(bool wait) {
@@ -1960,6 +1979,7 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait) {
         return;
     }
     pipe_cache_save_due.store(false, std::memory_order_relaxed);
+    pipe_cache_saved_at.store(steady_ticks(), std::memory_order_relaxed);
     std::vector<uint8_t> data;
     VkResult r = VK_INCOMPLETE;
     for (int tries = 0; r == VK_INCOMPLETE && tries < 4; ++tries) {   // (it may grow in between)
@@ -2023,6 +2043,7 @@ void Nv2aVkRenderer::fs_start() {
     // pending, 41k with the latest key first.
     fs_stats.workers = fs_workers_wanted();
     for (uint32_t n = fs_stats.workers; n--;) fs_workers.emplace_back([this] {
+        tl_pipe_cache_turnstile = true;
         for (;;) {
             FsJob job;
             {
@@ -2062,6 +2083,7 @@ void Nv2aVkRenderer::fs_start() {
                     fs_stats.busy_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - fs_busy_since).count();
             }
             job.state->store(ok ? 1 : 2, std::memory_order_release);
+            pipe_cache_save_overdue();   // (after the pipeline is handed over)
             if (job.vxf) {
 #ifdef __GLIBC__
                 malloc_trim(0);   // (a program build's freed compiler memory: back to the host)
@@ -2304,6 +2326,7 @@ VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t 
     if (caps.pipeline_stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
     {
+        if (tl_pipe_cache_turnstile) std::lock_guard<std::mutex> gate(pipe_cache_turnstile);   // (an overdue save first)
         std::shared_lock<std::shared_mutex> lk(pipe_cache_rw);   // (not during a save)
         vk_check(vkCreateComputePipelines(device, pipe_cache, 1, &ci, nullptr, &p),
                  "compute pipeline");
