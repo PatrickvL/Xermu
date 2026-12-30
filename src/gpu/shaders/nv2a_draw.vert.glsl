@@ -803,7 +803,7 @@ void main() {
     // AntiAliasedSurface and Smoothed_line_coverage AA2x1 / AA2x2 move away
     // from hardware with the shift).
     vec2 ss = tri ? (aa - 1.0) * 0.5 * float(max(scale, 1u)) : vec2(0.0);
-    vec3 ndc = vec3((screen.x * sc.x + ss.x) * (2.0 / float(rt_width)) - 1.0,
+    precise vec3 ndc = vec3((screen.x * sc.x + ss.x) * (2.0 / float(rt_width)) - 1.0,
                     (screen.y * sc.y + ss.y) * (2.0 / float(rt_height)) - 1.0,
                     zn);
     // CONTROL0 TEXTURE_PERSPECTIVE_ENABLE [20] off: every attribute, the
