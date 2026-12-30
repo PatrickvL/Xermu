@@ -76,12 +76,13 @@ struct SpecFileHeader {
     uint64_t hash;
 };
 constexpr uint32_t SPEC_FILE_MAGIC = 0x31565053u;   // "SPV1"
-uint64_t spec_words_hash(const uint32_t* w, size_t n) {
+uint64_t fnv1a64(const void* data, size_t bytes) {
     uint64_t h = 1469598103934665603ull;
-    const auto* p = reinterpret_cast<const uint8_t*>(w);
-    for (size_t i = 0; i < n * 4; ++i) { h ^= p[i]; h *= 1099511628211ull; }
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < bytes; ++i) { h ^= p[i]; h *= 1099511628211ull; }
     return h;
 }
+uint64_t spec_words_hash(const uint32_t* w, size_t n) { return fnv1a64(w, n * 4); }
 SpecFileHeader spec_file_header(const std::vector<uint32_t>& w) {
     return { SPEC_FILE_MAGIC, uint32_t(w.size()), spec_words_hash(w.data(), w.size()) };
 }
@@ -1850,11 +1851,13 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
 // Every pipeline the renderer builds goes through one VkPipelineCache, kept in
 // Xermu's cache directory (XERMU_VK_PIPELINE_CACHE overrides it, "0": not kept),
 // one file per device, <vendor>-<device>.bin: a header of ours (vendorID,
-// deviceID, driverVersion, pipelineCacheUUID, data size), then the driver's
-// data.  Loaded only when ours and the driver's own header match the device;
-// else the cache starts empty and the next save replaces the file.  Saved
-// whole (a temporary file renamed over it) every PIPE_CACHE_SAVE_EVERY new
-// pipelines, so that a crash keeps most of a session's, and at shutdown.  The
+// deviceID, driverVersion, pipelineCacheUUID, data size, FNV-1a of the data),
+// then the driver's data.  Loaded only when ours and the driver's own header
+// match the device and the data its hash (drivers do not all check what they
+// are given); else the cache starts empty and the next save replaces the
+// file.  Saved whole (a temporary file renamed over it) every
+// PIPE_CACHE_SAVE_EVERY new pipelines, so that a crash keeps most of a
+// session's, and at shutdown.  The
 // folder is trimmed like spirv-spec's (XERMU_VK_PIPELINE_CACHE_MB, default
 // 1024).  Without it, every run compiled every pipeline again: Intel's Windows
 // driver took ~7 s per draw fragment variant on an Iris Xe.
@@ -1863,8 +1866,9 @@ struct PipeCacheFileHeader {
     char magic[8];
     uint32_t vendor, device, driver, size;
     uint8_t uuid[VK_UUID_SIZE];
+    uint64_t hash;   // fnv1a64 of the data
 };
-constexpr char PIPE_CACHE_MAGIC[8] = { 'X', 'e', 'r', 'm', 'u', 'P', 'C', '1' };
+constexpr char PIPE_CACHE_MAGIC[8] = { 'X', 'e', 'r', 'm', 'u', 'P', 'C', '2' };   // (PC1: no hash)
 constexpr uint32_t PIPE_CACHE_SAVE_EVERY = 8;
 }
 
@@ -1899,6 +1903,8 @@ void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
                 VkPipelineCacheHeaderVersionOne vh = {};
                 if (h.size < sizeof vh || std::fread(data.data(), 1, h.size, f) != h.size) {
                     status = "started empty (file cut short)";
+                } else if (fnv1a64(data.data(), data.size()) != h.hash) {
+                    status = "started empty (the data does not match its hash)";
                 } else {
                     std::memcpy(&vh, data.data(), sizeof vh);
                     status = vh.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE && vh.vendorID == props.vendorID &&
@@ -1973,6 +1979,7 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait) {
     h.driver = pipe_cache_ids[2];
     h.size = uint32_t(data.size());
     std::memcpy(h.uuid, pipe_cache_uuid, VK_UUID_SIZE);
+    h.hash = fnv1a64(data.data(), data.size());
     if (write_cache_file(pipe_cache_dir, pipe_cache_path, &h, sizeof h, data.data(), data.size())) {
         pipe_cache_saved = data.size();
         ++pipe_cache_saves;
