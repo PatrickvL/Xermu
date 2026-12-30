@@ -19,9 +19,11 @@
 #include <cstdlib>
 #include <deque>
 #include <iterator>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "cpu/log.hpp"
 
@@ -818,9 +820,43 @@ struct Nv2aLagModelT {
     }
     // The textures the kicks of jobs not yet consumed noted (CPU thread;
     // with copies on, cow_on()).
-    struct TexRead { uint64_t job; Nv2aKickReads::Tex t; };
-    std::deque<TexRead> tex_reads;
+    // (lo, size, pal_lo: Nv2aTexCache::texture_source's, kept for
+    // `ram`, the RAM size they were taken for; 0: not yet.)
+    struct TexRead { uint64_t job; Nv2aKickReads::Tex t; uint32_t ram = 0, lo = 0, size = 0, pal_lo = 0; };
+    std::list<TexRead> tex_reads;   // (in job order)
     uint64_t tex_since = 0;   // the first job they hold (0: none yet)
+    // Each texture once, at its latest read (copy_on_write treats every
+    // read of a texture alike, and the latest is consumed last): an earlier
+    // read of it is dropped.
+    struct TexHash {
+        size_t operator()(const Nv2aKickReads::Tex& t) const {
+            uint64_t h = 0x9E3779B97F4A7C15ull;
+            for (uint32_t v : { t.fmt, t.off, t.ctl1, t.pal, t.rect }) h = (h ^ v) * 0xBF58476D1CE4E5B9ull;
+            return size_t(h ^ (h >> 31));
+        }
+    };
+    struct TexEq {
+        bool operator()(const Nv2aKickReads::Tex& a, const Nv2aKickReads::Tex& b) const {
+            return a.fmt == b.fmt && a.off == b.off && a.ctl1 == b.ctl1 && a.pal == b.pal && a.rect == b.rect;
+        }
+    };
+    std::unordered_map<Nv2aKickReads::Tex, typename std::list<TexRead>::iterator, TexHash, TexEq> tex_read_at;
+    void note_tex_read(uint64_t job, const Nv2aKickReads::Tex& t) {
+        tex_reads.push_back({job, t});
+        auto [it, fresh] = tex_read_at.try_emplace(t, std::prev(tex_reads.end()));
+        if (!fresh) {
+            tex_reads.erase(it->second);
+            it->second = std::prev(tex_reads.end());
+        }
+    }
+    // The reads of consumed jobs dropped (from the front: job order).
+    void drop_consumed_tex_reads() {
+        while (!tex_reads.empty() && worker.marked(tex_reads.front().job, Nv2aRenderWorker::CONSUMED)) {
+            if (auto it = tex_read_at.find(tex_reads.front().t); it != tex_read_at.end() && it->second == tex_reads.begin())
+                tex_read_at.erase(it);
+            tex_reads.pop_front();
+        }
+    }
     // What the copies' readers hold of the texture cache's reserves
     // (Nv2aTexCache::cow): per texture read, until the job up to which it
     // is charged has parsed.
@@ -885,11 +921,17 @@ struct Nv2aLagModelT {
             // (Whole pages: a copy holds its page's bytes before the first
             // store, for every texture that reads any of them.)
             const uint32_t lo = pa & ~0xFFFu, hi = uint32_t((end + 0xFFFu) & ~uint64_t(0xFFF));
-            for (const TexRead& x : tex_reads) {
+            drop_consumed_tex_reads();
+            for (TexRead& x : tex_reads) {
                 if (worker.marked(x.job, Nv2aRenderWorker::CONSUMED)) continue;
                 const auto& t = x.t;
-                uint32_t tlo, tsize, pal_lo, tsrc, tdws;
-                if (!tc.texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, tlo, tsize, pal_lo)) return false;
+                // (Its source range: once per texture read, not per store.)
+                if (x.ram != r->ram_bytes) {
+                    if (!tc.texture_source(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, x.lo, x.size, x.pal_lo)) return false;
+                    x.ram = r->ram_bytes;
+                }
+                const uint32_t tlo = x.lo, tsize = x.size, pal_lo = x.pal_lo;
+                uint32_t tsrc, tdws;
                 const bool over = (tsize && tlo < hi && lo < tlo + tsize) || (pal_lo != ~0u && pal_lo < hi && lo < pal_lo + 1024);
                 if (!over) continue;
                 if (!tc.cow_sizes(t.fmt, t.off, t.ctl1, t.pal, t.rect, r->ram_bytes, tsrc, tdws) ||
@@ -1083,8 +1125,8 @@ struct Nv2aLagModelT {
         // (Its textures: what a copied page's readers need, store_parse.)
         if (cow_on()) {
             if (!tex_since) tex_since = job;
-            while (!tex_reads.empty() && worker.marked(tex_reads.front().job, Nv2aRenderWorker::CONSUMED)) tex_reads.pop_front();
-            for (const auto& t : kick_reads.textures) tex_reads.push_back({job, t});
+            drop_consumed_tex_reads();
+            for (const auto& t : kick_reads.textures) note_tex_read(job, t);
         }
         if (!n) return;
         // (A guest read there before the job's results: its GPU work first,
