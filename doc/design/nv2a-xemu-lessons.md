@@ -437,6 +437,8 @@ disc against the published goldens.
   centre draw nothing, and every ZPASS report equals the pixels drawn.
   *Xermu* (c6750896): 144 of 144 lines, all 3 legs (main 517ea738: 128,
   its 16 misses all multisampled widths 1/8 and 1/2 drawing one pixel).
+  The six goldens with these lines (c7efad4, colour and depth images) are
+  pixel-exact on f828f7b8 (CPU parser; 0 core pixels on the other legs).
   Line_width Line_0000.1-.7: 1761-3304 → 194-1152 px off, the rest one
   colour level (interpolated-colour rounding, a fit) and about 15 isolated
   pixels per page on sloped lines.
@@ -447,7 +449,9 @@ disc against the published goldens.
   pixel drawn, end pixel not; multisample on: a rectangle with
   perpendicular ends, thickness width × (major + minor / 2) / length.
   *Xermu:* 48 of 48 cells on main already (truncation to 1/16 equals the
-  floor for positive screen coordinates).
+  floor for positive screen coordinates). Against the golden (c7efad4, on
+  f828f7b8): 0 core pixels on all 3 legs; on the CPU parser 46 pixels
+  differ, each by one colour level.
 - **Smoothed line coverage** (Smoothed_line_coverage, raw samples): per
   pixel (every sample of a pixel alike), n/8 coverage stores 32n - 1, a
   one-pixel box filter across the line, vertical lines centred 1/8 pixel
@@ -706,7 +710,9 @@ entries give main fc1dee17 and the change.
 abaire's console runs, written up in the Specular `@tc` notes (upstream
 b7f2e3890). HalfVectorAttenuation and Limits have no published goldens yet:
 "Xermu" compares their readouts with the notes, on a disc built at that
-commit (CPU parser, GPU parser and uber shader byte-identical).
+commit (CPU parser, GPU parser and uber shader byte-identical). The goldens
+came later (golden results c7efad4): on f828f7b8 both pages are pixel-exact
+against them, the three legs byte-identical.
 
 - **Half vector and attenuation share a register.** *Hardware*
   (HalfVectorAttenuation): a light's SET_LIGHT_INFINITE_HALF_VECTOR and

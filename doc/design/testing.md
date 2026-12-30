@@ -31,6 +31,16 @@ were captured on a console. Covers the 3D engine: combiners, texture
 formats and filtering, vertex programs, fixed-function T&L, fog,
 rasterisation, depth/stencil, blending, surfaces.
 
+- **2026-12-30, f828f7b8, the pages of nxdk_pgraph_tests #462-#464**
+  (disc built at upstream b7f2e3890, goldens c7efad4, all 3 legs; not
+  among the round-6 disc's 4,198 pages): all 15 new or changed golden
+  images match. Specular HalfVectorAttenuation and Limits and the six
+  ZPassLineWidth tests with sub-pixel lines (0x0000 to 0x0010, colour and
+  depth images) are pixel-exact on the CPU parser leg; Smoothing_control
+  UnsmoothedLineCoverage differs there in 46 of 307,200 pixels, each by
+  one colour level. The GPU parser and uber legs give 0 core pixels on
+  every one of these pages, and the two Specular pages byte-identical
+  images on the three legs.
 - **Round-6 disc, 131 suites, 2026-12-30, a90c71da, all 3 legs:**
   4,158 of 4,198 pages match up to raster-edge pixels (99.05 %) on the
   CPU parser, GPU parser and uber legs alike; the three legs give
