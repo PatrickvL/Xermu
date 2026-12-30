@@ -4613,8 +4613,24 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const ArenaData& data = arena_data[state_slot];
         // (The copied pages' snapshot reserve left at the end: Nv2aTexCache::cow.)
         const uint32_t keep = texcache.cow.ok.load(std::memory_order_relaxed) ? Nv2aTexCache::RESERVE_SNAP_DW : 0u;
-        const uint32_t used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords - keep, host_state, draws, guest_ram, ram_bytes,
-                                                    arena_writes, arena_stats, arena_masks, arena_snap);
+        // A batch whose copies do not fit gets a larger arena at once and
+        // is filled again.  What a fill leaves on guest RAM for want of
+        // room is read when the GPU runs the draw, and the kick's snapshot
+        // left those pages unwatched: a store after the kick would be drawn
+        // (High_vertex_count LongPrimitives-inlineelements on a Windows
+        // host: the strip drawn from the vertices of the fan after it).
+        uint32_t used;
+        for (;;) {
+            const Nv2aVertexArena::Stats before = arena_stats;
+            const uint32_t refused = arena_refused, had = data.dwords;
+            used = Nv2aVertexArena::fill(arena, data.ptr, data.dwords - keep, host_state, draws, guest_ram, ram_bytes,
+                                         arena_writes, arena_stats, arena_masks, arena_snap);
+            if (arena_stats.attrs_full == before.attrs_full || arena_grow_failed || arena_want >= ram_bytes / 4) break;
+            arena_want *= 2;
+            if (!arena_ensure(state_slot) || data.dwords == had) break;
+            arena_stats = before;   // (the fill again counts the batch once)
+            arena_refused = refused;
+        }
         arena_masks_set = true;
         // The texture decodes' source snapshots after the vertex data.
         if (snapshots_on) {
