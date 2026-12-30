@@ -229,7 +229,10 @@ page at the **head** of its list.
   one, else the lowest free run. The HLE's own code writes such
   blocks through one host pointer, which assumes their RAM is contiguous.
   Relocation moves the run as a whole (an image run with no free run that long: only
-  its granules in the claimed window). While free memory is not fragmented, the
+  its granules in the claimed window). A run that cannot move (a page of it locked, or
+  no free run to move it to) is an obstacle like a locked page: the contiguous search
+  goes on below it, where stock would have moved the window's pages one by one.
+  While free memory is not fragmented, the
   placement matches stock. Once memory is fragmented, it can differ from stock, or
   the allocation can fail where stock would succeed.
 

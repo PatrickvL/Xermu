@@ -1942,6 +1942,10 @@ struct XbeHeap {
     // moved (relocate), free ones leave their lists.  The image's physical
     // range only with `image_pa_ok` (see contiguous_va).  `contiguous` is
     // kept for the callers' sake: all of this memory is contiguous.
+    // The kernel moves pages one by one, so only a locked page stops it;
+    // the HLE moves runs whole (PhysPages::next/prev), so a run it cannot
+    // move (a page of it locked, no free run to move it to) is an obstacle
+    // too: the search goes on below it, as below a locked page.
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000, bool contiguous = false,
                    uint32_t max_end = 0xFFFFFFFFu, uint32_t min_start = 0, bool image_pa_ok = false) {
         (void)contiguous;
@@ -1950,22 +1954,48 @@ struct XbeHeap {
         const uint32_t align_pages = std::max<uint32_t>(align >> 12, 1);
         const uint32_t end = std::min({max_end, contiguous_limit, INSTANCE_PA, pages.size() << 12});
         if (end < 0x1000 || n > pages.free_count + pages.reserve_count) return 0;   // the kernel's available pages
-        const uint32_t w = pages.find_window(n, align_pages, (min_start + 0xFFFu) >> 12, (end >> 12) - 1);
-        if (w == PhysPages::NONE) return 0;
+        const uint32_t lo = (min_start + 0xFFFu) >> 12;
+        for (uint32_t hi = (end >> 12) - 1;;) {
+            const uint32_t w = pages.find_window(n, align_pages, lo, hi);
+            if (w == PhysPages::NONE) return 0;
+            const uint32_t stop = take_window(w, n);
+            if (stop == PhysPages::NONE) {
+                const uint32_t b = w << 12;
+                alloc_sizes[b] = size;
+                block_sizes[b] = n << 12;
+                return b;
+            }
+            if (stop <= lo) return 0;
+            hi = stop - 1;
+        }
+    }
+    // Pages [w, w + n) (acceptable: PhysPages::find_window) as contiguous
+    // memory, their paged runs moved away.  NONE when done; else, with the
+    // window left as it was (runs moved so far stay moved), the first page
+    // of a run that cannot move.
+    uint32_t take_window(uint32_t w, uint32_t n) {
+        auto locked = [&](uint32_t first, uint32_t len) {
+            for (uint32_t q = first; q < first + len; ++q)
+                if (pages.locks[q]) return true;
+            return false;
+        };
+        // Runs with a locked page first, from the top (as find_window scans):
+        // nothing changes for them.  Image runs move just their pages in the
+        // window (below).
+        for (uint32_t p = w + n; p-- > w;) {
+            if (pages.state[p] != PhysPages::PAGED || pages.kind[p] == PhysPages::IMAGE) continue;
+            const uint32_t first = pages.next[p];
+            if (locked(first, pages.prev[p])) return first;
+            p = std::max(first, w);
+        }
         for (uint32_t p = w; p < w + n; ++p)
             if (pages.is_free(p)) pages.take_free(p, PhysPages::CONTIG);
         for (uint32_t p = w; p < w + n; ++p) {
             if (pages.state[p] != PhysPages::PAGED) continue;
-            // The page moves with its run; a locked page anywhere in the run,
-            // or no free RAM to move it to, fails the request.  An image run
-            // too long to move whole moves its granules in the window only.
+            // The page moves with its run.  An image run too long to move
+            // whole moves its granules in the window only.
             uint32_t first = pages.next[p], len = pages.prev[p];
-            auto locked = [&] {
-                for (uint32_t q = first; q < first + len; ++q)
-                    if (pages.locks[q]) return true;
-                return false;
-            };
-            bool moved = !locked() && relocate(p);
+            bool moved = !locked(first, len) && relocate(p);
             if (!moved && pages.kind[first] == PhysPages::IMAGE && len > 1) {
                 const uint32_t g = image.granule >> 12;
                 const uint32_t a = first + (std::max(first, w) - first) / g * g;
@@ -1975,12 +2005,12 @@ struct XbeHeap {
                 split_run(b, first + len - b);
                 first = a;
                 len = b - a;
-                moved = !locked() && relocate(a);
+                moved = !locked(first, len) && relocate(a);
             }
             if (!moved) {
                 for (uint32_t q = w; q < w + n; ++q)
                     if (pages.state[q] == PhysPages::CONTIG) pages.make_free(q, false, in_reserve(q));
-                return 0;
+                return first;
             }
             for (uint32_t q = first; q < first + len; ++q) {
                 if (q - w < n) {
@@ -1991,10 +2021,7 @@ struct XbeHeap {
                 }
             }
         }
-        const uint32_t b = w << 12;
-        alloc_sizes[b] = size;
-        block_sizes[b] = n << 12;
-        return b;
+        return PhysPages::NONE;
     }
 
     // ---- Page protection of system memory (MmQueryAddressProtect) ----

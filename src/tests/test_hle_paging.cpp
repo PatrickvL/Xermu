@@ -186,6 +186,24 @@ int main() {
         exec->destroy();
     }
 
+    // A contiguous claim whose topmost window holds a paged run that cannot
+    // move (a page of it locked) is found below the run, as the kernel
+    // searches on below a locked page.
+    {
+        auto heap = std::make_unique<xbe::XbeHeap>();
+        heap->reset(0x00100000u);
+        heap->set_ram(0x04000000u, 0);
+        xbe::PhysPages& pg = heap->pages;
+        const uint32_t a = pg.take_run(16, 1, xbe::PhysPages::SYS, xbe::PhysPages::SYSTEM, 0);
+        const uint32_t b = pg.take_run(32, 1, xbe::PhysPages::SYS, xbe::PhysPages::SYSTEM, 0);
+        for (uint32_t p = a; p < a + 16; ++p) pg.make_free(p, true, false);
+        heap->lock_page((b + 5) << 12, false);
+        const uint32_t got = heap->alloc(0x2000, 0x1000, false, (b + 32) << 12);
+        const bool below = got >= (a << 12) && got + 0x2000 <= (b << 12);
+        std::printf("  contiguous claim below a locked run %s\n", below ? "ok" : "FAIL");
+        if (!below) ++failures;
+    }
+
     // A reservation goes where it is asked for when that is free (rounded
     // down to 64 KB), nowhere otherwise; without an address, bottom-up or
     // top-down at 64 KB.
