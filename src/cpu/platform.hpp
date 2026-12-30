@@ -126,6 +126,7 @@ struct AliasedWindow {
 #ifdef _WIN32
     HANDLE      section      = nullptr;
     bool        placeholders = false;    // built from placeholders (window_map works)
+    size_t      view_granule = 0;        // window_map's unit there (detail::probe_view_granule)
 #else
     int         memfd        = -1;
 #endif
@@ -277,6 +278,46 @@ inline bool build_with_placeholders(AliasedWindow& w) {
     return true;
 }
 
+// The smallest view window_map can make over `section` in place of a
+// placeholder: the host page if a view of one page, at an address and a
+// section offset that are page aligned but not 64 KB aligned, maps,
+// protects, unmaps keeping its placeholder and maps again; else 64 KB (the
+// view offset granularity), which every placeholder host allows.  Windows
+// 10 1803+ does; Wine maps only 64 KB-aligned views.
+inline size_t probe_view_granule(HANDLE section) {
+    constexpr size_t BIG = 0x10000;
+    auto& apis = win10_mem_apis();
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const size_t page = si.dwPageSize;
+    if (page >= BIG) return BIG;
+    auto base = static_cast<uint8_t*>(apis.pVirtualAlloc2(nullptr, nullptr, 2 * BIG,
+                                                          MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                                                          PAGE_NOACCESS, nullptr, 0));
+    if (!base) return BIG;
+    uint8_t* const at = base + page;
+    bool ok = VirtualFree(at, page, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) != 0;
+    bool mapped = false;
+    for (int pass = 0; pass < 2 && ok; ++pass) {
+        mapped = apis.pMapViewOfFile3(section, nullptr, at, page, page, MEM_REPLACE_PLACEHOLDER,
+                                      PAGE_READWRITE, nullptr, 0) != nullptr;
+        DWORD old;
+        ok = mapped && VirtualProtect(at, page, PAGE_READONLY, &old) != 0 &&
+             VirtualProtect(at, page, PAGE_READWRITE, &old) != 0;
+        if (mapped && pass == 0) {
+            ok = ok && apis.pUnmapViewOfFile2(GetCurrentProcess(), at, MEM_PRESERVE_PLACEHOLDER) != 0;
+            mapped = !ok;
+        }
+    }
+    // What is left: placeholders before and after `at`, and at `at` a view
+    // or a placeholder (or, if the split failed, one placeholder).
+    if (mapped) apis.pUnmapViewOfFile2(GetCurrentProcess(), at, 0);
+    else VirtualFree(at, 0, MEM_RELEASE);
+    VirtualFree(base, 0, MEM_RELEASE);
+    VirtualFree(at + page, 0, MEM_RELEASE);
+    return ok ? page : BIG;
+}
+
 // Fixed-address path for Windows without (working) placeholders.
 inline bool build_at_fixed_addresses(AliasedWindow& w) {
     constexpr int ATTEMPTS = 8;
@@ -343,6 +384,7 @@ inline AliasedWindow alloc_window(size_t backing_size, const WindowRange* ranges
     if (!w.section) return w;
     if (detail::build_with_placeholders(w)) {
         w.placeholders = true;
+        w.view_granule = detail::probe_view_granule(w.section);
     } else {
         if (detail::build_at_fixed_addresses(w))
             xlog::print(xlog::Level::info, "[mem] fastmem window mapped at fixed addresses (no placeholder support)\n");
@@ -423,16 +465,15 @@ inline void unmap_backing(void* p, size_t size) {
 
 // Granularity of window_map / window_unmap for `w`, 0 if they are not
 // available: the host page size, on POSIX hosts and on Windows with
-// placeholders (a view replacing a placeholder needs only page alignment,
-// address and section offset alike; Windows 10 1803+).
+// placeholders where a page-sized view works (a view replacing a
+// placeholder needs only page alignment, address and section offset alike,
+// on Windows 10 1803+); 64 KB on a placeholder host that maps only 64 KB
+// aligned views (Wine).
 inline size_t window_map_granule(const AliasedWindow& w) {
     if (!w.base) return 0;
 #ifdef _WIN32
     auto& apis = win10_mem_apis();
-    if (!w.placeholders || !apis.pUnmapViewOfFile2) return 0u;
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    return si.dwPageSize;
+    return w.placeholders && apis.pUnmapViewOfFile2 ? w.view_granule : 0u;
 #else
     const long page = sysconf(_SC_PAGESIZE);
     return w.memfd >= 0 && page > 0 ? (size_t)page : 0u;
@@ -553,6 +594,7 @@ inline AliasedWindow create_vwindow(const AliasedWindow& pa) {
     w.base = apis.pVirtualAlloc2(nullptr, nullptr, WINDOW_SIZE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
                                  PAGE_NOACCESS, nullptr, 0);
     w.placeholders = w.base != nullptr;
+    w.view_granule = pa.view_granule;
     if (!w.base) {
         CloseHandle(w.section);
         w.section = nullptr;
