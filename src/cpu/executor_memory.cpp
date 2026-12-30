@@ -1142,12 +1142,6 @@ void Executor::vwin_init() {
     // On by default (guest kernels, fastmem, a host that maps 4 KB pages);
     // XERMU_PAGED_FASTMEM=0 keeps the soft-TLB lookup (A/B checks).
     if (const char* env = std::getenv("XERMU_PAGED_FASTMEM"); env && std::atoi(env) == 0) return;
-#ifdef _WIN32
-    // Not on Windows yet, though its window maps 4 KB pages now: a guest
-    // kernel's page fault delivery goes wrong there (xkernel_boot: #PF,
-    // then #NP, a triple fault).  The soft TLB, as before.
-    return;
-#endif
     if (memory_mode != MemoryMode::fastmem || hle_handler ||
         platform::window_map_granule(fastmem_window) != GUEST_PAGE_SIZE)
         return;

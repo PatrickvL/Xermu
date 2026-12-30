@@ -658,8 +658,8 @@ struct Executor {
     // watches see stores through any VA.  INVLPG, CR3 and CR0 loads unmap
     // as they flush the soft TLB.  A page whose PA is not RAM is never
     // mapped: its sites take the TLB path in a thunk (fault_handler.cpp).
-    // POSIX hosts with 4 KB pages (not Windows yet: vwin_init); elsewhere
-    // vwin_ stays empty.
+    // Hosts that map 4 KB pages (POSIX, Windows with placeholders);
+    // elsewhere vwin_ stays empty.
     platform::AliasedWindow vwin_;
     enum : uint32_t { VW_WRITE_OK = 1, VW_RW = 2, VW_MAPPED = 4 };   // vwin_page_ flags, RAM page << 12
     std::vector<uint32_t> vwin_page_;                // per guest VPN; 0 = not mapped

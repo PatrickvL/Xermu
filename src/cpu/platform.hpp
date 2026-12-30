@@ -481,11 +481,21 @@ inline bool window_map(AliasedWindow& w, uint64_t offset, uint64_t backing_offse
     // Per granule: cut it out of its placeholder, then replace it with a
     // view.  A granule that is a whole placeholder already (what
     // window_unmap left) has nothing to cut: the split's result is not
-    // checked, the view's is.  On a failure the views made so far go again.
+    // checked, the view's is.  The view is mapped read-write and then
+    // lowered to `prot`: a view mapped read-only can never be made writable
+    // (VirtualProtect fails), and window_protect must be able to.  On a
+    // failure the views made so far go again.
+    const DWORD want = detail::window_prot_win(prot);
     for (size_t o = 0; o < length; o += g) {
         VirtualFree(base8 + offset + o, g, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
-        if (!apis.pMapViewOfFile3(w.section, nullptr, base8 + offset + o, backing_offset + o, g,
-                                  MEM_REPLACE_PLACEHOLDER, detail::window_prot_win(prot), nullptr, 0)) {
+        bool ok = apis.pMapViewOfFile3(w.section, nullptr, base8 + offset + o, backing_offset + o, g,
+                                       MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0) != nullptr;
+        DWORD old;
+        if (ok && want != PAGE_READWRITE && !VirtualProtect(base8 + offset + o, g, want, &old)) {
+            apis.pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset + o, MEM_PRESERVE_PLACEHOLDER);
+            ok = false;
+        }
+        if (!ok) {
             for (size_t u = 0; u < o; u += g)
                 apis.pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset + u, MEM_PRESERVE_PLACEHOLDER);
             return false;
