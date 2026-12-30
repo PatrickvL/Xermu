@@ -1979,15 +1979,17 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait) {
 // ---- Draw fragment shader variants (nv2a_fs_key.hpp) ----
 
 // Variant build threads: XERMU_FS_WORKERS=<n>, else one per four host
-// threads, at most 2 (the CPU, render and APU threads run beside them:
+// threads, at most 6 (the CPU, render and APU threads run beside them:
 // on 4 cores / 8 threads a third worker slowed every build so much that
-// the variants came later), and one on a host with under 8 GB (a driver's
-// compile holds its own memory, as start_pipeline_build's bound).
+// the variants came later; with 20 threads, Ford 2 from a cold driver
+// cache ran 0.26x real time with 2 workers and 1.12x with 6), and one on
+// a host with under 8 GB (a driver's compile holds its own memory, as
+// start_pipeline_build's bound).
 static uint32_t fs_workers_wanted() {
     if (const char* e = getenv("XERMU_FS_WORKERS"); e && *e) return std::clamp(std::atoi(e), 1, 8);
     const uint64_t ram = host_ram_bytes();
     if (ram && ram < (7ull << 30)) return 1;
-    return std::clamp(std::thread::hardware_concurrency() / 4u, 1u, 2u);
+    return std::clamp(std::thread::hardware_concurrency() / 4u, 1u, 6u);
 }
 
 void Nv2aVkRenderer::fs_start() {
