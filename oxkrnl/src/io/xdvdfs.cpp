@@ -278,14 +278,18 @@ static LONG XdvdfsCompareNames(const CHAR *a, ULONG aLength, const CHAR *b, ULON
 	return (LONG)aLength - (LONG)bLength;
 }
 
-// Find `Name` in the directory at (DirSector, DirSize) by walking its tree.
+// Find `Name` in the directory at (DirSector, DirSize) by walking its tree.  A
+// child stored before its parent is refused (DISK_CORRUPT), as on the retail
+// kernel; that also bounds the walk.
 static NTSTATUS XdvdfsLookup(PXISO_VOLUME_EXTENSION Vol, ULONG DirSector, ULONG DirSize, POBJECT_STRING Name, XDVDFS_DIRENT *Dirent)
 {
 	if (Name->Length > XDVDFS_MAX_NAME_LENGTH) {
 		return STATUS_OBJECT_NAME_INVALID;
 	}
-	ULONG Offset = 0;
-	for (ULONG Steps = 0; DirSize && (Steps <= DirSize / 4); ++Steps) {
+	if (DirSize == 0) {
+		return STATUS_OBJECT_NAME_NOT_FOUND;
+	}
+	for (ULONG Offset = 0;;) {
 		NTSTATUS Status = XdvdfsReadDirent(Vol, DirSector, DirSize, Offset, Dirent);
 		if (Status == STATUS_NO_MORE_FILES) {
 			return STATUS_OBJECT_NAME_NOT_FOUND;   // an empty directory
@@ -301,9 +305,11 @@ static NTSTATUS XdvdfsLookup(PXISO_VOLUME_EXTENSION Vol, ULONG DirSector, ULONG 
 		if (Next == 0) {
 			return STATUS_OBJECT_NAME_NOT_FOUND;
 		}
+		if ((ULONG)Next * 4 <= Offset) {
+			return STATUS_DISK_CORRUPT_ERROR;
+		}
 		Offset = (ULONG)Next * 4;
 	}
-	return (DirSize == 0) ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_DISK_CORRUPT_ERROR;
 }
 
 // ---- Mount ---------------------------------------------------------------------------
@@ -938,56 +944,38 @@ static NTSTATUS XBOXAPI XdvdfsIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, P
 		FileInfo->DirScanOffset = 0;
 	}
 
-	// The entries in the tree's order (upper-cased names, as the retail kernel lists
-	// them): each call finds the successor of the last entry returned by a walk
-	// from the root.  DirScanOffset: 0 before the first entry, else the last
-	// entry's offset + 1 (offsets are multiples of 4), 0xFFFFFFFF at the end.
+	// The entries in the order they sit in the table, as the retail kernel lists
+	// them (not the tree's name order); padding ends a sector.  DirScanOffset:
+	// the next entry's offset, 0xFFFFFFFF at the end.
 	constexpr ULONG SCAN_END = 0xFFFFFFFFu;
-	XDVDFS_DIRENT Dirent, Last;
+	XDVDFS_DIRENT Dirent;
 	bool Found = false;
-	ULONG LastOffset = FileInfo->DirScanOffset;
-	if (LastOffset != SCAN_END && LastOffset) {
-		NTSTATUS Status = XdvdfsReadDirent(VolumeExtension, FileInfo->FirstSector, FileInfo->FileSize, LastOffset - 1, &Last);
-		if (!NT_SUCCESS(Status)) {
-			return XdvdfsCompleteRequest(Irp, Status, VolumeExtension);
-		}
-	}
-	while (LastOffset != SCAN_END) {
-		ULONG Node = 0, Best = SCAN_END;
-		for (ULONG Steps = 0; FileInfo->FileSize && (Steps <= FileInfo->FileSize / 4); ++Steps) {
-			NTSTATUS Status = XdvdfsReadDirent(VolumeExtension, FileInfo->FirstSector, FileInfo->FileSize, Node, &Dirent);
-			if (Status == STATUS_NO_MORE_FILES) {
-				break;   // an empty directory
-			}
-			if (!NT_SUCCESS(Status)) {
-				return XdvdfsCompleteRequest(Irp, Status, VolumeExtension);
-			}
-			const bool After = !LastOffset || XdvdfsCompareNames(Dirent.Name, Dirent.NameLength, Last.Name, Last.NameLength) > 0;
-			if (After) {
-				Best = Node;
-			}
-			const USHORT Next = After ? Dirent.LeftOffset : Dirent.RightOffset;
-			if (!Next) {
-				break;
-			}
-			Node = (ULONG)Next * 4;
-		}
-		if (Best == SCAN_END) {
-			LastOffset = SCAN_END;
+	ULONG NextOffset = FileInfo->DirScanOffset;
+	while (NextOffset != SCAN_END) {
+		if (NextOffset >= FileInfo->FileSize) {
+			NextOffset = SCAN_END;
 			break;
 		}
-		NTSTATUS Status = XdvdfsReadDirent(VolumeExtension, FileInfo->FirstSector, FileInfo->FileSize, Best, &Last);
+		const ULONG NextSector = (NextOffset | (CDROM_SECTOR_SIZE - 1)) + 1;
+		if ((NextOffset & (CDROM_SECTOR_SIZE - 1)) + XDVDFS_DIRENT_FIXED_SIZE > CDROM_SECTOR_SIZE) {
+			NextOffset = NextSector;
+			continue;
+		}
+		NTSTATUS Status = XdvdfsReadDirent(VolumeExtension, FileInfo->FirstSector, FileInfo->FileSize, NextOffset, &Dirent);
+		if (Status == STATUS_NO_MORE_FILES) {
+			NextOffset = NextSector;
+			continue;
+		}
 		if (!NT_SUCCESS(Status)) {
 			return XdvdfsCompleteRequest(Irp, Status, VolumeExtension);
 		}
-		LastOffset = Best + 1;
-		if (XdvdfsMatchMask(Last.Name, Last.NameLength, FileInfo->DirMask, FileInfo->DirMaskLength)) {
-			Dirent = Last;
+		NextOffset += (XDVDFS_DIRENT_FIXED_SIZE + Dirent.NameLength + 3) & ~3u;
+		if (XdvdfsMatchMask(Dirent.Name, Dirent.NameLength, FileInfo->DirMask, FileInfo->DirMaskLength)) {
 			Found = true;
 			break;
 		}
 	}
-	FileInfo->DirScanOffset = LastOffset;
+	FileInfo->DirScanOffset = NextOffset;
 	if (!Found) {
 		Irp->IoStatus.Information = 0;
 		return XdvdfsCompleteRequest(Irp, Initial ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES, VolumeExtension);

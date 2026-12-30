@@ -2067,7 +2067,8 @@ __attribute__((noinline)) void test_xdvdfs() {
     if (h) NtClose(h);
     check("XDVDFS: drive geometry and SCSI pass-through through a file handle", ok);
 
-    // Enumerate the root directory, all of it and with a mask.
+    // Enumerate the root directory, all of it and with a mask.  The entries come
+    // in table order (media, big.bin, test.txt), not name order, as on the retail kernel.
     s = st_cd_open(&h, "", ST_FILE_DIRECTORY_FILE);
     ok = NT_SUCCESS(s) && h;
     int count = 0;
@@ -2079,6 +2080,8 @@ __attribute__((noinline)) void test_xdvdfs() {
                                  FALSE);
         if (s == STATUS_NO_MORE_FILES) break;
         if (!NT_SUCCESS(s)) { ok = false; break; }
+        const char* in_order[] = {"media", "big.bin", "test.txt"};
+        ok = count < 3 && st_name_is(di.FileName, di.FileNameLength, in_order[count]);
         ++count;
         if (st_name_is(di.FileName, di.FileNameLength, "media")) saw_media = (di.Attributes & ST_FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
@@ -2094,7 +2097,7 @@ __attribute__((noinline)) void test_xdvdfs() {
     s = NtQueryDirectoryFile(h, nullptr, nullptr, nullptr, &d, &di, sizeof di, ST_FileDirectoryInformation, nullptr, FALSE);
     ok = ok && s == STATUS_NO_MORE_FILES;
     if (h) NtClose(h);
-    check("XDVDFS: enumerate a directory with wildcards", ok);
+    check("XDVDFS: enumerate a directory in table order, and with wildcards", ok);
 }
 
 // ---- Disc swap ----------------------------------------------------------------------

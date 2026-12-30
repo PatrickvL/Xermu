@@ -9,9 +9,11 @@ or a title with its media:
 
 usage: mkxiso.py out.iso name=path [name=path ...]
 A path that is a directory becomes a directory of that name with its whole
-tree.  Each directory is a balanced binary tree sorted by upper-cased name,
-its entries in breadth-first order (the tree's root at offset 0), none
-crossing a sector.  Sectors: volume descriptor at 32, the root directory at
+tree.  Each directory table holds its entries sorted by upper-cased name,
+none crossing a sector, as a chain (each entry the right child of the one
+before it): a disc lists a directory in table order, so the image lists
+sorted, and the retail kernel's search refuses a child stored before its
+parent, so sorted entries can have no left child.  Sectors: volume descriptor at 32, the root directory at
 33, the other directories after it, then the file data.
 """
 import os, struct, sys
@@ -40,21 +42,12 @@ def entry_size(name):
 
 
 def layout_table(d):
-    """Sort the children, place them in breadth-first order of a balanced tree."""
-    d.children.sort(key=lambda n: n.name.upper())
-    acc = []
-    def build(lo, hi, depth):
-        if lo > hi:
-            return
-        mid = (lo + hi) // 2
-        acc.append((depth, mid))
-        build(lo, mid - 1, depth + 1)
-        build(mid + 1, hi, depth + 1)
-    build(0, len(d.children) - 1, 0)
-    acc.sort(key=lambda t: t[0])
+    """Sort the children by upper-cased name and store them in that order (a disc
+    lists a directory in table order), none crossing a sector."""
+    d.children.sort(key=lambda n: n.name.encode().upper())   # ASCII upper case, as the kernel compares
     off = 0
-    for _, i in acc:
-        es = entry_size(d.children[i].name)
+    for i, c in enumerate(d.children):
+        es = entry_size(c.name)
         if (off % SECTOR) + es > SECTOR:
             off = (off // SECTOR + 1) * SECTOR
         d.offsets[i] = off
@@ -98,21 +91,14 @@ def main():
     for d in dirs:
         base = d.sector * SECTOR
         img[base:base + d.size] = b'\xff' * d.size
-        def child(lo, hi):
-            return 0 if lo > hi else d.offsets[(lo + hi) // 2] // 4
-        def emit(lo, hi):
-            if lo > hi:
-                return
-            mid = (lo + hi) // 2
-            c = d.children[mid]
+        n = len(d.children)
+        for i, c in enumerate(d.children):     # a chain: each entry the right child of the one before
             nb = c.name.encode()
             attr = ATTR_DIRECTORY if c.children is not None else ATTR_NORMAL
-            o = base + d.offsets[mid]
-            struct.pack_into('<HHIIBB', img, o, child(lo, mid - 1), child(mid + 1, hi), c.sector, c.size, attr, len(nb))
+            right = d.offsets[i + 1] // 4 if i + 1 < n else 0
+            o = base + d.offsets[i]
+            struct.pack_into('<HHIIBB', img, o, 0, right, c.sector, c.size, attr, len(nb))
             img[o + 14:o + 14 + len(nb)] = nb
-            emit(lo, mid - 1)
-            emit(mid + 1, hi)
-        emit(0, len(d.children) - 1)
     for f in files:
         s = f.sector * SECTOR
         img[s:s + len(f.data)] = f.data

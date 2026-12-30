@@ -8,6 +8,7 @@
 // 4-byte aligned entries (u16 left, u16 right in dwords from the table
 // start, u32 sector, u32 size, u8 attributes, u8 name length, name), sorted
 // by upper-cased name; no entry crosses a sector, unused bytes are 0xFF.
+// The entries are stored in that order too (see layout).
 #include "systems/microsoft/xbox/media/disc.hpp"
 
 #include <algorithm>
@@ -167,48 +168,46 @@ private:
     static uint32_t entry_bytes(const Node& n) {
         return (uint32_t)((14 + std::min<size_t>(n.name.size(), 255) + 3) & ~size_t(3));
     }
-    // Lay out the tree of kids[lo, hi) from `at`: pre-order, balanced, no
-    // entry across a sector.  Returns the end; offsets into `pos`.
-    static uint32_t layout(const Node& d, size_t lo, size_t hi, uint32_t at, std::vector<uint32_t>& pos) {
-        if (lo >= hi) return at;
-        const size_t mid = lo + (hi - lo) / 2;
-        const uint32_t sz = entry_bytes(*d.kids[mid]);
-        if (at / SECTOR != (at + sz - 1) / SECTOR) at = (at / SECTOR + 1) * SECTOR;
-        pos[mid] = at;
-        at = layout(d, lo, mid, at + sz, pos);
-        return layout(d, mid + 1, hi, at, pos);
+    // The table holds the entries in name order, none across a sector: a
+    // disc lists a directory in table order, so a built image lists sorted.
+    // The tree is a chain, each entry the right child of the one before it:
+    // the retail kernel's search refuses (DISK_CORRUPT) a child stored before
+    // its parent, so with sorted entries no entry can have a left child.
+    // Offsets into `pos`; returns the end.
+    static uint32_t layout(const Node& d, std::vector<uint32_t>& pos) {
+        uint32_t at = 0;
+        for (size_t i = 0; i < d.kids.size(); ++i) {
+            const uint32_t sz = entry_bytes(*d.kids[i]);
+            if (at / SECTOR != (at + sz - 1) / SECTOR) at = (at / SECTOR + 1) * SECTOR;
+            pos[i] = at;
+            at += sz;
+        }
+        return at;
     }
     static uint32_t table_bytes(const Node& d) {
         std::vector<uint32_t> pos(d.kids.size());
-        const uint32_t end = layout(d, 0, d.kids.size(), 0, pos);
+        const uint32_t end = layout(d, pos);
         return std::max<uint32_t>(1, (end + SECTOR - 1) / SECTOR) * SECTOR;   // an empty folder: one 0xFF sector
     }
     static void write_table(const Node& d, uint8_t* t) {
         std::memset(t, 0xFF, d.table_size);
         std::vector<uint32_t> pos(d.kids.size());
-        layout(d, 0, d.kids.size(), 0, pos);
-        write_subtree(d, 0, d.kids.size(), pos, t);
-    }
-    // Writes kids[lo, hi); returns the subtree root's offset in dwords (0: none).
-    static uint16_t write_subtree(const Node& d, size_t lo, size_t hi, const std::vector<uint32_t>& pos, uint8_t* t) {
-        if (lo >= hi) return 0;
-        const size_t mid = lo + (hi - lo) / 2;
-        const Node& n = *d.kids[mid];
-        const uint16_t left = write_subtree(d, lo, mid, pos, t);
-        const uint16_t right = write_subtree(d, mid + 1, hi, pos, t);
-        uint8_t* p = t + pos[mid];
-        std::memcpy(p, &left, 2);
-        std::memcpy(p + 2, &right, 2);
-        const uint32_t sector = n.sector, size = n.dir ? n.table_size : (uint32_t)n.size;
-        std::memcpy(p + 4, &sector, 4);
-        std::memcpy(p + 8, &size, 4);
-        p[12] = n.dir ? 0x10 : 0x20;     // directory / archive
-        const size_t len = std::min<size_t>(n.name.size(), 255);
-        p[13] = (uint8_t)len;
-        std::memcpy(p + 14, n.name.data(), len);
-        const size_t padded = entry_bytes(n);
-        std::memset(p + 14 + len, 0xFF, padded - 14 - len);
-        return (uint16_t)(pos[mid] / 4);
+        layout(d, pos);
+        for (size_t i = 0; i < d.kids.size(); ++i) {
+            const Node& n = *d.kids[i];
+            uint8_t* p = t + pos[i];
+            const uint16_t left = 0, right = i + 1 < d.kids.size() ? (uint16_t)(pos[i + 1] / 4) : 0;
+            std::memcpy(p, &left, 2);
+            std::memcpy(p + 2, &right, 2);
+            const uint32_t sector = n.sector, size = n.dir ? n.table_size : (uint32_t)n.size;
+            std::memcpy(p + 4, &sector, 4);
+            std::memcpy(p + 8, &size, 4);
+            p[12] = n.dir ? 0x10 : 0x20;     // directory / archive
+            const size_t len = std::min<size_t>(n.name.size(), 255);
+            p[13] = (uint8_t)len;
+            std::memcpy(p + 14, n.name.data(), len);
+            std::memset(p + 14 + len, 0xFF, entry_bytes(n) - 14 - len);
+        }
     }
 
     FilePtr handle(size_t i) const {

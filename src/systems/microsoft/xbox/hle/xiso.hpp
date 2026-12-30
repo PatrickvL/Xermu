@@ -116,7 +116,8 @@ public:
             if (!cur.dir) return false;
             if (!find_in(cur, comp, cur, visited)) {
                 // Not where the sort order puts it (an image whose tree
-                // sorts differently): look through the whole directory.
+                // sorts differently, or stores a child before its parent):
+                // look through the whole directory.
                 if (visited)
                     for (uint32_t i = 0; i < (cur.size + SECTOR - 1) / SECTOR; ++i) visited->push_back(cur.sector + i);
                 const std::vector<Entry> all = list(cur);
@@ -129,14 +130,23 @@ public:
         return true;
     }
 
-    // A directory's entries, in name order.
+    // A directory's entries in the order they are stored in its table, not
+    // the tree's name order: the retail kernel enumerates a directory so
+    // (NtQueryDirectoryFile on a disc whose table holds its entries out of
+    // name order returns them in table order).  Padding ends a sector.
     std::vector<Entry> list(const Entry& dir) const {
         std::vector<Entry> out;
         if (!dir.dir || !dir.size) return out;
         std::vector<uint8_t> table;
         if (!read_table(dir, table)) return out;
-        walk(table, 0, out, 0);
-        for (Entry& e : out) e.at += uint64_t(dir.sector) * SECTOR;
+        for (size_t off = 0; off < table.size() && out.size() < 65536; ) {
+            Entry e;
+            uint16_t l, r;
+            if (!entry_at(table, off, e, l, r)) { off = (off / SECTOR + 1) * SECTOR; continue; }
+            e.at = uint64_t(dir.sector) * SECTOR + off;
+            out.push_back(e);
+            off += (14 + e.name.size() + 3) & ~size_t(3);
+        }
         return out;
     }
 
@@ -187,8 +197,9 @@ private:
     bool find_in(const Entry& dir, const std::string& name, Entry& out, std::vector<uint32_t>* visited = nullptr) const {
         std::vector<uint8_t> t;
         if (!dir.size || !read_table(dir, t)) return false;
-        size_t off = 0;
-        for (int depth = 0; depth < 256; ++depth) {
+        // A child stored before its parent ends the walk (the retail kernel
+        // refuses it with DISK_CORRUPT), which also bounds it.
+        for (size_t off = 0;;) {
             Entry e;
             uint16_t l, r;
             if (visited && off < t.size()) visited->push_back(dir.sector + uint32_t(off / SECTOR));
@@ -196,21 +207,10 @@ private:
             const int c = cmp_ci(name, e.name);
             if (c == 0) { out = e; out.at = uint64_t(dir.sector) * SECTOR + off; return true; }
             const uint16_t next = c < 0 ? l : r;
-            if (!next) return false;
+            if (size_t(next) * 4 <= off) return false;
             off = size_t(next) * 4;
         }
-        return false;
     }
-    static void walk(const std::vector<uint8_t>& t, size_t off, std::vector<Entry>& out, int depth) {
-        Entry e;
-        uint16_t l, r;
-        if (depth > 256 || out.size() > 65536 || !entry_at(t, off, e, l, r)) return;
-        e.at = off;
-        if (l) walk(t, size_t(l) * 4, out, depth + 1);
-        out.push_back(e);
-        if (r) walk(t, size_t(r) * 4, out, depth + 1);
-    }
-
     vfs::FilePtr file_;
     std::string source_;
     uint64_t base_ = 0;

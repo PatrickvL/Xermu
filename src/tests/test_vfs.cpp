@@ -491,6 +491,32 @@ int main() {
                     w.read(e, 0, got.data(), got.size()) == got.size() && got == data(10 + i, i);
         }
         check(found, "300 entries over several table sectors: listed, found by the tree, read");
+        // The tree is a chain in table order: the k-th entry is found by the
+        // tree walk after k entries (no whole-table search).
+        const auto listed = w.list(w.root());
+        bool by_tree = listed.size() == 300;
+        for (size_t k = 0; by_tree && k < listed.size(); ++k) {
+            std::vector<uint32_t> v;
+            by_tree = w.lookup(listed[k].name, e, &v) && v.size() == k + 1;
+        }
+        check(by_tree, "300 entries: each found by the tree, a chain in table order");
+
+        // A disc lists a directory in table order: a built image stores its
+        // tables in upper-cased name order ("CHA" before "C_A").
+        const fs::path order = dir / "Order";
+        for (const char* n : {"D.t", "g.t", "a.t", "F.t", "c.t", "e.t", "B.t", "C_a", "Cha"}) spit(order / n, data(1, 0));
+        vfs::FilePtr oimg = systems::xbox::media::build_xdvdfs_from_host(str(order), err);
+        xbe::XisoImage o;
+        std::string names;
+        bool tree_ok = o.open(oimg, "order", err);
+        size_t k = 0;
+        for (const auto& x : o.list(o.root())) {
+            std::vector<uint32_t> v;
+            tree_ok = tree_ok && o.lookup(x.name, e, &v) && v.size() == ++k;
+            names += x.name + " ";
+        }
+        check(names == "a.t B.t c.t Cha C_a D.t e.t F.t g.t ", "a built folder lists in upper-cased name order");
+        check(tree_ok, "and each name is found by the tree, a chain in that order");
     }
 
     std::printf("discs in archives\n");

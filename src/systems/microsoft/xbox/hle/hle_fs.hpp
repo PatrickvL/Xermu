@@ -1005,27 +1005,28 @@ public:
             std::error_code ec;
             XisoImage::Entry dir;
             if (in_image(h.host)) {
+                // A disc lists its entries in table order (XisoImage::list).
                 if (image_entry(h.host, dir))
                     for (const auto& e : dvd_image_->list(dir)) h.entries.push_back(e.name);
             } else {
                 for (const auto& e : std::filesystem::directory_iterator(h.host, ec))
                     h.entries.push_back(e.path().filename().string());
+                // Case-insensitive (upper-case) name order, as images built from
+                // folders store their tables; a title that copies D: to a FATX drive
+                // then also finds its copies in this order.  Unreal Championship
+                // builds its game-type list from Z:\System\*.int in this order, and
+                // its linear level streams were recorded with it.
+                // Entries this session created follow, in slot order (FATX).
+                auto created = [&](const std::string& n) {
+                    auto it = created_order_.find(h.host + "/" + n);
+                    return it == created_order_.end() ? 0 : it->second;
+                };
+                std::sort(h.entries.begin(), h.entries.end(), [&](const std::string& a, const std::string& b) {
+                    const uint64_t ca = created(a), cb = created(b);
+                    if (ca != cb) return ca < cb;
+                    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+                        return std::toupper((unsigned char)x) < std::toupper((unsigned char)y); }); });
             }
-            // Case-insensitive (upper-case) name order, as the disc's directory
-            // trees are sorted; a title that copies D: to a FATX drive then also
-            // finds its copies in this order.  Unreal Championship builds its
-            // game-type list from Z:\System\*.int in this order, and its linear
-            // level streams were recorded with it.
-            // Entries this session created follow, in slot order (FATX).
-            auto created = [&](const std::string& n) {
-                auto it = created_order_.find(h.host + "/" + n);
-                return it == created_order_.end() ? 0 : it->second;
-            };
-            std::sort(h.entries.begin(), h.entries.end(), [&](const std::string& a, const std::string& b) {
-                const uint64_t ca = created(a), cb = created(b);
-                if (ca != cb) return ca < cb;
-                return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
-                    return std::toupper((unsigned char)x) < std::toupper((unsigned char)y); }); });
             h.next_entry = 0;
             h.enumerated = true;
             h.mask = mask.empty() ? "*" : mask;

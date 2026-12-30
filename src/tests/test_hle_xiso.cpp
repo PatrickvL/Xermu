@@ -120,7 +120,8 @@ void test_reader(const std::string& path) {
     xbe::XisoImage::Entry media;
     x.lookup("media", media);
     const auto list = x.list(media);
-    check(media.dir && list.size() == 2 && list[0].name == "a.txt" && list[1].name == "B.bin", "a directory lists in order");
+    check(media.dir && list.size() == 2 && list[0].name == "B.bin" && list[1].name == "a.txt",
+          "a directory lists in table order, not name order (as the retail kernel enumerates)");
     check(x.list(x.root()).size() == 2, "the root lists");
     const std::string not_xiso = path + ".not";
     std::ofstream(not_xiso, std::ios::binary) << std::string(40 * SECTOR, '\0');
@@ -166,7 +167,7 @@ void test_direct_boot(const std::string& path, const std::filesystem::path& hdd)
     xbe::HleFs::Stat st;
     if (hp = fs.get(h); hp)
         for (bool first = true; fs.next_dir_entry(*hp, "*", first, name, st); first = false) names += name + (st.dir ? "/ " : " ");
-    check(names == "a.txt B.bin ", "it enumerates");
+    check(names == "B.bin a.txt ", "it enumerates in table order");
     fs.close(h);
     systems::xbox::run_step(sys);
     check(true, "the title runs a step");
