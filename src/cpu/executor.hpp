@@ -518,10 +518,13 @@ struct Executor {
     // the JIT sends down its MMIO path (fastmem sites patched to MMIO
     // helpers, emulated sites): a mapped page reads and writes its RAM, an
     // unmapped one floats.  Register them for [SYSTEM_VA_BASE, +SIZE).
+    // An access running into the next page takes each byte from its own
+    // page (pages_read / pages_write), as the paged user range's.
     static uint32_t system_region_read(uint32_t va, unsigned size, void* user) {
-        const Executor& e = *static_cast<const Executor*>(user);
+        Executor& e = *static_cast<Executor*>(user);
         uint32_t v = 0xFFFFFFFFu;
         if (!e.ctx.sysmap) return v;
+        if ((va & 0xFFFu) + size > GUEST_PAGE_SIZE) return pages_read<&Executor::system_pa>(va, size, user);
         const uint32_t pa = system_alias(e.ctx, va);
         if (pa < e.ram_size && size <= e.ram_size - pa) memcpy(&v, e.phys + pa, size);
         return v;
@@ -529,12 +532,14 @@ struct Executor {
     static void system_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
         Executor& e = *static_cast<Executor*>(user);
         if (!e.ctx.sysmap) return;
+        if ((va & 0xFFFu) + size > GUEST_PAGE_SIZE) return pages_write<&Executor::system_pa>(va, val, size, user);
         const uint32_t pa = system_alias(e.ctx, va);
         if (pa < e.ram_size && size <= e.ram_size - pa) {
             if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
             memcpy(e.phys + pa, &val, size);
         }
     }
+    uint32_t system_pa(uint32_t va) { return system_alias(ctx, va); }
     // HLE paged user memory: map the page at `va` in [USER_PAGED_BASE,
     // + USER_PAGED_SIZE) onto the RAM page `pa`, or unmap it.  Reached like
     // the system region's pages (unpaged_alias, resolve thunks, the MMIO
