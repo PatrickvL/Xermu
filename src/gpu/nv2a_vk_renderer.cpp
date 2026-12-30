@@ -1965,15 +1965,16 @@ void Nv2aVkRenderer::pipe_cache_save_overdue() {
         steady_ticks() - pipe_cache_saved_at.load(std::memory_order_relaxed) <
             std::chrono::duration_cast<std::chrono::steady_clock::duration>(PIPE_CACHE_SAVE_OVERDUE).count())
         return;
-    std::lock_guard<std::mutex> gate(pipe_cache_turnstile);   // (the workers' new builds wait)
-    if (pipe_cache_save_due.load(std::memory_order_relaxed)) pipe_cache_save(true);   // (not saved meanwhile)
+    std::unique_lock<std::mutex> gate(pipe_cache_turnstile);   // (the workers' new builds wait)
+    if (pipe_cache_save_due.load(std::memory_order_relaxed)) pipe_cache_save(true, &gate);   // (not saved meanwhile)
 }
 
-void Nv2aVkRenderer::pipe_cache_save(bool wait) {
+void Nv2aVkRenderer::pipe_cache_save(bool wait, std::unique_lock<std::mutex>* gate) {
     if (!pipe_cache || pipe_cache_path.empty()) return;
     std::unique_lock<std::shared_mutex> lk(pipe_cache_rw, std::defer_lock);
     if (wait) {
         lk.lock();
+        if (gate) gate->unlock();   // (the builds after it wait for the lock now)
     } else if (!lk.try_lock()) {   // (a build is running: the next pipe_cache_built() saves)
         pipe_cache_save_due.store(true, std::memory_order_relaxed);
         return;
@@ -1991,7 +1992,11 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait) {
         r = vkGetPipelineCacheData(device, pipe_cache, &n, data.data());
         data.resize(n);
     }
-    if (r != VK_SUCCESS || data.size() == pipe_cache_saved) return;   // (the same size: nothing new)
+    const uint64_t snap = ++pipe_cache_snap;
+    lk.unlock();   // (the builds go on: the hash and the file need only the copy)
+    if (r != VK_SUCCESS) return;
+    std::lock_guard<std::mutex> fl(pipe_cache_file_m);
+    if (snap < pipe_cache_written || data.size() == pipe_cache_saved) return;   // (a newer copy written, or nothing new)
     PipeCacheFileHeader h = {};
     std::memcpy(h.magic, PIPE_CACHE_MAGIC, sizeof h.magic);
     h.vendor = pipe_cache_ids[0];
@@ -2002,6 +2007,7 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait) {
     h.hash = fnv1a64(data.data(), data.size());
     if (write_cache_file(pipe_cache_dir, pipe_cache_path, &h, sizeof h, data.data(), data.size())) {
         pipe_cache_saved = data.size();
+        pipe_cache_written = snap;
         ++pipe_cache_saves;
     }
 }

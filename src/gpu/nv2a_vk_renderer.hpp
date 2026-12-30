@@ -1005,10 +1005,17 @@ struct Nv2aVkRenderer {
     std::atomic<int64_t> pipe_cache_saved_at{0};   // steady_clock ticks: the open or the last save
     void pipe_cache_save_overdue();          // variant workers, after a build: a save put off too long
     size_t pipe_cache_loaded = 0, pipe_cache_saved = 0;   // (bytes: at open, at the last save)
-    uint32_t pipe_cache_saves = 0;                 // (pipe_cache_saved / _saves: under pipe_cache_rw)
+    uint32_t pipe_cache_saves = 0;                 // (pipe_cache_saved / _saves: under pipe_cache_file_m)
+    // A save takes the data under pipe_cache_rw (exclusive) and writes the
+    // file under this one, so that builds wait only for the copy; a copy
+    // older than the file's (pipe_cache_snap / _written: their order under
+    // pipe_cache_rw) is not written.
+    std::mutex pipe_cache_file_m;
+    uint64_t pipe_cache_snap = 0, pipe_cache_written = 0;
     void pipe_cache_open(const VkPhysicalDeviceProperties& props);
     void pipe_cache_built();                 // after each pipeline: a save every few
-    void pipe_cache_save(bool wait);         // (!wait: put off while a build runs)
+    // (!wait: put off while a build runs; `gate`: released once the lock is held)
+    void pipe_cache_save(bool wait, std::unique_lock<std::mutex>* gate = nullptr);
     // The push buffer parser runs on the CPU (Nv2aCpuPusher: the GLSL
     // parser's source compiled as C++) between the submissions, writing the same
     // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu
