@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <semaphore>
+#include <thread>
 #include "cpu/log.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/nv2a_glsl_cpp.hpp"
@@ -1972,13 +1973,25 @@ void Nv2aVkRenderer::pipe_cache_save_overdue() {
 void Nv2aVkRenderer::pipe_cache_save(bool wait, std::unique_lock<std::mutex>* gate) {
     if (!pipe_cache || pipe_cache_path.empty()) return;
     std::unique_lock<std::shared_mutex> lk(pipe_cache_rw, std::defer_lock);
-    if (wait) {
+    if (wait && gate) {
+        // Polled, not lk.lock(): a waiting writer holds back new shared
+        // lockers (SRWLOCK, libc++), and the render thread's builds would
+        // queue behind the variant builds still running.  The turnstile
+        // keeps new variant builds out meanwhile.
+        while (!lk.try_lock()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        gate->unlock();   // (the builds after it wait for the lock now)
+    } else if (wait) {
         lk.lock();
-        if (gate) gate->unlock();   // (the builds after it wait for the lock now)
     } else if (!lk.try_lock()) {   // (a build is running: the next pipe_cache_built() saves)
         pipe_cache_save_due.store(true, std::memory_order_relaxed);
         return;
     }
+    // Not saved after all: still due, and as overdue as before.
+    const int64_t prev_at = pipe_cache_saved_at.load(std::memory_order_relaxed);
+    auto failed = [&] {
+        pipe_cache_save_due.store(true, std::memory_order_relaxed);
+        pipe_cache_saved_at.store(prev_at, std::memory_order_relaxed);
+    };
     pipe_cache_save_due.store(false, std::memory_order_relaxed);
     pipe_cache_saved_at.store(steady_ticks(), std::memory_order_relaxed);
     std::vector<uint8_t> data;
@@ -1986,7 +1999,7 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait, std::unique_lock<std::mutex>* ga
     for (int tries = 0; r == VK_INCOMPLETE && tries < 4; ++tries) {   // (it may grow in between)
         size_t n = 0;
         if (vkGetPipelineCacheData(device, pipe_cache, &n, nullptr) != VK_SUCCESS || n < sizeof(VkPipelineCacheHeaderVersionOne))
-            return;
+            return failed();
         data.resize(n + (n >> 3));
         n = data.size();
         r = vkGetPipelineCacheData(device, pipe_cache, &n, data.data());
@@ -1994,7 +2007,7 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait, std::unique_lock<std::mutex>* ga
     }
     const uint64_t snap = ++pipe_cache_snap;
     lk.unlock();   // (the builds go on: the hash and the file need only the copy)
-    if (r != VK_SUCCESS) return;
+    if (r != VK_SUCCESS) return failed();
     std::lock_guard<std::mutex> fl(pipe_cache_file_m);
     if (snap < pipe_cache_written || data.size() == pipe_cache_saved) return;   // (a newer copy written, or nothing new)
     PipeCacheFileHeader h = {};
@@ -2009,6 +2022,8 @@ void Nv2aVkRenderer::pipe_cache_save(bool wait, std::unique_lock<std::mutex>* ga
         pipe_cache_saved = data.size();
         pipe_cache_written = snap;
         ++pipe_cache_saves;
+    } else {
+        failed();
     }
 }
 
