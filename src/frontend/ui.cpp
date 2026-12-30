@@ -1577,7 +1577,7 @@ void lib_setup_columns(const UiState& ui, const std::vector<LibCol>& decl, size_
         if (c == LibCol::Title) f |= ImGuiTableColumnFlags_NoHide;
         if (int(c) == ui.lib_sort_col) f |= ImGuiTableColumnFlags_DefaultSort | (ui.lib_sort_desc ? ImGuiTableColumnFlags_PreferSortDescending : 0);
         const bool stretch = c == LibCol::Title || c == LibCol::Patches || c == LibCol::File;
-        const float w = c == LibCol::Title ? 2.5f : stretch ? 1.0f : px(c == LibCol::Region || c == LibCol::LastPlayed || c == LibCol::Board ? 110 : 80);
+        const float w = c == LibCol::Title ? 2.5f : stretch ? 1.0f : px(c == LibCol::Region || c == LibCol::LastPlayed || c == LibCol::Board ? 110.0f : 80.0f);
         ImGui::TableSetupColumn(kLibCols[int(c)].label, f | (stretch ? ImGuiTableColumnFlags_WidthStretch : ImGuiTableColumnFlags_WidthFixed), w,
                                 ImGuiID(c));
     }
