@@ -531,7 +531,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     xlog::print(xlog::Level::info, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
                 VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
-    xlog::print(xlog::Level::info, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s\n",
+    xlog::print(xlog::Level::info, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s; host images %s\n",
                 c.interlock ? "in an ordered pixel interlock"
                             : "under a per-pixel spinlock (portable shader)",
                 !c.interlock ? "one call per slot with a barrier after each, unused slots culled"
@@ -539,7 +539,10 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
                 : c.multi_draw_indirect ? "fixed max count, unused slots culled"
                                         : "one call per slot, unused slots culled",
                 c.host_memory ? "import when possible" : "mirrored (copy mode)",
-                c.depth_clamp ? "culled / clamped per pixel" : "clipped by Vulkan");
+                c.depth_clamp ? "culled / clamped per pixel" : "clipped by Vulkan",
+                !c.host_images      ? "off"
+                : c.host_images_uab ? "on, array update-after-bind"
+                                    : "on");
     // Profiling only: draw-pass vertex / primitive / fragment counts.
     bool stats = Nv2aVkProfiler::requested() && f2.features.pipelineStatisticsQuery;
     setup.features.features.pipelineStatisticsQuery = stats;
