@@ -26,11 +26,25 @@
 #include <immintrin.h>
 #endif
 
-// A patched site's access is RAM at its address, except in the paged
-// remap (the HLE's XBE image): its addresses are not its RAM, and its
-// MMIO callbacks resolve them (Executor::image_region_read).
-static inline bool dispatch_ram(const GuestContext* ctx, uint32_t pa) {
-    return pa < ctx->ram_size && pa - ctx->remap_va >= ctx->remap_size;
+// The RAM a patched site's access of `size` bytes reaches, ~0u for MMIO.
+// RAM at its address, except in the paged remap (the HLE's XBE image),
+// whose addresses are not its RAM; there, in the page-mapped regions and in
+// RAM's unpaged views (contiguous, write-combined), through the address's
+// RAM when the access stays on one page, as the window would (a site
+// patched for one of those may reach the others later).  Across pages, or
+// without RAM: the MMIO callbacks.
+static inline uint32_t dispatch_ram(const GuestContext* ctx, uint32_t a, uint32_t size) {
+    if (a < ctx->ram_size && a - ctx->remap_va >= ctx->remap_size) return a;
+    if (!ctx->unpaged_aliases || (unpaged_pages_apart(*ctx, a) && (a & (GUEST_PAGE_SIZE - 1)) + size > GUEST_PAGE_SIZE))
+        return ~0u;
+    const uint32_t pa = unpaged_alias(*ctx, a);
+    return pa < ctx->ram_size && size <= ctx->ram_size - pa ? pa : ~0u;
+}
+// A store to RAM there: the traces of a code page it lands on go, as the
+// page-mapped regions' callbacks do.
+static inline void dispatch_store(GuestContext* ctx, uint32_t ram, uint32_t val, uint32_t size) {
+    if (ctx->owner && ctx->owner->is_code_page(ram)) ctx->owner->code_page_written(ram & ~(GUEST_PAGE_SIZE - 1));
+    memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + ram, &val, size);
 }
 
 extern "C" {
@@ -39,11 +53,11 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
                         uint32_t dst, uint32_t size_bytes) {
     const uint32_t dst_gp_idx = dst & 7u;
     uint32_t val;
-    if (dispatch_ram(ctx, pa)) {
+    if (const uint32_t ram = dispatch_ram(ctx, pa, size_bytes); ram != ~0u) {
         // Direct RAM access (site was patched on prior MMIO fault for this EIP,
         // but this execution's PA happens to land in RAM).
         val = 0;
-        memcpy(&val, reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, size_bytes);
+        memcpy(&val, reinterpret_cast<uint8_t*>(ctx->phys_base) + ram, size_bytes);
     } else if (ctx->mmio) {
         val = ctx->mmio->read(pa, size_bytes);
     } else {
@@ -75,9 +89,8 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
                          uint32_t src_gp_idx, uint32_t size_bytes) {
-    if (dispatch_ram(ctx, pa)) {
-        uint32_t val = ctx->gp[src_gp_idx];
-        memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &val, size_bytes);
+    if (const uint32_t ram = dispatch_ram(ctx, pa, size_bytes); ram != ~0u) {
+        dispatch_store(ctx, ram, ctx->gp[src_gp_idx], size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, ctx->gp[src_gp_idx], size_bytes);
     }
@@ -85,8 +98,8 @@ void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
                              uint32_t value, uint32_t size_bytes) {
-    if (dispatch_ram(ctx, pa)) {
-        memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &value, size_bytes);
+    if (const uint32_t ram = dispatch_ram(ctx, pa, size_bytes); ram != ~0u) {
+        dispatch_store(ctx, ram, value, size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, value, size_bytes);
     }

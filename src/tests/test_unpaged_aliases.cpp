@@ -167,6 +167,22 @@ int main() {
         memcpy(&lo, exec->phys + 0x5FFE, 2);
         memcpy(&hi, exec->phys + 0x9000, 2);
         ok = ok && lo == 0xBEEF && hi == 0xDEAD;
+        // One load site, first on a mapped user page the window does not
+        // map (patched to the MMIO path), then on the contiguous view: RAM.
+        {
+            const uint8_t f[] = { 0x8B, 0x06, 0xF4 };   // mov eax, [esi]; hlt
+            const uint32_t at_6010 = 0x33334444u;
+            memcpy(exec->phys + 0x6010, &at_6010, 4);
+            exec->load_guest(0x3480, f, sizeof f);
+            uint32_t got[2];
+            for (int k = 0; k < 2; ++k) {
+                exec->ctx.gp[GP_ESI] = k ? 0x80006010u : 0x40001010u;
+                exec->ctx.halted = false;
+                exec->run(0x3480, 1000);
+                got[k] = exec->ctx.gp[GP_EAX];
+            }
+            ok = ok && got[0] == 0x12345678u && got[1] == at_6010;
+        }
         if (variant == 2 && exec->user_host_granule() && exec->user_host_granule() <= 0x10000) {
             // A 64 KB cluster at RAM 0x20000 mapped at 0x40020000, on the
             // window; code there (a copy at its RAM) runs and loses the mapping.
