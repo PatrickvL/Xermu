@@ -258,7 +258,7 @@ void Executor::host_image_runs(uint32_t lo, uint32_t hi) {
         if (!whole(v)) { v += g; continue; }
         const uint32_t pa = pa_of(v) & ~0xFFFu;
         uint32_t n = g;
-        // Windows unmaps a view whole: one granule each there.
+        // A larger granule is unmapped whole: one granule each then.
         if (g == GUEST_PAGE_SIZE)
             while (v + n < hi && whole(v + n) && (pa_of(v + n) & ~0xFFFu) == pa + n) n += g;
         if (!host_map_user(v, pa, n) && !image_host_warned_) {

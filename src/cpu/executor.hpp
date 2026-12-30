@@ -479,7 +479,7 @@ struct Executor {
     // After init(): whether the remap's pages are given RAM by map_image_pages.
     bool image_paged() const { return image_paged_; }
     // The unit map_image_pages takes (VA, RAM and length): what the fastmem
-    // window maps pages in (64 KB on Windows), at least 4 KB.
+    // window maps pages in (the host page size), at least 4 KB.
     uint32_t map_granule() const {
         const size_t g = user_host_granule();
         return g > GUEST_PAGE_SIZE ? uint32_t(g) : GUEST_PAGE_SIZE;
@@ -606,10 +606,10 @@ struct Executor {
         return true;
     }
     // Unmap [va, va + len).  Where the window unmaps any page of a mapping
-    // (4 KB granule, POSIX), only that part goes: the rest stays mapped as
-    // it is (its pages keep their host page tables).  With whole views
-    // (Windows) a mapping reaching outside is unmapped whole and its outside
-    // parts mapped again (where granule aligned).
+    // (a 4 KB granule), only that part goes: the rest stays mapped as it is
+    // (its pages keep their host page tables).  With a larger granule a
+    // mapping reaching outside is unmapped whole and its outside parts
+    // mapped again (where granule aligned).
     void host_unmap_user(uint32_t va, uint32_t len) {
         if (user_host_maps_.empty()) return;
         const bool pieces = user_host_granule() == GUEST_PAGE_SIZE;
@@ -658,7 +658,8 @@ struct Executor {
     // watches see stores through any VA.  INVLPG, CR3 and CR0 loads unmap
     // as they flush the soft TLB.  A page whose PA is not RAM is never
     // mapped: its sites take the TLB path in a thunk (fault_handler.cpp).
-    // POSIX hosts with 4 KB pages; elsewhere vwin_ stays empty.
+    // POSIX hosts with 4 KB pages (not Windows yet: vwin_init); elsewhere
+    // vwin_ stays empty.
     platform::AliasedWindow vwin_;
     enum : uint32_t { VW_WRITE_OK = 1, VW_RW = 2, VW_MAPPED = 4 };   // vwin_page_ flags, RAM page << 12
     std::vector<uint32_t> vwin_page_;                // per guest VPN; 0 = not mapped

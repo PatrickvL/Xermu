@@ -20,7 +20,9 @@
 // and the physical view when it is a mapping of its own (an identity
 // remap), through which HLE code and devices write.  Each contiguous host
 // range gets one call: a window range covers its part of [lo, lo + len);
-// the HLE's paged user views join while their VAs are adjacent too.
+// the HLE's paged user views join while their VAs are adjacent too (not on
+// Windows: each page there is a view of its own, and VirtualProtect stays
+// within one view).
 template <class Fn>
 static void for_each_view(const Executor& exec, uint32_t lo, uint32_t len, Fn fn) {
     const platform::AliasedWindow& w = exec.fastmem_window;
@@ -38,7 +40,9 @@ static void for_each_view(const Executor& exec, uint32_t lo, uint32_t len, Fn fn
     uint32_t va_first = 0, va_len = 0;
     for (uint32_t page = lo; page < hi; page += GUEST_PAGE_SIZE) {
         const uint32_t va = exec.user_host_view(page);
+#ifndef _WIN32
         if (va && va_len && va == va_first + va_len) { va_len += GUEST_PAGE_SIZE; continue; }
+#endif
         if (va_len) fn(static_cast<uint8_t*>(w.base) + va_first, va_len, -1);
         va_first = va;
         va_len   = va ? GUEST_PAGE_SIZE : 0;
@@ -552,8 +556,10 @@ void Executor::repend_gpu_kicks() {
 
 void Executor::protect_host(uint8_t* p, size_t len, int mode) {
 #ifdef _WIN32
-    // VirtualProtect stays within one view (or allocation), and those
-    // are 64 KB granular: one call per 64 KB block at most.
+    // VirtualProtect stays within one view (or allocation): the window's
+    // RAM views are 64 KB granular, so one call per 64 KB block at most
+    // (window_map's views are single pages, which for_each_view passes
+    // one at a time).
     while (len) {
         const size_t chunk = std::min<size_t>(len, 0x10000 - (uintptr_t(p) & 0xFFFF));
         if (mode == 2) platform::protect_pages_none(p, chunk);
@@ -1136,6 +1142,12 @@ void Executor::vwin_init() {
     // On by default (guest kernels, fastmem, a host that maps 4 KB pages);
     // XERMU_PAGED_FASTMEM=0 keeps the soft-TLB lookup (A/B checks).
     if (const char* env = std::getenv("XERMU_PAGED_FASTMEM"); env && std::atoi(env) == 0) return;
+#ifdef _WIN32
+    // Not on Windows yet, though its window maps 4 KB pages now: a guest
+    // kernel's page fault delivery goes wrong there (xkernel_boot: #PF,
+    // then #NP, a triple fault).  The soft TLB, as before.
+    return;
+#endif
     if (memory_mode != MemoryMode::fastmem || hle_handler ||
         platform::window_map_granule(fastmem_window) != GUEST_PAGE_SIZE)
         return;

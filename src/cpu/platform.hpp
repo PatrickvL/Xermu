@@ -422,13 +422,17 @@ inline void unmap_backing(void* p, size_t size) {
 }
 
 // Granularity of window_map / window_unmap for `w`, 0 if they are not
-// available: the host page size on POSIX hosts, 64 KB (the view offset
-// granularity) on Windows with placeholders.
+// available: the host page size, on POSIX hosts and on Windows with
+// placeholders (a view replacing a placeholder needs only page alignment,
+// address and section offset alike; Windows 10 1803+).
 inline size_t window_map_granule(const AliasedWindow& w) {
     if (!w.base) return 0;
 #ifdef _WIN32
     auto& apis = win10_mem_apis();
-    return w.placeholders && apis.pUnmapViewOfFile2 ? 0x10000u : 0u;
+    if (!w.placeholders || !apis.pUnmapViewOfFile2) return 0u;
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    return si.dwPageSize;
 #else
     const long page = sysconf(_SC_PAGESIZE);
     return w.memfd >= 0 && page > 0 ? (size_t)page : 0u;
@@ -463,9 +467,10 @@ inline int window_prot_posix(WindowProt p) {
 // vm.max_map_count): nothing is mapped then, the range stays inaccessible,
 // and the caller keeps its slow path for it.
 // window_protect: change the access of (part of) such a mapping.
-// window_unmap: make such a mapping inaccessible again.  On Windows each
-// window_map makes one view, which is unmapped whole: unmap exactly what
-// one call mapped there.  POSIX unmaps any granule-aligned range.
+// window_unmap: make (part of) such a mapping inaccessible again.  Any
+// granule-aligned range, on every host: Windows unmaps a view only whole,
+// so window_map makes one view per granule there, and window_protect and
+// window_unmap go view by view.
 inline bool window_map(AliasedWindow& w, uint64_t offset, uint64_t backing_offset, size_t length,
                        WindowProt prot = WindowProt::read_write) {
     const size_t g = window_map_granule(w);
@@ -473,13 +478,20 @@ inline bool window_map(AliasedWindow& w, uint64_t offset, uint64_t backing_offse
     auto base8 = static_cast<uint8_t*>(w.base);
 #ifdef _WIN32
     auto& apis = win10_mem_apis();
-    // Cut the piece out of its placeholder, then replace it with a view.  A
-    // piece that is a whole placeholder already (a gap of the window's
-    // layout, or what window_unmap left) has nothing to cut: the split's
-    // result is not checked, the view's is.
-    VirtualFree(base8 + offset, length, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
-    return apis.pMapViewOfFile3(w.section, nullptr, base8 + offset, backing_offset, length,
-                                MEM_REPLACE_PLACEHOLDER, detail::window_prot_win(prot), nullptr, 0) != nullptr;
+    // Per granule: cut it out of its placeholder, then replace it with a
+    // view.  A granule that is a whole placeholder already (what
+    // window_unmap left) has nothing to cut: the split's result is not
+    // checked, the view's is.  On a failure the views made so far go again.
+    for (size_t o = 0; o < length; o += g) {
+        VirtualFree(base8 + offset + o, g, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+        if (!apis.pMapViewOfFile3(w.section, nullptr, base8 + offset + o, backing_offset + o, g,
+                                  MEM_REPLACE_PLACEHOLDER, detail::window_prot_win(prot), nullptr, 0)) {
+            for (size_t u = 0; u < o; u += g)
+                apis.pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset + u, MEM_PRESERVE_PLACEHOLDER);
+            return false;
+        }
+    }
+    return true;
 #else
     return mmap(base8 + offset, length, detail::window_prot_posix(prot), MAP_SHARED | MAP_FIXED, w.memfd,
                 (off_t)backing_offset) != MAP_FAILED;
@@ -490,8 +502,13 @@ inline bool window_protect(AliasedWindow& w, uint64_t offset, size_t length, Win
     if (!g || (offset | length) % g || offset + length > WINDOW_SIZE) return false;
     auto base8 = static_cast<uint8_t*>(w.base);
 #ifdef _WIN32
-    DWORD old;
-    return VirtualProtect(base8 + offset, length, detail::window_prot_win(prot), &old) != 0;
+    // VirtualProtect stays within one view: one call per view.
+    bool ok = true;
+    for (size_t o = 0; o < length; o += g) {
+        DWORD old;
+        ok &= VirtualProtect(base8 + offset + o, g, detail::window_prot_win(prot), &old) != 0;
+    }
+    return ok;
 #else
     return mprotect(base8 + offset, length, detail::window_prot_posix(prot)) == 0;
 #endif
@@ -501,8 +518,10 @@ inline bool window_unmap(AliasedWindow& w, uint64_t offset, size_t length) {
     if (!g || (offset | length) % g || offset + length > WINDOW_SIZE) return false;
     auto base8 = static_cast<uint8_t*>(w.base);
 #ifdef _WIN32
-    (void)length;
-    return win10_mem_apis().pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset, MEM_PRESERVE_PLACEHOLDER) != 0;
+    bool ok = true;
+    for (size_t o = 0; o < length; o += g)
+        ok &= win10_mem_apis().pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset + o, MEM_PRESERVE_PLACEHOLDER) != 0;
+    return ok;
 #else
     return mmap(base8 + offset, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
 #endif
