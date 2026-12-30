@@ -10,7 +10,7 @@ messages (`git log`, their "Tested:" sections).
 
 | Suite | Reference | Score | % | Measured |
 |---|---|---|--:|---|
-| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,158 of 4,198 pages, CPU parser, GPU parser and uber legs | 99.05 % | 2026-12-30, a90c71da |
+| [nxdk_pgraph_tests](#nxdk_pgraph_tests-golden-images) | images captured on a console | 4,163 of 4,202 pages, CPU parser, GPU parser and uber legs | 99.07 % | 2026-12-31, efe8f342 with the two fixes of that day |
 | [Xbox kernel test suite](#xbox-kernel-test-suite) | results recorded on a console | 339 of 339 counted, HLE and oxkrnl (retail key from a user BIOS) | 100 % | 2026-12-29, PFIFO reset |
 | [nxdk_low_level_nv2a_tests](#nxdk_low_level_nv2a_tests) | console register behaviour | 86 of 86, both parsers | 100 % | 2026-12-29, PFIFO reset |
 | [SingleStepTests 80386](#singlesteptests-80386-real-mode-sst386) | 386EX hardware captures | 1,542,832 pass, 0 fail, 215,867 n/a | 100 % (of those that apply) | 2026-12-28, 6f05b238 |
@@ -31,6 +31,33 @@ were captured on a console. Covers the 3D engine: combiners, texture
 formats and filtering, vertex programs, fixed-function T&L, fog,
 rasterisation, depth/stencil, blending, surfaces.
 
+- **Disc built at upstream b7f2e3890, goldens c7efad4, 129 suites,
+  2026-12-31, Windows host and Linux host with Mesa (the figures below
+  this bullet are from the Linux host):** the disc has 4,202 pages with a golden, the
+  round-6 disc's 4,198 and Lighting_accumulation ColorPrecision-Threshold,
+  Smoothing_control UnsmoothedLineCoverage and Specular
+  HalfVectorAttenuation and Limits.
+  - f828f7b8, CPU parser leg, 83 of the 129 suites (2,280 pages; the 10
+    suites the new disc and goldens change are among them): 2,265 match.
+    The 15 that fail are 12 of the 40 below, with the same count of
+    differing core pixels, and three pages that match on the Linux host
+    on the same commit: High_vertex_count LongPrimitives-inlineelements
+    (a vertex batch larger than the vertex arena read guest RAM after
+    the guest had stored the next primitive's vertices) and Huge_screen_xy
+    HugeXY_FixedFunction and HugeXY_Program (the far triangle was not
+    drawn). GPU parser and uber legs on the 10 changed suites: only
+    Specular and Specular_back ControlFlags_VS fail.
+  - efe8f342 with the two fixes for those three pages (the arena grows
+    and the batch is filled again; the vertex shader's screen-to-clip
+    arithmetic is `precise`), CPU parser leg, all 129 suites: 4,163 of
+    4,202 match (99.07 %), none missing. The 39 that fail are 39 of the 40
+    below, with the same core pixel counts but for W_param tiny_w_readout
+    (4 apart); Specular_back SpecParams_FF_Pow2_0 matches. No page that
+    matched on f828f7b8 fails.
+  - The same tree on the Linux host, CPU parser, GPU parser and uber
+    legs, all 129 suites: 4,163 of 4,202 match on each leg, the same 39
+    fail, and the three legs give identical images on all 4,202 pages.
+    Against a90c71da no page goes from matching to failing.
 - **2026-12-30, f828f7b8, the pages of nxdk_pgraph_tests #462-#464**
   (disc built at upstream b7f2e3890, goldens c7efad4, all 3 legs; not
   among the round-6 disc's 4,198 pages): all 15 new or changed golden
