@@ -2068,6 +2068,11 @@ void Nv2aVkRenderer::fs_stop() {
         fs_cv.notify_all();
         for (auto& t : fs_workers) t.join();
         fs_workers.clear();
+        // Builds still queued at the stop: their span closes here (a worker
+        // closes it only when the queue drains).
+        std::lock_guard<std::mutex> lk(fs_mu);
+        if (!fs_queue.empty())
+            fs_stats.busy_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - fs_busy_since).count();
     }
     if (fs_on && (fs_stats.keys || fs_stats.generic_draws))
         xlog::print(xlog::Level::info,
