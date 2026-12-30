@@ -58,6 +58,10 @@ void Executor::report_cpu_stats(bool total) {
         }
     now.x[CpuStats::BUILT]          = traces_built;
     now.x[CpuStats::FAST_FORWARDED] = countdown_skipped + counter_loop_skipped + poll_skipped;
+    now.x[CpuStats::WATCH_FLUSH]    = watch_fault_flush.load(std::memory_order_relaxed);
+    now.x[CpuStats::WATCH_GPU_READ] = watch_fault_gpu_read.load(std::memory_order_relaxed);
+    now.x[CpuStats::WATCH_OTHER]    = watch_fault_other.load(std::memory_order_relaxed);
+    now.x[CpuStats::MPROTECTS]      = mprotect_calls.load(std::memory_order_relaxed);
     now.ns = CpuStats::now_ns();
 
     if (!total && s.run_start.ns == 0) {   // the start of the run
@@ -99,7 +103,8 @@ void Executor::report_cpu_stats(bool total) {
         "indirect %s; irq %s, held by sti %s; cli/sti inline %s, stop %s), device ticks %s (halted %s), hle %s, ff %s (poll proofs %s, no-room %s; decode hit %s, miss %s) | built %s, prot %s, inval %s, reset %s, "
         "ibtc-clear %s, decode reused %s/redone %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
         "(all/page), split %s | mmio %s/%s (r/w)%s | faults: mmio-patch %s, mmio-emul %s, mmio-step %s, "
-        "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%)\n",
+        "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%) | RAM watch faults: flush %s, "
+        "gpu-read lift %s, other %s; mprotect %s\n",
         total ? "total over" : "window", secs, total ? "" : ", per second",
         n(CpuStats::DISPATCH).c_str(), n(CpuStats::DISPATCH_PRIV).c_str(), n(CpuStats::DISPATCH_FAULT).c_str(),
         n(CpuStats::DISPATCH_BUDGET).c_str(), n(CpuStats::DISPATCH_NO_BUDGET).c_str(),
@@ -122,7 +127,8 @@ void Executor::report_cpu_stats(bool total) {
         n(CpuStats::FAULT_MMIO_PATCHED).c_str(), n(CpuStats::FAULT_MMIO_EMULATED).c_str(),
         n(CpuStats::FAULT_MMIO_STEP).c_str(), n(CpuStats::FAULT_SMC_CODE).c_str(),
         n(CpuStats::FAULT_SMC_DATA).c_str(), n(CpuStats::FAULT_WATCH).c_str(), n(CpuStats::FAULT_OTHER).c_str(),
-        handler_ms, handler_ms / 10.0 / secs);
+        handler_ms, handler_ms / 10.0 / secs, x(CpuStats::WATCH_FLUSH).c_str(), x(CpuStats::WATCH_GPU_READ).c_str(),
+        x(CpuStats::WATCH_OTHER).c_str(), x(CpuStats::MPROTECTS).c_str());
     if (!total) {
         s.window_start = now;
         s.mmio_window_start = per_region;

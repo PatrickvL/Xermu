@@ -100,7 +100,7 @@ struct CpuStats {
     // MMIO regions, executor statistics), as of the start of the window and
     // of the run; and the reporter's clock.
     enum Extra : uint32_t { TLB_HIT_R, TLB_HIT_W, TLB_HIT_FLAGS, TLB_FLUSHES, TLB_VA_FLUSHES, MMIO_READS, MMIO_WRITES,
-                            BUILT, FAST_FORWARDED, EXTRAS };
+                            BUILT, FAST_FORWARDED, WATCH_FLUSH, WATCH_GPU_READ, WATCH_OTHER, MPROTECTS, EXTRAS };
     struct Snapshot { uint64_t n[COUNT]; uint64_t x[EXTRAS]; uint64_t ns; };
     Snapshot window_start = {}, run_start = {};
     std::vector<uint64_t> mmio_window_start;   // per MMIO region: reads + writes
