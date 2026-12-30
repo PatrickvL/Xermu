@@ -16,12 +16,15 @@
 //     model, a stage that passes takes none of the paths those flags guard
 //     in nv2a_draw.frag.glsl / nv2a_texel.glsl (a mode past 5, a 2D texture
 //     in the cube mode, convolution, the 8-texel filter, a depth format, a
-//     16-bit pair format).
+//     16-bit pair format);
+//   - the linear bit (16): set exactly for nv_tex_setup()'s linear formats,
+//     since a keyed stage takes its layout from it (sample_stage()).
 #include <cstdint>
 #include <cstdio>
 
 #include "gpu/nv2a_fs_key.hpp"
 #include "gpu/nv2a_fs_key_tex.hpp"
+#include "gpu/nv2a_texdecode_cpp.hpp"
 
 namespace {
 
@@ -436,8 +439,28 @@ void vert_word() {
 
 } // namespace
 
+// Over every colour format code, a sampling stage's word (format class
+// neither generic nor none) has TK_NPOT exactly where nv_tex_setup() finds
+// the format linear.
+void linear_bits() {
+    constexpr uint32_t TK_FMT_GENERIC = 0u, TK_FMT_NONE = 7u, TK_NPOT = 0x10000u;
+    systems::xbox::glsl::TexDecode d;
+    for (uint32_t cf = 0; cf < 0x100u; ++cf) {
+        const uint32_t fmt = fmt_word(cf, 2, 1, false), w = key(1, fmt, EN, filt_word(1, 1));
+        const uint32_t fc = (w >> 3) & 15u;
+        if (fc == TK_FMT_GENERIC || fc == TK_FMT_NONE) continue;
+        ++g_tests;
+        const bool lin = d.nv_tex_setup(fmt, 0u, 0u, 0u, 0u).lin;
+        if (((w & TK_NPOT) != 0u) != lin) {
+            std::printf("FAIL format %02X: word %05X, linear %d\n", cf, w, int(lin));
+            ++g_bad;
+        }
+    }
+}
+
 int main() {
     cases();
+    linear_bits();
     window_clip();
     color_write_words();
     cull_word();

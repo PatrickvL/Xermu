@@ -544,6 +544,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         no_alpha = nv_fmt_no_alpha(g_tex.d.cf);
         dfloat = nv_fmt_depth_float(g_tex.d.cf);
     }
+    // A keyed format class says whether the format is linear (TK_NPOT): a
+    // constant, so the stage compiles only its own addressing.
+    uint fc = (TK_WORD[t] >> TK_FMT_SHIFT) & 15u;
+    if (fc != TK_FMT_GENERIC && fc != TK_FMT_NONE) g_tex.d.lin = (TK_WORD[t] & TK_NPOT) != 0u;
     // The decoded-texture cache's record for this draw's stage, if any.
     if (TC_ON && tct.d[0] != 0u) {
         uint rec = tct.d[TC_SLOT_DW + g_draw * 4u + t];
