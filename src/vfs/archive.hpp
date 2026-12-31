@@ -70,6 +70,8 @@ bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& tota
 // Bytes the disc cache may hold in all: its limit, or what its folder holds
 // now plus the room its disk has (less the free space it always leaves).
 uint64_t cache_capacity();
+// The members opened (Archive::open_member) so far, in all archives (tests).
+uint64_t member_opens();
 
 // The host file's identity part: absolute path, size, modification time.
 std::string host_identity(const std::string& host_path);

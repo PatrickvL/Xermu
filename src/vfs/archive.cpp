@@ -920,7 +920,14 @@ bool Archive::stream(const std::function<bool(const Member&)>& want,
     return true;
 }
 
+namespace {
+std::atomic<uint64_t> g_member_opens{0};
+}
+
+uint64_t member_opens() { return g_member_opens.load(); }
+
 FilePtr Archive::open_member(const Member& m, std::string& err) {
+    g_member_opens.fetch_add(1);
     if (m.dir) { err = "a folder"; return nullptr; }
     if (m.encrypted) { err = "encrypted (not supported)"; return nullptr; }
     if (m.index < 0) { err = "member not found"; return nullptr; }

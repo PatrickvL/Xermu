@@ -148,6 +148,14 @@ std::vector<std::string> find_launch_files(const std::string& archive, int max_d
 // (an executable, a disc image), else the folder rules' file in it
 // ("a.7z!/Game" -> "a.7z!/Game/default.xbe").
 std::string launch_file(const std::string& title);
+// The first title in `folder` (an archive or a folder in one) that its
+// listing alone shows, as find_launch_files finds it first: a folder title
+// (the folder itself, or the first top folder when those hold everything).
+// Nothing is opened.  "" when there is none; `probes` then says whether a
+// file in it is one find_launch_files (without `listing`) would take by a
+// rule other than a folder rule (a disc image) or descend into (a nested
+// archive); when not, find_launch_files opens nothing there.
+std::string listed_title(const std::string& folder, Access access, bool& probes);
 
 // ---- Unpacking ----
 // Decode every file of a game in an archive into the cache (Access::Random)
@@ -157,7 +165,8 @@ std::string launch_file(const std::string& title);
 // its start again for each large member read later (a game's level files),
 // which stalls the title for as long.  Blocks until the file the boot reads
 // first is decoded (launch_file: the folder's default.xbe; the image itself), failed,
-// or `cancel` is set (checked between members); the other files go on
+// or `cancel` is set (checked between members, and by the reads that list
+// the archive and run `check`); the other files go on
 // decoding in the background (a below-normal priority thread) for as long
 // as `keep` holds them open, and a read of one not decoded yet waits for
 // it.  `ident` receives the archive's identity at once, for

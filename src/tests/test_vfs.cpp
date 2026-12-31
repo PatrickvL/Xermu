@@ -1289,6 +1289,23 @@ int main() {
             vfs::UnpackStatus ui;
             ui.check = us.check;
             check(vfs::unpack(str(img) + "!/Halo", ui, ce), "unpack: a folder holding a disc image is not refused by the folder check");
+            const uint64_t opens = vfs::detail::member_opens();
+            check(media::check_disc_folder(str(img) + "!/Halo", ce, vfs::Access::Scan) &&
+                      media::check_disc_folder(str(img) + "!/Halo", ce, vfs::Access::Random) && vfs::detail::member_opens() == opens,
+                  "check_disc_folder: a folder holding an image opens nothing (no probe), Scan or Random");
+            // A cancel set before the unpack stops it in the listing, before the check.
+            const fs::path cg = dir / "Cancel Game.tar.xz";
+            check(write_archive(cg, Kind::TarXz, Members().add("Cancel Game/default.xbe", titled_xbe(0x41420008, "Cancel Game"))
+                                                     .add("Cancel Game/a.bin", data(5000, 9)).v),
+                  "a tar.xz game folder");
+            vfs::UnpackStatus ux;
+            bool asked = false;
+            ux.check = [&](const std::string&, std::string&) { asked = true; return true; };
+            ux.cancel = true;
+            check(!vfs::unpack(str(cg) + "!/Cancel Game", ux, ce) && ce == "cancelled" && !asked && ux.ident.empty(),
+                  "unpack: a cancel stops the listing (the check never asked)");
+            ux.cancel = false;
+            check(vfs::unpack(str(cg) + "!/Cancel Game", ux, ce) && asked, "unpack: the same archive after, listed and checked");
         }
         {
             // A later copy of a path is not checked (only the first is used).

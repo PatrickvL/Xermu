@@ -92,30 +92,50 @@ bool find_disc(const std::string& path, std::string& disc, std::shared_ptr<const
     return true;
 }
 
-} // namespace
-
-bool check_disc_folder(const std::string& folder, std::string& err, Access access) {
-    // The disc the folder stands for, as find_disc follows it: a folder
-    // whose launch file is a disc image or an archive in it is not itself
-    // the disc (open_disc reads that).
-    std::string disc = folder;
-    for (int depth = 0; depth < 8 && is_directory(disc, access); ++depth) {
-        const std::vector<std::string> m = find_launch_files(disc, 4, access);
-        if (m.empty() || m[0] == disc) break;
-        disc = m[0];
-    }
-    if (!is_directory(disc, access)) {
-        if (read_cancelled()) { err = "cancelled"; return false; }
-        return true;
-    }
-    const std::vector<TreeEntry> tree = archive_tree(disc, err, access);
+// Whether XDVDFS can hold the game folder `folder` (the disc itself).
+bool check_folder(const std::string& folder, std::string& err, Access access) {
+    const std::vector<TreeEntry> tree = archive_tree(folder, err, access);
     XdvdfsPlan plan;
     if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
         if (read_cancelled()) err = "cancelled";
         return false;
     }
+    if (tree.empty() && read_cancelled()) { err = "cancelled"; return false; }
     err.clear();
     return true;
+}
+
+} // namespace
+
+bool check_disc_folder(const std::string& folder, std::string& err, Access access) {
+    // The game folder find_disc would follow `folder` to, from the listing
+    // alone: when that takes opening a file (a disc image or an archive in
+    // it, gigabytes into a solid stream perhaps), the disc is not checked
+    // here (open_disc reads it).
+    std::string disc = folder;
+    for (int depth = 0;; ++depth) {
+        if (depth == 8) return true;
+        bool probes = false;
+        std::string t = listed_title(disc, access, probes);
+        if (t.empty() && !probes) {   // (find_launch_files opens nothing: find_disc's search)
+            const std::vector<std::string> m = find_launch_files(disc, 4, access);
+            if (!m.empty()) {
+                t = m[0];
+            } else {
+                std::string e;
+                const std::vector<TreeEntry> tree = archive_tree(disc, e, access);
+                if (std::any_of(tree.begin(), tree.end(), [](const TreeEntry& x) {
+                        return !x.dir && x.rel.find('/') == std::string::npos && extension(x.rel) == ".xbe";
+                    }))
+                    t = disc;   // (open_disc boots a folder with an XBE at its top too)
+            }
+        }
+        if (read_cancelled()) { err = "cancelled"; return false; }
+        if (t.empty()) return true;
+        if (t == disc) break;
+        disc = t;
+    }
+    return check_folder(disc, err, access);
 }
 
 bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std::string& err,
@@ -129,7 +149,7 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     out.cci = cci_cache_path(identity(disc), title_of(disc), out.format);
     out.cached = cci_cache_use(out.cci);
     if (out.cached || !is_archive_path(disc)) return true;
-    if (archive_folder(disc) && !check_disc_folder(disc, err)) return false;
+    if (archive_folder(disc) && !check_folder(disc, err, Access::Scan)) return false;   // (find_disc resolved it)
     if (!archive_folder(disc) && !wrapped(disc)) {
         // A plain image whose size the archive does not record (a lone
         // compressed stream).  (A CSO's or CHD's comes from its header.)

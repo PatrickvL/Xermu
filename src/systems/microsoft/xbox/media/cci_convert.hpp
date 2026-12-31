@@ -51,9 +51,10 @@ bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out
 
 // Whether the game folder `folder` in an archive can be a disc: false with
 // `err` when check_xdvdfs_entries refuses its files (cci_target, and an
-// unpack before it decodes: vfs::UnpackStatus::check).  A folder whose
-// launch file is a disc image or an archive in it is followed to that, as
-// cci_target finds the disc: only a game folder is checked.
+// unpack before it decodes: vfs::UnpackStatus::check).  The game folder
+// is found as cci_target finds the disc, from the listing alone: when that
+// would take opening a file (a disc image or an archive in the folder),
+// nothing is checked (true) and the disc is left to open_disc.
 bool check_disc_folder(const std::string& folder, std::string& err, vfs::Access access = vfs::Access::Scan);
 
 // The image of a game folder in an archive (archive_tree's entries): false

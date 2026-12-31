@@ -377,10 +377,14 @@ static std::string title_in(const std::string& path) {
 }
 
 bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
+    ReadCancel read_cancel(&status.cancel);   // (the listing and the check too)
     const std::string path = title_in(title);
     if (!is_archive_path(path)) return true;
     Resolved r;
-    if (!resolve(path, Access::Random, r, err)) return false;
+    if (!resolve(path, Access::Random, r, err)) {
+        if (read_cancelled()) err = "cancelled";
+        return false;
+    }
     if (!r.archive) return true;
     {
         std::lock_guard<std::mutex> lock(status.m);

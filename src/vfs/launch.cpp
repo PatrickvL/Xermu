@@ -33,11 +33,9 @@ bool names(const launch_rule_t& r, const std::string& rel) {
     return !r.capabilities || extension_has(extension(rel), r.capabilities);
 }
 
-void find_in(const std::string& archive, int depth, Access access, bool listing, std::vector<std::string>& out) {
-    std::string err;
-    const std::string root = is_archive_path(archive) ? archive : archive + std::string(ARCHIVE_DELIMITER);
-    const std::vector<TreeEntry> tree = archive_tree(root, err, access);
-    if (tree.empty()) return;
+// The folder titles the listing `tree` of `root` alone shows, to `out`:
+// false when finding the titles takes more (a probe, nested archives).
+bool listed_folder_titles(const std::string& root, const std::vector<TreeEntry>& tree, std::vector<std::string>& out) {
     const std::vector<launch_rule_t>& rules = FormatRegistry::instance().launch_rules();
     auto folder_file = [&](const TreeEntry& t) {
         if (t.dir) return false;
@@ -47,25 +45,31 @@ void find_in(const std::string& archive, int depth, Access access, bool listing,
     };
     // A folder title at the root: the whole archive is the title.
     for (const TreeEntry& t : tree)
-        if (folder_file(t) && t.rel.find('/') == std::string::npos) { out.push_back(root); return; }
+        if (folder_file(t) && t.rel.find('/') == std::string::npos) { out.push_back(root); return true; }
     // Folder titles at the top ("Game/default.xbe", what a hard-disk ready
     // archive holds) that hold everything in the archive: those are its
     // titles, as a kernel would launch them.  Nothing else is opened: a disc
     // image's header, or a nested archive, may lie behind gigabytes of a
     // solid stream.
-    {
-        std::vector<std::string> top;
-        for (const TreeEntry& t : tree)
-            if (folder_file(t) && std::count(t.rel.begin(), t.rel.end(), '/') == 1) top.push_back(dir_name(t.rel));
-        const bool all = !top.empty() && std::all_of(tree.begin(), tree.end(), [&](const TreeEntry& t) {
-            return std::any_of(top.begin(), top.end(), [&](const std::string& f) { return inside(t.rel, f) || (t.dir && t.rel == f); });
-        });
-        if (all) {
-            std::sort(top.begin(), top.end());
-            for (const std::string& f : top) out.push_back(join_path(root, f));
-            return;
-        }
-    }
+    std::vector<std::string> top;
+    for (const TreeEntry& t : tree)
+        if (folder_file(t) && std::count(t.rel.begin(), t.rel.end(), '/') == 1) top.push_back(dir_name(t.rel));
+    const bool all = !top.empty() && std::all_of(tree.begin(), tree.end(), [&](const TreeEntry& t) {
+        return std::any_of(top.begin(), top.end(), [&](const std::string& f) { return inside(t.rel, f) || (t.dir && t.rel == f); });
+    });
+    if (!all) return false;
+    std::sort(top.begin(), top.end());
+    for (const std::string& f : top) out.push_back(join_path(root, f));
+    return true;
+}
+
+void find_in(const std::string& archive, int depth, Access access, bool listing, std::vector<std::string>& out) {
+    std::string err;
+    const std::string root = is_archive_path(archive) ? archive : archive + std::string(ARCHIVE_DELIMITER);
+    const std::vector<TreeEntry> tree = archive_tree(root, err, access);
+    if (tree.empty()) return;
+    const std::vector<launch_rule_t>& rules = FormatRegistry::instance().launch_rules();
+    if (listed_folder_titles(root, tree, out)) return;
     // Each file goes to the first rule that takes it (the probe opens it).
     // A later part of a split image beside its part 1 is no title: part 1 is.
     auto continues = [&](const std::string& rel) {
@@ -121,6 +125,23 @@ void find_in(const std::string& archive, int depth, Access access, bool listing,
 }
 
 } // namespace
+
+std::string listed_title(const std::string& folder, Access access, bool& probes) {
+    probes = false;
+    std::string err;
+    const std::vector<TreeEntry> tree = archive_tree(folder, err, access);
+    std::vector<std::string> out;
+    if (tree.empty() || listed_folder_titles(folder, tree, out)) return out.empty() ? std::string() : out[0];
+    const std::vector<launch_rule_t>& rules = FormatRegistry::instance().launch_rules();
+    for (const TreeEntry& t : tree) {
+        if (t.dir) continue;
+        if (is_archive_extension(extension(t.rel))) { probes = true; break; }
+        for (const launch_rule_t& r : rules)
+            if (!(r.flags & (LAUNCH_FOLDER | LAUNCH_LOOSE)) && names(r, t.rel)) { probes = true; break; }
+        if (probes) break;
+    }
+    return std::string();
+}
 
 std::vector<std::string> find_launch_files(const std::string& archive, int max_depth, Access access, bool listing) {
     std::vector<std::string> out;
