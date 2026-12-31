@@ -24,10 +24,13 @@ mode (the default). In those runs the titles below reach gameplay:
 
 | Title | Shown in HLE mode |
 |---|---|
+| 187 Ride or Die | a race § |
 | Airforce Delta Storm | in flight, with the HUD † |
 | AMF Bowling 2004 | a bowler on the lane |
 | AMF Xtreme Bowling 2006 | practice game, bowling |
-| Bass Trophy Fishing 2007 | a boat on the lake |
+| Bass Pro Shops: Trophy Fishing 2007 | a boat on the lake |
+| Bass Pro Shops: Trophy Hunter 2007 | a hunt § |
+| Beyond Good & Evil | Jade against the DomZ § |
 | Black | a city street mission |
 | Blowout | first mission |
 | Burnout Revenge | a Traffic Attack race |
@@ -35,6 +38,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Cold War | in-game, third person † |
 | Crazy Taxi 3: High Roller | driving |
 | Doom 3 | the Mars City departure lounge |
+| Ford Mustang Racing | a race § |
 | Ford Racing 2 | a driving-skills race |
 | Full Spectrum Warrior: Ten Hammers | a squad in the field † |
 | Future Tactics: The Uprising | a battle, in the frontend \* |
@@ -50,6 +54,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | IHRA Drag Racing 2004 | a car at the tree |
 | Intellivision Lives! | a game of backgammon, in the frontend \* |
 | Jet Set Radio Future | the GG's Garage ‡ |
+| Jurassic Park: Operation Genesis | the park view § |
 | Kabuki Warriors | first fight |
 | MechAssault | the first mission † |
 | Midtown Madness 3 | driving |
@@ -61,13 +66,15 @@ mode (the default). In those runs the titles below reach gameplay:
 | Pure Pinball | the Excessive Speed table |
 | Rayman Arena | a race |
 | Smashing Drive | driving |
+| Super Bubble Pop | gameplay § |
 | Taz: Wanted | the first tutorial † |
-| The Elder Scrolls III: Morrowind | in-game on the prison ship |
+| The Elder Scrolls III: Morrowind Game of the Year Edition | in-game on the prison ship |
 | The Italian Job | driving † |
 | The Simpsons: Road Rage | driving |
 | Total Immersion Racing | a race † |
 | Turok: Evolution | first-person gameplay |
 | Ultra Bust-A-Move | first round |
+| Unreal Championship | a match § |
 | Xbox Live Arcade | Ms. Pac-Man † |
 | Zapper: One Wicked Cricket | first level |
 
@@ -78,10 +85,13 @@ Dragoon Orta: 8948f07d).
 † In a run of 2026-12-30 on main 826fae1b (Cold War on 6562b405, the fix
 that got it there).
 ‡ Gameplay from 76 guest seconds, in a run of 2026-12-28 on main ce4c76b9.
+§ With an input route written for the title, in runs of 2026-12-30 on main
+f828f7b8 (Beyond Good & Evil: 62d950f9).
 
 Further, but not yet in-game: Galleon plays its in-engine opening and
-shows its loading screen, and Conker: Live & Reloaded reaches its loading
-screen.
+shows its loading screen, Conker: Live & Reloaded reaches its loading
+screen, and Fable plays its intro and an in-engine cutscene (2026-12-30,
+62d950f9).
 
 Results differ between hosts. On a Windows 11 laptop (Core i7-1370P, Iris
 Xe), in HLE runs of 2026-12-30 on main ef406dea, 18 of the titles above
