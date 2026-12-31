@@ -7,8 +7,6 @@
 #include "vfs/vfs.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <map>
 
 namespace systems::inline microsoft::xbox::media {
 
@@ -95,13 +93,15 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     out.cci = cci_cache_path(identity(disc), title_of(disc), out.format);
     out.cached = cci_cache_use(out.cci);
     if (out.cached || !is_archive_path(disc)) return true;
-    // What a conversion cannot write whole starts as it is.
     if (archive_folder(disc)) {
-        // A file left out of the folder's image.
+        // A folder XDVDFS cannot hold whole: no disc, converted or not
+        // (open_disc refuses it the same way).
         const std::vector<TreeEntry> tree = archive_tree(disc, err, Access::Scan);
         XdvdfsPlan plan;
-        std::string why;
-        if (!tree.empty() && !plan_folder_image(tree, plan, why)) out.as_is = why;
+        if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
+            if (read_cancelled()) err = "cancelled";
+            return false;
+        }
     } else if (!wrapped(disc)) {
         // A plain image whose size the archive does not record (a lone
         // compressed stream).  (A CSO's or CHD's comes from its header.)
@@ -114,32 +114,9 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
 }
 
 bool plan_folder_image(const std::vector<TreeEntry>& tree, XdvdfsPlan& plan, std::string& err) {
-    // XDVDFS compares names without case: one name per folder, a file's or
-    // a folder's, however it is spelled.  Each path and every folder above
-    // it: its spelling, a file or not.
-    std::map<std::string, std::pair<std::string, bool>> names;
-    auto fold = [](std::string s) {
-        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
-    auto add = [&](const std::string& rel, bool dir) {
-        auto [it, fresh] = names.emplace(fold(rel), std::make_pair(rel, dir));
-        if (fresh) return true;
-        if (dir && it->second.second && it->second.first == rel) return true;   // a folder named again
-        err = rel + (it->second.first == rel ? ": in the archive twice, or a file and a folder"
-                                              : ": its name differs from " + it->second.first + "'s only in case (one name on an Xbox disc)");
-        return false;
-    };
     std::vector<BuildEntry> entries;
-    for (const TreeEntry& e : tree) {
-        if (e.rel.empty()) continue;
-        for (size_t s = e.rel.find('/'); s != std::string::npos; s = e.rel.find('/', s + 1))
-            if (!add(e.rel.substr(0, s), true)) return false;
-        if (!add(e.rel, e.dir)) return false;
-        if (!e.dir && e.size == detail::UNKNOWN_SIZE) { err = e.rel + ": its size is not in the archive"; return false; }
-        if (!e.dir && e.size >= (1ull << 32)) { err = e.rel + ": 4 GiB or more, more than a file on an Xbox disc holds"; return false; }
-    }
     for (const TreeEntry& e : tree) entries.push_back({e.rel, e.dir, e.size});
+    if (!check_xdvdfs_entries(entries, err)) return false;   // (as build_xdvdfs refuses it)
     plan = plan_xdvdfs(std::move(entries));
     for (size_t i = 0; i < tree.size(); ++i)
         if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE) {

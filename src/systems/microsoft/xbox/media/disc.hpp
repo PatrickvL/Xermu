@@ -73,11 +73,18 @@ struct BuildEntry {
     bool        dir = false;
     uint64_t    size = 0;
 };
+// Whether XDVDFS holds the tree `entries` whole: false with `err` naming
+// the file when one would be lost or read as another (its size unknown,
+// as in a lone compressed stream; 4 GiB or more, XDVDFS sizes being
+// 32-bit; or a name, of a file or a folder, that differs from another's
+// in the same folder only in case, XDVDFS comparing names without it).
+bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& err);
 // An XDVDFS image of the tree `entries`: directory tables in memory, file
-// data read through `open_file(rel)` when first read.  Files of 4 GiB or
-// more are left out (XDVDFS sizes are 32-bit).
-FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file);
-// The XDVDFS image of a host folder.
+// data read through `open_file(rel)` when first read.  Null with `err`
+// when check_xdvdfs_entries refuses the tree.
+FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file,
+                     std::string& err);
+// The XDVDFS image of a host folder (null with `err` as build_xdvdfs).
 FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err);
 // build_xdvdfs's layout of `entries` with the files' data in the order of
 // `entries` (an archive's order: an image written as its members decode,

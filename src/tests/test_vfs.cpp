@@ -1212,14 +1212,22 @@ int main() {
               media::convert_to_cci(wt, p5, err) && media::open_disc(wt.cci, d, err) && same_all(d.image, iso),
               "a CSO in a lone .xz: converted (the size from its header), the same image");
         // A game folder with names alike but for case in one folder: its
-        // image would lose one, so it starts as it is.
+        // image would lose one, so it is no disc, converted or not.
         const fs::path cf = dir / "Case Game.7z";
         media::CciTarget cft;
         check(write_archive(cf, Kind::SevenZip, Members().add("Case Game/default.xbe", titled_xbe(0x41420005, "Case Game"))
                                                     .add("Case Game/Media/a.xmv", data(100, 1)).add("Case Game/media/b.xmv", data(100, 2)).v) &&
-              media::cci_target(str(cf), vfs::CacheFormat::Cci, cft, err) && !cft.cached &&
-              cft.as_is.find("only in case") != std::string::npos,
-              "a game folder with Media/ and media/: not converted, started as it is");
+              !media::cci_target(str(cf), vfs::CacheFormat::Cci, cft, err) && err.find("only in case") != std::string::npos,
+              "a game folder with Media/ and media/: refused for conversion, the error naming it");
+        media::Disc cd;
+        std::string ce;
+        check(!media::open_disc(str(cf), cd, ce) && ce.find("media") != std::string::npos && ce.find("only in case") != std::string::npos &&
+              !media::open_disc(str(cf), cd, ce, vfs::Access::Scan),
+              "open_disc refuses it too (conversion Off), the error naming it");
+        std::string be;
+        check(!media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}}, [](const std::string&) { return vfs::FilePtr(); }, be) &&
+              be.find("huge.bin") != std::string::npos && be.find("4 GiB") != std::string::npos,
+              "build_xdvdfs refuses a file of 4 GiB or more, naming it");
         // A game folder whose image would leave a file out: no conversion.
         using TE = vfs::TreeEntry;
         media::XdvdfsPlan plan;

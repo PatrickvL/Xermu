@@ -273,7 +273,37 @@ const DiscLayout* find_layout(const File& f, uint64_t& base) {
 
 bool find_xdvdfs(const File& f, uint64_t& base) { return find_layout(f, base) != nullptr; }
 
-FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file) {
+bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& err) {
+    // Each path and every folder above it, folded: its spelling, a file or not.
+    std::map<std::string, std::pair<std::string, bool>> names;
+    auto fold = [](std::string s) {
+        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    auto add = [&](const std::string& rel, bool dir) {
+        auto [it, fresh] = names.emplace(fold(rel), std::make_pair(rel, dir));
+        if (fresh) return true;
+        if (dir && it->second.second && it->second.first == rel) return true;   // a folder named again
+        err = rel + (it->second.first == rel ? ": in the folder twice, or a file and a folder"
+                                              : ": its name differs from " + it->second.first +
+                                                    "'s only in case (one name on an Xbox disc)");
+        return false;
+    };
+    for (const BuildEntry& e : entries) {
+        if (e.rel.empty()) continue;
+        for (size_t s = e.rel.find('/'); s != std::string::npos; s = e.rel.find('/', s + 1))
+            if (!add(e.rel.substr(0, s), true)) return false;
+        if (!add(e.rel, e.dir)) return false;
+        if (e.dir) continue;
+        if (e.size == ~uint64_t(0)) { err = e.rel + ": its size is not in the archive"; return false; }
+        if (e.size >= (1ull << 32)) { err = e.rel + ": 4 GiB or more, more than a file on an Xbox disc holds"; return false; }
+    }
+    return true;
+}
+
+FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file,
+                     std::string& err) {
+    if (!check_xdvdfs_entries(entries, err)) return nullptr;
     return std::make_shared<BuiltImage>(std::move(entries), std::move(open_file));
 }
 
@@ -299,7 +329,7 @@ FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err) {
     }
     return build_xdvdfs(std::move(entries), [root](const std::string& rel) -> FilePtr {
         return HostFile::open(u8str(root / u8path(rel)));
-    });
+    }, err);
 }
 
 FilePtr open_disc_image(const std::string& path, std::string& err) {
@@ -349,7 +379,8 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
         out.image = build_xdvdfs(std::move(entries), [root, access](const std::string& rel) -> FilePtr {
             std::string e;
             return open(join_path(root, rel), e, access);
-        });
+        }, err);
+        if (!out.image) return false;
         out.source = path;
         out.built = out.xdvdfs = true;
         return true;
