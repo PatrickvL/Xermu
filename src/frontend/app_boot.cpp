@@ -563,7 +563,8 @@ void App::start_unpack(const std::string& path) {
     log(("[ui] Unpacking " + path + " into the disc cache").c_str());
     unpack_thread = std::thread([job = unpack_job, path] {
         std::string err;
-        const bool ok = vfs::unpack(path, job->status, err);
+        // A game folder that cannot be a disc: said before anything decodes.
+        const bool ok = systems::xbox::media::check_disc(path, err, &job->status.cancel) && vfs::unpack(path, job->status, err);
         job->err = err;
         job->state.store(ok ? 1 : 2, std::memory_order_release);
     });

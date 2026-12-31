@@ -1247,7 +1247,35 @@ int main() {
               "a game folder with media/A.xmv and media/a.xmv: refused for conversion, the error naming it");
         check(!media::open_disc(str(cc2), cd, ce) && ce.find("a.xmv") != std::string::npos && ce.find("only in case") != std::string::npos &&
               !media::open_disc(str(cc2), cd, ce, vfs::Access::Scan),
-              "open_disc refuses it too (conversion Off), the error naming it");        std::string be;
+              "open_disc refuses it too (conversion Off), the error naming it");        // A path listed twice (tar -r): one file, the last, converted or not.
+        const fs::path dup = dir / "Dup Game.tar.xz";
+        const std::vector<uint8_t> v1 = data(3000, 41), v2 = data(4000, 42);
+        media::CciTarget dt;
+        vfs::CciProgress p7;
+        check(write_archive(dup, Kind::TarXz, Members().add("Dup Game/default.xbe", titled_xbe(0x41420007, "Dup Game"))
+                                                   .add("Dup Game/a.bin", v1).add("Dup Game/a.bin", v2).v) &&
+              media::cci_target(str(dup), vfs::CacheFormat::Cci, dt, err) && media::convert_to_cci(dt, p7, err),
+              "a game folder with a path listed twice: converted");
+        const auto last_one = [&](vfs::FilePtr image, const std::string& p) {
+            xbe::XisoImage xi;
+            xbe::XisoImage::Entry ea;
+            std::string xe;
+            std::vector<uint8_t> g(v2.size());
+            return (image ? xi.open(image, p, xe) : xi.open(p, xe)) && xi.lookup("a.bin", ea) && ea.size == v2.size() &&
+                   xi.read(ea, 0, g.data(), g.size()) == g.size() && g == v2;
+        };
+        check(last_one(nullptr, dt.cci) && media::open_disc(str(dup), cd, ce) && last_one(cd.image, str(dup)) &&
+              media::check_disc(str(dup), ce),
+              "its CCI and open_disc: one a.bin, the last one's bytes");
+        check(!media::check_disc(str(cc2), ce) && ce.find("only in case") != std::string::npos && media::check_disc(str(cf), ce),
+              "check_disc (before an unpack): refuses the clash, takes the folder spelled two ways");
+        // A host folder: what cannot be stat-ed is left out; a layout for
+        // timing only (lenient) leaves out what XDVDFS cannot hold.
+        std::string le;
+        const vfs::FilePtr lenient = media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}, {"a", false, 2}},
+                                                         [](const std::string&) { return vfs::FilePtr(); }, le, true);
+        check(lenient && le.find("huge.bin") != std::string::npos, "lenient: built, the file left out named");
+        std::string be;
         check(!media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}}, [](const std::string&) { return vfs::FilePtr(); }, be) &&
               be.find("huge.bin") != std::string::npos && be.find("4 GiB") != std::string::npos,
               "build_xdvdfs refuses a file of 4 GiB or more, naming it");

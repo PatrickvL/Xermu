@@ -828,6 +828,9 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
         m.index = (int)a->members_.size();
         names.insert(m.name);
         a->members_.push_back(std::move(m));
+        // A lone stream is one member (libarchive's raw format lists an
+        // empty second one, which find, taking a name's last, would pick).
+        if (raw_fmt) { hr = ARCHIVE_EOF; break; }
     }
     // A listing a cancel cut short is not the archive's.  (Other errors
     // keep what was listed: libarchive ends some readable formats, a PC
@@ -857,12 +860,14 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
 const Member* Archive::find(std::string_view rel_in) const {
     const std::string rel = normalize_member(rel_in);
     if (rel.empty()) return nullptr;
-    const Member* ci = nullptr;
+    // A path listed twice (tar -r, a zip appended to): the last, as tar
+    // extracts it.
+    const Member* exact = nullptr, *ci = nullptr;
     for (const Member& m : members_) {
-        if (m.name == rel) return &m;
-        if (!ci && iequals(m.name, rel)) ci = &m;
+        if (m.name == rel) exact = &m;
+        else if (!ci && iequals(m.name, rel)) ci = &m;
     }
-    return ci;
+    return exact ? exact : ci;
 }
 
 std::vector<const Member*> Archive::children(std::string_view dir_in) const {
@@ -873,11 +878,13 @@ std::vector<const Member*> Archive::children(std::string_view dir_in) const {
         dir = d->name + '/';      // its spelling in the archive
     }
     std::vector<const Member*> out;
-    std::set<std::string> seen;
+    std::map<std::string, size_t> seen;   // a name listed twice: its last (as find)
     for (const Member& m : members_) {
         if (m.name.size() <= dir.size() || m.name.compare(0, dir.size(), dir) != 0) continue;
         if (m.name.find('/', dir.size()) != std::string::npos) continue;
-        if (seen.insert(m.name).second) out.push_back(&m);
+        auto [it, fresh] = seen.emplace(m.name, out.size());
+        if (fresh) out.push_back(&m);
+        else out[it->second] = &m;
     }
     return out;
 }

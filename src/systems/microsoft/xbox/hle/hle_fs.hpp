@@ -1268,7 +1268,12 @@ private:
         dvd_layout_gen_ = dvd_gen_;
         std::string err;
         auto img = std::make_shared<XisoImage>();
-        if (img->open(systems::xbox::media::build_xdvdfs_from_host(root, err), root, err)) dvd_layout_ = std::move(img);
+        // (Lenient: a file XDVDFS cannot hold only loses its timing.)
+        vfs::FilePtr built = systems::xbox::media::build_xdvdfs_from_host(root, err, /*lenient=*/true);
+        if (built && !err.empty())
+            xlog::print(xlog::Level::warning, "[hle] DVD timing: left out of the disc's layout: %s\n", err.c_str());
+        std::string e2;
+        if (img->open(std::move(built), root, e2)) dvd_layout_ = std::move(img);
     }
 
 public:

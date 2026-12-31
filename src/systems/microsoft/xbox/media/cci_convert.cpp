@@ -7,6 +7,7 @@
 #include "vfs/vfs.hpp"
 
 #include <algorithm>
+#include <map>
 
 namespace systems::inline microsoft::xbox::media {
 
@@ -48,30 +49,29 @@ bool converts_to_cci(const std::string& path) {
     return extension(path) != ".xbe" && is_slow_to_read(path);
 }
 
-bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std::string& err,
-                const std::atomic<bool>* cancel) {
-    ReadCancel read_cancel(cancel);
-    out = {};
-    out.format = format == CacheFormat::Off ? CacheFormat::Cci : format;
+namespace {
+
+// The disc `path` names, as open_disc finds it (an archive's first title,
+// a folder's), its archive held listed in `hold`.
+bool find_disc(const std::string& path, std::string& disc, std::shared_ptr<const void>& hold, std::string& err) {
     // The archive the disc is in stays listed throughout (and for the
     // conversion): a tar.xz decodes whole to list.
-    auto hold = [&](const std::string& d) {
+    auto keep = [&](const std::string& d) {
         if (is_archive_path(d) || is_archive_extension(extension(d)))
-            if (auto h = hold_archive(is_archive_extension(extension(d)) ? d + std::string(ARCHIVE_DELIMITER) : d)) out.hold = h;
+            if (auto h = hold_archive(is_archive_extension(extension(d)) ? d + std::string(ARCHIVE_DELIMITER) : d)) hold = h;
     };
     // (exists() lists an archive for reading anywhere: a listing of its own.)
     auto there = [&](const std::string& d) {
         std::string e;
         return !is_archive_path(d) ? exists(d) : is_directory(d, Access::Scan) || open(d, e, Access::Scan) != nullptr;
     };
-    hold(path);
-    // As open_disc finds it: an archive's first title, a folder's.
-    std::string disc = path;
+    keep(path);
+    disc = path;
     for (int depth = 0; depth < 8; ++depth) {
         const bool file = !is_archive_path(disc) && is_archive_extension(extension(disc));
         if (!file && !archive_folder(disc)) break;
         const std::vector<std::string> m = find_launch_files(disc, 4, Access::Scan);
-        if (!m.empty() && m[0] != disc) { disc = m[0]; hold(disc); continue; }
+        if (!m.empty() && m[0] != disc) { disc = m[0]; keep(disc); continue; }
         if (m.empty()) {
             const std::string where = file ? filename(disc) : disc;
             if (file && !exists(disc)) { err = "cannot open " + disc; return false; }
@@ -89,20 +89,38 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     int part = 0;
     if (split_part_name(disc, stem, part, ext) && part > 1 && there(stem + ".1" + ext)) disc = stem + ".1" + ext;
     if (!there(disc)) { err = read_cancelled() ? "cancelled" : "cannot open " + disc; return false; }
+    return true;
+}
+
+// A game folder in an archive XDVDFS cannot hold whole: no disc, converted
+// or not (open_disc refuses it the same way).
+bool check_folder(const std::string& disc, std::string& err) {
+    if (!archive_folder(disc)) return true;
+    const std::vector<TreeEntry> tree = archive_tree(disc, err, Access::Scan);
+    XdvdfsPlan plan;
+    if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
+        if (read_cancelled()) err = "cancelled";
+        return false;
+    }
+    err.clear();
+    return true;
+}
+
+} // namespace
+
+bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std::string& err,
+                const std::atomic<bool>* cancel) {
+    ReadCancel read_cancel(cancel);
+    out = {};
+    out.format = format == CacheFormat::Off ? CacheFormat::Cci : format;
+    std::string disc;
+    if (!find_disc(path, disc, out.hold, err)) return false;
     out.disc = disc;
     out.cci = cci_cache_path(identity(disc), title_of(disc), out.format);
     out.cached = cci_cache_use(out.cci);
     if (out.cached || !is_archive_path(disc)) return true;
-    if (archive_folder(disc)) {
-        // A folder XDVDFS cannot hold whole: no disc, converted or not
-        // (open_disc refuses it the same way).
-        const std::vector<TreeEntry> tree = archive_tree(disc, err, Access::Scan);
-        XdvdfsPlan plan;
-        if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
-            if (read_cancelled()) err = "cancelled";
-            return false;
-        }
-    } else if (!wrapped(disc)) {
+    if (!check_folder(disc, err)) return false;
+    if (!archive_folder(disc) && !wrapped(disc)) {
         // A plain image whose size the archive does not record (a lone
         // compressed stream).  (A CSO's or CHD's comes from its header.)
         if (const FilePtr f = open(disc, err, Access::Scan); f && f->size() == detail::UNKNOWN_SIZE)
@@ -113,13 +131,24 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     return true;
 }
 
+bool check_disc(const std::string& path, std::string& err, const std::atomic<bool>* cancel) {
+    ReadCancel read_cancel(cancel);
+    std::string disc;
+    std::shared_ptr<const void> hold;
+    if (!is_archive_path(path) && !is_archive_extension(extension(path))) return true;
+    return find_disc(path, disc, hold, err) && check_folder(disc, err);
+}
+
 bool plan_folder_image(const std::vector<TreeEntry>& tree, XdvdfsPlan& plan, std::string& err) {
     std::vector<BuildEntry> entries;
     for (const TreeEntry& e : tree) entries.push_back({e.rel, e.dir, e.size});
     if (!check_xdvdfs_entries(entries, err)) return false;   // (as build_xdvdfs refuses it)
     plan = plan_xdvdfs(std::move(entries));
+    // Every file has its place, but one listed again later (the last stays).
+    std::map<std::string, size_t> last;
+    for (size_t i = 0; i < tree.size(); ++i) if (!tree[i].dir) last[tree[i].rel] = i;
     for (size_t i = 0; i < tree.size(); ++i)
-        if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE) {
+        if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE && last[tree[i].rel] == i) {
             err = tree[i].rel + ": no place in the image";
             return false;
         }
