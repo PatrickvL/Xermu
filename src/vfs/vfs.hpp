@@ -70,6 +70,9 @@ bool is_image_extension(std::string_view ext);
 // A path that names a disc by its name: a disc image, an archive, or a
 // path inside an archive (a system's disc code opens it).
 bool is_disc_path(std::string_view path);
+// A path slow to read: inside an archive, or a file whose format has
+// FORMAT_CAP_SLOW_READ (an archive, a CHD).
+bool is_slow_to_read(std::string_view path);
 // File dialogs: the extensions without the dot of the formats with each of
 // `caps` in turn ({FORMAT_CAP_VOLUME, FORMAT_CAP_CONTAINER}: "iso", ...,
 // "zip", ...; compound ones left out, dialogs match the last extension),
@@ -112,6 +115,13 @@ struct TreeEntry {
     uint64_t    size = 0;
 };
 std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Access access = Access::Random);
+// The files archive_tree(dir) lists decoded in one forward pass, in
+// archive order (the order archive_tree lists them in), nothing cached:
+// `sink` gets the index of the file in that list and its bytes in order
+// ((p, n); a sparse hole as (nullptr, n)), then (nullptr, 0) at its end.
+// False with `err` on a read error, or when `sink` returns false.
+bool stream_tree(const std::string& dir, const std::function<bool(size_t entry, const void* p, size_t n)>& sink,
+                 std::string& err);
 // About how many bytes a read of the member at `path` decodes first: in
 // most formats (7z, rar, tar.*) the members before it in the archive, which
 // a solid archive decodes to reach it; 0 in a zip (members compressed

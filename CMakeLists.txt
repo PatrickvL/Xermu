@@ -555,7 +555,8 @@ endif()
 target_compile_features(xermu_vfs PUBLIC cxx_std_20)
 xermu_warnings(xermu_vfs)
 add_library(xermu_xbox_media STATIC src/systems/microsoft/xbox/media/disc.cpp
-            src/systems/microsoft/xbox/media/formats.cpp src/systems/microsoft/xbox/media/dashboard.cpp)
+            src/systems/microsoft/xbox/media/formats.cpp src/systems/microsoft/xbox/media/dashboard.cpp
+            src/systems/microsoft/xbox/media/cci_convert.cpp)
 target_link_libraries(xermu_xbox_media PUBLIC xermu_vfs)
 xermu_warnings(xermu_xbox_media)
 

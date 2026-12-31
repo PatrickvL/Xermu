@@ -79,5 +79,17 @@ struct BuildEntry {
 FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file);
 // The XDVDFS image of a host folder.
 FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err);
+// build_xdvdfs's layout of `entries` with the files' data in the order of
+// `entries` (an archive's order: an image written as its members decode,
+// in one pass): the sectors before the file data (volume descriptor,
+// directory tables), where each entry's data starts (NONE: a folder, or a
+// file left out) and the image's size.
+struct XdvdfsPlan {
+    static constexpr uint64_t NONE = ~uint64_t(0);
+    std::vector<uint8_t>  meta;
+    std::vector<uint64_t> start;
+    uint64_t              size = 0;
+};
+XdvdfsPlan plan_xdvdfs(std::vector<BuildEntry> entries);
 
 } // namespace systems::xbox::media

@@ -869,6 +869,35 @@ std::string Archive::cached(const Member& m) const {
     return decoded_size(dir, key, m) == UNKNOWN_SIZE ? std::string() : u8str(dir / (key + ".bin"));
 }
 
+bool Archive::stream(const std::function<bool(const Member&)>& want,
+                     const std::function<bool(const Member&, const void*, size_t)>& data, std::string& err) {
+    Reader r;
+    if (!r.open(file_, raw_, err)) return false;
+    struct archive_entry* e = nullptr;
+    int hr;
+    for (size_t idx = 0; (hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN && hr != ARCHIVE_EOF; ++idx) {
+        if (idx >= members_.size()) break;
+        const Member& m = members_[idx];   // (members are in entry order, implied folders after them)
+        if (m.dir || m.encrypted || !want(m)) continue;
+        uint64_t at = 0;
+        for (;;) {
+            const void* blk;
+            size_t len;
+            la_int64_t off;
+            const int rc = archive_read_data_block(r.a, &blk, &len, &off);
+            if (rc == ARCHIVE_EOF) break;
+            if (rc < ARCHIVE_WARN) { err = m.name + ": " + r.error(); return false; }
+            if (uint64_t(off) < at) { err = m.name + ": data out of order"; return false; }
+            if (uint64_t(off) > at && !data(m, nullptr, size_t(uint64_t(off) - at))) return false;
+            if (len && !data(m, blk, len)) return false;
+            at = uint64_t(off) + len;
+        }
+        if (!data(m, nullptr, 0)) return false;
+    }
+    if (hr < ARCHIVE_WARN && hr != ARCHIVE_EOF) { err = r.error(); return false; }
+    return true;
+}
+
 FilePtr Archive::open_member(const Member& m, std::string& err) {
     if (m.dir) { err = "a folder"; return nullptr; }
     if (m.encrypted) { err = "encrypted (not supported)"; return nullptr; }
@@ -903,7 +932,7 @@ void register_archive_formats(FormatRegistry& r) {
     static const char* const zip[] = {".zip", nullptr}, *const sz[] = {".7z", nullptr}, *const rar[] = {".rar", nullptr},
         *const tar[] = {".tar", ".tgz", ".tar.gz", ".txz", ".tar.xz", ".tar.lzma", nullptr}, *const gz[] = {".gz", nullptr},
         *const xz[] = {".xz", nullptr}, *const lzma[] = {".lzma", nullptr}, *const cab[] = {".cab", nullptr};
-    constexpr uint32_t A = FORMAT_CAP_CONTAINER, RAW = A | FORMAT_CAP_RAW_STREAM;
+    constexpr uint32_t A = FORMAT_CAP_CONTAINER | FORMAT_CAP_SLOW_READ, RAW = A | FORMAT_CAP_RAW_STREAM;
     static const format_descriptor_t all[] = {
         {"ZIP", "ZIP archive", zip, A | FORMAT_CAP_INDEPENDENT_MEMBERS},
         {"7Z", "7-Zip archive", sz, A},

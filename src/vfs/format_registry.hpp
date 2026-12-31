@@ -35,6 +35,10 @@ enum format_capability_t : uint32_t {
     FORMAT_CAP_INDEPENDENT_MEMBERS = 1u << 9,    // members compressed apart (zip): reaching one decodes no other
     FORMAT_CAP_SPLIT_PARTS         = 1u << 10,   // split into name.1.ext, name.2.ext, ...: part 1 stands for the whole
     FORMAT_CAP_DISK                = 1u << 11,   // a hard-disk image (512-byte sectors), not a disc
+    // Slow to read (an archive's decoding, a CHD's codecs): a disc in it is
+    // converted before it starts (vfs::is_slow_to_read).  Plain images and
+    // the LZ4 ones (CCI, CSO) are read as they are.
+    FORMAT_CAP_SLOW_READ           = 1u << 12,
 };
 
 // Opens part n (2, 3, ...) of a split image; null when there is none.

@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------------------
 #include "vfs/vfs.hpp"
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -43,6 +44,12 @@ public:
     FilePtr open_member(const Member& m, std::string& err);
     // The cache file of a member decoded whole before; "" none.
     std::string cached(const Member& m) const;
+    // The members `want` picks decoded in one pass, in archive order,
+    // nothing cached: `data` gets each one's bytes in order ((p, n); a
+    // sparse hole as (nullptr, n)), then (nullptr, 0) at its end.  False on
+    // a read error (`err`) or when `data` returns false.
+    bool stream(const std::function<bool(const Member&)>& want,
+                const std::function<bool(const Member&, const void*, size_t)>& data, std::string& err);
 
     const std::string& ident() const { return ident_; }
     Access access() const { return access_; }

@@ -29,6 +29,7 @@
 #include "vfs/cci_cache.hpp"
 #include "vfs/cci_writer.hpp"
 #include "vfs/compressed_image.hpp"
+#include "systems/microsoft/xbox/media/cci_convert.hpp"
 #include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/format_registry.hpp"
 #include "vfs/vfs.hpp"
@@ -1072,6 +1073,88 @@ int main() {
         check(write_archive(arc, Kind::Zip, m.v) &&
               vfs::find_launch_files(str(arc)) == std::vector<std::string>{str(arc) + "!/Game.chd", str(arc) + "!/a_pc.iso"},
               "find_launch_files: an XDVDFS CHD with the XDVDFS images");
+    }
+
+    std::printf("conversion before the first start\n");
+    {
+        namespace media = systems::xbox::media;
+        std::string err;
+        vfs::set_cci_cache_dir(str(dir / "convcache"));
+        vfs::set_cci_cache_limit(1ull << 30);
+        // What is slow to read: archives, titles in them, CHDs.
+        check(media::converts_to_cci("a.7z") && media::converts_to_cci("a.zip!/Game") && media::converts_to_cci("a.zip!/b.iso") &&
+              media::converts_to_cci("g.chd") && media::converts_to_cci("a.tar.gz") && !media::converts_to_cci("g.iso") &&
+              !media::converts_to_cci("g.xiso") && !media::converts_to_cci("g.cci") && !media::converts_to_cci("g.cso") &&
+              !media::converts_to_cci("g/default.xbe") && !media::converts_to_cci("a.zip!/Samples/x.xbe") &&
+              !media::converts_to_cci(str(dir / "Game")), "converted: archives, titles in them, CHDs; not plain images, CCI, CSO, XBEs, folders");
+        // A game folder in a solid 7z, a folder below it, the XBE last.
+        Members gm;
+        gm.add("Game Three/maps/", {}, true).add("Game Three/maps/b.map", data(300000, 21)).add("Game Three/maps/a.map", data(200001, 22))
+          .add("Game Three/Empty.dat").add("Game Three/media/sub/deep.bin", data(5000, 23))
+          .add("Game Three/default.xbe", titled_xbe(0x41420004, "Game Three"));
+        const fs::path g7 = dir / "Game Three.7z";
+        check(write_archive(g7, Kind::SevenZip, gm.v), "a 7z holding a game folder");
+        const auto vfs_files = [&] {
+            size_t n = 0;
+            for (const auto& e : fs::directory_iterator(dir / "cache")) n += e.path().extension() == ".ok";
+            return n;
+        };
+        const size_t decoded_before = vfs_files();
+        media::CciTarget t;
+        check(media::cci_target(str(g7), vfs::CacheFormat::Cci, t, err) && t.disc == str(g7) + "!/Game Three" && !t.cached &&
+              str(vfs::u8path(t.cci).filename()).compare(0, 12, "Game Three [") == 0 && vfs::u8path(t.cci).extension() == ".cci",
+              "target: the archive's game folder, a cache name after it");
+        vfs::CciProgress prog;
+        const bool converted = media::convert_to_cci(t, prog, err, 3);
+        check(converted && fs::exists(vfs::u8path(t.cci)) && prog.done == prog.total && prog.total > 0, "converted in one pass");
+        check(vfs_files() == decoded_before, "nothing went to the disc cache");
+        xbe::XisoImage x;
+        xbe::XisoImage::Entry e;
+        bool same = x.open(t.cci, err);
+        for (const Member& m : gm.v) {
+            if (m.dir) continue;
+            const std::string rel = m.name.substr(std::string("Game Three/").size());
+            std::vector<uint8_t> got(m.bytes.size());
+            same = same && x.lookup(rel, e) && e.size == m.bytes.size() && x.read(e, 0, got.data(), got.size()) == got.size() &&
+                   got == m.bytes;
+        }
+        check(same, "the CCI's XDVDFS holds every file, read back identical");
+        media::CciTarget again;
+        check(media::cci_target(str(g7) + "!/Game Three", vfs::CacheFormat::Cci, again, err) && again.cci == t.cci && again.cached,
+              "the same title again: its CCI, cached");
+        media::CciTarget as_cso;
+        vfs::CciProgress p2;
+        check(media::cci_target(str(g7), vfs::CacheFormat::Cso, as_cso, err) && as_cso.cci != t.cci && !as_cso.cached &&
+              media::convert_to_cci(as_cso, p2, err) && x.open(as_cso.cci, err) && x.lookup("maps/b.map", e) && e.size == 300000,
+              "as CSO: a cache file of its own, read back");
+        check(fs::exists(vfs::u8path(t.cci)), "the CCI stays beside it (the LRU decides)");
+        // A cancel: nothing left.
+        media::CciTarget xt;
+        vfs::CciProgress cancelled;
+        cancelled.cancel = true;
+        check(media::cci_target(str(g7), vfs::CacheFormat::Xiso, xt, err) && !media::convert_to_cci(xt, cancelled, err) &&
+              !fs::exists(vfs::u8path(xt.cci)), "a cancelled conversion leaves no file");
+        bool tmp_left = false;
+        for (const auto& f : fs::directory_iterator(dir / "convcache")) tmp_left |= f.path().extension() == ".tmp";
+        check(!tmp_left, "nor a temporary one");
+        // An XISO in a zip, and a CHD on the host: the XDVDFS image itself.
+        const vfs::FilePtr img = media::build_xdvdfs_from_host(str(dir / "Game"), err);
+        std::vector<uint8_t> iso(img ? img->size() : 0);
+        if (img) img->read(0, iso.data(), iso.size());
+        const fs::path iz = dir / "iso.zip";
+        check(write_archive(iz, Kind::Zip, Members().add("Disc.iso", iso).v), "a zip holding an XISO");
+        media::CciTarget it;
+        vfs::CciProgress p3;
+        media::Disc d;
+        check(media::cci_target(str(iz), vfs::CacheFormat::Cci, it, err) && it.disc == str(iz) + "!/Disc.iso" &&
+              media::convert_to_cci(it, p3, err) && media::open_disc(it.cci, d, err) && same_all(d.image, iso),
+              "an XISO in a zip: the same image, as a CCI");
+        media::CciTarget ct;
+        vfs::CciProgress p4;
+        check(media::cci_target(str(dir / "chd" / "Game.chd"), vfs::CacheFormat::Cci, ct, err) &&
+              media::convert_to_cci(ct, p4, err) && media::open_disc(ct.cci, d, err) && same_all(d.image, iso),
+              "a CHD: the same image, as a CCI");
+        vfs::set_cci_cache_limit(0);
     }
 
     fs::remove_all(dir, ec);

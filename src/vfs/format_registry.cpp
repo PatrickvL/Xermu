@@ -21,7 +21,7 @@ FormatRegistry& FormatRegistry::instance() {
         static const format_descriptor_t plain = {"ISO", "Disc image (ISO), read as it is", iso,
                                                   FORMAT_CAP_VOLUME | FORMAT_CAP_SPLIT_PARTS};
         static const char* const chd[] = {".chd", nullptr};
-        static const format_descriptor_t chd_image = {"CHD", "CHD image (compressed hunks of data)", chd, FORMAT_CAP_VOLUME,
+        static const format_descriptor_t chd_image = {"CHD", "CHD image (compressed hunks of data)", chd, FORMAT_CAP_VOLUME | FORMAT_CAP_SLOW_READ,
                                                       identify_chd, open_chd};
         static const char* const qcow2[] = {".qcow2", nullptr};
         static const format_descriptor_t qcow2_image = {"qcow2", "QEMU disk image (qcow2)", qcow2, FORMAT_CAP_DISK,

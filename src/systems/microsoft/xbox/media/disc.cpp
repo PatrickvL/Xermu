@@ -53,16 +53,20 @@ struct Node {
     uint32_t sector = 0;                 // table (directory) or data (file)
     uint32_t table_size = 0;             // directory: its table's bytes (whole sectors)
     std::vector<Node*> kids;             // directory: sorted by upper-cased name
+    size_t entry = SIZE_MAX;             // file: its index in the entries
 };
 
 class BuiltImage final : public File {
 public:
-    BuiltImage(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string&)> open)
+    // The files' data in path order, or (`sorted` false) in the entries' order.
+    BuiltImage(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string&)> open, bool sorted = true)
         : open_(std::move(open)) {
         root_.dir = true;
         std::map<std::string, Node*> dirs{{"", &root_}};
-        std::sort(entries.begin(), entries.end(), [](const BuildEntry& a, const BuildEntry& b) { return a.rel < b.rel; });
-        for (const BuildEntry& e : entries) {
+        if (sorted)
+            std::sort(entries.begin(), entries.end(), [](const BuildEntry& a, const BuildEntry& b) { return a.rel < b.rel; });
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const BuildEntry& e = entries[i];
             if (e.rel.empty() || (!e.dir && e.size >= (1ull << 32))) continue;
             Node* parent = ensure_dir(dirs, e.rel.substr(0, (std::min)(e.rel.size(), e.rel.rfind('/') == std::string::npos ? 0 : e.rel.rfind('/'))));
             if (e.dir) { ensure_dir(dirs, e.rel); continue; }
@@ -71,6 +75,7 @@ public:
             n->name = base_name(e.rel);
             n->rel = e.rel;
             n->size = e.size;
+            n->entry = i;
             parent->kids.push_back(n);
         }
         // Directory tables from sector 33, breadth first, then file data.
@@ -111,6 +116,16 @@ public:
     }
 
     uint64_t size() const override { return size_; }
+
+    XdvdfsPlan plan(size_t entries) const {
+        XdvdfsPlan p;
+        p.meta = meta_;
+        p.size = size_;
+        p.start.assign(entries, XdvdfsPlan::NONE);
+        for (const Extent& e : files_)
+            if (e.node->entry < entries) p.start[e.node->entry] = e.start;
+        return p;
+    }
 
     size_t read(uint64_t off, void* buf, size_t len) const override {
         if (off >= size_) return 0;
@@ -260,6 +275,11 @@ bool find_xdvdfs(const File& f, uint64_t& base) { return find_layout(f, base) !=
 
 FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file) {
     return std::make_shared<BuiltImage>(std::move(entries), std::move(open_file));
+}
+
+XdvdfsPlan plan_xdvdfs(std::vector<BuildEntry> entries) {
+    const size_t n = entries.size();
+    return BuiltImage(std::move(entries), nullptr, /*sorted=*/false).plan(n);
 }
 
 FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err) {

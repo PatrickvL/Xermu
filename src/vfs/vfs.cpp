@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <mutex>
 
 namespace fs = std::filesystem;
@@ -131,6 +132,10 @@ bool is_disc_path(std::string_view path) {
     if (is_archive_path(path)) return true;
     const std::string e = extension(path);
     return is_image_extension(e) || is_archive_extension(e);
+}
+
+bool is_slow_to_read(std::string_view path) {
+    return is_archive_path(path) || extension_has(extension(path), FORMAT_CAP_SLOW_READ);
 }
 
 std::vector<std::string> dialog_extensions(std::initializer_list<uint32_t> caps) {
@@ -304,6 +309,32 @@ std::vector<TreeEntry> archive_tree(const std::string& dir_in, std::string& err,
         out.push_back(std::move(t));
     }
     return out;
+}
+
+bool stream_tree(const std::string& dir_in, const std::function<bool(size_t entry, const void* p, size_t n)>& sink,
+                 std::string& err) {
+    std::string dir = dir_in;
+    if (!is_archive_path(dir)) dir += std::string(ARCHIVE_DELIMITER);
+    Resolved r;
+    if (!resolve(dir, Access::Scan, r, err)) return false;
+    if (!r.archive) { err = "not inside an archive"; return false; }
+    std::string prefix;
+    if (!r.inner.empty()) {
+        const detail::Member* m = r.archive->find(r.inner);
+        if (!m || !m->dir) { err = r.inner + ": not a folder"; return false; }
+        prefix = m->name + '/';
+    }
+    // archive_tree's index of each member below the folder.
+    std::map<int, size_t> entry_of;
+    size_t i = 0;
+    for (const detail::Member& m : r.archive->members()) {
+        if (m.name.size() <= prefix.size() || m.name.compare(0, prefix.size(), prefix) != 0) continue;
+        if (!m.dir && m.index >= 0) entry_of[m.index] = i;
+        ++i;
+    }
+    return r.archive->stream([&](const detail::Member& m) { return entry_of.count(m.index) != 0; },
+                             [&](const detail::Member& m, const void* p, size_t n) { return sink(entry_of[m.index], p, n); },
+                             err);
 }
 
 bool is_decoded(const std::string& path) {
