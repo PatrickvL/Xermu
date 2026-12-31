@@ -8,7 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
-#include <set>
+#include <map>
 
 namespace systems::inline microsoft::xbox::media {
 
@@ -55,13 +55,25 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     ReadCancel read_cancel(cancel);
     out = {};
     out.format = format == CacheFormat::Off ? CacheFormat::Cci : format;
+    // The archive the disc is in stays listed throughout (and for the
+    // conversion): a tar.xz decodes whole to list.
+    auto hold = [&](const std::string& d) {
+        if (is_archive_path(d) || is_archive_extension(extension(d)))
+            if (auto h = hold_archive(is_archive_extension(extension(d)) ? d + std::string(ARCHIVE_DELIMITER) : d)) out.hold = h;
+    };
+    // (exists() lists an archive for reading anywhere: a listing of its own.)
+    auto there = [&](const std::string& d) {
+        std::string e;
+        return !is_archive_path(d) ? exists(d) : is_directory(d, Access::Scan) || open(d, e, Access::Scan) != nullptr;
+    };
+    hold(path);
     // As open_disc finds it: an archive's first title, a folder's.
     std::string disc = path;
     for (int depth = 0; depth < 8; ++depth) {
         const bool file = !is_archive_path(disc) && is_archive_extension(extension(disc));
         if (!file && !archive_folder(disc)) break;
         const std::vector<std::string> m = find_launch_files(disc, 4, Access::Scan);
-        if (!m.empty() && m[0] != disc) { disc = m[0]; continue; }
+        if (!m.empty() && m[0] != disc) { disc = m[0]; hold(disc); continue; }
         if (m.empty()) {
             const std::string where = file ? filename(disc) : disc;
             if (file && !exists(disc)) { err = "cannot open " + disc; return false; }
@@ -70,25 +82,31 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
             const bool xbe = std::any_of(tree.begin(), tree.end(), [](const TreeEntry& t) {
                 return !t.dir && t.rel.find('/') == std::string::npos && extension(t.rel) == ".xbe";
             });
-            if (!xbe) { err = "no Xbox disc or game folder in " + where; return false; }
+            if (!xbe) { err = read_cancelled() ? "cancelled" : "no Xbox disc or game folder in " + where; return false; }
         }
         break;
     }
     // A later part of a split image stands for the whole: part 1.
     std::string stem, ext;
     int part = 0;
-    if (split_part_name(disc, stem, part, ext) && part > 1 && exists(stem + ".1" + ext)) disc = stem + ".1" + ext;
-    if (!archive_folder(disc) && !exists(disc)) { err = "cannot open " + disc; return false; }
+    if (split_part_name(disc, stem, part, ext) && part > 1 && there(stem + ".1" + ext)) disc = stem + ".1" + ext;
+    if (!there(disc)) { err = read_cancelled() ? "cancelled" : "cannot open " + disc; return false; }
     out.disc = disc;
     out.cci = cci_cache_path(identity(disc), title_of(disc), out.format);
     out.cached = cci_cache_use(out.cci);
     if (out.cached || !is_archive_path(disc)) return true;
-    // A size the archive does not record (a lone compressed stream).
+    // What a conversion cannot write whole starts as it is.
     if (archive_folder(disc)) {
-        for (const TreeEntry& e : archive_tree(disc, err, Access::Scan))
-            if (!e.dir && e.size == detail::UNKNOWN_SIZE) { out.as_is = e.rel + ": its size is not in the archive"; break; }
-    } else if (const FilePtr f = open(disc, err, Access::Scan); f && f->size() == detail::UNKNOWN_SIZE) {
-        out.as_is = "its size is not in the archive";
+        // A file left out of the folder's image.
+        const std::vector<TreeEntry> tree = archive_tree(disc, err, Access::Scan);
+        XdvdfsPlan plan;
+        std::string why;
+        if (!tree.empty() && !plan_folder_image(tree, plan, why)) out.as_is = why;
+    } else if (!wrapped(disc)) {
+        // A plain image whose size the archive does not record (a lone
+        // compressed stream).  (A CSO's or CHD's comes from its header.)
+        if (const FilePtr f = open(disc, err, Access::Scan); f && f->size() == detail::UNKNOWN_SIZE)
+            out.as_is = "its size is not in the archive";
     }
     err.clear();
     if (read_cancelled()) { err = "cancelled"; return false; }
@@ -96,19 +114,32 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
 }
 
 bool plan_folder_image(const std::vector<TreeEntry>& tree, XdvdfsPlan& plan, std::string& err) {
+    // XDVDFS compares names without case: one name per folder, a file's or
+    // a folder's, however it is spelled.  Each path and every folder above
+    // it: its spelling, a file or not.
+    std::map<std::string, std::pair<std::string, bool>> names;
+    auto fold = [](std::string s) {
+        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    auto add = [&](const std::string& rel, bool dir) {
+        auto [it, fresh] = names.emplace(fold(rel), std::make_pair(rel, dir));
+        if (fresh) return true;
+        if (dir && it->second.second && it->second.first == rel) return true;   // a folder named again
+        err = rel + (it->second.first == rel ? ": in the archive twice, or a file and a folder"
+                                              : ": its name differs from " + it->second.first + "'s only in case (one name on an Xbox disc)");
+        return false;
+    };
     std::vector<BuildEntry> entries;
-    std::set<std::string> names;   // (XDVDFS compares names without case)
     for (const TreeEntry& e : tree) {
-        std::string folded = e.rel;
-        for (char& c : folded) c = char(std::tolower(static_cast<unsigned char>(c)));
-        if (!e.dir && !names.insert(folded).second) {
-            err = e.rel + ": its name differs from another file's only in case (one name on an Xbox disc)";
-            return false;
-        }
+        if (e.rel.empty()) continue;
+        for (size_t s = e.rel.find('/'); s != std::string::npos; s = e.rel.find('/', s + 1))
+            if (!add(e.rel.substr(0, s), true)) return false;
+        if (!add(e.rel, e.dir)) return false;
         if (!e.dir && e.size == detail::UNKNOWN_SIZE) { err = e.rel + ": its size is not in the archive"; return false; }
         if (!e.dir && e.size >= (1ull << 32)) { err = e.rel + ": 4 GiB or more, more than a file on an Xbox disc holds"; return false; }
-        entries.push_back({e.rel, e.dir, e.size});
     }
+    for (const TreeEntry& e : tree) entries.push_back({e.rel, e.dir, e.size});
     plan = plan_xdvdfs(std::move(entries));
     for (size_t i = 0; i < tree.size(); ++i)
         if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE) {
@@ -117,7 +148,6 @@ bool plan_folder_image(const std::vector<TreeEntry>& tree, XdvdfsPlan& plan, std
         }
     return true;
 }
-
 bool convert_to_cci(const CciTarget& t, CciProgress& progress, std::string& err, unsigned threads) {
     ReadCancel read_cancel(&progress.cancel);
     const bool ok = convert(t, progress, err, threads);

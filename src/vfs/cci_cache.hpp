@@ -59,7 +59,8 @@ bool cci_cache_make_room(uint64_t need, std::string& err, const std::string& kee
 // The bytes the cache's files hold.
 uint64_t cci_cache_usage();
 // Removes every cache file but cci_cache_keep's (and temporary files of
-// conversions still running: those under a day old); the bytes freed.
-uint64_t cci_cache_clear();
+// conversions still running: those under a day old); the bytes freed, and
+// in `kept` those of cci_cache_keep's image left (0: none there).
+uint64_t cci_cache_clear(uint64_t* kept = nullptr);
 
 } // namespace vfs

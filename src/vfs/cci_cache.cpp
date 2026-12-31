@@ -248,7 +248,8 @@ void cci_cache_keep(const std::string& path) {
     g_kept = path;
 }
 
-uint64_t cci_cache_clear() {
+uint64_t cci_cache_clear(uint64_t* kept) {
+    if (kept) *kept = 0;
     std::lock_guard<std::mutex> lock(g_m);
     const fs::path dir = u8path(dir_locked());
     std::vector<fs::path> files;
@@ -257,7 +258,12 @@ uint64_t cci_cache_clear() {
         std::error_code e2;
         bool temporary = false;
         if (!it->is_regular_file(e2) || !is_cci_cache_name(u8str(it->path().filename()), &temporary)) continue;
-        if (temporary ? !stale_temporary(it->path()) : kept_locked(it->path(), std::string())) continue;
+        if (temporary) {
+            if (!stale_temporary(it->path())) continue;
+        } else if (kept_locked(it->path(), std::string())) {
+            if (kept) *kept += it->file_size(e2);
+            continue;
+        }
         files.push_back(it->path());
     }
     uint64_t freed = 0;

@@ -47,6 +47,7 @@
 #include <fstream>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -483,6 +484,28 @@ int main() {
         check(n == 0, "aborted: a short read at once (the member behind 48 MiB is not decoded yet)");
         vfs::set_wait_abort(nullptr);
         check(same_all(f, tail), "without the abort: the data");
+    }
+
+    std::printf("an archive let go while its decoder skips a solid stream\n");
+    {
+        // The member asked for is in another folder than the large one: the
+        // decoder skips that (libarchive's own loop) to reach it.
+        const std::vector<uint8_t> tail = data(5000, 19);
+        const Members m = Members().add("other/big.bin", data(48u << 20, 18)).add("want/tail.bin", tail);
+        const fs::path s1 = dir / "skip1.7z", s2 = dir / "skip2.7z";
+        check(write_archive(s1, Kind::SevenZip, m.v) && write_archive(s2, Kind::SevenZip, m.v), "two 7z, 48 MiB before the member");
+        std::string err;
+        using clk = std::chrono::steady_clock;
+        auto t0 = clk::now();
+        check(same_all(vfs::open(str(s1) + "!/want/tail.bin", err), tail), "the member, behind the skip");
+        const double full = std::chrono::duration<double>(clk::now() - t0).count();
+        vfs::FilePtr f = vfs::open(str(s2) + "!/want/tail.bin", err);   // its decoder starts the skip
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        t0 = clk::now();
+        f.reset();   // the archive goes: its decoder stops
+        const double drop = std::chrono::duration<double>(clk::now() - t0).count();
+        std::printf("    reading it %.3f s, letting go in the skip %.3f s\n", full, drop);
+        check(drop < full / 2 || full < 0.1, "letting go stops the skip at its next read, not after it");
     }
 
     std::printf("XDVDFS images built from folders\n");
@@ -1018,11 +1041,14 @@ int main() {
               "make_room: the running title's image stays, though used longest ago");
         check(!vfs::cci_cache_make_room(4u << 20, err) && fs::exists(c[2]), "make_room: no room rather than the running title's image");
         write_file(as_cso, mib);
-        check(vfs::cci_cache_clear() == (1u << 20) && fs::exists(c[2]) && fs::exists(new_tmp) && vfs::cci_cache_usage() == (2u << 20),
+        uint64_t kept_bytes = 0;
+        check(vfs::cci_cache_clear(&kept_bytes) == (1u << 20) && kept_bytes == (1u << 20) && fs::exists(c[2]) &&
+              fs::exists(new_tmp) && vfs::cci_cache_usage() == (2u << 20),
               "clear: the running title's image and a running conversion's temporary file stay");
         vfs::cci_cache_keep("");
         fs::last_write_time(new_tmp, now - std::chrono::hours(48));
-        check(vfs::cci_cache_clear() == (2u << 20) && vfs::cci_cache_usage() == 0, "clear: every cache file goes (none kept)");
+        check(vfs::cci_cache_clear(&kept_bytes) == (2u << 20) && kept_bytes == 0 && vfs::cci_cache_usage() == 0,
+              "clear: every cache file goes (none kept, none reported kept)");
         check(fs::exists(cc / "mine.cci") && fs::exists(cc / "notes.txt"), "files the cache did not name are never removed");
         vfs::set_cci_cache_limit(0);
         check(vfs::cci_cache_limit() == 64ull << 30 || std::getenv("XERMU_CCI_CACHE_LIMIT_GB"), "the limit: 64 GiB by default");
@@ -1176,6 +1202,24 @@ int main() {
         check(write_archive(ixz, Kind::RawXz, Members().add("Disc.iso", data(70000, 31)).v) &&
               media::cci_target(str(ixz) + "!/Disc.iso", vfs::CacheFormat::Cci, lt, err) && !lt.cached && !lt.as_is.empty(),
               "a disc in a lone .xz: not converted (its size is not in the archive), started as it is");
+        // A CSO in a lone .xz: its size is in its header, so it converts.
+        const fs::path cso_src = dir / "Game.cso", cxz = dir / "Game.cso.xz";
+        media::CciTarget wt;
+        vfs::CciProgress p5;
+        check(img && vfs::write_cci(*img, 0, img->size(), str(cso_src), nullptr, err, 2, vfs::ImageFormat::Cso) &&
+              write_archive(cxz, Kind::RawXz, Members().add("Game.cso", slurp(cso_src)).v) &&
+              media::cci_target(str(cxz), vfs::CacheFormat::Cci, wt, err) && wt.as_is.empty() && !wt.cached &&
+              media::convert_to_cci(wt, p5, err) && media::open_disc(wt.cci, d, err) && same_all(d.image, iso),
+              "a CSO in a lone .xz: converted (the size from its header), the same image");
+        // A game folder with names alike but for case in one folder: its
+        // image would lose one, so it starts as it is.
+        const fs::path cf = dir / "Case Game.7z";
+        media::CciTarget cft;
+        check(write_archive(cf, Kind::SevenZip, Members().add("Case Game/default.xbe", titled_xbe(0x41420005, "Case Game"))
+                                                    .add("Case Game/Media/a.xmv", data(100, 1)).add("Case Game/media/b.xmv", data(100, 2)).v) &&
+              media::cci_target(str(cf), vfs::CacheFormat::Cci, cft, err) && !cft.cached &&
+              cft.as_is.find("only in case") != std::string::npos,
+              "a game folder with Media/ and media/: not converted, started as it is");
         // A game folder whose image would leave a file out: no conversion.
         using TE = vfs::TreeEntry;
         media::XdvdfsPlan plan;
@@ -1188,8 +1232,11 @@ int main() {
               !media::plan_folder_image({{"default.xbe", false, 4096}, {"huge.bin", false, 5ull << 30}}, plan, e2) &&
               e2.find("4 GiB") != std::string::npos &&
               !media::plan_folder_image({{"default.xbe", false, 4096}, {"A.bin", false, 1}, {"a.bin", false, 2}}, plan, e3) &&
-              e3.find("case") != std::string::npos,
-              "plan: an unknown size, a file of 4 GiB or more, names alike but for case: an error, not a short image");
+              e3.find("case") != std::string::npos &&
+              !media::plan_folder_image({{"default.xbe", false, 4096}, {"Media/a.xmv", false, 1}, {"media/b.xmv", false, 2}}, plan, e1) &&
+              !media::plan_folder_image({{"default.xbe", false, 4096}, {"x", false, 1}, {"X/y", false, 2}}, plan, e2) &&
+              media::plan_folder_image({{"d", true, 0}, {"d/x", false, 1}, {"d", true, 0}, {"default.xbe", false, 2}}, plan, e3),
+              "plan: an unknown size, a file of 4 GiB or more, names alike but for case (files, folders, a file and a folder): an error, not a short image");
         // A cancel ends the archive's reading: listing, skipping, decoding.
         {
             std::atomic<bool> stop{true};

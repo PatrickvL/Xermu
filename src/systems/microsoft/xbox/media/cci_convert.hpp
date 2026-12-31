@@ -17,6 +17,7 @@
 #include "vfs/cci_writer.hpp"
 #include "vfs/vfs.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,10 +36,12 @@ struct CciTarget {
     vfs::CacheFormat format = vfs::CacheFormat::Cci;
     bool        cached = false;   // there already (and marked used)
     // Not cached, and not to be converted: it starts from its source as it
-    // would with conversion Off.  Why: an archive that does not record the
-    // sizes of its files (a lone compressed stream), which a conversion
-    // must know before it writes.
+    // would with conversion Off.  Why: a plain image whose size the archive
+    // does not record (a lone compressed stream), which a conversion must
+    // know before it writes; a game folder whose image would leave a file
+    // out (plan_folder_image).
     std::string as_is;
+    std::shared_ptr<const void> hold;   // the disc's archive, listed (vfs::hold_archive)
 };
 // The disc `path` names and its cache file in `format` (CCI for Off).
 // False with `err` when there is no disc.  `cancel` (a conversion's
@@ -48,8 +51,9 @@ bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out
 
 // The image of a game folder in an archive (archive_tree's entries): false
 // with `err` when a file would be left out of it (its size unknown, 4 GiB
-// or more, more than XDVDFS holds; or a name that differs from another's
-// only in case), as the image would then pass for whole.
+// or more, more than XDVDFS holds; or a name, of a file or a folder, that
+// differs from another's in the same folder only in case), as the image
+// would then pass for whole.
 bool plan_folder_image(const std::vector<vfs::TreeEntry>& tree, XdvdfsPlan& plan, std::string& err);
 
 // Converts `t.disc` to `t.cci` in `t.format`, making room in the cache

@@ -276,6 +276,14 @@ bool is_directory(const std::string& path, Access access) {
     return m && m->dir;
 }
 
+std::shared_ptr<const void> hold_archive(const std::string& path_in, Access access) {
+    const std::string path = is_archive_path(path_in) ? path_in : path_in + std::string(ARCHIVE_DELIMITER);
+    Resolved r;
+    std::string err;
+    if (!resolve(path, access, r, err)) return nullptr;
+    return r.archive;
+}
+
 bool exists(const std::string& path) {
     if (!is_archive_path(path)) {
         std::error_code ec;

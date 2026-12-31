@@ -91,12 +91,13 @@ namespace {
 // ---- libarchive over a vfs::File ----
 struct Client {
     FilePtr file;
+    const std::atomic<bool>* abort = nullptr;   // the reader's owner stops it (Extractor)
     uint64_t pos = 0;
     std::vector<uint8_t> buf = std::vector<uint8_t>(1u << 16);
 };
 
 la_ssize_t cb_read(struct archive* a, void* data, const void** out) {
-    if (vfs::read_cancelled()) {
+    if (vfs::read_cancelled() || (static_cast<Client*>(data)->abort && static_cast<Client*>(data)->abort->load())) {
         archive_set_error(a, ECANCELED, "cancelled");
         return -1;
     }
@@ -148,7 +149,8 @@ struct Reader {
         a = nullptr;
         client.reset();
     }
-    bool open(const FilePtr& file, bool raw, std::string& err) {
+    // `abort`: once set, reads of the archive fail (its owner stops it).
+    bool open(const FilePtr& file, bool raw, std::string& err, const std::atomic<bool>* abort = nullptr) {
         close();
         a = archive_read_new();
         if (!a) { err = "out of memory"; return false; }
@@ -157,6 +159,7 @@ struct Reader {
         if (raw) archive_read_support_format_raw(a);
         client = std::make_unique<Client>();
         client->file = file;
+        client->abort = abort;
         archive_read_set_read_callback(a, cb_read);
         archive_read_set_skip_callback(a, cb_skip);
         archive_read_set_seek_callback(a, cb_seek);
@@ -378,6 +381,9 @@ public:
             std::lock_guard<std::mutex> lock(m_);
             stop_ = true;
         }
+        // Its reads fail too: a skip over solid members (libarchive's own
+        // loop) ends at its next read, not at the next member.
+        abort_ = true;
         cv_.notify_all();
         if (th_.joinable()) th_.join();
     }
@@ -475,7 +481,7 @@ private:
             }
             Reader r;
             std::string err;
-            if (!r.open(a_.file_, a_.raw_, err)) { fail_wanted(wanted, err); continue; }
+            if (!r.open(a_.file_, a_.raw_, err, &abort_)) { fail_wanted(wanted, err); continue; }
             note_progress(a_.ident_, 0, a_.file_->size());   // a pass starts at the archive's start
             struct archive_entry* e = nullptr;
             int idx = 0;
@@ -626,6 +632,7 @@ private:
     std::condition_variable cv_;
     std::thread th_;
     bool stop_ = false;
+    std::atomic<bool> abort_{false};   // set with stop_, read by the reader (cb_read)
     std::map<int, std::shared_ptr<Slot>> slots_;
     std::set<std::string> folders_;    // of the members asked for ("dir/", "" = the root)
 };
@@ -822,7 +829,13 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
         names.insert(m.name);
         a->members_.push_back(std::move(m));
     }
-    if (hr != ARCHIVE_EOF && a->members_.empty()) { err = r.error(); return nullptr; }
+    // A listing a cancel cut short is not the archive's.  (Other errors
+    // keep what was listed: libarchive ends some readable formats, a PC
+    // ISO's, with one.)
+    if (hr != ARCHIVE_EOF && (a->members_.empty() || vfs::read_cancelled())) {
+        err = vfs::read_cancelled() ? std::string("cancelled") : r.error();
+        return nullptr;
+    }
     // Folders the archive implies but does not list.
     std::vector<Member> implied;
     for (const Member& m : a->members_) {

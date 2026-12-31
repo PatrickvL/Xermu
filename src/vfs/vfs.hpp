@@ -105,6 +105,11 @@ std::vector<Entry> list(const std::string& path);
 // A directory: on the host, or inside an archive (an archive's root too).
 bool is_directory(const std::string& path, Access access = Access::Random);
 bool exists(const std::string& path);
+// Keeps the archive `path` lies in (or the archive file `path` names), and
+// those around it, listed while held: paths in them resolve meanwhile
+// without listing them again (a tar.xz decodes whole to list).  Null when
+// `path` is on the host or cannot be resolved.
+std::shared_ptr<const void> hold_archive(const std::string& path, Access access = Access::Scan);
 
 // ---- Archive tree (for building images from folders) ----
 // Every member below `dir` (a directory inside an archive, or an archive's
