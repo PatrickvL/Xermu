@@ -815,7 +815,9 @@ target_link_libraries(test_frontend PRIVATE xermu_frontend_core)
 xermu_warnings(test_frontend)
 # A compatibility report sent to a local mock server (127.0.0.1 only).
 find_package(Python3 COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
+# Not when cross-compiling: the script runs test_frontend itself (a Windows
+# .exe on the zig + Wine job), and that build's curl would be a Windows one.
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
     add_test(NAME compat_report_mock COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/compat_report_mock_test.py
              $<TARGET_FILE:test_frontend>)
     set_tests_properties(compat_report_mock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
