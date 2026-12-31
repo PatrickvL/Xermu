@@ -2053,7 +2053,7 @@ endif() # XERMU_BUILD_TESTS
 if(XERMU_BUILD_FRONTEND)
     # Component "xermu": only these go into the package (dependencies such
     # as Zydis install their own files, which do not belong in it).
-    install(TARGETS xermu RUNTIME DESTINATION . BUNDLE DESTINATION . COMPONENT xermu)
+    install(TARGETS xermu RUNTIME DESTINATION . COMPONENT xermu BUNDLE DESTINATION . COMPONENT xermu)
     install(FILES README.md LICENSE DESTINATION . COMPONENT xermu)
     install(FILES packaging/data-README.txt DESTINATION data RENAME README.txt COMPONENT xermu)
 

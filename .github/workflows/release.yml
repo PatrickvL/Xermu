@@ -60,7 +60,9 @@ jobs:
 
       - name: Package (.tar.gz)
         working-directory: build
-        run: cpack -G TGZ
+        run: |
+          cpack -G TGZ
+          tar -tzf xermu-*-linux-x86_64.tar.gz | grep '/xermu$' >/dev/null
 
       - name: Package (AppImage)
         run: |
@@ -108,7 +110,9 @@ jobs:
 
       - name: Package (.zip)
         working-directory: build
-        run: cpack -C Release -G ZIP
+        run: |
+          cpack -C Release -G ZIP
+          if (-not (tar -tf (Get-Item xermu-*-windows-x86_64.zip) | Select-String '/xermu\.exe$')) { throw "xermu.exe is not in the .zip" }
 
       # The installer holds the .zip's files (the cmake install of the same
       # build) but not its data folder; packaging/windows/xermu.iss.
