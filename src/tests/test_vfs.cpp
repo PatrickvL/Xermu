@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
+#include "vfs/cci_writer.hpp"
 #include "vfs/compressed_image.hpp"
 #include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/format_registry.hpp"
@@ -864,6 +865,62 @@ int main() {
               reads_back(d.image, expected_image(seeds)), "open_disc: a split CCI from either part");
         check(systems::xbox::media::open_disc(str(cdir / "Single.cso"), d, err) && reads_back(d.image, expected_image(cseeds)), "open_disc: a CSO");
         check(vfs::is_image_extension(".cci") && vfs::is_image_extension(".CSO"), "CCI and CSO count as disc images");
+
+        // Written by CciWriter: an image of random, zero and repetitive
+        // blocks over several jobs (512 KiB each), its size no whole block.
+        std::vector<uint8_t> mixed;
+        std::mt19937 rng(99);
+        for (int b = 0; b < 1200; ++b) {
+            std::vector<uint8_t> blk(2048, 0);
+            if (b % 3 == 0) for (uint8_t& x : blk) x = uint8_t(rng());
+            else if (b % 3 == 1) blk = image_block(b);
+            mixed.insert(mixed.end(), blk.begin(), blk.end());
+        }
+        mixed.resize(mixed.size() - 700);
+        const fs::path wcci = cdir / "Written.cci";
+        check(vfs::write_cci(vfs::MemFile(mixed), 0, mixed.size(), str(wcci), nullptr, err, 4), "CciWriter: an image written");
+        std::vector<uint8_t> padded = mixed;
+        padded.resize(1200 * 2048, 0);
+        const std::vector<uint8_t> wbytes = slurp(wcci);
+        auto get32 = [&](size_t at) { uint32_t v; std::memcpy(&v, wbytes.data() + at, 4); return v; };
+        auto get64 = [&](size_t at) { uint64_t v; std::memcpy(&v, wbytes.data() + at, 8); return v; };
+        check(wbytes.size() > 32 && get32(0) == 0x4D494343 && get32(4) == 32 && get64(8) == padded.size() &&
+              get64(0x10) == wbytes.size() - 1201 * 4 && get32(0x18) == 2048 && wbytes[0x1C] == 1 && wbytes[0x1D] == 2 &&
+              wbytes[0x1E] == 0 && wbytes[0x1F] == 0 && wbytes.size() < padded.size(),
+              "CciWriter: the header (magic, size, index after the blocks, 2048, v1, shift 2), compressed");
+        size_t packed = 0;
+        bool aligned = true;
+        for (size_t i = 0; i < 1200; ++i) {
+            packed += get32(size_t(get64(0x10)) + i * 4) >> 31;
+            aligned &= (get32(size_t(get64(0x10)) + (i + 1) * 4) & 0x7FFFFFFF) > (get32(size_t(get64(0x10)) + i * 4) & 0x7FFFFFFF);
+        }
+        check(packed == 800 && aligned, "CciWriter: random blocks stored, the others LZ4, in order");
+        check(systems::xbox::media::open_disc(str(wcci), d, err) && same_all(d.image, padded) &&
+              reads_back(d.image, padded), "CciWriter: the image reads back through open_cci, padded with zeros");
+        // A built XDVDFS image through a CCI, read by the HLE's reader.
+        const vfs::FilePtr game = systems::xbox::media::build_xdvdfs_from_host(str(dir / "Game"), err);
+        const fs::path gcci = cdir / "Game.cci";
+        check(game && vfs::write_cci(*game, 0, game->size(), str(gcci), nullptr, err), "CciWriter: a built XDVDFS image written");
+        std::vector<uint8_t> game_bytes(game ? game->size() : 0);
+        if (game) game->read(0, game_bytes.data(), game_bytes.size());
+        xbe::XisoImage gx;
+        xbe::XisoImage::Entry ge;
+        std::vector<uint8_t> movie(300001);
+        check(systems::xbox::media::open_disc(str(gcci), d, err) && d.xdvdfs && same_all(d.image, game_bytes) &&
+              gx.open(str(gcci), err) && gx.lookup("media/Movie.bik", ge) && ge.size == movie.size() &&
+              gx.read(ge, 0, movie.data(), movie.size()) == movie.size() && movie == data(300001, 2),
+              "CciWriter: the XDVDFS image reads back identical, its files through XisoImage");
+        // A cancel: no image, no temporary file.
+        {
+            vfs::CciProgress prog;
+            vfs::CciWriter w;
+            const fs::path ccan = cdir / "Cancelled.cci";
+            bool wrote = w.open(str(ccan), err, 2, &prog) && w.write(mixed.data(), 1u << 20);
+            prog.cancel = true;
+            wrote = wrote && !w.write(mixed.data(), 4096) && w.error() == "cancelled" && fs::exists(w.temp_path());
+            w.abort();
+            check(wrote && !fs::exists(ccan) && !fs::exists(w.temp_path()), "CciWriter: a cancel leaves neither the image nor its temporary file");
+        }
     }
 
     std::printf("split ISO images\n");
