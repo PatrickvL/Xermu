@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "updated": "2026-12-31",
+ "updated": "2027-01-01",
  "source": "doc/guide/compatibility.md and the test records of each host",
  "states": {
   "in-game": "reaches gameplay in a test run; not that the title can be played through",
@@ -26,6 +26,30 @@
   "results[].note": "what the run showed"
  },
  "titles": [
+  {
+   "title": "187 Ride or Die",
+   "title_id": "55530036",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-187-ride-or-die.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race, with an input route (profile keyboard), from 81 guest s; also on 62d950f9."
+    }
+   ]
+  },
   {
    "title": "Airforce Delta Storm",
    "title_id": "4B4E0002",
@@ -125,7 +149,7 @@
    ]
   },
   {
-   "title": "Bass Trophy Fishing 2007",
+   "title": "Bass Pro Shops: Trophy Fishing 2007",
    "title_id": "56550049",
    "state": "in-game",
    "hle": "a boat on the lake",
@@ -158,6 +182,54 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "A boat on the lake; date and build of that run not recorded."
+    }
+   ]
+  },
+  {
+   "title": "Bass Pro Shops: Trophy Hunter 2007",
+   "title_id": "56550048",
+   "state": "in-game",
+   "hle": "a hunt",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-bass-trophy-hunter-2007.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A hunt, with an input route (name keyboard, skill points, rifle bought), from about 130 guest s; also on 62d950f9."
+    }
+   ]
+  },
+  {
+   "title": "Beyond Good & Evil",
+   "title_id": "55530018",
+   "state": "in-game",
+   "hle": "Jade against the DomZ",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-beyond-good-and-evil.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-62d950f9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Jade against the DomZ, with an input route, from about 162 guest s."
     }
    ]
   },
@@ -404,6 +476,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "The Mars City departure lounge, with HUD."
+    }
+   ]
+  },
+  {
+   "title": "Ford Mustang Racing",
+   "title_id": "54540077",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-ford-mustang-racing.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race, with an input route, from about 79 guest s; also on 62d950f9."
     }
    ]
   },
@@ -904,6 +1000,30 @@
    ]
   },
   {
+   "title": "Jurassic Park: Operation Genesis",
+   "title_id": "5656000A",
+   "state": "in-game",
+   "hle": "the park view",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-jurassic-park-og.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The park view, with an input route, from about 54 guest s; also on 62d950f9."
+    }
+   ]
+  },
+  {
    "title": "Kabuki Warriors",
    "title_id": "43560001",
    "state": "in-game",
@@ -1274,6 +1394,30 @@
    ]
   },
   {
+   "title": "Super Bubble Pop",
+   "title_id": "4A410004",
+   "state": "in-game",
+   "hle": "gameplay",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-super-bubble-pop.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Gameplay, with an input route, from about 36 guest s; also on 62d950f9."
+    }
+   ]
+  },
+  {
    "title": "Taz: Wanted",
    "title_id": "4947000D",
    "state": "in-game",
@@ -1298,7 +1442,7 @@
    ]
   },
   {
-   "title": "The Elder Scrolls III: Morrowind",
+   "title": "The Elder Scrolls III: Morrowind Game of the Year Edition",
    "title_id": "42530005",
    "state": "in-game",
    "hle": "in-game on the prison ship",
@@ -1472,6 +1616,30 @@
    ]
   },
   {
+   "title": "Unreal Championship",
+   "title_id": "49470024",
+   "state": "in-game",
+   "hle": "a match",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-unreal-championship.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-f828f7b8",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A match, with an input route, from about 272 guest s."
+    }
+   ]
+  },
+  {
    "title": "Xbox Live Arcade",
    "title_id": "4D530083",
    "state": "in-game",
@@ -1631,6 +1799,30 @@
       "driver": "Intel 101.7092"
      },
      "note": "Gets through the menus and starts a new game; at 180 guest s still on the first mission's loading screen."
+    }
+   ]
+  },
+  {
+   "title": "Fable",
+   "title_id": "4D53000D",
+   "state": "intro",
+   "hle": "the intro and an in-engine cutscene",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "intro",
+     "date": "2026-12-30",
+     "xermu": "git-62d950f9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The intro and an in-engine cutscene, at 180 guest s (the fix that got it there)."
     }
    ]
   },
