@@ -1279,6 +1279,24 @@ int main() {
             uc.check = us.check;
             check(!vfs::unpack(str(cc2), uc, ce) && ce.find("only in case") != std::string::npos && uc.keep.empty() &&
                   !uc.ident.empty(), "unpack: a folder no disc can hold refused before decoding, its progress named");
+            // A folder whose launch file is an image in it: the image is the
+            // disc, not the folder (whose names clash in case).
+            const fs::path img = dir / "Image Games.7z";
+            check(write_archive(img, Kind::SevenZip, Members().add("Halo/Halo.iso", data(4096, 5))
+                                                         .add("Halo/readme.txt", data(10, 6)).add("Halo/README.TXT", data(10, 7)).v) &&
+                      media::check_disc_folder(str(img) + "!/Halo", ce) && !media::check_disc_folder(str(cc2) + "!/Clash Game", ce),
+                  "check_disc_folder: follows a folder's disc image (not checked as a folder), checks a game folder");
+            vfs::UnpackStatus ui;
+            ui.check = us.check;
+            check(vfs::unpack(str(img) + "!/Halo", ui, ce), "unpack: a folder holding a disc image is not refused by the folder check");
+        }
+        {
+            // A later copy of a path is not checked (only the first is used).
+            std::string de;
+            check(media::check_xdvdfs_entries({{"default.xbe", false, 1}, {"a.bin", false, 3000}, {"a.bin", false, 5ull << 30},
+                                               {"a.bin", false, ~uint64_t(0)}}, de) &&
+                      !media::check_xdvdfs_entries({{"a.bin", false, 5ull << 30}, {"a.bin", false, 3000}}, de),
+                  "check_xdvdfs_entries: a later 5 GiB or unknown-size copy is no refusal; a first one is");
         }
         // A host folder: what cannot be stat-ed is left out; a layout for
         // timing only (lenient) leaves out what XDVDFS cannot hold.

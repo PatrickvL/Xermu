@@ -95,7 +95,20 @@ bool find_disc(const std::string& path, std::string& disc, std::shared_ptr<const
 } // namespace
 
 bool check_disc_folder(const std::string& folder, std::string& err, Access access) {
-    const std::vector<TreeEntry> tree = archive_tree(folder, err, access);
+    // The disc the folder stands for, as find_disc follows it: a folder
+    // whose launch file is a disc image or an archive in it is not itself
+    // the disc (open_disc reads that).
+    std::string disc = folder;
+    for (int depth = 0; depth < 8 && is_directory(disc, access); ++depth) {
+        const std::vector<std::string> m = find_launch_files(disc, 4, access);
+        if (m.empty() || m[0] == disc) break;
+        disc = m[0];
+    }
+    if (!is_directory(disc, access)) {
+        if (read_cancelled()) { err = "cancelled"; return false; }
+        return true;
+    }
+    const std::vector<TreeEntry> tree = archive_tree(disc, err, access);
     XdvdfsPlan plan;
     if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
         if (read_cancelled()) err = "cancelled";

@@ -292,6 +292,10 @@ public:
     // False with `err` when XDVDFS cannot hold `e` beside the entries before.
     bool add(const BuildEntry& e, std::string& err) {
         if (e.rel.empty()) return true;
+        if (!e.dir) {   // a later copy of a file: one file, the first (as vfs finds it), checked already
+            auto it = names_.find(fold_case(e.rel));
+            if (it != names_.end() && !it->second.second && it->second.first == e.rel) return true;
+        }
         for (size_t s = e.rel.find('/'); s != std::string::npos; s = e.rel.find('/', s + 1))
             if (!name(e.rel.substr(0, s), true, err)) return false;
         if (!e.dir && e.size == ~uint64_t(0)) { err = e.rel + ": its size is not in the archive"; return false; }
