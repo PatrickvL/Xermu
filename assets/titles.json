@@ -27,6 +27,30 @@
  },
  "titles": [
   {
+   "title": "Airforce Delta Storm",
+   "title_id": "4B4E0002",
+   "state": "in-game",
+   "hle": "in flight, with the HUD",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-airforce-delta-storm.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In flight, with the HUD (paused before the start), at 90 guest s."
+    }
+   ]
+  },
+  {
    "title": "AMF Bowling 2004",
    "title_id": "42530009",
    "state": "in-game",
@@ -249,6 +273,54 @@
    ]
   },
   {
+   "title": "Codename: Kids Next Door",
+   "title_id": "5454008A",
+   "state": "in-game",
+   "hle": "virtual training, with the HUD",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-codename-knd.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Virtual training, with the HUD, at 90 guest s."
+    }
+   ]
+  },
+  {
+   "title": "Cold War",
+   "title_id": "44430004",
+   "state": "in-game",
+   "hle": "in-game, third person",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-cold-war.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-6562b405",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In-game, third person, at 90 guest s; on 826fae1b it stayed black (the fix that got it there)."
+    }
+   ]
+  },
+  {
    "title": "Crazy Taxi 3: High Roller",
    "title_id": "53450004",
    "state": "in-game",
@@ -371,6 +443,30 @@
      "speed": 0.91,
      "speed_basis": "45 s gameplay window",
      "note": "A race (45 s window from 60 guest s)."
+    }
+   ]
+  },
+  {
+   "title": "Full Spectrum Warrior: Ten Hammers",
+   "title_id": "545100F8",
+   "state": "in-game",
+   "hle": "a squad in the field",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-fsw-ten-hammers.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A squad in the field, at 90 guest s."
     }
    ]
   },
@@ -508,6 +604,54 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "In-game after the intro."
+    }
+   ]
+  },
+  {
+   "title": "Grand Theft Auto: San Andreas",
+   "title_id": "54540082",
+   "state": "in-game",
+   "hle": "on foot in Jefferson",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "On foot in Jefferson, with the HUD, then the pause-menu map, by 90 guest s."
+    }
+   ]
+  },
+  {
+   "title": "Grand Theft Auto: Vice City",
+   "title_id": "5454000F",
+   "state": "in-game",
+   "hle": "on foot, with the HUD",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-gta-vice-city.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "On foot, with the HUD, at 90 guest s."
     }
    ]
   },
@@ -737,7 +881,7 @@
    "title": "Jet Set Radio Future",
    "title_id": "5345000A",
    "state": "in-game",
-   "hle": "player in control in the GG’s Garage",
+   "hle": "gameplay in the GG’s Garage",
    "oxkrnl": null,
    "note": "",
    "image": "assets/g-jsrf-garage.jpg",
@@ -755,7 +899,7 @@
      },
      "speed": 1.53,
      "speed_basis": "45 s gameplay window",
-     "note": "Player in control in the GG's Garage (45 s window from 76 guest s)."
+     "note": "Gameplay in the GG's Garage (45 s window from 76 guest s)."
     }
    ]
   },
@@ -817,6 +961,30 @@
       "driver": "Intel 101.7092"
      },
      "note": "Riding in a skate park (the input script also opens the pause menu)."
+    }
+   ]
+  },
+  {
+   "title": "MechAssault",
+   "title_id": "4D530017",
+   "state": "in-game",
+   "hle": "the first mission",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-mechassault.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The first mission, with its pause menu, by 90 guest s."
     }
    ]
   },
@@ -917,6 +1085,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "Pac-Man in play (branch build)."
+    }
+   ]
+  },
+  {
+   "title": "Need for Speed: Underground 2",
+   "title_id": "4541005A",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-nfs-underground-2.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race, with the HUD, at 90 guest s."
     }
    ]
   },
@@ -1082,6 +1274,30 @@
    ]
   },
   {
+   "title": "Taz: Wanted",
+   "title_id": "4947000D",
+   "state": "in-game",
+   "hle": "the first tutorial",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-taz-wanted.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The first tutorial, at 90 guest s."
+    }
+   ]
+  },
+  {
    "title": "The Elder Scrolls III: Morrowind",
    "title_id": "42530005",
    "state": "in-game",
@@ -1121,6 +1337,30 @@
    ]
   },
   {
+   "title": "The Italian Job",
+   "title_id": "4553000E",
+   "state": "in-game",
+   "hle": "driving",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-italian-job.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Driving the Mini, with the HUD, at 90 guest s."
+    }
+   ]
+  },
+  {
    "title": "The Simpsons: Road Rage",
    "title_id": "45410013",
    "state": "in-game",
@@ -1143,6 +1383,30 @@
      "speed": 1.09,
      "speed_basis": "45 s gameplay window",
      "note": "Driving (45 s window from 50 guest s)."
+    }
+   ]
+  },
+  {
+   "title": "Total Immersion Racing",
+   "title_id": "56550013",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-total-immersion-racing.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race, with the HUD, at 90 guest s."
     }
    ]
   },
@@ -1204,6 +1468,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "Round A-1."
+    }
+   ]
+  },
+  {
+   "title": "Xbox Live Arcade",
+   "title_id": "4D530083",
+   "state": "in-game",
+   "hle": "Ms. Pac-Man",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-xbox-live-arcade.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Ms. Pac-Man in play, at 90 guest s."
     }
    ]
   },
