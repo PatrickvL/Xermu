@@ -1012,7 +1012,7 @@ struct Nv2aVkRenderer {
     // pipe_cache_rw) is not written.
     std::mutex pipe_cache_file_m;
     uint64_t pipe_cache_snap = 0, pipe_cache_written = 0;
-    void pipe_cache_open(const VkPhysicalDeviceProperties& props);
+    void pipe_cache_open(const VkPhysicalDeviceProperties& props, bool driver_disk_cache);
     void pipe_cache_built();                 // after each pipeline: a save every few
     // (!wait: put off while a build runs; `gate`: released once the lock is held)
     void pipe_cache_save(bool wait, std::unique_lock<std::mutex>* gate = nullptr);

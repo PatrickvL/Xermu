@@ -1875,7 +1875,10 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
 // variant worker waits for its turn), and at shutdown.  The
 // folder is trimmed like spirv-spec's (XERMU_VK_PIPELINE_CACHE_MB, default
 // 1024).  Without it, every run compiled every pipeline again: Intel's Windows
-// driver took ~7 s per draw fragment variant on an Iris Xe.
+// driver took ~7 s per draw fragment variant on an Iris Xe.  Mesa's drivers
+// (driverInfo "Mesa ...") keep their own shader disk cache, and ANV gained
+// nothing from the file: there it is not kept unless XERMU_VK_PIPELINE_CACHE
+// names a folder (the cache still serves the session).
 namespace {
 struct PipeCacheFileHeader {
     char magic[8];
@@ -1889,17 +1892,20 @@ constexpr uint32_t PIPE_CACHE_SAVE_EVERY = 8;
 constexpr auto PIPE_CACHE_SAVE_OVERDUE = std::chrono::seconds(30);
 }
 
-void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props) {
+void Nv2aVkRenderer::pipe_cache_open(const VkPhysicalDeviceProperties& props, bool driver_disk_cache) {
     pipe_cache_ids[0] = props.vendorID;
     pipe_cache_ids[1] = props.deviceID;
     pipe_cache_ids[2] = props.driverVersion;
     std::memcpy(pipe_cache_uuid, props.pipelineCacheUUID, VK_UUID_SIZE);
-    pipe_cache_dir = xermu_cache_dir("XERMU_VK_PIPELINE_CACHE", "vk-pipeline");
+    const char* knob = getenv("XERMU_VK_PIPELINE_CACHE");
+    const bool skip = driver_disk_cache && !(knob && *knob);
+    pipe_cache_dir = skip ? std::string() : xermu_cache_dir("XERMU_VK_PIPELINE_CACHE", "vk-pipeline");
     pipe_cache_path.clear();
     pipe_cache_new = 0;
     pipe_cache_saves = 0;
     std::vector<uint8_t> data;
-    const char* status = "not kept on disk (XERMU_VK_PIPELINE_CACHE=0)";
+    const char* status = skip ? "not kept on disk (the driver keeps its own shader cache)"
+                              : "not kept on disk (XERMU_VK_PIPELINE_CACHE=0)";
     if (!pipe_cache_dir.empty()) {
         trim_cache_dir(pipe_cache_dir, ".bin", "XERMU_VK_PIPELINE_CACHE_MB");
         char name[32];
@@ -2674,7 +2680,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: not pre-specialised (SPIRV-Tools not built in: XERMU_SPIRV_OPT=OFF)\n");
         }
         if (fs_pre_specialize) xlog::print(xlog::Level::info, "[nv2a_vk] draw fragment variants: pre-specialised (SPIRV-Tools)\n");
-        pipe_cache_open(p2.properties);
+        pipe_cache_open(p2.properties, std::strstr(p12.driverInfo, "Mesa") != nullptr);
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
                                                              p2.properties.limits.maxComputeWorkGroupInvocations));
