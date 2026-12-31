@@ -793,10 +793,10 @@ struct Nv2aVkRenderer {
     static constexpr uint32_t SUBMIT_SLOTS = Nv2aVkProfiler::SLOTS;
     VkCommandBuffer  cmd_slots[SUBMIT_SLOTS]  = {};
     // Job groups (CPU parser, state slots, deferred render ends, a
-    // timeline semaphore): while another job waits behind the running one
-    // (more_hook), a batch's raster passes are recorded and its submission
-    // left open; the next batches' passes follow in the same command
-    // buffer, and their vertex pre-transform passes go into cmd_pre, which
+    // timeline semaphore): while the running job parses on, or another job
+    // waits behind it (more_hook), a batch's raster passes are recorded and
+    // its submission left open; the next batches' passes follow in the same
+    // command buffer, and their vertex pre-transform passes go into cmd_pre, which
     // the submission runs first, with no barrier between them (none reads
     // another's records): the GPU runs them side by side.  A serial taken
     // while a group is open is the one its submission will get; waits on it

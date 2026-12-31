@@ -4439,9 +4439,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // Every submission in flight, oldest first; then nothing on the GPU
     // uses the retired pipelines.  A postponed store first (PendingStore).
     std::function<void()> flush_store, group_close;
-    // (An open group, see cmd_pre: whether more follows, and the serial its submission will get.)
+    // (An open group, see cmd_pre: whether more follows, from this render's
+    // next parse (job_more) or another job, and the serial its submission will get.)
+    bool job_more = false;
     auto group_more = [&] {
-        return !gpu_fault::device_lost() && more_hook && more_hook(parsed_user) &&
+        return !gpu_fault::device_lost() && (job_more || (more_hook && more_hook(parsed_user))) &&
                mt_waits.load(std::memory_order_relaxed) == group_waits;
     };
     auto cur_serial = [&] { return timeline.submitted + (group_n ? 1u : 0u); };
@@ -4921,7 +4923,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const uint32_t draws = raster_work();
             s0_parsed(draws != ~0u);
             if (draws != ~0u) {
+                job_more = c->status == 1 && parses < MAX_ITERATIONS;
                 raster_parts(draws, [](uint32_t) { return 0u; });
+                job_more = false;
                 if (cost_counts) cost_pixels(draws, fence0);
             }
             if (slotted) slot_serial[state_slot] = cur_serial();
