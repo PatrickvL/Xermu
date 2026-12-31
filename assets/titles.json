@@ -1,294 +1,1398 @@
 {
- "updated": "2026-12-23",
- "source": "doc/guide/compatibility.md",
+ "schema": 1,
+ "updated": "2026-12-31",
+ "source": "doc/guide/compatibility.md and the test records of each host",
+ "states": {
+  "in-game": "reaches gameplay in a test run; not that the title can be played through",
+  "further": "past the menus to a 3D or loading scene, without confirmed gameplay",
+  "intro": "plays its intro or a cutscene",
+  "menu": "reaches its menus",
+  "boots": "starts, but stops before its menus"
+ },
+ "fields": {
+  "title": "game title",
+  "title_id": "title ID from the game's default.xbe certificate, 8 hex digits; null if not read",
+  "state": "best state over all results (see states)",
+  "hle, oxkrnl": "what was shown under the HLE kernel and under Xermu's own kernel (gallery text); null if not tried",
+  "note, image": "gallery note and screenshot",
+  "results": "one entry per test run and host, newest first",
+  "results[].state": "state reached in that run",
+  "results[].date": "date of the run, YYYY-MM-DD; null if not recorded",
+  "results[].xermu": "build tested: 'git-' + short commit, or a release tag once releases exist; null if not recorded",
+  "results[].kernel": "'hle' (built-in kernel) or 'oxkrnl' (Xermu's own guest kernel)",
+  "results[].host": "os, cpu, gpu and graphics driver of the test machine",
+  "results[].speed": "emulated time / wall time (1.0 = real time); only where measured",
+  "results[].speed_basis": "what the speed covers",
+  "results[].note": "what the run showed"
+ },
  "titles": [
   {
    "title": "AMF Bowling 2004",
+   "title_id": "42530009",
    "state": "in-game",
    "hle": "a bowler on the lane",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-amf-bowling-2004.jpg"
+   "image": "assets/g-amf-bowling-2004.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-14",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A bowler on the lane, then the pause menu (recorded input replayed); build was main db22d34b plus a fix commit, not one commit."
+    }
+   ]
   },
   {
    "title": "AMF Xtreme Bowling 2006",
+   "title_id": "42530014",
    "state": "in-game",
    "hle": "practice game, bowling",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-amf-xtreme-bowling-2006.jpg"
+   "image": "assets/g-amf-xtreme-bowling-2006.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Practice game, the bowler's throw."
+    }
+   ]
   },
   {
    "title": "Bass Trophy Fishing 2007",
+   "title_id": "56550049",
    "state": "in-game",
    "hle": "a boat on the lake",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-bass-trophy-fishing-2007.jpg"
+   "image": "assets/g-bass-trophy-fishing-2007.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": null,
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A boat on the lake; date and build of that run not recorded."
+    }
+   ]
   },
   {
    "title": "Black",
+   "title_id": "45410083",
    "state": "in-game",
    "hle": "a city street mission",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-black.jpg"
+   "image": "assets/g-black.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-18",
+     "xermu": "git-5739d300",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "First mission with HUD and weapon, at 470 guest s."
+    }
+   ]
   },
   {
    "title": "Blowout",
+   "title_id": "4D4A0008",
    "state": "in-game",
    "hle": "first mission",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-blowout.jpg"
+   "image": "assets/g-blowout.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-07",
+     "xermu": "git-69504fd1",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "First mission."
+    }
+   ]
   },
   {
    "title": "Burnout Revenge",
+   "title_id": "45410076",
    "state": "in-game",
    "hle": "a Traffic Attack race",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-burnout-revenge.jpg"
+   "image": "assets/g-burnout-revenge.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-18",
+     "xermu": "git-5739d300",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A Traffic Attack race played to the results screen."
+    }
+   ]
   },
   {
    "title": "Crazy Taxi 3: High Roller",
+   "title_id": "53450004",
    "state": "in-game",
    "hle": "driving",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-crazy-taxi-3.jpg"
+   "image": "assets/g-crazy-taxi-3.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Driving."
+    }
+   ]
+  },
+  {
+   "title": "Dead or Alive 3",
+   "title_id": "54430001",
+   "state": "in-game",
+   "hle": "a fight",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "A fight in progress (the input script also opens the pause menu)."
+    }
+   ]
   },
   {
    "title": "Doom 3",
+   "title_id": "41560020",
    "state": "in-game",
    "hle": "the Mars City departure lounge",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-doom-3.jpg"
+   "image": "assets/g-doom-3.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-31",
+     "xermu": "git-d86a86d5",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "speed": 2.25,
+     "speed_basis": "whole run incl. boot",
+     "note": "Departure Lounge with HUD at 210 guest s (from a CCI)."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-06",
+     "xermu": "git-49829db3",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The Mars City departure lounge, with HUD."
+    }
+   ]
   },
   {
    "title": "Ford Racing 2",
+   "title_id": "454D0007",
    "state": "in-game",
    "hle": "a driving-skills race",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-ford-racing-2.jpg"
+   "image": "assets/g-ford-racing-2.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "On the track; the input script also opens the pause menu."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 0.91,
+     "speed_basis": "45 s gameplay window",
+     "note": "A race (45 s window from 60 guest s)."
+    }
+   ]
   },
   {
    "title": "Future Tactics: The Uprising",
+   "title_id": "43560007",
    "state": "in-game",
    "hle": "a battle, in the frontend",
    "oxkrnl": null,
    "note": "seen in the frontend; sound not checked",
-   "image": "assets/g-future-tactics.jpg"
+   "image": "assets/g-future-tactics.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-14",
+     "xermu": "git-48de472e",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A battle, with graphics and sound (60 guest s headless run)."
+    }
+   ]
   },
   {
    "title": "Fuzion Frenzy",
+   "title_id": "4D530002",
    "state": "in-game",
    "hle": "a minigame",
    "oxkrnl": "a minigame",
    "note": "",
-   "image": "assets/g-fuzion-frenzy.jpg"
+   "image": "assets/g-fuzion-frenzy.jpg",
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Player join screen; no in-game input route yet."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-14",
+     "xermu": null,
+     "kernel": "oxkrnl",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A minigame (capture under the open kernel); build not recorded."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-13",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A minigame, in play recorded in the frontend; build not recorded."
+    }
+   ]
   },
   {
    "title": "Gauntlet: Dark Legacy",
+   "title_id": "4D57000E",
    "state": "in-game",
    "hle": "the Tower hub",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-gauntlet-dark-legacy.jpg"
+   "image": "assets/g-gauntlet-dark-legacy.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 1.63,
+     "speed_basis": "45 s gameplay window",
+     "note": "The Tower hub (45 s window from 50 guest s)."
+    }
+   ]
   },
   {
    "title": "Grand Theft Auto III",
+   "title_id": "5454000E",
    "state": "in-game",
    "hle": "in-game at Callahan Bridge, after the intro",
    "oxkrnl": null,
    "note": "as tested for the fix that got it there",
-   "image": null
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-826fae1b",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In-game after the intro."
+    }
+   ]
   },
   {
    "title": "Grooverider: Slot Car Thunder",
+   "title_id": "45430002",
    "state": "in-game",
    "hle": "a race",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-grooverider.jpg"
+   "image": "assets/g-grooverider.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-13",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race, in play recorded in the frontend; build not recorded."
+    }
+   ]
   },
   {
    "title": "Gunvalkyrie",
+   "title_id": "5345000B",
    "state": "in-game",
    "hle": "a mission",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-gunvalkyrie.jpg"
+   "image": "assets/g-gunvalkyrie.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-03",
+     "xermu": "git-d4ff2779",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A mission."
+    }
+   ]
   },
   {
    "title": "Half-Life 2",
+   "title_id": "45410091",
    "state": "in-game",
    "hle": "Point Insertion",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-half-life-2.jpg"
+   "image": "assets/g-half-life-2.jpg",
+   "results": [
+    {
+     "state": "further",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "3D scene with a loading bar (same point as the Thinkpad)."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Point Insertion, the G-Man intro after the loader relaunches the game; build was main 0ef9b60 plus an uncommitted fix."
+    }
+   ]
   },
   {
    "title": "Halo: Combat Evolved",
+   "title_id": "4D530004",
    "state": "in-game",
    "hle": "the training level, after the opening cutscene",
    "oxkrnl": "first level (training on the Pillar of Autumn)",
    "note": "",
-   "image": "assets/g-halo-cryo.jpg"
+   "image": "assets/g-halo-cryo.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-14",
+     "xermu": null,
+     "kernel": "oxkrnl",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "First level (training on the Pillar of Autumn), capture under the open kernel; build not recorded."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-02",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The training level, after the opening cutscene; build not recorded."
+    }
+   ]
   },
   {
    "title": "IHRA Drag Racing 2004",
+   "title_id": "42530006",
    "state": "in-game",
    "hle": "a car at the tree",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-ihra-drag-racing-2004.jpg"
+   "image": "assets/g-ihra-drag-racing-2004.jpg",
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Stops at the driver and car setup dialog."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-cc7d8537",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A car at the tree. Main from 1d228b04 (directory listing order) stops at the driver and car setup dialog."
+    }
+   ]
   },
   {
    "title": "Intellivision Lives!",
+   "title_id": "43560006",
    "state": "in-game",
    "hle": "a game of backgammon, in the frontend",
    "oxkrnl": null,
    "note": "seen in the frontend; sound not checked",
-   "image": "assets/g-intellivision-lives.jpg"
+   "image": "assets/g-intellivision-lives.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-14",
+     "xermu": "git-48de472e",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A game of backgammon, with graphics and sound (60 guest s headless run)."
+    }
+   ]
+  },
+  {
+   "title": "Jet Set Radio Future",
+   "title_id": "5345000A",
+   "state": "in-game",
+   "hle": "player in control in the GG’s Garage",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-jsrf-garage.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 1.53,
+     "speed_basis": "45 s gameplay window",
+     "note": "Player in control in the GG's Garage (45 s window from 76 guest s)."
+    }
+   ]
   },
   {
    "title": "Kabuki Warriors",
+   "title_id": "43560001",
    "state": "in-game",
    "hle": "first fight",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-kabuki-warriors.jpg"
+   "image": "assets/g-kabuki-warriors.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "First fight."
+    }
+   ]
+  },
+  {
+   "title": "Matt Hoffman's Pro BMX 2",
+   "title_id": "4156000B",
+   "state": "in-game",
+   "hle": "riding in a skate park",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Riding in a skate park (the input script also opens the pause menu)."
+    }
+   ]
   },
   {
    "title": "Midtown Madness 3",
+   "title_id": "4D53002A",
    "state": "in-game",
    "hle": "driving",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-midtown-madness-3.jpg"
+   "image": "assets/g-midtown-madness-3.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 1.02,
+     "speed_basis": "45 s gameplay window",
+     "note": "Driving (45 s window from 89 guest s)."
+    }
+   ]
   },
   {
    "title": "Mojo!",
+   "title_id": "43560005",
    "state": "in-game",
    "hle": "gameplay",
    "oxkrnl": null,
    "note": "",
-   "image": null
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": null,
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Gameplay; date and build of that run not recorded."
+    }
+   ]
   },
   {
    "title": "Namco Museum 50th Anniversary",
+   "title_id": "4E4D0016",
    "state": "in-game",
    "hle": "Pac-Man",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-namco-museum-50.jpg"
+   "image": "assets/g-namco-museum-50.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-97b14622",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Pac-Man in play (branch build)."
+    }
+   ]
   },
   {
    "title": "Otogi: Myth of Demons",
+   "title_id": "46530002",
    "state": "in-game",
    "hle": "the first stage",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-otogi.jpg"
+   "image": "assets/g-otogi.jpg",
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-31",
+     "xermu": "git-d86a86d5",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "speed": 2.14,
+     "speed_basis": "whole run incl. boot",
+     "note": "Ends at the 'Create a new save game?' prompt; the input script does not reach gameplay (from a CCI)."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-18",
+     "xermu": "git-5739d300",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The first stage (bamboo level) with HUD, at 180 guest s."
+    }
+   ]
   },
   {
    "title": "Panzer Dragoon Orta",
+   "title_id": "53450007",
    "state": "in-game",
    "hle": "in-game, after the menu",
    "oxkrnl": null,
    "note": "as tested for the fix that got it there",
-   "image": null
+   "image": null,
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-13",
+     "xermu": "git-8948f07d",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In-game after the menu, as tested for the fix that got it there."
+    }
+   ]
   },
   {
    "title": "Pure Pinball",
+   "title_id": "54540011",
    "state": "in-game",
    "hle": "the Excessive Speed table",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-pure-pinball.jpg"
+   "image": "assets/g-pure-pinball.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-18",
+     "xermu": "git-5739d300",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A table in play, at 150 guest s."
+    }
+   ]
   },
   {
    "title": "Rayman Arena",
+   "title_id": "55530003",
    "state": "in-game",
    "hle": "a race",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-rayman-arena.jpg"
+   "image": "assets/g-rayman-arena.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A race."
+    }
+   ]
   },
   {
    "title": "Smashing Drive",
+   "title_id": "4E4D0001",
    "state": "in-game",
    "hle": "driving",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-smashing-drive.jpg"
+   "image": "assets/g-smashing-drive.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Driving."
+    }
+   ]
   },
   {
    "title": "The Elder Scrolls III: Morrowind",
+   "title_id": "42530005",
    "state": "in-game",
    "hle": "in-game on the prison ship",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-morrowind.jpg"
+   "image": "assets/g-morrowind.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-04717f9a",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 0.98,
+     "speed_basis": "45 s gameplay window",
+     "note": "In the ship's hold, in the world (45 s window from 205 guest s)."
+    }
+   ]
   },
   {
    "title": "The Simpsons: Road Rage",
+   "title_id": "45410013",
    "state": "in-game",
    "hle": "driving",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-simpsons-road-rage.jpg"
+   "image": "assets/g-simpsons-road-rage.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 1.09,
+     "speed_basis": "45 s gameplay window",
+     "note": "Driving (45 s window from 50 guest s)."
+    }
+   ]
   },
   {
    "title": "Turok: Evolution",
+   "title_id": "41430004",
    "state": "in-game",
    "hle": "first-person gameplay",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-turok-evolution.jpg"
+   "image": "assets/g-turok-evolution.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-02",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "First-person gameplay; build not recorded."
+    }
+   ]
   },
   {
    "title": "Ultra Bust-A-Move",
+   "title_id": "4D4A000C",
    "state": "in-game",
    "hle": "first round",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-ultra-bust-a-move.jpg"
+   "image": "assets/g-ultra-bust-a-move.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": ""
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-05",
+     "xermu": "git-9961cac9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Round A-1."
+    }
+   ]
   },
   {
    "title": "Zapper: One Wicked Cricket",
+   "title_id": "49470012",
    "state": "in-game",
    "hle": "first level",
    "oxkrnl": null,
    "note": "",
-   "image": "assets/g-zapper.jpg"
-  },
-  {
-   "title": "Jet Set Radio Future",
-   "state": "further",
-   "hle": "in-engine opening in the GG’s Garage",
-   "oxkrnl": null,
-   "note": "not yet in-game",
-   "image": "assets/g-jsrf-garage.jpg"
-  },
-  {
-   "title": "Galleon",
-   "state": "further",
-   "hle": "in-engine opening and loading screen",
-   "oxkrnl": null,
-   "note": "not yet in-game",
-   "image": null
+   "image": "assets/g-zapper.jpg",
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Main menu; no in-game input route yet."
+    },
+    {
+     "state": "in-game",
+     "date": "2026-12-28",
+     "xermu": "git-ce4c76b9",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "speed": 1.5,
+     "speed_basis": "45 s gameplay window",
+     "note": "First level (45 s window from 43 guest s)."
+    }
+   ]
   },
   {
    "title": "Conker: Live & Reloaded",
+   "title_id": "4D530051",
    "state": "further",
    "hle": "loading screen",
    "oxkrnl": null,
    "note": "not yet in-game",
-   "image": "assets/g-conker.jpg"
+   "image": "assets/g-conker.jpg",
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-31",
+     "xermu": "git-d86a86d5",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "speed": 0.55,
+     "speed_basis": "whole run incl. boot",
+     "note": "Main menu over the 3D bar scene, at 180 guest s (from a CCI)."
+    },
+    {
+     "state": "further",
+     "date": "2026-12-15",
+     "xermu": "git-c9d2d4ba",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Loading screen."
+    }
+   ]
+  },
+  {
+   "title": "Galleon",
+   "title_id": "41540004",
+   "state": "further",
+   "hle": "in-engine opening and loading screen",
+   "oxkrnl": null,
+   "note": "not yet in-game",
+   "image": null,
+   "results": [
+    {
+     "state": "further",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "3D scene with a loading bar (same point as the Thinkpad)."
+    },
+    {
+     "state": "further",
+     "date": null,
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In-engine opening and its loading screen; date and build not recorded."
+    }
+   ]
+  },
+  {
+   "title": "Splinter Cell: Double Agent",
+   "title_id": "5553005E",
+   "state": "further",
+   "hle": "the first mission’s loading screen",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "further",
+     "date": "2026-12-30",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Gets through the menus and starts a new game; at 180 guest s still on the first mission's loading screen."
+    }
+   ]
+  },
+  {
+   "title": "Halo 2",
+   "title_id": "4D530064",
+   "state": "intro",
+   "hle": "intro cutscene, with rendering problems",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "intro",
+     "date": "2026-12-30",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Intro cutscene at 180 guest s, with rendering problems."
+    }
+   ]
+  },
+  {
+   "title": "Halo 2 Multiplayer Map Pack",
+   "title_id": "4D5380CD",
+   "state": "menu",
+   "hle": "disc menu (updater)",
+   "oxkrnl": null,
+   "note": "",
+   "image": null,
+   "results": [
+    {
+     "state": "menu",
+     "date": "2026-12-30",
+     "xermu": null,
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "Disc menu (updater). Selecting BONUS MAP PACK installs the map pack content to the hard disk."
+    }
+   ]
   }
  ]
 }

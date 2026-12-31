@@ -348,3 +348,4 @@ kbd { display: inline-block; min-width: 2.9em; text-align: center; padding: 2px 
 .gal-badge { display: inline-block; margin: 0 4px; font-size: 12px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
 .gal-in-game .gal-badge { color: var(--guest); border-color: var(--guest); }
 .gal p { font-size: 13.5px; color: var(--muted); margin: 6px 4px 0; }
+.gal .gal-runs { font-size: 12px; }
