@@ -61,7 +61,9 @@
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
 //                             settings:Restart now, settings:tab=Hotkeys,
 //                             hotkey:<action id>[_alt] (start recording it)
-//   quit                      end, passed
+//   click widgets also: settings:Disc conversion=cci|cso|xiso|off, settings:Conversion cache=<GB>,
+//                             settings:Clear conversion cache, convert:Cancel (the Converting window)
+//   quit                     end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
 // UiScript parses and steps the script; the host (script_host.cpp) does the

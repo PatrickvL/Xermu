@@ -520,6 +520,7 @@ int main(int argc, char** argv) {
     else app.rescan_library(/*wait=*/!cli_ui_script.empty());
     if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
     if (first_run) app.save_settings();
+    app.apply_convert_settings();
     if (!app.settings.dashboards.empty()) app.scan_dashboards();
 
     app.apply_display();
@@ -553,7 +554,15 @@ int main(int argc, char** argv) {
             l.cfg.xbe_path.clear();
             l.cfg.xiso_path = cli_xiso;
         }
-        if (l.kind != Launch::Kind::None) app.boot(l);
+        // A disc slow to read (a file association opens an archive or a
+        // CHD) starts from its converted image.
+        if (l.kind == Launch::Kind::Hle && !cli_xiso.empty() && app.converting_on() &&
+            systems::xbox::media::converts_to_cci(cli_xiso)) {
+            l.cfg.xiso_path.clear();
+            app.start_convert(cli_xiso, l);
+        } else if (l.kind != Launch::Kind::None) {
+            app.boot(l);
+        }
     }
 
     // The scripted UI test (--ui-script): its exit code is the result.
@@ -706,7 +715,7 @@ int main(int argc, char** argv) {
                 // the search box, which has the keyboard there).
                 if (app.library_over_title && !event.key.repeat &&
                     (app.settings.hotkeys.is(frontend::HotkeyAction::Library, key, mods) || (key == "Escape" && !mods)) &&
-                    !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active &&
+                    !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active && !app.ui.convert.active &&
                     !app.ui.confirm_restart && !app.ui.show_shortcuts) {
                     app.back_to_title();
                     used = true;
@@ -896,6 +905,13 @@ int main(int argc, char** argv) {
         ui.started_with = app.state != AppState::Menu ? &app.started_with : nullptr;
         app.poll_library_scan();
         app.poll_unpack();
+        app.poll_convert();
+        // The conversion cache's use, for the settings (a folder listing).
+        static uint64_t convert_usage_ms = 0;
+        if (ui.show_settings && SDL_GetTicks() - convert_usage_ms > 2000) {
+            convert_usage_ms = SDL_GetTicks();
+            ui.convert_cache_used = vfs::cci_cache_usage();
+        }
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
         ui.menu_paused = app.menu_paused;
@@ -1002,7 +1018,12 @@ int main(int argc, char** argv) {
         if (end_act && end_taken) { ui.act = std::move(*end_act); end_act.reset(); end_taken = false; }
         else if (defer_end(ui.act)) ui.act = {};
         const auto& act = ui.act;
-        if (act.settings_changed) app.mark_settings();
+        if (act.settings_changed) {
+            app.mark_settings();
+            app.apply_convert_settings();
+        }
+        if (act.clear_convert_cache) app.clear_convert_cache();
+        if (act.cancel_convert) app.cancel_convert();
         audio_machine_notices(ui);
         if (act.audio_changed)
             if (std::string m = audio_settings_changed(app.settings, ui); !m.empty()) ui.notify(m);
@@ -1307,6 +1328,7 @@ int main(int argc, char** argv) {
     app.end_recording(app.rec_us(), "no picture");   // a quit that drew no last frame
     app.library_scan.cancel();   // ends at its next archive
     app.cancel_unpack();         // ends at its next file
+    app.cancel_convert();        // ends at its next block; its temporary file goes
     if (app.settings_dirty) app.save_settings();
     app.log_run_time();
     app.emu_thread.stop();

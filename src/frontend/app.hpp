@@ -33,6 +33,7 @@
 #include "frontend/display_options.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/paths.hpp"
+#include "systems/microsoft/xbox/media/cci_convert.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/settings_class.hpp"
 #include "frontend/netplay.hpp"
@@ -115,6 +116,10 @@ struct Launch {
     // the disc swaps'); a restart applies the settings of now on top of it.
     systems::xbox::BootConfig base;
     bool has_base = false;
+    // The disc the user chose when cfg.xiso_path is the image converted from
+    // it (media/cci_convert.hpp): the recent and played lists, the disc set
+    // and the title's name go by this one.
+    std::string source;
 };
 
 struct App {
@@ -426,6 +431,33 @@ struct App {
     void cancel_unpack();
     bool unpack_running() const { return unpack_job && unpack_job->state.load() == 0; }
     void poll_unpack();
+
+    // ----- Converting a disc slow to read before its first start -----
+    // A title in an archive or a CHD is converted once into the conversion
+    // cache (Settings::convert_format; media/cci_convert.hpp) on a thread of
+    // its own, with a progress window; then it boots from the converted
+    // image (`l` with xiso_path set to it), and later starts find it there.
+    struct ConvertJob {
+        vfs::CciProgress progress;
+        systems::xbox::media::CciTarget target;   // set before `converting`
+        std::atomic<bool> converting{false};       // writing (not found in the cache)
+        std::atomic<int>  state{0};                // 0 running, 1 done, 2 failed
+        std::string       err;                     // set before state
+    };
+    std::shared_ptr<ConvertJob> convert_job;
+    std::thread                 convert_thread;
+    Launch                      convert_launch;   // what boots once converted
+    std::chrono::steady_clock::time_point convert_started{};
+    bool converting_on() const { return settings.convert_format != "off"; }
+    // Converts (or finds) the disc `path` names, then boots `l` from it.
+    void start_convert(const std::string& path, const Launch& l);
+    void cancel_convert();   // and waits for the thread
+    void poll_convert();
+    // Settings::convert_cache_gb to the cache (an env override wins: tests,
+    // scripts), a lowered limit evicting at once; and the cache's use for the
+    // settings.
+    void apply_convert_settings();
+    void clear_convert_cache();
 
     // Other boot options from data/ (dashboard, BIOS, LLE kernel, XISO).
     enum ExtraBoot { EXTRA_DASH, EXTRA_XISO, EXTRA_BIOS, EXTRA_DASH_LLE };

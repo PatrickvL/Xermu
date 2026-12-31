@@ -161,6 +161,14 @@ struct Settings {
     // time (XboxOptions::ide_timing).  Never with the network connected
     // (online fairness): the frontend then keeps the accurate timing.
     bool fast_disc = false;
+    // Discs slow to read (a title in an archive, a CHD) are converted before
+    // their first start into the conversion cache (vfs/cci_cache.hpp,
+    // media/cci_convert.hpp): "cci" (LZ4, compact and fast), "cso" (the same
+    // LZ4 blocks as CSO), "xiso" (uncompressed: the fastest to read, the
+    // most disk) or "off" (they start from their source).  The cache keeps
+    // at most convert_cache_gb GB, least recently used images going first.
+    std::string convert_format = "cci";
+    int convert_cache_gb = 64;
     // Game region follows the title (HLE; BootConfig::region_follow_title):
     // off, as a console, which never switches.
     bool region_follow_title = false;

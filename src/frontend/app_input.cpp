@@ -497,6 +497,7 @@ void App::picked(int kind, const std::string& path) {
         Launch l;
         l.kind = Launch::Kind::Hle;
         l.cfg.xbe_path = detected.xbe_path;   // the dashboard hosts the disc
+        if (converting_on() && systems::xbox::media::converts_to_cci(path)) { start_convert(path, l); break; }
         l.cfg.xiso_path = path;
         boot(l);
         break;

@@ -5,6 +5,7 @@
 #include "frontend/display_options.hpp"
 #include "frontend/host_env.hpp"
 #include "frontend/paths.hpp"
+#include "vfs/cci_cache.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -99,6 +100,9 @@ std::string settings_to_text(const Settings& s) {
     o << "video_modes = " << video_modes_list(s.video_modes) << "\n";
     o << "video_override = " << fmt_bool(s.video_override) << "\n";
     o << "fast_disc = " << fmt_bool(s.fast_disc) << "\n";
+    o << "# convert_format: cci, cso, xiso or off (discs in archives and CHDs, converted before their first start)\n";
+    o << "convert_format = " << s.convert_format << "\n";
+    o << "convert_cache_gb = " << s.convert_cache_gb << "\n";
     o << "region_follow_title = " << fmt_bool(s.region_follow_title) << "\n";
     o << "language = " << s.language << "\n";
     o << "dvd = " << s.dvd_path << "\n";
@@ -282,6 +286,12 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "video_modes") good = video_modes_from_list(v, s.video_modes);
             else if (key == "video_override") good = parse_bool(v, s.video_override);
             else if (key == "fast_disc") good = parse_bool(v, s.fast_disc);
+            else if (key == "convert_format") {
+                vfs::CacheFormat f;
+                good = vfs::cache_format_from_name(std::string(v), f);
+                if (good) s.convert_format = vfs::cache_format_name(f);
+            }
+            else if (key == "convert_cache_gb") good = parse_int(v, s.convert_cache_gb) && s.convert_cache_gb > 0;
             else if (key == "region_follow_title") good = parse_bool(v, s.region_follow_title);
             else if (key == "language") {
                 good = language_index(v) >= 0;

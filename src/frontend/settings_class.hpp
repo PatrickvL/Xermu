@@ -70,6 +70,8 @@ inline const SettingInfo kSettingInfo[] = {
     {"video_override", "Override EEPROM", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(video_override)},
     // Fast disc loading is a speed-up: never during networked play.
     {"fast_disc", "Fast disc loading", SettingClass::Restart, true, XERMU_SETTING_DIFFERS(fast_disc)},
+    {"convert_format", "Disc conversion", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(convert_format)},
+    {"convert_cache_gb", "Conversion cache size", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(convert_cache_gb)},
     {"language", "Language", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(language)},
     {"region_follow_title", "Game region follows the title", SettingClass::Restart, false,
      XERMU_SETTING_DIFFERS(region_follow_title)},

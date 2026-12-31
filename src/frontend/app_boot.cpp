@@ -267,6 +267,7 @@ bool App::boot(const Launch& l, bool relaunch) {
     // The disc in the drive and its set (Next disc): under HLE the XISO
     // or the title's folder (D:), else the drive's image.
     disc_path = boot_mode != systems::xbox::BootMode::Hle ? cfg.dvd_path
+                : !l.source.empty()          ? l.source   // (not its converted image)
                 : !cfg.xiso_path.empty()     ? cfg.xiso_path
                 : !cfg.media_dir.empty()     ? cfg.media_dir
                 : cfg.xbe_path.empty()       ? std::string()
@@ -288,11 +289,13 @@ bool App::boot(const Launch& l, bool relaunch) {
     title.clear();
     if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
     else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
-    else if (!cfg.xiso_path.empty()) title = frontend::make_entry(cfg.xiso_path).title;
+    else if (!cfg.xiso_path.empty()) title = frontend::make_entry(l.source.empty() ? cfg.xiso_path : l.source).title;
     else title = l.kind == Launch::Kind::Lle ? "BIOS" : "Xbox";
-    // Recent: an XBE, or an XISO booted directly.
+    // Recent: an XBE, or an XISO booted directly (the disc chosen, not the
+    // image converted from it).
     const std::string recent_path = l.cfg.xiso_path.empty() ? l.cfg.xbe_path
-                                    : l.cfg.xbe_path.empty() ? l.cfg.xiso_path : std::string();
+                                    : !l.cfg.xbe_path.empty() ? std::string()
+                                    : !l.source.empty()       ? l.source : l.cfg.xiso_path;
     if (!relaunch && !recent_path.empty()) {
         frontend::settings_add_recent(settings, recent_path);
         frontend::settings_played(settings, recent_path, int64_t(std::time(nullptr)));
@@ -527,6 +530,12 @@ void App::set_eeprom(const std::string& path, bool key) {
 }
 
 bool App::launch_xbe(const std::string& path) {
+    if (converting_on() && systems::xbox::media::converts_to_cci(path)) {
+        Launch l;
+        l.kind = Launch::Kind::Hle;
+        start_convert(path, l);
+        return true;
+    }
     if (vfs::needs_unpack(path)) { start_unpack(path); return true; }
     Launch l;
     l.kind = Launch::Kind::Hle;
@@ -593,6 +602,99 @@ void App::poll_unpack() {
     else l.cfg.xbe_path = unpack_path;
     boot(l);
     unpack_keep = std::move(job);   // the rest decodes on while the title runs
+}
+
+void App::start_convert(const std::string& path, const Launch& l) {
+    cancel_library_scan();
+    cancel_convert();
+    vfs::CacheFormat fmt = vfs::CacheFormat::Cci;
+    vfs::cache_format_from_name(settings.convert_format, fmt);
+    convert_launch = l;
+    convert_launch.source = path;
+    convert_job = std::make_shared<ConvertJob>();
+    convert_started = {};
+    ui.convert = {};
+    ui.convert.active = true;
+    ui.convert.title = path;
+    for (const frontend::TitleEntry& e : library)
+        if (e.path == path) { ui.convert.title = e.title; break; }
+    ui.convert.format = fmt == vfs::CacheFormat::Cso ? "CSO" : fmt == vfs::CacheFormat::Xiso ? "XISO" : "CCI";
+    convert_thread = std::thread([job = convert_job, path, fmt] {
+        std::string err;
+        bool ok = systems::xbox::media::cci_target(path, fmt, job->target, err);
+        if (ok && !job->target.cached) {
+            job->converting = true;
+            ok = systems::xbox::media::convert_to_cci(job->target, job->progress, err);
+        }
+        job->err = err;
+        job->state.store(ok ? 1 : 2, std::memory_order_release);
+    });
+}
+
+void App::cancel_convert() {
+    if (convert_job) convert_job->progress.cancel = true;
+    if (convert_thread.joinable()) convert_thread.join();   // the writer stops at its next block
+    convert_job.reset();
+    ui.convert.active = false;
+}
+
+void App::poll_convert() {
+    if (!convert_job) { ui.convert.active = false; return; }
+    ConvertJob& job = *convert_job;
+    const int st = job.state.load(std::memory_order_acquire);
+    if (st == 0) {
+        ui.convert.writing = job.converting.load();
+        if (ui.convert.writing) {
+            const auto now = std::chrono::steady_clock::now();
+            if (convert_started == std::chrono::steady_clock::time_point{}) {
+                convert_started = now;
+                log(("[ui] Converting " + job.target.disc + " to " + job.target.cci).c_str());
+            }
+            ui.convert.done = job.progress.done.load();
+            ui.convert.total = job.progress.total.load();
+            const double secs = std::chrono::duration<double>(now - convert_started).count();
+            ui.convert.mb_per_s = secs > 0.5 ? double(ui.convert.done) / 1e6 / secs : 0;
+        }
+        return;
+    }
+    if (convert_thread.joinable()) convert_thread.join();
+    std::shared_ptr<ConvertJob> done = std::move(convert_job);
+    ui.convert.active = false;
+    ui.convert_cache_used = vfs::cci_cache_usage();
+    if (done->progress.cancel.load()) { log("[ui] Conversion cancelled"); return; }
+    if (st == 2) {
+        log(("[ui] Conversion failed: " + done->err).c_str());
+        xlog::print(xlog::Level::warning, "[ui] Conversion of %s failed: %s\n", done->target.disc.c_str(), done->err.c_str());
+        ui.error("The title could not be converted", done->err);
+        return;
+    }
+    if (done->converting) {
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - convert_started).count();
+        char line[96];
+        std::snprintf(line, sizeof line, " (%.0f MB in %.1f s, %.0f MB/s)", double(done->progress.total) / 1e6, secs,
+                      secs > 0 ? double(done->progress.total) / 1e6 / secs : 0.0);
+        log(("[ui] Converted to " + done->target.cci + line).c_str());
+        xlog::print(xlog::Level::info, "[ui] Converted %s to %s%s\n", done->target.disc.c_str(), done->target.cci.c_str(), line);
+    }
+    Launch l = convert_launch;
+    l.cfg.xiso_path = done->target.cci;
+    boot(l);
+}
+
+void App::apply_convert_settings() {
+    if (!getenv("XERMU_CCI_CACHE_LIMIT_GB")) vfs::set_cci_cache_limit(uint64_t(std::max(settings.convert_cache_gb, 1)) << 30);
+    std::string err;
+    vfs::cci_cache_make_room(0, err);   // a lowered limit applies at once
+    ui.convert_cache_used = vfs::cci_cache_usage();
+    ui.convert_cache_dir = vfs::cci_cache_dir();
+}
+
+void App::clear_convert_cache() {
+    if (convert_job) { ui.notify("A conversion is running: cancel it first"); return; }
+    const uint64_t freed = vfs::cci_cache_clear();
+    ui.convert_cache_used = vfs::cci_cache_usage();
+    ui.notify("Conversion cache cleared: " + std::to_string(freed >> 20) + " MiB freed" +
+              (ui.convert_cache_used ? " (the running title's image stays)" : ""));
 }
 
 void App::build_extra_boots() {

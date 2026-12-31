@@ -123,6 +123,18 @@ struct UiState {
         std::string title;
         uint64_t done = 0, total = 0;   // bytes of the archive file read
     } unpack;
+    // A disc slow to read converting before its first start (App::start_convert):
+    // a modal progress window with a Cancel button.
+    struct ConvertView {
+        bool active = false;
+        bool writing = false;            // converting (false: finding the disc)
+        std::string title, format;       // format: "CCI", "CSO", "XISO"
+        uint64_t done = 0, total = 0;    // image bytes
+        double mb_per_s = 0;
+    } convert;
+    // The conversion cache, for the settings: its use in bytes, its folder.
+    uint64_t    convert_cache_used = 0;
+    std::string convert_cache_dir;
     bool library_over_title = false;   // the library shows over the running title (paused unless networked play)
     // Networked play (frontend/netplay.hpp): the library and the settings
     // do not pause the title, Pause is off, the fairness settings are locked.
@@ -273,6 +285,8 @@ struct UiState {
         bool rescan = false;
         bool remove_stale = false;    // drop the library folders and recent titles that are gone
         bool cancel_unpack = false;   // stop unpacking the title from its archive
+        bool cancel_convert = false;  // stop converting the title's disc
+        bool clear_convert_cache = false;   // remove the conversion cache's images
         bool back_to_title = false;   // close the library over the running title
         bool stop_title = false;      // stop the title (from the library over it)
         bool fullscreen = false;

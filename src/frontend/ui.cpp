@@ -773,6 +773,71 @@ void section_drives(UiState& ui) {
     }
     row_end();
 
+    row(ui, "convert_format", "Disc conversion", "A disc slow to read (a title in an archive such as .7z or .zip, or a "
+                                  "CHD image) is converted once before its first start, into the conversion cache, and "
+                                  "every start after that reads the converted image.  CCI: LZ4-compressed, compact and "
+                                  "fast to read.  CSO: the same LZ4 blocks in the CSO container.  XISO: uncompressed, "
+                                  "the fastest to read and the most disk.  Off: titles start from their source as they "
+                                  "are (an archive decodes again each time).  Plain images (.iso, .xiso), CCI and CSO "
+                                  "images and XBEs are fast already and are never converted.  Images of another format "
+                                  "stay in the cache until it needs their room.");
+    {
+        static const char* const ids[] = {"cci", "cso", "xiso", "off"};
+        static const char* const labels[] = {"CCI (compressed, recommended)", "CSO (compressed)", "XISO (uncompressed)", "Off"};
+        int cur = 0;
+        for (int i = 0; i < int(std::size(ids)); ++i) if (s.convert_format == ids[i]) cur = i;
+        for (int i = 0; i < int(std::size(ids)); ++i)
+            if (scripted(std::string("settings:Disc conversion=") + ids[i]) && i != cur) {
+                s.convert_format = ids[i];
+                ui.act.settings_changed = true;
+            }
+        ImGui::SetNextItemWidth(px(260));
+        if (ImGui::BeginCombo("##convert_format", labels[cur])) {
+            for (int i = 0; i < int(std::size(ids)); ++i)
+                if (ImGui::Selectable(labels[i], i == cur) && i != cur) {
+                    s.convert_format = ids[i];
+                    ui.act.settings_changed = true;
+                }
+            ImGui::EndCombo();
+        }
+    }
+    row_end();
+
+    row(ui, "convert_cache_gb", "Conversion cache", "The most the conversion cache keeps, in GB: before a conversion the "
+                                    "least recently started images go until the new one fits, and the disk always keeps "
+                                    "2 GB free.  A lower limit applies at once.  Clear cache removes the cache's images "
+                                    "(not the one a running title reads); nothing else in its folder is touched.");
+    {
+        static int edit = -1;          // the field's value while it is edited
+        static bool editing = false;   // the field was active last frame
+        if (!editing) edit = s.convert_cache_gb;
+        ImGui::SetNextItemWidth(px(120));
+        const bool typing = ImGui::GetIO().WantTextInput;
+        bool commit = ImGui::InputInt("GB##convert_cache_gb", &edit, 1, 10) && !typing;   // the +/- buttons
+        editing = ImGui::IsItemActive();
+        if (ImGui::IsItemDeactivatedAfterEdit()) commit = true;   // typed, then Enter or a click elsewhere
+        ScriptClick& c = script_click();
+        static const std::string kScripted = "settings:Conversion cache=";
+        if (c.id.compare(0, kScripted.size(), kScripted) == 0) {
+            edit = std::atoi(c.id.c_str() + kScripted.size());
+            c.id.clear();
+            c.done = true;
+            commit = true;
+        }
+        if (edit < 1) edit = 1;
+        if (commit && edit != s.convert_cache_gb) {
+            s.convert_cache_gb = edit;
+            ui.act.settings_changed = true;
+        }
+        char used[64];
+        std::snprintf(used, sizeof used, "%.1f GB used", double(ui.convert_cache_used) / double(1ull << 30));
+        tag(used, kDim);
+        if (ImGui::IsItemHovered() && !ui.convert_cache_dir.empty()) ImGui::SetTooltip("%s", ui.convert_cache_dir.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Clear cache") || scripted("settings:Clear conversion cache")) ui.act.clear_convert_cache = true;
+    }
+    row_end();
+
     static const char* const kinds[] = {"Persistent disk (qcow2)", "Persistent disk (raw)", "In memory", "Image file"};
     constexpr int kImageFile = 3, kInMemory = 2;
     const int kind = s.hdd_image.empty() ? (s.hdd_raw ? 1 : 0) : s.hdd_image == ":memory:" ? kInMemory : kImageFile;
@@ -1723,6 +1788,35 @@ void draw_library(UiState& ui) {
             ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
             if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
                 ui.act.cancel_unpack = true;
+        }
+        ImGui::EndPopup();
+    }
+
+    // A disc slow to read converting before its first start.
+    if (ui.convert.active && !ImGui::IsPopupOpen("Converting")) ImGui::OpenPopup("Converting");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Converting", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        if (!ui.convert.active) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::Text("Starting %s", ui.convert.title.c_str());
+            ImGui::TextColored(kDim, "First start only: converting the disc to %s in the conversion cache;",
+                               ui.convert.format.c_str());
+            ImGui::TextColored(kDim, "later starts read the converted image at once (Settings > Disc conversion).");
+            char overlay[96];
+            if (!ui.convert.writing)
+                snprintf(overlay, sizeof overlay, "finding the disc...");
+            else if (ui.convert.total)
+                snprintf(overlay, sizeof overlay, "%.0f%%   %.0f / %.0f MB   %.0f MB/s",
+                         100.0 * double(ui.convert.done) / double(ui.convert.total), double(ui.convert.done) / 1e6,
+                         double(ui.convert.total) / 1e6, ui.convert.mb_per_s);
+            else
+                snprintf(overlay, sizeof overlay, "starting...");
+            const float frac = ui.convert.writing && ui.convert.total ? float(double(ui.convert.done) / double(ui.convert.total)) : 0.0f;
+            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
+            if (ImGui::Button("Cancel") || scripted("convert:Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+                ui.act.cancel_convert = true;
         }
         ImGui::EndPopup();
     }
