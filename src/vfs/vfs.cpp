@@ -379,6 +379,7 @@ static std::string title_in(const std::string& path) {
 bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
     ReadCancel read_cancel(&status.cancel);   // (the listing and the check too)
     const std::string path = title_in(title);
+    if (read_cancelled()) { err = "cancelled"; return false; }   // (title_in's listing: no title found)
     if (!is_archive_path(path)) return true;
     Resolved r;
     if (!resolve(path, Access::Random, r, err)) {
@@ -429,7 +430,10 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
         if (status.cancel.load()) { err = "cancelled"; return false; }
         const uint64_t n = open[i]->size();
         uint8_t b;
-        if (n && !open[i]->read_exact(n - 1, &b, 1)) { err = "cannot unpack " + path; return false; }
+        if (n && !open[i]->read_exact(n - 1, &b, 1)) {
+            err = read_cancelled() ? "cancelled" : "cannot unpack " + path;
+            return false;
+        }
     }
     std::lock_guard<std::mutex> lock(status.m);
     status.keep = std::move(open);

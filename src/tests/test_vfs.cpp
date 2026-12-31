@@ -1304,6 +1304,13 @@ int main() {
             ux.cancel = true;
             check(!vfs::unpack(str(cg) + "!/Cancel Game", ux, ce) && ce == "cancelled" && !asked && ux.ident.empty(),
                   "unpack: a cancel stops the listing (the check never asked)");
+            const fs::path cgh = dir / "Cancel Host.tar.xz";   // (not listed before: title_in lists it)
+            check(write_archive(cgh, Kind::TarXz, Members().add("Cancel Host/default.xbe", titled_xbe(0x41420009, "Cancel Host"))
+                                                      .add("Cancel Host/a.bin", data(5000, 10)).v),
+                  "a second tar.xz game folder");
+            ce.clear();
+            check(!vfs::unpack(str(cgh), ux, ce) && ce == "cancelled" && !asked && ux.ident.empty() && ux.keep.empty(),
+                  "unpack: of the archive file (its first title), a cancel in its listing is no success");
             ux.cancel = false;
             check(vfs::unpack(str(cg) + "!/Cancel Game", ux, ce) && asked, "unpack: the same archive after, listed and checked");
         }

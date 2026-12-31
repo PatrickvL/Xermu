@@ -54,7 +54,11 @@ bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out
 // unpack before it decodes: vfs::UnpackStatus::check).  The game folder
 // is found as cci_target finds the disc, from the listing alone: when that
 // would take opening a file (a disc image or an archive in the folder),
-// nothing is checked (true) and the disc is left to open_disc.
+// nothing is checked (true) and the disc is left to open_disc.  The
+// trade-off: any file with a disc-image or archive extension in the folder
+// skips this check, even when find_disc would end at a game folder after
+// all (the image no Xbox disc); such a folder is still refused, at open_disc
+// or at conversion, but only after the unpack.
 bool check_disc_folder(const std::string& folder, std::string& err, vfs::Access access = vfs::Access::Scan);
 
 // The image of a game folder in an archive (archive_tree's entries): false
