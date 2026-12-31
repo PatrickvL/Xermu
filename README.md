@@ -3,8 +3,9 @@
 **Website:** <https://patrickvl.github.io/Xermu/>
 
 Xermu is an original-Xbox emulator that measures itself against real
-consoles. It is a work in progress with no releases yet: it is not fully
-accurate, not complete, and many titles still run below real-time speed.
+consoles. It is a work in progress: it is not fully accurate, not complete,
+and many titles still run below real-time speed. A first labelled preview
+build is out: [v0.1.0-preview.1](https://github.com/PatrickvL/Xermu/releases/tag/v0.1.0-preview.1).
 
 ## Measured on the console's terms
 
@@ -119,7 +120,8 @@ console's 640×480. More on the [website](https://patrickvl.github.io/Xermu/).*
 
 ## Status
 
-Work in progress, with no releases yet. In test runs, more than thirty
+Work in progress; the first preview build is
+[v0.1.0-preview.1](https://github.com/PatrickvL/Xermu/releases/tag/v0.1.0-preview.1). In test runs, more than thirty
 titles, among them Halo: Combat Evolved, Turok: Evolution, Crazy Taxi 3, Half-Life 2,
 Grand Theft Auto III and The Elder Scrolls III: Morrowind, reach gameplay in
 HLE mode, the default; many run below real-time speed. Under Xermu's own
@@ -149,7 +151,9 @@ kernel, Halo reaches its first level and Fuzion Frenzy a minigame. See
   2026-12-07, when the macOS jobs were switched off; no title run on a Mac
   yet). ARM64 is planned.
 
-Labelled preview builds are planned. A full release waits until Xermu runs
+Labelled preview builds are published on the
+[releases page](https://github.com/PatrickvL/Xermu/releases), starting with
+v0.1.0-preview.1 (unsigned packages for Windows, Linux and macOS). A full release waits until Xermu runs
 faster than the real console, is fully accurate, and runs every title out of
 the box.
 
