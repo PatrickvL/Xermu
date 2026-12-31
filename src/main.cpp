@@ -1009,6 +1009,7 @@ int main(int argc, char** argv) {
         frontend::draw_shortcuts(ui);
         frontend::draw_restart_confirm(ui);
         frontend::draw_boot_files(ui);
+        frontend::draw_convert(ui);
         ImGui::Render();
 
         app.kbm_allowed = app.state == AppState::Running && !app.library_over_title && focused && !ui.rebind.active &&

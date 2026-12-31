@@ -118,8 +118,13 @@ struct Launch {
     bool has_base = false;
     // The disc the user chose when cfg.xiso_path is the image converted from
     // it (media/cci_convert.hpp): the recent and played lists, the disc set
-    // and the title's name go by this one.
-    std::string source;
+    // and the title's name go by this one.  Only while cfg.xiso_path is
+    // still `converted`: a disc swap (Next disc) leaves both behind.
+    std::string source, converted;
+    const std::string& chosen() const {
+        static const std::string none;
+        return !source.empty() && !cfg.xiso_path.empty() && cfg.xiso_path == converted ? source : none;
+    }
 };
 
 struct App {

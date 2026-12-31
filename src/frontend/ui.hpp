@@ -131,6 +131,7 @@ struct UiState {
         std::string title, format;       // format: "CCI", "CSO", "XISO"
         uint64_t done = 0, total = 0;    // image bytes
         double mb_per_s = 0;
+        bool replaces = false;           // a title is running: it stops for this one
     } convert;
     // The conversion cache, for the settings: its use in bytes, its folder.
     uint64_t    convert_cache_used = 0;
@@ -354,6 +355,7 @@ void draw_error(UiState& ui);     // modal while error_title is set (or power_no
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
 void draw_restart_confirm(UiState& ui);
+void draw_convert(UiState& ui);           // UiState::convert: the Converting window, Cancel
 void draw_boot_files(UiState& ui);        // UiState::boot_files: the search banner, a hit to confirm, the guided dialog
 void draw_patches(UiState& ui);           // the per-title game patches window (open_patches), and fetch results
 void open_patches(UiState& ui, const TitleEntry& e);

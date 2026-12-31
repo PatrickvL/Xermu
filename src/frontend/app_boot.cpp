@@ -264,10 +264,12 @@ bool App::boot(const Launch& l, bool relaunch) {
             ui.notify("Modified XBE online: other players may see it misbehave");
         }
     }
+    // A converted image the title reads stays in the conversion cache.
+    vfs::cci_cache_keep(l.chosen().empty() ? std::string() : l.converted);
     // The disc in the drive and its set (Next disc): under HLE the XISO
     // or the title's folder (D:), else the drive's image.
     disc_path = boot_mode != systems::xbox::BootMode::Hle ? cfg.dvd_path
-                : !l.source.empty()          ? l.source   // (not its converted image)
+                : !l.chosen().empty()        ? l.chosen()   // (not its converted image)
                 : !cfg.xiso_path.empty()     ? cfg.xiso_path
                 : !cfg.media_dir.empty()     ? cfg.media_dir
                 : cfg.xbe_path.empty()       ? std::string()
@@ -289,13 +291,13 @@ bool App::boot(const Launch& l, bool relaunch) {
     title.clear();
     if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
     else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
-    else if (!cfg.xiso_path.empty()) title = frontend::make_entry(l.source.empty() ? cfg.xiso_path : l.source).title;
+    else if (!cfg.xiso_path.empty()) title = frontend::make_entry(l.chosen().empty() ? cfg.xiso_path : l.chosen()).title;
     else title = l.kind == Launch::Kind::Lle ? "BIOS" : "Xbox";
     // Recent: an XBE, or an XISO booted directly (the disc chosen, not the
     // image converted from it).
     const std::string recent_path = l.cfg.xiso_path.empty() ? l.cfg.xbe_path
                                     : !l.cfg.xbe_path.empty() ? std::string()
-                                    : !l.source.empty()       ? l.source : l.cfg.xiso_path;
+                                    : !l.chosen().empty()     ? l.chosen() : l.cfg.xiso_path;
     if (!relaunch && !recent_path.empty()) {
         frontend::settings_add_recent(settings, recent_path);
         frontend::settings_played(settings, recent_path, int64_t(std::time(nullptr)));
@@ -619,10 +621,15 @@ void App::start_convert(const std::string& path, const Launch& l) {
     for (const frontend::TitleEntry& e : library)
         if (e.path == path) { ui.convert.title = e.title; break; }
     ui.convert.format = fmt == vfs::CacheFormat::Cso ? "CSO" : fmt == vfs::CacheFormat::Xiso ? "XISO" : "CCI";
+    // Opened during play (a dropped file, Open XISO): the library comes up
+    // over the title (pausing it) under the Converting window.
+    ui.convert.replaces = state != AppState::Menu;
+    if (ui.convert.replaces) show_library();
     convert_thread = std::thread([job = convert_job, path, fmt] {
+        vfs::ReadCancel cancel(&job->progress.cancel);   // Cancel ends the archive's reading too
         std::string err;
         bool ok = systems::xbox::media::cci_target(path, fmt, job->target, err);
-        if (ok && !job->target.cached) {
+        if (ok && !job->target.cached && job->target.as_is.empty()) {
             job->converting = true;
             ok = systems::xbox::media::convert_to_cci(job->target, job->progress, err);
         }
@@ -633,7 +640,9 @@ void App::start_convert(const std::string& path, const Launch& l) {
 
 void App::cancel_convert() {
     if (convert_job) convert_job->progress.cancel = true;
-    if (convert_thread.joinable()) convert_thread.join();   // the writer stops at its next block
+    // The writer stops at its next block, the archive's reading (finding the
+    // disc, decoding it, skipping other members) at its next read: soon.
+    if (convert_thread.joinable()) convert_thread.join();
     convert_job.reset();
     ui.convert.active = false;
 }
@@ -668,6 +677,15 @@ void App::poll_convert() {
         ui.error("The title could not be converted", done->err);
         return;
     }
+    if (!done->target.as_is.empty()) {   // not convertible: as with conversion Off
+        log(("[ui] Not converted (" + done->target.as_is + "): starting " + convert_launch.source + " as it is").c_str());
+        Launch l = convert_launch;
+        if (l.cfg.xbe_path.empty() && vfs::needs_unpack(l.source)) { start_unpack(l.source); return; }
+        l.cfg.xiso_path = l.source;
+        l.source.clear();
+        boot(l);
+        return;
+    }
     if (done->converting) {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - convert_started).count();
         char line[96];
@@ -677,7 +695,7 @@ void App::poll_convert() {
         xlog::print(xlog::Level::info, "[ui] Converted %s to %s%s\n", done->target.disc.c_str(), done->target.cci.c_str(), line);
     }
     Launch l = convert_launch;
-    l.cfg.xiso_path = done->target.cci;
+    l.cfg.xiso_path = l.converted = done->target.cci;
     boot(l);
 }
 

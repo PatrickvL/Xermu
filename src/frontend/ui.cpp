@@ -1792,35 +1792,6 @@ void draw_library(UiState& ui) {
         ImGui::EndPopup();
     }
 
-    // A disc slow to read converting before its first start.
-    if (ui.convert.active && !ImGui::IsPopupOpen("Converting")) ImGui::OpenPopup("Converting");
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Converting", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
-        if (!ui.convert.active) {
-            ImGui::CloseCurrentPopup();
-        } else {
-            ImGui::Text("Starting %s", ui.convert.title.c_str());
-            ImGui::TextColored(kDim, "First start only: converting the disc to %s in the conversion cache;",
-                               ui.convert.format.c_str());
-            ImGui::TextColored(kDim, "later starts read the converted image at once (Settings > Disc conversion).");
-            char overlay[96];
-            if (!ui.convert.writing)
-                snprintf(overlay, sizeof overlay, "finding the disc...");
-            else if (ui.convert.total)
-                snprintf(overlay, sizeof overlay, "%.0f%%   %.0f / %.0f MB   %.0f MB/s",
-                         100.0 * double(ui.convert.done) / double(ui.convert.total), double(ui.convert.done) / 1e6,
-                         double(ui.convert.total) / 1e6, ui.convert.mb_per_s);
-            else
-                snprintf(overlay, sizeof overlay, "starting...");
-            const float frac = ui.convert.writing && ui.convert.total ? float(double(ui.convert.done) / double(ui.convert.total)) : 0.0f;
-            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
-            if (ImGui::Button("Cancel") || scripted("convert:Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
-                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
-                ui.act.cancel_convert = true;
-        }
-        ImGui::EndPopup();
-    }
-
     if (ui.stale.any() && !ui.stale.dismissed && !ui.scan.active) {
         const size_t nd = ui.stale.dirs.size(), nr = ui.stale.recent.size();
         std::string what;
@@ -1993,6 +1964,39 @@ static void open_running_report(UiState& ui) {
     TitleEntry e = ui.running_path.empty() ? TitleEntry{} : make_entry(ui.running_path);
     if (!ui.title.empty()) e.title = ui.title;
     open_report(ui, e);
+}
+
+// A disc slow to read converting before its first start: over the library,
+// or over a running title when one was opened during play.
+void draw_convert(UiState& ui) {
+    if (ui.convert.active && !ImGui::IsPopupOpen("Converting")) ImGui::OpenPopup("Converting");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Converting", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        if (!ui.convert.active) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::Text("Starting %s", ui.convert.title.c_str());
+            ImGui::TextColored(kDim, "First start only: converting the disc to %s in the conversion cache;",
+                               ui.convert.format.c_str());
+            ImGui::TextColored(kDim, "later starts read the converted image at once (Settings > Disc conversion).");
+            if (ui.convert.replaces) ImGui::TextColored(kWarn, "Then the running title stops and this one starts.");
+            char overlay[96];
+            if (!ui.convert.writing)
+                snprintf(overlay, sizeof overlay, "finding the disc...");
+            else if (ui.convert.total)
+                snprintf(overlay, sizeof overlay, "%.0f%%   %.0f / %.0f MB   %.0f MB/s",
+                         100.0 * double(ui.convert.done) / double(ui.convert.total), double(ui.convert.done) / 1e6,
+                         double(ui.convert.total) / 1e6, ui.convert.mb_per_s);
+            else
+                snprintf(overlay, sizeof overlay, "starting...");
+            const float frac = ui.convert.writing && ui.convert.total ? float(double(ui.convert.done) / double(ui.convert.total)) : 0.0f;
+            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
+            if (ImGui::Button("Cancel") || scripted("convert:Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+                ui.act.cancel_convert = true;
+        }
+        ImGui::EndPopup();
+    }
 }
 
 void draw_running_bar(UiState& ui) {
