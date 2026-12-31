@@ -3,7 +3,9 @@
 // Network section's helpers, the log configuration, the black-screen notices
 // (title_watch.hpp) with the HLE file system's misses on D:, the
 // lost-device latch (gpu/gpu_fault.hpp), the picture's place in the window
-// (gpu/present_params.hpp present_rect()).
+// (gpu/present_params.hpp present_rect()), compatibility reports
+// (compat_report.hpp; --report-mock <url>: one sent to a local mock server,
+// tools/compat_report_mock_test.py).
 #include "frontend/input_map.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
@@ -24,6 +26,8 @@
 #include "frontend/title_db.hpp"
 #include "frontend/title_icons.hpp"
 #include "frontend/boot_files.hpp"
+#include "frontend/compat_report.hpp"
+#include "frontend/fetch.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/input_script.hpp"
@@ -64,7 +68,7 @@ static void test_sources() {
     CHECK(!parse_source("Mouse:Sideways", s));
     CHECK(!parse_source("W", s));
 
-    for (int t = 0; t < kTargetCount; ++t) {
+    for (int t = 0; t < report::kTargetCount; ++t) {
         PadTarget back;
         CHECK(target_from_id(target_id(PadTarget(t)), back) && back == PadTarget(t));
     }
@@ -1813,7 +1817,119 @@ static void test_library_columns() {
     CHECK(a && a->last == 3000 && a->seconds == 120 && b && b->last == 2000 && b->seconds == 0 && !play_record(t, "/g/x.iso"));
 }
 
-int main() {
+static report::CompatReport sample_report() {
+    report::CompatReport r;
+    r.title = "Halo: Combat Evolved";
+    r.title_id = "4D530004";
+    r.region = "NTSC-U";
+    r.xdk = "5933";
+    r.disc = report::disc_kind("/games/halo.7z!/Halo.iso");
+    r.xermu_version = "v0.1.0-preview.1-5-gabc";
+    r.kernel = "HLE";
+    r.renderer = "Vulkan, push buffer parser auto";
+    r.render_scale = 2;
+    r.os = "Linux";
+    r.os_version = "6.1.0";
+    r.cpu = "11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz";
+    r.gpu = "Intel(R) Iris(R) Xe Graphics (TGL GT2)";
+    r.driver = "Intel open-source Mesa driver Mesa 22.3.6";
+    r.ram_mb = 15800;
+    r.rating = report::kInGame;
+    r.notes = "Training level; \"quotes\" and a\nnew line.";
+    return r;
+}
+
+static void test_compat_report() {
+    using namespace report;
+    const CompatReport r = sample_report();
+    CHECK(r.disc == "XISO in an archive");
+    CHECK(disc_kind("C:/g/default.xbe") == "XBE folder" && disc_kind("x.CCI") == "CCI" && disc_kind("a.7z!/x") == "archive");
+    // The text targets: every field, the target's own label.
+    const std::string md = report_text(r, kTargets[2].levels[r.rating], true);
+    CHECK(md.find("**Halo: Combat Evolved**: Ingame") == 0);
+    CHECK(md.find("- Title ID: 4D530004\n") != std::string::npos && md.find("- RAM: 15 GB\n") != std::string::npos);
+    CHECK(md.find("- Render scale: 2x\n") != std::string::npos && md.find("Screenshot") == std::string::npos);
+    CHECK(report_text(r, kTargets[3].levels[r.rating], false).find("Halo: Combat Evolved: In-game\n") == 0);
+    CompatReport shot = r;
+    shot.screenshot = "/home/someone/shots/a.png";
+    const std::string st = report_text(shot, "x", true);
+    CHECK(st.find("Screenshot: attached separately") != std::string::npos && st.find("/home") == std::string::npos);
+    for (int t = 0; t < report::kTargetCount; ++t)
+        for (int i = 0; i < kRatings; ++i) CHECK(kTargets[t].levels[i] && *kTargets[t].levels[i]);
+    // Model searches.
+    CHECK(model_search(r.cpu) == "i7-1185G7");
+    CHECK(model_search("NVIDIA GeForce RTX 3060") == "RTX 3060");
+    CHECK(model_search("AMD Ryzen 7 5800X 8-Core Processor") == "5800X");
+    CHECK(model_search(r.gpu) == "Iris Xe Graphics");
+    // EmuReady: the scales by label, the body, the headers.
+    std::vector<Item> scales;
+    CHECK(parse_items(R"({"result":{"data":{"json":[{"id":49,"label":"Perfect","rank":1},{"id":53,"label":"Ingame","rank":5},)"
+                      R"({"id":55,"label":"Loadable","rank":7}]}}})", "", scales));
+    CHECK(scales.size() == 3 && scales[1].name == "Ingame" && scales[1].rank == 5);
+    CHECK(emuready_performance_id(scales, kInGame) == 53 && emuready_performance_id(scales, kLoads) == 55 &&
+          emuready_performance_id(scales, kPlayable) == 0);
+    std::vector<Item> cpus;
+    CHECK(parse_items(R"({"result":{"data":{"json":{"cpus":[{"id":"c1","brandId":"b","modelName":"Core i7-1185G7",)"
+                      R"("createdAt":"2026-01-31T12:00:00.000Z","brand":{"id":"b","name":"Intel"}}]}}}})", "cpus", cpus));
+    CHECK(cpus.size() == 1 && cpus[0].id == "c1" && cpus[0].name == "Core i7-1185G7" && cpus[0].group == "Intel");
+    std::vector<Item> games;
+    CHECK(parse_items(R"({"result":{"data":{"json":{"games":[{"id":"g1","title":"Halo","system":{"id":"s","name":"Microsoft Xbox","key":null},)"
+                      R"("_count":{"listings":1}}],"pagination":{"total":1}}}}})", "games", games));
+    CHECK(games.size() == 1 && games[0].name == "Halo" && games[0].group == "Microsoft Xbox");
+    CHECK(!parse_items("<html>", "", games));
+    EmuReadyIds ids{"g1", "e1", "c1", "", 53};
+    const std::string body = emuready_create_body(r, ids);
+    CHECK(body.find("{\"json\":{") == 0 && body.find("\"gameId\":\"g1\"") != std::string::npos);
+    CHECK(body.find("\"performanceId\":53") != std::string::npos && body.find("\"memorySize\":15") != std::string::npos);
+    CHECK(body.find("\"os\":\"LINUX\"") != std::string::npos && body.find("\"osVersion\":\"6.1.0\"") != std::string::npos);
+    CHECK(body.find("gpuId") == std::string::npos);   // none picked: left out
+    CHECK(body.find(R"(\"quotes\" and a\nnew line.\n\nReported from Xermu.)") != std::string::npos);
+    CHECK(body.find("Xermu: v0.1.0-preview.1-5-gabc") != std::string::npos && body.find("Kernel: HLE") != std::string::npos);
+    CHECK(emuready_os("Windows") == std::string("WINDOWS") && emuready_os("Haiku") == std::string("OTHER"));
+    const std::vector<std::string> shown = emuready_headers("v1", "secret-token", "key", true, true);
+    const std::vector<std::string> real = emuready_headers("v1", "secret-token", "key", true, false);
+    CHECK(shown[0] == "User-Agent: Xermu/v1");
+    for (const std::string& h : shown) CHECK(h.find("secret") == std::string::npos);
+    CHECK(std::find(real.begin(), real.end(), "Authorization: Bearer secret-token") != real.end());
+    const std::vector<std::string> get = emuready_headers("v1", "secret-token", "", false, false);
+    for (const std::string& h : get) CHECK(h.find("secret") == std::string::npos);   // lookups: never the token
+    const std::string url = lookup_url("https://x/api", "games.get", "{\"search\":\"Halo 2\"}");
+    CHECK(url == "https://x/api/games.get?input=%7B%22json%22%3A%7B%22search%22%3A%22Halo%202%22%7D%7D");
+    std::string id;
+    CHECK(parse_created(R"({"result":{"data":{"json":{"id":"r1","status":"PENDING","game":{"id":"g1"}}}}})", id) && id == "r1");
+    CHECK(!parse_created(R"({"error":{"json":{"message":"UNAUTHORIZED","code":-32001}}})", id) && id == "UNAUTHORIZED");
+    Settings st0, st1;
+    st0.emuready_token = "tok";
+    st0.emuready_api_key = "key";
+    CHECK(settings_from_text(settings_to_text(st0), st1) && st1.emuready_token == "tok" && st1.emuready_api_key == "key");
+    // Only HTTPS, or HTTP to 127.0.0.1.
+    CHECK(fetch::http_request({"http://example.com/", "", {}}, std::filesystem::temp_directory_path()).error == "not an HTTPS URL");
+}
+
+// One report to a local mock server (tools/compat_report_mock_test.py
+// checks what it received); prints the answer's report ID.
+static int report_mock(const std::string& base) {
+    const report::CompatReport r = sample_report();
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "xermu_report_mock";
+    std::vector<report::Item> scales;
+    fetch::HttpResponse h = fetch::http_request(
+        {report::lookup_url(base, "general.performanceScales", ""), "", report::emuready_headers("mock", "", "", false, false)}, dir);
+    if (h.status != 200 || !report::parse_items(h.body, "", scales)) { printf("lookup failed: %d %s\n", h.status, h.error.c_str()); return 1; }
+    report::EmuReadyIds ids{"g1", "e1", "c1", "p1", report::emuready_performance_id(scales, r.rating)};
+    h = fetch::http_request({base + "/pcListings.create", report::emuready_create_body(r, ids),
+                             report::emuready_headers("mock", "mock-token", "mock-key", true, false)}, dir);
+    std::string id;
+    const bool ok = h.status == 200 && report::parse_created(h.body, id);
+    printf("%s %s\n", ok ? "created" : "failed", id.c_str());
+    std::error_code ec;
+    const bool clean = std::filesystem::is_empty(dir, ec);   // the request files (the token) are gone
+    std::filesystem::remove_all(dir, ec);
+    if (!clean) printf("request files left behind\n");
+    return ok && clean ? 0 : 1;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--report-mock") return report_mock(argv[2]);
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -1852,6 +1968,7 @@ int main() {
     test_background();
     test_setting_classes();
     test_settings_layout();
+    test_compat_report();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

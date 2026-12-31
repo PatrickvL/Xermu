@@ -45,6 +45,7 @@
 // ---------------------------------------------------------------------------
 
 #include "frontend/app.hpp"
+#include "xermu_version.h"
 #include "frontend/icon_atlas.hpp"
 #include "frontend/vk_context.hpp"
 #include "gamecontrollerdb.h"
@@ -467,6 +468,27 @@ int main(int argc, char** argv) {
     init_info.ImageCount = std::max(vk.image_count, VulkanContext::FRAMES);
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ImGui_ImplVulkan_Init(&init_info);
+    {   // The host and Xermu as a compatibility report shows them (compat_report.hpp).
+        frontend::report::CompatReport& r = app.ui.report_base;
+        r.xermu_version = XERMU_VERSION;
+        r.os = SDL_GetPlatform();
+        r.os_version = frontend::report::host_os_version();
+        r.cpu = frontend::report::host_cpu_name();
+        r.ram_mb = SDL_GetSystemRAM();
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(vk.physical, &props);
+        r.gpu = props.deviceName;
+        VkPhysicalDeviceDriverProperties drv = {};
+        drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+        if (props.apiVersion >= VK_API_VERSION_1_2) {
+            VkPhysicalDeviceProperties2 p2 = {};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &drv;
+            vkGetPhysicalDeviceProperties2(vk.physical, &p2);
+        }
+        r.driver = std::string(drv.driverName) + (drv.driverInfo[0] ? std::string(" ") + drv.driverInfo : std::string());
+        app.ui.report_dir = app.pref_dir.empty() ? std::string() : app.pref_dir + "report";
+    }
     IconAtlas icon_atlas;   // the library's title images
     if (icon_atlas.init(vk)) {
         app.ui.icons = &app.title_icons;
@@ -899,6 +921,8 @@ int main(int argc, char** argv) {
                         app.sys.hw->smbus.smc.av_pack == chip::pic16lc_smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
+        ui.running_path = app.play_path;
+        ui.running_kernel = app.state == AppState::Menu ? "" : app.kernel_label();
         ui.board_running = app.state != AppState::Menu && app.sys.hw ? int(app.sys.hw->board.board) : -1;
         ui.status = app.status;
         // The Network section's status line and restart hint (only while it can show).
@@ -956,6 +980,7 @@ int main(int argc, char** argv) {
         else frontend::draw_running_bar(ui);
         frontend::draw_settings(ui);
         frontend::draw_patches(ui);
+        frontend::draw_report(ui);
         frontend::draw_log_window(ui);
         frontend::draw_overlay(ui);
         frontend::draw_quick_menu(ui);
@@ -1258,6 +1283,7 @@ int main(int argc, char** argv) {
             }
             app.log(((ok ? "[ui] Screenshot saved: " : "[ui] Screenshot FAILED: ") + user_shot.path).c_str());
             ui.notify(ok ? "Screenshot saved: " + user_shot.path : "Screenshot failed: " + user_shot.path);
+            if (ok) ui.last_screenshot = user_shot.path;
             user_shot.recorded = false;
         }
         if (end_shot.recorded && end_shot.buffer) {

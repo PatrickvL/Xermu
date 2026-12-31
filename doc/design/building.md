@@ -211,6 +211,7 @@ The headless tools always log to the console.
 | `XERMU_VK_SPECIALIZE_PASSES="<spirv-opt flags>"`, `XERMU_VK_SPECIALIZE_DUMP=<dir>` | tuning: the passes after the freeze; each variant's input module and constants written to the directory |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
+| `XERMU_REPORT_EMUREADY_URL=<url>` | the API base the Report dialog's EmuReady target uses (default `https://www.emuready.com/api/mobile/trpc`); HTTPS, or `http://127.0.0.1:<port>/...` for a local mock server ([compat-reports.md](compat-reports.md)) |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 | `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |

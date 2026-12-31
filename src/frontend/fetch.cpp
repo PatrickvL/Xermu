@@ -19,6 +19,7 @@
 #else
 #include <fcntl.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 extern char** environ;
@@ -165,6 +166,68 @@ std::string sha1_hex(std::string_view data) {
 
 std::vector<std::string> curl_https() {
     return {"curl", "-sS", "-f", "-L", "--proto", "=https", "--proto-redir", "=https", "--retry", "2"};
+}
+
+namespace {
+// A file only its owner can read (a token in a curl config).
+bool write_private(const fs::path& p, const std::string& data) {
+#ifdef _WIN32
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);   // the user's own folder
+    f << data;
+    return bool(f);
+#else
+    const int fd = ::open(p.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    bool ok = ::fchmod(fd, 0600) == 0;
+    for (size_t at = 0; ok && at < data.size();) {
+        const ssize_t n = ::write(fd, data.data() + at, data.size() - at);
+        if (n < 0 && errno == EINTR) continue;
+        ok = n > 0;
+        at += ok ? size_t(n) : 0;
+    }
+    return ::close(fd) == 0 && ok;
+#endif
+}
+std::string one_line(std::string s) {   // no header or URL injection through line breaks
+    s.erase(std::remove_if(s.begin(), s.end(), [](char c) { return c == '\r' || c == '\n'; }), s.end());
+    return s;
+}
+} // namespace
+
+HttpResponse http_request(const HttpRequest& req, const fs::path& work_dir) {
+    HttpResponse r;
+    const bool local = req.url.rfind("http://127.0.0.1:", 0) == 0;
+    if (!local && req.url.rfind("https://", 0) != 0) { r.error = "not an HTTPS URL"; return r; }
+    std::error_code ec;
+    fs::create_directories(work_dir, ec);
+    const fs::path cfg = work_dir / "request.cfg", body = work_dir / "request.body", out = work_dir / "response.body",
+                   log = work_dir / "request.log";
+    std::string c = "url = " + curl_quoted(one_line(req.url)) + "\n";
+    for (const std::string& h : req.headers) c += "header = " + curl_quoted(one_line(h)) + "\n";
+    if (!req.body.empty()) c += "data-binary = " + curl_quoted("@" + path_to_utf8(body)) + "\n";
+    c += "output = " + curl_quoted(path_to_utf8(out)) + "\n";
+    c += "write-out = \"\\nHTTP %{http_code}\"\n";
+    fs::remove(out, ec);
+    if (!write_private(cfg, c) || (!req.body.empty() && !write_private(body, req.body))) {
+        r.error = "cannot write the request";
+    } else {
+        const int code = run_process({"curl", "-sS", "--proto", local ? "=http" : "=https", "--max-time", "60", "-K",
+                                      path_to_utf8(cfg)}, log);
+        std::string text;
+        read_bytes(log, text);
+        const size_t at = text.rfind("HTTP ");
+        if (at != std::string::npos) r.status = std::atoi(text.c_str() + at + 5);
+        r.error = text.substr(0, at == std::string::npos ? text.size() : at);
+        while (!r.error.empty() && std::isspace((unsigned char)r.error.back())) r.error.pop_back();
+        if (code == -1) r.error = "curl is not installed";
+        else if (r.status == 0 && r.error.empty()) r.error = "no answer (curl exit code " + std::to_string(code) + ")";
+        read_bytes(out, r.body);
+    }
+    fs::remove(cfg, ec);
+    fs::remove(body, ec);
+    fs::remove(out, ec);
+    fs::remove(log, ec);
+    return r;
 }
 
 Task::~Task() {

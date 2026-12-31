@@ -242,6 +242,11 @@ struct Settings {
     // or debug; the file "" is xermu.log next to this settings file.
     std::string log_level = "default";
     std::string log_file;
+
+    // Compatibility reports (compat_report.hpp): the EmuReady sign-in token
+    // (a Clerk JWT, sent as Authorization: Bearer) and an issued API key
+    // (x-api-key).  Never logged, never in a URL.
+    std::string emuready_token, emuready_api_key;
 };
 
 // The volume factor for Settings::audio_background while the window is in

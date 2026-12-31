@@ -597,6 +597,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/file_browser.cpp
         src/frontend/disc_set.cpp
         src/frontend/fetch.cpp
+        src/frontend/compat_report.cpp
         src/frontend/patch_db.cpp
         src/frontend/title_db.cpp
         src/frontend/title_icons.cpp
@@ -812,6 +813,13 @@ xermu_warnings(test_hle_exports)
 add_executable(test_frontend src/tests/test_frontend.cpp)
 target_link_libraries(test_frontend PRIVATE xermu_frontend_core)
 xermu_warnings(test_frontend)
+# A compatibility report sent to a local mock server (127.0.0.1 only).
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME compat_report_mock COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/compat_report_mock_test.py
+             $<TARGET_FILE:test_frontend>)
+    set_tests_properties(compat_report_mock PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 
 add_executable(test_usb_xid src/tests/test_usb_xid.cpp)
 target_include_directories(test_usb_xid PRIVATE src src/cpu)

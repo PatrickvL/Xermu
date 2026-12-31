@@ -82,3 +82,19 @@ These work in HLE mode and under oxkrnl.
   emulated time, it says so.
 - See [FAQ and troubleshooting](faq.md) for more, and for how to report a
   problem.
+
+## Reporting compatibility
+
+**Report...** in the bar over a running title, or **Report compatibility...**
+when you right-click a title in the library, opens a dialog: pick a rating
+(Perfect, Playable, In-game, Intro / menu, Loads, Nothing), add notes, and
+choose where it goes. The dialog shows exactly what would be sent;
+nothing leaves your computer until you press its button.
+
+- **EmuReady (web form)**, **EmuRank (web form)**: copies the report and
+  opens the site's report page; paste it there and attach a screenshot
+  yourself.
+- **Clipboard only**: copies the report.
+- **EmuReady**: sends it through EmuReady's API with your sign-in token.
+  Not usable yet: Xermu is not on EmuReady's emulator list, and this path
+  has only been tested against a local mock server.

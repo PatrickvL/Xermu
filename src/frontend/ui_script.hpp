@@ -54,6 +54,8 @@
 //                             libfirst <text> (the library section's first title, as sorted, has it in its path)
 //                             page <name> (the settings page shown, e.g. Sources)
 //                             libpatches <text> (that title's Patches cell reads it; "off": none on)
+//   click widgets also: library:report=<title>, bar:Report (the Report compatibility dialog), in it
+//                             report:rating=<label>, report:lookup, report:send, report:copy, report:close
 //   click widgets also: library:sort=<column id>[ desc] (a header click), library:column=<column id>
 //                             (the header menu's toggle; ids: library_columns.hpp)
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,

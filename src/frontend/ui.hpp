@@ -6,6 +6,7 @@
 // owns the emulator, SDL and Vulkan and acts on it.
 // ---------------------------------------------------------------------------
 
+#include "frontend/compat_report.hpp"
 #include "frontend/file_browser.hpp"
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
@@ -180,6 +181,12 @@ struct UiState {
     float       shader_progress = -1;
     float       shader_seconds = 0;
 
+    // Compatibility reports (compat_report.hpp; main.cpp sets these): the
+    // host and Xermu's version, the running title's file and kernel, the
+    // last screenshot, the folder for the request files.
+    report::CompatReport report_base;
+    std::string running_path, running_kernel, last_screenshot, report_dir;
+
     // ---- UI state ----
     char  search[128] = {};
     int   selected = 0;
@@ -339,6 +346,8 @@ void open_patches(UiState& ui, const TitleEntry& e);
 std::string patches_window_summary();
 // The page shown in the last tab bar of the settings (the scripted test).
 std::string settings_page_shown();   // the open Game patches window's summary line, "" when closed
+void draw_report(UiState& ui);            // the Report compatibility dialog (open_report)
+void open_report(UiState& ui, const TitleEntry& e);
 void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)
 
 // The settings window's place: over a visible title the right 65 % of the

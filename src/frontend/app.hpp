@@ -270,6 +270,8 @@ struct App {
     // How far the machine got, for the log: emulated seconds against wall
     // seconds since it started running.
     std::chrono::steady_clock::time_point run_started{};
+    // The kernel the running title started with (compatibility reports).
+    std::string kernel_label() const;
     std::string play_path;   // the running title's path in the play history
     // A title in an archive, after its first start: what the scan could not
     // read without decoding the game (title ID, region, XDK) read now, and

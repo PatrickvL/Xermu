@@ -191,6 +191,10 @@ std::string settings_to_text(const Settings& s) {
     o << "# level: default, off, error, warning, info, debug; file: empty for xermu.log next to this file\n";
     o << "level = " << s.log_level << "\n";
     o << "file = " << s.log_file << "\n";
+    o << "\n[report]\n";
+    o << "# compatibility reports (doc/design/compat-reports.md): the EmuReady sign-in token and issued API key\n";
+    o << "emuready_token = " << s.emuready_token << "\n";
+    o << "emuready_api_key = " << s.emuready_api_key << "\n";
     return o.str();
 }
 
@@ -403,6 +407,9 @@ bool settings_from_text(std::string_view text, Settings& s) {
             } else if (key == "file") {
                 s.log_file = std::string(v);
             }
+        } else if (section == "report") {
+            if (key == "emuready_token") s.emuready_token = std::string(v);
+            else if (key == "emuready_api_key") s.emuready_api_key = std::string(v);
         }
         if (!good) ok = false;
     }
@@ -445,6 +452,9 @@ bool settings_save(const std::string& path, const Settings& s) {
         f << settings_to_text(s);
         if (!f.flush()) return false;
     }
+    // A sign-in token in it: the owner only (POSIX; the user's folder on Windows).
+    if (!s.emuready_token.empty() || !s.emuready_api_key.empty())
+        fs::permissions(tmp, fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
     fs::rename(tmp, target, ec);
     if (ec) {   // e.g. rename over an open file on Windows
         fs::remove(target, ec);

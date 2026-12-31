@@ -34,6 +34,20 @@ std::string sha1_hex(std::string_view data);
 // curl over HTTPS only (redirects too), failing on HTTP errors, retrying.
 std::vector<std::string> curl_https();
 
+// One HTTP request through curl (compat_report.hpp): the URL, headers and
+// body go in a config file in `work_dir` (owner-only, removed after), never
+// on the command line.  HTTPS only; plain HTTP only to 127.0.0.1 (a local
+// mock server).  A body makes it a POST.  status 0: no answer (error says why).
+struct HttpRequest {
+    std::string url, body;
+    std::vector<std::string> headers;   // "Name: value"
+};
+struct HttpResponse {
+    int status = 0;
+    std::string body, error;
+};
+HttpResponse http_request(const HttpRequest& req, const std::filesystem::path& work_dir);
+
 // A fetch on a thread of its own: `work` returns success and sets its
 // message.  One at a time.
 class Task {

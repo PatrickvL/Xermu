@@ -8,6 +8,7 @@
 #include "frontend/paths.hpp"
 #include "frontend/library_columns.hpp"
 #include "frontend/patch_db.hpp"
+#include "frontend/fetch.hpp"
 #include "systems/microsoft/xbox/board_profiles.hpp"
 #include "vfs/vfs.hpp"
 #include "frontend/settings_class.hpp"
@@ -19,8 +20,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <ctime>
 #include <iterator>
 #include <map>
@@ -1808,9 +1811,11 @@ void draw_library(UiState& ui) {
             if (ImGui::BeginPopupContextItem("title_menu")) {
                 if (ImGui::MenuItem("Launch", nullptr, false, e.available)) launch(ui, e);
                 if (ImGui::MenuItem("Game patches...")) open_patches(ui, e);
+                if (ImGui::MenuItem("Report compatibility...")) open_report(ui, e);
                 ImGui::EndPopup();
             }
             if (scripted("library:patches=" + e.title)) open_patches(ui, e);
+            if (scripted("library:report=" + e.title)) open_report(ui, e);
             if (ImGui::IsItemFocused() && ui.gamepad_mode && !overlay_open && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false))
                 open_patches(ui, e);
             if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
@@ -1885,6 +1890,17 @@ void draw_library(UiState& ui) {
     ImGui::End();
 }
 
+// The Report dialog for the running title: its library entry, else one
+// from its file (already read when it started).
+static void open_running_report(UiState& ui) {
+    if (ui.library)
+        for (const TitleEntry& e : *ui.library)
+            if (e.path == ui.running_path) { open_report(ui, e); return; }
+    TitleEntry e = ui.running_path.empty() ? TitleEntry{} : make_entry(ui.running_path);
+    if (!ui.title.empty()) e.title = ui.title;
+    open_report(ui, e);
+}
+
 void draw_running_bar(UiState& ui) {
     // Playing with a gamepad: the picture stays clear (the controller menu
     // has these); the mouse or a key brings the bar back.
@@ -1906,6 +1922,8 @@ void draw_running_bar(UiState& ui) {
             ImGui::SetTooltip("%s", kPauseOffTip);
     }
     if (ImGui::MenuItem("Screenshot", key(HotkeyAction::Screenshot).c_str())) ui.act.screenshot = true;
+    if (ImGui::MenuItem("Report...") || scripted("bar:Report")) open_running_report(ui);
+    ImGui::SetItemTooltip("Report how this title runs to a compatibility service (a preview first)");
     if (!ui.halted && (ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", key(HotkeyAction::Eject).c_str(), false, !ui.tray_busy) ||
                        scripted(ui.tray_open ? "bar:Close tray" : "bar:Eject", !ui.tray_busy)))
         ui.act.eject = true;
@@ -3332,6 +3350,315 @@ void draw_boot_files(UiState& ui) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+}
+
+// ---------------------------------------------------------------------------
+// Report compatibility (compat_report.hpp): rating, notes, a target, and a
+// preview of exactly what is sent; nothing is sent before the button.
+// ---------------------------------------------------------------------------
+namespace {
+namespace rep = frontend::report;
+
+struct ReportUi {
+    bool open = false, focus = false;
+    TitleEntry entry;
+    int  rating = rep::kPlayable, target = 0;
+    char notes[2048] = {};
+    bool screenshot = false;
+    std::string base;   // the EmuReady API (XERMU_REPORT_EMUREADY_URL: a local mock server)
+    // EmuReady's lookups: the searches, the hits, the picks.
+    char game_q[128] = {}, cpu_q[128] = {}, gpu_q[128] = {};
+    struct Found {
+        std::vector<rep::Item> games, cpus, gpus, scales;
+        std::string emulator_id, system_id, error;
+        bool emulator_looked = false;
+    } found;
+    int game = 0, cpu = 0, gpu = 0;
+    std::shared_ptr<Found> pending;
+    bool sending = false;
+    fetch::Task task;
+    std::string status;
+};
+
+ReportUi& rui() {
+    static ReportUi r;
+    return r;
+}
+
+rep::CompatReport report_of(const UiState& ui, const ReportUi& r) {
+    rep::CompatReport c = ui.report_base;
+    const TitleEntry& e = r.entry;
+    c.title = e.title;
+    if (e.title_id) { char b[16]; snprintf(b, sizeof b, "%08X", e.title_id); c.title_id = b; }
+    if (e.region) c.region = region_text(e.region);
+    if (e.xdk) c.xdk = std::to_string(e.xdk);
+    c.disc = rep::disc_kind(e.path);
+    const bool running = ui.running && !e.path.empty() && e.path == ui.running_path;
+    const Settings& s = running && ui.started_with ? *ui.started_with : *ui.settings;
+    c.kernel = running && !ui.running_kernel.empty() ? ui.running_kernel : "HLE";
+    c.renderer = "Vulkan, push buffer parser " + s.pusher;
+    c.render_scale = s.render_scale;
+    c.rating = r.rating;
+    c.notes = r.notes;
+    if (r.screenshot) c.screenshot = ui.last_screenshot;
+    return c;
+}
+
+rep::EmuReadyIds report_ids(const ReportUi& r) {
+    rep::EmuReadyIds ids;
+    const ReportUi::Found& f = r.found;
+    ids.emulator_id = f.emulator_id;
+    if (r.game < int(f.games.size())) ids.game_id = f.games[size_t(r.game)].id;
+    if (r.cpu < int(f.cpus.size())) ids.cpu_id = f.cpus[size_t(r.cpu)].id;
+    if (r.gpu < int(f.gpus.size())) ids.gpu_id = f.gpus[size_t(r.gpu)].id;
+    ids.performance_id = rep::emuready_performance_id(f.scales, r.rating);
+    return ids;
+}
+
+// What is missing before EmuReady can take the report ("" nothing).
+std::string emuready_missing(const Settings& s, const ReportUi& r, const rep::EmuReadyIds& ids) {
+    if (s.emuready_token.empty()) return "a sign-in token";
+    if (!r.found.emulator_looked) return "the lookups (Look up on EmuReady)";
+    if (ids.emulator_id.empty()) return "Xermu on EmuReady's emulator list (not listed yet)";
+    if (ids.game_id.empty()) return "the game (no match: change the search)";
+    if (ids.cpu_id.empty()) return "the CPU (no match: change the search)";
+    if (!ids.performance_id) return "the performance scale";
+    return {};
+}
+
+void copy_field(char* dst, size_t n, const std::string& v) { snprintf(dst, n, "%s", v.c_str()); }
+
+// The lookups on a thread: emulator and system once, scales, games, CPUs, GPUs.
+void report_lookup(const UiState& ui, ReportUi& r) {
+    auto out = std::make_shared<ReportUi::Found>(r.found);
+    r.pending = out;
+    r.sending = false;
+    const std::string base = r.base, dir = ui.report_dir, game = r.game_q, cpu = r.cpu_q, gpu = r.gpu_q;
+    const std::vector<std::string> headers =
+        rep::emuready_headers(ui.report_base.xermu_version, "", ui.settings->emuready_api_key, false, false);
+    r.task.start("lookup", [=](std::string& msg) {
+        auto get = [&](const std::string& proc, const std::string& input, const std::string& list, std::vector<rep::Item>& items) {
+            const fetch::HttpResponse h = fetch::http_request({rep::lookup_url(base, proc, input), "", headers}, dir);
+            if (h.status == 200 && rep::parse_items(h.body, list, items)) return true;
+            msg = proc + ": " + (h.status ? "HTTP " + std::to_string(h.status) : h.error);
+            return false;
+        };
+        std::vector<rep::Item> items;
+        auto lower = [](std::string t) { for (char& c : t) c = char(std::tolower((unsigned char)c)); return t; };
+        if (!out->emulator_looked) {
+            if (!get("emulators.get", "{\"search\":\"Xermu\",\"limit\":10}", "", items)) return false;
+            for (const rep::Item& it : items) if (lower(it.name) == "xermu") out->emulator_id = it.id;
+            if (!get("general.systems", "", "", items)) return false;
+            for (const rep::Item& it : items) if (it.name == "Microsoft Xbox") out->system_id = it.id;
+            out->emulator_looked = true;
+        }
+        if (!get("general.performanceScales", "", "", out->scales)) return false;
+        std::string in = "{\"search\":" + rep::json_quote(game) + ",\"limit\":20";
+        if (!out->system_id.empty()) in += ",\"systemId\":" + rep::json_quote(out->system_id);
+        if (!get("games.get", in + "}", "games", out->games)) return false;
+        if (!get("pcListings.cpus", "{\"search\":" + rep::json_quote(cpu) + ",\"limit\":20}", "cpus", out->cpus)) return false;
+        if (gpu[0] && !get("pcListings.gpus", "{\"search\":" + rep::json_quote(gpu) + ",\"limit\":20}", "gpus", out->gpus)) return false;
+        msg = std::to_string(out->games.size()) + " games, " + std::to_string(out->cpus.size()) + " CPUs, " +
+              std::to_string(out->gpus.size()) + " GPUs found" + (out->emulator_id.empty() ? "; Xermu is not listed on EmuReady" : "");
+        return true;
+    });
+    r.status = "Looking up on EmuReady...";
+}
+
+void report_send(const UiState& ui, ReportUi& r, std::string body) {
+    r.pending.reset();
+    r.sending = true;
+    const std::string url = r.base + "/pcListings.create", dir = ui.report_dir;
+    const std::vector<std::string> headers = rep::emuready_headers(
+        ui.report_base.xermu_version, ui.settings->emuready_token, ui.settings->emuready_api_key, true, false);
+    r.task.start("send", [=](std::string& msg) {
+        const fetch::HttpResponse h = fetch::http_request({url, body, headers}, dir);
+        std::string id;
+        const bool ok = h.status == 200 && rep::parse_created(h.body, id);
+        if (!ok && id.empty()) rep::parse_created(h.body, id);
+        msg = ok ? "Sent: report " + id + " (EmuReady reviews it before it shows)"
+                 : (h.status ? "HTTP " + std::to_string(h.status) + ": " + id : h.error);
+        return ok;
+    });
+    r.status = "Sending to EmuReady...";
+}
+
+// A combo of lookup hits.
+void report_pick(const char* label, const std::vector<rep::Item>& items, int& pick) {
+    pick = std::clamp(pick, 0, std::max(0, int(items.size()) - 1));
+    auto name = [&](size_t i) { return items[i].group.empty() ? items[i].name : items[i].group + " " + items[i].name; };
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    if (ImGui::BeginCombo(label, items.empty() ? "(none found)" : name(size_t(pick)).c_str())) {
+        for (size_t i = 0; i < items.size(); ++i)
+            if (ImGui::Selectable((name(i) + "##" + items[i].id).c_str(), int(i) == pick)) pick = int(i);
+        ImGui::EndCombo();
+    }
+}
+} // namespace
+
+void open_report(UiState& ui, const TitleEntry& e) {
+    ReportUi& r = rui();
+    const bool same = r.entry.path == e.path && !e.path.empty();
+    r.entry = e;
+    r.open = r.focus = true;
+    const char* env = std::getenv("XERMU_REPORT_EMUREADY_URL");
+    r.base = env && *env ? env : rep::kTargets[0].url;
+    if (same) return;   // the notes and picks stay for the same title
+    r.notes[0] = 0;
+    r.screenshot = false;
+    r.game = r.cpu = r.gpu = 0;
+    r.found.games.clear();
+    r.status.clear();
+    copy_field(r.game_q, sizeof r.game_q, e.title);
+    copy_field(r.cpu_q, sizeof r.cpu_q, rep::model_search(ui.report_base.cpu));
+    copy_field(r.gpu_q, sizeof r.gpu_q, rep::model_search(ui.report_base.gpu));
+}
+
+void draw_report(UiState& ui) {
+    ReportUi& r = rui();
+    bool ok = false;
+    std::string msg;
+    if (r.task.take_result(ok, msg)) {
+        if (ok && r.pending) { r.found = std::move(*r.pending); r.game = r.cpu = r.gpu = 0; }
+        r.pending.reset();
+        r.status = msg;
+        if (r.sending) ui.notify(ok ? "Compatibility report sent" : "Compatibility report not sent: " + msg);
+        r.sending = false;
+    }
+    if (!r.open) return;
+    Settings& s = *ui.settings;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x * 0.9f, px(900)), std::min(vp->WorkSize.y * 0.9f, px(640))), ImGuiCond_Appearing);
+    if (r.focus) { ImGui::SetNextWindowFocus(); r.focus = false; }
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    char title[192];
+    snprintf(title, sizeof title, "Report compatibility: %s###report", r.entry.title.c_str());
+    if (!ImGui::Begin(title, &r.open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) { ImGui::End(); return; }
+    const rep::Target& t = rep::kTargets[std::clamp(r.target, 0, rep::kTargetCount - 1)];
+    const bool api = t.kind == rep::TargetKind::EmuReady;
+    ImGui::TextColored(kDim, "Nothing is sent until you press the button below the preview.  No telemetry.");
+
+    ImGui::SetNextItemWidth(px(260));
+    if (ImGui::BeginCombo("Send to", t.name)) {
+        for (int i = 0; i < rep::kTargetCount; ++i)
+            if (ImGui::Selectable(rep::kTargets[i].name, i == r.target)) r.target = i;
+        ImGui::EndCombo();
+    }
+    ImGui::TextUnformatted("Rating:");
+    for (int i = 0; i < rep::kRatings; ++i) {
+        ImGui::SameLine();
+        if (ImGui::RadioButton(rep::kXermuLevels[i], r.rating == i) || scripted(std::string("report:rating=") + rep::kXermuLevels[i]))
+            r.rating = i;
+        ImGui::SetItemTooltip("%s", rep::kRatingMeaning[i]);
+    }
+    ImGui::InputTextMultiline("Notes", r.notes, sizeof r.notes, ImVec2(-px(60), ImGui::GetTextLineHeight() * 3.5f));
+    if (!ui.last_screenshot.empty()) {
+        ImGui::Checkbox("Mention the last screenshot", &r.screenshot);
+        ImGui::SetItemTooltip("%s\nAttach it on the service's page yourself; its path is not sent.", ui.last_screenshot.c_str());
+    }
+
+    if (api) {
+        ImGui::SeparatorText("EmuReady");
+        char token[2048], key[256];
+        copy_field(token, sizeof token, s.emuready_token);
+        copy_field(key, sizeof key, s.emuready_api_key);
+        ImGui::SetNextItemWidth(px(320));
+        if (ImGui::InputTextWithHint("Sign-in token", "paste your EmuReady token", token, sizeof token, ImGuiInputTextFlags_Password)) {
+            s.emuready_token = token;
+            ui.act.settings_changed = true;
+        }
+        ImGui::SetItemTooltip("Your EmuReady session token (a Clerk JWT), sent as Authorization: Bearer with the report only.\n"
+                              "Sign in at emuready.com; the token is kept in Xermu's settings file, never logged.\n"
+                              "Session tokens expire after a short time: paste a fresh one before sending.");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(200));
+        if (ImGui::InputTextWithHint("API key", "optional", key, sizeof key, ImGuiInputTextFlags_Password)) {
+            s.emuready_api_key = key;
+            ui.act.settings_changed = true;
+        }
+        ImGui::SetItemTooltip("An API key EmuReady issued (x-api-key); optional, it does not sign you in.");
+        if (ImGui::BeginTable("lookups", 3, ImGuiTableFlags_SizingStretchProp)) {
+            auto row = [&](const char* name, char* q, size_t n, const std::vector<rep::Item>& items, int& pick) {
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(name);
+                ImGui::TableNextColumn();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                ImGui::InputText((std::string("##q") + name).c_str(), q, n);
+                ImGui::TableNextColumn();
+                report_pick((std::string("##pick") + name).c_str(), items, pick);
+            };
+            row("Game", r.game_q, sizeof r.game_q, r.found.games, r.game);
+            row("CPU", r.cpu_q, sizeof r.cpu_q, r.found.cpus, r.cpu);
+            row("GPU", r.gpu_q, sizeof r.gpu_q, r.found.gpus, r.gpu);
+            ImGui::EndTable();
+        }
+        ImGui::BeginDisabled(r.task.running());
+        if (ImGui::Button("Look up on EmuReady") || scripted("report:lookup", !r.task.running())) report_lookup(ui, r);
+        ImGui::EndDisabled();
+        ImGui::SetItemTooltip("Asks EmuReady's public lists for the IDs a report needs: Xermu, the Xbox system, the\n"
+                              "performance scale, and the game, CPU and GPU matching the searches above.\n"
+                              "Sends only these searches (and the API key, if given); no token.");
+        if (r.found.emulator_looked && r.found.emulator_id.empty()) {
+            ImGui::SameLine();
+            ImGui::TextColored(kWarn, "Xermu is not on EmuReady's emulator list yet.");
+        }
+    }
+
+    // The preview: exactly what goes out.
+    const rep::CompatReport c = report_of(ui, r);
+    std::string preview, body, missing;
+    if (api) {
+        const rep::EmuReadyIds ids = report_ids(r);
+        body = rep::emuready_create_body(c, ids);
+        missing = emuready_missing(s, r, ids);
+        preview = "POST " + r.base + "/pcListings.create\n";
+        for (const std::string& h : rep::emuready_headers(c.xermu_version, s.emuready_token, s.emuready_api_key, true, true))
+            preview += h + "\n";
+        preview += "\n" + body;
+    } else {
+        preview = rep::report_text(c, t.levels[c.rating], true);
+    }
+    ImGui::SeparatorText(api ? "Preview: the request sent" : *t.url ? "Preview: copied, then the page opens" : "Preview: copied");
+    const float button_h = ImGui::GetFrameHeightWithSpacing() * 2;
+    if (ImGui::BeginChild("preview", ImVec2(0, std::max(ImGui::GetTextLineHeight() * 4, ImGui::GetContentRegionAvail().y - button_h)),
+                          ImGuiChildFlags_Borders)) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(preview.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+
+    if (api) {
+        ImGui::BeginDisabled(!missing.empty() || r.task.running());
+        if (ImGui::Button("Send to EmuReady") || scripted("report:send", missing.empty() && !r.task.running()))
+            report_send(ui, r, body);
+        ImGui::EndDisabled();
+        if (!missing.empty()) { ImGui::SameLine(); ImGui::TextColored(kDim, "Needs %s.", missing.c_str()); }
+    } else {
+        const std::string label = *t.url ? std::string("Copy and open ") + t.name : std::string("Copy");
+        if (ImGui::Button(label.c_str()) || scripted("report:copy")) {
+            ImGui::SetClipboardText(preview.c_str());
+            bool opened = !*t.url;
+            if (*t.url && ImGui::GetPlatformIO().Platform_OpenInShellFn)
+                opened = ImGui::GetPlatformIO().Platform_OpenInShellFn(ImGui::GetCurrentContext(), t.url);
+            r.status = opened ? (*t.url ? "Copied; paste it into the page that opened" : "Copied to the clipboard")
+                              : std::string("Copied; open ") + t.url + " and paste it there";
+        }
+        if (*t.url) ImGui::SetItemTooltip("Copies the preview to the clipboard and opens %s in your browser", t.url);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Close") || scripted("report:close") ||
+        (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+         ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+        r.open = false;
+    if (!r.status.empty()) {
+        ImGui::SameLine();
+        ImGui::TextColored(r.task.running() ? kDim : kAccent, "%s", r.status.c_str());
+    }
+    ImGui::End();
 }
 
 } // namespace frontend

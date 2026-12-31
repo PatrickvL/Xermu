@@ -631,3 +631,17 @@ void App::extra_boot(int index) {
         break;
     }
 }
+
+std::string App::kernel_label() const {
+    switch (boot_mode) {
+    case systems::xbox::BootMode::Hle: return "HLE";
+    case systems::xbox::BootMode::Nboxkrnl: {
+        const std::string name = frontend::path_to_utf8(frontend::path_from_utf8(last.cfg.nboxkrnl_path).stem());
+        return name.empty() ? "guest kernel" : "guest kernel (" + name + ")";
+    }
+    case systems::xbox::BootMode::LleKernel: return "LLE kernel image";
+    case systems::xbox::BootMode::Lle: return "BIOS";
+    case systems::xbox::BootMode::None: break;
+    }
+    return {};
+}
