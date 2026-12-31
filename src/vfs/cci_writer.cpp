@@ -26,6 +26,8 @@ namespace {
 
 constexpr uint32_t kMagic = 0x4D494343;   // "CCIM"
 constexpr uint32_t kHeader = 32;
+constexpr uint32_t kCsoMagic = 0x4F534943;   // "CISO"
+constexpr uint32_t kCsoHeader = 0x18;
 constexpr uint32_t kShift = 2;
 constexpr uint32_t kFlag = 0x80000000;
 constexpr size_t kBatchBlocks = 256;      // 512 KiB of image per job
@@ -41,24 +43,32 @@ struct Batch {
     std::vector<uint32_t> len;      // each block's stored bytes
     std::vector<uint8_t> packed;    // each block LZ4 or not
     bool taken = false, done = false;
+    ImageFormat fmt = ImageFormat::Cci;
 
     void compress() {
+        len.assign(blocks, CciWriter::BLOCK);
+        packed.assign(blocks, 0);
+        if (fmt == ImageFormat::Xiso) {   // stored as it is
+            out = std::move(in);
+            return;
+        }
         out.resize(blocks * CciWriter::BLOCK);
-        len.resize(blocks);
-        packed.resize(blocks);
         size_t at = 0;
         uint8_t c[CciWriter::BLOCK];
+        // Before the LZ4 block: CCI's padding count byte, CSO's u32 length.
+        const size_t lead = fmt == ImageFormat::Cci ? 1 : 4;
         for (size_t b = 0; b < blocks; ++b) {
             const uint8_t* src = in.data() + b * CciWriter::BLOCK;
-            // Stored compressed only when the whole (count byte, LZ4 block,
-            // padding) is under a block.
+            // Stored compressed only when the whole (lead, LZ4 block,
+            // padding to a multiple of 4) is under a block.
             const size_t n = lz4_encode_block(src, CciWriter::BLOCK, c, CciWriter::BLOCK - 1);
-            const size_t pad = (0 - (1 + n)) & 3;
-            if (n && 1 + n + pad < CciWriter::BLOCK) {
-                out[at] = uint8_t(pad);
-                std::memcpy(&out[at + 1], c, n);
-                std::memset(&out[at + 1 + n], 0, pad);
-                len[b] = uint32_t(1 + n + pad);
+            const size_t pad = (0 - (lead + n)) & 3;
+            if (n && lead + n + pad < CciWriter::BLOCK) {
+                if (lead == 1) out[at] = uint8_t(pad);
+                else put32(&out[at], uint32_t(n));
+                std::memcpy(&out[at + lead], c, n);
+                std::memset(&out[at + lead + n], 0, pad);
+                len[b] = uint32_t(lead + n + pad);
                 packed[b] = 1;
             } else {
                 std::memcpy(&out[at], src, CciWriter::BLOCK);
@@ -77,6 +87,8 @@ struct Batch {
 
 struct CciWriter::Impl {
     std::FILE* f = nullptr;
+    ImageFormat fmt = ImageFormat::Cci;
+    uint64_t blocks = 0;                 // CSO: the image's, its index before them
     uint64_t pos = kHeader;              // where the next block goes
     std::vector<uint32_t> index;
     std::shared_ptr<Batch> filling;
@@ -130,7 +142,9 @@ bool CciWriter::fail(const std::string& e) {
     return false;
 }
 
-bool CciWriter::open(const std::string& path, std::string& err, unsigned threads, CciProgress* progress) {
+bool CciWriter::open(const std::string& path, std::string& err, unsigned threads, CciProgress* progress, ImageFormat fmt,
+                     uint64_t size) {
+    if (fmt == ImageFormat::Cso && !size) { err = "a CSO image's size is needed first"; return false; }
     abort();
     err_.clear();
     taken_ = 0;
@@ -145,9 +159,12 @@ bool CciWriter::open(const std::string& path, std::string& err, unsigned threads
         return false;
     }
     std::setvbuf(impl_->f, nullptr, _IOFBF, 1u << 20);
-    // The header goes in last: until then the file starts with zeros.
-    const uint8_t zero[kHeader] = {};
-    if (std::fwrite(zero, 1, kHeader, impl_->f) != kHeader) { err = "cannot write " + tmp_; abort(); return false; }
+    impl_->fmt = fmt;
+    // The header (and a CSO's index) go in last: until then the file
+    // starts with zeros.
+    impl_->blocks = (size + BLOCK - 1) / BLOCK;
+    impl_->pos = fmt == ImageFormat::Cci ? kHeader : fmt == ImageFormat::Cso ? kCsoHeader + (impl_->blocks + 1) * 4 : 0;
+    if (impl_->pos && !write_zeros_raw(impl_->pos)) { err = "cannot write " + tmp_; abort(); return false; }
     if (!threads) {
         const unsigned hw = std::thread::hardware_concurrency();
         threads = hw > 1 ? hw - 1 : 1;
@@ -172,11 +189,12 @@ bool CciWriter::drain(bool all) {
             b = im.queue.front();
             im.queue.pop_front();
         }
-        for (size_t i = 0; i < b->blocks; ++i) {
-            if ((im.pos >> kShift) >= kFlag) return fail("the image is too large for a CCI index");
+        for (size_t i = 0; i < b->blocks && im.fmt != ImageFormat::Xiso; ++i) {
+            if ((im.pos >> kShift) >= kFlag) return fail("the image is too large for its index");
             im.index.push_back(uint32_t(im.pos >> kShift) | (b->packed[i] ? kFlag : 0));
             im.pos += b->len[i];
         }
+        if (im.fmt == ImageFormat::Xiso) im.pos += b->out.size();
         if (!b->out.empty() && std::fwrite(b->out.data(), 1, b->out.size(), im.f) != b->out.size())
             return fail("cannot write " + tmp_ + " (disk full?)");
     }
@@ -187,6 +205,7 @@ bool CciWriter::submit() {
     if (!im.filling) return true;
     std::shared_ptr<Batch> b = std::move(im.filling);
     b->blocks = b->in.size() / BLOCK;
+    b->fmt = im.fmt;
     {
         std::lock_guard<std::mutex> lock(im.m);
         im.queue.push_back(std::move(b));
@@ -238,21 +257,37 @@ bool CciWriter::finish(std::string& err) {
     }
     ok = ok && drain(true);
     im.stop_threads();
-    if (ok) {
+    if (ok && im.fmt == ImageFormat::Cso && im.index.size() != im.blocks) ok = fail("the CSO image's size differs from the size given");
+    if (ok && im.fmt == ImageFormat::Xiso) {
+        ok = std::fflush(im.f) == 0;
+    } else if (ok) {
         const uint64_t blocks = im.index.size();
         im.index.push_back(uint32_t(im.pos >> kShift));
         std::vector<uint8_t> raw(im.index.size() * 4);
         for (size_t i = 0; i < im.index.size(); ++i) put32(&raw[i * 4], im.index[i]);
-        uint8_t h[kHeader] = {};
-        put32(h, kMagic);
-        put32(h + 4, kHeader);
-        put64(h + 8, blocks * BLOCK);
-        put64(h + 0x10, im.pos);
-        put32(h + 0x18, BLOCK);
-        h[0x1C] = 1;
-        h[0x1D] = uint8_t(kShift);
-        ok = std::fwrite(raw.data(), 1, raw.size(), im.f) == raw.size() && std::fflush(im.f) == 0 &&
-             detail::fseek64(im.f, 0) && std::fwrite(h, 1, kHeader, im.f) == kHeader && std::fflush(im.f) == 0;
+        if (im.fmt == ImageFormat::Cci) {   // the index after the blocks, then the header
+            uint8_t h[kHeader] = {};
+            put32(h, kMagic);
+            put32(h + 4, kHeader);
+            put64(h + 8, blocks * BLOCK);
+            put64(h + 0x10, im.pos);
+            put32(h + 0x18, BLOCK);
+            h[0x1C] = 1;
+            h[0x1D] = uint8_t(kShift);
+            ok = std::fwrite(raw.data(), 1, raw.size(), im.f) == raw.size() && std::fflush(im.f) == 0 &&
+                 detail::fseek64(im.f, 0) && std::fwrite(h, 1, kHeader, im.f) == kHeader && std::fflush(im.f) == 0;
+        } else {   // CSO: the index after the header, the header last
+            uint8_t h[kCsoHeader] = {};
+            put32(h, kCsoMagic);
+            put32(h + 4, kCsoHeader);
+            put64(h + 8, blocks * BLOCK);
+            put32(h + 0x10, BLOCK);
+            h[0x14] = 2;
+            h[0x15] = uint8_t(kShift);
+            ok = std::fflush(im.f) == 0 && detail::fseek64(im.f, kCsoHeader) &&
+                 std::fwrite(raw.data(), 1, raw.size(), im.f) == raw.size() && std::fflush(im.f) == 0 &&
+                 detail::fseek64(im.f, 0) && std::fwrite(h, 1, kCsoHeader, im.f) == kCsoHeader && std::fflush(im.f) == 0;
+        }
 #ifdef _WIN32
         ok = ok && _commit(_fileno(im.f)) == 0;
 #else
@@ -276,6 +311,16 @@ bool CciWriter::finish(std::string& err) {
     return ok;
 }
 
+bool CciWriter::write_zeros_raw(uint64_t n) {
+    static const uint8_t zero[4096] = {};
+    while (n) {
+        const size_t k = size_t(std::min<uint64_t>(n, sizeof zero));
+        if (std::fwrite(zero, 1, k, impl_->f) != k) return false;
+        n -= k;
+    }
+    return true;
+}
+
 void CciWriter::abort() {
     if (!impl_) return;
     impl_->stop_threads();
@@ -286,10 +331,10 @@ void CciWriter::abort() {
 }
 
 bool write_cci(const File& image, uint64_t offset, uint64_t size, const std::string& path, CciProgress* progress,
-               std::string& err, unsigned threads) {
+               std::string& err, unsigned threads, ImageFormat fmt) {
     CciWriter w;
     if (progress) progress->total.store(size);
-    if (!w.open(path, err, threads, progress)) return false;
+    if (!w.open(path, err, threads, progress, fmt, size)) return false;
     std::vector<uint8_t> buf(4u << 20);
     for (uint64_t at = 0; at < size;) {
         const size_t n = size_t(std::min<uint64_t>(buf.size(), size - at));

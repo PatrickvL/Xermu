@@ -544,7 +544,7 @@ endfunction()
 # ---------------------------------------------------------------------------
 include(cmake/archive_deps.cmake)
 add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp
-            src/vfs/compressed_image.cpp src/vfs/cci_writer.cpp src/vfs/format_registry.cpp
+            src/vfs/compressed_image.cpp src/vfs/cci_writer.cpp src/vfs/cci_cache.cpp src/vfs/format_registry.cpp
             src/vfs/launch.cpp src/vfs/chd_image.cpp src/vfs/qcow2_image.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
 target_include_directories(xermu_vfs PRIVATE ${libchdr_SOURCE_DIR}/deps/zstd-1.6.0)   # libchdr's bundled zstd (qcow2)

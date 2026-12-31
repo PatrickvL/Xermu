@@ -1,18 +1,28 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// vfs/cci_writer.hpp — writes CCI images (compressed_image.hpp's layout, as
-// open_cci reads them): the 32-byte header, the blocks in order, then
+// vfs/cci_writer.hpp — writes disc images: CCI (compressed_image.hpp's
+// layout, as open_cci reads it; the default), CSO (the same LZ4 blocks in
+// the CSO layout open_cci reads), or the plain image (XISO).
+//
+// CCI: the 32-byte header, the blocks in order, then
 // blocks+1 index entries (offset >> 2, bit 31 = LZ4).  A block is stored
 // LZ4-compressed (a padding-count byte, the raw LZ4 block, that many zero
 // bytes up to a multiple of 4) when that is smaller than 2048 bytes, else as
 // is.  One file, never split (the index reaches 8 GiB, more than an Xbox
 // game partition).
 //
+// CSO (version 2, the layout open_cso reads): the 24-byte header
+// (CISO, 0x18, image size, 2048, version 2, index shift 2), blocks+1 index
+// entries (offset >> 2, bit 31 = LZ4), then the blocks: an LZ4 one as its
+// u32 length and the raw LZ4 block, padded with zeros to a multiple of 4.
+// The image's size must be known first (the index comes before the
+// blocks); never split.
+//
 // The image bytes come in order, any amount at a time; blocks are
 // compressed on several threads and written in order.  The file is written
 // under a temporary name (<path>.<pid>.tmp), its header last, and renamed to
-// `path` only when complete: a cancel or a crash leaves no file that looks
-// like a CCI.
+// `path` only when complete: a cancel or a crash leaves no file under the
+// image's name.
 // ---------------------------------------------------------------------------
 #include "vfs/file.hpp"
 
@@ -22,6 +32,8 @@
 #include <string>
 
 namespace vfs {
+
+enum class ImageFormat { Cci, Cso, Xiso };
 
 // A conversion's progress, read by other threads; `cancel` stops it.
 struct CciProgress {
@@ -37,10 +49,12 @@ public:
     CciWriter(const CciWriter&) = delete;
     CciWriter& operator=(const CciWriter&) = delete;
 
-    // Starts the image `path` (its temporary file); `threads` compress (0:
-    // the host's threads but one).  `progress` (optional) counts the bytes
-    // taken and is asked for a cancel.
-    bool open(const std::string& path, std::string& err, unsigned threads = 0, CciProgress* progress = nullptr);
+    // Starts the image `path` (its temporary file) in `fmt`; `threads`
+    // compress (0: the host's threads but one).  `progress` (optional)
+    // counts the bytes taken and is asked for a cancel.  `size`: the
+    // image's, which CSO needs first.
+    bool open(const std::string& path, std::string& err, unsigned threads = 0, CciProgress* progress = nullptr,
+              ImageFormat fmt = ImageFormat::Cci, uint64_t size = 0);
     // The image's next bytes.  False on a write error or a cancel (error()).
     bool write(const void* data, size_t len);
     bool write_zeros(uint64_t len);
@@ -61,6 +75,7 @@ private:
     bool submit();
     bool drain(bool all);
     bool fail(const std::string& e);
+    bool write_zeros_raw(uint64_t n);
 
     std::unique_ptr<Impl> impl_;
     std::string path_, tmp_, err_;
@@ -69,8 +84,8 @@ private:
 };
 
 // `size` bytes of `image` from `offset` (the last block padded with zeros)
-// as the CCI image `path`.
+// as the image `path` (CCI unless `fmt` says otherwise).
 bool write_cci(const File& image, uint64_t offset, uint64_t size, const std::string& path, CciProgress* progress,
-               std::string& err, unsigned threads = 0);
+               std::string& err, unsigned threads = 0, ImageFormat fmt = ImageFormat::Cci);
 
 } // namespace vfs

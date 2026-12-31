@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
+#include "vfs/cci_cache.hpp"
 #include "vfs/cci_writer.hpp"
 #include "vfs/compressed_image.hpp"
 #include "systems/microsoft/xbox/media/disc.hpp"
@@ -910,6 +911,26 @@ int main() {
               gx.open(str(gcci), err) && gx.lookup("media/Movie.bik", ge) && ge.size == movie.size() &&
               gx.read(ge, 0, movie.data(), movie.size()) == movie.size() && movie == data(300001, 2),
               "CciWriter: the XDVDFS image reads back identical, its files through XisoImage");
+        // The same image as CSO (open_cso reads it back) and as a plain XISO.
+        const fs::path wcso = cdir / "Written.cso", wiso = cdir / "Written.iso";
+        check(vfs::write_cci(vfs::MemFile(mixed), 0, mixed.size(), str(wcso), nullptr, err, 3, vfs::ImageFormat::Cso),
+              "CSO writer: an image written");
+        const std::vector<uint8_t> cbytes = slurp(wcso);
+        bool cso_hdr = cbytes.size() > 24 + 1201 * 4 && std::memcmp(cbytes.data(), "CISO", 4) == 0 && cbytes[4] == 0x18 &&
+                       cbytes[0x14] == 2 && cbytes[0x15] == 2 && cbytes.size() < padded.size();
+        uint64_t csize = 0;
+        if (cso_hdr) std::memcpy(&csize, cbytes.data() + 8, 8);
+        size_t cpacked = 0;
+        for (size_t i = 0; cso_hdr && i < 1200; ++i) {
+            uint32_t e;
+            std::memcpy(&e, cbytes.data() + 24 + i * 4, 4);
+            cpacked += e >> 31;
+        }
+        check(cso_hdr && csize == padded.size() && cpacked == 800, "CSO writer: the header, the index after it, LZ4 blocks flagged");
+        check(systems::xbox::media::open_disc(str(wcso), d, err) && same_all(d.image, padded) && reads_back(d.image, padded),
+              "CSO writer: the image reads back through open_cso");
+        check(vfs::write_cci(vfs::MemFile(mixed), 0, mixed.size(), str(wiso), nullptr, err, 2, vfs::ImageFormat::Xiso) &&
+              slurp(wiso) == padded, "XISO writer: the plain image, padded to whole blocks");
         // A cancel: no image, no temporary file.
         {
             vfs::CciProgress prog;
@@ -921,6 +942,75 @@ int main() {
             w.abort();
             check(wrote && !fs::exists(ccan) && !fs::exists(w.temp_path()), "CciWriter: a cancel leaves neither the image nor its temporary file");
         }
+    }
+
+    std::printf("the CCI cache\n");
+    {
+        const fs::path cc = dir / "ccicache";
+        vfs::set_cci_cache_dir(str(cc));
+        const std::string a = vfs::cci_cache_path("/g/a.7z|1|2!/Game", "Game: One?"),
+                          b = vfs::cci_cache_path("/g/a.7z|1|3!/Game", "Game: One?");
+        const std::string an = str(vfs::u8path(a).filename());
+        check(vfs::u8path(a).parent_path() == cc && an.size() == std::string("Game_ One_ [0123456789abcdef].cci").size() &&
+              an.compare(0, 11, "Game_ One_ ") == 0 && a != b && a == vfs::cci_cache_path("/g/a.7z|1|2!/Game", "Game: One?"),
+              "cache names: the title readable, a hash of the identity (size and time in it)");
+        const std::string longn = str(vfs::u8path(vfs::cci_cache_path("x", std::string(200, 'L') + "\xc3\xa9")).filename());
+        check(longn.size() == 80 + 23 && vfs::is_cci_cache_name(longn) &&
+              str(vfs::u8path(vfs::cci_cache_path("y", "")).filename()).compare(0, 5, "disc ") == 0,
+              "cache names: long titles cut, an empty one named");
+        const std::string as_cso = vfs::cci_cache_path("/g/a.7z|1|2!/Game", "Game: One?", vfs::CacheFormat::Cso),
+                          as_iso = vfs::cci_cache_path("/g/a.7z|1|2!/Game", "Game: One?", vfs::CacheFormat::Xiso);
+        const auto stem = [](const std::string& p) { return str(vfs::u8path(p).stem()); };
+        check(vfs::u8path(as_cso).extension() == ".cso" && vfs::u8path(as_iso).extension() == ".iso" &&
+              stem(as_cso) != stem(a) && stem(as_iso) != stem(a) && stem(as_cso) != stem(as_iso) &&
+              vfs::is_cci_cache_name(str(vfs::u8path(as_cso).filename())) && vfs::is_cci_cache_name(str(vfs::u8path(as_iso).filename())),
+              "cache names: the format is part of the key (hash and extension)");
+        vfs::CacheFormat fmt = vfs::CacheFormat::Off;
+        check(vfs::cache_format_from_name("CSO", fmt) && fmt == vfs::CacheFormat::Cso && !vfs::cache_format_from_name("zip", fmt) &&
+              std::string(vfs::cache_format_name(vfs::CacheFormat::Xiso)) == "xiso", "cache format names");
+        bool tmp = false;
+        check(vfs::is_cci_cache_name(an) && vfs::is_cci_cache_name(an + ".1234.tmp", &tmp) && tmp &&
+              !vfs::is_cci_cache_name("ford2.cci") && !vfs::is_cci_cache_name("Game [0123].cci") &&
+              !vfs::is_cci_cache_name("Game [0123456789ABCDEF].cci") && !vfs::is_cci_cache_name(an + ".tmp") &&
+              !vfs::is_cci_cache_name(an + ".x1.tmp"), "only the cache's own names count");
+        // Four cache files of 1 MiB, oldest first, and files of others.
+        fs::create_directories(cc);
+        std::vector<uint8_t> mib(1u << 20, 0);
+        std::memcpy(mib.data(), "CCIM", 4);
+        const auto now = fs::file_time_type::clock::now();
+        std::vector<fs::path> c;
+        for (int i = 0; i < 4; ++i) {
+            c.push_back(vfs::u8path(vfs::cci_cache_path("ident" + std::to_string(i), "T" + std::to_string(i))));
+            write_file(c.back(), mib);
+            fs::last_write_time(c.back(), now - std::chrono::hours(10 - i));
+        }
+        write_file(cc / "mine.cci", mib);
+        write_file(cc / "notes.txt", std::vector<uint8_t>(1u << 20, 0));
+        fs::last_write_time(cc / "mine.cci", now - std::chrono::hours(100));
+        const fs::path old_tmp = c[0].string() + ".77.tmp", new_tmp = c[1].string() + ".78.tmp";
+        write_file(old_tmp, mib);
+        write_file(new_tmp, mib);
+        fs::last_write_time(old_tmp, now - std::chrono::hours(48));
+        std::string err;
+        vfs::set_cci_cache_limit(5u << 20);   // four files and a running conversion's 1 MiB
+        check(vfs::cci_cache_make_room(0, err) && fs::exists(c[0]) && !fs::exists(old_tmp) && fs::exists(new_tmp),
+              "make_room: what fits stays; a temporary file over a day old goes, a fresh one stays");
+        check(vfs::cci_cache_make_room(2u << 20, err) && !fs::exists(c[0]) && !fs::exists(c[1]) && fs::exists(c[2]) &&
+              fs::exists(c[3]), "make_room: the least recently used go first, until the new one fits");
+        const bool used = vfs::cci_cache_use(str(c[2])), notes = vfs::cci_cache_use(str(cc / "notes.txt")),
+                   gone = vfs::cci_cache_use(str(c[0]));
+        check(used && !notes && !gone,
+              "use: a cache file there is marked used; others are not CCIs");
+        check(vfs::cci_cache_make_room(3u << 20, err, str(c[2])) && fs::exists(c[2]) && !fs::exists(c[3]),
+              "make_room: the one used last (or kept) stays, the older one goes");
+        check(!vfs::cci_cache_make_room(5u << 20, err) && err.find("room") != std::string::npos && fs::exists(c[2]),
+              "make_room: false when even an empty cache would not do");
+        check(vfs::cci_cache_usage() == (2u << 20), "usage: the cache's files (a temporary one too), not the others");
+        write_file(as_cso, mib);
+        check(vfs::cci_cache_clear() == (3u << 20) && vfs::cci_cache_usage() == 0, "clear: every cache file goes");
+        check(fs::exists(cc / "mine.cci") && fs::exists(cc / "notes.txt"), "files the cache did not name are never removed");
+        vfs::set_cci_cache_limit(0);
+        check(vfs::cci_cache_limit() == 64ull << 30 || std::getenv("XERMU_CCI_CACHE_LIMIT_GB"), "the limit: 64 GiB by default");
     }
 
     std::printf("split ISO images\n");
