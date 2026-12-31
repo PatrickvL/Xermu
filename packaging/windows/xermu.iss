@@ -59,11 +59,14 @@ Name: "{autodesktop}\Xermu"; Filename: "{app}\xermu.exe"; Tasks: desktopicon
 Root: HKA; Subkey: "Software\Classes\Xermu.Title"; ValueType: string; ValueName: ""; ValueData: "Xermu title"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Xermu.Title\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\xermu.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Xermu.Title\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\xermu.exe"" ""%1"""; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\.xbe"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\.cci"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\.xbe\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\.cci\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\.iso\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.xbe"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cci"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.xbe\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cci\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+; .iso keeps Windows' handler: only its empty key is removed on uninstall (listed
+; before its subkey, since the uninstaller works through the entries in reverse).
+Root: HKA; Subkey: "Software\Classes\.iso"; Flags: uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.iso\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
 
 [Run]
 Filename: "{app}\xermu.exe"; Description: "{cm:LaunchProgram,Xermu}"; Flags: nowait postinstall skipifsilent
