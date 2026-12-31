@@ -221,4 +221,88 @@ int lz4_decode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap) {
     return int(op);
 }
 
+size_t lz4_encode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap) {
+    constexpr size_t kMinMatch = 4, kLastLiterals = 5, kMatchStartLimit = 12;
+    constexpr size_t kMaxOffset = 65535, kChainDepth = 32;
+    constexpr int kHashBits = 12;
+    if (n == 0) return 0;
+    size_t op = 0;
+    // A length's continuation bytes (after the token's 15).
+    auto put_length = [&](size_t len) {
+        for (; len >= 255; len -= 255) {
+            if (op >= cap) return false;
+            dst[op++] = 255;
+        }
+        if (op >= cap) return false;
+        dst[op++] = uint8_t(len);
+        return true;
+    };
+    // One sequence: literals, then a match (none for the last one).
+    auto sequence = [&](const uint8_t* lit, size_t nlit, size_t offset, size_t match) {
+        if (op >= cap) return false;
+        const size_t ml = match ? match - kMinMatch : 0;
+        dst[op++] = uint8_t((nlit < 15 ? nlit : 15) << 4 | (ml < 15 ? ml : 15));
+        if (nlit >= 15 && !put_length(nlit - 15)) return false;
+        if (nlit > cap - op) return false;
+        std::memcpy(dst + op, lit, nlit);
+        op += nlit;
+        if (!match) return true;
+        if (cap - op < 2) return false;
+        dst[op++] = uint8_t(offset);
+        dst[op++] = uint8_t(offset >> 8);
+        return ml < 15 || put_length(ml - 15);
+    };
+    size_t anchor = 0;
+    if (n > kMatchStartLimit) {
+        auto read32 = [&](size_t p) { uint32_t v; std::memcpy(&v, src + p, 4); return v; };
+        auto hash = [&](size_t p) { return size_t((read32(p) * 2654435761u) >> (32 - kHashBits)); };
+        // The chains, per thread and reused: an entry holds base + position
+        // + 1, so those of earlier calls (at most base) read as empty
+        // without clearing the table each time.
+        struct Chains {
+            std::vector<uint32_t> head = std::vector<uint32_t>(size_t(1) << kHashBits, 0), prev;
+            uint32_t base = 0;
+        };
+        thread_local Chains t;
+        if (uint64_t(t.base) + 2 * n + 2 >= 0x80000000u) {
+            std::fill(t.head.begin(), t.head.end(), 0u);
+            t.base = 0;
+        }
+        if (t.prev.size() < n) t.prev.resize(n);
+        const uint32_t base = t.base;
+        t.base += uint32_t(n) + 1;
+        auto pos_of = [&](uint32_t e) { return e > base ? int64_t(e - base - 1) : int64_t(-1); };
+        auto insert = [&](size_t p) {
+            const size_t h = hash(p);
+            t.prev[p] = t.head[h];
+            t.head[h] = base + uint32_t(p) + 1;
+        };
+        const size_t last_start = n - kMatchStartLimit;   // a match starts at or before this
+        const size_t match_end = n - kLastLiterals;       // and ends at or before this
+        size_t ip = 0;
+        while (ip <= last_start) {
+            size_t best = 0, best_off = 0;
+            const uint32_t here = read32(ip);
+            size_t depth = 0;
+            for (int64_t c = pos_of(t.head[hash(ip)]); c >= 0 && depth < kChainDepth; c = pos_of(t.prev[size_t(c)]), ++depth) {
+                const size_t cand = size_t(c);
+                if (ip - cand > kMaxOffset) break;
+                if (read32(cand) != here) continue;
+                size_t len = kMinMatch;
+                while (ip + len < match_end && src[cand + len] == src[ip + len]) ++len;
+                if (len > best) { best = len; best_off = ip - cand; }
+                if (ip + len >= match_end) break;   // cannot do better
+            }
+            insert(ip);
+            if (best < kMinMatch) { ++ip; continue; }
+            if (!sequence(src + anchor, ip - anchor, best_off, best)) return 0;
+            for (size_t p = ip + 1; p < ip + best && p <= last_start; ++p) insert(p);
+            ip += best;
+            anchor = ip;
+        }
+    }
+    if (!sequence(src + anchor, n - anchor, 0, 0)) return 0;
+    return op;
+}
+
 } // namespace vfs

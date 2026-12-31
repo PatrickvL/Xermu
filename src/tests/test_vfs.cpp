@@ -21,7 +21,8 @@
 //   - the format registry: the same extension lists, dialog patterns and
 //     disc layouts as the hard-coded checks before it;
 //   - CCI and CSO images (split ones too), built here to the formats'
-//     layouts, with one LZ4 block from lz4's own encoder.
+//     layouts, with one LZ4 block from lz4's own encoder;
+//   - the LZ4 block encoder, through the decoder.
 // ---------------------------------------------------------------------------
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
@@ -110,6 +111,31 @@ std::vector<uint8_t> lz4_literals(const std::vector<uint8_t>& d) {
 std::vector<uint8_t> lz4_of(int seed) {
     if (seed == 1) return std::vector<uint8_t>(kLz4Block1, kLz4Block1 + sizeof kLz4Block1);
     return lz4_literals(image_block(seed));
+}
+// The LZ4 block format's end rules in an encoded block of `n` bytes: the
+// last sequence has literals only, the last five bytes are literals, and
+// no match starts within the last twelve.
+constexpr size_t kLz4MatchStartLimit = 12, kLz4LastLiterals = 5;
+bool lz4_ends_right(const std::vector<uint8_t>& c, size_t n) {
+    size_t ip = 0, op = 0;
+    auto length = [&](size_t& len) {
+        for (uint8_t b = 255; b == 255 && ip < c.size();) len += (b = c[ip++]);
+    };
+    while (ip < c.size()) {
+        const uint8_t token = c[ip++];
+        size_t lit = token >> 4;
+        if (lit == 15) length(lit);
+        ip += lit;
+        op += lit;
+        if (ip >= c.size()) return ip == c.size() && op == n && (token & 15) == 0;
+        ip += 2;
+        size_t match = token & 15;
+        if (match == 15) length(match);
+        if (op + kLz4MatchStartLimit > n) return false;
+        op += match + 4;
+        if (op + kLz4LastLiterals > n) return false;
+    }
+    return false;
 }
 void put32(std::vector<uint8_t>& v, size_t at, uint32_t x) { for (int i = 0; i < 4; ++i) v[at + i] = uint8_t(x >> (8 * i)); }
 void put64(std::vector<uint8_t>& v, size_t at, uint64_t x) { put32(v, at, uint32_t(x)); put32(v, at + 4, uint32_t(x >> 32)); }
@@ -748,6 +774,45 @@ int main() {
               vfs::lz4_decode_block(far_offset, sizeof far_offset, out, sizeof out) < 0 &&
               vfs::lz4_decode_block(big.data(), big.size() - 1, out, sizeof out) < 0 &&
               vfs::lz4_decode_block(big.data(), big.size(), out, 100) < 0, "LZ4: bad offsets, truncation and overflow are refused");
+
+        // The encoder, through the decoder: random, zero and repetitive
+        // data, at sizes around the format's end limits and lengths that
+        // need continuation bytes.
+        {
+            std::mt19937 rng(1234);
+            bool round = true, ends = true, smaller = true;
+            for (size_t n : {size_t(1), size_t(4), size_t(5), size_t(11), size_t(12), size_t(13), size_t(14), size_t(15),
+                             size_t(16), size_t(17), size_t(19), size_t(20), size_t(31), size_t(100), size_t(255), size_t(256),
+                             size_t(270), size_t(271), size_t(1000), size_t(2047), size_t(2048), size_t(2049), size_t(4096),
+                             size_t(70000)}) {
+                std::vector<uint8_t> rnd(n), zero(n, 0), rep(n), mix(n);
+                for (uint8_t& b : rnd) b = uint8_t(rng());
+                for (size_t i = 0; i < n; ++i) rep[i] = uint8_t("Xbox disc "[i % 10]);
+                for (size_t i = 0; i < n; ++i) mix[i] = i % 600 < 300 ? uint8_t(rng()) : uint8_t(i / 600);
+                std::vector<const std::vector<uint8_t>*> all = {&rnd, &zero, &rep, &mix};
+                const std::vector<uint8_t> disc = image_block(3);
+                if (n == disc.size()) all.push_back(&disc);
+                for (const std::vector<uint8_t>* d : all) {
+                    std::vector<uint8_t> c(n + n / 255 + 16), back(n + 64);
+                    const size_t len = vfs::lz4_encode_block(d->data(), n, c.data(), c.size());
+                    c.resize(len);
+                    round &= len > 0 && vfs::lz4_decode_block(c.data(), len, back.data(), back.size()) == int(n) &&
+                             std::memcmp(back.data(), d->data(), n) == 0;
+                    ends &= lz4_ends_right(c, n);
+                    if ((d == &zero || d == &rep) && n >= 256) smaller &= len < n / 4;
+                }
+            }
+            check(round, "LZ4 encoder: random, zero and repetitive data of 1 to 70000 bytes decode back");
+            check(ends, "LZ4 encoder: literals end every block, no match within its last 12 bytes");
+            check(smaller, "LZ4 encoder: zero and repetitive data shrink");
+            std::vector<uint8_t> rnd(2048), c(2048);
+            for (uint8_t& b : rnd) b = uint8_t(rng());
+            const std::vector<uint8_t> blk = image_block(1);
+            check(vfs::lz4_encode_block(rnd.data(), rnd.size(), c.data(), c.size()) == 0 &&
+                  vfs::lz4_encode_block(blk.data(), blk.size(), c.data(), 20) == 0 &&
+                  vfs::lz4_encode_block(blk.data(), 0, c.data(), c.size()) == 0,
+                  "LZ4 encoder: 0 when the output does not fit, or for no input");
+        }
 
         const std::vector<int> seeds = {1, 2, 3, 1};
         std::string err;

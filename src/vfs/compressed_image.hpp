@@ -48,4 +48,11 @@ FilePtr open_cso(FilePtr first, const PartOpener& parts, std::string& err);
 // when `src` is not a valid LZ4 block for that space.
 int lz4_decode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap);
 
+// Raw LZ4 block encoder (written from the LZ4 block format description:
+// sequences of a token, literals, a 16-bit offset and a match length; the
+// last five bytes are literals and no match starts in the last twelve):
+// a greedy matcher over hash chains.  The bytes written to `dst`, or 0 when
+// they would not fit in `cap` (or `n` is 0).
+size_t lz4_encode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap);
+
 } // namespace vfs
