@@ -12,10 +12,13 @@
 // archive becomes the XDVDFS image build_xdvdfs makes of it, with the
 // files' data in the archive's order.
 // ---------------------------------------------------------------------------
+#include "systems/microsoft/xbox/media/disc.hpp"
 #include "vfs/cci_cache.hpp"
 #include "vfs/cci_writer.hpp"
+#include "vfs/vfs.hpp"
 
 #include <string>
+#include <vector>
 
 namespace systems::inline microsoft::xbox::media {
 
@@ -31,14 +34,27 @@ struct CciTarget {
     std::string cci;      // its cache file
     vfs::CacheFormat format = vfs::CacheFormat::Cci;
     bool        cached = false;   // there already (and marked used)
+    // Not cached, and not to be converted: it starts from its source as it
+    // would with conversion Off.  Why: an archive that does not record the
+    // sizes of its files (a lone compressed stream), which a conversion
+    // must know before it writes.
+    std::string as_is;
 };
 // The disc `path` names and its cache file in `format` (CCI for Off).
-// False with `err` when there is no disc.
-bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out, std::string& err);
+// False with `err` when there is no disc.  `cancel` (a conversion's
+// Cancel) ends the archive reading it does to find the disc.
+bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out, std::string& err,
+                const std::atomic<bool>* cancel = nullptr);
+
+// The image of a game folder in an archive (archive_tree's entries): false
+// with `err` when a file would be left out of it (its size unknown, 4 GiB
+// or more, more than XDVDFS holds; or a name that differs from another's
+// only in case), as the image would then pass for whole.
+bool plan_folder_image(const std::vector<vfs::TreeEntry>& tree, XdvdfsPlan& plan, std::string& err);
 
 // Converts `t.disc` to `t.cci` in `t.format`, making room in the cache
-// first.  False with `err` on an error or a cancel (progress.cancel;
-// nothing is left behind).
+// first.  False with `err` on an error or a cancel (progress.cancel, which
+// ends the archive's reading too; nothing is left behind: "cancelled").
 bool convert_to_cci(const CciTarget& t, vfs::CciProgress& progress, std::string& err, unsigned threads = 0);
 
 } // namespace systems::xbox::media

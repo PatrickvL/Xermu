@@ -46,15 +46,20 @@ bool is_cci_cache_name(const std::string& name, bool* temporary = nullptr);
 // True when the cache file `path` is there, of the format its name says;
 // marks it used now.
 bool cci_cache_use(const std::string& path);
+// The image a running title reads (empty: none): make_room and clear
+// leave it, whatever its age (on POSIX a removed file would go from under
+// the title, and its restart would find nothing).
+void cci_cache_keep(const std::string& path);
 // Room for `need` more bytes: removes the least recently used cache files
-// (never `keep`) until the cache's files and `need` fit in its limit and
+// (never `keep`, nor cci_cache_keep's) until the cache's files and `need` fit in its limit and
 // the disk keeps its free space floor; temporary files over a day old
 // (crashed runs) go too.  False with `err` (and nothing removed) when even
 // an empty cache would not do.  make_room(0) applies a lowered limit.
 bool cci_cache_make_room(uint64_t need, std::string& err, const std::string& keep = std::string());
 // The bytes the cache's files hold.
 uint64_t cci_cache_usage();
-// Removes every cache file (those in use stay); the bytes freed.
+// Removes every cache file but cci_cache_keep's (and temporary files of
+// conversions still running: those under a day old); the bytes freed.
 uint64_t cci_cache_clear();
 
 } // namespace vfs

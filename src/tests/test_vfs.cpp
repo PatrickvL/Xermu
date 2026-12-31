@@ -26,6 +26,7 @@
 // ---------------------------------------------------------------------------
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
+#include "vfs/archive.hpp"
 #include "vfs/cci_cache.hpp"
 #include "vfs/cci_writer.hpp"
 #include "vfs/compressed_image.hpp"
@@ -37,6 +38,7 @@
 
 #include <archive.h>
 #include <archive_entry.h>
+#include <atomic>
 
 #include <chrono>
 #include <cstdio>
@@ -1007,8 +1009,20 @@ int main() {
         check(!vfs::cci_cache_make_room(5u << 20, err) && err.find("room") != std::string::npos && fs::exists(c[2]),
               "make_room: false when even an empty cache would not do");
         check(vfs::cci_cache_usage() == (2u << 20), "usage: the cache's files (a temporary one too), not the others");
+        // The image a running title reads: make_room and clear leave it.
         write_file(as_cso, mib);
-        check(vfs::cci_cache_clear() == (3u << 20) && vfs::cci_cache_usage() == 0, "clear: every cache file goes");
+        fs::last_write_time(vfs::u8path(as_cso), now - std::chrono::hours(50));
+        fs::last_write_time(c[2], now - std::chrono::hours(60));   // the oldest now
+        vfs::cci_cache_keep(str(c[2]));
+        check(vfs::cci_cache_make_room(3u << 20, err) && fs::exists(c[2]) && !fs::exists(vfs::u8path(as_cso)),
+              "make_room: the running title's image stays, though used longest ago");
+        check(!vfs::cci_cache_make_room(4u << 20, err) && fs::exists(c[2]), "make_room: no room rather than the running title's image");
+        write_file(as_cso, mib);
+        check(vfs::cci_cache_clear() == (1u << 20) && fs::exists(c[2]) && fs::exists(new_tmp) && vfs::cci_cache_usage() == (2u << 20),
+              "clear: the running title's image and a running conversion's temporary file stay");
+        vfs::cci_cache_keep("");
+        fs::last_write_time(new_tmp, now - std::chrono::hours(48));
+        check(vfs::cci_cache_clear() == (2u << 20) && vfs::cci_cache_usage() == 0, "clear: every cache file goes (none kept)");
         check(fs::exists(cc / "mine.cci") && fs::exists(cc / "notes.txt"), "files the cache did not name are never removed");
         vfs::set_cci_cache_limit(0);
         check(vfs::cci_cache_limit() == 64ull << 30 || std::getenv("XERMU_CCI_CACHE_LIMIT_GB"), "the limit: 64 GiB by default");
@@ -1154,6 +1168,44 @@ int main() {
         check(media::cci_target(str(dir / "chd" / "Game.chd"), vfs::CacheFormat::Cci, ct, err) &&
               media::convert_to_cci(ct, p4, err) && media::open_disc(ct.cci, d, err) && same_all(d.image, iso),
               "a CHD: the same image, as a CCI");
+        // A lone compressed stream does not say its size: it starts as it is.
+        // (Its bytes: not an XISO's zero sectors, which libarchive takes for
+        // an empty tar.)
+        const fs::path ixz = dir / "Disc.iso.xz";
+        media::CciTarget lt;
+        check(write_archive(ixz, Kind::RawXz, Members().add("Disc.iso", data(70000, 31)).v) &&
+              media::cci_target(str(ixz) + "!/Disc.iso", vfs::CacheFormat::Cci, lt, err) && !lt.cached && !lt.as_is.empty(),
+              "a disc in a lone .xz: not converted (its size is not in the archive), started as it is");
+        // A game folder whose image would leave a file out: no conversion.
+        using TE = vfs::TreeEntry;
+        media::XdvdfsPlan plan;
+        const std::vector<TE> fine{{"G", true, 0}, {"G/default.xbe", false, 4096}, {"G/a.bin", false, 10}};
+        check(media::plan_folder_image(fine, plan, err) && plan.start[1] != media::XdvdfsPlan::NONE &&
+              plan.start[2] != media::XdvdfsPlan::NONE, "plan: every file has its place");
+        std::string e1, e2, e3;
+        check(!media::plan_folder_image({{"default.xbe", false, 4096}, {"big.bin", false, vfs::detail::UNKNOWN_SIZE}}, plan, e1) &&
+              e1.find("big.bin") != std::string::npos &&
+              !media::plan_folder_image({{"default.xbe", false, 4096}, {"huge.bin", false, 5ull << 30}}, plan, e2) &&
+              e2.find("4 GiB") != std::string::npos &&
+              !media::plan_folder_image({{"default.xbe", false, 4096}, {"A.bin", false, 1}, {"a.bin", false, 2}}, plan, e3) &&
+              e3.find("case") != std::string::npos,
+              "plan: an unknown size, a file of 4 GiB or more, names alike but for case: an error, not a short image");
+        // A cancel ends the archive's reading: listing, skipping, decoding.
+        {
+            std::atomic<bool> stop{true};
+            vfs::ReadCancel rc(&stop);
+            bool sunk = false;
+            std::string se;
+            const bool streamed = vfs::stream_tree(str(g7), [&](size_t, const void*, size_t) { sunk = true; return true; }, se);
+            media::CciTarget ct2;
+            std::string te;
+            check(!streamed && !sunk && vfs::read_cancelled() &&
+                  !media::cci_target(str(g7), vfs::CacheFormat::Xiso, ct2, te),
+                  "cancelled: the archive is not read (stream_tree, cci_target)");
+        }
+        media::CciTarget after;
+        check(!vfs::read_cancelled() && media::cci_target(str(g7), vfs::CacheFormat::Xiso, after, err) &&
+              after.disc == str(g7) + "!/Game Three", "after the cancel: the archive reads again");
         vfs::set_cci_cache_limit(0);
     }
 

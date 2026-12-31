@@ -191,6 +191,22 @@ uint64_t cache_limit();
 // end (a time limit, quit), not to be held up by the decoder.
 void set_wait_abort(std::function<bool()> abort);
 
+// For as long as it lives, this thread's archive reads give up once
+// `*cancel` is set (a conversion's Cancel): decoding fails at its next read
+// of the archive file (listing, skipping and solid streams included), and
+// a wait for the decoder ends.  Nests; nullptr leaves the outer one.
+class ReadCancel {
+public:
+    explicit ReadCancel(const std::atomic<bool>* cancel);
+    ~ReadCancel();
+    ReadCancel(const ReadCancel&) = delete;
+    ReadCancel& operator=(const ReadCancel&) = delete;
+private:
+    const std::atomic<bool>* prev_;
+};
+// Whether this thread's ReadCancel is set.
+bool read_cancelled();
+
 // A stable identity of `path`'s content (host path, size and modification
 // time of the outermost file, then the members), for caches keyed on it.
 std::string identity(const std::string& path);

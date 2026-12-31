@@ -23,6 +23,7 @@ constexpr size_t TITLE_MAX = 80;   // bytes of the title in a name
 std::mutex g_m;
 std::string g_dir;
 uint64_t g_limit = 0;
+std::string g_kept;   // cci_cache_keep's
 
 std::string default_dir() {
     if (const char* e = std::getenv("XERMU_CCI_CACHE"); e && *e) return e;
@@ -67,6 +68,21 @@ uint64_t limit_locked() {
         }
     }
     return g_limit;
+}
+
+// Whether `p` is `keep` or the image cci_cache_keep names.  Guarded by g_m.
+bool kept_locked(const fs::path& p, const std::string& keep) {
+    std::error_code ec;
+    for (const std::string* k : {&keep, static_cast<const std::string*>(&g_kept)})
+        if (!k->empty() && fs::equivalent(p, u8path(*k), ec)) return true;
+    return false;
+}
+
+// A temporary file of a crashed run (a running one writes on: its time moves).
+bool stale_temporary(const fs::path& p) {
+    std::error_code ec;
+    const fs::file_time_type t = fs::last_write_time(p, ec);
+    return !ec && fs::file_time_type::clock::now() - t > std::chrono::hours(24);
 }
 
 uint64_t disk_room(const fs::path& dir) {
@@ -179,8 +195,6 @@ bool cci_cache_make_room(uint64_t need, std::string& err, const std::string& kee
     struct Item { fs::file_time_type t; uint64_t size; fs::path p; };
     std::vector<Item> files;
     uint64_t total = 0;
-    const auto now = fs::file_time_type::clock::now();
-    const fs::path keep_p = keep.empty() ? fs::path() : u8path(keep);
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code e2;
         if (!it->is_regular_file(e2)) continue;
@@ -190,13 +204,12 @@ bool cci_cache_make_room(uint64_t need, std::string& err, const std::string& kee
         if (e2) continue;
         const fs::file_time_type t = fs::last_write_time(it->path(), e2);
         if (temporary) {
-            // A crashed run's (a running one writes on: its time moves).
-            if (now - t > std::chrono::hours(24) && fs::remove(it->path(), e2)) continue;
+            if (stale_temporary(it->path()) && fs::remove(it->path(), e2)) continue;
             total += n;
             continue;
         }
         total += n;
-        if (!keep.empty() && fs::equivalent(it->path(), keep_p, e2)) continue;
+        if (kept_locked(it->path(), keep)) continue;
         files.push_back({t, n, it->path()});
     }
     std::sort(files.begin(), files.end(), [](const Item& a, const Item& b) { return a.t < b.t; });
@@ -230,6 +243,11 @@ uint64_t cci_cache_usage() {
     return total;
 }
 
+void cci_cache_keep(const std::string& path) {
+    std::lock_guard<std::mutex> lock(g_m);
+    g_kept = path;
+}
+
 uint64_t cci_cache_clear() {
     std::lock_guard<std::mutex> lock(g_m);
     const fs::path dir = u8path(dir_locked());
@@ -237,7 +255,10 @@ uint64_t cci_cache_clear() {
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code e2;
-        if (it->is_regular_file(e2) && is_cci_cache_name(u8str(it->path().filename()))) files.push_back(it->path());
+        bool temporary = false;
+        if (!it->is_regular_file(e2) || !is_cci_cache_name(u8str(it->path().filename()), &temporary)) continue;
+        if (temporary ? !stale_temporary(it->path()) : kept_locked(it->path(), std::string())) continue;
+        files.push_back(it->path());
     }
     uint64_t freed = 0;
     for (const fs::path& p : files) {

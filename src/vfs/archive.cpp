@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
@@ -94,7 +95,11 @@ struct Client {
     std::vector<uint8_t> buf = std::vector<uint8_t>(1u << 16);
 };
 
-la_ssize_t cb_read(struct archive*, void* data, const void** out) {
+la_ssize_t cb_read(struct archive* a, void* data, const void** out) {
+    if (vfs::read_cancelled()) {
+        archive_set_error(a, ECANCELED, "cancelled");
+        return -1;
+    }
     Client& c = *static_cast<Client*>(data);
     const size_t n = c.file->read(c.pos, c.buf.data(), c.buf.size());
     c.pos += n;
@@ -201,6 +206,7 @@ void note_progress(const std::string& ident, uint64_t done, uint64_t total) {
 std::mutex g_abort_m;
 std::function<bool()> g_wait_abort;
 bool wait_aborted() {
+    if (vfs::read_cancelled()) return true;
     std::function<bool()> f;
     {
         std::lock_guard<std::mutex> lock(g_abort_m);
@@ -926,6 +932,17 @@ void set_wait_abort(std::function<bool()> abort) {
     std::lock_guard<std::mutex> lock(detail::g_abort_m);
     detail::g_wait_abort = std::move(abort);
 }
+
+namespace {
+thread_local const std::atomic<bool>* t_read_cancel = nullptr;
+}
+
+ReadCancel::ReadCancel(const std::atomic<bool>* cancel) : prev_(t_read_cancel) {
+    if (cancel) t_read_cancel = cancel;
+}
+ReadCancel::~ReadCancel() { t_read_cancel = prev_; }
+
+bool read_cancelled() { return t_read_cancel && t_read_cancel->load(std::memory_order_relaxed); }
 
 // The formats libarchive reads for the VFS (format_registry.hpp).
 void register_archive_formats(FormatRegistry& r) {
