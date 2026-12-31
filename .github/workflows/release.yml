@@ -36,7 +36,8 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
       # SDL3's video (X11, Wayland) and audio back ends.  SDL3 and ImGui are
-      # linked into xermu; it loads these libraries at run time.
+      # linked into xermu; it loads these libraries at run time.  rsvg-convert
+      # renders the AppImage's PNG icon.
       - name: Install build dependencies
         run: |
           (sudo apt-get update || true)
@@ -44,7 +45,7 @@ jobs:
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libegl-dev libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
-            libudev-dev libdbus-1-dev libdrm-dev libgbm-dev
+            libudev-dev libdbus-1-dev libdrm-dev libgbm-dev librsvg2-bin
 
       - name: Configure
         run: >
@@ -67,7 +68,7 @@ jobs:
       - name: Package (AppImage)
         run: |
           curl -sSL -o "$RUNNER_TEMP/appimagetool" \
-            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
           chmod +x "$RUNNER_TEMP/appimagetool"
           packaging/linux/make-appimage.sh build/xermu \
             "build/xermu-${{ steps.version.outputs.version }}-linux-x86_64.AppImage" "$RUNNER_TEMP/appimagetool"

@@ -30,11 +30,24 @@ if command -v readelf >/dev/null 2>&1; then
     echo "make-appimage.sh: needs ${glibc:-GLIBC (unknown)} or newer"
 fi
 
+# The desktop entry is named after the AppStream id (the Flatpak's
+# metainfo), which appimagetool checks against it.  .DirIcon must be a PNG:
+# rendered from the SVG when rsvg-convert is there.
+id=io.github.PatrickvL.Xermu
 appdir=$(mktemp -d)
 trap 'rm -r -- "$appdir"' EXIT
-mkdir -p "$appdir/usr/bin"
+mkdir -p "$appdir/usr/bin" "$appdir/usr/share/metainfo" "$appdir/usr/share/applications"
 cp "$bin" "$appdir/usr/bin/xermu"
-cp "$here/xermu.desktop" "$here/xermu.svg" "$appdir/"
-ln -s xermu.svg "$appdir/.DirIcon"
+cp "$here/xermu.desktop" "$appdir/usr/share/applications/$id.desktop"
+ln -s usr/share/applications/$id.desktop "$appdir/$id.desktop"
+cp "$here/xermu.svg" "$appdir/"
+cp "$here/../flatpak/$id.metainfo.xml" "$appdir/usr/share/metainfo/$id.appdata.xml"
+if command -v rsvg-convert >/dev/null 2>&1; then
+    rsvg-convert -w 256 -h 256 -o "$appdir/xermu.png" "$here/xermu.svg"
+    ln -s xermu.png "$appdir/.DirIcon"
+else
+    ln -s xermu.svg "$appdir/.DirIcon"
+fi
 ln -s usr/bin/xermu "$appdir/AppRun"
+chmod -R a+rX "$appdir"         # mktemp makes it 0700; appimagetool wants 0755
 ARCH=x86_64 "$tool" --appimage-extract-and-run "$appdir" "$out"
