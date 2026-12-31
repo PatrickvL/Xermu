@@ -155,15 +155,22 @@ void trim_cache_dir(const std::string& dir, const char* ext, const char* mb_knob
 }
 
 // A cache file written whole or not at all: a temporary file of this writer's
-// own, then renamed over the old one (a crash leaves the old one).
+// own (process, thread, sequence: two emulators may share the folder), then
+// renamed over the old one (a crash leaves the old one).
 bool write_cache_file(const std::string& dir, const std::string& path, const void* a, size_t a_len,
                       const void* b = nullptr, size_t b_len = 0) {
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(fs::path(dir), ec);
     static std::atomic<uint32_t> seq{0};
-    const std::string tmp = path + "." + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) +
-                            "." + std::to_string(seq++) + ".tmp";
+#ifdef _WIN32
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const unsigned long pid = (unsigned long)getpid();
+#endif
+    const std::string tmp = path + "." + std::to_string(pid) + "." +
+                            std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id())) + "." +
+                            std::to_string(seq++) + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;
     bool ok = std::fwrite(a, 1, a_len, f) == a_len && (!b_len || std::fwrite(b, 1, b_len, f) == b_len);
