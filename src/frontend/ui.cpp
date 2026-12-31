@@ -1768,30 +1768,6 @@ void draw_library(UiState& ui) {
         if (ImGui::IsItemHovered() && !ui.scan.current.empty()) ImGui::SetTooltip("%s", ui.scan.current.c_str());
     }
 
-    // A title unpacking from its archive before its first start.
-    if (ui.unpack.active && !ImGui::IsPopupOpen("Unpacking")) ImGui::OpenPopup("Unpacking");
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    if (ImGui::BeginPopupModal("Unpacking", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
-        if (!ui.unpack.active) {
-            ImGui::CloseCurrentPopup();
-        } else {
-            ImGui::Text("Starting %s", ui.unpack.title.c_str());
-            ImGui::TextColored(kDim, "Decoding the archive up to the game's default.xbe (a solid archive stores it last).");
-            ImGui::TextColored(kDim, "First start only: what is decoded stays in the disc cache; the rest follows in the background.");
-            const double gb = 1024.0 * 1024.0 * 1024.0;
-            char overlay[64];
-            if (ui.unpack.total)
-                snprintf(overlay, sizeof overlay, "%.2f / %.2f GB", double(ui.unpack.done) / gb, double(ui.unpack.total) / gb);
-            else
-                snprintf(overlay, sizeof overlay, "opening the archive...");
-            const float frac = ui.unpack.total ? float(double(ui.unpack.done) / double(ui.unpack.total)) : 0.0f;
-            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
-            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
-                ui.act.cancel_unpack = true;
-        }
-        ImGui::EndPopup();
-    }
-
     if (ui.stale.any() && !ui.stale.dismissed && !ui.scan.active) {
         const size_t nd = ui.stale.dirs.size(), nr = ui.stale.recent.size();
         std::string what;
@@ -1964,6 +1940,33 @@ static void open_running_report(UiState& ui) {
     TitleEntry e = ui.running_path.empty() ? TitleEntry{} : make_entry(ui.running_path);
     if (!ui.title.empty()) e.title = ui.title;
     open_report(ui, e);
+}
+
+// A title unpacking from its archive before its first start: over the
+// library, or over a running title when one was opened during play.
+void draw_unpack(UiState& ui) {
+    if (ui.unpack.active && !ImGui::IsPopupOpen("Unpacking")) ImGui::OpenPopup("Unpacking");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Unpacking", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        if (!ui.unpack.active) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::Text("Starting %s", ui.unpack.title.c_str());
+            ImGui::TextColored(kDim, "Decoding the archive up to the game's default.xbe (a solid archive stores it last).");
+            ImGui::TextColored(kDim, "First start only: what is decoded stays in the disc cache; the rest follows in the background.");
+            const double gb = 1024.0 * 1024.0 * 1024.0;
+            char overlay[64];
+            if (ui.unpack.total)
+                snprintf(overlay, sizeof overlay, "%.2f / %.2f GB", double(ui.unpack.done) / gb, double(ui.unpack.total) / gb);
+            else
+                snprintf(overlay, sizeof overlay, "opening the archive...");
+            const float frac = ui.unpack.total ? float(double(ui.unpack.done) / double(ui.unpack.total)) : 0.0f;
+            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+                ui.act.cancel_unpack = true;
+        }
+        ImGui::EndPopup();
+    }
 }
 
 // A disc slow to read converting before its first start: over the library,

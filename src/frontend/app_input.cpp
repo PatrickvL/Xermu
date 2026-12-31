@@ -250,6 +250,7 @@ bool App::hotkey(const std::string& key, uint8_t mods, bool& fullscreen) {
     if (h.is(A::ReleaseMouse, key, mods) && mouse_captured) { capture_mouse(false); return true; }
     switch (h.match(key, mods)) {
     case A::Library:   // over a title: the library and back; in the library alone: open a title
+        if (ui.convert.active || ui.unpack.active) return true;   // their window stays, the title paused under it
         if (state != AppState::Menu) { if (library_over_title) back_to_title(); else show_library(); }
         else if (!ui.show_settings && !ui.browser.open) request_pick(DIALOG_XBE);
         return true;

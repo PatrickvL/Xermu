@@ -153,6 +153,7 @@ void App::show_library() {
 }
 
 void App::back_to_title() {
+    if (ui.convert.active || ui.unpack.active) return;   // the title stays paused under their window
     library_over_title = false;
     ui.focus_library = false;
 }

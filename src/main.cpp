@@ -1009,6 +1009,7 @@ int main(int argc, char** argv) {
         frontend::draw_shortcuts(ui);
         frontend::draw_restart_confirm(ui);
         frontend::draw_boot_files(ui);
+        frontend::draw_unpack(ui);
         frontend::draw_convert(ui);
         ImGui::Render();
 

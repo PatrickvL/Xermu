@@ -3,6 +3,7 @@
 
 void App::stop_title(bool relaunch) {
     if (!relaunch) end_recording(rec_us(), "no picture");   // ended without its last picture
+    if (!relaunch) vfs::cci_cache_keep(std::string());   // its converted image (boot keeps the next one)
     log_run_time();
     ui.alerts.clear();
     alert_parked_seen = alert_misses_seen = 0;
@@ -558,6 +559,7 @@ void App::start_unpack(const std::string& path) {
     ui.unpack.title = path;
     for (const frontend::TitleEntry& e : library)
         if (e.path == path) { ui.unpack.title = e.title; break; }
+    if (state != AppState::Menu) show_library();   // over a title: paused under the window
     log(("[ui] Unpacking " + path + " into the disc cache").c_str());
     unpack_thread = std::thread([job = unpack_job, path] {
         std::string err;
@@ -709,10 +711,11 @@ void App::apply_convert_settings() {
 
 void App::clear_convert_cache() {
     if (convert_job) { ui.notify("A conversion is running: cancel it first"); return; }
-    const uint64_t freed = vfs::cci_cache_clear();
+    uint64_t kept = 0;
+    const uint64_t freed = vfs::cci_cache_clear(&kept);
     ui.convert_cache_used = vfs::cci_cache_usage();
     ui.notify("Conversion cache cleared: " + std::to_string(freed >> 20) + " MiB freed" +
-              (ui.convert_cache_used ? " (the running title's image stays)" : ""));
+              (kept ? " (the running title's image stays)" : ""));
 }
 
 void App::build_extra_boots() {
