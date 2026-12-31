@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace fs = std::filesystem;
 
@@ -69,26 +70,21 @@ public:
         : open_(std::move(open)) {
         root_.dir = true;
         std::map<std::string, Node*> dirs{{"", &root_}};
-        if (sorted)   // (stable: of a path listed twice, the last stays last)
+        if (sorted)   // (stable: of a path listed twice, the first stays first)
             std::stable_sort(entries.begin(), entries.end(), [](const BuildEntry& a, const BuildEntry& b) { return a.rel < b.rel; });
-        std::map<std::string, Node*> files;   // a file listed twice is one: the last
+        std::set<std::string> files;   // a file listed twice is one: the first (as vfs finds it)
         for (size_t i = 0; i < entries.size(); ++i) {
             const BuildEntry& e = entries[i];
             if (e.rel.empty() || (!e.dir && e.size >= (1ull << 32))) continue;
             Node* parent = ensure_dir(dirs, e.rel.substr(0, (std::min)(e.rel.size(), e.rel.rfind('/') == std::string::npos ? 0 : e.rel.rfind('/'))));
             if (e.dir) { ensure_dir(dirs, e.rel); continue; }
-            if (auto f = files.find(e.rel); f != files.end()) {
-                f->second->size = e.size;
-                f->second->entry = i;
-                continue;
-            }
+            if (!files.insert(e.rel).second) continue;
             nodes_.push_back(std::make_unique<Node>());
             Node* n = nodes_.back().get();
             n->name = base_name(e.rel);
             n->rel = e.rel;
             n->size = e.size;
             n->entry = i;
-            files[e.rel] = n;
             parent->kids.push_back(n);
         }
         // Directory tables from sector 33, breadth first, then file data.
@@ -306,7 +302,7 @@ public:
 private:
     // Each path and every folder above it, folded: its spelling, a file or
     // not.  A folder spelled two ways is one (BuiltImage merges them); a
-    // file listed twice under one path is one (the last, as tar takes it).
+    // file listed twice under one path is one (the first, as vfs finds it).
     bool name(const std::string& rel, bool dir, std::string& err) {
         auto [it, fresh] = names_.emplace(fold_case(rel), std::make_pair(rel, dir));
         if (fresh || (dir && it->second.second) || (!dir && !it->second.second && it->second.first == rel)) return true;
@@ -328,15 +324,16 @@ bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& e
 }
 
 FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file,
-                     std::string& err, bool lenient) {
-    if (lenient) {
+                     std::string& err, std::vector<std::string>* left_out) {
+    if (left_out) {
         // Those XDVDFS cannot hold are left out; `err` names the first.
         EntryCheck c;
         std::vector<BuildEntry> kept;
         std::string why;
         for (BuildEntry& e : entries) {
-            if (c.add(e, why)) kept.push_back(std::move(e));
-            else if (err.empty()) err = why;
+            if (c.add(e, why)) { kept.push_back(std::move(e)); continue; }
+            if (err.empty()) err = why;
+            left_out->push_back(e.rel);
         }
         entries = std::move(kept);
     } else if (!check_xdvdfs_entries(entries, err)) {
@@ -349,7 +346,7 @@ XdvdfsPlan plan_xdvdfs(std::vector<BuildEntry> entries) {
     return BuiltImage(std::move(entries), nullptr, /*sorted=*/false).plan(n);
 }
 
-FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err, bool lenient) {
+FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err, std::vector<std::string>* left_out) {
     std::vector<BuildEntry> entries;
     std::error_code ec;
     const fs::path root = u8path(dir);
@@ -367,7 +364,7 @@ FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err, bool le
     }
     return build_xdvdfs(std::move(entries), [root](const std::string& rel) -> FilePtr {
         return HostFile::open(u8str(root / u8path(rel)));
-    }, err, lenient);
+    }, err, left_out);
 }
 
 FilePtr open_disc_image(const std::string& path, std::string& err) {

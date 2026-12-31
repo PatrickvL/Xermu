@@ -22,6 +22,7 @@ struct Member {
     bool        encrypted = false;
     uint64_t    size = 0;    // UNKNOWN_SIZE: a lone compressed stream without a size
     int         index = -1;  // position in the archive's entry order (-1: an implied directory)
+    bool        repeat = false;   // a path listed before (find takes the first): never decoded to the cache
 };
 
 class Extractor;

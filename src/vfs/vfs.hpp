@@ -161,12 +161,18 @@ std::string launch_file(const std::string& title);
 // decoding in the background (a below-normal priority thread) for as long
 // as `keep` holds them open, and a read of one not decoded yet waits for
 // it.  `ident` receives the archive's identity at once, for
-// decode_progress on another thread.  True when the boot file is cached.
+// decode_progress on another thread.  A path listed twice in the archive
+// is its first copy (as find takes it): counted and waited for once.
+// True when the boot file is cached.
 struct UnpackStatus {
     std::atomic<bool> cancel{false};
     std::mutex        m;
     std::string       ident;   // guarded by m
     std::vector<FilePtr> keep; // the game's files, decoding (set by unpack)
+    // For a folder (or an archive's root), asked once the archive is listed
+    // (and `ident` set) and before anything decodes: false with its `err`
+    // refuses the folder (one no disc can hold).  Optional.
+    std::function<bool(const std::string& folder, std::string& err)> check;
 };
 bool unpack(const std::string& path, UnpackStatus& status, std::string& err);
 // Whether `path` (a title in an archive: a disc image, a folder, its

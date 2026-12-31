@@ -92,11 +92,10 @@ bool find_disc(const std::string& path, std::string& disc, std::shared_ptr<const
     return true;
 }
 
-// A game folder in an archive XDVDFS cannot hold whole: no disc, converted
-// or not (open_disc refuses it the same way).
-bool check_folder(const std::string& disc, std::string& err) {
-    if (!archive_folder(disc)) return true;
-    const std::vector<TreeEntry> tree = archive_tree(disc, err, Access::Scan);
+} // namespace
+
+bool check_disc_folder(const std::string& folder, std::string& err, Access access) {
+    const std::vector<TreeEntry> tree = archive_tree(folder, err, access);
     XdvdfsPlan plan;
     if (!tree.empty() && !plan_folder_image(tree, plan, err)) {
         if (read_cancelled()) err = "cancelled";
@@ -105,8 +104,6 @@ bool check_folder(const std::string& disc, std::string& err) {
     err.clear();
     return true;
 }
-
-} // namespace
 
 bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std::string& err,
                 const std::atomic<bool>* cancel) {
@@ -119,7 +116,7 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     out.cci = cci_cache_path(identity(disc), title_of(disc), out.format);
     out.cached = cci_cache_use(out.cci);
     if (out.cached || !is_archive_path(disc)) return true;
-    if (!check_folder(disc, err)) return false;
+    if (archive_folder(disc) && !check_disc_folder(disc, err)) return false;
     if (!archive_folder(disc) && !wrapped(disc)) {
         // A plain image whose size the archive does not record (a lone
         // compressed stream).  (A CSO's or CHD's comes from its header.)
@@ -131,24 +128,17 @@ bool cci_target(const std::string& path, CacheFormat format, CciTarget& out, std
     return true;
 }
 
-bool check_disc(const std::string& path, std::string& err, const std::atomic<bool>* cancel) {
-    ReadCancel read_cancel(cancel);
-    std::string disc;
-    std::shared_ptr<const void> hold;
-    if (!is_archive_path(path) && !is_archive_extension(extension(path))) return true;
-    return find_disc(path, disc, hold, err) && check_folder(disc, err);
-}
-
 bool plan_folder_image(const std::vector<TreeEntry>& tree, XdvdfsPlan& plan, std::string& err) {
     std::vector<BuildEntry> entries;
     for (const TreeEntry& e : tree) entries.push_back({e.rel, e.dir, e.size});
     if (!check_xdvdfs_entries(entries, err)) return false;   // (as build_xdvdfs refuses it)
     plan = plan_xdvdfs(std::move(entries));
-    // Every file has its place, but one listed again later (the last stays).
-    std::map<std::string, size_t> last;
-    for (size_t i = 0; i < tree.size(); ++i) if (!tree[i].dir) last[tree[i].rel] = i;
+    // Every file has its place, but a later copy of a path listed twice
+    // (the first stays, as vfs finds it).
+    std::map<std::string, size_t> first;
+    for (size_t i = 0; i < tree.size(); ++i) if (!tree[i].dir) first.emplace(tree[i].rel, i);
     for (size_t i = 0; i < tree.size(); ++i)
-        if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE && last[tree[i].rel] == i) {
+        if (!tree[i].dir && !tree[i].rel.empty() && plan.start[i] == XdvdfsPlan::NONE && first[tree[i].rel] == i) {
             err = tree[i].rel + ": no place in the image";
             return false;
         }

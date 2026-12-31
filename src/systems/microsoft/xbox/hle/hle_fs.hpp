@@ -1263,13 +1263,21 @@ private:
     // the disc dvd_layout_gen_ (~0: none yet; null if it cannot be built).
     std::shared_ptr<XisoImage> dvd_layout_;
     uint32_t dvd_layout_gen_ = ~0u;
+    // Files left out of dvd_layout_ (a case clash on a case-sensitive host,
+    // 4 GiB or more): the layout's lookup, which ignores case, would give
+    // them another file's place, so they go untimed.
+    std::vector<std::string> dvd_left_out_;
+    bool left_out_of_layout(const std::string& rel) const {
+        return !dvd_image_ && std::find(dvd_left_out_.begin(), dvd_left_out_.end(), rel) != dvd_left_out_.end();
+    }
     void build_dvd_layout(const std::string& root) {
         dvd_layout_.reset();
         dvd_layout_gen_ = dvd_gen_;
         std::string err;
         auto img = std::make_shared<XisoImage>();
         // (Lenient: a file XDVDFS cannot hold only loses its timing.)
-        vfs::FilePtr built = systems::xbox::media::build_xdvdfs_from_host(root, err, /*lenient=*/true);
+        dvd_left_out_.clear();
+        vfs::FilePtr built = systems::xbox::media::build_xdvdfs_from_host(root, err, &dvd_left_out_);
         if (built && !err.empty())
             xlog::print(xlog::Level::warning, "[hle] DVD timing: left out of the disc's layout: %s\n", err.c_str());
         std::string e2;
@@ -1321,7 +1329,8 @@ public:
             if (dvd_layout_gen_ != dvd_gen_) build_dvd_layout(devices_[h->device].host);
             const auto rel = std::filesystem::path(h->host).lexically_relative(devices_[h->device].host);
             XisoImage::Entry f;
-            if (!dvd_layout_ || !dvd_layout_->lookup(rel.generic_string(), f) || f.dir) return false;
+            if (!dvd_layout_ || left_out_of_layout(rel.generic_string()) || !dvd_layout_->lookup(rel.generic_string(), f) || f.dir)
+                return false;
             size = f.size;
             start = uint64_t(f.sector) * XisoImage::SECTOR;
         }
@@ -1358,7 +1367,7 @@ public:
         std::string rel;
         const XisoImage* img = dvd_image_of(host, rel);
         XisoImage::Entry e;
-        if (!img || !img->lookup(rel, e) || e.dir) return false;
+        if (!img || left_out_of_layout(rel) || !img->lookup(rel, e) || e.dir) return false;
         start = uint64_t(e.sector) * XisoImage::SECTOR;
         size = e.size;
         return true;
@@ -1371,7 +1380,7 @@ public:
         if (r.device < 0 || r.device >= (int)devices_.size() || devices_[r.device].partition >= 0 || r.volume) return false;
         std::string rel;
         const XisoImage* img = dvd_image_of(r.host, rel);
-        if (!img) return false;
+        if (!img || left_out_of_layout(rel)) return false;
         XisoImage::Entry e;
         img->lookup(rel, e, &sectors);
         return true;

@@ -392,9 +392,10 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
     if (self && !self->dir) {
         members.push_back(self);
     } else {
+        if (status.check && !status.check(path, err)) return false;   // (the listing held: r)
         const std::string prefix = self ? self->name + '/' : std::string();
-        for (const detail::Member& m : r.archive->members())
-            if (!m.dir && m.index >= 0 && m.name.compare(0, prefix.size(), prefix) == 0) members.push_back(&m);
+        for (const detail::Member& m : r.archive->members())   // (a path listed twice: its first copy, find's)
+            if (!m.dir && m.index >= 0 && !m.repeat && m.name.compare(0, prefix.size(), prefix) == 0) members.push_back(&m);
     }
     if (members.empty()) { err = "nothing to unpack in " + path; return false; }
     // All of them stay in the cache while the title runs: they must fit.

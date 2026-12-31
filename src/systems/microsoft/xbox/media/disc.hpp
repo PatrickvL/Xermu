@@ -85,13 +85,14 @@ bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& e
 // data read through `open_file(rel)` when first read.  Null with `err`
 // when check_xdvdfs_entries refuses the tree.
 FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file,
-                     std::string& err, bool lenient = false);
-// (`lenient`: the entries check_xdvdfs_entries refuses are left out instead,
-// `err` naming the first, as for a layout that only times reads.)  A file
-// listed twice under one path is one, the last (as tar takes it).
+                     std::string& err, std::vector<std::string>* left_out = nullptr);
+// (`left_out` given: the entries check_xdvdfs_entries refuses are left out
+// instead and listed there, `err` naming the first, as for a layout that
+// only times reads.)  A file
+// listed twice under one path is one, the first (as vfs finds it).
 // The XDVDFS image of a host folder (null with `err` as build_xdvdfs); what
 // cannot be read (a dangling link) is left out.
-FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err, bool lenient = false);
+FilePtr build_xdvdfs_from_host(const std::string& dir, std::string& err, std::vector<std::string>* left_out = nullptr);
 // build_xdvdfs's layout of `entries` with the files' data in the order of
 // `entries` (an archive's order: an image written as its members decode,
 // in one pass): the sectors before the file data (volume descriptor,

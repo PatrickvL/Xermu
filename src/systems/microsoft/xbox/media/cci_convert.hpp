@@ -49,11 +49,10 @@ struct CciTarget {
 bool cci_target(const std::string& path, vfs::CacheFormat format, CciTarget& out, std::string& err,
                 const std::atomic<bool>* cancel = nullptr);
 
-// Whether the title `path` names (as cci_target finds its disc) can be a
-// disc at all: false with `err` for a game folder in an archive that
-// check_xdvdfs_entries refuses, before anything is decoded for it (an
-// unpack, a boot).  True for what is not in an archive.
-bool check_disc(const std::string& path, std::string& err, const std::atomic<bool>* cancel = nullptr);
+// Whether the game folder `folder` in an archive can be a disc: false with
+// `err` when check_xdvdfs_entries refuses its files (cci_target, and an
+// unpack before it decodes: vfs::UnpackStatus::check).
+bool check_disc_folder(const std::string& folder, std::string& err, vfs::Access access = vfs::Access::Scan);
 
 // The image of a game folder in an archive (archive_tree's entries): false
 // with `err` when check_xdvdfs_entries refuses the tree (a file lost or

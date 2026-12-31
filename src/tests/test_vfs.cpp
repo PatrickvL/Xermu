@@ -1247,34 +1247,48 @@ int main() {
               "a game folder with media/A.xmv and media/a.xmv: refused for conversion, the error naming it");
         check(!media::open_disc(str(cc2), cd, ce) && ce.find("a.xmv") != std::string::npos && ce.find("only in case") != std::string::npos &&
               !media::open_disc(str(cc2), cd, ce, vfs::Access::Scan),
-              "open_disc refuses it too (conversion Off), the error naming it");        // A path listed twice (tar -r): one file, the last, converted or not.
+              "open_disc refuses it too (conversion Off), the error naming it");
+        // A path listed twice, apart (tar -r): one file, the first copy,
+        // converted or not.  (The copies the same size: one disc-cache key.)
         const fs::path dup = dir / "Dup Game.tar.xz";
-        const std::vector<uint8_t> v1 = data(3000, 41), v2 = data(4000, 42);
+        const std::vector<uint8_t> v1 = data(3000, 41), v2 = data(3000, 42), vb = data(2000, 43);
         media::CciTarget dt;
         vfs::CciProgress p7;
         check(write_archive(dup, Kind::TarXz, Members().add("Dup Game/default.xbe", titled_xbe(0x41420007, "Dup Game"))
-                                                   .add("Dup Game/a.bin", v1).add("Dup Game/a.bin", v2).v) &&
+                                                   .add("Dup Game/a.bin", v1).add("Dup Game/b.bin", vb).add("Dup Game/a.bin", v2).v) &&
               media::cci_target(str(dup), vfs::CacheFormat::Cci, dt, err) && media::convert_to_cci(dt, p7, err),
-              "a game folder with a path listed twice: converted");
-        const auto last_one = [&](vfs::FilePtr image, const std::string& p) {
+              "a game folder with a.bin, b.bin, then a.bin again: converted");
+        const auto first_one = [&](vfs::FilePtr image, const std::string& p) {
             xbe::XisoImage xi;
-            xbe::XisoImage::Entry ea;
+            xbe::XisoImage::Entry ea, eb;
             std::string xe;
-            std::vector<uint8_t> g(v2.size());
-            return (image ? xi.open(image, p, xe) : xi.open(p, xe)) && xi.lookup("a.bin", ea) && ea.size == v2.size() &&
-                   xi.read(ea, 0, g.data(), g.size()) == g.size() && g == v2;
+            std::vector<uint8_t> g(v1.size()), h(vb.size());
+            return (image ? xi.open(image, p, xe) : xi.open(p, xe)) && xi.lookup("a.bin", ea) && ea.size == v1.size() &&
+                   xi.read(ea, 0, g.data(), g.size()) == g.size() && g == v1 && xi.lookup("b.bin", eb) &&
+                   xi.read(eb, 0, h.data(), h.size()) == h.size() && h == vb;
         };
-        check(last_one(nullptr, dt.cci) && media::open_disc(str(dup), cd, ce) && last_one(cd.image, str(dup)) &&
-              media::check_disc(str(dup), ce),
-              "its CCI and open_disc: one a.bin, the last one's bytes");
-        check(!media::check_disc(str(cc2), ce) && ce.find("only in case") != std::string::npos && media::check_disc(str(cf), ce),
-              "check_disc (before an unpack): refuses the clash, takes the folder spelled two ways");
+        check(first_one(nullptr, dt.cci), "its CCI: one a.bin, the first copy's bytes, and b.bin");
+        check(media::open_disc(str(dup), cd, ce) && first_one(cd.image, str(dup)) &&
+              media::open_disc(str(dup), cd, ce, vfs::Access::Scan) && first_one(cd.image, str(dup)),
+              "open_disc (conversion Off, through the disc cache and forward): the same bytes");
+        {
+            vfs::UnpackStatus us;
+            us.check = [](const std::string& folder, std::string& e) { return media::check_disc_folder(folder, e, vfs::Access::Random); };
+            check(vfs::unpack(str(dup), us, ce) && us.keep.size() == 3, "unpack: each path once (default.xbe, a.bin, b.bin)");
+            vfs::UnpackStatus uc;
+            uc.check = us.check;
+            check(!vfs::unpack(str(cc2), uc, ce) && ce.find("only in case") != std::string::npos && uc.keep.empty() &&
+                  !uc.ident.empty(), "unpack: a folder no disc can hold refused before decoding, its progress named");
+        }
         // A host folder: what cannot be stat-ed is left out; a layout for
         // timing only (lenient) leaves out what XDVDFS cannot hold.
         std::string le;
-        const vfs::FilePtr lenient = media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}, {"a", false, 2}},
-                                                         [](const std::string&) { return vfs::FilePtr(); }, le, true);
-        check(lenient && le.find("huge.bin") != std::string::npos, "lenient: built, the file left out named");
+        std::vector<std::string> left;
+        const vfs::FilePtr lenient = media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}, {"a", false, 2},
+                                                          {"A", false, 3}},
+                                                         [](const std::string&) { return vfs::FilePtr(); }, le, &left);
+        check(lenient && le.find("huge.bin") != std::string::npos && left == std::vector<std::string>{"huge.bin", "A"},
+              "lenient: built, the files left out listed (a 5 GiB one, a case clash)");
         std::string be;
         check(!media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}}, [](const std::string&) { return vfs::FilePtr(); }, be) &&
               be.find("huge.bin") != std::string::npos && be.find("4 GiB") != std::string::npos,
