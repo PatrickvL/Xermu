@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.PatrickvL.Xermu</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Xermu</name>
+  <summary>Original Xbox emulator</summary>
+  <developer id="io.github.PatrickvL">
+    <name>Patrick van Logchem</name>
+  </developer>
+  <description>
+    <p>
+      Xermu emulates the original Xbox. Titles run on its own high-level
+      kernel emulation and need no system software from the console.
+    </p>
+    <p>
+      No BIOS images, kernels, keys or games are included. Other boot modes
+      use files dumped from your own console.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.PatrickvL.Xermu.desktop</launchable>
+  <url type="homepage">https://patrickvl.github.io/Xermu/</url>
+  <url type="bugtracker">https://github.com/PatrickvL/Xermu/issues</url>
+  <url type="vcs-browser">https://github.com/PatrickvL/Xermu</url>
+  <categories>
+    <category>Game</category>
+    <category>Emulator</category>
+  </categories>
+  <recommends>
+    <control>keyboard</control>
+  </recommends>
+  <supports>
+    <control>gamepad</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases/>
+</component>

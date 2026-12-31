@@ -1,0 +1,128 @@
+# Xermu as a Flatpak.  release.yml builds it into a .flatpak bundle:
+#   flatpak-builder --repo=repo build packaging/flatpak/io.github.PatrickvL.Xermu.yml
+# It builds from the checked-out tree with no network: the dependencies
+# CMake would fetch are sources here, pinned to the same tags as in
+# CMakeLists.txt and cmake/archive_deps.cmake (keep them in step), and
+# handed to FetchContent.
+#
+# Permissions:
+#   - Wayland, X11 as a fallback, the GPU (dri), audio (the PulseAudio
+#     socket, which PipeWire serves too), gamepads (input).
+#   - network: system link, and the title names and patches Xermu fetches
+#     on request.
+#   - home, read-only: a title is an .xbe with the files of its folder, which
+#     a file picked through the portal does not bring along; library folders
+#     are scanned.  Anything outside home is opened through the portal's
+#     file chooser.  Settings, the data folder, the hard disk and the caches
+#     are the app's own ($XDG_DATA_HOME, $XDG_CACHE_HOME under ~/.var/app).
+id: io.github.PatrickvL.Xermu
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: xermu
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=input
+  - --share=network
+  - --filesystem=home:ro
+
+modules:
+  - name: xermu
+    buildsystem: simple
+    build-commands:
+      - >
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+        -DXERMU_BUILD_TESTS=OFF -DXERMU_BUILD_EXAMPLES=OFF
+        -DFETCHCONTENT_FULLY_DISCONNECTED=ON
+        -DFETCHCONTENT_SOURCE_DIR_ZYDIS=$PWD/deps/zydis
+        -DFETCHCONTENT_SOURCE_DIR_SDL3=$PWD/deps/sdl3
+        -DFETCHCONTENT_SOURCE_DIR_GAMECONTROLLERDB=$PWD/deps/gamecontrollerdb
+        -DFETCHCONTENT_SOURCE_DIR_IMGUI=$PWD/deps/imgui
+        -DFETCHCONTENT_SOURCE_DIR_VULKAN_HEADERS=$PWD/deps/vulkan_headers
+        -DFETCHCONTENT_SOURCE_DIR_VOLK=$PWD/deps/volk
+        -DFETCHCONTENT_SOURCE_DIR_SPIRV_HEADERS=$PWD/deps/spirv_headers
+        -DFETCHCONTENT_SOURCE_DIR_SPIRV_TOOLS=$PWD/deps/spirv_tools
+        -DFETCHCONTENT_SOURCE_DIR_GLSLANG=$PWD/deps/glslang
+        -DFETCHCONTENT_SOURCE_DIR_ZLIB=$PWD/deps/zlib
+        -DFETCHCONTENT_SOURCE_DIR_XZ=$PWD/deps/xz
+        -DFETCHCONTENT_SOURCE_DIR_LIBARCHIVE=$PWD/deps/libarchive
+        -DFETCHCONTENT_SOURCE_DIR_LIBCHDR=$PWD/deps/libchdr
+      - cmake --build build --target xermu --parallel $FLATPAK_BUILDER_N_JOBS
+      - install -Dm755 build/xermu $FLATPAK_DEST/bin/xermu
+      - >
+        sed "s/^Icon=xermu\$/Icon=$FLATPAK_ID/" packaging/linux/xermu.desktop
+        > $FLATPAK_ID.desktop
+      - install -Dm644 $FLATPAK_ID.desktop -t $FLATPAK_DEST/share/applications
+      - install -Dm644 packaging/linux/xermu.svg $FLATPAK_DEST/share/icons/hicolor/scalable/apps/$FLATPAK_ID.svg
+      - install -Dm644 packaging/flatpak/$FLATPAK_ID.metainfo.xml -t $FLATPAK_DEST/share/metainfo
+    sources:
+      - type: dir
+        path: ../..
+      - type: git
+        url: https://github.com/zyantific/zydis.git
+        tag: v4.1.0
+        commit: 569320ad3c4856da13b9dbf1f0d9e20bda63870e
+        dest: deps/zydis
+      - type: git
+        url: https://github.com/libsdl-org/SDL.git
+        tag: release-3.2.14
+        commit: 8d604353a53853fa56d1bdce0363535605ca868f
+        dest: deps/sdl3
+      - type: patch
+        path: ../../cmake/patches/sdl3-x11-fullscreen-size.patch
+        dest: deps/sdl3
+      - type: file
+        url: https://raw.githubusercontent.com/mdqinc/SDL_GameControllerDB/3fcd764d7663159540146fc2840e044938581c1e/gamecontrollerdb.txt
+        sha256: 701c4f7ecb5d00a5cb40129aeb225601a1028868e94fa69c6d06d58b5ead322a
+        dest: deps/gamecontrollerdb
+      - type: git
+        url: https://github.com/ocornut/imgui.git
+        tag: v1.91.8
+        commit: dbb5eeaadffb6a3ba6a60de1290312e5802dba5a
+        dest: deps/imgui
+      - type: git
+        url: https://github.com/KhronosGroup/Vulkan-Headers.git
+        tag: vulkan-sdk-1.4.313.0
+        commit: 409c16be502e39fe70dd6fe2d9ad4842ef2c9a53
+        dest: deps/vulkan_headers
+      - type: git
+        url: https://github.com/zeux/volk.git
+        tag: vulkan-sdk-1.4.313.0
+        commit: 43c29e655cb8117fd9cfb65ad9cefe2d40965102
+        dest: deps/volk
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Headers.git
+        commit: 29981f65241605e08b0ede4cfeb999fe3b723c6a
+        dest: deps/spirv_headers
+      - type: git
+        url: https://github.com/KhronosGroup/SPIRV-Tools.git
+        commit: b707790a898e44038547df54580022fc1cf89c3d
+        dest: deps/spirv_tools
+      - type: git
+        url: https://github.com/KhronosGroup/glslang.git
+        tag: 15.2.0
+        commit: 99ee11b0106b48f06fb9e2a324ba928b8316cc33
+        dest: deps/glslang
+      - type: git
+        url: https://github.com/madler/zlib.git
+        tag: v1.3.1
+        commit: 51b7f2abdade71cd9bb0e7a373ef2610ec6f9daf
+        dest: deps/zlib
+      - type: git
+        url: https://github.com/tukaani-project/xz.git
+        tag: v5.6.3
+        commit: 9331ce4009ddc839f5191d234cc41b2d4797376d
+        dest: deps/xz
+      - type: git
+        url: https://github.com/libarchive/libarchive.git
+        tag: v3.8.1
+        commit: 9525f90ca4bd14c7b335e2f8c84a4607b0af6bdf
+        dest: deps/libarchive
+      - type: git
+        url: https://github.com/rtissera/libchdr.git
+        commit: 72db197125ab29f1ef3bec4066884ec0e10851c8
+        dest: deps/libchdr

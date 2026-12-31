@@ -1,15 +1,16 @@
 name: Release
 
-# Release packages: a Linux .tar.gz and AppImage, a Windows .zip and
-# installer (Inno Setup), and a macOS .dmg (Xermu.app, x86-64; built
+# Release packages: a Linux .tar.gz, AppImage and Flatpak bundle, a Windows
+# .zip and installer (Inno Setup), and a macOS .dmg (Xermu.app, x86-64; built
 # and checked by macos-package.yml).
 #   - Pushing a tag v* builds them and attaches them to a DRAFT GitHub
 #     Release for that tag (review it and publish it by hand).
 #   - "Run workflow" (manual dispatch) builds them as workflow artifacts only.
 # The packages hold the xermu executable (Xermu.app with MoltenVK on macOS),
 # README and LICENSE, and (.tar.gz, .zip) an empty data folder: no kernels,
-# BIOS images or keys.  The installer, the AppImage and the .dmg keep the
-# data folder per user (src/main.cpp find_data_root).
+# BIOS images or keys.  The installer, the Flatpak, the AppImage and the .dmg
+# keep the data folder per user (src/main.cpp find_data_root).  The Flatpak
+# is built from packaging/flatpak/ (not submitted to Flathub).
 
 on:
   push:
@@ -131,6 +132,31 @@ jobs:
             build/xermu-*-windows-x86_64.zip
             build/xermu-*-windows-x86_64-setup.exe
 
+  flatpak:
+    name: Flatpak package
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "${{ github.ref_type }}" = tag ]; then v="${{ github.ref_name }}"; else v="$(git describe --tags --always)"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: packaging/flatpak/io.github.PatrickvL.Xermu.yml
+          bundle: xermu-${{ steps.version.outputs.version }}-linux-x86_64.flatpak
+          artifact-name: xermu-flatpak
+
   macos:
     name: macOS package
     uses: ./.github/workflows/macos-package.yml
@@ -138,7 +164,7 @@ jobs:
   release:
     name: Draft GitHub Release
     if: github.ref_type == 'tag'
-    needs: [linux, windows, macos]
+    needs: [linux, windows, flatpak, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
