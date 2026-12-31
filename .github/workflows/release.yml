@@ -1,13 +1,15 @@
 name: Release
 
-# Release packages: a Linux .tar.gz and AppImage, a Windows .zip and a macOS
-# .dmg (Xermu.app, x86-64; built and checked by macos-package.yml).
+# Release packages: a Linux .tar.gz and AppImage, a Windows .zip and
+# installer (Inno Setup), and a macOS .dmg (Xermu.app, x86-64; built
+# and checked by macos-package.yml).
 #   - Pushing a tag v* builds them and attaches them to a DRAFT GitHub
 #     Release for that tag (review it and publish it by hand).
 #   - "Run workflow" (manual dispatch) builds them as workflow artifacts only.
 # The packages hold the xermu executable (Xermu.app with MoltenVK on macOS),
-# README and LICENSE, and (Linux, Windows) an empty data folder: no kernels,
-# BIOS images or keys.
+# README and LICENSE, and (.tar.gz, .zip) an empty data folder: no kernels,
+# BIOS images or keys.  The installer, the AppImage and the .dmg keep the
+# data folder per user (src/main.cpp find_data_root).
 
 on:
   push:
@@ -107,10 +109,27 @@ jobs:
         working-directory: build
         run: cpack -C Release -G ZIP
 
+      # The installer holds the .zip's files (the cmake install of the same
+      # build) but not its data folder; packaging/windows/xermu.iss.
+      - name: Package (installer)
+        run: |
+          cmake --install build --config Release --component xermu --prefix "$env:RUNNER_TEMP\stage"
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" "/DSourceDir=$env:RUNNER_TEMP\stage" `
+            "/DOutputDir=$env:GITHUB_WORKSPACE\build" packaging\windows\xermu.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v4
         with:
           name: xermu-windows
-          path: build/xermu-*-windows-x86_64.zip
+          path: |
+            build/xermu-*-windows-x86_64.zip
+            build/xermu-*-windows-x86_64-setup.exe
 
   macos:
     name: macOS package
