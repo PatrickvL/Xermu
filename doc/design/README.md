@@ -19,6 +19,7 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
 | [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
+| [compat-reports.md](compat-reports.md) | the Report compatibility dialog: the service-neutral report, its targets (EmuReady, web forms), privacy rules |
 | [releases.md](releases.md) | plan: releases, versioning and branches, the update check per OS, tools to evaluate (waits for the release bar) |
 | [status.md](status.md) | measured state per area, with the commits that recorded it |
 | [testing.md](testing.md) | every test suite: what it covers, score, date, commit, how to run it; open hardware questions |
