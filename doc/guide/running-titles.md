@@ -48,8 +48,9 @@ image of its files. A plain disc image whose archive does not record its
 size (a lone `.xz` or `.gz`) starts as it is, not converted. A game folder
 that cannot be an Xbox disc does not start, converted or not, and the error
 names the file: one of 4 GiB or more (more than a file on a disc holds), or
-two names in a folder that differ only in case (a disc has one name for
-both).
+two files in a folder whose names differ only in case (a disc has one name
+for both). A folder spelled two ways in an archive (`MAPS/`, `maps/`) is one
+folder, as on a disc.
 
 ## Kernels and boot modes
 

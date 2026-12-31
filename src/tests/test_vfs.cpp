@@ -1211,20 +1211,43 @@ int main() {
               media::cci_target(str(cxz), vfs::CacheFormat::Cci, wt, err) && wt.as_is.empty() && !wt.cached &&
               media::convert_to_cci(wt, p5, err) && media::open_disc(wt.cci, d, err) && same_all(d.image, iso),
               "a CSO in a lone .xz: converted (the size from its header), the same image");
-        // A game folder with names alike but for case in one folder: its
-        // image would lose one, so it is no disc, converted or not.
+        // A folder spelled two ways in the members' paths (MAPS/, maps/) is
+        // one folder on the disc, holding both files.
         const fs::path cf = dir / "Case Game.7z";
+        const std::vector<uint8_t> ma = data(3000, 1), mb = data(5000, 2);
         media::CciTarget cft;
+        vfs::CciProgress p6;
         check(write_archive(cf, Kind::SevenZip, Members().add("Case Game/default.xbe", titled_xbe(0x41420005, "Case Game"))
-                                                    .add("Case Game/Media/a.xmv", data(100, 1)).add("Case Game/media/b.xmv", data(100, 2)).v) &&
-              !media::cci_target(str(cf), vfs::CacheFormat::Cci, cft, err) && err.find("only in case") != std::string::npos,
-              "a game folder with Media/ and media/: refused for conversion, the error naming it");
+                                                    .add("Case Game/MAPS/a.bin", ma).add("Case Game/maps/b.bin", mb).v) &&
+              media::cci_target(str(cf), vfs::CacheFormat::Cci, cft, err) && cft.as_is.empty() &&
+              media::convert_to_cci(cft, p6, err),
+              "a game folder with MAPS/a.bin and maps/b.bin: converted");
+        const auto both = [&](const std::string& image_path, vfs::FilePtr image) {
+            xbe::XisoImage xi;
+            xbe::XisoImage::Entry ea, eb, ed;
+            std::string xe;
+            std::vector<uint8_t> ga(ma.size()), gb(mb.size());
+            return (image ? xi.open(image, image_path, xe) : xi.open(image_path, xe)) &&
+                   xi.lookup("MAPS/a.bin", ea) && xi.lookup("MAPS/b.bin", eb) && xi.lookup("maps", ed) &&
+                   xi.read(ea, 0, ga.data(), ga.size()) == ga.size() && ga == ma &&
+                   xi.read(eb, 0, gb.data(), gb.size()) == gb.size() && gb == mb;
+        };
         media::Disc cd;
         std::string ce;
-        check(!media::open_disc(str(cf), cd, ce) && ce.find("media") != std::string::npos && ce.find("only in case") != std::string::npos &&
-              !media::open_disc(str(cf), cd, ce, vfs::Access::Scan),
-              "open_disc refuses it too (conversion Off), the error naming it");
-        std::string be;
+        check(both(cft.cci, nullptr), "its CCI: both files in one folder, read back identical");
+        check(media::open_disc(str(cf), cd, ce) && both(str(cf), cd.image) &&
+              media::open_disc(str(cf), cd, ce, vfs::Access::Scan) && both(str(cf), cd.image),
+              "open_disc (conversion Off): both files in one folder, identical");
+        // Two files whose names differ only in case: no disc, converted or not.
+        const fs::path cc2 = dir / "Clash Game.7z";
+        media::CciTarget cct;
+        check(write_archive(cc2, Kind::SevenZip, Members().add("Clash Game/default.xbe", titled_xbe(0x41420006, "Clash Game"))
+                                                     .add("Clash Game/media/A.xmv", data(100, 1)).add("Clash Game/media/a.xmv", data(100, 2)).v) &&
+              !media::cci_target(str(cc2), vfs::CacheFormat::Cci, cct, err) && err.find("only in case") != std::string::npos,
+              "a game folder with media/A.xmv and media/a.xmv: refused for conversion, the error naming it");
+        check(!media::open_disc(str(cc2), cd, ce) && ce.find("a.xmv") != std::string::npos && ce.find("only in case") != std::string::npos &&
+              !media::open_disc(str(cc2), cd, ce, vfs::Access::Scan),
+              "open_disc refuses it too (conversion Off), the error naming it");        std::string be;
         check(!media::build_xdvdfs({{"default.xbe", false, 1}, {"huge.bin", false, 5ull << 30}}, [](const std::string&) { return vfs::FilePtr(); }, be) &&
               be.find("huge.bin") != std::string::npos && be.find("4 GiB") != std::string::npos,
               "build_xdvdfs refuses a file of 4 GiB or more, naming it");
@@ -1241,10 +1264,10 @@ int main() {
               e2.find("4 GiB") != std::string::npos &&
               !media::plan_folder_image({{"default.xbe", false, 4096}, {"A.bin", false, 1}, {"a.bin", false, 2}}, plan, e3) &&
               e3.find("case") != std::string::npos &&
-              !media::plan_folder_image({{"default.xbe", false, 4096}, {"Media/a.xmv", false, 1}, {"media/b.xmv", false, 2}}, plan, e1) &&
+              media::plan_folder_image({{"default.xbe", false, 4096}, {"Media/a.xmv", false, 1}, {"media/b.xmv", false, 2}}, plan, e1) &&
               !media::plan_folder_image({{"default.xbe", false, 4096}, {"x", false, 1}, {"X/y", false, 2}}, plan, e2) &&
               media::plan_folder_image({{"d", true, 0}, {"d/x", false, 1}, {"d", true, 0}, {"default.xbe", false, 2}}, plan, e3),
-              "plan: an unknown size, a file of 4 GiB or more, names alike but for case (files, folders, a file and a folder): an error, not a short image");
+              "plan: an unknown size, a file of 4 GiB or more, files alike but for case, a file beside a folder of its name: an error; folders spelled two ways: one");
         // A cancel ends the archive's reading: listing, skipping, decoding.
         {
             std::atomic<bool> stop{true};

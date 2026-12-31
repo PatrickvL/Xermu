@@ -76,8 +76,10 @@ struct BuildEntry {
 // Whether XDVDFS holds the tree `entries` whole: false with `err` naming
 // the file when one would be lost or read as another (its size unknown,
 // as in a lone compressed stream; 4 GiB or more, XDVDFS sizes being
-// 32-bit; or a name, of a file or a folder, that differs from another's
-// in the same folder only in case, XDVDFS comparing names without it).
+// 32-bit; or a file whose name differs from another's, a file's or a
+// folder's, in the same folder only in case, XDVDFS comparing names
+// without it).  A folder spelled two ways is one folder (build_xdvdfs
+// merges them, named as first seen).
 bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& err);
 // An XDVDFS image of the tree `entries`: directory tables in memory, file
 // data read through `open_file(rel)` when first read.  Null with `err`

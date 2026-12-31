@@ -40,6 +40,12 @@ int cmp_ci(const std::string& a, const std::string& b) {
     return a.size() == b.size() ? 0 : a.size() < b.size() ? -1 : 1;
 }
 
+// A path as XDVDFS compares it: without case.
+std::string fold_case(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
 std::string base_name(const std::string& rel) {
     const size_t s = rel.rfind('/');
     return s == std::string::npos ? rel : rel.substr(s + 1);
@@ -163,9 +169,11 @@ public:
 private:
     struct Extent { uint64_t start; Node* node; };
 
+    // `dirs` by folded path: a folder spelled two ways in the members'
+    // paths ("MAPS/a", "maps/b") is one, named as first seen.
     static Node* ensure_dir_impl(std::map<std::string, Node*>& dirs, const std::string& rel,
                                  std::vector<std::unique_ptr<Node>>& nodes) {
-        auto it = dirs.find(rel);
+        auto it = dirs.find(fold_case(rel));
         if (it != dirs.end()) return it->second;
         const size_t s = rel.rfind('/');
         Node* parent = ensure_dir_impl(dirs, s == std::string::npos ? std::string() : rel.substr(0, s), nodes);
@@ -175,7 +183,7 @@ private:
         d->name = base_name(rel);
         d->rel = rel;
         parent->kids.push_back(d);
-        dirs[rel] = d;
+        dirs[fold_case(rel)] = d;
         return d;
     }
     Node* ensure_dir(std::map<std::string, Node*>& dirs, const std::string& rel) { return ensure_dir_impl(dirs, rel, nodes_); }
@@ -274,16 +282,13 @@ const DiscLayout* find_layout(const File& f, uint64_t& base) {
 bool find_xdvdfs(const File& f, uint64_t& base) { return find_layout(f, base) != nullptr; }
 
 bool check_xdvdfs_entries(const std::vector<BuildEntry>& entries, std::string& err) {
-    // Each path and every folder above it, folded: its spelling, a file or not.
+    // Each path and every folder above it, folded: its spelling, a file or
+    // not.  A folder spelled two ways is one (build_xdvdfs merges them).
     std::map<std::string, std::pair<std::string, bool>> names;
-    auto fold = [](std::string s) {
-        for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
     auto add = [&](const std::string& rel, bool dir) {
-        auto [it, fresh] = names.emplace(fold(rel), std::make_pair(rel, dir));
+        auto [it, fresh] = names.emplace(fold_case(rel), std::make_pair(rel, dir));
         if (fresh) return true;
-        if (dir && it->second.second && it->second.first == rel) return true;   // a folder named again
+        if (dir && it->second.second) return true;   // a folder named again, however spelled
         err = rel + (it->second.first == rel ? ": in the folder twice, or a file and a folder"
                                               : ": its name differs from " + it->second.first +
                                                     "'s only in case (one name on an Xbox disc)");
