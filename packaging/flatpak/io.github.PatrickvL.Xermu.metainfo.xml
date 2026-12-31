@@ -19,6 +19,15 @@
     </p>
   </description>
   <launchable type="desktop-id">io.github.PatrickvL.Xermu.desktop</launchable>
+  <provides>
+    <mediatype>application/x-xbox-executable</mediatype>
+    <mediatype>application/x-xbox-cci</mediatype>
+    <mediatype>application/x-xbox-xiso</mediatype>
+    <mediatype>application/vnd.efi.iso</mediatype>
+    <mediatype>application/x-cd-image</mediatype>
+    <mediatype>application/x-compressed-iso</mediatype>
+    <mediatype>application/x-mame-chd</mediatype>
+  </provides>
   <url type="homepage">https://patrickvl.github.io/Xermu/</url>
   <url type="bugtracker">https://github.com/PatrickvL/Xermu/issues</url>
   <url type="vcs-browser">https://github.com/PatrickvL/Xermu</url>

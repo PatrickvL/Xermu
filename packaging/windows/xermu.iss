@@ -41,7 +41,7 @@ WizardStyle=modern
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "assoc"; Description: "Open .xbe, .iso and .cci files with Xermu"; GroupDescription: "File associations:"; Flags: unchecked
+Name: "assoc"; Description: "Open Xbox titles and disc images (.xbe, .xiso, .cci; also .iso, .cso, .chd) with Xermu"; GroupDescription: "File associations:"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\xermu.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -52,21 +52,30 @@ Source: "{#SourceDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Name: "{autoprograms}\Xermu"; Filename: "{app}\xermu.exe"
 Name: "{autodesktop}\Xermu"; Filename: "{app}\xermu.exe"; Tasks: desktopicon
 
-; Associations go to HKCU (per user) or HKLM (all users).  .xbe and .cci
-; open with Xermu; .iso only gets Xermu in its "Open with" list, so Windows
-; keeps mounting disc images by default.
+; Associations go to HKCU (per user) or HKLM (all users).  The Xbox-only
+; types (.xbe, .xiso, .cci) open with Xermu.  .iso, .cso and .chd belong to
+; other programs too (Windows mounts .iso; PSP emulators read .cso; MAME and
+; others read .chd), so those only get Xermu in their "Open with" list.
+; Archives (.zip, .7z and the like) are not associated.
 [Registry]
 Root: HKA; Subkey: "Software\Classes\Xermu.Title"; ValueType: string; ValueName: ""; ValueData: "Xermu title"; Flags: uninsdeletekey; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Xermu.Title\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\xermu.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Xermu.Title\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\xermu.exe"" ""%1"""; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.xbe"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.xiso"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.cci"; ValueType: string; ValueName: ""; ValueData: "Xermu.Title"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.xbe\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.xiso\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.cci\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
-; .iso keeps Windows' handler: only its empty key is removed on uninstall (listed
-; before its subkey, since the uninstaller works through the entries in reverse).
+; These keep their own handler: only their empty keys are removed on uninstall
+; (each listed before its subkey, since the uninstaller works through the
+; entries in reverse).
 Root: HKA; Subkey: "Software\Classes\.iso"; Flags: uninsdeletekeyifempty; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.iso\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cso"; Flags: uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cso\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.chd"; Flags: uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.chd\OpenWithProgids"; ValueType: string; ValueName: "Xermu.Title"; ValueData: ""; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
 
 [Run]
 Filename: "{app}\xermu.exe"; Description: "{cm:LaunchProgram,Xermu}"; Flags: nowait postinstall skipifsilent

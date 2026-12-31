@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The Xbox-only file types, for shared-mime-info.  The Flatpak and the
+     AppImage install this as share/mime/packages/io.github.PatrickvL.Xermu.xml.
+     .cci is also a Nintendo 3DS image (application/x-nintendo-3ds-rom, by
+     name only): the magic tells the two apart.  .iso, .cso and .chd keep
+     their own types, which xermu.desktop lists so Xermu shows up under
+     "Open with". -->
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-xbox-executable">
+    <comment>Xbox executable</comment>
+    <generic-icon name="application-x-executable"/>
+    <magic priority="60">
+      <match type="string" value="XBEH" offset="0"/>
+    </magic>
+    <glob pattern="*.xbe"/>
+  </mime-type>
+  <mime-type type="application/x-xbox-cci">
+    <comment>Compressed Xbox disc image</comment>
+    <generic-icon name="media-optical"/>
+    <magic priority="60">
+      <match type="string" value="CCIM" offset="0"/>
+    </magic>
+    <glob pattern="*.cci"/>
+  </mime-type>
+  <mime-type type="application/x-xbox-xiso">
+    <comment>Xbox disc image (XDVDFS)</comment>
+    <generic-icon name="media-optical"/>
+    <magic priority="60">
+      <match type="string" value="MICROSOFT*XBOX*MEDIA" offset="65536"/>
+    </magic>
+    <glob pattern="*.xiso"/>
+  </mime-type>
+</mime-info>

@@ -6,4 +6,5 @@ Exec=xermu %f
 Icon=xermu
 Categories=Game;Emulator;
 Keywords=Xbox;emulator;
+MimeType=application/x-xbox-executable;application/x-xbox-cci;application/x-xbox-xiso;application/vnd.efi.iso;application/x-cd-image;application/x-compressed-iso;application/x-mame-chd;
 Terminal=false
