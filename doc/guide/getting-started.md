@@ -73,9 +73,12 @@ The first start, and the first start after a graphics driver update, shows
 | Emulated hard disk (game saves; the persistent `retail_disk.qcow2` of BIOS boots) | `~/.local/share/xermu/hdd/` | `%LOCALAPPDATA%\xermu\hdd` | `~/Library/Application Support/xermu/hdd/` |
 | Title names fetched on request (Settings → Library → Title names) | `~/.local/share/xermu/titledb/` | `%LOCALAPPDATA%\xermu\titledb` | `~/Library/Application Support/xermu/titledb/` |
 | Cache of games read from archives | `~/.cache/xermu/vfs` | `%LOCALAPPDATA%\Xermu\cache\vfs` | `~/Library/Caches/Xermu/vfs` |
+| Converted discs (archives and CHD images converted before their first start) | `~/.local/share/xermu/cci/` | `%LOCALAPPDATA%\xermu\cci` | `~/Library/Application Support/xermu/cci/` |
 
 The `XERMU_HDD_DIR` environment variable moves the hard disk, `XERMU_VFS_CACHE`
 the archive cache (`XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default; it also leaves 2 GB of its disk free).
+The size of the converted-disc folder is set in Settings → Drives → Conversion cache;
+`XERMU_CCI_CACHE` moves it and `XERMU_CCI_CACHE_LIMIT_GB` overrides its size (for tests and scripts).
 A `data` folder next to the program, or in the settings folder, holds the
 optional files for the other boot modes (kernels, BIOS images, a dashboard).
 More dashboards can be added in **Settings > Dashboard & BIOS**.

@@ -31,6 +31,21 @@ a cache, so a title starts without waiting for the whole archive and starts
 at once the next time. A solid archive (common with 7z) stores the XBE
 last, so its first start decodes up to the XBE first, with a progress bar.
 
+**Converting before the first start.** A disc or game folder in an archive,
+or a `.chd` image, is slow to read at random. By default Xermu converts it
+once, before its first start, into a CCI image (a compressed disc image that
+reads a block at a time) in its conversion folder (see
+[where files are kept](getting-started.md#where-xermu-keeps-its-files)), with
+a progress window that can cancel it, and starts the title from that image;
+later starts use it at once. The library, recent and played lists keep the
+original file. Settings → Drives → **Disc conversion** picks CCI, CSO
+(compressed), XISO (uncompressed) or Off (start from the original, as
+before); **Conversion cache** caps the folder's size (64 GB by default; the
+images used longest ago are removed first) and **Clear cache** empties it.
+Game folders, `.xbe`, `.iso`/`.xiso`, `.cci` and `.cso` are fast to read and
+start without conversion. A game folder in an archive becomes an XISO-layout
+image of its files.
+
 ## Kernels and boot modes
 
 By default Xermu runs titles in **HLE mode**: it emulates the console's
