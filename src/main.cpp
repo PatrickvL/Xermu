@@ -95,8 +95,11 @@ static void activity_rates(frontend::UiState& ui, const ActivityTotals& a, const
 // ---------------------------------------------------------------------------
 // find_data_root — locate the project data/ directory (BIOS, kernels,
 // dashboard for the other boot modes).  Walks up from the executable's
-// directory until a "data" subfolder is found, then tries `extra` (the
-// AppImage's folder, the per-user data folder); falls back to "data".
+// directory until a "data" subfolder with boot files is found, then tries
+// `extra` (the AppImage's folder, the per-user data folder).  Else an empty
+// "data" folder next to the executable (a portable copy, as the .zip ships
+// it), else the per-user one, created (an installed copy cannot write next
+// to its executable).
 // ---------------------------------------------------------------------------
 static std::string find_data_root(const char* argv0, const std::vector<std::string>& extra) {
     std::string exe_dir;
@@ -140,18 +143,17 @@ static std::string find_data_root(const char* argv0, const std::vector<std::stri
         if (!candidate.empty() && std::filesystem::is_directory(candidate, ec) && is_valid_data_dir(candidate))
             return candidate;
     }
-#ifdef __APPLE__
-    // Xermu.app is read-only (signed, and possibly run from a translocated
-    // copy), and a Finder launch starts in /: the data folder is the
-    // per-user one, ~/Library/Application Support/Xermu/Xermu/data.
+    std::error_code ec;
+    if (std::filesystem::is_directory(exe_dir + "/data", ec)) return exe_dir + "/data";
+    // The per-user folder: %APPDATA%\Xermu\Xermu\data, $XDG_DATA_HOME/Xermu/Xermu/data
+    // (per app in a Flatpak), ~/Library/Application Support/Xermu/Xermu/data
+    // (Xermu.app is signed and possibly run from a translocated copy).
     if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
         std::string data = std::string(pref) + "data";
         SDL_free(pref);
-        std::error_code ec;
         std::filesystem::create_directories(data, ec);
         return data;
     }
-#endif
     return "data";
 }
 
