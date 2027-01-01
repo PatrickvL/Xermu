@@ -8,14 +8,17 @@
 //     side effects; RAM only (a debugger access must not reach a device).
 //   - Breakpoints: Z0/z0, the Executor's hooks (a trace ends before a
 //     hooked EIP).  Changes apply when the guest resumes, once.
-//   - c, s (Executor::debug_step: one instruction, no #DB), ?, k, D, and
-//     Ctrl-C between run slices (poll).  One thread.
+//   - c, s (Executor::debug_step: one instruction, interrupts held, no
+//     #DB), ?, k, D, and Ctrl-C (seen between run slices, poll).  One
+//     thread to gdb; with hle_threads a step stays on the thread it began.
 //
-// The guest stops inside the Executor's run loop (a hook, on_debug_stop) or
-// between slices (poll); while stopped, the stub serves packets and device
-// time stands still with the CPU.
+// The guest always stops inside the Executor's run loop (a hook, or
+// on_debug_stop after a step or Executor::debug_break), where the context
+// is the running thread's: what the debugger writes stays.  While stopped
+// the stub serves packets and device time stands still with the CPU.
 #pragma once
 #include "cpu/executor.hpp"
+#include "core/stop_request.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -98,6 +101,9 @@ inline std::string escape(const std::string& s) {
 
 // Bytes from the client into packets.  feed() returns what a byte
 // completed: a packet (checked or not), an ack, or the interrupt byte.
+// A packet longer than qSupported's PacketSize is refused (NAK) unread.
+inline constexpr size_t MAX_PACKET = 0x4000;
+
 class Reader {
 public:
     enum Event { NONE, PACKET, BAD_PACKET, ACK, NAK, INTERRUPT };
@@ -111,6 +117,7 @@ public:
             return NONE;
         case BODY:
             if (c == '#') state_ = CS1;
+            else if (buf_.size() >= MAX_PACKET) { state_ = IDLE; buf_.clear(); return BAD_PACKET; }
             else buf_ += c;
             return NONE;
         case CS1:
@@ -206,6 +213,9 @@ public:
     // Refuses an attach (e.g. during online play) with a sentence in `why`.
     using AllowFn = bool(*)(std::string* why);
     AllowFn allow = nullptr;
+    // HLE threads switch between runs: a step waits for the thread it began
+    // on (the thread's KPCR, FS base, tells them apart).
+    bool hle_threads = false;
 
     GdbStub() = default;
     GdbStub(const GdbStub&) = delete;
@@ -218,7 +228,11 @@ public:
         listen_ = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (listen_ == BAD_SOCK) { if (err) *err = "cannot open a socket"; return false; }
         const int one = 1;
+#ifdef _WIN32   // SO_REUSEADDR there lets another socket take the port
+        ::setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&one), sizeof one);
+#else
         ::setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof one);
+#endif
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -246,21 +260,26 @@ public:
         apply_breakpoints();
     }
 
-    // Block until a debugger connects, then serve it until it resumes.
+    // Block until a debugger connects (or a stop is requested); the guest
+    // then stops at the next instruction it runs.  Nothing when one is
+    // connected already.
     void wait_for_client() {
-        while (client_ == BAD_SOCK && listen_ != BAD_SOCK) accept_client(true);
-        if (client_ != BAD_SOCK) stopped(0);
+        if (client_ != BAD_SOCK) return;
+        while (client_ == BAD_SOCK && listen_ != BAD_SOCK && !xermu::stop_requested()) accept_client(true);
+        if (client_ != BAD_SOCK) request_break(0);
     }
 
-    // Between run slices: take a new connection (the guest stops for it)
-    // or an interrupt from the connected one.
+    // Between run slices: take a new connection or an interrupt from the
+    // connected one; the guest stops at its next instruction.
     void poll() {
-        if (client_ == BAD_SOCK) { if (accept_client(false)) stopped(0); return; }
+        if (client_ == BAD_SOCK) { if (accept_client(false)) request_break(0); return; }
+        if (break_sig_ >= 0) return;   // stopping: what the client sent is for the stop
         while (readable(client_, 0)) {
             char c;
             if (::recv(client_, &c, 1, 0) <= 0) { detach(); return; }
-            if (reader_.feed(c) == gdb_rsp::Reader::INTERRUPT) { stopped(SIGINT_); return; }
+            if (reader_.feed(c) == gdb_rsp::Reader::INTERRUPT) { request_break(SIGINT_); return; }
         }
+        if (thread_wait_ && exec_) exec_->debug_break();   // is the step's thread running now?
     }
 
     // The guest ended (the run loop's caller): tell a waiting debugger.
@@ -298,7 +317,18 @@ private:
     gdb_rsp::Reader reader_;
     bool no_ack_ = false, killed_ = false;
     std::set<uint32_t> breakpoints_, installed_;
+    int break_sig_ = -1;                 // a stop asked for (0: attach, no reply)
+    bool step_pending_ = false;          // a step runs
+    bool step_over_ = false;             // a continue steps off a breakpoint first
+    bool thread_wait_ = false;           // a step waits for its thread (hle_threads)
+    uint32_t stop_thread_ = 0;           // FS base at the last stop
+    static constexpr int WAIT_MS = 100;  // blocking waits look at stop_requested() this often
 
+#if defined(MSG_NOSIGNAL)
+    static constexpr int SEND_FLAGS = MSG_NOSIGNAL;   // a client gone: an error, not SIGPIPE
+#else
+    static constexpr int SEND_FLAGS = 0;              // (SO_NOSIGPIPE on the socket instead)
+#endif
     // poll(), not select(): a process with many descriptors (Vulkan, RAM
     // views) may hand out numbers past FD_SETSIZE.
     static bool readable(sock_t s, int timeout_ms) {
@@ -313,23 +343,28 @@ private:
     }
 
     bool accept_client(bool block) {
-        if (!readable(listen_, block ? -1 : 0)) return false;
+        if (!readable(listen_, block ? WAIT_MS : 0)) return false;
         sock_t c = ::accept(listen_, nullptr, nullptr);
         if (c == BAD_SOCK) return false;
+        const int one = 1;
+#ifdef SO_NOSIGPIPE
+        ::setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char*>(&one), sizeof one);
+#endif
         std::string why;
         if (allow && !allow(&why)) {
             const std::string msg = gdb_rsp::frame("E01");
-            ::send(c, msg.data(), int(msg.size()), 0);
+            ::send(c, msg.data(), int(msg.size()), SEND_FLAGS);
             std::fprintf(stderr, "[gdb] refused: %s\n", why.c_str());
             close_sock(c);
             return false;
         }
-        const int one = 1;
         ::setsockopt(c, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&one), sizeof one);
         client_ = c;
         std::fprintf(stderr, "[gdb] debugger attached\n");
         no_ack_ = false;
         reader_ = gdb_rsp::Reader();
+        break_sig_ = -1;
+        step_pending_ = step_over_ = thread_wait_ = false;
         return true;
     }
 
@@ -337,17 +372,20 @@ private:
 
     void send_raw(const std::string& s) {
         for (size_t off = 0; off < s.size();) {
-            const int n = int(::send(client_, s.data() + off, int(s.size() - off), 0));
+            const int n = int(::send(client_, s.data() + off, int(s.size() - off), SEND_FLAGS));
             if (n <= 0) return;
             off += size_t(n);
         }
     }
     void send_packet(const std::string& payload) { if (client_ != BAD_SOCK) send_raw(gdb_rsp::frame(payload)); }
 
-    // The next packet from the client (blocking); false when it is gone.
+    // The next packet from the client (blocking); false when it is gone or
+    // a stop is requested.
     bool next_packet(std::string& out) {
         char c;
-        while (client_ != BAD_SOCK && ::recv(client_, &c, 1, 0) == 1) {
+        while (client_ != BAD_SOCK && !xermu::stop_requested()) {
+            if (!readable(client_, WAIT_MS)) continue;
+            if (::recv(client_, &c, 1, 0) != 1) break;
             switch (reader_.feed(c)) {
             case gdb_rsp::Reader::PACKET:
                 if (!no_ack_) send_raw("+");
@@ -369,7 +407,28 @@ private:
     }
     static void on_step(Executor& exec, void* user) {
         auto& s = *static_cast<GdbStub*>(user);
-        if (&exec == s.exec_) s.stopped(SIGTRAP_);
+        if (&exec == s.exec_) s.boundary();
+    }
+
+    uint32_t thread_now() const { return hle_threads ? exec_->ctx.fs_base : 0; }
+
+    // on_debug_stop: a break asked for, a step done, or a step waiting for
+    // its thread.
+    void boundary() {
+        if (break_sig_ >= 0) { const int sig = break_sig_; break_sig_ = -1; stopped(sig); return; }
+        const bool same = thread_now() == stop_thread_;
+        if (thread_wait_) {   // run the step now if its thread is back
+            if (same) { thread_wait_ = false; step_pending_ = true; exec_->debug_step(); }
+            return;
+        }
+        if (step_over_) { step_over_ = false; return; }   // off the breakpoint: run on
+        if (step_pending_ && !same) { step_pending_ = false; thread_wait_ = true; return; }
+        stopped(SIGTRAP_);
+    }
+
+    void request_break(int sig) {
+        break_sig_ = sig;
+        if (exec_) exec_->debug_break();
     }
 
     std::string stop_reply(int sig, bool swbreak) const {
@@ -382,6 +441,8 @@ private:
     // debugger until it resumes, detaches or kills.
     void stopped(int sig, bool swbreak = false) {
         if (client_ == BAD_SOCK || !exec_) return;
+        step_pending_ = step_over_ = thread_wait_ = false;
+        stop_thread_ = thread_now();
         if (sig) send_packet(stop_reply(sig, swbreak));
         const int last_sig = sig ? sig : SIGTRAP_;
         std::string p;
@@ -391,12 +452,16 @@ private:
         detach();   // the connection went away
     }
 
-    // Resume: breakpoints as the debugger left them, and the code at a
-    // breakpoint the guest stands on runs once.
+    // Resume: breakpoints as the debugger left them; the code at a
+    // breakpoint the guest stands on runs once, as a step (interrupts held,
+    // so the bypass is used at once and by this thread only).
     void resume(bool step) {
         apply_breakpoints();
-        if (exec_->is_hooked(exec_->ctx.eip)) exec_->hook_bypass_ = exec_->ctx.eip;
-        if (step) exec_->debug_step();
+        const bool on_break = exec_->is_hooked(exec_->ctx.eip);
+        if (on_break) exec_->hook_bypass_ = exec_->ctx.eip;
+        if (step || on_break) exec_->debug_step();
+        step_pending_ = step;
+        step_over_ = !step && on_break;
     }
 
     void apply_breakpoints() {
@@ -411,6 +476,8 @@ private:
         if (client_ != BAD_SOCK) std::fprintf(stderr, "[gdb] debugger detached\n");
         breakpoints_.clear();
         apply_breakpoints();
+        break_sig_ = -1;
+        step_pending_ = step_over_ = thread_wait_ = false;
         close_client();
     }
 
@@ -463,6 +530,7 @@ private:
         std::memcpy(out, &v, 4);
     }
 
+    static constexpr uint32_t MXCSR_DEFAULT_MASK = 0xFFBF;   // FXSAVE's MXCSR_MASK when it reads 0
     static uint32_t rd16(const uint8_t* p) { return uint32_t(p[0] | p[1] << 8); }
     static uint32_t rd32(const uint8_t* p) { uint32_t v; std::memcpy(&v, p, 4); return v; }
     static uint32_t fpu_reg(const uint8_t* fx, int n) {
@@ -514,7 +582,12 @@ private:
             case 5: w16(20); break;
             case 6: std::memcpy(fx + 16, &v, 4); break;
             case 7: w16(6); break;
-            default: std::memcpy(fx + 24, &v, 4); break;
+            default: {   // MXCSR: reserved bits would fault the FXRSTOR
+                const uint32_t mask = rd32(fx + 28) ? rd32(fx + 28) : MXCSR_DEFAULT_MASK;
+                if (v & ~mask) return false;
+                std::memcpy(fx + 24, &v, 4);
+                break;
+            }
             }
         }
         exec_->load_fpu_state(fx);

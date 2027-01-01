@@ -777,13 +777,18 @@ struct Executor {
     // Run the guest code at this hooked address once instead of the hook
     // (a trampoline to the original function).
     uint32_t hook_bypass_ = ~0u;
-    // A debugger (tools/gdb_stub.hpp): debug_step() runs one instruction
-    // and then calls on_debug_stop at the next trace boundary (CPU thread:
-    // from a hook or on_debug_stop, or between runs).
+    // A debugger (tools/gdb_stub.hpp): debug_step() runs one instruction,
+    // with interrupts held, and then calls on_debug_stop at the next trace
+    // boundary; debug_break() calls it at the next boundary.  A run does
+    // not end at its step limit or on an exit request while one of them is
+    // pending, and one pending when it ends otherwise (a halt, a yield) is
+    // called before it returns.  CPU thread: from a hook or on_debug_stop,
+    // or between runs.
     using DebugStopFn = void(*)(Executor& exec, void* user);
     DebugStopFn on_debug_stop = nullptr;
     void*       debug_user    = nullptr;
     void debug_step() { boundary_flags_ |= BOUNDARY_DEBUG_STEP; }
+    void debug_break() { boundary_flags_ |= BOUNDARY_DEBUG_STOP; }
     // run() returns RunExit::exit_requested when execution reaches this
     // address at a trace boundary (~0u: never).  Linked loops and the
     // indirect branch cache are off while it is set.
@@ -1408,7 +1413,8 @@ struct Executor {
     // next instruction alone, BOUNDARY_DEBUG_STOP calls on_debug_stop at the
     // boundary after it.  Invisible to the guest (no #DB, TF unchanged).
     static constexpr uint8_t BOUNDARY_STI_SHADOW = 1, BOUNDARY_TF = 2, BOUNDARY_TF_TRAP = 4,
-                             BOUNDARY_DEBUG_STEP = 8, BOUNDARY_DEBUG_STOP = 16;
+                             BOUNDARY_DEBUG_STEP = 8, BOUNDARY_DEBUG_STOP = 16,
+                             BOUNDARY_DEBUG = BOUNDARY_DEBUG_STEP | BOUNDARY_DEBUG_STOP;
     uint8_t  boundary_flags_ = 0;
     uint8_t  step_after_ = 0;   // the run loop: what a one-instruction step raises (boundary_flags_)
     // inline_if while the CPU is at CPL 0 (CPL 3 runs CLI/STI on the

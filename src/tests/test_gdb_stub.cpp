@@ -6,6 +6,11 @@
 //     a breakpoint, registers, a single step, memory, a register write,
 //     the breakpoint again, continue to the end (W00); Ctrl-C and k.
 //   - A refused attach (the online-play gate) gets E01.
+//   - Interrupts: a step holds them (the instruction runs, not the ISR);
+//     a continue from a breakpoint with one pending stops when the ISR
+//     reaches the breakpoint (the bypass is not left for it).
+//   - A step whose code fetch page-faults stops at the fault handler.
+//   - MXCSR: reserved bits refused; an oversized packet refused.
 // `test_gdb_stub --serve PORT` runs the guest loop under the stub and
 // waits for a client (tools/gdb/rsp_check.py, or gdb itself).
 #include "../tools/gdb_stub.hpp"
@@ -14,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <atomic>
 #include <thread>
 
 namespace {
@@ -55,6 +61,15 @@ void test_packets() {
     }
     check(packets == 2 && bad == 1 && acks == 1 && naks == 1 && intr == 1,
           "reader: 2 packets, 1 bad checksum, +, -, Ctrl-C");
+    Reader big;
+    int big_bad = 0, big_ok = 0;
+    const std::string huge = "$" + std::string(MAX_PACKET + 10, '0') + "#00" + frame("g");
+    for (char c : huge) {
+        const Reader::Event e = big.feed(c);
+        big_bad += e == Reader::BAD_PACKET;
+        big_ok += e == Reader::PACKET && big.packet == "g";
+    }
+    check(big_bad == 1 && big_ok == 1, "reader: a packet past PacketSize refused, the next one read");
 
     // x87 tags: TOP 7, ST0 (physical 7) 1.0 valid, ST1 (physical 0) zero, the rest empty.
     alignas(16) uint8_t fx[512] = {};
@@ -150,7 +165,7 @@ void test_session() {
     std::string err;
     check(stub.listen(0, &err), ("listen on a free port " + err).c_str());
     stub.attach(*g.exec);
-    std::string supported, xml, stop1, regs1, stop2, pc2, mem, write_ok, stop3, regs3, end, bad_reg;
+    std::string supported, xml, stop1, regs1, stop2, pc2, mem, write_ok, stop3, regs3, end, bad_reg, mxcsr_bad, mxcsr_ok;
     std::thread client([&] {
         Client c;
         if (!c.connect(stub.port())) return;
@@ -169,6 +184,8 @@ void test_session() {
         mem = c.ask("m1005,3");
         write_ok = c.ask("P3=00010000");   // EBX = 0x100
         bad_reg = c.ask("P0a=ffff0000");   // CS: read only
+        mxcsr_bad = c.ask("P28=00000100");   // MXCSR 0x10000: a reserved bit
+        mxcsr_ok = c.ask("P28=a01f0000");    // MXCSR 0x1FA0
         stop3 = c.ask("c");
         regs3 = c.ask("g");
         c.ask("z0,1006,1");
@@ -187,6 +204,7 @@ void test_session() {
     check(pc2 == "08100000", "p8: EIP one instruction on (0x1008)");
     check(mem == "4001c3", "m1005,3: the code bytes");
     check(write_ok == "OK" && bad_reg == "E01", "P: EBX written; a segment change refused");
+    check(mxcsr_bad == "E01" && mxcsr_ok == "OK", "P: MXCSR with a reserved bit refused, a valid one written");
     check(stop3 == "T05thread:1;swbreak:;" && reg32(regs3, 8) == BREAK_AT && reg32(regs3, 0) == 3 &&
           reg32(regs3, 3) == 0x100, "c: the breakpoint again, EAX 3, EBX as written (before its ADD)");
     check(end == "W00", "continue to the HLT: W00");
@@ -217,6 +235,110 @@ void test_interrupt() {
     client.join();
     check(stop == "T02thread:1;" && g.exec->ctx.eip == CODE, "Ctrl-C: T02 at the loop");
     check(stub.killed() && !stub.connected(), "k ends the session");
+}
+
+// ---------------------------------------------------------------------------
+// Interrupts.  The main loop calls F; the ISR (vector 0x20, an interrupt
+// gate) marks ECX and calls F too.  The host raises the interrupt while the
+// guest is stopped.
+constexpr uint32_t F = 0x1100, ISR = 0x1800, IDT = 0x2000, STACK = 0x80000;
+const uint8_t kMain[] = {0xE8, 0xFB, 0x00, 0x00, 0x00,   // 1000 call F
+                         0xEB, 0xF9};                    // 1005 jmp 1000
+const uint8_t kF[] = {0x43, 0xC3};                       // 1100 inc ebx; ret
+const uint8_t kIsr[] = {0xB9, 0x77, 0x00, 0x00, 0x00,    // 1800 mov ecx, 0x77
+                        0xE8, 0xF6, 0xF8, 0xFF, 0xFF,    // 1805 call F
+                        0xCF};                           // 180A iretd
+std::atomic<bool> g_irq{false};
+
+void set_gate(Executor& e, unsigned vector, uint32_t handler) {
+    uint8_t d[8] = {uint8_t(handler), uint8_t(handler >> 8), uint8_t(e.ctx.cs_sel), uint8_t(e.ctx.cs_sel >> 8),
+                    0, 0x8E, uint8_t(handler >> 16), uint8_t(handler >> 24)};
+    e.load_guest(IDT + 8 * vector, d, 8);
+}
+
+void irq_guest(Guest& g) {
+    Executor& e = *g.exec;
+    e.load_guest(CODE, kMain, sizeof kMain);
+    e.load_guest(F, kF, sizeof kF);
+    e.load_guest(ISR, kIsr, sizeof kIsr);
+    set_gate(e, 0x20, ISR);
+    set_gate(e, 14, ISR);
+    e.ctx.idtr_base = IDT;
+    e.ctx.idtr_limit = 0x7FF;
+    e.ctx.gp[GP_ESP] = STACK;
+    e.ctx.virtual_if = true;
+    e.irq_check = [](void*) { return g_irq.load(); };
+    e.irq_ack = [](void*) { g_irq = false; return uint8_t(0x20); };
+}
+
+void test_interrupts() {
+    std::printf("interrupts while debugging\n");
+    Guest g;
+    check(g.ok, "executor up");
+    if (!g.ok) return;
+    irq_guest(g);
+    GdbStub stub;
+    check(stub.listen(0), "listen");
+    stub.attach(*g.exec);
+    std::string over, step;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+        c.ask("Z0,1100,1");
+        c.ask("c");                          // at F, from the main loop
+        g_irq = true;
+        c.ask("c");                          // off the breakpoint, the interrupt pending
+        over = c.ask("g");
+        c.ask("z0,1100,1");
+        c.ask("Z0,1005,1");
+        c.ask("c");                          // the ISR returns; main at 1005
+        c.ask("z0,1005,1");
+        c.ask("Z0,1100,1");
+        c.ask("c");                          // at F from main again
+        g_irq = true;
+        c.ask("s");                          // a step with the interrupt pending
+        step = c.ask("g");
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    g.run(stub);
+    client.join();
+    check(reg32(over, 8) == F && reg32(over, 4) == STACK - 20 && reg32(over, 1) == 0x77,
+          "continue from a breakpoint: the ISR stops at it too (the bypass was this thread's)");
+    check(reg32(step, 8) == F + 1 && reg32(step, 4) == STACK - 4,
+          "step with an interrupt pending: the instruction ran, not the ISR");
+    g_irq = false;
+}
+
+// A step whose code fetch page-faults stops at the fault handler.  Paging:
+// one 4 MB page at 0 (PSE); the code jumps to 0x400000, which is not mapped.
+void test_step_fault() {
+    std::printf("a step that faults\n");
+    Guest g;
+    check(g.ok, "executor up");
+    if (!g.ok) return;
+    irq_guest(g);
+    Executor& e = *g.exec;
+    e.ctx.virtual_if = false;
+    const uint8_t jmp[] = {0xE9, 0xFB, 0xEF, 0x3F, 0x00};   // 1000 jmp 0x400000
+    e.load_guest(CODE, jmp, sizeof jmp);
+    const uint32_t pde0 = 0x83;   // present, writable, 4 MB
+    e.load_guest(0xF000, &pde0, 4);
+    e.ctx.cr3 = 0xF000;
+    e.ctx.cr4 |= 0x10;            // PSE
+    e.ctx.cr0 |= 0x80000001u;     // PG, PE
+    int stops = 0;
+    uint32_t at[2] = {};
+    struct U { int* n; uint32_t* at; } u{&stops, at};
+    e.debug_user = &u;
+    e.on_debug_stop = [](Executor& x, void* p) {
+        auto& v = *static_cast<U*>(p);
+        if (*v.n < 2) v.at[(*v.n)++] = x.ctx.eip;
+        if (*v.n < 2) x.debug_step();
+    };
+    e.debug_step();
+    e.run(CODE, 100);
+    check(stops == 2 && at[0] == 0x400000 && at[1] == ISR && e.ctx.cr2 == 0x400000,
+          "the jump, then the #PF handler's first instruction (not a run on)");
 }
 
 void test_refused() {
@@ -251,6 +373,8 @@ int main(int argc, char** argv) {
     test_session();
     test_interrupt();
     test_refused();
+    test_interrupts();
+    test_step_fault();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }

@@ -11,10 +11,13 @@ gdb -ex 'set architecture i386' -ex 'target remote :1234'
 The stub (`src/tools/gdb_stub.hpp`) is off unless `--gdb` is given. It
 refuses to start, and refuses connections, while the network is on
 (online play: `online_safe_allows`), and it cannot be combined with
-`XERMU_BREAK` / `XERMU_WATCH` (one owner of the Executor's hooks). Under a
-guest kernel it waits for a debugger at the kernel's entry; under HLE after
-the first step, which loads the first thread's context. While the guest is
-stopped, device time stops with the CPU (see
+`XERMU_BREAK` / `XERMU_WATCH` (one owner of the Executor's hooks). It waits
+for a debugger before the first step; the guest then stops at the first
+instruction it runs. The guest always stops inside the Executor's run loop
+(`Executor::debug_break` for an attach or Ctrl-C), where the context is the
+running thread's, so what the debugger writes stays (under HLE the thread's
+slot is saved after the run). While the guest is stopped, device time stops
+with the CPU (see
 [cpu-jit.md](cpu-jit.md#214-guest-time)); wall time still passes, so leave
 `--time-limit` at 0.
 
@@ -23,11 +26,11 @@ stopped, device time stops with the CPU (see
 | Packets | What |
 |---|---|
 | `qSupported`, `qXfer:features:read` | an i386 target description: general registers, EIP, EFLAGS, segment selectors, x87 (ST0-7, control registers), SSE (XMM0-7, MXCSR) |
-| `g` `G` `p` `P` | registers. The x87 and SSE state go through the FXSAVE image (`save_fpu_state` / `load_fpu_state`); the tag word is converted from the abridged form. Segment selectors are read only (a write must leave them as they are), and so is EFLAGS.TF (the guest's) |
+| `g` `G` `p` `P` | registers. The x87 and SSE state go through the FXSAVE image (`save_fpu_state` / `load_fpu_state`); the tag word is converted from the abridged form. Segment selectors are read only (a write must leave them as they are), and so is EFLAGS.TF (the guest's); an MXCSR with bits outside MXCSR_MASK is refused (FXRSTOR would fault) |
 | `m` `M` | guest virtual memory through a page walk without side effects (no TLB fill, A/D bits or CR2); RAM only, so a debugger read never reaches a device. A write into a code page drops its traces (`prepare_host_write`) |
 | `Z0` `z0` | software breakpoints as Executor hooks: a trace ends before a hooked EIP. No `INT3` is written into guest code. Changes are applied once when the guest resumes, so gdb's remove/insert round at every stop costs nothing |
-| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone, as under the guest's trap flag, and the stub gets control at the boundary after it; no #DB, the guest sees nothing) |
-| Ctrl-C | stops the guest between run slices (SIGINT) |
+| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending; under HLE a step that still crosses a thread switch (a halt or a yield) waits until its thread runs again. Resuming from a breakpoint steps off it first, so no other thread or ISR passes it meanwhile |
+| Ctrl-C | seen between run slices; the guest stops at its next instruction (SIGINT). Under HLE, when no thread runs (all wait), the stop waits for the next one that does |
 | `?` `k` `D` `H` `T` `qC` `qAttached` `qfThreadInfo` | stop reason, kill (ends the run: `end=gdb-kill`), detach (breakpoints removed, the guest runs on), one thread |
 
 Not yet: watchpoints (`Z2`-`Z4`; the Executor's write watches report a store
@@ -43,16 +46,27 @@ that is never taken while nothing is pending), where it used to test it
 and read the guest's TF. Measured with callgrind on
 `test_runner --generic bench/switch.bin` (39,000 dispatches):
 `Executor::run` runs 39,000 more instructions, one per dispatch, 0.3% of
-its own 11.6 million and 0.003% of the program's 1.21 billion. The capture
-tool tests one pointer per run slice.
+its own 11.6 million and 0.003% of the program's 1.21 billion. The other
+debugger checks sit on rare paths: the step limit, an exit request, a
+pending interrupt, a fetch page fault, the end of a run. The capture tool
+tests one pointer per run slice.
+
+Blocking waits (for a debugger, for a packet) wake every 100 ms to look at
+`stop_requested()`, so SIGTERM or Ctrl+C ends the capture cleanly while the
+guest is stopped. Sends do not raise SIGPIPE (`MSG_NOSIGNAL`,
+`SO_NOSIGPIPE`). On Windows the port is bound with `SO_EXCLUSIVEADDRUSE`.
+A packet longer than the advertised PacketSize is refused unread.
 
 ## Tests
 
 `test_gdb_stub`: the packet layer (checksums, framing, escapes, the
 reader's events, the x87 tag word), a session over TCP against a guest loop
 on the Executor (target description, breakpoint, registers, single step,
-memory, a register write, continue to the end), Ctrl-C and `k`, and a
-refused attach. `gdb_stub_client` (ctest, with Python) drives
+memory, register writes including a refused MXCSR, continue to the end),
+Ctrl-C and `k`, a refused attach, an oversized packet, a step and a
+continue from a breakpoint with an interrupt pending (the step runs the
+instruction, the ISR stops at the breakpoint too), and a step whose fetch
+page-faults (it stops at the handler). `gdb_stub_client` (ctest, with Python) drives
 `test_gdb_stub --serve` from `tools/gdb_stub_check.py`, and gdb itself when
 it is installed. `tools/gdb_stub_check.py --port N` runs the same checks
 against `xermu_capture --gdb N`: it lets the guest run for 3 s, interrupts

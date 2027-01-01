@@ -721,10 +721,11 @@ int capture_main(int argc, char** argv) {
             printf("[capture] gdb: %s\n[capture] RESULT end=gdb-failed steps=0 images=0\n", err.c_str());
             return 2;
         }
+        gdb->hle_threads = !xkernel;
         gdb->attach(*sys.exec);
         printf("[capture] gdb: listening on 127.0.0.1:%u, waiting for a debugger\n", unsigned(gdb->port()));
         fflush(stdout);
-        if (xkernel) gdb->wait_for_client();   // at the kernel's entry (HLE: after the first step)
+        gdb->wait_for_client();   // the guest stops at the first instruction it runs
     }
     if (pusher_sync.lag)
         printf("[capture] gpu model: lag, %llu device ticks%s\n", (unsigned long long)pusher_sync.lag->lag,
@@ -870,8 +871,6 @@ int capture_main(int argc, char** argv) {
         }
         ++step;
         if (tracing) { end = "trace-done"; break; }
-        // HLE: the first step loads the first thread's context.
-        if (gdb && step == 1 && !xkernel) gdb->wait_for_client();
         if (gdb && gdb->killed()) { end = "gdb-kill"; break; }
         // The kernel's SMC POWER write: shut down, the console is off.
         if (sys.hw->smbus.smc.power_request.load(std::memory_order_acquire) & chip::pic16lc_smc::POWER_SHUTDOWN) {

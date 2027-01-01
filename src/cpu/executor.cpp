@@ -1556,7 +1556,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             result = RunExit::yielded;
             break;
         }
-        if (max_steps && steps >= max_steps) {
+        if (max_steps && steps >= max_steps && !(boundary_flags_ & BOUNDARY_DEBUG)) {
             result = RunExit::step_limit;
             break;
         }
@@ -1579,7 +1579,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool has_irq = irq_check ? irq_check(irq_user) : (pending_irq != 0);
         // A plain load first: the locked exchange only when a request is
         // pending (this check runs on every dispatch).
-        if (exit_requested_.load(std::memory_order_relaxed) &&
+        if (exit_requested_.load(std::memory_order_relaxed) && !(boundary_flags_ & BOUNDARY_DEBUG) &&
             exit_requested_.exchange(false, std::memory_order_relaxed)) {
             result = RunExit::exit_requested;
             break;
@@ -1598,7 +1598,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 deliver_interrupt(1, ctx.eip);
                 prev_trace = nullptr;
             }
-            if (slow & BOUNDARY_DEBUG_STOP) {   // a debugger's step is done
+            if (slow & BOUNDARY_DEBUG_STOP) {   // a debugger's step is done, or a break
                 boundary_flags_ |= uint8_t(slow & (BOUNDARY_STI_SHADOW | BOUNDARY_TF));
                 prev_trace = nullptr;
                 ++ff_epoch_;
@@ -1609,7 +1609,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         bool step_one = shadow && has_irq && ctx.virtual_if;
         if (step_one && stats) stats->add(CpuStats::IRQ_SHADOW);
-        if (has_irq && ctx.virtual_if && !step_one) {
+        // A debugger's step holds interrupts: the instruction runs, not an ISR.
+        if (has_irq && ctx.virtual_if && !step_one && !(slow & BOUNDARY_DEBUG_STEP)) {
             uint8_t vector;
             if (irq_ack) {
                 vector = irq_ack(irq_user);
@@ -1669,6 +1670,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // (0xF0000000+) is a bad jump.
         if (halt_sentinels && hle_handler && unpaged_alias(ctx, eip) >= ram_size && eip < 0xF0000000u) {
             log_guest_state(xlog::Level::error, "bad jump outside guest RAM");
+            boundary_flags_ |= keep();
             ctx.halted = true;
             break;
         }
@@ -1684,6 +1686,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 // bit 4 (instruction fetch).
                 deliver_interrupt(14, eip, /*has_error=*/true,
                                   ctx.pf_error_code | 0x10u);
+                // A debugger's step stops at the handler, as after a fault
+                // the instruction raises itself.
+                if (slow & BOUNDARY_DEBUG_STEP) boundary_flags_ |= BOUNDARY_DEBUG_STOP;
                 prev_trace = nullptr;
                 ++steps;  // count toward budget to prevent infinite PF loops
                 continue;
@@ -1820,6 +1825,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             xlog::print(xlog::Level::debug, " %02X", phys[code_pa + i]);
                         xlog::print(xlog::Level::debug, "\n");
                     }
+                    boundary_flags_ |= keep();
                     break;
                 }
             }
@@ -2406,6 +2412,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             ctx.halted = true;
             break;
         }
+    }
+    // A debugger's stop the loop did not reach (a halt, a yield): now, while
+    // the context is still this run's.
+    if ((boundary_flags_ & BOUNDARY_DEBUG_STOP) && on_debug_stop) {
+        boundary_flags_ &= uint8_t(~BOUNDARY_DEBUG_STOP);
+        on_debug_stop(*this, debug_user);
     }
     // Diagnostic: report steps completed on exit
     {
