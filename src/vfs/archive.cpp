@@ -229,12 +229,20 @@ void raise_open_file_limit() {
     static std::once_flag once;
     std::call_once(once, [] {
 #ifdef _WIN32
-        if (_setmaxstdio(8192) == -1)
-            warn("[vfs] cannot raise the open file limit to 8192 (it stays " + std::to_string(_getmaxstdio()) + ")");
+        // (An msvcrt-based C runtime, MinGW's or zig's, takes at most 2048.)
+        int got = -1;
+        for (const int n : {8192, 4096, 2048})
+            if ((got = _setmaxstdio(n)) != -1) break;
+        if (got != 8192)
+            warn(got == -1 ? "[vfs] cannot raise the open file limit (it stays " + std::to_string(_getmaxstdio()) + ")"
+                           : "[vfs] the open file limit is " + std::to_string(got) + " (8192 refused)");
 #else
         struct rlimit rl;
         if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur >= rl.rlim_max) return;
-        rlim_t want = rl.rlim_max;
+        // At most 8192, not the hard limit (often unlimited): descriptors of
+        // 1024 and above break select() / FD_SET, which libraries still use,
+        // so the limit is raised only as far as an unpack needs.
+        rlim_t want = rl.rlim_max == RLIM_INFINITY || rl.rlim_max > rlim_t(8192) ? rlim_t(8192) : rl.rlim_max;
 #ifdef __APPLE__
         if (want > rlim_t(OPEN_MAX)) want = rlim_t(OPEN_MAX);   // (setrlimit refuses more)
 #endif

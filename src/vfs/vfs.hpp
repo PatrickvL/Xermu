@@ -172,7 +172,8 @@ std::string listed_title(const std::string& folder, Access access, bool& probes)
 // it.  `ident` receives the archive's identity at once, for
 // decode_progress on another thread.  A path listed twice in the archive
 // is its first copy (as find takes it): counted and waited for once.
-// True when the boot file is cached.
+// Each file up to the boot file stays open in `keep` (its cache file is
+// read once).  True when the boot file is cached.
 struct UnpackStatus {
     std::atomic<bool> cancel{false};
     std::mutex        m;

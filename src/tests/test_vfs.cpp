@@ -1321,15 +1321,18 @@ int main() {
             mm.add("Many Files/default.xbe", titled_xbe(0x4142000A, "Many Files"));
             check(write_archive(many, Kind::SevenZip, mm.v), "a 7z game folder of 701 files, default.xbe last");
             vfs::UnpackStatus um;
-            check(vfs::unpack(str(many) + "!/Many Files", um, ce) && um.keep.size() == 701, "unpack: all 701 decoded and held");
+            const uint64_t at_unpack = vfs::detail::read_handle_opens();
+            check(vfs::unpack(str(many) + "!/Many Files", um, ce) && um.keep.size() == 701 &&
+                      vfs::detail::read_handle_opens() - at_unpack == 701,
+                  "unpack: all 701 decoded, held and open (up to the boot file, last)");
             bool same = true;
             for (int i = 0; i < 700 && same; i += 7) {
                 std::vector<uint8_t> g(100 + i);
                 same = um.keep[size_t(i)]->read_exact(0, g.data(), g.size()) && g == data(100 + i, uint8_t(i));
             }
             check(same, "  and read back right");
-            // Read in rotation, twice over: each member opens for reading
-            // once, on its first read, and stays open while held.
+            // Read in rotation, twice over: opened by the unpack, kept open
+            // while held, none reopened.
             const uint64_t before = vfs::detail::read_handle_opens();
             bool rot = true;
             for (int pass = 0; pass < 2 && rot; ++pass)
@@ -1338,9 +1341,8 @@ int main() {
                     rot = um.keep[size_t(i)]->read_exact(size_t(i % 50), &b0, 1) && b0 == data(100 + i, uint8_t(i))[size_t(i % 50)];
                 }
             const uint64_t opened = vfs::detail::read_handle_opens() - before;
-            const std::string msg = "  700 members read in rotation, twice: each opened once (" + std::to_string(opened) +
-                                    " opens, 100 open already)";
-            check(rot && opened == 600, msg.c_str());
+            const std::string msg = "  700 members read in rotation, twice: no open (" + std::to_string(opened) + ")";
+            check(rot && opened == 0, msg.c_str());
         }
         {
             // A later copy of a path is not checked (only the first is used).
