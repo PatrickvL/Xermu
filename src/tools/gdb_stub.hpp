@@ -10,7 +10,8 @@
 //     hooked EIP).  Changes apply when the guest resumes, once.
 //   - c, s (Executor::debug_step: one instruction, interrupts held, no
 //     #DB), ?, k, D, and Ctrl-C (seen between run slices, poll).  One
-//     thread to gdb; with hle_threads a step stays on the thread it began.
+//     thread to gdb; with thread_id a step, or a continue off a
+//     breakpoint, waits for the run of the thread it began on.
 //
 // The guest always stops inside the Executor's run loop (a hook, or
 // on_debug_stop after a step or Executor::debug_break), where the context
@@ -106,7 +107,7 @@ inline constexpr size_t MAX_PACKET = 0x4000;
 
 class Reader {
 public:
-    enum Event { NONE, PACKET, BAD_PACKET, ACK, NAK, INTERRUPT };
+    enum Event { NONE, PACKET, BAD_PACKET, TOO_LONG, ACK, NAK, INTERRUPT };
     Event feed(char c) {
         switch (state_) {
         case IDLE:
@@ -117,7 +118,7 @@ public:
             return NONE;
         case BODY:
             if (c == '#') state_ = CS1;
-            else if (buf_.size() >= MAX_PACKET) { state_ = IDLE; buf_.clear(); return BAD_PACKET; }
+            else if (buf_.size() >= MAX_PACKET) { state_ = IDLE; buf_.clear(); return TOO_LONG; }
             else buf_ += c;
             return NONE;
         case CS1:
@@ -213,9 +214,15 @@ public:
     // Refuses an attach (e.g. during online play) with a sentence in `why`.
     using AllowFn = bool(*)(std::string* why);
     AllowFn allow = nullptr;
-    // HLE threads switch between runs: a step waits for the thread it began
-    // on (the thread's KPCR, FS base, tells them apart).
-    bool hle_threads = false;
+    // The thread a run belongs to, when threads switch between runs (HLE):
+    // non-zero for a thread's own run, 0 for a run that is no thread's (an
+    // ISR or a DPC, which run on the current thread's stack and FS).  A
+    // step, or a continue off a breakpoint, resumed at a stop waits for a
+    // run of the thread it stopped in (any run if it stopped in an ISR).
+    // Null: one CPU context, no waiting.
+    using ThreadFn = uint32_t(*)(void* user);
+    ThreadFn thread_id = nullptr;
+    void* thread_user = nullptr;
 
     GdbStub() = default;
     GdbStub(const GdbStub&) = delete;
@@ -279,7 +286,6 @@ public:
             if (::recv(client_, &c, 1, 0) <= 0) { detach(); return; }
             if (reader_.feed(c) == gdb_rsp::Reader::INTERRUPT) { request_break(SIGINT_); return; }
         }
-        if (thread_wait_ && exec_) exec_->debug_break();   // is the step's thread running now?
     }
 
     // The guest ended (the run loop's caller): tell a waiting debugger.
@@ -288,7 +294,7 @@ public:
         char r[8];
         std::snprintf(r, sizeof r, "W%02x", code & 0xFF);
         send_packet(r);
-        close_client();
+        close_after_client();
     }
 
     bool connected() const { return client_ != BAD_SOCK; }
@@ -318,10 +324,11 @@ private:
     bool no_ack_ = false, killed_ = false;
     std::set<uint32_t> breakpoints_, installed_;
     int break_sig_ = -1;                 // a stop asked for (0: attach, no reply)
-    bool step_pending_ = false;          // a step runs
-    bool step_over_ = false;             // a continue steps off a breakpoint first
-    bool thread_wait_ = false;           // a step waits for its thread (hle_threads)
-    uint32_t stop_thread_ = 0;           // FS base at the last stop
+    // A step, or a continue off a breakpoint (OVER: a step, then run on):
+    // pending_ until its thread runs, then armed_ while the instruction runs.
+    enum Resume { NONE, STEP, OVER };
+    Resume pending_ = NONE, armed_ = NONE;
+    uint32_t stop_thread_ = 0;           // thread_id at the last stop
     static constexpr int WAIT_MS = 100;  // blocking waits look at stop_requested() this often
 
 #if defined(MSG_NOSIGNAL)
@@ -364,11 +371,22 @@ private:
         no_ack_ = false;
         reader_ = gdb_rsp::Reader();
         break_sig_ = -1;
-        step_pending_ = step_over_ = thread_wait_ = false;
+        pending_ = armed_ = NONE;
         return true;
     }
 
     void close_client() { close_sock(client_); }
+    // After a final reply (D, k, W): the client closes first (briefly waited
+    // for), so the TIME_WAIT is its, and the port can be bound again at once
+    // (Windows refuses an exclusive port while one of its connections waits).
+    void close_after_client() {
+        for (int i = 0; i < 10 && client_ != BAD_SOCK; ++i) {
+            if (!readable(client_, 50)) continue;
+            char c;
+            if (::recv(client_, &c, 1, 0) <= 0) break;
+        }
+        close_client();
+    }
 
     void send_raw(const std::string& s) {
         for (size_t off = 0; off < s.size();) {
@@ -394,6 +412,10 @@ private:
             case gdb_rsp::Reader::BAD_PACKET:
                 send_raw("-");
                 break;
+            case gdb_rsp::Reader::TOO_LONG:   // a resend would not help: an error reply
+                if (!no_ack_) send_raw("+");
+                send_packet("E01");
+                break;
             default:
                 break;   // acks; an interrupt while stopped changes nothing
             }
@@ -410,20 +432,29 @@ private:
         if (&exec == s.exec_) s.boundary();
     }
 
-    uint32_t thread_now() const { return hle_threads ? exec_->ctx.fs_base : 0; }
+    uint32_t thread_now() const { return thread_id ? thread_id(thread_user) : 0; }
+    bool stopped_thread_runs() const { return !thread_id || !stop_thread_ || thread_now() == stop_thread_; }
 
-    // on_debug_stop: a break asked for, a step done, or a step waiting for
-    // its thread.
+    // on_debug_stop: a break asked for, a resume waiting for its thread, or
+    // the instruction of an armed one done.
     void boundary() {
         if (break_sig_ >= 0) { const int sig = break_sig_; break_sig_ = -1; stopped(sig); return; }
-        const bool same = thread_now() == stop_thread_;
-        if (thread_wait_) {   // run the step now if its thread is back
-            if (same) { thread_wait_ = false; step_pending_ = true; exec_->debug_step(); }
-            return;
+        if (armed_ != NONE) {
+            const Resume done = armed_;
+            armed_ = NONE;
+            if (!stopped_thread_runs()) { pending_ = done; exec_->debug_break_next_run = true; return; }
+            if (done == STEP) stopped(SIGTRAP_);
+            return;   // OVER: off the breakpoint, run on
         }
-        if (step_over_) { step_over_ = false; return; }   // off the breakpoint: run on
-        if (step_pending_ && !same) { step_pending_ = false; thread_wait_ = true; return; }
-        stopped(SIGTRAP_);
+        if (pending_ == NONE) { stopped(SIGTRAP_); return; }
+        if (!stopped_thread_runs()) { exec_->debug_break_next_run = true; return; }   // not its run
+        const uint32_t eip = exec_->ctx.eip;
+        const bool on_break = exec_->is_hooked(eip);
+        if (pending_ == OVER && !on_break) { pending_ = NONE; return; }   // moved off it: run on
+        if (on_break) exec_->hook_bypass_ = eip;   // used at once: interrupts are held
+        armed_ = pending_;
+        pending_ = NONE;
+        exec_->debug_step();
     }
 
     void request_break(int sig) {
@@ -441,7 +472,7 @@ private:
     // debugger until it resumes, detaches or kills.
     void stopped(int sig, bool swbreak = false) {
         if (client_ == BAD_SOCK || !exec_) return;
-        step_pending_ = step_over_ = thread_wait_ = false;
+        forget_resume();
         stop_thread_ = thread_now();
         if (sig) send_packet(stop_reply(sig, swbreak));
         const int last_sig = sig ? sig : SIGTRAP_;
@@ -452,16 +483,22 @@ private:
         detach();   // the connection went away
     }
 
-    // Resume: breakpoints as the debugger left them; the code at a
-    // breakpoint the guest stands on runs once, as a step (interrupts held,
-    // so the bypass is used at once and by this thread only).
+    // Resume: breakpoints as the debugger left them.  A step, or the code
+    // at a breakpoint the guest stands on, runs at the next boundary of the
+    // stopped thread's run (boundary()), as a step with interrupts held, so
+    // the breakpoint's bypass is that thread's alone.
     void resume(bool step) {
         apply_breakpoints();
-        const bool on_break = exec_->is_hooked(exec_->ctx.eip);
-        if (on_break) exec_->hook_bypass_ = exec_->ctx.eip;
-        if (step || on_break) exec_->debug_step();
-        step_pending_ = step;
-        step_over_ = !step && on_break;
+        if (!step && !exec_->is_hooked(exec_->ctx.eip)) return;
+        pending_ = step ? STEP : OVER;
+        exec_->debug_break();
+    }
+
+    // A stop (a breakpoint hit, Ctrl-C) or a detach ends what a resume left.
+    void forget_resume() {
+        pending_ = armed_ = NONE;
+        exec_->hook_bypass_ = ~0u;
+        exec_->debug_break_next_run = false;
     }
 
     void apply_breakpoints() {
@@ -477,8 +514,8 @@ private:
         breakpoints_.clear();
         apply_breakpoints();
         break_sig_ = -1;
-        step_pending_ = step_over_ = thread_wait_ = false;
-        close_client();
+        if (exec_) forget_resume();
+        close_after_client();
     }
 
     // Guest memory by VA without side effects (no TLB fill, A/D bits, CR2);

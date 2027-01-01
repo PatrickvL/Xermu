@@ -10,7 +10,12 @@
 //     a continue from a breakpoint with one pending stops when the ISR
 //     reaches the breakpoint (the bypass is not left for it).
 //   - A step whose code fetch page-faults stops at the fault handler.
-//   - MXCSR: reserved bits refused; an oversized packet refused.
+//   - MXCSR: reserved bits refused; an oversized packet gets E01.
+//   - A step that reaches a bad jump stops there (the run ends).
+//   - Two threads switched between runs, with an ISR run on the current
+//     thread before each: a step or a continue off a breakpoint resumed at
+//     the end of a run waits for the stopped thread's own run; another
+//     thread reaching the breakpoint meanwhile stops there.
 // `test_gdb_stub --serve PORT` runs the guest loop under the stub and
 // waits for a client (tools/gdb/rsp_check.py, or gdb itself).
 #include "../tools/gdb_stub.hpp"
@@ -66,7 +71,7 @@ void test_packets() {
     const std::string huge = "$" + std::string(MAX_PACKET + 10, '0') + "#00" + frame("g");
     for (char c : huge) {
         const Reader::Event e = big.feed(c);
-        big_bad += e == Reader::BAD_PACKET;
+        big_bad += e == Reader::TOO_LONG;
         big_ok += e == Reader::PACKET && big.packet == "g";
     }
     check(big_bad == 1 && big_ok == 1, "reader: a packet past PacketSize refused, the next one read");
@@ -165,7 +170,7 @@ void test_session() {
     std::string err;
     check(stub.listen(0, &err), ("listen on a free port " + err).c_str());
     stub.attach(*g.exec);
-    std::string supported, xml, stop1, regs1, stop2, pc2, mem, write_ok, stop3, regs3, end, bad_reg, mxcsr_bad, mxcsr_ok;
+    std::string too_long, supported, xml, stop1, regs1, stop2, pc2, mem, write_ok, stop3, regs3, end, bad_reg, mxcsr_bad, mxcsr_ok;
     std::thread client([&] {
         Client c;
         if (!c.connect(stub.port())) return;
@@ -176,6 +181,7 @@ void test_session() {
             xml += part.substr(1);
             if (part[0] == 'l') break;
         }
+        too_long = c.ask(std::string(gdb_rsp::MAX_PACKET + 16, 'm'));
         c.ask("Z0,1006,1");
         stop1 = c.ask("c");
         regs1 = c.ask("g");
@@ -197,6 +203,7 @@ void test_session() {
           "qSupported: target description, swbreak");
     check(xml.find("org.gnu.gdb.i386.core") != std::string::npos && xml.find("</target>") != std::string::npos,
           "target.xml read whole in parts (i386 core + sse)");
+    check(too_long == "E01", "a packet past PacketSize: E01");
     check(stop1 == "T05thread:1;swbreak:;", "breakpoint: T05 swbreak");
     check(regs1.size() == 308 * 2 && reg32(regs1, 8) == BREAK_AT && reg32(regs1, 0) == 2,
           "g: 308 bytes, EIP at the breakpoint, EAX 2");
@@ -341,6 +348,125 @@ void test_step_fault() {
           "the jump, then the #PF handler's first instruction (not a run on)");
 }
 
+// A step that reaches a bad jump (HLE: EIP outside RAM) stops there.
+void test_step_bad_jump() {
+    std::printf("a step to a bad jump\n");
+    Guest g;
+    check(g.ok, "executor up");
+    if (!g.ok) return;
+    Executor& e = *g.exec;
+    const uint8_t jmp[] = {0xE9, 0xFB, 0xEF, 0xFF, 0x0F};   // 1000 jmp 0x10000000
+    e.load_guest(CODE, jmp, sizeof jmp);
+    e.halt_sentinels = true;
+    e.hle_handler = [](Executor&, uint32_t, void*) { return false; };
+    int stops = 0;
+    uint32_t at[2] = {};
+    struct U { int* n; uint32_t* at; } u{&stops, at};
+    e.debug_user = &u;
+    e.on_debug_stop = [](Executor& x, void* p) {
+        auto& v = *static_cast<U*>(p);
+        if (*v.n < 2) v.at[(*v.n)++] = x.ctx.eip;
+        if (*v.n < 2) x.debug_step();
+    };
+    e.debug_step();
+    e.run(CODE, 100);
+    check(stops == 2 && at[0] == 0x10000000u && at[1] == 0x10000000u && e.ctx.halted,
+          "the jump, then a stop at the bad address as the run ends");
+}
+
+// ---------------------------------------------------------------------------
+// Two threads, switched between runs as HLE does, each run preceded by an
+// ISR run on the current thread (thread_id 0).  Thread T (EDI 7) loops
+// calling S from 1000, thread U (EDI 8) from 1100; S is HLT; RET, and the
+// HLT ends each run.  The ISR is HLT.
+namespace threads {
+constexpr uint32_t T_CODE = 0x1000, U_CODE = 0x1100, S = 0x1200, S_RET = 0x1201, ISR_CODE = 0x1800;
+const uint8_t kT[] = {0xE8, 0xFB, 0x01, 0x00, 0x00, 0xEB, 0xF9};   // call S; jmp 1000
+const uint8_t kU[] = {0xE8, 0xFB, 0x00, 0x00, 0x00, 0xEB, 0xF9};   // call S; jmp 1100
+const uint8_t kS[] = {0xF4, 0xC3};                                 // hlt; ret
+const uint8_t kIsr2[] = {0xF4};                                    // hlt
+bool g_in_isr = false;
+
+struct Slot { uint32_t gp[8], eip, fs; };
+
+void run(Guest& g, GdbStub& stub) {
+    Executor& e = *g.exec;
+    Slot slots[2] = {{{0, 0, 0, 0, 0x80000, 0, 0, 7}, T_CODE, 0x5000},
+                     {{0, 0, 0, 0, 0x70000, 0, 0, 8}, U_CODE, 0x6000}};
+    stub.wait_for_client();
+    for (int slice = 0; slice < 400 && !stub.killed(); ++slice) {
+        Slot& t = slots[slice & 1];
+        std::memcpy(e.ctx.gp, t.gp, sizeof t.gp);
+        e.ctx.fs_base = t.fs;
+        stub.poll();
+        g_in_isr = true;   // the ISR, on this thread's stack
+        e.ctx.halted = false;
+        e.run(ISR_CODE, 50);
+        g_in_isr = false;
+        e.ctx.halted = false;
+        e.run(t.eip, 200);
+        std::memcpy(t.gp, e.ctx.gp, sizeof t.gp);
+        t.eip = e.ctx.eip;
+    }
+}
+}  // namespace threads
+
+void test_threads() {
+    std::printf("threads switched between runs\n");
+    using namespace threads;
+    Guest g;
+    check(g.ok, "executor up");
+    if (!g.ok) return;
+    Executor& e = *g.exec;
+    e.load_guest(T_CODE, kT, sizeof kT);
+    e.load_guest(U_CODE, kU, sizeof kU);
+    e.load_guest(S, kS, sizeof kS);
+    e.load_guest(ISR_CODE, kIsr2, sizeof kIsr2);
+    e.ctx.virtual_if = false;
+    GdbStub stub;
+    check(stub.listen(0), "listen");
+    stub.thread_id = [](void* u) { return g_in_isr ? 0u : static_cast<Executor*>(u)->ctx.fs_base; };
+    stub.thread_user = &e;
+    stub.attach(e);
+    std::string a, b, c2, d, f, h;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+        c.ask("Z0,1200,1");
+        c.ask("c");
+        a = c.ask("g");                  // at S's HLT, in some thread X
+        c.ask("Z0,1201,1");
+        c.ask("s");                      // the HLT ends the run: a stop at its end
+        b = c.ask("g");                  // X at S's RET (a breakpoint)
+        c.ask("z0,1200,1");
+        c.ask("c");                      // off the breakpoint, in X's run only
+        c2 = c.ask("g");                 // the other thread reaches S's RET first
+        c.ask("z0,1201,1");
+        c.ask("Z0,1200,1");
+        c.ask("c");
+        d = c.ask("g");                  // at S's HLT again
+        c.ask("s");                      // a stop at the run's end, at S's RET
+        f = c.ask("g");
+        c.ask("z0,1200,1");
+        c.ask("s");                      // the RET, in that thread's own run (not an ISR's)
+        h = c.ask("g");
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    run(g, stub);
+    client.join();
+    auto ret_of = [](uint32_t edi) { return edi == 7 ? T_CODE + 5 : U_CODE + 5; };
+    const uint32_t x = reg32(a, 7);
+    check(reg32(a, 8) == S && (x == 7 || x == 8), "a breakpoint hit in a thread");
+    check(reg32(b, 8) == S_RET && reg32(b, 7) == x, "a step that ends the run stops at its end, same thread");
+    check(reg32(c2, 8) == S_RET && reg32(c2, 7) == 15 - x,
+          "continue off it: the other thread stops at the breakpoint (the bypass was the first's)");
+    const uint32_t y = reg32(d, 7);
+    check(reg32(f, 8) == S_RET && reg32(f, 7) == y, "a step at a run's end, same thread");
+    check(reg32(h, 8) == ret_of(y) && reg32(h, 7) == y,
+          "the next step runs in that thread's own run: its RET, not the ISR's HLT");
+    check(e.hook_bypass_ == ~0u, "no bypass left after the session");
+}
+
 void test_refused() {
     std::printf("refused attach\n");
     GdbStub stub;
@@ -375,6 +501,8 @@ int main(int argc, char** argv) {
     test_refused();
     test_interrupts();
     test_step_fault();
+    test_step_bad_jump();
+    test_threads();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }

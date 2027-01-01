@@ -1286,6 +1286,13 @@ struct CpuThreadScope {
     }
 };
 
+// What a boundary keeps when the run ends there: a debugger's step stops
+// (its instruction cannot run; the stop is called before run() returns).
+static uint8_t keep_at_end(uint8_t keep, uint8_t slow) {
+    return uint8_t((keep & ~Executor::BOUNDARY_DEBUG_STEP) |
+                   (slow & Executor::BOUNDARY_DEBUG_STEP ? Executor::BOUNDARY_DEBUG_STOP : 0));
+}
+
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     CpuThreadScope cpu_thread(*this);
     FpuScope fpu(*this);
@@ -1551,6 +1558,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         loop_skip_learn(steps);
     };
+    if (debug_break_next_run) {
+        debug_break_next_run = false;
+        debug_break();
+    }
     while (!ctx.halted) {
         if (yield_pending) {
             result = RunExit::yielded;
@@ -1643,6 +1654,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                            (slow & BOUNDARY_DEBUG_STEP));
         };
 
+
         uint32_t eip = ctx.eip;
         if (stats) cpu_stats_tick();
 
@@ -1670,7 +1682,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // (0xF0000000+) is a bad jump.
         if (halt_sentinels && hle_handler && unpaged_alias(ctx, eip) >= ram_size && eip < 0xF0000000u) {
             log_guest_state(xlog::Level::error, "bad jump outside guest RAM");
-            boundary_flags_ |= keep();
+            boundary_flags_ |= keep_at_end(keep(), slow);
             ctx.halted = true;
             break;
         }
@@ -1825,7 +1837,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             xlog::print(xlog::Level::debug, " %02X", phys[code_pa + i]);
                         xlog::print(xlog::Level::debug, "\n");
                     }
-                    boundary_flags_ |= keep();
+                    boundary_flags_ |= keep_at_end(keep(), slow);
                     break;
                 }
             }

@@ -789,6 +789,9 @@ struct Executor {
     void*       debug_user    = nullptr;
     void debug_step() { boundary_flags_ |= BOUNDARY_DEBUG_STEP; }
     void debug_break() { boundary_flags_ |= BOUNDARY_DEBUG_STOP; }
+    // debug_break() at the first boundary of the next run (a debugger
+    // waiting for a thread's run: HLE switches threads between runs).
+    bool debug_break_next_run = false;
     // run() returns RunExit::exit_requested when execution reaches this
     // address at a trace boundary (~0u: never).  Linked loops and the
     // indirect branch cache are off while it is set.

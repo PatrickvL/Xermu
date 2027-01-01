@@ -673,6 +673,11 @@ bool run_step(XboxSystem& sys, uint32_t max_steps) {
     auto run_to_end = [&](uint32_t routine, const char* what) {
         constexpr int MAX_ROUNDS = 4096;
         uint32_t eip = routine;
+        struct InCallback {
+            bool& flag;
+            explicit InCallback(bool& f) : flag(f) { flag = true; }
+            ~InCallback() { flag = false; }
+        } in_callback(sys.in_callback);
         for (int round = 0; round < MAX_ROUNDS; ++round) {
             const RunExit why = sys.exec->run(eip, max_steps);
             if (why == RunExit::halted || sys.exec->ctx.halted) return;

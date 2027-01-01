@@ -721,7 +721,13 @@ int capture_main(int argc, char** argv) {
             printf("[capture] gdb: %s\n[capture] RESULT end=gdb-failed steps=0 images=0\n", err.c_str());
             return 2;
         }
-        gdb->hle_threads = !xkernel;
+        if (!xkernel) {   // HLE threads: a thread's own run is its FS base (its KPCR)
+            gdb->thread_user = &sys;
+            gdb->thread_id = [](void* u) {
+                const auto& s = *static_cast<systems::xbox::XboxSystem*>(u);
+                return s.in_callback ? 0u : s.exec->ctx.fs_base;
+            };
+        }
         gdb->attach(*sys.exec);
         printf("[capture] gdb: listening on 127.0.0.1:%u, waiting for a debugger\n", unsigned(gdb->port()));
         fflush(stdout);

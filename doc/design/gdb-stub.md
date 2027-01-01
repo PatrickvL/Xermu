@@ -29,7 +29,7 @@ with the CPU (see
 | `g` `G` `p` `P` | registers. The x87 and SSE state go through the FXSAVE image (`save_fpu_state` / `load_fpu_state`); the tag word is converted from the abridged form. Segment selectors are read only (a write must leave them as they are), and so is EFLAGS.TF (the guest's); an MXCSR with bits outside MXCSR_MASK is refused (FXRSTOR would fault) |
 | `m` `M` | guest virtual memory through a page walk without side effects (no TLB fill, A/D bits or CR2); RAM only, so a debugger read never reaches a device. A write into a code page drops its traces (`prepare_host_write`) |
 | `Z0` `z0` | software breakpoints as Executor hooks: a trace ends before a hooked EIP. No `INT3` is written into guest code. Changes are applied once when the guest resumes, so gdb's remove/insert round at every stop costs nothing |
-| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending; under HLE a step that still crosses a thread switch (a halt or a yield) waits until its thread runs again. Resuming from a breakpoint steps off it first, so no other thread or ISR passes it meanwhile |
+| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step or a continue off a breakpoint waits for a run of the thread it stopped in, its own run, not an ISR's or a DPC's on its stack (`Executor::debug_break_next_run`); the breakpoint's bypass is armed only then, so no other thread or ISR passes it meanwhile |
 | Ctrl-C | seen between run slices; the guest stops at its next instruction (SIGINT). Under HLE, when no thread runs (all wait), the stop waits for the next one that does |
 | `?` `k` `D` `H` `T` `qC` `qAttached` `qfThreadInfo` | stop reason, kill (ends the run: `end=gdb-kill`), detach (breakpoints removed, the guest runs on), one thread |
 
@@ -55,7 +55,11 @@ Blocking waits (for a debugger, for a packet) wake every 100 ms to look at
 `stop_requested()`, so SIGTERM or Ctrl+C ends the capture cleanly while the
 guest is stopped. Sends do not raise SIGPIPE (`MSG_NOSIGNAL`,
 `SO_NOSIGPIPE`). On Windows the port is bound with `SO_EXCLUSIVEADDRUSE`.
-A packet longer than the advertised PacketSize is refused unread.
+A packet longer than the advertised PacketSize gets E01 (a NAK would
+only make gdb send it again, or, without acks, wait). After its last reply
+(`D`, `k`, the end) the stub lets the client close first, waiting up to
+0.5 s, so the TIME_WAIT is the client's and the port can be bound again at
+once.
 
 ## Tests
 
@@ -65,8 +69,11 @@ on the Executor (target description, breakpoint, registers, single step,
 memory, register writes including a refused MXCSR, continue to the end),
 Ctrl-C and `k`, a refused attach, an oversized packet, a step and a
 continue from a breakpoint with an interrupt pending (the step runs the
-instruction, the ISR stops at the breakpoint too), and a step whose fetch
-page-faults (it stops at the handler). `gdb_stub_client` (ctest, with Python) drives
+instruction, the ISR stops at the breakpoint too), a step whose fetch
+page-faults (it stops at the handler), a step to a bad jump, and two
+threads switched between runs with an ISR run before each (a resume at the
+end of a run waits for the thread's own run; the other thread stops at the
+breakpoint meanwhile). `gdb_stub_client` (ctest, with Python) drives
 `test_gdb_stub --serve` from `tools/gdb_stub_check.py`, and gdb itself when
 it is installed. `tools/gdb_stub_check.py --port N` runs the same checks
 against `xermu_capture --gdb N`: it lets the guest run for 3 s, interrupts
