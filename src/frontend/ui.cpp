@@ -268,10 +268,14 @@ const char* setting_note_text(const UiState& ui, const char* id, ImVec4& col) {
         return "locked during network play";
     }
     const Settings& now = ui.effective ? *ui.effective : *ui.settings;
-    if (ui.started_with && setting_pending_restart(*info, *ui.started_with, now)) {
+    const Settings& next = ui.restart_with ? *ui.restart_with : now;
+    if (ui.started_with && setting_pending_restart(*info, *ui.started_with, next)) {
         col = kWarn;
         return "changed: applies after restart";
     }
+    // A relaunched title's own value: Restart starts the session's title.
+    if (ui.started_with && setting_pending_restart(*info, next, now))
+        return "applies when this game is started directly";
     return info->cls == SettingClass::XermuRestart ? "applies when Xermu starts" : nullptr;
 }
 
@@ -3010,7 +3014,8 @@ void draw_settings(UiState& ui) {
     // (which asks first).
     if (ui.running && ui.started_with) {
         const std::vector<std::string> pending =
-            pending_restart_settings(*ui.started_with, ui.effective ? *ui.effective : *ui.settings);
+            pending_restart_settings(*ui.started_with, ui.restart_with ? *ui.restart_with
+                                                       : ui.effective  ? *ui.effective : *ui.settings);
         if (!pending.empty()) {
             std::string list;
             for (const std::string& p : pending) list += (list.empty() ? "" : ", ") + p;

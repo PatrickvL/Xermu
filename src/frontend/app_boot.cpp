@@ -47,7 +47,10 @@ void App::stop_title(bool relaunch) {
     SDL_SetWindowTitle(window, "Xermu " XERMU_VERSION);
     // The title's own settings go with it, once its machine is gone (no
     // AV pack swap or notice for a machine that is stopping).
-    if (!relaunch) profile_end();
+    if (!relaunch) {
+        session_stashed = false;
+        profile_end();
+    }
 }
 
 void App::apply_system_settings(systems::xbox::BootConfig& cfg) const {
@@ -113,9 +116,10 @@ void App::start_emu() {
         void* const ram_section = nullptr;
 #endif
         if (state != AppState::Starting) {
-            // The push buffer parser setting applies per title.
+            // The push buffer parser setting applies per machine: the one it
+            // was built with (a relaunch's title has its own at its start).
             if (!nv2a_renderer.pusher_mode_env)
-                systems::xbox::Nv2aVkRenderer::pusher_mode_from_name(settings.pusher.c_str(), nv2a_renderer.pusher_mode);
+                systems::xbox::Nv2aVkRenderer::pusher_mode_from_name(started_with.pusher.c_str(), nv2a_renderer.pusher_mode);
             gpu_attached = nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section);
             if (gpu_attached) nv2a_renderer.set_ram_watch(systems::xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
             if (gpu_attached && !nv2a_renderer.pipelines_ready()) {
@@ -208,6 +212,11 @@ bool App::boot(const Launch& l, bool relaunch) {
         uint32_t tid = 0;
         std::string name;
         title_known = launch_title_id(cfg, tid, name);
+        if (!title_known && l.title_id) {   // a restart: the ID its XBE had when it loaded
+            tid = l.title_id;
+            name = l.title;
+            title_known = true;
+        }
         if (title_known) profile_begin(tid, name);
         apply_system_settings(cfg);
         blocked_relaunches = 0;
@@ -271,11 +280,22 @@ bool App::boot(const Launch& l, bool relaunch) {
     // take over for what applies at once (presentation, volume, bindings);
     // the machine keeps its hardware, and its other values show as
     // pending a restart.  An XBE without a title ID has none.
+    // Restart then starts the session's title, as a power cycle does: a
+    // relaunched title's own console values wait for a start of it (the
+    // session's layers are kept for what Restart builds), while a start's
+    // wait for Restart, which reuses the ID loaded here.
     if ((relaunch || !title_known) && sys.xbe_info.valid &&
         (relaunch || sys.xbe_info.title_id) && sys.xbe_info.title_id != profiles.title_id) {
-        profile_relaunch = true;   // (no AV pack swap: the cable stays)
+        if (relaunch && !session_stashed) {
+            session_profile = profiles;
+            session_stashed = true;
+        }
         profile_begin(sys.xbe_info.title_id, sys.xbe_info.title);
-        profile_relaunch = false;
+        if (session_stashed && profiles.title_id == session_profile.title_id) session_stashed = false;   // back
+    }
+    if (!relaunch && sys.xbe_info.valid) {
+        last.title_id = sys.xbe_info.title_id;
+        last.title = sys.xbe_info.title;
     }
     // A modified XBE (patched code) goes online only with a warning:
     // other players run the original (online_session.hpp).
@@ -390,15 +410,15 @@ void App::start_recording(const systems::xbox::BootConfig& cfg) {
     h += "# title: " + title + " (" + launched + ")\n";
     h += std::string("# xermu: ") + XERMU_VERSION + ", recorded " + date + "\n";
     const std::string ram = std::to_string(sys.hw ? sys.hw->ram_size >> 20 : 64);
-    const std::string av = settings.av_pack == "rf" ? "rfu" : settings.av_pack;
-    const std::string& board = settings.board;   // (auto resolves the same again)
+    const std::string av = started_with.av_pack == "rf" ? "rfu" : started_with.av_pack;
+    const std::string& board = started_with.board;   // (auto resolves the same again)
     h += std::string("# settings: device threads off, GPU model ") + (gpu_model ? gpu_model : "sync") +
          ", pusher " + pusher + ", IDE timing " + ide + ", RAM " + ram + " MB, AV pack " + av +
-         ", video standard " + settings.video_standard + ", boot time " + (boot_time ? boot_time : "host") + "\n";
+         ", video standard " + started_with.video_standard + ", boot time " + (boot_time ? boot_time : "host") + "\n";
     h += std::string("# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=") + (boot_time ? boot_time : "") +
          (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher +
          " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --board " + board + " --av-pack " + av +
-         " --video-standard " + settings.video_standard + video_modes_args(settings) + " --input-script <this file> '" +
+         " --video-standard " + started_with.video_standard + video_modes_args(started_with) + " --input-script <this file> '" +
          launched + "'\n";
     if (!recorder.open(path, h)) {
         ui.notify("Cannot record input to " + path);

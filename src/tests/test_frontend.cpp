@@ -1610,6 +1610,41 @@ static void test_profiles(const std::filesystem::path& dir) {
         session.end();
         CHECK(!profile_online(false, false));
     }
+    {   // A relaunch into a title with its own AV pack (app_boot.cpp): the
+        // console keeps its cable; Restart builds from the session's title.
+        Settings g;
+        g.av_pack = "hdtv";
+        ProfileStack session;   // the title the user started: no values of its own
+        session.global = setting_keys(g);
+        session.title_id = 1;
+        const Settings machine = settings_from_keys(session.compose(false));   // started_with
+        ProfileStack b = session;   // relaunched into title 2
+        b.title_id = 2;
+        b.user = profile_from_text("[system]\nav_pack = composite\nram_mb = 64\n[audio]\nvolume = 40\n");
+        Settings eff = settings_from_keys(b.compose(false));
+        CHECK(eff.av_pack == "composite" && eff.audio_volume == 40);
+        CHECK(!av_pack_swap(false, machine.av_pack, eff.av_pack, machine.av_pack));   // the switch: no swap
+        // A recompose (the network on, then off) swaps nothing either.
+        const Settings on = settings_from_keys(b.compose(true));
+        CHECK(on.av_pack == "hdtv" && !av_pack_swap(false, eff.av_pack, on.av_pack, machine.av_pack));
+        CHECK(!av_pack_swap(false, on.av_pack, eff.av_pack, machine.av_pack));
+        // The user's edit of the title's AV pack while the machine keeps
+        // another: it waits; with the machine's in effect, a swap.
+        CHECK(!av_pack_swap(true, eff.av_pack, "svideo", machine.av_pack));
+        CHECK(av_pack_swap(true, "hdtv", "svideo", "hdtv") && !av_pack_swap(true, "hdtv", "hdtv", "hdtv"));
+        // What Restart builds: the session's layers over the global of now.
+        ProfileStack r = session;
+        r.global = b.global;
+        const Settings next = settings_from_keys(r.compose(false));
+        CHECK(pending_restart_settings(machine, next).empty());   // nothing pending a restart
+        const SettingInfo& av = *setting_info("av_pack");
+        const SettingInfo& ram = *setting_info("ram_mb");
+        CHECK(setting_pending_restart(av, next, eff) && setting_pending_restart(ram, next, eff));   // this game's own
+        Settings g2 = g;   // the user's change to the session's (global) RAM: pending
+        g2.ram_mb = 64;
+        r.global = setting_keys(g2);
+        CHECK(pending_restart_settings(machine, settings_from_keys(r.compose(false))).size() == 1);
+    }
 }
 
 // The settings window: the right 65 % over a visible title, else the whole window.

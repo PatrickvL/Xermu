@@ -909,6 +909,7 @@ int main(int argc, char** argv) {
         app.update_netplay();
         ui.networked_play = app.networked_play();
         ui.started_with = app.state != AppState::Menu ? &app.started_with : nullptr;
+        ui.restart_with = app.state != AppState::Menu && app.session_stashed ? &app.restart_settings : nullptr;
         app.poll_library_scan();
         app.poll_unpack();
         app.poll_convert();

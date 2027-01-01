@@ -75,11 +75,15 @@ void App::profile_end() {
 void App::sync_profile(bool force) {
     const bool separate = ui.settings == &settings_view;
     bool changed = force;
+    bool av_user = profile_av_reset;   // the user changed the AV pack (a cable swap may follow)
+    profile_av_reset = false;
     if (separate && frontend::settings_to_text(settings_view) != profile_text_view) {
+        if (settings_view.av_pack != frontend::settings_from_keys(profile_keys_view).av_pack) av_user = true;
         profiles.route(profile_keys_view, frontend::setting_keys(settings_view), false);
         changed = true;
     }
     if (const std::string eff = frontend::settings_to_text(settings); eff != profile_text_eff) {
+        if (settings.av_pack != frontend::settings_from_keys(profile_keys_eff).av_pack) av_user = true;
         if (profiles.route(profile_keys_eff, frontend::setting_keys(settings), profile_this_game && profiles.title_id))
             profile_dirty = true;
         changed = true;
@@ -96,6 +100,11 @@ void App::sync_profile(bool force) {
     profile_keys_view = profiles.global;
     settings = frontend::settings_from_keys(profile_keys_eff);
     settings_view = frontend::settings_from_keys(profile_keys_view);
+    if (session_stashed) {   // Restart: the session's title's layers over the global settings of now
+        frontend::ProfileStack s = session_profile;
+        s.global = profiles.global;
+        restart_settings = frontend::settings_from_keys(s.compose(online));
+    }
     profile_text_eff = frontend::settings_to_text(settings);
     profile_text_view = frontend::settings_to_text(settings_view);
     // The window edits the global settings for "All games" while a title
@@ -106,12 +115,11 @@ void App::sync_profile(bool force) {
     // What applies at once follows a layer that came or went.
     if (!profile_ready) return;
     if (frontend::setting_info("display")->differs(before, settings)) apply_display();
-    // The AV pack in effect changed (an edit, a layer, the online state):
-    // a cable swap for the running machine (the title keeps its mode), and
-    // what the machine has now.  Not for a relaunch's switch of titles: the
-    // console keeps its cable, and the title's own AV pack is pending a
-    // restart (started_with keeps the machine's).
-    if (before.av_pack != settings.av_pack && state == AppState::Running && sys.hw && !profile_relaunch) {
+    // The user changed the AV pack in effect: a cable swap for the running
+    // machine (the title keeps its mode), and what the machine has now
+    // (frontend::av_pack_swap: never for a recomposition).
+    if (frontend::av_pack_swap(av_user, before.av_pack, settings.av_pack, started_with.av_pack) &&
+        state == AppState::Running && sys.hw) {
         const int pack = std::max(frontend::av_pack_index(settings.av_pack), 0);
         const uint8_t smc = frontend::kAvPacks[pack].smc;
         started_with.av_pack = settings.av_pack;
@@ -160,6 +168,7 @@ void App::profile_actions() {
     }
     if (!act.profile_reset.empty() && profiles.reset(act.profile_reset)) {   // a row's ids ("audio_volume,audio_muted")
         profile_dirty = true;
+        profile_av_reset = act.profile_reset.find("av_pack") != std::string::npos;
         sync_profile(true);
         mark_settings();
     }

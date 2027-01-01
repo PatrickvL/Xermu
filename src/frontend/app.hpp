@@ -122,6 +122,10 @@ struct Launch {
     // and the title's name go by this one.  Only while cfg.xiso_path is
     // still `converted`: a disc swap (Next disc) leaves both behind.
     std::string source, converted;
+    // App::last: the title ID of the XBE it loaded (and its name), for a
+    // restart whose look at the certificate beforehand fails (profiles.hpp).
+    uint32_t title_id = 0;
+    std::string title;
     const std::string& chosen() const {
         static const std::string none;
         return !source.empty() && !cfg.xiso_path.empty() && cfg.xiso_path == converted ? source : none;
@@ -241,7 +245,13 @@ struct App {
     bool                   profile_online = false;      // composed for networked play (presentation only)
     bool                   profile_dirty = false;       // the user layer changed: write its file
     bool                   profile_from_library = false;   // chosen with Game settings... (no title running)
-    bool                   profile_relaunch = false;    // a relaunch's switch: the AV pack (hardware) stays
+    // After a relaunch into another title: the session's per-game layers
+    // (the title `last` started), which Restart builds the machine from,
+    // and those settings (the UI's "pending restart" compares them).
+    frontend::ProfileStack session_profile;
+    bool                   session_stashed = false;
+    frontend::Settings     restart_settings;
+    bool                   profile_av_reset = false;    // "Use all games" on the AV pack (a user change)
     bool                   profile_ready = false;       // profile_init() ran: changes are applied
     std::string            profile_shipped_dir;         // <data>/ (its profiles/ folder), "" none
     void profile_init();                                // after the settings are read

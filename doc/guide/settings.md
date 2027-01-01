@@ -82,9 +82,16 @@ The game's settings apply when it starts and are gone when it stops;
 the "after a title restart" ones need a restart, as always. When a title
 starts another XBE (a dashboard starting a game), the console stays as it
 is, as a real one does: the new XBE's presentation, volume, bindings and
-tuning apply at once, and its console settings (the AV pack too) show as
-pending a restart. **Restart** starts the title you started, as a power
-cycle does. An XBE without a title ID has no game settings.
+tuning apply at once, and its console settings (the AV pack too) read
+"applies when this game is started directly". **Restart** starts the title
+you started, as a power cycle does, so only changes to that title's
+settings are listed as pending a restart. An XBE without a title ID has no
+game settings.
+
+The AV pack is the console's cable: it changes while a title runs only
+when you change it yourself (or pick **Use all games** for it) and the
+console has the value that was in effect. Otherwise the new value waits:
+for a restart, or for the game's own start.
 
 | Can differ per game | Cannot (and why) |
 |---|---|
@@ -97,6 +104,7 @@ cycle does. An XBE without a title ID has no game settings.
 While the network is on, or during network play, only a game's
 presentation and volume settings apply; the rest come from the settings for
 all games, and [fast disc loading](#fair-play-online) stays off as always.
+The console keeps its AV pack; the all-games one waits for a restart.
 A game's other values are kept, marked "off while online", and cannot be
 changed for the game until the network is off.
 
@@ -107,11 +115,13 @@ none yet.
 The layering, the files and the online rule are covered by `test_frontend`.
 A scripted UI run (2027-01-01, HLE, a homebrew XBE) tried the switch, a
 per-game AV pack (written to the game's file, not to `xermu.ini`, and in
-effect at the next start), network play taking it back to the all-games
-value, and **Use all games** (the file removed). Another (same date) had
-the homebrew XBE start the dashboard, whose own settings held an AV pack
-and a volume: the volume applied, the AV pack stayed the console's and
-showed as pending a restart, and **Restart** started the homebrew XBE.
+effect at the next start), and **Use all games** (the file removed).
+Another (same date) had the homebrew XBE start the dashboard, whose own
+settings held an AV pack and a volume: the volume applied; the AV pack
+stayed the console's, read "applies when this game is started directly"
+with no restart banner, and stayed so with network play turned on and off;
+**Use all games** and then picking the dashboard's AV pack again swapped
+the cable; **Restart** started the homebrew XBE with the all-games AV pack.
 
 ## Library
 

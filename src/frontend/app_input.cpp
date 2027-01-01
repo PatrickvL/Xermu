@@ -336,6 +336,8 @@ void App::media_event(const frontend::MediaControl::Event& ev) {
         if (!last.base.dvd_path.empty()) last.base.dvd_path = ev.inserted;
         last.cfg.dvd_path = ev.inserted;
     }
+    last.title_id = 0;   // another disc: its title is read when it starts
+    last.title.clear();
     const std::string name = frontend::path_to_utf8(frontend::path_from_utf8(ev.inserted).filename());
     ui.notify(discs.empty() ? "Disc: " + name : discs.label() + ": " + name);
 }

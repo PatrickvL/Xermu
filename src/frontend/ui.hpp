@@ -144,6 +144,9 @@ struct UiState {
     // The settings the running title started with (Restart-class settings
     // that differ are pending: settings_class.hpp); nullptr: no title.
     const Settings* started_with = nullptr;
+    // What Restart builds the machine from when it is not what is in
+    // effect (a relaunch into another title: the session's); nullptr: it is.
+    const Settings* restart_with = nullptr;
     // The settings in effect (with the title's per-game ones): `settings`
     // is the global ones while the window shows "All games" for a title.
     const Settings* effective = nullptr;
