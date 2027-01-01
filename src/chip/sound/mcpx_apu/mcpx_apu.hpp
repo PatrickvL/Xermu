@@ -434,6 +434,9 @@ struct McpxApu {
     // The machine's device ticks per second (set before frames run).
     uint32_t  tick_hz = 0;
     uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
+    // VOICE_ON methods, all and up to the last frame start: a voice switched
+    // on that no frame has played yet (diagnostics: not machine state).
+    uint32_t  voice_ons = 0, voice_ons_at_frame = 0;
     // Device ticks per frame, rounded down (at 716 kHz, frames are 477 or
     // 478 ticks apart).
     uint32_t  frame_ticks() const { return tick_hz / APU_FRAMES_PER_SECOND; }
@@ -771,6 +774,7 @@ inline void apu_fe_method(McpxApu& apu, uint32_t method, uint32_t arg) {
         apu.reg(papu::FEAV) = arg;
         break;
     case VOICE_ON: {
+        ++apu.voice_ons;
         const uint32_t v = arg & 0xFFFF;
         const uint32_t list = (apu.reg(papu::FEAV) & papu::FEAV_LST) >> 16;
         if (list != 0) {        // to the top of the list
@@ -2066,6 +2070,7 @@ inline void apu_frame_commit_event(void* user, uint64_t seq) {
 // Start a frame at device time `now` (CPU thread).  Without an event queue,
 // or `synchronous`, it runs and is committed at once.
 inline void apu_frame_start(McpxApu& apu, DeviceTime now, bool synchronous) {
+    apu.voice_ons_at_frame = apu.voice_ons;
     if ((apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) == 0 || apu_fe_stopped(apu)) {
         // The front end trapped or halted (DirectSound halts it while it
         // takes a trap): the frame is owed (apu_frames_catch_up).

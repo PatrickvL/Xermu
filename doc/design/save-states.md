@@ -428,6 +428,33 @@ Findings from the title runs (each a difference between a saving run, or a loade
   the CPU and each HLE thread.
 - The lag model's last due time, the stalled-fetcher and idle-poll keys, and the DVD drive's mechanics are guest-timing state (see above).
 - A run's hard disk folder had to be new or a copy with the files' times kept, while the digest held them (HDD version 1).
+- A load drops every translation, so the code pages lost their write protection and stores next to code stopped faulting: the self-check
+  counts went on differently (Galleon: 320 against 20 faults on one page by 17.8 s). The CPU section (version 3) carries the code footprint
+  (Executor::code_footprint: per page, its code bytes and whether it is write-protected), set again after the load's last flush.
+- The PGRS state buffer held two host values: the control block's dirty list past its count (all of it once it overflowed), entries of
+  earlier batches that nothing reads, and the GPU parser's loop budget, which adapts to host time. A save writes zero for both.
+- A title may write to the hard disk after the save that B loads: save_state_test.py runs A0, which ends at A's save at M
+  (xermu_capture --end-after-saves), and B takes A0's hard disk (F takes E0's).
+- Open: guest cycles depend on trace boundaries. A trace charges its retire slots rounded up to whole cycles, or its busiest unit's cycles
+  if more (cycle_cost.hpp); after a load, traces are built from other entry points than in the unbroken run. Fable, loaded at 6.6 s (a
+  plain save) or 6.67 s (a barrier save), matches the unbroken run in every section at 7.305 s and is one CPU cycle off at 7.310 s. A fix
+  (charging independent of trace boundaries) changes guest timing everywhere and is not built.
+
+**Title round trips** (save_state_test.py --title with --times, --m-when, --n-when). xermu_capture --save-state-when C makes the next save wait
+for a step where C holds: `reads` (title media or hard disk reads in the drive), `usb` (retired USB transfers not yet written back), `voice`
+(a voice switched on that no APU frame has played yet). Each save prints what was in flight. Tested, B's later state byte-identical to A's
+and A, B and C ending alike (steps, EIP, last picture):
+
+| Title | Save at M (in flight) | Save at N (in flight) | Queued commits (E/F) |
+|---|---|---|---|
+| Galleon | 1.0 s, reads=1 | 17.8 s, a voice starting (5 voices) | pass |
+| Gauntlet | 1.0 s, a USB transfer | 15.0 s, 5 voices | pass |
+| Midtown Madness 3 | 1.3 s, reads=1 | 12.6 s, 4 voices starting | skipped (E's barrier after N) |
+| Spyro: A Hero's Tail | 1.1 s, reads=1 | 15.0 s, reads=1, 9 voices | pass |
+| Ford Mustang Racing | 3.0 s, reads=1, 4 voices | 15.0 s, 4 voices | pass |
+| Fable | 1.7 s, reads=1 | 15.0 s, reads=1, 5 voices | fails: one cycle off (the open item above) |
+
+Gauntlet, Spyro, Mustang and Fable switched on no voice from 2-5 s to 25 s, so their N saves wait for nothing.
 
 Tested (built with gcc 12, Release, -Werror): `save_state_test.py --title` on Ford Racing 2 (the queued-commits check skipped: no step with GPU runs
 pending from 3 s on) and on The Simpsons Road Rage (both checks); `--title --cross-parser` on Ford Racing 2; `save_state_runs` with a controller

@@ -115,6 +115,14 @@
 //                          them at once (a barrier) and saves with their commit
 //                          events queued; the run then differs from one
 //                          without it.
+//     --save-state-when C  (a test) the next --save-state-at waits for a step
+//                          where C holds: reads (title media or hard disk reads
+//                          in the drive), usb (retired USB transfers not yet
+//                          written back) or voice (a voice switched on that no
+//                          APU frame has played yet).  Each save prints what
+//                          was in flight.
+//     --end-after-saves    end the run once every --save-state-at is done (a
+//                          test: the hard disk as it was at the last save).
 //     --load-state FILE    boot as usual, then load FILE before the first step
 //                          (the boot uses the state's boot time: XERMU_BOOT_TIME
 //                          is set from it).  A refusal ends the run
@@ -178,6 +186,40 @@
 
 namespace {
 
+// What a save falls on (save_state_test.py's title round trips): the title
+// media or hard disk reads in the drive (HLE), retired USB transfers not yet
+// written back, the APU's voices in play, and voices switched on that no
+// APU frame has played yet.
+struct InFlight {
+    unsigned reads = 0, usb = 0, voices = 0, starting = 0;
+    bool holds(const std::string& c) const {
+        return c.empty() || (c == "reads" && reads) || (c == "usb" && usb) || (c == "voice" && starting);
+    }
+    std::string str() const {
+        char out[160];
+        std::snprintf(out, sizeof out, "reads=%u usb-done=%u voices=%u starting=%u", reads, usb, voices, starting);
+        return out;
+    }
+};
+InFlight save_in_flight(systems::xbox::XboxSystem& sys) {
+    InFlight f;
+    const uint64_t now = sys.hw->device_time;
+    for (const auto& [fs, at] : sys.hle_heap.io_ready_at) f.reads += at > now;
+    for (const auto& r : sys.hle_heap.pending_reads) f.reads += r.ready_at > now;
+    f.usb = sys.hw->usb0.done_head != 0;
+    const chip::McpxApu& apu = sys.hw->apu;
+    if (const uint32_t vpv = apu.reg(chip::papu::VPVADDR))
+        for (const auto& list : chip::apu_detail::voice_list_regs)
+            for (uint32_t v = apu.reg(list[0]) & 0xFFFF, n = 0; v < chip::McpxApu::MAX_VOICES && n < chip::McpxApu::MAX_VOICES; ++n) {
+                ++f.voices;
+                const uint32_t next = chip::apu_voice_get_at(apu, vpv, v, chip::pavs::TAR_PITCH_LINK) & 0xFFFF;
+                if (next == v) break;
+                v = next;
+            }
+    f.starting = apu.voice_ons - apu.voice_ons_at_frame;
+    return f;
+}
+
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios, mcpx, rc4_key, hdd;
     bool hdd_raw = false;   // --hdd-format raw
@@ -206,9 +248,11 @@ struct Options {
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
     vfs::CacheFormat convert = vfs::CacheFormat::Cci;   // --convert (XERMU_CONVERT)
-    struct SaveAt { uint64_t ms; std::string file; bool barrier = false, done = false; };
+    struct SaveAt { uint64_t ms; std::string file; bool barrier = false; std::string when; bool done = false; };
     std::vector<SaveAt> save_at;  // --save-state-at
     bool save_barrier = false;    // --save-state-barrier (for the next --save-state-at)
+    bool end_after_saves = false; // --end-after-saves
+    std::string save_when;        // --save-state-when (for the next --save-state-at)
     std::string load_state;       // --load-state
 };
 
@@ -315,10 +359,19 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--save-state-at" && (v = next())) {
             const char* file = next();
             if (!file) { fprintf(stderr, "--save-state-at needs <guest ms> <file>\n"); return false; }
-            o.save_at.push_back({strtoull(v, nullptr, 10), file, o.save_barrier});
+            o.save_at.push_back({strtoull(v, nullptr, 10), file, o.save_barrier, o.save_when});
             o.save_barrier = false;
+            o.save_when.clear();
         }
         else if (a == "--save-state-barrier") o.save_barrier = true;
+        else if (a == "--end-after-saves") o.end_after_saves = true;
+        else if (a == "--save-state-when" && (v = next())) {
+            o.save_when = v;
+            if (o.save_when != "reads" && o.save_when != "usb" && o.save_when != "voice") {
+                fprintf(stderr, "--save-state-when takes reads, usb or voice\n");
+                return false;
+            }
+        }
         else if (a == "--load-state" && (v = next())) o.load_state = v;
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
@@ -655,7 +708,7 @@ int capture_main(int argc, char** argv, const char* version) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
-            "                     [--raster-from N] [--gdb PORT] [--save-state-at T FILE]... [--load-state FILE]\n"
+            "                     [--raster-from N] [--gdb PORT] [--save-state-when C] [--save-state-at T FILE]... [--load-state FILE]\n"
             "                     <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
@@ -1151,6 +1204,7 @@ int capture_main(int argc, char** argv, const char* version) {
         }
         for (Options::SaveAt& sa : opt.save_at) {   // --save-state-at: at the end of this step
             if (sa.done || guest_ticks() * 1000 / TPS < sa.ms) continue;
+            if (!save_in_flight(sys).holds(sa.when)) continue;   // --save-state-when
             systems::xbox::SaveStateOptions so;
             so.timestamp = 0;   // no wall time: the same run gives the same file
             so.version = version;
@@ -1175,9 +1229,9 @@ int capture_main(int argc, char** argv, const char* version) {
             sys.hw->device_threads = state_opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
             std::ofstream f(frontend::path_from_utf8(sa.file), std::ios::binary);
             f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
-            printf("[capture] step %u: state %s %s at guest %.3f s (asked %.3f s; %zu bytes)\n", step,
+            printf("[capture] step %u: state %s %s at guest %.3f s (asked %.3f s; %zu bytes; in flight: %s)\n", step,
                    f.good() ? "saved to" : "NOT WRITTEN to", sa.file.c_str(), double(guest_ticks()) / TPS,
-                   double(sa.ms) / 1000, out.size());
+                   double(sa.ms) / 1000, out.size(), save_in_flight(sys).str().c_str());
         }
         if (!alive) {
             end = "halted";
@@ -1229,6 +1283,11 @@ int capture_main(int argc, char** argv, const char* version) {
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
         if (xermu::stop_requested()) { end = "stop"; break; }   // SIGTERM etc.: the clean end below
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
+        if (opt.end_after_saves && !opt.save_at.empty() &&
+            std::all_of(opt.save_at.begin(), opt.save_at.end(), [](const Options::SaveAt& sa) { return sa.done; })) {
+            end = "saved";
+            break;
+        }
     }
     if (gdb) gdb->exited(0);
     if (!sys.hw) {   // a relaunch that did not boot: no machine left to report on

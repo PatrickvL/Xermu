@@ -27,7 +27,8 @@ XERMU_SAVE_STATE_TITLE=FILE (ctest save_state_runs): the --title check on FILE
   too, after the test XBE's.
 
 usage: save_state_test.py --test-save-state EXE --capture EXE [--xermu EXE] --work DIR
-                          [--title FILE] [--cross-parser]
+                          [--title FILE [--times M,N,END] [--m-when C] [--n-when C] [--no-queued]]
+                          [--cross-parser]
 Uses the GPU (Vulkan); exit 77 (skipped) without one.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys
@@ -40,8 +41,8 @@ def capture(exe, xbe, work, name, args, env, times, hdd_from=None):
     out = os.path.join(work, name)
     os.makedirs(out, exist_ok=True)
     # Each run its own hard disk, new (as at boot) or a copy of another run's
-    # (a load needs the hard disk as it was at the save: B takes A's, which
-    # the title must not have written to after the save).
+    # (a load needs the hard disk as it was at the save: B takes that of A0,
+    # which ends at A's save at M).
     hdd = os.path.join(work, 'hdd_' + name)
     shutil.rmtree(hdd, ignore_errors=True)
     if hdd_from:
@@ -68,14 +69,17 @@ def last_png_md5(out):
         return hashlib.md5(f.read()).hexdigest()
 
 
-def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False):
+def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, when=(None, None)):
     M_MS, N_MS = times[0], times[1]
+    # --save-state-when for the saves at M and N (the first step from then
+    # on where the condition holds: xermu_capture).
+    wm, wn = (['--save-state-when', c] if c else [] for c in when)
     env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_AUDIO='0')
     if cross_parser:
         env.update(XERMU_GPU_MODEL='sync', XERMU_PUSHER='cpu')
     a_m, a_n, b_n = (os.path.join(work, n) for n in ('a_m.xsav', 'a_n.xsav', 'b_n.xsav'))
-    rc, lines, ra, out_a = capture(exe, xbe, work, 'a', ['--save-state-at', str(M_MS), a_m,
-                                                           '--save-state-at', str(N_MS), a_n], env, times)
+    rc, lines, ra, out_a = capture(exe, xbe, work, 'a', wm + ['--save-state-at', str(M_MS), a_m] +
+                                   wn + ['--save-state-at', str(N_MS), a_n], env, times)
     if 'end=vulkan-failed' in ra:
         print('no Vulkan device: skipped')
         return 77
@@ -86,13 +90,21 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False):
         print('A: the states were not saved')
         return 1
     m_step = int(re.search(r'step (\d+): state saved to .*a_m', '\n'.join(saved)).group(1))
+    # A0 runs A to its save at M and ends there: B takes A0's hard disk, as
+    # it was at the save (a title may write to it after M).
+    a0_m = os.path.join(work, 'a0_m.xsav')
+    rc, lines, _, _ = capture(exe, xbe, work, 'a0', wm + ['--save-state-at', str(M_MS), a0_m, '--end-after-saves'], env, times)
+    if rc != 0 or not os.path.isfile(a0_m):
+        print('\n'.join(lines[-30:]))
+        print('A0: the state at M was not saved')
+        return 1
     # B loads with no boot time of its own: the state's is used.
     env_b = dict(env)
     env_b.pop('XERMU_BOOT_TIME')
     if cross_parser:
         env_b['XERMU_PUSHER'] = 'gpu'
-    rc, lines, rb, out_b = capture(exe, xbe, work, 'b', ['--load-state', a_m, '--save-state-at', str(N_MS), b_n], env_b,
-                                   times, hdd_from=os.path.join(work, 'hdd_a'))
+    rc, lines, rb, out_b = capture(exe, xbe, work, 'b', ['--load-state', a_m] + wn + ['--save-state-at', str(N_MS), b_n], env_b,
+                                   times, hdd_from=os.path.join(work, 'hdd_a0'))
     if rc != 0 or not os.path.isfile(b_n):
         print('\n'.join(lines[-30:]))
         print('B: not loaded or not saved')
@@ -101,11 +113,15 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False):
     # D saves at N only: a save at M leaves the run as it was (D's state at
     # N is A's).
     d_n = os.path.join(work, 'd_n.xsav')
-    capture(exe, xbe, work, 'd', ['--save-state-at', str(N_MS), d_n], env, times)
+    capture(exe, xbe, work, 'd', wn + ['--save-state-at', str(N_MS), d_n], env, times)
     print('A: ' + ra)
     print('B: ' + rb)
     print('C: ' + rc_)
     ok = True
+    with open(a_m, 'rb') as f1, open(a0_m, 'rb') as f2:
+        if f1.read() != f2.read():
+            print('FAIL: A0\'s state at M differs from A\'s')
+            ok = False
     with open(a_n, 'rb') as f1, open(b_n, 'rb') as f2:
         if f1.read() != f2.read():
             print('FAIL: B\'s state at N differs from A\'s')
@@ -149,12 +165,19 @@ def check_queued_commits(exe, tss, xbe, work, times):
     if not (os.path.isfile(e_m) and os.path.isfile(e_n)):
         print('E: the states were not saved')
         return 1
+    m_at = re.search(r'state saved to .*e_m\.xsav at guest ([0-9.]+) s', '\n'.join(lines))
+    if m_at and float(m_at.group(1)) * 1000 >= N_MS:
+        print(f'queued commits: the first step from {M_MS} ms on with GPU runs pending came after {N_MS} ms: skipped')
+        return 0
+    # E0: E to its save at M, for F's hard disk (as A0 for B).
+    capture(exe, xbe, work, 'e0', ['--save-state-barrier', '--save-state-at', str(M_MS), os.path.join(work, 'e0_m.xsav'),
+                                   '--end-after-saves'], env, times)
     ev = subprocess.run([tss, '--events', e_m], stdout=subprocess.PIPE, text=True).stdout.strip()
     print(ev)
     env_f = dict(env)
     env_f.pop('XERMU_BOOT_TIME')
     rc, lines, rf, _ = capture(exe, xbe, work, 'f', ['--load-state', e_m, '--save-state-at',
-                                                      str(N_MS), f_n], env_f, times, hdd_from=os.path.join(work, 'hdd_e'))
+                                                      str(N_MS), f_n], env_f, times, hdd_from=os.path.join(work, 'hdd_e0'))
     print('E: ' + re_)
     print('F: ' + rf)
     ok = 'NVLG' in ev
@@ -226,13 +249,21 @@ def main():
     p.add_argument('--work', required=True)
     p.add_argument('--title')
     p.add_argument('--cross-parser', action='store_true')
+    p.add_argument('--times', help='M,N,END for --title: save at M and N ms, end at END s')
+    p.add_argument('--m-when', help='the save at M waits for: reads, usb or voice')
+    p.add_argument('--n-when', help='the save at N waits for: reads, usb or voice')
+    p.add_argument('--no-queued', action='store_true', help='--title: skip the queued-commits check')
     a = p.parse_args()
+    global TITLE_TIMES
+    if a.times:
+        m, n, end = a.times.split(',')
+        TITLE_TIMES = (int(m), int(n), float(end), TITLE_TIMES[3])
     shutil.rmtree(a.work, ignore_errors=True)
     os.makedirs(os.path.join(a.work, 'title'))
     if a.title:
         title = os.path.abspath(a.title)
-        r = check_capture(a.capture, a.test_save_state, title, a.work, TITLE_TIMES, a.cross_parser)
-        if r == 0 and not a.cross_parser:
+        r = check_capture(a.capture, a.test_save_state, title, a.work, TITLE_TIMES, a.cross_parser, (a.m_when, a.n_when))
+        if r == 0 and not a.cross_parser and not a.no_queued:
             r = check_queued_commits(a.capture, a.test_save_state, title, a.work, TITLE_TIMES)
         return r
     xbe = os.path.join(a.work, 'title', 'default.xbe')
