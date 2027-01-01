@@ -437,10 +437,10 @@ Findings from the title runs (each a difference between a saving run, or a loade
   earlier batches that nothing reads, and the GPU parser's loop budget, which adapts to host time. A save writes zero for both.
 - A title may write to the hard disk after the save that B loads: save_state_test.py runs A0, which ends at A's save at M
   (xermu_capture --end-after-saves), and B takes A0's hard disk (F takes E0's).
-- Open: guest cycles depend on trace boundaries. A trace charges its retire slots rounded up to whole cycles, or its busiest unit's cycles
-  if more (cycle_cost.hpp); after a load, traces are built from other entry points than in the unbroken run. Fable, loaded at 6.6 s (a
-  plain save) or 6.67 s (a barrier save), matches the unbroken run in every section at 7.305 s and is one CPU cycle off at 7.310 s. A fix
-  (charging independent of trace boundaries) changes guest timing everywhere and is not built.
+- Fable, loaded at 6.6 s (a plain save) or 6.67 s (a barrier save), matched the unbroken run in every section at 7.305 s and was
+  one CPU cycle off at 7.310 s. Dispatch logs of both runs put it at a page fault: the loaded run met it as the first instruction of a
+  dispatch, which the run loop counted as one cycle (a dispatch charged at least one), the unbroken run through a link inside a longer
+  dispatch, which added nothing. A guest exception now costs one cycle wherever it lands (Executor::run).
 
 **Title round trips** (save_state_test.py --title with --times, --m-when, --n-when). xermu_capture --save-state-when C makes the next save wait
 for a step where C holds: `reads` (title media or hard disk reads in the drive), `usb` (retired USB transfers not yet written back), `voice`
@@ -454,7 +454,7 @@ and A, B and C ending alike (steps, EIP, last picture):
 | Midtown Madness 3 | 1.3 s, reads=1 | 12.6 s, 4 voices starting | skipped (E's barrier after N) |
 | Spyro: A Hero's Tail | 1.1 s, reads=1 | 15.0 s, reads=1, 9 voices | pass |
 | Ford Mustang Racing | 3.0 s, reads=1, 4 voices | 15.0 s, 4 voices | pass |
-| Fable | 1.7 s, reads=1 | 15.0 s, reads=1, 5 voices | fails: one cycle off (the open item above) |
+| Fable | 1.7 s, reads=1 | 15.0 s, reads=1, 5 voices | pass |
 
 Gauntlet, Spyro, Mustang and Fable switched on no voice from 2-5 s to 25 s, so their N saves wait for nothing.
 

@@ -2002,16 +2002,23 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Advance EIP to what the trace exit stub wrote.
         ctx.eip = ctx.next_eip;
         // Each linked loop iteration counts as a dispatched trace.  With
-        // cycle time the dispatch counts the cycles its exits charged (at
-        // least one: an exit for a fault charges nothing), and the device
-        // ticks they cross fire below; linked iterations are estimated from
-        // them for the spin heuristics.
+        // cycle time the dispatch counts the cycles its exits charged, and
+        // the device ticks they cross fire below; linked iterations are
+        // estimated from them for the spin heuristics.  A guest exception
+        // (#PF, #DE, #UD, #NM, #GP) costs one cycle more, wherever it lands:
+        // the exit for it charges only the instructions before it, which
+        // may be none when the dispatch starts there and some when a link
+        // led there, so a rule on the dispatch's total would follow links.
+        // A dispatch that charged nothing otherwise (a host stop) counts one.
         uint32_t linked_iterations;
         uint64_t cycles = 0;
         bool     ran_out;
         if (ctx.cycle_time) {
             const int64_t used = int64_t(budget) - ctx.cycles_left;
-            cycles  = used > 0 ? uint64_t(used) : 1;
+            const bool exception = ctx.stop_reason != StopReason::none && ctx.stop_reason != StopReason::privileged &&
+                                   ctx.stop_reason != StopReason::gpu_flush;
+            cycles  = uint64_t(used > 0 ? used : 0) + exception;
+            if (!cycles) cycles = 1;
             steps  += cycles;
             linked_iterations = t->loop_cycles && cycles > t->loop_cycles
                               ? uint32_t(std::min<uint64_t>(cycles / t->loop_cycles - 1, 0xFFFFFFFFu)) : 0;

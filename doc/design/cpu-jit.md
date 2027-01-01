@@ -371,6 +371,8 @@ instructions run, not of how the JIT translated them:
   tick crossed in a trace is taken at that trace's end whether the next one is
   linked, cached in the IBTC or dispatched (link state follows code-cache
   flushes).
+* A guest exception costs one cycle beyond the instructions before it,
+  whether a dispatch starts at it or a link leads there (`Executor::run`).
 * A timer read in a trace (RDTSC, MMIO timers) sees `tick_counter` moved on
   by the cycles and access costs the dispatch has run so far, RDTSC also by
   the trace's earlier instructions (`Executor::trace_time_enter`).
