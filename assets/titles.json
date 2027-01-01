@@ -122,6 +122,19 @@
    "results": [
     {
      "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A bowler on the lane with the power meter at 81 guest s, with an input route."
+    },
+    {
+     "state": "in-game",
      "date": "2026-12-30",
      "xermu": "git-ef406dea",
      "kernel": "hle",
@@ -563,6 +576,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "A squad in the field, at 90 guest s."
+    }
+   ]
+  },
+  {
+   "title": "Furious Karting",
+   "title_id": "4947000B",
+   "state": "in-game",
+   "hle": "a race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-furious-karting.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The race grid with the HUD and the other karts running at 81 guest s, with an input route."
     }
    ]
   },
@@ -1185,6 +1222,30 @@
    ]
   },
   {
+   "title": "MotoGP 3",
+   "title_id": "54510088",
+   "state": "in-game",
+   "hle": "a Quick Race",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-motogp-3.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "A Quick Race, racing at 93 guest s (scripted Start/A presses)."
+    }
+   ]
+  },
+  {
    "title": "Namco Museum 50th Anniversary",
    "title_id": "4E4D0016",
    "state": "in-game",
@@ -1296,6 +1357,30 @@
    ]
   },
   {
+   "title": "Prince of Persia: The Sands of Time",
+   "title_id": "5553001D",
+   "state": "in-game",
+   "hle": "the Prince under control, after the prologue",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-prince-of-persia-sot.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The Prince under control with a tutorial hint at 156 guest s, after the prologue cutscenes, with an input route."
+    }
+   ]
+  },
+  {
    "title": "Pure Pinball",
    "title_id": "54540011",
    "state": "in-game",
@@ -1390,6 +1475,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "Driving."
+    }
+   ]
+  },
+  {
+   "title": "Strike Force Bowling",
+   "title_id": "43560008",
+   "state": "in-game",
+   "hle": "the first ball rolled",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-strike-force-bowling.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The lane with aim and power meters, the first ball rolled, at 81-87 guest s, with an input route."
     }
    ]
   },
@@ -1742,6 +1851,30 @@
    ]
   },
   {
+   "title": "Far Cry Instincts",
+   "title_id": "55530008",
+   "state": "further",
+   "hle": "the Story Mode level’s opening in-engine scene",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-far-cry-instincts.jpg",
+   "results": [
+    {
+     "state": "further",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Through the trailer, profile keyboard and main menu to the Story Mode level's opening in-engine scene at 195 guest s, with an input route."
+    }
+   ]
+  },
+  {
    "title": "Galleon",
    "title_id": "41540004",
    "state": "further",
@@ -1803,6 +1936,30 @@
    ]
   },
   {
+   "title": "Spyro: A Hero's Tail",
+   "title_id": "56550034",
+   "state": "further",
+   "hle": "in-engine story scenes",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-spyro-a-heros-tail.jpg",
+   "results": [
+    {
+     "state": "further",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "In-engine story scenes with dialogue at 141 guest s; control not reached with scripted A presses."
+    }
+   ]
+  },
+  {
    "title": "Fable",
    "title_id": "4D53000D",
    "state": "intro",
@@ -1847,6 +2004,30 @@
       "driver": "Intel 101.7092"
      },
      "note": "Intro cutscene at 180 guest s, with rendering problems."
+    }
+   ]
+  },
+  {
+   "title": "Steel Battalion: Line of Contact",
+   "title_id": "43430009",
+   "state": "intro",
+   "hle": "title screen",
+   "oxkrnl": null,
+   "note": "needs the Steel Battalion controller, which Xermu does not emulate yet",
+   "image": "assets/g-steel-battalion-loc.jpg",
+   "results": [
+    {
+     "state": "intro",
+     "date": "2027-01-01",
+     "xermu": "git-6578e574",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The title screen, then asks for its controller from 27 guest s: needs the Steel Battalion controller, which Xermu does not emulate yet."
     }
    ]
   },
