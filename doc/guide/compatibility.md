@@ -38,6 +38,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Cold War | in-game, third person † |
 | Crazy Taxi 3: High Roller | driving |
 | Doom 3 | the Mars City departure lounge |
+| Fable | the young hero in Oakvale ◊ |
 | Far Cry Instincts | swimming with the HUD, after the boat sequence ¶ |
 | Ford Mustang Racing | a race § |
 | Ford Racing 2 | a driving-skills race |
@@ -45,13 +46,14 @@ mode (the default). In those runs the titles below reach gameplay:
 | Furious Karting | a race ¶ |
 | Future Tactics: The Uprising | a battle, in the frontend \* |
 | Fuzion Frenzy | a minigame |
+| Galleon | the Rhama tutorial ◊ |
 | Gauntlet: Dark Legacy | the Tower hub |
 | Grand Theft Auto III | in-game at Callahan Bridge, after the intro \*\* |
 | Grand Theft Auto: San Andreas | on foot in Jefferson † |
 | Grand Theft Auto: Vice City | on foot, with the HUD † |
 | Grooverider: Slot Car Thunder | a race |
 | Gunvalkyrie | a mission |
-| Half-Life 2 | Point Insertion |
+| Half-Life 2 | the train at Point Insertion ◊ |
 | Halo: Combat Evolved | the training level, after the opening cutscene |
 | IHRA Drag Racing 2004 | a car at the tree |
 | Intellivision Lives! | a game of backgammon, in the frontend \* |
@@ -66,6 +68,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Need for Speed: Underground 2 | a race † |
 | Otogi: Myth of Demons | the first stage |
 | Panzer Dragoon Orta | in-game, after the menu \*\* |
+| Phantasy Star Online Episode I & II | on Pioneer 2 ◊ †† |
 | Prince of Persia: The Sands of Time | the Prince under control, after the prologue ¶ |
 | Pure Pinball | the Excessive Speed table |
 | Rayman Arena | a race |
@@ -95,11 +98,13 @@ that got it there).
 f828f7b8 (Beyond Good & Evil: 62d950f9).
 ¶ In runs of 2027-01-01 on main 6578e574, with an input route written for
 the title (MotoGP 3: scripted Start/A presses).
+◊ In runs of 2027-01-01 on main 99c6b5e3, with an input route written for
+the title.
+†† This image's XBE is patched to offer a default gamertag; an unpatched
+image may need an account on the HDD (untested).
 
-Further, but not yet in-game: Galleon plays its in-engine opening and
-shows its loading screen, Conker: Live & Reloaded reaches its loading
-screen, and Fable plays its intro and an in-engine cutscene (2026-12-30,
-62d950f9). In a run of 2027-01-01 on main 6578e574, Steel Battalion:
+Further, but not yet in-game: Conker: Live & Reloaded reaches its
+loading screen. In a run of 2027-01-01 on main 6578e574, Steel Battalion:
 Line of Contact shows its title screen, then asks for the Steel Battalion
 controller, which Xermu does not emulate yet.
 
