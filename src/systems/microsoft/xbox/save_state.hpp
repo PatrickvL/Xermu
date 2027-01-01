@@ -134,6 +134,10 @@ struct SaveStateHeader {
     SaveStateKey key;
 };
 bool save_state_read_header(const uint8_t* data, size_t size, SaveStateHeader& h, std::string& err);
+// A file's sections as framed in its body ({id, bytes}, in file order), for
+// tools and tests (save_state_test.py compares states through it).
+bool save_state_read_sections(const uint8_t* data, size_t size, std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& out,
+                              std::string& err);
 
 // The first field in which a state's key and this machine's differ, as a
 // load names it ("key field X differs (state: ..., this machine: ...)");

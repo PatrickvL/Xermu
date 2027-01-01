@@ -1,10 +1,11 @@
-# Save states (steps 1, 2, 4, 5, 6 and 7 built, step 3 in part)
+# Save states (steps 1 to 7 built; LLE hard disk overlays open)
 
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
 Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built"),
 then xermu_capture's and the frontend's use of them (steps 6 and 7; see "xermu_capture and the frontend: what is built").
-Step 2 (NV2A) and the APU and AC97 part of step 3 are built (see "NV2A, APU and AC97: what is built"). USB, NVNet, PCI configuration, SMBus, ACPI and IDE have no sections yet,
-so a title that used them since boot is refused (the idle check). Every retail title tried so far (Ford Racing 2) is refused this way.
+Step 2 (NV2A) and step 3 (APU, AC97, USB, NVNet, PCI configuration, SMBus, ACPI, IDE) are built (see "NV2A, APU and AC97: what is built"
+and "The other MCPX devices: what is built"). Ford Racing 2 and The Simpsons Road Rage save, load and run on as an unbroken run (tested to 6 s).
+Still unserialised: legacy I/O (DMA, port 61, port 92, UART) and the flash; a title that used them since boot is refused (the idle check).
 
 ## How to add a device
 
@@ -138,7 +139,7 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
 
 - The EEPROM is in the state.
 - **HDD images:** a copy-on-write overlay snapshot (qcow2 snapshot or raw delta), recorded by generation.
-  No such overlay exists yet: the LLE boots write their image in place (raw, qcow2 or in memory), and IDE is not serialised (step 3).
+  No such overlay exists yet: the LLE boots write their image in place (raw, qcow2 or in memory). The IDE section holds the drives' state, not the image.
 - **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted. The state holds a digest of the folders and refuses to load on a mismatch
   (built; see "HLE kernel and hard disk"). Memory units work the same way.
 
@@ -174,9 +175,9 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 
 1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The oxkrnl XDK sample check is still open: no boot path marks its boot yet.
 2. NV2A drain and rebuild: **done** (see "NV2A, APU and AC97").
-3. APU and AC97: **done**. USB, IDE, SMBus and EEPROM, NVNet, PCI configuration and ACPI: open.
+3. APU, AC97, USB, IDE, SMBus with the EEPROM, NVNet, PCI configuration and ACPI: **done**. Legacy I/O and the flash: open.
 4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.
-5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay and for IDE (step 3).
+5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay.
 6. xermu_capture: **done** (see "xermu_capture and the frontend"). Timing scripts: a replayed input script's events have no registered kind yet, so a save refuses while one is queued.
 7. Frontend slots and shortcuts: **done**. Off during online play (the core refuses while the network is on).
 
@@ -204,8 +205,8 @@ Code:
 - `PIC `, `PIT `, `CMOS`.
 - `CLCK`: device_time, tsc_last, tick_accum.
 - `EVNT`: the queue's seq and now, then the events as {kind id, due, seq, arg} in (due, seq) order. The kinds are registered; the APU frame (`APUF`) is built in.
-- `IDLE` (version 2): counters that unserialised devices advance on their own while idle: the NIC's wire clock and timer.
-  Version 1 also held the NV2A vblank, PTIMER and PMC_INTR_0 counters and the APU and ACI frame pacing, which their own sections now hold.
+- `IDLE` (removed): counters that unserialised devices advance on their own while idle (the NV2A's vblank and PTIMER, the APU's and ACI's pacing,
+  the NIC's wire clock and timer). Each went to its device's section; the section is gone.
 
 **Refusals (the save or load names the reason):**
 - the boot was not marked (`save_state_mark_boot`; no boot path calls it yet);
@@ -233,7 +234,7 @@ A load also refuses:
 - Runs A, B and C as in "Test" above give byte-identical states at N. B's and A's end results equal those of a run that was never stopped.
 - Corrupt files are refused with the machine unchanged: a flipped byte, a cut file, and bad sections behind a valid checksum.
 - Key mismatches are refused (boot time, program, AV pack, RAM size).
-- Blockers: a used NV2A, a used IDE and port 61, an unregistered event, cycle time off.
+- Blockers: a used port 61, an unregistered event, cycle time off (a used NV2A and a used IDE now save and load).
 - Every guest-visible option changes the key.
 
 **Findings while building it:**
@@ -347,17 +348,23 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
   (a game save, a cache), older slots are refused with the core's message, which says why. Nothing snapshots the folders.
 - A title that relaunched (XLaunchNewImage, a dashboard): its states name the image it relaunched into, and a load starts the session's first title, so they are refused (key field `program`).
 
-**What is refused today**, in practice: any unserialised device used since boot (USB, NVNet, PCI configuration, SMBus, ACPI, IDE)
-(the idle check names it), a controller in a port (USB; in the frontend port 1 holds one by default, so a save needs every port set to Unplugged in Settings > Input > Ports),
-the network, a queued input replay, the guest kernels and BIOS boots (not marked). So the feature works end to end for HLE titles that use neither, such as the test XBE.
+**What is refused today**, in practice: legacy I/O or the flash used since boot (the idle check names it), a host USB device passed through
+(named with its port: its host handles are not serialised), the network, a queued input replay, the guest kernels and BIOS boots (not marked).
 
 **Test** (`save_state_runs`, tools/save_state_test.py; uses the GPU, skipped without Vulkan): the HLE test XBE (test_save_state --write-xbe).
 - xermu_capture: A saves at 150 and 400 ms and runs to 0.6 s; B loads A's first state in a new process (no `XERMU_BOOT_TIME` of its own), saves at 400 ms and runs to 0.6 s;
   C runs to 0.6 s without states. B's state at 400 ms is byte-identical to A's; A, B and C end with the same guest time, EIP and last picture (md5),
-  and A's steps equal the steps before its save plus B's, and C's.
+  and A's steps equal the steps before its save plus B's, and C's. D saves at 400 ms only: its state equals A's (`test_save_state --same-state`:
+  every section, apart from the hard disk folders' digest, which holds their files' host times). Each run has its own new hard disk; B a copy of A's.
 - `--cross-parser`: A and C run the CPU command parser, B loads under the GPU parser (the sync GPU model, `XERMU_PUSHER=cpu` / `gpu`).
-- `--title FILE`: the same A/B/C check on a title (saves at 3 and 5 s, ends at 6 s). Not in ctest: Ford Racing 2 is refused by the devices above.
-- The frontend (--ui-script, no controllers in the ports): Shift+F4 saves to slot 1, F4 loads it (the title starts again into the state), an empty slot's load says so.
+- `--title FILE`: the same check on a title (saves at 3 and 5 s, ends at 6 s, a picture a second), then the queued-commits check:
+  E saves at 3 s with `--save-state-barrier` (xermu_capture, a test: the save waits for a step with GPU runs pending and commits them early,
+  so their commit events, `NVLG`, are queued in the state) and at 5 s; F loads E's first state and saves at 5 s: byte-identical, both end alike.
+  Without a step with GPU runs pending from 3 s on, that check says so and is skipped (Ford Racing 2).
+  ctest runs it on the file `XERMU_SAVE_STATE_TITLE` names, if set.
+- The frontend (--ui-script, the default ports: a controller in port 1): Shift+F4 saves to slot 1, F4 loads it (the title starts again into the state),
+  an empty slot's load says so.
+- Tools: `test_save_state --same-state A B` (the sections that differ) and `--events FILE...` (the queued events' kinds).
 
 ## NV2A, APU and AC97: what is built
 
@@ -366,15 +373,46 @@ Each device has one `state(ar, device)` next to it and one line in SECTIONS (sav
   the GP and EP DSPs (registers, X/Y/P memories, DMA and interrupt state) and their DMA engines, the frame pacing, and an APU frame job in flight, whole.
   post_load drops both DSPs' decoded instructions.
 - `ACI ` (ac97_controller.hpp): the AC97 controller's and codec's registers, the channels, frame pacing and S/PDIF counters.
-- `NV2A` (nv2a.hpp): `Nv2aState`: the register files, RAMIN, PTIMER's offset and alarm check, PCRTC and vblank, the PFIFO run and CACHE1, the PGRAPH context state.
-  post_load resets the host's PTIMER cache and the idle and stall keys.
-- `PGRS` (nv2a_pgrs.hpp): the renderer's guest state, independent of the parser: the state buffer without its host-only areas, the CPU parser's
-  evaluation state, the ZPASS list sequence, and the lag model's sequence, GPU end and ZPASS total. The host sets `XboxHardware::nv2a_save` (`PusherSync::save_link`);
+- `NV2A` (nv2a.hpp, version 2): `Nv2aState`: the register files, RAMIN, PTIMER's offset and alarm check, PCRTC and vblank, the PFIFO run and CACHE1,
+  the PGRAPH context state, and (version 2) the stalled fetcher's and the idle poll's keys: what they cache was computed from guest RAM, which may have
+  changed since. post_load resets the host's PTIMER cache.
+- `PGRS` (nv2a_pgrs.hpp, version 2): the renderer's guest state, independent of the parser: the state buffer without its host-only areas
+  (the batch-local areas; version 2 also the drawn-row flags, which each batch's surface load starts anew), the CPU parser's
+  evaluation state, the ZPASS list sequence, and the lag model's sequence, GPU end, ZPASS total and (version 2) the last run's due time
+  (the next run is not due earlier; after a barrier's early commits it can lie ahead). The host sets `XboxHardware::nv2a_save` (`PusherSync::save_link`);
   without a renderer the section is empty.
   Load: quiesce (the lag model's barrier, the render worker idle), then the renderer resets its state, writes the saved state into every state slot,
   drops its parser, surface and pending-store caches.
-- The parser is not in the key: a state saved under the CPU parser loads under the GPU parser (shown on the test XBE, which does not draw).
+- The parser is not in the key: a state saved under the CPU parser loads under the GPU parser (tested on the test XBE and on Ford Racing 2).
 - Refused at save (and asserted in debug): a report, a render or a surface write-back still in flight, or cost batches, after the drain.
 
 Tested: ctest `save_state` (an APU test with a GP program running: A/B/C byte-identical; the drain loop settling, giving up after 8 passes, and refusing a busy hook),
-`save_state_runs`, and `save_state_test.py --cross-parser`. The NV2A and APU sections on a title that draws are not tested yet: see the refusals above.
+`save_state_runs`, `save_state_test.py --cross-parser`, and `--title` on Ford Racing 2 and The Simpsons Road Rage (see the next section).
+
+## The other MCPX devices: what is built
+
+One `state()` next to each device, one SECTIONS line each, version 1, after `PGRS`:
+- `USB0` (save_state.cpp state_usb0; ohci.hpp, usb_device.hpp, usb_hub.hpp, xid_gamepad.hpp): which controller ports hold a controller (a load plugs
+  or pulls to match; the port devices and the 1.0 board's hub are the key's and must match), the OHCI, the internal hub, each controller's hub and
+  gamepad and each port device (a USB device's address, configuration and control pipe stage), the rumble values and the Steel Battalion controller's LEDs.
+  A host device passed through refuses the save (UsbDevice::host_device).
+- `USB1`: its OHCI. `NVNT` (nvnet.hpp): registers, PHY, the wire and the frames on it, the receive queue, the timer.
+- `PCI ` (pci.hpp): CONFIG_ADDRESS, the reset control byte, the configuration spaces; post_load maps every function's BARs again (PciBarMap::update).
+- `SMBS` (mcpx_smbus.hpp, smbus.hpp, pic16lc_smc.hpp, at24c02.hpp, adm1032.hpp, tv_encoder.hpp): both host controllers, the SMC (fans, LEDs,
+  scratch, interrupt, tray, power request), the EEPROM with its write cycle, the ADM1032, the video encoder's registers; post_load tells the host
+  the encoder changed (its video mode).
+- `ACPI` (mcpx_acpi.hpp): the PM1/GPE0 registers, the SCI level, GPIO, the other registers, the timer's status bit.
+- `IDE ` (ata_controller.hpp, ata_device.hpp, drive_mechanics.hpp): both channels' buses, each device's task file, the command in flight
+  (data phase, buffer, bus master), the tray, and the hard disk's and DVD drive's mechanics (head, read-ahead, buffer). The images are the key's;
+  a load checks each device is the same kind and size. The HLE kernel's title-media reads take their time from the DVD drive's model, so it is
+  needed for HLE titles too.
+
+Findings from the title runs (each a difference between a saving run, or a loaded one, and an unbroken run):
+- The host FXSAVE stores the host code address of the last x87 instruction (bytes 8-15): states hold zero there (`state_fxsave_image`), for
+  the CPU and each HLE thread.
+- The lag model's last due time, the stalled-fetcher and idle-poll keys, and the DVD drive's mechanics are guest-timing state (see above).
+- A run's hard disk folder must be new or a copy with the files' times kept (the digest holds them).
+
+Tested (built with gcc 12, Release, -Werror): `save_state_test.py --title` on Ford Racing 2 (the queued-commits check skipped: no step with GPU runs
+pending from 3 s on) and on The Simpsons Road Rage (both checks); `--title --cross-parser` on Ford Racing 2; `save_state_runs` with a controller
+in port 1.

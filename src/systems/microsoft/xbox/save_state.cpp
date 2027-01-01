@@ -811,6 +811,23 @@ bool save_state_read_header(const uint8_t* data, size_t size, SaveStateHeader& h
     return open_file(data, size, h, zbody, zlen, raw_len, err);
 }
 
+bool save_state_read_sections(const uint8_t* data, size_t size, std::vector<std::pair<uint32_t, std::vector<uint8_t>>>& out,
+                              std::string& err) {
+    SaveStateHeader h;
+    const uint8_t* zbody = nullptr;
+    uint64_t zlen = 0, raw_len = 0;
+    if (!open_file(data, size, h, zbody, zlen, raw_len, err)) return false;
+    std::vector<uint8_t> body(static_cast<size_t>(raw_len));
+    const size_t got = ZSTD_decompress(body.data(), body.size(), zbody, static_cast<size_t>(zlen));
+    if (ZSTD_isError(got) || got != raw_len) { err = "the body does not decompress"; return false; }
+    Reader br(body.data(), body.size(), "body");
+    std::vector<SectionView> sections;
+    if (!save_state::split_sections(br, sections)) { err = br.error(); return false; }
+    out.clear();
+    for (const SectionView& s : sections) out.emplace_back(s.id, std::vector<uint8_t>(s.data, s.data + s.size));
+    return true;
+}
+
 std::string save_state_key_difference(const SaveStateKey& state, const SaveStateKey& mine, const char* skip) {
     auto skipped = [&](const std::string& name) { return skip && name == skip; };
     for (const auto& [name, value] : mine) {

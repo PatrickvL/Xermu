@@ -31,6 +31,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <iterator>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -988,6 +989,57 @@ int main(int argc, char** argv) {
         std::ofstream f(argv[2], std::ios::binary);
         f.write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
         return f.good() ? 0 : 1;
+    }
+    // --events FILE...: each state's queued device events' kinds, one line
+    // a file ("FILE: APUF NVLG ...").
+    if (argc >= 3 && std::string(argv[1]) == "--events") {
+        for (int i = 2; i < argc; ++i) {
+            std::ifstream f(argv[i], std::ios::binary);
+            const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::vector<std::pair<uint32_t, std::vector<uint8_t>>> secs;
+            std::string err, line;
+            if (!xb::save_state_read_sections(d.data(), d.size(), secs, err)) line = " " + err;
+            for (const auto& [id, b] : secs) {
+                if (id != xb::save_section::EVNT) continue;
+                // seq (8), now (8), the count (4), then {kind (4), due, seq, arg (8 each)}
+                constexpr size_t HEAD = 20, EVENT = 28;
+                for (size_t at = HEAD; at + EVENT <= b.size(); at += EVENT)
+                    line += " " + save_state::fourcc_name(uint32_t(b[at]) | uint32_t(b[at + 1]) << 8 |
+                                                          uint32_t(b[at + 2]) << 16 | uint32_t(b[at + 3]) << 24);
+            }
+            std::printf("%s:%s\n", argv[i], line.c_str());
+        }
+        return 0;
+    }
+    // --same-state A B: whether two states hold the same machine, section by
+    // section, apart from the hard disk folders' digest (their files' host
+    // times: two runs from boot write them at other wall times); the
+    // sections that differ are named.
+    if (argc == 4 && std::string(argv[1]) == "--same-state") {
+        std::vector<std::pair<uint32_t, std::vector<uint8_t>>> s[2];
+        for (int i = 0; i < 2; ++i) {
+            std::ifstream f(argv[2 + i], std::ios::binary);
+            const std::vector<uint8_t> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            std::string err;
+            if (!xb::save_state_read_sections(d.data(), d.size(), s[i], err)) {
+                std::printf("%s: %s\n", argv[2 + i], err.c_str());
+                return 1;
+            }
+        }
+        constexpr size_t DIGEST = 4 + 40;   // the HDD section ends with the digest (a string)
+        bool same = s[0].size() == s[1].size();
+        for (size_t i = 0; i < std::min(s[0].size(), s[1].size()); ++i) {
+            auto a = s[0][i].second, b = s[1][i].second;
+            if (s[0][i].first == xb::save_section::HDD && a.size() >= DIGEST && b.size() >= DIGEST) {
+                a.resize(a.size() - DIGEST);
+                b.resize(b.size() - DIGEST);
+            }
+            if (s[0][i].first != s[1][i].first || a != b) {
+                std::printf("section %s differs\n", save_state::fourcc_name(s[0][i].first).c_str());
+                same = false;
+            }
+        }
+        return same ? 0 : 1;
     }
     xlog::set_level(xlog::Level::warning);
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (every line before a crash)

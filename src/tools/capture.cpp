@@ -110,6 +110,11 @@
 //                          reason and the run goes on.  A save that goes
 //                          through first drains the GPU's pending work, as a
 //                          capture does.  Files hold no wall time (reproducible).
+//     --save-state-barrier  (a test) the next --save-state-at waits for a step
+//                          where the GPU's lag model has runs pending, commits
+//                          them at once (a barrier) and saves with their commit
+//                          events queued; the run then differs from one
+//                          without it.
 //     --load-state FILE    boot as usual, then load FILE before the first step
 //                          (the boot uses the state's boot time: XERMU_BOOT_TIME
 //                          is set from it).  A refusal ends the run
@@ -201,8 +206,9 @@ struct Options {
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
     vfs::CacheFormat convert = vfs::CacheFormat::Cci;   // --convert (XERMU_CONVERT)
-    struct SaveAt { uint64_t ms; std::string file; bool done = false; };
+    struct SaveAt { uint64_t ms; std::string file; bool barrier = false, done = false; };
     std::vector<SaveAt> save_at;  // --save-state-at
+    bool save_barrier = false;    // --save-state-barrier (for the next --save-state-at)
     std::string load_state;       // --load-state
 };
 
@@ -309,8 +315,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--save-state-at" && (v = next())) {
             const char* file = next();
             if (!file) { fprintf(stderr, "--save-state-at needs <guest ms> <file>\n"); return false; }
-            o.save_at.push_back({strtoull(v, nullptr, 10), file});
+            o.save_at.push_back({strtoull(v, nullptr, 10), file, o.save_barrier});
+            o.save_barrier = false;
         }
+        else if (a == "--save-state-barrier") o.save_barrier = true;
         else if (a == "--load-state" && (v = next())) o.load_state = v;
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
@@ -664,7 +672,8 @@ int capture_main(int argc, char** argv) {
             "  a CHD) is converted first into the conversion cache and booted from there\n"
             "  (default cci; off: read from its source).  --cci-cache DIR, --cci-cache-gb N:\n"
             "  that cache's folder and size limit (XERMU_CCI_CACHE, XERMU_CCI_CACHE_LIMIT_GB).\n"
-            "  --save-state-at T FILE (repeatable): save a state at guest ms T; --load-state FILE:\n"
+            "  --save-state-at T FILE (repeatable): save a state at guest ms T (--save-state-barrier before\n"
+            "  it, a test: at a step with GPU runs pending, committed early); --load-state FILE:\n"
             "  resume from one (HLE; its boot time; the same XERMU_HDD_DIR as the save).\n"
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
@@ -1147,6 +1156,11 @@ int capture_main(int argc, char** argv) {
                                 &pusher_sync});
             std::vector<uint8_t> out;
             std::string err;
+            if (sa.barrier) {   // (the pending runs' commit events stay queued: NVLG)
+                const char* busy = systems::xbox::PusherSync::save_busy(&pusher_sync);
+                if (!busy || !systems::xbox::PusherSync::save_not_settled(busy)) continue;
+                pusher_sync.lag_barrier();
+            }
             if (!systems::xbox::save_state_save(*sys.exec, *sys.hw, state_opts, state_id(), so, out, err)) {
                 // The GPU's lag model not settled: the next step tries again
                 // (it settles within a fraction of a millisecond of guest time).

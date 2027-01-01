@@ -8,17 +8,23 @@ xermu_capture:
   A: from boot, saves at M and at N, runs to E;
   B: a new process loads A's state at M, saves at N, runs to E;
   C: from boot to E, no states.
-  B's state at N is byte-identical to A's; A, B and C end alike (guest time,
+  D: from boot, saves at N only, runs to E.
+  B's and D's states at N are byte-identical to A's; A, B and C end alike (guest time,
   EIP, the last picture's md5), and B's steps plus those before A's save at
   M are A's and C's.
-xermu (with --xermu): a scripted UI run (SDL's dummy video driver) saves to
+xermu (with --xermu): a scripted UI run (SDL's dummy video driver, a controller
+  in port 1) saves to
   slot 1 (Shift+F4), loads it (F4: the title restarts into the state), and
   an empty slot's load says so.
 
 --title FILE (an XBE or disc image) runs the xermu_capture check on that
-  title instead (saves at 3 and 5 s, ends at 6 s, a picture every second).
+  title instead (saves at 3 and 5 s, ends at 6 s, a picture every second),
+  then the same with --save-state-barrier (saves with the GPU lag model's
+  commit events queued: E saves at M and N, F loads E's M and saves at N).
 --cross-parser: A and C run the CPU command parser, B loads under the GPU
   parser (both in the sync GPU model, where the GPU parser is used).
+XERMU_SAVE_STATE_TITLE=FILE (ctest save_state_runs): the --title check on FILE
+  too, after the test XBE's.
 
 usage: save_state_test.py --test-save-state EXE --capture EXE [--xermu EXE] --work DIR
                           [--title FILE] [--cross-parser]
@@ -30,9 +36,17 @@ TEST_TIMES = (150, 400, 0.6, [])
 TITLE_TIMES = (3000, 5000, 6.0, ['--capture-every-ms', '1000', '--steps', '2000000000'])
 
 
-def capture(exe, xbe, work, name, args, env, times):
+def capture(exe, xbe, work, name, args, env, times, hdd_from=None):
     out = os.path.join(work, name)
     os.makedirs(out, exist_ok=True)
+    # Each run its own hard disk, new (as at boot) or a copy of another run's
+    # (a load needs the hard disk as it was at the save: B takes A's, which
+    # the title must not have written to after the save).
+    hdd = os.path.join(work, 'hdd_' + name)
+    shutil.rmtree(hdd, ignore_errors=True)
+    if hdd_from:
+        shutil.copytree(hdd_from, hdd)
+    env = dict(env, XERMU_HDD_DIR=hdd)
     cmd = [exe, '--out', out, '--guest-seconds', str(times[2])] + times[3] + args + [xbe]
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
                        timeout=900)
@@ -54,9 +68,9 @@ def last_png_md5(out):
         return hashlib.md5(f.read()).hexdigest()
 
 
-def check_capture(exe, xbe, work, times=TEST_TIMES, cross_parser=False):
+def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False):
     M_MS, N_MS = times[0], times[1]
-    env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0')
+    env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_AUDIO='0')
     if cross_parser:
         env.update(XERMU_GPU_MODEL='sync', XERMU_PUSHER='cpu')
     a_m, a_n, b_n = (os.path.join(work, n) for n in ('a_m.xsav', 'a_n.xsav', 'b_n.xsav'))
@@ -78,12 +92,16 @@ def check_capture(exe, xbe, work, times=TEST_TIMES, cross_parser=False):
     if cross_parser:
         env_b['XERMU_PUSHER'] = 'gpu'
     rc, lines, rb, out_b = capture(exe, xbe, work, 'b', ['--load-state', a_m, '--save-state-at', str(N_MS), b_n], env_b,
-                                   times)
+                                   times, hdd_from=os.path.join(work, 'hdd_a'))
     if rc != 0 or not os.path.isfile(b_n):
         print('\n'.join(lines[-30:]))
         print('B: not loaded or not saved')
         return 1
     rc, lines, rc_, out_c = capture(exe, xbe, work, 'c', [], env, times)
+    # D saves at N only: a save at M leaves the run as it was (D's state at
+    # N is A's).
+    d_n = os.path.join(work, 'd_n.xsav')
+    capture(exe, xbe, work, 'd', ['--save-state-at', str(N_MS), d_n], env, times)
     print('A: ' + ra)
     print('B: ' + rb)
     print('C: ' + rc_)
@@ -92,6 +110,13 @@ def check_capture(exe, xbe, work, times=TEST_TIMES, cross_parser=False):
         if f1.read() != f2.read():
             print('FAIL: B\'s state at N differs from A\'s')
             ok = False
+    # (Apart from the hard disk folders' digest: D wrote its files at other
+    # wall times.)
+    same = subprocess.run([tss, '--same-state', a_n, d_n], stdout=subprocess.PIPE, text=True)
+    if same.returncode != 0:
+        print(same.stdout.strip())
+        print('FAIL: D\'s state at N (no save at M) differs from A\'s')
+        ok = False
     for name in ('guest', 'eip', 'end'):
         if not (field(ra, name) == field(rb, name) == field(rc_, name)):
             print(f'FAIL: {name} differs: A {field(ra, name)}, B {field(rb, name)}, C {field(rc_, name)}')
@@ -109,6 +134,47 @@ def check_capture(exe, xbe, work, times=TEST_TIMES, cross_parser=False):
     return 0 if ok else 1
 
 
+def check_queued_commits(exe, tss, xbe, work, times):
+    """--save-state-barrier: E's save at M lands where the GPU's lag model has
+    runs pending and commits them early, so their commit events (NVLG) are
+    queued in the state; E saves again at N.  F loads E's state at M and
+    saves at N: byte-identical, and both end alike."""
+    M_MS, N_MS = times[0], times[1]
+    env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_AUDIO='0')
+    e_m, e_n, f_n = (os.path.join(work, n) for n in ('e_m.xsav', 'e_n.xsav', 'f_n.xsav'))
+    rc, lines, re_, _ = capture(exe, xbe, work, 'e', ['--save-state-barrier', '--save-state-at', str(M_MS), e_m,
+                                                       '--save-state-at', str(N_MS), e_n], env, times)
+    print('\n'.join(l for l in lines if 'state saved to' in l or 'state not saved' in l))
+    if not os.path.isfile(e_m) and not any('state not saved' in l for l in lines):
+        print(f'queued commits: no step from {M_MS} ms on had GPU runs pending: skipped')
+        return 0
+    if not (os.path.isfile(e_m) and os.path.isfile(e_n)):
+        print('E: the states were not saved')
+        return 1
+    ev = subprocess.run([tss, '--events', e_m], stdout=subprocess.PIPE, text=True).stdout.strip()
+    print(ev)
+    env_f = dict(env)
+    env_f.pop('XERMU_BOOT_TIME')
+    rc, lines, rf, _ = capture(exe, xbe, work, 'f', ['--load-state', e_m, '--save-state-at',
+                                                      str(N_MS), f_n], env_f, times, hdd_from=os.path.join(work, 'hdd_e'))
+    print('E: ' + re_)
+    print('F: ' + rf)
+    ok = 'NVLG' in ev
+    if not ok:
+        print('FAIL: no lag model commit event (NVLG) queued in the state at M')
+    with open(e_n, 'rb') as f1, open(f_n, 'rb') if os.path.isfile(f_n) else open(os.devnull, 'rb') as f2:
+        if f1.read() != f2.read():
+            print('FAIL: F\'s state at N differs from E\'s')
+            ok = False
+    for name in ('guest', 'eip', 'end'):
+        if field(re_, name) != field(rf, name):
+            print(f'FAIL: {name} differs: E {field(re_, name)}, F {field(rf, name)}')
+            ok = False
+    if ok:
+        print('queued commits: a state with NVLG events queued loads; the runs save alike at N and end alike')
+    return 0 if ok else 1
+
+
 def check_frontend(exe, xbe, work):
     lines = ['expect state running within 90', 'wait 2',
              'key Shift+F4', 'expect notice Saved to slot 1 within 60',
@@ -118,10 +184,9 @@ def check_frontend(exe, xbe, work):
     script = os.path.join(work, 'ui.txt')
     with open(script, 'w') as f:
         f.write('\n'.join(lines) + '\n')
-    # No controllers: a pad in a port changes the USB controller's state,
-    # which a state does not hold yet (the save is refused).
+    # The default ports (a controller in port 1: USB0 holds it in the state).
     with open(os.path.join(work, 'xermu.ini'), 'w') as f:
-        f.write('[input]\n' + ''.join(f'port{p} = none\n' for p in range(1, 5)))
+        f.write('[input]\n')
     data = os.path.join(work, 'data')
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd_ui'), XERMU_AUDIO='0',
                XDG_DATA_HOME=data, LOCALAPPDATA=data, APPDATA=data)
@@ -167,12 +232,26 @@ def main():
     shutil.rmtree(a.work, ignore_errors=True)
     os.makedirs(os.path.join(a.work, 'title'))
     if a.title:
-        return check_capture(a.capture, os.path.abspath(a.title), a.work, TITLE_TIMES, a.cross_parser)
+        title = os.path.abspath(a.title)
+        r = check_capture(a.capture, a.test_save_state, title, a.work, TITLE_TIMES, a.cross_parser)
+        if r == 0 and not a.cross_parser:
+            r = check_queued_commits(a.capture, a.test_save_state, title, a.work, TITLE_TIMES)
+        return r
     xbe = os.path.join(a.work, 'title', 'default.xbe')
     subprocess.run([a.test_save_state, '--write-xbe', xbe], check=True)
-    r = check_capture(a.capture, xbe, a.work, cross_parser=a.cross_parser)
+    r = check_capture(a.capture, a.test_save_state, xbe, a.work, cross_parser=a.cross_parser)
     if r == 0 and a.xermu:
         r = check_frontend(a.xermu, xbe, a.work)
+    title = os.environ.get('XERMU_SAVE_STATE_TITLE')
+    if r == 0 and title:
+        if not os.path.isfile(title):
+            print(f'XERMU_SAVE_STATE_TITLE={title}: no such file')
+            return 1
+        work = os.path.join(a.work, 'title_check')   # (its own runs' folders)
+        os.makedirs(work)
+        r = check_capture(a.capture, a.test_save_state, os.path.abspath(title), work, TITLE_TIMES)
+        if r == 0:
+            r = check_queued_commits(a.capture, a.test_save_state, os.path.abspath(title), work, TITLE_TIMES)
     if r == 0:
         shutil.rmtree(a.work, ignore_errors=True)
     return r
