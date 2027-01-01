@@ -1493,7 +1493,10 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     }
                     if (id != NONE) {
                         Entry& e = entries[id];
-                        if (e.epoch != epoch && e.gen_valid && e.hash_valid && watching() && gen_sum(e) == e.gen_sum) {
+                        // (Its content matches RAM as of that sum: hashed then, or decoded after
+                        // it, which reads after every parsed store, queued ones included.  A
+                        // parsed store since then set needs_decode: invalidate_range().)
+                        if (e.epoch != epoch && e.gen_valid && watching() && gen_sum(e) == e.gen_sum) {
                             // First use in this render, no store to its pages since the last.
                             e.epoch = epoch;
                             ++stats.gen_skips;
