@@ -113,17 +113,14 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     }
     {
         uint8_t cert[cert_keys::KEY_SIZE];
-        std::string how;
-        if (cert_keys::load_user_cert_key(cfg.cert_key_path, key_path, cert, how)) {
+        load_cert_key(cfg, key_path, cert, "[xkernel]", say);
+        bool nonzero = false;
+        for (uint8_t b : cert) nonzero |= b != 0;
+        if (nonzero) {
             memcpy(info.cert_key, cert, sizeof info.cert_key);
             info.flags |= XK_BOOT_HAVE_KEYS;   // (an EEPROM key not given stays zero, as without keys)
-            memset(cert, 0, sizeof cert);
-            snprintf(msg, sizeof msg, "[xkernel] certificate key: %s", how.c_str());
-            say(msg);
-        } else if (how != "no certificate key given") {
-            snprintf(msg, sizeof msg, "[xkernel] certificate key not used: %s", how.c_str());
-            say(msg);
         }
+        memset(cert, 0, sizeof cert);
     }
     // The XBE signing public key, from the user's own BIOS when one is
     // given (the 2BL would hand over a kernel that has it built in); the

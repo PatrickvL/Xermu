@@ -26,6 +26,7 @@
 #include "systems/microsoft/xbox/nboxkrnl_paths.hpp"
 #include "systems/microsoft/xbox/nboxkrnl_keys.hpp"
 #include "systems/microsoft/xbox/cert_keys.hpp"
+#include "systems/microsoft/xbox/bios_cert_key.hpp"
 #include "systems/microsoft/xbox/hle/game_patch_boot.hpp"
 #include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
@@ -823,17 +824,59 @@ inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     }
 }
 
+// The console's certificate key, for the title keys: the user's key file
+// (cert_keys::load_user_cert_key: cert_key_path, else the second half of a
+// 32-byte `eeprom_key_path`) first, else the one in the user's own BIOS
+// (bios_cert_key.hpp; the BIOS the public key is taken from: key_bios_path,
+// else XERMU_KEY_BIOS, else bios_path; its 2BL decrypted with their MCPX
+// ROM's or RC4 key file's key, the EEPROM key beside it checked against
+// their EEPROM when one is given), else zero.  Says only where it came
+// from, "[boot] certificate key: from file|from BIOS|zero", and why a given
+// file or BIOS was not used; never the key.
+template <typename Say>
+inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_path, uint8_t key[cert_keys::KEY_SIZE],
+                          const char* tag, Say&& say) {
+    memset(key, 0, cert_keys::KEY_SIZE);
+    std::string how;
+    const char* from = "zero";
+    if (cert_keys::load_user_cert_key(cfg.cert_key_path, eeprom_key_path, key, how)) {
+        from = "from file";
+    } else {
+        if (how != "no certificate key given") say((std::string(tag) + " certificate key file not used: " + how).c_str());
+        memset(key, 0, cert_keys::KEY_SIZE);
+        const char* env = getenv("XERMU_KEY_BIOS");
+        const std::string bios = !cfg.key_bios_path.empty() ? cfg.key_bios_path
+                                 : env && *env           ? std::string(env)
+                                                         : cfg.bios_path;
+        if (!bios.empty()) {
+            // The user's EEPROM, when given: the EEPROM key beside the
+            // certificate key must verify it.
+            const char* eenv = getenv("XERMU_EEPROM");
+            const std::string ee_path = !cfg.eeprom_path.empty() ? cfg.eeprom_path : eenv ? std::string(eenv) : "";
+            XboxEeprom ee;
+            std::string err;
+            const bool have_ee = !ee_path.empty() && ee.load(ee_path, err);
+            std::string why;
+            if (bios_cert_key::load(bios, cfg.mcpx_path, cfg.rc4_key_path, have_ee ? &ee : nullptr, key, why) ==
+                bios_cert_key::Result::Found) {
+                from = "from BIOS";
+            } else {
+                memset(key, 0, cert_keys::KEY_SIZE);
+                say((std::string(tag) + " certificate key not taken from the BIOS: " + why).c_str());
+            }
+        }
+    }
+    say((std::string(tag) + " certificate key: " + from).c_str());
+}
+
 // XboxLANKey, XboxSignatureKey and XboxAlternateSignatureKeys: the title
-// certificate's keys under the user's certificate key, else under a zero
-// key (cert_keys.hpp), as the kernel derives them when it loads the XBE.
+// certificate's keys under the console's certificate key (load_cert_key),
+// else under a zero key (cert_keys.hpp), as the kernel derives them when it
+// loads the XBE.
 template <typename Say>
 inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::vector<uint8_t>& xbe_file, Say&& say) {
     uint8_t key[cert_keys::KEY_SIZE] = {};
-    std::string how;
-    if (cert_keys::load_user_cert_key(cfg.cert_key_path, cfg.eeprom_key_path, key, how))
-        say(("[boot] certificate key: " + how).c_str());
-    else if (how != "no certificate key given")
-        say(("[boot] certificate key not used: " + how).c_str());
+    load_cert_key(cfg, cfg.eeprom_key_path, key, "[boot]", say);
     uint32_t base = 0, cert_va = 0;
     if (xbe_file.size() >= 0x11C) {
         memcpy(&base, xbe_file.data() + 0x104, 4);

@@ -8,6 +8,7 @@
 // The expected digests were computed with Python's hmac/hashlib (key
 // 00..0F; LAN key A0..AF, signature key 50..5F, alternate key j: j*16..j*16+15).
 #include "systems/microsoft/xbox/cert_keys.hpp"
+#include "systems/microsoft/xbox/bios_cert_key.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/xbox_system.hpp"
 
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 
@@ -151,7 +153,8 @@ std::vector<uint8_t> keys_xbe(uint8_t lan_first) {
 
 // Boots it under HLE (cert_key_path: a key file, or none) and returns the
 // 48 bytes the title copied: LAN, signature, alternate key 15.
-bool run(const fs::path& dir, const std::string& cert_key_path, uint8_t lan_first, uint8_t out[48]) {
+bool run(const fs::path& dir, const std::string& cert_key_path, uint8_t lan_first, uint8_t out[48],
+         const std::function<void(BootConfig&)>& tweak = {}, std::string* log = nullptr) {
     const std::vector<uint8_t> xbe = keys_xbe(lan_first);
     std::ofstream(dir / "default.xbe", std::ios::binary)
         .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
@@ -159,8 +162,9 @@ bool run(const fs::path& dir, const std::string& cert_key_path, uint8_t lan_firs
     cfg.xbe_path = (dir / "default.xbe").string();
     cfg.hdd_dir = (dir / "hdd").string();
     cfg.cert_key_path = cert_key_path;
+    if (tweak) tweak(cfg);
     XboxSystem sys;
-    if (!boot_hle(sys, cfg)) return false;
+    if (!boot_hle(sys, cfg, [&](const char* m) { if (log) { *log += m; *log += '\n'; } })) return false;
     uint32_t done = 0;
     for (int i = 0; i < 100000 && !done; ++i) {
         run_step(sys, 10000);
@@ -205,10 +209,166 @@ static void test_guest_reads_keys() {
     fs::remove_all(dir, ec);
 }
 
+// A synthetic BIOS (no real key material): a 256 KB image of made-up
+// bytes whose 2BL region (24 KB below the top 512 bytes) holds a made-up
+// 2BL: the magic at +0x5FE4, a made-up EEPROM key at +0x6C and certificate
+// key at +0x7C, RC4-encrypted with a made-up "MCPX" key; and a made-up MCPX
+// ROM with that key at 0x1A5.
+namespace synth {
+constexpr size_t IMAGE = 0x40000;
+const uint8_t MCPX_KEY[16] = {0x3C, 0x91, 0x07, 0xE5, 0x5A, 0x12, 0xC8, 0x6F, 0x44, 0xB0, 0x29, 0xD3, 0x8E, 0x71, 0x16, 0xFA};
+const uint8_t EEPROM_KEY[16] = {0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x6F, 0x70};
+const uint8_t CERT_KEY[16] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+
+std::vector<uint8_t> bios(bool encrypt, const uint8_t* cert_key = CERT_KEY) {
+    std::vector<uint8_t> img(IMAGE);
+    uint32_t x = 0x2545F491u;
+    for (uint8_t& b : img) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; b = uint8_t(x); }
+    uint8_t* bl2 = img.data() + IMAGE - bios_cert_key::BL2_FLASH_END - bios_cert_key::BL2_SIZE;
+    const uint32_t magic = bios_cert_key::BL2_MAGIC;
+    std::memcpy(bl2 + bios_cert_key::BL2_MAGIC_OFF, &magic, 4);
+    std::memcpy(bl2 + bios_cert_key::EEPROM_KEY_OFF, EEPROM_KEY, 16);
+    std::memcpy(bl2 + bios_cert_key::CERT_KEY_OFF, cert_key, 16);
+    if (encrypt) bios_cert_key::detail::rc4(MCPX_KEY, 16, bl2, bios_cert_key::BL2_SIZE);
+    return img;
+}
+std::vector<uint8_t> mcpx_rom(const uint8_t* key = MCPX_KEY) {
+    std::vector<uint8_t> rom(512, 0x90);
+    std::memcpy(rom.data() + bios_cert_key::MCPX_KEY_OFF, key, 16);
+    return rom;
+}
+// A made-up console's EEPROM, its security section under `eeprom_key`.
+std::vector<uint8_t> eeprom(const uint8_t* eeprom_key) {
+    std::vector<uint8_t> e(XboxEeprom::SIZE);
+    XboxEeprom::init_default(e.data());
+    XboxEeprom::encrypt_security(e.data(), eeprom_key);
+    return e;
+}
+void save(const fs::path& p, const std::vector<uint8_t>& d) {
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size()));
+}
+}  // namespace synth
+
+static void test_bios_cert_key() {
+    std::printf("The certificate key in the user's BIOS (synthetic image)\n");
+    using bios_cert_key::Result;
+    using K = bios_cert_key::Rc4Key;
+    K mcpx, wrong;
+    std::memcpy(mcpx.data(), synth::MCPX_KEY, 16);
+    wrong = mcpx;
+    wrong[0] ^= 1;
+    uint8_t key[16];
+    const std::vector<uint8_t> enc = synth::bios(true), plain = synth::bios(false);
+    check(bios_cert_key::find(enc.data(), enc.size(), {mcpx}, nullptr, key) == Result::Found &&
+              !std::memcmp(key, synth::CERT_KEY, 16), "found in the 2BL its MCPX key decrypts");
+    check(bios_cert_key::find(plain.data(), plain.size(), {}, nullptr, key) == Result::Found &&
+              !std::memcmp(key, synth::CERT_KEY, 16), "found in a 2BL in plain view");
+    std::vector<uint8_t> bank2(plain.size() * 2);   // a 512 KB image: the top bank boots
+    std::memcpy(bank2.data() + plain.size(), plain.data(), plain.size());
+    check(bios_cert_key::find(bank2.data(), bank2.size(), {}, nullptr, key) == Result::Found, "in the top bank of a bigger image");
+    check(bios_cert_key::find(enc.data(), enc.size(), {}, nullptr, key) == Result::No2bl, "no key to decrypt it: no 2BL");
+    check(bios_cert_key::find(enc.data(), enc.size(), {wrong}, nullptr, key) == Result::No2bl, "another key: no 2BL (no magic)");
+    check(bios_cert_key::find(enc.data(), 1000, {mcpx}, nullptr, key) == Result::No2bl, "an image too small");
+    const uint8_t erased[16] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    const std::vector<uint8_t> nop = synth::bios(true, erased);
+    check(bios_cert_key::find(nop.data(), nop.size(), {mcpx}, nullptr, key) == Result::Erased, "a NOP-filled field is no key");
+
+    // The user's EEPROM: the EEPROM key beside it must verify it.
+    XboxEeprom mine, other;
+    const std::vector<uint8_t> e1 = synth::eeprom(synth::EEPROM_KEY);
+    uint8_t other_key[16];
+    std::memcpy(other_key, synth::EEPROM_KEY, 16);
+    other_key[15] ^= 0x80;
+    const std::vector<uint8_t> e2 = synth::eeprom(other_key);
+    std::memcpy(mine.raw, e1.data(), XboxEeprom::SIZE);
+    mine.imported = true;
+    std::memcpy(other.raw, e2.data(), XboxEeprom::SIZE);
+    other.imported = true;
+    check(bios_cert_key::find(enc.data(), enc.size(), {mcpx}, &mine, key) == Result::Found,
+          "the EEPROM key beside it verifies the user's EEPROM: taken");
+    check(bios_cert_key::find(enc.data(), enc.size(), {mcpx}, &other, key) == Result::EepromMismatch,
+          "another console's EEPROM: not taken");
+    check(!mine.security_valid, "the caller's EEPROM is left as it was");
+
+    // From files: the MCPX ROM's key, or an RC4 key file; the reasons.
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_test_bios_cert_" + std::to_string(std::random_device{}()) + "_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir);
+    synth::save(dir / "bios.bin", enc);
+    synth::save(dir / "mcpx.bin", synth::mcpx_rom());
+    synth::save(dir / "rc4.bin", std::vector<uint8_t>(synth::MCPX_KEY, synth::MCPX_KEY + 16));
+    std::string why;
+    std::memset(key, 0, 16);
+    check(bios_cert_key::load((dir / "bios.bin").string(), (dir / "mcpx.bin").string(), "", nullptr, key, why) ==
+              Result::Found && !std::memcmp(key, synth::CERT_KEY, 16), "load: with the MCPX ROM");
+    check(bios_cert_key::load((dir / "bios.bin").string(), "", (dir / "rc4.bin").string(), nullptr, key, why) ==
+              Result::Found, "load: with an RC4 key file");
+    check(bios_cert_key::load((dir / "bios.bin").string(), "", "", nullptr, key, why) == Result::No2bl &&
+              why.find("MCPX") != std::string::npos, "load: no key, and why");
+    check(bios_cert_key::load("", "", "", nullptr, key, why) == Result::NoBios, "load: no BIOS");
+    check(bios_cert_key::load((dir / "missing.bin").string(), "", "", nullptr, key, why) == Result::NoBios, "load: unreadable");
+    fs::remove_all(dir);
+}
+
+// A title under HLE reads the keys under the BIOS's certificate key; a key
+// file wins over it; without the MCPX ROM, zero.
+static void test_guest_bios_key() {
+    std::printf("A title's keys under the certificate key of the user's BIOS (HLE)\n");
+#ifdef _WIN32
+    _putenv_s("XERMU_KEY_BIOS", "");
+    _putenv_s("XERMU_EEPROM", "");
+#else
+    unsetenv("XERMU_KEY_BIOS");
+    unsetenv("XERMU_EEPROM");
+#endif
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_test_bios_title_keys_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    synth::save(dir / "bios.bin", synth::bios(true));
+    synth::save(dir / "mcpx.bin", synth::mcpx_rom());
+    auto with_bios = [&](bool rom) {
+        return [&, rom](BootConfig& c) {
+            c.bios_path = (dir / "bios.bin").string();
+            if (rom) c.mcpx_path = (dir / "mcpx.bin").string();
+        };
+    };
+    uint8_t cert[cert_keys::CERT_MIN_SIZE] = {};
+    const std::vector<uint8_t> xbe = guest::keys_xbe(0xA0);
+    std::memcpy(cert, xbe.data() + guest::CERT, sizeof cert);
+    cert_keys::TitleKeys under_bios, under_zero, under_file;
+    const uint8_t zero[16] = {};
+    uint8_t file_key[16];
+    for (int i = 0; i < 16; ++i) file_key[i] = uint8_t(0xC0 + i);
+    cert_keys::derive(synth::CERT_KEY, cert, sizeof cert, under_bios);
+    cert_keys::derive(zero, cert, sizeof cert, under_zero);
+    cert_keys::derive(file_key, cert, sizeof cert, under_file);
+    uint8_t out[48];
+    std::string log;
+    check(guest::run(dir, "", 0xA0, out, with_bios(true), &log) && !std::memcmp(out, under_bios.lan, 16) &&
+              !std::memcmp(out + 16, under_bios.signature, 16) && !std::memcmp(out + 32, under_bios.alternate[15], 16),
+          "XboxLANKey, XboxSignatureKey, alternate key 15 under the BIOS's key");
+    check(log.find("[boot] certificate key: from BIOS") != std::string::npos, "logged: from BIOS");
+    synth::save(dir / "cert.bin", std::vector<uint8_t>(file_key, file_key + 16));
+    log.clear();
+    check(guest::run(dir, (dir / "cert.bin").string(), 0xA0, out, with_bios(true), &log) &&
+              !std::memcmp(out, under_file.lan, 16), "a certificate key file wins over the BIOS");
+    check(log.find("[boot] certificate key: from file") != std::string::npos, "logged: from file");
+    log.clear();
+    check(guest::run(dir, "", 0xA0, out, with_bios(false), &log) && !std::memcmp(out, under_zero.lan, 16),
+          "the BIOS's 2BL without its MCPX ROM: zero");
+    check(log.find("[boot] certificate key: zero") != std::string::npos &&
+              log.find("not taken from the BIOS") != std::string::npos, "logged: zero, and why");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 int main() {
     test_derive();
     test_load();
     test_guest_reads_keys();
+    test_bios_cert_key();
+    test_guest_bios_key();
     std::printf(failures ? "FAILED (%d)\n" : "PASS\n", failures);
     return failures ? 1 : 0;
 }

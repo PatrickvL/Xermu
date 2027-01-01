@@ -56,8 +56,24 @@ fast mode and needs no files from a console.
 - Title keys (LAN, signature and alternate signature keys, for save
   signatures and system link) are derived from the title's certificate
   under the user's own certificate key (`XERMU_CERT_KEY`, or the second half
-  of a 32-byte EEPROM key file); without one under a zero key, which
-  matches no console. oxkrnl gets the key from the loader the same way.
+  of a 32-byte EEPROM key file), else the one in the user's own BIOS when
+  one is passed (`--bios`, a BIOS in data/, or `XERMU_KEY_BIOS`, as for the
+  XBE public key); without one under a zero key, which matches no console.
+  oxkrnl gets the key from the loader the same way. The boot log says only
+  `certificate key: from file`, `from BIOS` or `zero`.
+- The certificate key in a BIOS (`bios_cert_key.hpp`): the 2BL keeps the
+  EEPROM key at +0x6C and the certificate key at +0x7C of the decrypted 2BL
+  (public: xbox-scene's "Understanding the Xbox boot process / flash
+  structures"), the two the 2BL hands the kernel. The 2BL is the 24 KB
+  below the image's top 512 bytes, RC4-decrypted with the key in the user's
+  MCPX 1.0 ROM (or an RC4 key file), or in plain view. A candidate is taken
+  without knowing the key in advance when the region decrypts to a 2BL
+  (the magic 0x7854794A at +0x5FE4, which the MCPX ROM itself checks), the
+  field is not one repeated byte (erased), and, when the user's EEPROM is
+  given, the EEPROM key beside it verifies that EEPROM's security-section
+  HMAC (the kernel's own check); else the key stays zero. MCPX 1.1 BIOSes
+  (their 2BL is decrypted by the FBL) are not read. The key is read
+  locally and held in memory only: not written, sent or logged.
   Titles read them through their imports (ordinals 353, 325, 354);
   system link depends on XboxLANKey (an HLE kernel that leaves it empty
   reaches only copies of itself, xbased issue 642). Two instances of the same

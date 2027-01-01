@@ -226,7 +226,7 @@ The headless tools always log to the console.
 | `XERMU_REPORT_EMUREADY_URL=<url>` | the API base the Report dialog's EmuReady target uses (default `https://www.emuready.com/api/mobile/trpc`); HTTPS, or `http://127.0.0.1:<port>/...` for a local mock server ([compat-reports.md](compat-reports.md)) |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
-| `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |
+| `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; else the one in your BIOS when one is passed (its 2BL decrypted with your MCPX 1.0 ROM's key: [kernels.md](kernels.md)); without one the key is zero and matches no console |
 | `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning); at `debug` the renderer also logs a `[host-perf]` line every half second: the shares of wall time the GPU was busy, the CPU waited for it, and the renderer worked (measured, smoothed) |
 | `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB; the cache also leaves 2 GB of its disk free) |
 | `XERMU_CONVERT=cci\|cso\|xiso\|off` | `xermu_capture`: what a title slow to read is converted to before it starts (default cci; off: none), as `--convert` |

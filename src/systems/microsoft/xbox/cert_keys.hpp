@@ -9,8 +9,10 @@
 // the 2BL on a console; Xermu ships none.  It is the user's own: a 16-byte
 // file (BootConfig::cert_key_path, else XERMU_CERT_KEY), else the second
 // half of a 32-byte key file given as the EEPROM key (EEPROM key, then
-// certificate key, as nboxkrnl takes them).  Without one the key is zero,
-// as oxkrnl's without one from the loader, so the keys match no console.
+// certificate key, as nboxkrnl takes them).  Else the boot looks for it in
+// the user's own BIOS when one is passed (bios_cert_key.hpp; the boot's
+// load_cert_key).  Without one the key is zero, as oxkrnl's without one
+// from the loader, so the keys match no console.
 
 #include <cstdint>
 #include <cstdio>
