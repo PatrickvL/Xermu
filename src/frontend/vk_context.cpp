@@ -10,6 +10,14 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>   // (VK_EXT_full_screen_exclusive)
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -54,8 +62,14 @@ bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     VkInstanceCreateInfo inst_info = {};
     inst_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     inst_info.pApplicationInfo = &app_info;
-    const std::vector<const char*> inst_exts =
+    std::vector<const char*> inst_exts =
         xvk::instance_extensions(sdl_exts, sdl_ext_count, inst_info.flags);
+#ifdef _WIN32
+    // (VK_EXT_full_screen_exclusive's requirement: see create_swapchain.)
+    const bool surface_caps2 = !vk.headless &&
+                               xvk::instance_extension_available(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+    if (surface_caps2) inst_exts.push_back(VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+#endif
     inst_info.enabledExtensionCount = uint32_t(inst_exts.size());
     inst_info.ppEnabledExtensionNames = inst_exts.data();
 
@@ -143,6 +157,17 @@ bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     vk.caps = setup.caps;
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     dev_exts.insert(dev_exts.end(), setup.extensions, setup.extensions + setup.extension_count);
+#ifdef _WIN32
+    if (surface_caps2) {
+        uint32_t n = 0;
+        vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> exts(n);
+        vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &n, exts.data());
+        for (const auto& e : exts)
+            if (strcmp(e.extensionName, VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME) == 0) vk.fse_control = true;
+        if (vk.fse_control) dev_exts.push_back(VK_EXT_FULL_SCREEN_EXCLUSIVE_EXTENSION_NAME);
+    }
+#endif
 
     VkDeviceCreateInfo dev_info = {};
     dev_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -361,6 +386,20 @@ bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
     sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     sc_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // vsync
     sc_info.clipped = VK_TRUE;
+#ifdef _WIN32
+    // No full-screen exclusive mode, which a driver may otherwise take for
+    // a borderless window that covers its monitor (SDL's fullscreen): the
+    // queue is the NV2A renderer's too, and there a present held it until
+    // its flip.  Seen on an Iris Xe (igvk64 101.7092): every wait of the
+    // emulation thread for the guest's GPU work took 25-30 ms (about 30 a
+    // second), Turok - Evolution's title screen ran at 0.2 % speed, and
+    // at 16 % (its windowed speed) with full-screen exclusive disallowed,
+    // the waits 1.7 ms.  The window still presents under FIFO (vsync).
+    VkSurfaceFullScreenExclusiveInfoEXT fse = {};
+    fse.sType = VK_STRUCTURE_TYPE_SURFACE_FULL_SCREEN_EXCLUSIVE_INFO_EXT;
+    fse.fullScreenExclusive = VK_FULL_SCREEN_EXCLUSIVE_DISALLOWED_EXT;
+    if (vk.fse_control) sc_info.pNext = &fse;
+#endif
     VkSwapchainKHR old = vk.swapchain;
     sc_info.oldSwapchain = old;
 

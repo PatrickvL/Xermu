@@ -33,6 +33,7 @@ struct VulkanContext {
     VkFormat                 swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
     VkExtent2D               swapchain_extent = {1280, 720};
     bool                     swapchain_readable = false;   // TRANSFER_SRC usage (screenshots)
+    bool                     fse_control    = false;   // VK_EXT_full_screen_exclusive on (Windows; create_swapchain)
     uint32_t                 image_count    = 0;
     // No display (SDL's dummy / offscreen video driver, the scripted UI
     // test): no surface or swapchain; the frames go to images of our own.
