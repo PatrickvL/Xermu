@@ -963,6 +963,52 @@ void round_trip(const std::vector<uint8_t>& image) {
     fs::remove_all(dir, ec);
 }
 
+// A chain: save, load in a new machine, run on, save, load, ... three times,
+// then the end state equals an unbroken run's; and a load into a machine
+// that ran on past the save (the frontend's case) goes on as the first.
+void chain(const std::vector<uint8_t>& image) {
+    std::printf("HLE kernel: a chain of three save/load round trips\n");
+    const fs::path dir = temp_dir("chain");
+    write_xbe(dir, image);
+    constexpr int LEG = STEPS_M / 2;
+    std::string err;
+    std::vector<uint8_t> ref, s;
+    {
+        Hle c(dir, image);
+        if (!c.ok) { check(false, "the generated XBE boots (HLE)"); return; }
+        c.steps(4 * LEG);
+        CHECK(c.save(ref, err), "an unbroken run saves after four legs " + err);
+    }
+    {
+        Hle a(dir, image);
+        a.steps(LEG);
+        CHECK(a.save(s, err), "leg 1 saves " + err);
+    }
+    for (int leg = 2; leg <= 4; ++leg) {
+        Hle n(dir, image);
+        CHECK(n.ok && n.load(s, err), "leg " + std::to_string(leg) + " loads the last state " + err);
+        n.steps(LEG);
+        CHECK(n.save(s, err), "leg " + std::to_string(leg) + " saves " + err);
+    }
+    check(!ref.empty() && s == ref, "after three loads the state equals the unbroken run's " + differing_sections(ref, s));
+    {
+        // In one machine: save, run on, load the state back, run the rest.
+        Hle m(dir, image);
+        std::vector<uint8_t> at;
+        m.steps(LEG);
+        CHECK(m.save(at, err), "saves after one leg " + err);
+        m.steps(2 * LEG);
+        CHECK(m.load(at, err), "loads it back after two more legs " + err);
+        m.steps(3 * LEG);
+        std::vector<uint8_t> end;
+        CHECK(m.save(end, err), "saves after the rest " + err);
+        check(!ref.empty() && end == ref, "a load into a machine that ran on goes on as the unbroken run " +
+                                              differing_sections(ref, end));
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 // The hard disk: sectors written to a raw volume (kept in memory) and an
 // open file round-trip; a state does not load onto changed folders.
 void hdd(const std::vector<uint8_t>& image) {
@@ -1170,6 +1216,7 @@ int main(int argc, char** argv) {
 #endif
     const std::vector<uint8_t> image = hle::xbe();
     hle::round_trip(image);
+    hle::chain(image);
     hle::hdd(image);
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;

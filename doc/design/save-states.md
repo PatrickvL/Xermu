@@ -311,6 +311,8 @@ sets a synchronization event every fourth round and sleeps 0.5 ms; a worker it c
 - A corrupt state is refused with the machine unchanged; a pending relaunch refuses the save.
 - The hard disk: a sector written to a raw volume reads back after a load, a file open for writing is open again at its position and writable,
   and a load onto folders changed since the save is refused with the machine unchanged.
+- A chain: leg 1 saves, then three times a new machine loads the last state, runs a leg and saves; the fourth leg's state equals an
+  unbroken run's. A machine that saves, runs two more legs, loads the state back and runs the rest ends with the unbroken run's state.
 
 **Findings while building it:**
 - Guest time depended on JIT state that a load did not restore. A code page that data is written next to becomes a self-check page
