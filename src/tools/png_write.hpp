@@ -31,11 +31,11 @@ inline uint32_t crc32(const uint8_t* p, size_t n, uint32_t crc = 0) {
     return ~crc;
 }
 
-// Write `channels` (3 = RGB, 4 = RGBA) 8-bit pixels, rows top to bottom,
-// `stride` bytes apart.  Returns false if the file cannot be written.
-inline bool write(const char* path, uint32_t width, uint32_t height,
-                  uint32_t channels, const uint8_t* pixels, size_t stride) {
-    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) return false;
+// The PNG of `channels` (3 = RGB, 4 = RGBA) 8-bit pixels, rows top to
+// bottom, `stride` bytes apart; empty for a bad size or channel count.
+inline std::vector<uint8_t> encode(uint32_t width, uint32_t height, uint32_t channels, const uint8_t* pixels,
+                                   size_t stride) {
+    if (width == 0 || height == 0 || (channels != 3 && channels != 4)) return {};
 
     auto be32 = [](std::vector<uint8_t>& v, uint32_t x) {
         v.push_back(uint8_t(x >> 24)); v.push_back(uint8_t(x >> 16));
@@ -91,7 +91,14 @@ inline bool write(const char* path, uint32_t width, uint32_t height,
     be32(z, (b << 16) | a);
     chunk("IDAT", z);
     chunk("IEND", {});
+    return out;
+}
 
+// Write them to `path`.  Returns false if the file cannot be written.
+inline bool write(const char* path, uint32_t width, uint32_t height,
+                  uint32_t channels, const uint8_t* pixels, size_t stride) {
+    const std::vector<uint8_t> out = encode(width, height, channels, pixels, stride);
+    if (out.empty()) return false;
     FILE* f = fopen(path, "wb");
     if (!f) return false;
     bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();

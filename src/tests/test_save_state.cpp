@@ -543,6 +543,22 @@ void key_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) {
             if (k[i].first == field && k[i].second != k0[i].second) changed = true;
         check(changed, std::string("key field ") + field + " follows its option");
     };
+    {
+        // The comparison the load and the frontend's check before a restart
+        // use, and the boot time a host boots with for a load.
+        xb::SaveStateKey k = k0;
+        check(xb::save_state_key_difference(k, k0).empty(), "a key matches itself");
+        for (auto& [name, value] : k)
+            if (name == "boot_time") value = "133444736000000000";   // 2023-11-14 22:13:20 UTC
+        const std::string d = xb::save_state_key_difference(k, k0);
+        check(d.find("boot_time differs") != std::string::npos, "the boot time differs: " + d);
+        check(xb::save_state_key_difference(k, k0, "boot_time").empty(), "and nothing else");
+        xb::SaveStateHeader h;
+        h.key = k;
+        check(xb::save_state_boot_time_env(h) == "1700000000", "the state's boot time as XERMU_BOOT_TIME");
+        k.emplace_back("future", "1");
+        check(xb::save_state_key_difference(k, k0, "boot_time").find("future is unknown") != std::string::npos, "an unknown field");
+    }
     auto with = [&](auto&& change, const char* field) {
         xb::XboxOptions o = opts;
         change(o);
@@ -831,7 +847,15 @@ void hdd(const std::vector<uint8_t>& image) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    // --write-xbe PATH: the HLE part's generated XBE, for the capture and
+    // frontend test (tools/save_state_test.py), and nothing else.
+    if (argc == 3 && std::string(argv[1]) == "--write-xbe") {
+        const std::vector<uint8_t> image = hle::xbe();
+        std::ofstream f(argv[2], std::ios::binary);
+        f.write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
+        return f.good() ? 0 : 1;
+    }
     xlog::set_level(xlog::Level::warning);
     std::setvbuf(stdout, nullptr, _IONBF, 0);   // (every line before a crash)
     const std::vector<uint8_t> prog = guest_program();

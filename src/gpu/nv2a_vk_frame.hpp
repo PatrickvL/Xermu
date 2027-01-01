@@ -1993,6 +1993,17 @@ struct PusherSync {
     // A barrier (a capture): the pending effects commit now (the render
     // thread: every job is done first).
     void lag_barrier() { if (lag) lag->barrier(); }
+    // The GPU model as the save-state key names it (SaveStateIdentity::
+    // gpu_model): the model, its lag, the render thread, the pusher.
+    std::string state_key() const {
+        if (!renderer) return "none";
+        std::string k = lag ? "lag " + std::to_string(lag->lag) + " ticks" : std::string("sync");
+        if (lag && lag->threaded) k += ", render thread";
+        if (renderer->gpu_cost) k += ", cost";
+        return k + ", pusher " + Nv2aVkRenderer::pusher_mode_name(renderer->pusher_mode);
+    }
+    // A save's drain hook (SaveDrainHook): the pending effects commit.
+    static void drain_for_save(void* self) { static_cast<PusherSync*>(self)->lag_barrier(); }
     // The render thread ends, its queued jobs done: before the renderer
     // lets go of the machine's RAM (attach_guest_ram(nullptr, 0)).
     void lag_stop() { if (lag) lag->stop_thread(); }

@@ -269,6 +269,11 @@ What the emulated console reports to games.
   the running bar's Input menu does); see
   [Replaying a recording](controls.md#replaying-a-recording).
 
+Save states have no setting: the running bar's State menu and Shift+F4 /
+F4 (Settings > Hotkeys) save and load them; see
+[Save states](controls.md#save-states). A save or load that goes through
+keeps **Device threads** as set here.
+
 ## Game patches
 
 Community patches (widescreen, 720p, 480p and others, in the .JMP, IPS and

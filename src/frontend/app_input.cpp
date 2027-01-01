@@ -444,6 +444,8 @@ bool App::hotkey(const std::string& key, uint8_t mods, bool& fullscreen) {
         return true;
     case A::FrameAdvance: set_frame_advance(!frame_advance_on); return true;
     case A::NextFrame: next_frame(); return true;
+    case A::SaveState: save_state(state_slot); return true;
+    case A::LoadState: load_state(state_slot); return true;
     case A::ReleaseMouse:
     case A::Count: break;
     }

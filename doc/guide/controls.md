@@ -39,6 +39,8 @@ alternative key; on a Mac keyboard the function keys may need Fn.
 | F6, Pause | F6, Cmd+Shift+P | pause / resume (off during network play) |
 | Shift+F6 | Shift+F6 | frame advance on / off (off during network play; see [Frame advance](#frame-advance)) |
 | F10 | F10 | frame advance: the next frame |
+| Shift+F4 | Shift+F4 | save state to the State menu's slot (see [Save states](#save-states)) |
+| F4 | F4 | load state from that slot: the title starts again from it (unsaved progress is lost) |
 | F7 | F7 | the console's eject button: open / close the DVD tray |
 | F8 | F8 | next disc of a multi-disc set |
 | F9 | F9 | the console's power button |
@@ -192,6 +194,35 @@ still), so a run with frame advance is the same run as without; input you
 give while it is paused is seen from the next frame on, and a recording
 stamps it there too. Frame advance is off during network play, and goes
 off when the title stops, restarts or is replaced.
+
+## Save states
+
+The running bar's **State** menu saves the running title to a slot and
+loads it back: **Save state** (Shift+F4) and **Load state** (F4) use the
+slot ticked below them (Slot 1 to 4); each slot's line says when it was
+saved, or that it is empty. The usual F5 / F7 pair is Restart and Eject in
+Xermu. A save keeps a small picture of the frame shown with the state,
+works while paused, and replaces what the slot held. A load starts the
+title again and puts it where the state was; whatever was not saved is
+lost.
+
+Save states are early work, and most titles refuse them for now: a save
+or load that cannot be exact is refused, and the notice gives the reason.
+Today that is any title that has used a chip not saved yet since it
+started, the graphics and audio chips above all (so any title that has drawn
+a picture or played sound; the notice names the chip); a controller in a
+port (USB is not saved yet, and port 1 holds one by default: set the ports
+to Unplugged under Settings > Input > Ports to try it); the network; a title
+started through a guest kernel or the BIOS; and a replayed recording.
+Loading is also off while input is recorded or replayed.
+
+States live in the `states` folder next to `xermu.ini`, one folder per
+title (its title ID), `slot1.xsav` to `slot4.xsav`. The title's hard disk is
+not in them: a state loads only onto the hard disk as it was when saved. Once
+the title has written to its hard disk (a game save, a cache), older states
+are refused, and the message says so. A state from a title another one
+started (a dashboard's launch, a disc's second program) is refused too, as
+the load starts the first one again.
 
 ## Other devices in a controller port
 

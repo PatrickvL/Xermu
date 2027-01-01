@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <mutex>
 
@@ -812,6 +813,37 @@ bool save_state_read_header(const uint8_t* data, size_t size, SaveStateHeader& h
     return open_file(data, size, h, zbody, zlen, raw_len, err);
 }
 
+std::string save_state_key_difference(const SaveStateKey& state, const SaveStateKey& mine, const char* skip) {
+    auto skipped = [&](const std::string& name) { return skip && name == skip; };
+    for (const auto& [name, value] : mine) {
+        if (skipped(name)) continue;
+        auto it = std::find_if(state.begin(), state.end(), [&](const auto& kv) { return kv.first == name; });
+        if (it == state.end()) return "key field " + name + " is missing from the state";
+        if (it->second != value)
+            return "key field " + name + " differs (state: \"" + it->second + "\", this machine: \"" + value + "\")";
+    }
+    for (const auto& kv : state)
+        if (!skipped(kv.first) &&
+            std::none_of(mine.begin(), mine.end(), [&](const auto& m) { return m.first == kv.first; }))
+            return "key field " + kv.first + " is unknown to this build";
+    return {};
+}
+
+std::string save_state_boot_time_env(const SaveStateHeader& h) {
+    // The key's boot_time is the RTC's boot time (100 ns units since 1601),
+    // which a boot sets from whole Unix seconds (XERMU_BOOT_TIME or the
+    // host's clock).
+    constexpr uint64_t UNIX_EPOCH = 116444736000000000ull, SECOND = 10'000'000ull;
+    for (const auto& [name, value] : h.key) {
+        if (name != "boot_time") continue;
+        char* end = nullptr;
+        const uint64_t t = std::strtoull(value.c_str(), &end, 10);
+        if (value.empty() || !end || *end || t < UNIX_EPOCH) return {};
+        return u64s((t - UNIX_EPOCH) / SECOND);
+    }
+    return {};
+}
+
 bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, const SaveStateIdentity& id,
                      const uint8_t* data, size_t size, std::string& err) {
     SaveStateHeader h;
@@ -827,21 +859,10 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
         if (!why.empty()) { err = "load refused: " + join(why); return false; }
     }
     // The key, field by field.
-    const SaveStateKey mine = save_state_key(exec, hw, opts, id);
-    for (const auto& [name, value] : mine) {
-        auto it = std::find_if(h.key.begin(), h.key.end(), [&](const auto& kv) { return kv.first == name; });
-        if (it == h.key.end()) { err = "load refused: key field " + name + " is missing from the state"; return false; }
-        if (it->second != value) {
-            err = "load refused: key field " + name + " differs (state: \"" + it->second + "\", this machine: \"" +
-                  value + "\")";
-            return false;
-        }
+    if (const std::string d = save_state_key_difference(h.key, save_state_key(exec, hw, opts, id)); !d.empty()) {
+        err = "load refused: " + d;
+        return false;
     }
-    for (const auto& kv : h.key)
-        if (std::none_of(mine.begin(), mine.end(), [&](const auto& m) { return m.first == kv.first; })) {
-            err = "load refused: key field " + kv.first + " is unknown to this build";
-            return false;
-        }
 
     std::vector<uint8_t> body(static_cast<size_t>(raw_len));
     const size_t got = ZSTD_decompress(body.data(), body.size(), zbody, static_cast<size_t>(zlen));

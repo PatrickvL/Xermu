@@ -493,6 +493,23 @@ bool write_screenshot(VulkanContext& vk, UiScreenshot& shot) {
     return ok;
 }
 
+bool read_screenshot(VulkanContext& vk, UiScreenshot& shot, std::vector<uint8_t>& bgrx, uint32_t& w, uint32_t& h) {
+    {
+        QueueLock q(vk);   // (the renderer submits on the same queue)
+        vkQueueWaitIdle(vk.queue);
+    }
+    w = vk.swapchain_extent.width;
+    h = vk.swapchain_extent.height;
+    void* p = nullptr;
+    const bool ok = vkMapMemory(vk.device, shot.memory, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+    if (ok) {
+        bgrx.assign(static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + size_t(w) * h * 4);
+        vkUnmapMemory(vk.device, shot.memory);
+    }
+    discard_screenshot(vk, shot);
+    return ok;
+}
+
 void discard_screenshot(VulkanContext& vk, UiScreenshot& shot) {
     if (shot.buffer) vkDestroyBuffer(vk.device, shot.buffer, nullptr);
     if (shot.memory) vkFreeMemory(vk.device, shot.memory, nullptr);

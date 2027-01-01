@@ -2274,6 +2274,32 @@ static void input_menu(UiState& ui) {
     }
 }
 
+// The running bar's State menu (frontend/state_slots.hpp): save to and
+// load from the hotkeys' slot, and which slot that is.  The scripted test
+// clicks bar:Save state, bar:Load state, bar:Slot <N>.
+static void state_menu(UiState& ui) {
+    const Hotkeys& h = ui.settings->hotkeys;
+    const UiState::StateSlotsView& v = ui.state_slots;
+    const bool open = ImGui::BeginMenu("State");
+    auto item = [&](const std::string& label, const std::string& keys, bool selected, bool enabled) {
+        const bool clicked = scripted("bar:" + label, enabled);
+        return (open && ImGui::MenuItem(label.c_str(), keys.empty() ? nullptr : keys.c_str(), selected, enabled)) || clicked;
+    };
+    const std::string n = std::to_string(v.slot);
+    if (item("Save state", h.shown(HotkeyAction::SaveState), false, v.usable && !v.busy)) ui.act.state_save = v.slot;
+    if (open) ImGui::SetItemTooltip("Save the title to slot %s (a device not saved yet refuses, with the reason)", n.c_str());
+    if (item("Load state", h.shown(HotkeyAction::LoadState), false, v.usable && !v.busy)) ui.act.state_load = v.slot;
+    if (open) ImGui::SetItemTooltip("Start the title again from slot %s", n.c_str());
+    if (open) ImGui::Separator();
+    for (int i = 1; i <= int(v.labels.size()); ++i)
+        if (item("Slot " + std::to_string(i), "", v.slot == i, true)) ui.act.state_slot = i;
+    if (open) {
+        ImGui::Separator();
+        for (const std::string& l : v.labels) ImGui::TextColored(kDim, "%s", l.c_str());
+        ImGui::EndMenu();
+    }
+}
+
 // The Report dialog for the running title: its library entry, else one
 // from its file (already read when it started).
 static void open_running_report(UiState& ui) {
@@ -2381,6 +2407,7 @@ void draw_running_bar(UiState& ui) {
         ui.act.settings_changed = true;
     }
     input_menu(ui);
+    state_menu(ui);
     if (ImGui::MenuItem("?", key(HotkeyAction::Shortcuts).c_str(), ui.show_shortcuts)) ui.show_shortcuts = !ui.show_shortcuts;
     ImGui::SetItemTooltip("The shortcuts");
     ImGui::Separator();

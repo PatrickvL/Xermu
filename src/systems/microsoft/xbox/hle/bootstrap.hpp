@@ -31,6 +31,7 @@
 #include "systems/microsoft/xbox/hle/xbe_integrity.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
 #include "systems/microsoft/xbox/online_session.hpp"
+#include "systems/microsoft/xbox/save_state.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -311,6 +312,10 @@ struct XboxSystem {
     xbe::XbeInfo              xbe_info {};
     XboxEeprom                eeprom;       // imported, or not (HLE defaults)
     int                       patch_video_modes = 0;   // the video modes applied game patches need (load_eeprom)
+    // What boot_hle knows of the save-state key (save_state.hpp): the XBE's
+    // SHA-1, the disc, the kernel, the patches and trainer, the call time.
+    // The host adds its own (GPU model, input script).
+    SaveStateIdentity         state_id;
     bool                      running  = false;
     bool                      started  = false;   // true after first run_step
     uint32_t                  entry_eip = 0;
@@ -1015,6 +1020,8 @@ inline uint32_t hle_title_start(XboxSystem& sys, const xbe::patches::Planner& pl
                                 Say&& say) {
     std::vector<uint8_t> blob = game_trainer(planner, xbe_data, sys.xbe_info.entry_point, say);
     if (blob.empty()) return sys.xbe_info.entry_point;
+    sys.state_id.patches += (sys.state_id.patches.empty() ? "" : ", ") + std::string("trainer ") +
+                            sha1_detail::sha1_hex(blob.data(), blob.size());
     blob.resize((blob.size() + 0xFFFu) & ~0xFFFu, 0);
     const uint32_t pa = sys.hle_heap.alloc(uint32_t(blob.size()));
     if (!pa) {

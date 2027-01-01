@@ -26,6 +26,7 @@
 #include "frontend/input_script.hpp"
 #include "frontend/input_replay.hpp"
 #include "frontend/input_tools.hpp"
+#include "frontend/state_slots.hpp"
 #include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
 #include "frontend/title_db.hpp"
@@ -231,6 +232,35 @@ struct App {
     void next_frame();
     static void frame_paused(void* user, uint64_t vblank);
     void input_tools_to_ui();                  // ui.input_tools, each frame
+    // Save states (frontend/state_slots.hpp, doc/design/save-states.md): the
+    // running title's slots.  A save runs on the emulation thread between
+    // slices (also while paused), with a thumbnail of the picture shown
+    // (the frame loop reads it back first: state_shot_slot).  A load boots
+    // the title again with the state's boot time and loads it before the
+    // first slice (state_pending), after the key checks out against this
+    // machine's (state_key).  The core's refusal text is shown as it is.
+    int                    state_slot = 1;          // the slot the hotkeys use
+    int                    state_shot_slot = 0;     // a save waiting for its thumbnail (0 none)
+    std::string            state_dir;               // the running title's slot folder ("" none)
+    systems::xbox::SaveStateKey state_key;          // the running machine's key, at its mark ({} unmarked)
+    systems::xbox::XboxOptions state_opts;          // the options it was booted with
+    std::vector<uint8_t>   state_pending;           // a load for the next boot
+    int                    state_pending_slot = 0;
+    std::string            state_pending_boot;      // its boot time (XERMU_BOOT_TIME)
+    std::vector<std::string> state_labels;          // the menu's lines, for state_labels_dir
+    std::string            state_labels_dir;
+    bool                   state_labels_stale = true;
+    std::mutex             state_mtx;               // the emulation thread's result
+    std::string            state_note;              // under state_mtx: for ui.notify ("" none)
+    std::string            state_note_log;          // under state_mtx: for the log
+    bool                   state_saving = false;    // a save is on its way (UI thread)
+    std::atomic<bool>      state_saved{false};      // set by the emulation thread when it is done
+    systems::xbox::SaveStateIdentity state_identity() const;
+    void save_state(int slot);                 // asks for the thumbnail first
+    void save_state_now(int slot, std::vector<uint8_t> png);
+    void load_state(int slot);
+    void mark_state();                         // start_emu: the machine set up, not running
+    void states_to_ui();                       // each frame: notes, the menu's view
     bool                   network_env = false;       // XERMU_NET set: it decides
     bool                   port_devices_env = false;  // XERMU_PORT_DEVICES set: it decides
     std::string            hdd_format_cli, hdd_dir_cli;   // --hdd-format, --hdd-dir: they decide

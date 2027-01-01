@@ -8,6 +8,8 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log)
 {
     sys.patch_video_modes = 0;
+    sys.state_id = SaveStateIdentity{};
+    sys.state_id.kernel = "hle";
     if (!apply_ram_size(*sys.exec, cfg.options)) {
         xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
         return false;
@@ -71,6 +73,11 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         say(xiso && !dashboard_hosts_disc ? "[boot] Failed to read the XBE from the XISO" : "[boot] Failed to read XBE file");
         return false;
     }
+    // The title and its disc, for the save-state key (save_state.hpp).
+    sys.state_id.program = sha1_detail::sha1_hex(xbe_data.data(), xbe_data.size());
+    if (xiso)
+        sys.state_id.disc = "xdvdfs root " + std::to_string(xiso->root().sector) + ":" + std::to_string(xiso->root().size) +
+                            ", mastered " + std::to_string(xiso->timestamp());
     // Its section digests, before anything patches it: a failure names a
     // bad dump or a patched image in the log and in a stop's message.
     {
@@ -130,7 +137,9 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Community game patches the user enabled (game_patch_boot.hpp), applied
     // to the bytes read, never to the file; off while online.
     const xbe::patches::Planner patch_planner(xbe::patches::default_patch_dir());
-    apply_game_patches(patch_planner, xbe_data, std::filesystem::path(xbe_path).filename().string(), say, &sys.patch_video_modes);
+    if (apply_game_patches(patch_planner, xbe_data, std::filesystem::path(xbe_path).filename().string(), say,
+                           &sys.patch_video_modes))
+        sys.state_id.patches = "patched XBE " + sha1_detail::sha1_hex(xbe_data.data(), xbe_data.size());
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an
@@ -443,6 +452,7 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
              xbe::hle_stub_addr(0), xbe::hle_guest_addr(xbe::KDATA_BASE));
     say(msg);
 
+    sys.state_id.hle_call_time = sys.hle_heap.call_time ? "on" : "off";
     sys.entry_eip = sys.xbe_info.entry_point;
     sys.running = true;
     return true;

@@ -174,7 +174,7 @@ inline bool chord_works_while_typing(const KeyChord& c) {
 // ---- The actions ----
 enum class HotkeyAction : uint8_t {
     ReleaseMouse, Library, Settings, Restart, Fullscreen, Pause, Screenshot, Overlay, Eject, NextDisc, Power, Quit,
-    Shortcuts, FrameAdvance, NextFrame, Count
+    Shortcuts, FrameAdvance, NextFrame, SaveState, LoadState, Count
 };
 inline constexpr int kHotkeyCount = int(HotkeyAction::Count);
 
@@ -206,6 +206,10 @@ inline constexpr HotkeyInfo kHotkeyInfo[kHotkeyCount] = {
     // Frame advance (frame_advance.hpp): on / off beside Pause, and the next frame.
     {"frame_advance", "Frame advance on / off", {"Shift+F6", ""}, {"Shift+F6", ""}, {"Shift+F6", ""}, nullptr},
     {"next_frame", "Next frame (frame advance)", {"F10", ""}, {"F10", ""}, {"F10", ""}, nullptr},
+    // Save states (state_slots.hpp): the State menu's slot.  F5 and F7, the
+    // usual pair, are Restart and Eject here; F4 is free on every host.
+    {"save_state", "Save state (the State menu's slot)", {"Shift+F4", ""}, {"Shift+F4", ""}, {"Shift+F4", ""}, nullptr},
+    {"load_state", "Load state (the State menu's slot)", {"F4", ""}, {"F4", ""}, {"F4", ""}, nullptr},
 };
 
 struct HotkeyBinding {

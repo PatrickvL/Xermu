@@ -41,6 +41,8 @@ struct EmuThread {
         {
             std::lock_guard<std::mutex> lock(post_mtx);
             posted.clear();
+            posted_paused.clear();
+            has_paused_work.store(false, std::memory_order_relaxed);
         }
         worker = platform::HostThread([this] { run(); });
     }
@@ -74,6 +76,21 @@ struct EmuThread {
         }
         std::lock_guard<std::mutex> lock(post_mtx);
         posted.push_back(std::move(fn));
+    }
+
+    /// The same, also while paused (a save state's work): it runs between
+    /// slices, or in the pause, with the guest stopped either way.
+    void post_even_paused(std::function<void(XboxSystem&)> fn) {
+        if (!worker.joinable() || !sys) {
+            if (sys) fn(*sys);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(post_mtx);
+            posted_paused.push_back(std::move(fn));
+            has_paused_work.store(true, std::memory_order_release);
+        }
+        wake();
     }
 
     /// The frontend's per-frame GPU pusher run, on this thread before its
@@ -144,16 +161,32 @@ private:
     RealtimePacer           pacer{DEVICE_TICKS_PER_SECOND};
     std::mutex              post_mtx;
     std::vector<std::function<void(XboxSystem&)>> posted;
+    std::vector<std::function<void(XboxSystem&)>> posted_paused;   // post_even_paused
+    std::atomic<bool>       has_paused_work{false};
 
     void run_frame_hook() {
         if (frame_hook && frame_requested.exchange(false, std::memory_order_acq_rel)) frame_hook(frame_hook_user);
     }
 
+    // The posted work, in order: post_even_paused's first.
     void run_posted() {
+        std::vector<std::function<void(XboxSystem&)>> first, work;
+        {
+            std::lock_guard<std::mutex> lock(post_mtx);
+            first.swap(posted_paused);
+            has_paused_work.store(false, std::memory_order_relaxed);
+            work.swap(posted);
+        }
+        for (auto& fn : first) fn(*sys);
+        for (auto& fn : work) fn(*sys);
+    }
+    // While paused: post_even_paused's work only.
+    void run_posted_paused() {
         std::vector<std::function<void(XboxSystem&)>> work;
         {
             std::lock_guard<std::mutex> lock(post_mtx);
-            work.swap(posted);
+            work.swap(posted_paused);
+            has_paused_work.store(false, std::memory_order_relaxed);
         }
         for (auto& fn : work) fn(*sys);
     }
@@ -187,17 +220,20 @@ private:
         } unpace{paced};
 
         while (!stop_flag.load(std::memory_order_acquire)) {
-            // Handle pause (the display latch still runs: request_frame_hook).
+            // Handle pause (the display latch and post_even_paused's work
+            // still run: request_frame_hook, post_even_paused).
             for (;;) {
                 {
                     std::unique_lock<std::mutex> lock(mtx);
                     cv.wait(lock, [this] {
                         return stop_flag.load(std::memory_order_acquire) ||
                                !paused_flag.load(std::memory_order_acquire) ||
-                               frame_requested.load(std::memory_order_acquire);
+                               frame_requested.load(std::memory_order_acquire) ||
+                               has_paused_work.load(std::memory_order_acquire);
                     });
                 }
                 if (stop_flag.load(std::memory_order_acquire) || !paused_flag.load(std::memory_order_acquire)) break;
+                if (sys && has_paused_work.load(std::memory_order_acquire)) run_posted_paused();
                 run_frame_hook();
             }
             if (stop_flag.load(std::memory_order_acquire)) break;

@@ -1239,7 +1239,9 @@ public:
                     ar.check(part >= 1 && part <= 5 && !(at & 511) && s.size() == 512, "a written sector is not one");
             if (ar.ok() && !ar.stores())
                 ar.check(digest == fs.hdd_digest(), "the hard disk's folders (" + fs.hdd_dir_ +
-                                                        ") are not as they were when the state was saved");
+                                                        ") are not as they were when the state was saved (a state "
+                                                        "holds no copy of them: it loads only onto the hard disk as "
+                                                        "it was then, so the title must not have written to it since)");
             if (ar.stores()) fs.raw_sectors_ = std::move(raw);
         }
     }

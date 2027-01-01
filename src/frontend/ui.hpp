@@ -189,6 +189,15 @@ struct UiState {
     std::string network_env_value, title_updates_env_value;   // their values
     NetStatusView net_status;                          // the running machine's network
     InputToolsView input_tools;                        // recording, replay, frame advance (App::input_tools_to_ui)
+    // Save states (App::states_to_ui): the slots' lines, the hotkeys' slot,
+    // and whether this machine can save and load (an HLE boot, not halted;
+    // the core says why not when it refuses).
+    struct StateSlotsView {
+        std::vector<std::string> labels;   // "Slot 1: 2027-01-01 14:05" / "Slot 2: empty"
+        int  slot = 1;
+        bool usable = false;
+        bool busy = false;                 // a save on its way
+    } state_slots;
     bool        modified_xbe = false;                  // the running title's XBE fails its digests
     std::string modified_xbe_detail;
     std::vector<std::string> extra_boots;              // other boot options (labels)
@@ -357,6 +366,9 @@ struct UiState {
         bool replay_disarm = false;
         bool frame_advance = false;   // frame advance on / off
         bool next_frame = false;      // frame advance: the next frame
+        int  state_save = 0;          // save states: save to / load from this slot (0 none)
+        int  state_load = 0;
+        int  state_slot = 0;          // the hotkeys' slot becomes this one
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;

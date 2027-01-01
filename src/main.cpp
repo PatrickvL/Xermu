@@ -624,6 +624,7 @@ int main(int argc, char** argv) {
     // ends (a power-off, a reset, a quit with no frame drawn) write the line
     // without a picture (App::stop_title, the cleanup).
     UiScreenshot end_shot;
+    UiScreenshot state_shot;                   // a save state's thumbnail (the picture shown)
     std::optional<frontend::UiState::Actions> end_act;   // the request, carried out once the picture is taken
     bool end_taken = false;
     uint64_t end_us = 0;                                  // its guest time
@@ -925,6 +926,7 @@ int main(int argc, char** argv) {
         app.poll_convert();
         app.update_replay();
         app.input_tools_to_ui();
+        app.states_to_ui();
         // The conversion cache's use, for the settings (a folder listing).
         static uint64_t convert_usage_ms = 0;
         if (ui.show_settings && SDL_GetTicks() - convert_usage_ms > 2000) {
@@ -1126,6 +1128,9 @@ int main(int argc, char** argv) {
         if (act.replay_disarm) app.replay_armed.clear();
         if (act.frame_advance) app.set_frame_advance(!app.frame_advance_on);
         if (act.next_frame) app.next_frame();
+        if (act.state_slot) app.state_slot = act.state_slot;
+        if (act.state_save) app.save_state(act.state_save);
+        if (act.state_load) app.load_state(act.state_load);
         if (act.power) app.press_power();
         if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
         if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());
@@ -1294,6 +1299,18 @@ int main(int argc, char** argv) {
             else if (!user_shot.buffer) user_shot_now = true;
         }
 
+        // A save state's thumbnail: this frame's picture without the UI,
+        // read back after the present (no picture: the save goes on without).
+        bool state_shot_now = false;
+        if (app.state_shot_slot && !user_shot_now) {
+            if (has_display && !ui.no_av_pack && vk.swapchain_readable && !state_shot.buffer) {
+                state_shot_now = true;
+            } else {
+                app.save_state_now(app.state_shot_slot, {});
+                app.state_shot_slot = 0;
+            }
+        }
+
         bool end_now = false;
         if (!end_taken && (end_act || quit)) {
             end_taken = true;
@@ -1301,7 +1318,7 @@ int main(int argc, char** argv) {
         }
 
         // ImGui overlay on top of scanout.
-        if (!user_shot_now && !end_now) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+        if (!user_shot_now && !end_now && !state_shot_now) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
         vkCmdEndRenderPass(cmd);
         ++frame_number;
@@ -1324,6 +1341,11 @@ int main(int argc, char** argv) {
                 discard_screenshot(vk, user_shot);
                 ui.notify("Screenshot failed: cannot create the screenshots folder or buffer");
             }
+        }
+        if (state_shot_now && !record_screenshot(vk, state_shot, cmd, img_idx)) {
+            discard_screenshot(vk, state_shot);
+            app.save_state_now(app.state_shot_slot, {});
+            app.state_shot_slot = 0;
         }
         if (end_now) {
             end_us = app.rec_us();
@@ -1400,6 +1422,14 @@ int main(int argc, char** argv) {
             ui.notify(ok ? "Screenshot saved: " + user_shot.path : "Screenshot failed: " + user_shot.path);
             if (ok) ui.last_screenshot = user_shot.path;
             user_shot.recorded = false;
+        }
+        if (state_shot.recorded && state_shot.buffer) {
+            std::vector<uint8_t> bgrx;
+            uint32_t w = 0, h = 0;
+            const bool ok = read_screenshot(vk, state_shot, bgrx, w, h);   // (the queue lock alone)
+            if (app.state_shot_slot)
+                app.save_state_now(app.state_shot_slot, ok ? frontend::state_thumbnail_png(bgrx.data(), w, h) : std::vector<uint8_t>{});
+            app.state_shot_slot = 0;
         }
         if (end_shot.recorded && end_shot.buffer) {
             bool ok;

@@ -18,6 +18,10 @@ void App::stop_title(bool relaunch) {
     menu_paused = false;
     pads_wait_release = true;   // the press that got here stays out of the next title
     set_frame_advance(false);   // (a pause ends: the thread stops)
+    state_shot_slot = 0;        // a save on its way is dropped with its machine
+    state_saving = false;
+    state_key.clear();
+    state_dir.clear();
     if (!relaunch) {            // a relaunch goes on replaying (boot: start_replay)
         replaying = false;
         replay_path.clear();
@@ -168,6 +172,7 @@ void App::start_emu() {
     vfs::set_wait_abort([this] { return emu_thread.stopping(); });
     emu_thread.frame_hook = &App::latch_display;   // (the window's frame: EmuThread::request_frame_hook)
     emu_thread.frame_hook_user = this;
+    mark_state();   // save states: the boot as it is now, and a load asked for
     emu_thread.start(&sys, nbox.get(), boot_mode);
 }
 
@@ -237,6 +242,12 @@ bool App::boot(const Launch& l, bool relaunch) {
             const std::string t = replay ? replay_script.boot_time : std::to_string(time(nullptr));
             set_env("XERMU_BOOT_TIME", fixed ? t.c_str() : nullptr);
         }
+        // A save state's load (load_state): the state's boot time, unless
+        // the environment sets one of its own.
+        if (!state_pending.empty() && !state_pending_boot.empty() && (rec_set_boot_time || !getenv("XERMU_BOOT_TIME"))) {
+            rec_set_boot_time = true;
+            set_env("XERMU_BOOT_TIME", state_pending_boot.c_str());
+        }
     }
     const size_t first_line = log_lines.size();
     // A restart starts from the launch's own configuration, so settings
@@ -264,6 +275,7 @@ bool App::boot(const Launch& l, bool relaunch) {
         blocked_relaunches = 0;
     }
     title_update_blocks_seen = 0;
+    state_opts = cfg.options;   // (the save-state key's)
     // Boot messages also go to the log file / console, when on.
     auto log_fn = [&](const char* msg) { log(msg); xlog::print(xlog::Level::info, "%s\n", msg); };
     bool ok = false;

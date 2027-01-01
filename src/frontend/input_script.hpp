@@ -23,6 +23,7 @@
 // ---------------------------------------------------------------------------
 
 #include "devices/usb/xid_gamepad.hpp"
+#include "systems/microsoft/xbox/sha1.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -105,6 +106,17 @@ struct InputScript {
     std::string        boot_time;
 
     bool empty() const { return presses.empty() && sets.empty(); }
+    // The script's identity (the save-state key's input_script): a SHA-1
+    // of its presses and sets; "" for none.
+    std::string digest() const {
+        if (empty()) return {};
+        std::string b;
+        auto put = [&](uint64_t v, int n) { for (int i = 0; i < n; ++i) b += char(uint8_t(v >> (8 * i))); };
+        for (const Press& p : presses) { put(p.at, 8); put(p.len, 8); put(uint8_t(p.control), 1); put(p.ms, 1); }
+        put(~0ull, 8);
+        for (const Set& s : sets) { put(s.at, 8); put(uint8_t(s.control), 1); put(uint32_t(s.value), 4); }
+        return sha1_detail::sha1_hex(reinterpret_cast<const uint8_t*>(b.data()), b.size());
+    }
     // Guest µs by which the script has done everything: its last set, the
     // end of its last timed press (presses in scheduler steps: not counted).
     uint64_t end_us() const {

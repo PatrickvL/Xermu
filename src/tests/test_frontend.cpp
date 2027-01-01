@@ -35,6 +35,7 @@
 #include "frontend/ui_script.hpp"
 #include "frontend/input_script.hpp"
 #include "frontend/input_tools.hpp"
+#include "frontend/state_slots.hpp"
 #include "systems/microsoft/xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/present_params.hpp"
@@ -1400,6 +1401,9 @@ static void test_hotkeys() {
         CHECK(k->shown_both(HotkeyAction::FrameAdvance, HostOs::Linux) == "Shift+F6");
         CHECK(k->shown_both(HotkeyAction::NextFrame, HostOs::Linux) == "F10");
         CHECK(k->match("F6", kModShift) == HotkeyAction::FrameAdvance && k->match("F6", 0) == HotkeyAction::Pause);
+        // Save states: F4 loads, Shift+F4 saves (F5 and F7 are Restart and Eject).
+        CHECK(k->match("F4", 0) == HotkeyAction::LoadState && k->match("F4", kModShift) == HotkeyAction::SaveState);
+        CHECK(k->match("F5", 0) == HotkeyAction::Restart && k->match("F7", 0) == HotkeyAction::Eject);
     }
     CHECK(!chord_works_while_typing(KeyChord{kModShift, "/"}) && chord_works_while_typing(KeyChord{0, "Help"}));
     Hotkeys h(HostOs::Linux);
@@ -2308,6 +2312,29 @@ static report::CompatReport sample_report() {
     return r;
 }
 
+// Save-state slots (state_slots.hpp): the folder per title, the menu's
+// lines, the thumbnail.
+static void test_state_slots(const std::filesystem::path& base) {
+    namespace fs = std::filesystem;
+    const std::string pref = path_to_utf8(base / "pref");
+    const std::string dir = state_slot_dir(pref, 0x4D530004u, "");
+    CHECK(path_from_utf8(dir) == base / "pref" / "states" / "4D530004");
+    CHECK(path_from_utf8(state_slot_dir(pref, 0, "0123456789abcdef0123")).filename() == "xbe-0123456789abcdef");
+    CHECK(state_slot_dir("", 1, "").empty() && state_slot_dir(pref, 0, "").empty());
+    CHECK(path_from_utf8(state_slot_path(dir, 3)).filename() == "slot3.xsav");
+    CHECK(state_slot_label(dir, 2) == "Slot 2: empty");
+    fs::create_directories(path_from_utf8(dir));
+    { std::ofstream(path_from_utf8(state_slot_path(dir, 2))) << "x"; }
+    const std::string l = state_slot_label(dir, 2);
+    CHECK(l.rfind("Slot 2: 20", 0) == 0 && l.size() == std::string("Slot 2: 2027-01-01 14:05").size());
+    // 640x480 B G R x, left half blue, right half red: 160x120 RGB, the halves kept.
+    std::vector<uint8_t> px(640 * 480 * 4);
+    for (size_t i = 0; i < 640 * 480; ++i) px[i * 4 + ((i % 640) < 320 ? 0 : 2)] = 200;
+    const std::vector<uint8_t> png = state_thumbnail_png(px.data(), 640, 480);
+    CHECK(png.size() > 33 && png[1] == 'P' && png[16] == 0 && png[19] == 160 && png[23] == 120);
+    CHECK(state_thumbnail_png(nullptr, 0, 0).empty() && !state_thumbnail_png(px.data(), 4, 1).empty());
+}
+
 static void test_compat_report() {
     using namespace report;
     const CompatReport r = sample_report();
@@ -2440,6 +2467,7 @@ int main(int argc, char** argv) {
     test_profiles(dir);
     test_settings_layout();
     test_compat_report();
+    test_state_slots(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

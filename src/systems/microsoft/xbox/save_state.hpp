@@ -126,6 +126,18 @@ struct SaveStateHeader {
 };
 bool save_state_read_header(const uint8_t* data, size_t size, SaveStateHeader& h, std::string& err);
 
+// The first field in which a state's key and this machine's differ, as a
+// load names it ("key field X differs (state: ..., this machine: ...)");
+// empty when they match.  `skip`: a field left out (a host that boots the
+// machine again for the load, with the state's boot time, skips
+// "boot_time").  save_state_load compares the whole key with it.
+std::string save_state_key_difference(const SaveStateKey& state, const SaveStateKey& mine, const char* skip = nullptr);
+
+// The state's boot time (the key's boot_time) as XERMU_BOOT_TIME takes it:
+// Unix seconds, as text; empty when the key has none.  A host boots the
+// machine a load goes into with it, so the key matches.
+std::string save_state_boot_time_env(const SaveStateHeader& h);
+
 // Section ids (body of the file).  The timing work needs none: HLE call
 // time keeps no guest state (its setting is in the key), and the GPU cost
 // model's in-flight work (cost batches, the lag model's commit event) is

@@ -969,6 +969,7 @@ add_executable(xermu src/main.cpp
     src/frontend/app_boot.cpp
     src/frontend/app_profiles.cpp
     src/frontend/app_input.cpp
+    src/frontend/app_states.cpp
     src/frontend/input_test.cpp
     src/frontend/script_host.cpp
     src/frontend/ui.cpp
@@ -1112,6 +1113,19 @@ target_include_directories(test_save_state PRIVATE src src/cpu)
 target_link_libraries(test_save_state PRIVATE xermu_cpu zstd)
 xermu_warnings(test_save_state)
 add_test(NAME save_state COMMAND test_save_state)
+# The same through xermu_capture (save, load in a new process, run on: the
+# same state, end and picture as a straight run) and the frontend's slots
+# (tools/save_state_test.py).  Uses the GPU; skipped without Vulkan.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND AND TARGET xermu_capture AND NOT CMAKE_CROSSCOMPILING)
+    set(_ss_args --test-save-state $<TARGET_FILE:test_save_state> --capture $<TARGET_FILE:xermu_capture>
+                 --work ${CMAKE_CURRENT_BINARY_DIR}/save_state_runs)
+    if(TARGET xermu)
+        list(APPEND _ss_args --xermu $<TARGET_FILE:xermu>)
+    endif()
+    add_test(NAME save_state_runs COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/save_state_test.py ${_ss_args})
+    set_tests_properties(save_state_runs PROPERTIES LABELS gpu RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 900)
+endif()
 
 xermu_warnings(test_runner)
 if(NOT MSVC)

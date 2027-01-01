@@ -103,6 +103,20 @@
 //                          disc cache); XERMU_CONVERT sets the default
 //     --cci-cache DIR      the conversion cache folder (XERMU_CCI_CACHE)
 //     --cci-cache-gb N     its size limit (XERMU_CCI_CACHE_LIMIT_GB; 64)
+//     --save-state-at T FILE  save the machine (save_state.hpp) to FILE at the
+//                          end of the first step at or past guest millisecond
+//                          T; repeatable.  A save the core refuses (a device it
+//                          does not serialise yet was used, ...) prints its
+//                          reason and the run goes on.  A save that goes
+//                          through first drains the GPU's pending work, as a
+//                          capture does.  Files hold no wall time (reproducible).
+//     --load-state FILE    boot as usual, then load FILE before the first step
+//                          (the boot uses the state's boot time: XERMU_BOOT_TIME
+//                          is set from it).  A refusal ends the run
+//                          (end=load-refused).  Steps count from the load.
+//                          HLE boots only.  The hard disk must be as it was at
+//                          the save: give both runs the same XERMU_HDD_DIR (the
+//                          temporary one is new in each run).
 //     --raster-from N      diagnostic fast-forward: before step N the GPU
 //                          pusher only parses the push buffer (no surface
 //                          clears, loads, draws or stores), from step N on
@@ -126,6 +140,7 @@
 #include "systems/microsoft/xbox/hle/relaunch.hpp"
 #include "systems/microsoft/xbox/xkernel_boot.hpp"
 #include "systems/microsoft/xbox/frame_advance.hpp"
+#include "systems/microsoft/xbox/save_state.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/vk_loader.hpp"
@@ -133,6 +148,7 @@
 #include "tools/png_write.hpp"
 #include "frontend/input_replay.hpp"
 #include "frontend/sbc_map.hpp"
+#include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
 #include "cpu/log.hpp"
 #include "systems/microsoft/xbox/media/cci_convert.hpp"
@@ -146,6 +162,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -184,6 +201,9 @@ struct Options {
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
     vfs::CacheFormat convert = vfs::CacheFormat::Cci;   // --convert (XERMU_CONVERT)
+    struct SaveAt { uint64_t ms; std::string file; bool done = false; };
+    std::vector<SaveAt> save_at;  // --save-state-at
+    std::string load_state;       // --load-state
 };
 
 bool load_input_script(const char* path, Options& o) {
@@ -286,6 +306,12 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (gb < 1) { fprintf(stderr, "bad --cci-cache-gb %s\n", v); return false; }
             vfs::set_cci_cache_limit(uint64_t(gb) << 30);
         }
+        else if (a == "--save-state-at" && (v = next())) {
+            const char* file = next();
+            if (!file) { fprintf(stderr, "--save-state-at needs <guest ms> <file>\n"); return false; }
+            o.save_at.push_back({strtoull(v, nullptr, 10), file});
+        }
+        else if (a == "--load-state" && (v = next())) o.load_state = v;
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
@@ -620,7 +646,8 @@ int capture_main(int argc, char** argv) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
-            "                     [--raster-from N] [--gdb PORT] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
+            "                     [--raster-from N] [--gdb PORT] [--save-state-at T FILE]... [--load-state FILE]\n"
+            "                     <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
@@ -637,6 +664,8 @@ int capture_main(int argc, char** argv) {
             "  a CHD) is converted first into the conversion cache and booted from there\n"
             "  (default cci; off: read from its source).  --cci-cache DIR, --cci-cache-gb N:\n"
             "  that cache's folder and size limit (XERMU_CCI_CACHE, XERMU_CCI_CACHE_LIMIT_GB).\n"
+            "  --save-state-at T FILE (repeatable): save a state at guest ms T; --load-state FILE:\n"
+            "  resume from one (HLE; its boot time; the same XERMU_HDD_DIR as the save).\n"
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
             "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
@@ -704,6 +733,30 @@ int capture_main(int argc, char** argv) {
                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         else
             printf("[capture] not unpacked (%s): members decode when read\n", err.c_str());
+    }
+
+    // --load-state: the file is checked and the boot takes its boot time,
+    // so that the key matches (save_state_boot_time_env).
+    std::vector<uint8_t> load_bytes;
+    if (!opt.load_state.empty()) {
+        std::ifstream f(frontend::path_from_utf8(opt.load_state), std::ios::binary);
+        load_bytes.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        systems::xbox::SaveStateHeader h;
+        std::string err = load_bytes.empty() ? "cannot read " + opt.load_state : std::string();
+        if (err.empty() && !systems::xbox::save_state_read_header(load_bytes.data(), load_bytes.size(), h, err))
+            err = "load refused: " + err;
+        if (!err.empty()) {
+            printf("[capture] %s\n[capture] RESULT end=load-refused steps=0 images=0\n", err.c_str());
+            return 2;
+        }
+        if (const std::string t = systems::xbox::save_state_boot_time_env(h); !t.empty()) {
+#ifdef _WIN32
+            _putenv_s("XERMU_BOOT_TIME", t.c_str());
+#else
+            setenv("XERMU_BOOT_TIME", t.c_str(), 1);
+#endif
+            printf("[capture] load state %s: boot time %s (XERMU_BOOT_TIME)\n", opt.load_state.c_str(), t.c_str());
+        }
     }
 
     Vk vk;
@@ -850,6 +903,31 @@ int capture_main(int argc, char** argv) {
     if (xkernel) {
         sys.exec->halt_hook = &systems::xbox::Nv2aState::sync_for_halt;
         sys.exec->halt_hook_user = &sys.hw->nv2a;
+    }
+
+    // Save states (save_state.hpp), when asked for: the boot is marked once
+    // the machine is set up (again after a relaunch), and --load-state
+    // loads before the first step.  The key's host part: the GPU model and
+    // the input script.
+    const bool states = !opt.save_at.empty() || !opt.load_state.empty();
+    systems::xbox::XboxOptions state_opts = cfg.options;   // the running machine's (a relaunch: its plan's)
+    auto state_id = [&] {
+        systems::xbox::SaveStateIdentity id = sys.state_id;
+        id.gpu_model = pusher_sync.state_key();
+        id.input_script = opt.input.digest();
+        return id;
+    };
+    if (states && !xkernel) systems::xbox::save_state_mark_boot(*sys.exec, *sys.hw);
+    if (!load_bytes.empty()) {
+        std::string err;
+        if (!systems::xbox::save_state_load(*sys.exec, *sys.hw, state_opts, state_id(), load_bytes.data(), load_bytes.size(),
+                                            err)) {
+            printf("[capture] %s\n[capture] RESULT end=load-refused steps=0 images=0\n", err.c_str());
+            return 2;
+        }
+        sys.hw->device_threads = state_opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
+        printf("[capture] loaded %s: guest %.3f s\n", opt.load_state.c_str(),
+               double(sys.hw->device_time) / systems::xbox::DEVICE_TICKS_PER_SECOND);
     }
 
     uint32_t images = 0, step = 0;
@@ -1060,6 +1138,24 @@ int capture_main(int argc, char** argv) {
                 next_ms_capture = at + opt.capture_every_ms;
             }
         }
+        for (Options::SaveAt& sa : opt.save_at) {   // --save-state-at: at the end of this step
+            if (sa.done || guest_ticks() * 1000 / TPS < sa.ms) continue;
+            sa.done = true;
+            systems::xbox::SaveStateOptions so;
+            so.timestamp = 0;   // no wall time: the same run gives the same file
+            so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &pusher_sync});
+            std::vector<uint8_t> out;
+            std::string err;
+            if (!systems::xbox::save_state_save(*sys.exec, *sys.hw, state_opts, state_id(), so, out, err)) {
+                printf("[capture] step %u: state not saved: %s\n", step, err.c_str());
+                continue;
+            }
+            sys.hw->device_threads = state_opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
+            std::ofstream f(frontend::path_from_utf8(sa.file), std::ios::binary);
+            f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+            printf("[capture] step %u: state %s %s at guest %.3f s (%zu bytes)\n", step, f.good() ? "saved to" : "NOT WRITTEN to",
+                   sa.file.c_str(), double(guest_ticks()) / TPS, out.size());
+        }
         if (!alive) {
             end = "halted";
             // A relaunch (XLaunchNewImage): under HLE the image it names
@@ -1087,6 +1183,8 @@ int capture_main(int argc, char** argv) {
                     if (!systems::xbox::boot_hle(sys, plan.cfg)) { end = "boot-failed"; break; }
                     if (!attach_machine()) { end = "vulkan-failed"; break; }
                     start_machine_input();
+                    state_opts = plan.cfg.options;
+                    if (states) systems::xbox::save_state_mark_boot(*sys.exec, *sys.hw);
                     end = "steps";
                     continue;
                 }

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <string>
 
 // ---------- Minimal SHA-1 for Xbox crypto HLE (XcSHA / XcHMAC) ----------
 namespace sha1_detail {
@@ -98,5 +99,18 @@ inline void hmac_sha1(const uint8_t* key, size_t key_len,
     sha1_update(&ctx, opad, 64);
     sha1_update(&ctx, inner, 20);
     sha1_final(&ctx, digest);
+}
+
+// The SHA-1 of `n` bytes as lower-case hex.
+inline std::string sha1_hex(const uint8_t* p, size_t n) {
+    SHA1_CTX c;
+    uint8_t d[20];
+    sha1_init(&c);
+    sha1_update(&c, p, n);
+    sha1_final(&c, d);
+    static const char* x = "0123456789abcdef";
+    std::string s;
+    for (uint8_t b : d) { s += x[b >> 4]; s += x[b & 15]; }
+    return s;
 }
 } // namespace sha1_detail

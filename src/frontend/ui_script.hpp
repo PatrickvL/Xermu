@@ -72,6 +72,7 @@
 //                             settings:Replay input... (Settings > Emulation)
 //   click widgets also: settings:port<N>_device=controller|sbc (Input > Ports), sbc:<button id> (Input >
 //                             Steel Battalion: rebind, then key), settings:sbc_defaults (its Reset to defaults)
+//   click widgets also: bar:Save state, bar:Load state, bar:Slot <N> (the running bar's State menu)
 //   expect also: input <text>|none (the badge of recording, replay and frame advance has it; none shown),
 //                             frameadv off|running|paused (frame advance; paused: at the end of a frame),
 //                             net <text> (the overlay's network line has it; the overlay on)

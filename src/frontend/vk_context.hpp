@@ -83,5 +83,7 @@ void cleanup_vulkan(VulkanContext& vk);
 bool record_screenshot(VulkanContext& vk, UiScreenshot& shot, VkCommandBuffer cmd, uint32_t img);
 bool write_screenshot(VulkanContext& vk, UiScreenshot& shot);
 void discard_screenshot(VulkanContext& vk, UiScreenshot& shot);
+// The recorded picture's pixels (B G R x rows), then freed as discard_screenshot.
+bool read_screenshot(VulkanContext& vk, UiScreenshot& shot, std::vector<uint8_t>& bgrx, uint32_t& w, uint32_t& h);
 std::string screenshot_path(const std::string& pref_dir, const std::string& title);
 int vulkan_info();
