@@ -128,7 +128,14 @@ app and makes the disk image, and `packaging/macos/check-app.sh` checks it.
   `xermu_capture --out dir --capture-at 200,1000 game.xbe`. Scripted
   controller input: `--press` (in steps) or `--press-ms` (in guest
   milliseconds); images at fixed guest times: `--capture-every-ms`;
-  `--xkernel` boots oxkrnl; `--guest-seconds` bounds a run.
+  `--xkernel` boots oxkrnl; `--guest-seconds` bounds a run. A title slow
+  to read (an archive, a title in one, a CHD) is converted first into the
+  conversion cache, as the frontend does, and the run boots the converted
+  image (a later run finds it there; the conversion is not counted in
+  `--time-limit`): `--convert cci|cso|xiso|off` (default cci, or
+  `XERMU_CONVERT`; off: read from the source, an archive unpacked into the
+  disc cache), `--cci-cache DIR` and `--cci-cache-gb N` (or
+  `XERMU_CCI_CACHE`, `XERMU_CCI_CACHE_LIMIT_GB`).
   `--video-modes 480p,720p,1080i,widescreen` sets the console's video
   modes in the EEPROM as the frontend's Video modes setting does (only
   while the EEPROM holds no choice of its own, unless `--video-override`);
@@ -220,6 +227,7 @@ The headless tools always log to the console.
 | `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |
 | `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning); at `debug` the renderer also logs a `[host-perf]` line every half second: the shares of wall time the GPU was busy, the CPU waited for it, and the renderer worked (measured, smoothed) |
 | `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB; the cache also leaves 2 GB of its disk free) |
+| `XERMU_CONVERT=cci\|cso\|xiso\|off` | `xermu_capture`: what a title slow to read is converted to before it starts (default cci; off: none), as `--convert` |
 | `XERMU_CCI_CACHE=<dir>`, `XERMU_CCI_CACHE_LIMIT_GB=<n>` | where discs converted before their first start are kept, and its size cap (overrides the setting **Conversion cache**, 64 GB by default; conversion also leaves 2 GB of its disk free) |
 | `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
 | `XERMU_TEXCACHE=0` | turn off the decoded-texture cache (on by default) |

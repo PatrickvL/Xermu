@@ -77,6 +77,15 @@
 //                          media), state (prints only).  Each prints the
 //                          SMC tray state then (before the kernel answers).
 //   An .iso / .xiso in place of the XBE boots it under HLE (its default.xbe).
+//   A disc slow to read (an archive, a title in one, a CHD) is converted
+//   first, as the frontend does, into the conversion cache
+//   (media/cci_convert.hpp), and the run boots the converted image; a later
+//   run finds it there:
+//     --convert F          cci (default), cso, xiso, or off (the title is
+//                          read from its source: an archive unpacks to the
+//                          disc cache); XERMU_CONVERT sets the default
+//     --cci-cache DIR      the conversion cache folder (XERMU_CCI_CACHE)
+//     --cci-cache-gb N     its size limit (XERMU_CCI_CACHE_LIMIT_GB; 64)
 //     --raster-from N      diagnostic fast-forward: before step N the GPU
 //                          pusher only parses the push buffer (no surface
 //                          clears, loads, draws or stores), from step N on
@@ -107,6 +116,8 @@
 #include "frontend/input_script.hpp"
 #include "frontend/settings.hpp"
 #include "cpu/log.hpp"
+#include "systems/microsoft/xbox/media/cci_convert.hpp"
+#include "vfs/cci_cache.hpp"
 #include "vfs/vfs.hpp"
 
 #include <volk.h>
@@ -148,6 +159,7 @@ struct Options {
     frontend::InputScript input;  // scripted controller 1 input (--press, --press-ms, --input-script)
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
+    vfs::CacheFormat convert = vfs::CacheFormat::Cci;   // --convert (XERMU_CONVERT)
 };
 
 bool load_input_script(const char* path, Options& o) {
@@ -160,6 +172,10 @@ bool load_input_script(const char* path, Options& o) {
 bool parse_args(int argc, char** argv, Options& o) {
     const char* script = std::getenv("XERMU_INPUT_SCRIPT");
     if (script && *script && !load_input_script(script, o)) return false;
+    if (const char* c = std::getenv("XERMU_CONVERT"); c && *c && !vfs::cache_format_from_name(c, o.convert)) {
+        fprintf(stderr, "bad XERMU_CONVERT %s\n", c);
+        return false;
+    }
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
@@ -225,6 +241,15 @@ bool parse_args(int argc, char** argv, Options& o) {
             const size_t c = pv.find(':');
             if (c == std::string::npos) { fprintf(stderr, "bad --panel %s\n", v); return false; }
             o.panel.push_back({uint32_t(strtoul(pv.substr(0, c).c_str(), nullptr, 10)), pv.substr(c + 1)});
+        }
+        else if (a == "--convert" && (v = next())) {
+            if (!vfs::cache_format_from_name(v, o.convert)) { fprintf(stderr, "bad --convert %s\n", v); return false; }
+        }
+        else if (a == "--cci-cache" && (v = next())) vfs::set_cci_cache_dir(v);
+        else if (a == "--cci-cache-gb" && (v = next())) {
+            const long long gb = atoll(v);
+            if (gb < 1) { fprintf(stderr, "bad --cci-cache-gb %s\n", v); return false; }
+            vfs::set_cci_cache_limit(uint64_t(gb) << 30);
         }
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
@@ -573,6 +598,10 @@ int capture_main(int argc, char** argv) {
             "  the BIOS kernel or the title's XDK; board_profiles.hpp).\n"
             "  --dashboard PATH (repeatable): a folder or archive with dashboards; a hard\n"
             "  disk without one gets the highest version found.\n"
+            "  --convert cci|cso|xiso|off (XERMU_CONVERT): a disc slow to read (an archive,\n"
+            "  a CHD) is converted first into the conversion cache and booted from there\n"
+            "  (default cci; off: read from its source).  --cci-cache DIR, --cci-cache-gb N:\n"
+            "  that cache's folder and size limit (XERMU_CCI_CACHE, XERMU_CCI_CACHE_LIMIT_GB).\n"
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
             "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
@@ -590,6 +619,37 @@ int capture_main(int argc, char** argv) {
     }
     std::error_code ec;
     std::filesystem::create_directories(opt.out, ec);
+    // A disc slow to read starts from its converted image, as in the
+    // frontend; the conversion is not counted in the run's time.
+    const bool hle = opt.kernel.empty() && opt.bios.empty();
+    if (hle && opt.convert != vfs::CacheFormat::Off && systems::xbox::media::converts_to_cci(opt.xbe)) {
+        const auto c0 = std::chrono::steady_clock::now();
+        systems::xbox::media::CciTarget target;
+        vfs::CciProgress progress;
+        std::string err;
+        bool ok = systems::xbox::media::cci_target(opt.xbe, opt.convert, target, err);
+        const bool convert = ok && !target.cached && target.as_is.empty();
+        if (convert) {
+            printf("[capture] converting %s to %s\n", target.disc.c_str(), target.cci.c_str());
+            fflush(stdout);
+            ok = systems::xbox::media::convert_to_cci(target, progress, err);
+        }
+        if (!ok) {
+            printf("[capture] cannot convert %s: %s\n[capture] RESULT end=boot-failed steps=0 images=0\n", opt.xbe.c_str(), err.c_str());
+            return 2;
+        }
+        if (!target.as_is.empty()) {
+            printf("[capture] not converted (%s): started as it is\n", target.as_is.c_str());
+        } else {
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - c0).count();
+            if (convert)
+                printf("[capture] converted in %.1f s (%.0f MB): %s\n", secs, double(progress.total.load()) / 1e6, target.cci.c_str());
+            else
+                printf("[capture] converted before: %s\n", target.cci.c_str());
+            vfs::cci_cache_keep(target.cci);   // (not removed from under the run)
+            opt.xbe = target.cci;
+        }
+    }
     const auto t0 = std::chrono::steady_clock::now();
     // A read waiting for an archive member's decoding ends at the time limit.
     if (opt.time_limit > 0)

@@ -52,7 +52,8 @@ that cannot be an Xbox disc does not start, converted or not, and the error
 names the file: one of 4 GiB or more (more than a file on a disc holds), or
 two files in a folder whose names differ only in case (a disc has one name
 for both). A folder spelled two ways in an archive (`MAPS/`, `maps/`) is one
-folder, as on a disc.
+folder, as on a disc. The headless `xermu_capture` converts the same way,
+into the same cache (`--convert`, see [building](../design/building.md#headless-tools)).
 
 ## Kernels and boot modes
 
