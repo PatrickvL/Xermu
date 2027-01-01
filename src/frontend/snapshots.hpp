@@ -182,6 +182,13 @@ inline bool path_within(const std::filesystem::path& p, const std::filesystem::p
     return true;
 }
 
+// `p` as the host resolves it: absolute, every symbolic link and junction
+// in it followed; the part not there yet (the file to be written) appended
+// as named.  A link that leads nowhere is refused: written through, it
+// would make its target.  (state_path.cpp; not weakly_canonical, which
+// follows no links in libc++ on Windows.)
+bool real_path(const std::filesystem::path& p, std::filesystem::path& out, std::string& err);
+
 // A state file a tool names (xermu_capture's monitor commands, the
 // frontend's control pipe): a path ending in .xsav, relative to roots[0],
 // or absolute, that resolves (symbolic links followed) inside one of
@@ -193,9 +200,9 @@ inline bool resolve_state_path(const std::vector<std::string>& roots, const std:
     std::vector<fs::path> real_roots;
     for (const std::string& r : roots) {
         if (r.empty()) continue;
-        std::error_code ec;
-        const fs::path c = fs::weakly_canonical(fs::absolute(path_from_utf8(r), ec), ec);
-        if (!ec) real_roots.push_back(c);
+        fs::path c;
+        std::string why;
+        if (real_path(path_from_utf8(r), c, why)) real_roots.push_back(c);
     }
     if (real_roots.empty()) { err = "no states folder to resolve it in"; return false; }
     if (name.empty()) { err = "no file named"; return false; }
@@ -207,10 +214,10 @@ inline bool resolve_state_path(const std::vector<std::string>& roots, const std:
         err = "a path is either relative to the states folder or absolute";
         return false;
     }
-    std::error_code ec;
     const fs::path cand = p.is_absolute() ? p : real_roots[0] / p;
-    const fs::path real = fs::weakly_canonical(cand, ec);
-    if (ec) { err = "cannot resolve " + name + ": " + ec.message(); return false; }
+    fs::path real;
+    std::string why;
+    if (!real_path(cand, real, why)) { err = "cannot resolve " + name + ": " + why; return false; }
     for (const fs::path& r : real_roots)
         if (path_within(real, r) && real != r) {
             out = path_to_utf8(real);

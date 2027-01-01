@@ -429,8 +429,10 @@ Why a pipe, and not the alternatives:
   holds is refused, so nothing can squat it first and answer for Xermu), an access list with this user's SID alone, remote clients refused
   (`PIPE_REJECT_REMOTE_CLIENTS`). Unix: `NAME.sock` in `$XDG_RUNTIME_DIR` (else `$TMPDIR`, else `/tmp`), mode 0600, the client's
   credentials checked (`SO_PEERCRED`, `getpeereid`); a file already there that is not this user's socket is refused, not replaced.
-- Three commands, nothing else: no file reads or writes but states. FILE ends in `.xsav` and resolves (links followed) inside the title's
+- Three commands, nothing else: no file reads or writes but states. FILE ends in `.xsav` and resolves inside the title's
   states folder or inside `--snapshot-dir` (a scratch folder for a tool session); `..`, absolute paths elsewhere and links out are refused.
+  The host resolves it (`real_path`, state_path.cpp: every symbolic link and junction in any folder on the way followed, the file
+  itself appended; a link that leads nowhere refused), not `std::filesystem::weakly_canonical`: libc++ on Windows follows no links.
 - The server thread only queues a command and waits (at most 120 s) for the UI thread, which takes the commands once a frame
   (`App::control_tick`), so everything the pipe does goes through the same code as the menu.
 
@@ -441,7 +443,7 @@ Why a pipe, and not the alternatives:
   folder refused, `monitor load-state` of G's middle snapshot into the running process; after a detach, its save at 550 ms is G's.
 - The frontend: `--snapshot-every 1 --snapshot-keep 2 --snapshot-dir DIR --control-pipe NAME`: the pipe's list (2 snapshots), refusals,
   save and load (the title starts again into the state); then the State menu's newest snapshot; 2 kept at the end.
-- test_frontend: names, the newest kept by write time, the use text, the clock, the path rules (`..`, absolute outside, a link out, other
+- test_frontend: names, the newest kept by write time, the use text, the clock, the path rules (`..`, absolute outside, links and junctions out at any level, a link leading nowhere, other
   extensions), the free-space floor, the writer, the settings, and the pipe on the host (a round trip, a second owner refused, a dropped
   command answered with an error, nothing after stop). test_gdb_stub: `qRcmd`.
 

@@ -49,6 +49,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -2385,7 +2386,12 @@ static void test_snapshots(const std::filesystem::path& base) {
     const std::string r0 = path_to_utf8(base / "states"), r1 = path_to_utf8(dir);
     fs::create_directories(base / "states" / "auto");
     std::string out, err;
-    CHECK(resolve_state_path({r0, r1}, "a.xsav", out, err) && path_from_utf8(out) == fs::weakly_canonical(base / "states" / "a.xsav"));
+    {
+        fs::path expect;
+        std::string why;
+        CHECK(resolve_state_path({r0, r1}, "a.xsav", out, err) && real_path(base / "states" / "a.xsav", expect, why) &&
+              path_from_utf8(out) == expect);
+    }
     CHECK(resolve_state_path({r0, r1}, "auto/" + snapshot_name(5), out, err));
     CHECK(resolve_state_path({r0, r1}, path_to_utf8(dir / snapshot_name(2000)), out, err));   // absolute, in the second root
     CHECK(!resolve_state_path({r0, r1}, "../x.xsav", out, err) && err.find("..") != std::string::npos);
@@ -2396,13 +2402,44 @@ static void test_snapshots(const std::filesystem::path& base) {
 #ifdef _WIN32
     CHECK(!resolve_state_path({r0}, "C:x.xsav", out, err) && !resolve_state_path({r0}, "\\x.xsav", out, err));
 #endif
-    {   // a link out of the root (where links can be made: Windows needs the privilege)
+    // Links out of the root, in any component, are followed and refused;
+    // the file itself need not be there yet (a save).
+    fs::create_directories(base / "outside" / "deep");
+    {   // symbolic links (where they can be made: Windows needs the privilege)
         std::error_code ec;
-        fs::create_directories(base / "outside");
         fs::create_directory_symlink(base / "outside", base / "states" / "link", ec);
-        if (!ec) CHECK(!resolve_state_path({r0}, "link/x.xsav", out, err) && err.find("outside") != std::string::npos);
-        else printf("  (no directory link: %s; the link check skipped)\n", ec.message().c_str());
+        if (!ec) {
+            CHECK(!resolve_state_path({r0}, "link/x.xsav", out, err) && err.find("outside") != std::string::npos);
+            CHECK(!resolve_state_path({r0}, "link/deep/x.xsav", out, err) && err.find("outside") != std::string::npos);
+            CHECK(!resolve_state_path({r0}, path_to_utf8(base / "states" / "link" / "x.xsav"), out, err));
+            { std::ofstream(base / "outside" / "y.xsav") << "y"; }
+            fs::create_symlink(base / "outside" / "y.xsav", base / "states" / "f.xsav", ec);
+            CHECK(!ec && !resolve_state_path({r0}, "f.xsav", out, err) && err.find("outside") != std::string::npos);
+            fs::create_symlink(base / "outside" / "none.xsav", base / "states" / "dangling.xsav", ec);
+            CHECK(!ec && !resolve_state_path({r0}, "dangling.xsav", out, err) && err.find("nowhere") != std::string::npos);
+            fs::create_directory_symlink(base / "states" / "auto", base / "states" / "in", ec);   // a link that stays inside
+            fs::path real_r0;
+            std::string why;
+            CHECK(!ec && resolve_state_path({r0}, "in/x.xsav", out, err) && real_path(path_from_utf8(r0), real_r0, why) &&
+                  path_within(path_from_utf8(out), real_r0));
+        } else {
+            printf("  (no symbolic link: %s; those checks skipped)\n", ec.message().c_str());
+        }
     }
+#ifdef _WIN32
+    {   // a junction (no privilege needed)
+        const fs::path j = base / "states" / "junction";
+        const std::string cmd = "mklink /J \"" + path_to_utf8(j) + "\" \"" + path_to_utf8(base / "outside") + "\" >NUL 2>&1";
+        if (std::system(cmd.c_str()) == 0 && fs::exists(j)) {
+            CHECK(!resolve_state_path({r0}, "junction/x.xsav", out, err) && err.find("outside") != std::string::npos);
+            CHECK(!resolve_state_path({r0}, "junction/deep/x.xsav", out, err) && err.find("outside") != std::string::npos);
+            std::error_code ec;
+            fs::remove(j, ec);   // the junction, not what it leads to
+        } else {
+            printf("  (no junction: mklink /J failed; that check skipped)\n");
+        }
+    }
+#endif
     std::string why;
     CHECK(snapshot_room(r1, 1, 0, why) && !snapshot_room(r1, 1, ~0ull >> 1, why) && why.find("free") != std::string::npos);
     // The writer: in order, the folder pruned after each.

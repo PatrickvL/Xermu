@@ -502,6 +502,9 @@ target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_nat.cpp)
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_tap.cpp)
 # Devices in controller ports instead of the controller (port_devices.cpp).
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/port_devices.cpp src/devices/usb/host_libusb.cpp)
+# A state file's path as the host resolves it (frontend/snapshots.hpp's
+# real_path): xermu_capture's GDB monitor and the frontend's control pipe.
+target_sources(xermu_cpu PRIVATE src/frontend/state_path.cpp)
 target_link_libraries(xermu_cpu PRIVATE ${CMAKE_DL_LIBS})   # libusb, loaded at run time
 if(WIN32)
     target_link_libraries(xermu_cpu PUBLIC ws2_32)
