@@ -436,7 +436,7 @@
    "hle": "a fight",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-dead-or-alive-3.jpg",
    "results": [
     {
      "state": "in-game",
@@ -808,7 +808,7 @@
    "hle": "in-game at Callahan Bridge, after the intro",
    "oxkrnl": null,
    "note": "as tested for the fix that got it there",
-   "image": null,
+   "image": "assets/g-gta-3.jpg",
    "results": [
     {
      "state": "in-game",
@@ -832,7 +832,7 @@
    "hle": "on foot in Jefferson",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-gta-san-andreas.jpg",
    "results": [
     {
      "state": "in-game",
@@ -1189,7 +1189,7 @@
    "hle": "riding in a skate park",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-pro-bmx-2.jpg",
    "results": [
     {
      "state": "in-game",
@@ -1276,7 +1276,7 @@
    "hle": "gameplay",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-mojo.jpg",
    "results": [
     {
      "state": "in-game",
@@ -1424,7 +1424,7 @@
    "hle": "in-game, after the menu",
    "oxkrnl": null,
    "note": "as tested for the fix that got it there",
-   "image": null,
+   "image": "assets/g-panzer-dragoon-orta.jpg",
    "results": [
     {
      "state": "in-game",
@@ -2014,7 +2014,7 @@
    "hle": "intro cutscene, with rendering problems",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-halo-2.jpg",
    "results": [
     {
      "state": "intro",
@@ -2062,7 +2062,7 @@
    "hle": "disc menu (updater)",
    "oxkrnl": null,
    "note": "",
-   "image": null,
+   "image": "assets/g-halo-2-map-pack.jpg",
    "results": [
     {
      "state": "menu",
