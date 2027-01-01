@@ -58,6 +58,48 @@ and is back once network play ends.
 Changing the AV pack while a title runs is a cable swap: the title keeps its
 video mode until it restarts.
 
+## Settings for one game
+
+A game can have settings of its own, kept apart from those of all games.
+Right-click a title in the library and choose **Game settings...** (the
+title's ID must be known: a title in an archive has it after its first
+start), or open the settings while a title runs. The top of the panel then
+reads **Settings for: All games / This game: <title>**:
+
+- **This game**: a change applies to this game only. Xermu writes it to
+  `profiles/<title ID>.ini` next to `xermu.ini` (the same format), which
+  holds only what differs from the settings for all games; setting a value
+  back to the all-games one removes it from the file. Settings that cannot
+  differ per game read "all games", and a change to them applies to every
+  game.
+- **All games**: the panel shows and changes the settings for all games.
+
+A setting with a value of its own for the game reads "this game" (or "set
+for this game") under its name, with **Use all games** to drop that value.
+The game's settings apply when it starts and are gone when it stops;
+the "after a title restart" ones need a restart, as always.
+
+| Can differ per game | Cannot (and why) |
+|---|---|
+| Console: RAM, console board, video encoder, AV pack, video standard, PAL 60 Hz, video modes, override EEPROM, language, game region, console audio mode, fast disc loading | Drives, hard disk, dashboards, BIOS files, EEPROM: one console's files, for every game |
+| Push buffer parser | Network and title updates: whether the network is on is one choice, not a game's |
+| Display (presentation) | Render scale: read when Xermu starts |
+| Volume, mute, speakers | Device threads, input recording: emulator internals and a test tool |
+| Input bindings, mouse and stick tuning | Controller ports: they follow the devices plugged in; hotkeys, the interface, logging, the audio output device |
+
+While the network is on, or during network play, only a game's
+presentation and volume settings apply; the rest come from the settings for
+all games, and [fast disc loading](#fair-play-online) stays off as always.
+A game's other values are kept, marked "off while online", and cannot be
+changed for the game until the network is off.
+
+Xermu also reads a `profiles` folder in its `data` folder (same file names)
+below your own game settings, for settings shipped with Xermu. Xermu ships
+none yet.
+
+The layering, the files and the online rule are covered by `test_frontend`;
+the panel's switch and buttons have not been tried in a UI run yet.
+
 ## Library
 
 **Library folders**: the folders the library scans for titles. A folder
