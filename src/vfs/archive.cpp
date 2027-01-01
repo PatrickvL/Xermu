@@ -9,6 +9,7 @@
 #include <archive.h>
 #include <archive_entry.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cerrno>
@@ -139,6 +140,10 @@ bool raw_stream_name(const std::string& name, std::string& member) {
     return true;
 }
 
+// How a reader takes a file: its formats, or a lone stream too (the raw
+// format, which bids last), or a lone stream only.
+enum class RawMode { None, Also, Only };
+
 // RAII reader (cermu's ArchiveReader), opened on a vfs::File.
 struct Reader {
     struct archive* a = nullptr;
@@ -154,13 +159,13 @@ struct Reader {
         client.reset();
     }
     // `abort`: once set, reads of the archive fail (its owner stops it).
-    bool open(const FilePtr& file, bool raw, std::string& err, const std::atomic<bool>* abort = nullptr) {
+    bool open(const FilePtr& file, RawMode raw, std::string& err, const std::atomic<bool>* abort = nullptr) {
         close();
         a = archive_read_new();
         if (!a) { err = "out of memory"; return false; }
         archive_read_support_filter_all(a);
-        archive_read_support_format_all(a);
-        if (raw) archive_read_support_format_raw(a);
+        if (raw != RawMode::Only) archive_read_support_format_all(a);
+        if (raw != RawMode::None) archive_read_support_format_raw(a);
         client = std::make_unique<Client>();
         client->file = file;
         client->abort = abort;
@@ -192,6 +197,40 @@ struct Reader {
         return true;
     }
 };
+
+RawMode raw_mode(const Archive& a) { return a.raw_only_ ? RawMode::Only : a.raw_ ? RawMode::Also : RawMode::None; }
+
+// A disc image's leading zero sectors (an XISO's 32, an ISO 9660 or UDF
+// image's 16) read as a tar's end: libarchive takes a lone compressed
+// stream that starts so for an empty tar.  Its decoded start
+// tells them apart: a volume the format registry identifies from its
+// header, one a launch rule's probe takes (the Xbox XDVDFS volume at sector
+// 32), or an ISO 9660 / UDF volume descriptor at sector 16.
+constexpr size_t VOLUME_HEAD = 33 * 2048;
+
+bool holds_volume(const FilePtr& file) {
+    Reader r;
+    std::string err;
+    struct archive_entry* e = nullptr;
+    if (!r.open(file, RawMode::Only, err) || archive_read_next_header(r.a, &e) != ARCHIVE_OK) return false;
+    std::vector<uint8_t> head(VOLUME_HEAD);
+    size_t got = 0;
+    while (got < head.size()) {
+        const la_ssize_t n = archive_read_data(r.a, head.data() + got, head.size() - got);
+        if (n <= 0) break;
+        got += size_t(n);
+    }
+    head.resize(got);
+    const FormatRegistry& reg = FormatRegistry::instance();
+    const format_descriptor_t* f =
+        reg.identify(head.data(), (std::min)(got, FormatRegistry::HEAD_BYTES), got, nullptr);
+    if (f && (f->capabilities & FORMAT_CAP_VOLUME)) return true;
+    const MemFile mf(head.data(), got);
+    for (const launch_rule_t& rule : reg.launch_rules())
+        if (rule.probe && (rule.capabilities & FORMAT_CAP_VOLUME) && rule.probe(mf)) return true;
+    constexpr size_t VD = 16 * 2048 + 1;   // after the descriptor's type byte
+    return got >= VD + 5 && (std::memcmp(&head[VD], "CD001", 5) == 0 || std::memcmp(&head[VD], "BEA01", 5) == 0);
+}
 
 // ===========================================================================
 // The decoded-member cache (Access::Random)
@@ -551,7 +590,7 @@ private:
             }
             Reader r;
             std::string err;
-            if (!r.open(a_.file_, a_.raw_, err, &abort_)) { fail_wanted(wanted, err); continue; }
+            if (!r.open(a_.file_, raw_mode(a_), err, &abort_)) { fail_wanted(wanted, err); continue; }
             note_progress(a_.ident_, 0, a_.file_->size());   // a pass starts at the archive's start
             struct archive_entry* e = nullptr;
             int idx = 0;
@@ -791,7 +830,7 @@ private:
         if (failed_) return nullptr;
         if (!r_.a || cur_idx_ > c) {          // not started, or behind: start over
             std::string err;
-            if (!r_.open(a_->file_, a_->raw_, err) || !r_.seek_entry(m_.index, err)) { failed_ = true; r_.close(); return nullptr; }
+            if (!r_.open(a_->file_, raw_mode(*a_), err) || !r_.seek_entry(m_.index, err)) { failed_ = true; r_.close(); return nullptr; }
             cur_idx_ = 0;
             cur_.clear();
             eof_ = false;
@@ -882,7 +921,7 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
     a->raw_ = raw_stream_name(name, raw_member);
 
     Reader r;
-    if (!r.open(a->file_, a->raw_, err)) return nullptr;
+    if (!r.open(a->file_, raw_mode(*a), err)) return nullptr;
     struct archive_entry* e = nullptr;
     int hr;
     std::set<std::string> names;
@@ -911,6 +950,20 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
         // A lone stream is one member (reaching the end would decode the
         // whole stream).
         if (raw_fmt) { hr = ARCHIVE_EOF; break; }
+    }
+    // No entries, in a compressed stream named as a lone one, whose decoded
+    // start holds a volume: the stream is that image (its leading zero
+    // sectors are no empty tar).  A real .tar.xz of no files starts with no
+    // volume and stays none.
+    if (a->members_.empty() && a->raw_ && !vfs::read_cancelled() && archive_filter_count(r.a) > 1 &&
+        archive_format(r.a) != ARCHIVE_FORMAT_EMPTY && holds_volume(a->file_)) {
+        a->raw_only_ = true;
+        Member m;
+        m.name = raw_member;
+        m.size = UNKNOWN_SIZE;
+        m.index = 0;
+        a->members_.push_back(std::move(m));
+        hr = ARCHIVE_EOF;
     }
     // No entries at all: not an archive (an empty .7z, a 0-byte file),
     // except a lone compressed stream that decodes to nothing (libarchive's
@@ -987,7 +1040,7 @@ std::string Archive::cached(const Member& m) const {
 bool Archive::stream(const std::function<bool(const Member&)>& want,
                      const std::function<bool(const Member&, const void*, size_t)>& data, std::string& err) {
     Reader r;
-    if (!r.open(file_, raw_, err)) return false;
+    if (!r.open(file_, raw_mode(*this), err)) return false;
     struct archive_entry* e = nullptr;
     int hr;
     size_t idx = 0;

@@ -45,7 +45,9 @@ images used longest ago are removed first) and **Clear cache** empties it.
 Game folders, `.xbe`, `.iso`/`.xiso`, `.cci` and `.cso` are fast to read and
 start without conversion. A game folder in an archive becomes an XISO-layout
 image of its files. A plain disc image whose archive does not record its
-size (a lone `.xz` or `.gz`) starts as it is, not converted. A game folder
+size (a lone `.xz` or `.gz`) starts as it is, not converted; such a stream
+is found as the disc image it holds even when the image starts with zero
+sectors, as an XISO does (tested with synthetic images only). A game folder
 that cannot be an Xbox disc does not start, converted or not, and the error
 names the file: one of 4 GiB or more (more than a file on a disc holds), or
 two files in a folder whose names differ only in case (a disc has one name

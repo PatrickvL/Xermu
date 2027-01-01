@@ -65,6 +65,7 @@ public:
     std::string ident_, name_;
     Access access_ = Access::Random;
     bool raw_ = false;            // a lone gzip / xz / lzma stream
+    bool raw_only_ = false;       // ... read as one, not as the empty archive libarchive took it for
     std::vector<Member> members_;
     std::unique_ptr<Extractor> extractor_;   // Access::Random, made on first use
 };

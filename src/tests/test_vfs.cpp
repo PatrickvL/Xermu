@@ -280,7 +280,7 @@ struct Members {
     }
 };
 
-enum class Kind { Zip, SevenZip, TarXz, RawXz };
+enum class Kind { Zip, SevenZip, TarXz, RawXz, RawGz };
 
 bool write_archive(const fs::path& out, Kind kind, const std::vector<Member>& members) {
     struct archive* a = archive_write_new();
@@ -292,6 +292,7 @@ bool write_archive(const fs::path& out, Kind kind, const std::vector<Member>& me
         break;
     case Kind::TarXz: archive_write_set_format_pax_restricted(a); archive_write_add_filter_xz(a); break;
     case Kind::RawXz: archive_write_set_format_raw(a); archive_write_add_filter_xz(a); break;
+    case Kind::RawGz: archive_write_set_format_raw(a); archive_write_add_filter_gzip(a); break;
     }
     if (archive_write_open_filename(a, str(out).c_str()) != ARCHIVE_OK) {
         std::printf("    write %s: %s\n", str(out).c_str(), archive_error_string(a));
@@ -1195,13 +1196,50 @@ int main() {
               media::convert_to_cci(ct, p4, err) && media::open_disc(ct.cci, d, err) && same_all(d.image, iso),
               "a CHD: the same image, as a CCI");
         // A lone compressed stream does not say its size: it starts as it is.
-        // (Its bytes: not an XISO's zero sectors, which libarchive takes for
-        // an empty tar.)
         const fs::path ixz = dir / "Disc.iso.xz";
         media::CciTarget lt;
         check(write_archive(ixz, Kind::RawXz, Members().add("Disc.iso", data(70000, 31)).v) &&
               media::cci_target(str(ixz) + "!/Disc.iso", vfs::CacheFormat::Cci, lt, err) && !lt.cached && !lt.as_is.empty(),
               "a disc in a lone .xz: not converted (its size is not in the archive), started as it is");
+        // An XISO in a lone .xz or .gz: its leading zero sectors, which
+        // libarchive takes for an empty tar, are the image's, so the stream
+        // is found as its disc and read whole.
+        for (const Kind k : {Kind::RawXz, Kind::RawGz}) {
+            const fs::path lone = dir / (k == Kind::RawXz ? "Lone.iso.xz" : "Lone.iso.gz");
+            media::CciTarget lx;
+            const bool written = write_archive(lone, k, Members().add("Lone.iso", iso).v);
+            const std::vector<vfs::Entry> ll = vfs::list(str(lone));
+            check(written && ll.size() == 1 && ll[0].name == "Lone.iso" &&
+                  vfs::find_launch_files(str(lone)) == std::vector<std::string>{str(lone) + "!/Lone.iso"} &&
+                  media::cci_target(str(lone), vfs::CacheFormat::Cci, lx, err) && lx.disc == str(lone) + "!/Lone.iso" &&
+                  !lx.as_is.empty() && media::open_disc(str(lone), d, err) && same_all(d.image, iso) &&
+                  media::open_disc(str(lone) + "!/Lone.iso", d, err, vfs::Access::Scan) && same_all(d.image, iso),
+                  k == Kind::RawXz ? "an XISO in a lone .xz: found as its disc, read whole (random access and forward)"
+                                   : "an XISO in a lone .gz: found as its disc, read whole (random access and forward)");
+        }
+        // An ISO 9660 layout (zero sectors, then its descriptor at sector
+        // 16) is a volume too; zeros alone, and a tar.xz of no files, are no
+        // archive; a tar.xz whose member is an XISO is the tar.
+        {
+            std::vector<uint8_t> dump(40 * 2048, 0);
+            std::memcpy(&dump[16 * 2048], "\x01" "CD001", 6);
+            const fs::path dxz = dir / "Dump.iso.xz", zxz = dir / "Zeros.bin.xz", etx = dir / "Empty.tar.xz",
+                           itx = dir / "Iso.tar.xz";
+            const bool dw = write_archive(dxz, Kind::RawXz, Members().add("Dump.iso", dump).v);
+            const std::vector<vfs::Entry> dl = vfs::list(str(dxz));
+            check(dw && dl.size() == 1 &&
+                  dl[0].name == "Dump.iso" && same_all(vfs::open(str(dxz) + "!/Dump.iso", err), dump),
+                  "a lone .xz of an ISO 9660 layout: its one member");
+            check(write_archive(zxz, Kind::RawXz, Members().add("Zeros.bin", std::vector<uint8_t>(40 * 2048, 0)).v) &&
+                  vfs::list(str(zxz)).empty() && !vfs::open(str(zxz) + "!/Zeros.bin", err),
+                  "a lone .xz of zeros only: an empty tar, as before");
+            check(write_archive(etx, Kind::TarXz, {}) && vfs::list(str(etx)).empty(), "a tar.xz of no files: no archive");
+            const bool iw = write_archive(itx, Kind::TarXz, Members().add("Game/Disc.iso", iso).v);
+            const std::vector<vfs::Entry> il = vfs::list(str(itx));
+            check(iw && il.size() == 1 &&
+                  il[0].name == "Game" && same_all(vfs::open(str(itx) + "!/Game/Disc.iso", err), iso),
+                  "a tar.xz holding an XISO: still the tar");
+        }
         // A CSO in a lone .xz: its size is in its header, so it converts.
         const fs::path cso_src = dir / "Game.cso", cxz = dir / "Game.cso.xz";
         media::CciTarget wt;
