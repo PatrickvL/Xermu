@@ -7,6 +7,8 @@
 #include "vfs/vfs.hpp"
 
 #include <algorithm>
+#include <cstring>
+#include <iterator>
 #include <map>
 
 namespace systems::inline microsoft::xbox::media {
@@ -241,9 +243,143 @@ bool convert(const CciTarget& t, CciProgress& progress, std::string& err, unsign
     const uint64_t base = d.xdvdfs ? d.xdvdfs_base : 0;
     const uint64_t size = d.image->size() - base;
     if (!cci_cache_make_room(size + size / CciWriter::BLOCK * 4 + 64, err)) return false;
+    // A full dump's game partition: its filler left out.
+    if (d.xdvdfs && base != 0) return write_xdvdfs_volume(*d.image, base, size, t.cci, &progress, err, threads, fmt);
     return write_cci(*d.image, base, size, t.cci, &progress, err, threads, fmt);
 }
 
+// The sectors an XDVDFS volume uses, found as the image streams past:
+// each directory table, once read whole, adds its entries' extents.
+class VolumeWalk {
+public:
+    static constexpr uint64_t SECTOR = 2048;
+
+    // False once an extent lies behind the sectors passed (taken as filler
+    // already) or a table is damaged: the walk cannot tell the volume's
+    // sectors then.
+    bool ok() const { return ok_; }
+    // No table left to read, and sector `s` past every one used.
+    bool done(uint64_t s) const { return vd_seen_ && tables_.empty() && s >= end_; }
+    uint64_t end() const { return end_; }
+
+    // Sector `s` of the volume, in order from 0: whether it is used.
+    bool take(uint64_t s, const uint8_t* data) {
+        passed_ = s + 1;
+        // A table overlapping the one before it, so not begun where it
+        // starts: damaged.
+        if (!tables_.empty() && tables_.begin()->first < s && tables_.begin()->second.bytes.empty()) ok_ = false;
+        if (s == 32) {   // the volume descriptor: the root table
+            vd_seen_ = true;
+            end_ = (std::max)(end_, uint64_t(33));
+            if (std::memcmp(data, "MICROSOFT*XBOX*MEDIA", 20) != 0) ok_ = false;
+            else add(get32(data + 20), get32(data + 24), true);
+            return true;
+        }
+        const bool used = is_used(s);
+        auto t = tables_.begin();
+        if (t != tables_.end() && s >= t->first) {
+            Table& tb = t->second;
+            tb.bytes.insert(tb.bytes.end(), data, data + SECTOR);
+            if (tb.bytes.size() >= tb.size) {
+                std::vector<uint8_t> bytes = std::move(tb.bytes);
+                bytes.resize(size_t(tb.size));
+                tables_.erase(t);
+                parse(bytes);
+            }
+        }
+        return used;
+    }
+
+private:
+    struct Table { uint64_t size = 0; std::vector<uint8_t> bytes; };
+
+    static uint32_t get32(const uint8_t* p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+    static uint16_t get16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
+
+    bool is_used(uint64_t s) const {
+        auto it = used_.upper_bound(s);
+        return it != used_.begin() && s < std::prev(it)->second;
+    }
+    // The extent of `bytes` from sector `at`: a file's data, or a table.
+    void add(uint64_t at, uint64_t bytes, bool table) {
+        if (bytes == 0) return;
+        if (at < passed_) { ok_ = false; return; }
+        const uint64_t n = (bytes + SECTOR - 1) / SECTOR;
+        auto [it, fresh] = used_.emplace(at, at + n);
+        if (!fresh) it->second = (std::max)(it->second, at + n);
+        end_ = (std::max)(end_, at + n);
+        if (table && !tables_.count(at)) tables_[at].size = bytes;
+    }
+    // A directory table: a binary tree of entries from offset 0 (left and
+    // right subtrees at u16 offsets in dwords; 0xFFFF fills unused bytes).
+    void parse(const std::vector<uint8_t>& t) {
+        if (t.size() >= 4 && get16(&t[0]) == 0xFFFF && get16(&t[2]) == 0xFFFF) return;   // an empty folder
+        std::vector<size_t> stack{0};
+        std::vector<bool> seen(t.size() / 4 + 1, false);
+        while (!stack.empty() && ok_) {
+            const size_t o = stack.back();
+            stack.pop_back();
+            if (o + 14 > t.size() || seen[o / 4]) { ok_ = false; return; }   // out of the table, a loop: damaged
+            seen[o / 4] = true;
+            const uint16_t left = get16(&t[o]), right = get16(&t[o + 2]);
+            add(get32(&t[o + 4]), get32(&t[o + 8]), (t[o + 12] & 0x10) != 0);
+            if (left && left != 0xFFFF) stack.push_back(size_t(left) * 4);
+            if (right && right != 0xFFFF) stack.push_back(size_t(right) * 4);
+        }
+    }
+
+    std::map<uint64_t, uint64_t> used_;    // start -> end, in sectors
+    std::map<uint64_t, Table> tables_;     // tables not read whole yet, by start
+    uint64_t passed_ = 0, end_ = 0;
+    bool vd_seen_ = false, ok_ = true;
+};
+
 } // namespace
+
+bool write_xdvdfs_volume(const File& image, uint64_t base, uint64_t size, const std::string& path, CciProgress* progress,
+                         std::string& err, unsigned threads, ImageFormat fmt, bool* trimmed) {
+    if (trimmed) *trimmed = false;
+    if (progress) progress->total.store(size);
+    const auto cancelled = [&] { return progress && progress->cancel.load(); };
+    constexpr uint64_t S = VolumeWalk::SECTOR;
+    {
+        CciWriter w;
+        // (The writer takes no progress: it would count the bytes stored,
+        // not those read.  The cancel is checked here.)
+        if (!w.open(path, err, threads, nullptr, fmt, size)) return false;
+        VolumeWalk walk;
+        std::vector<uint8_t> buf(4u << 20);
+        uint64_t zeros = 0;   // filler not written yet: none written after the last sector used
+        uint64_t s = 0;
+        const uint64_t sectors = size / S;
+        while (s < sectors && !walk.done(s)) {
+            if (cancelled()) { err = "cancelled"; return false; }
+            const uint64_t n = (std::min<uint64_t>)(buf.size() / S, sectors - s);
+            if (image.read(base + s * S, buf.data(), size_t(n * S)) != n * S) {
+                err = cancelled() ? "cancelled" : "cannot read the image at byte " + std::to_string(base + s * S);
+                return false;
+            }
+            for (uint64_t i = 0; i < n; ++i, ++s) {
+                const uint8_t* p = buf.data() + i * S;
+                if (!walk.take(s, p)) { zeros += S; continue; }
+                if ((zeros && !w.write_zeros(zeros)) || !w.write(p, S)) { err = w.error(); return false; }
+                zeros = 0;
+            }
+            if (!walk.ok()) break;
+            if (progress) progress->done.store(s * S);
+        }
+        // (A table or file past the image's end: damaged.)
+        if (walk.ok() && walk.done(s) && walk.end() <= sectors) {
+            if (fmt == ImageFormat::Cso && !w.write_zeros(size - w.bytes())) { err = w.error(); return false; }
+            if (progress) progress->done.store(size);
+            if (trimmed) *trimmed = true;
+            return w.finish(err);
+        }
+        w.abort();
+    }
+    // Written whole.
+    if (progress) progress->done.store(0);
+    return write_cci(image, base, size, path, progress, err, threads, fmt);
+}
 
 } // namespace systems::xbox::media

@@ -45,9 +45,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <random>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -262,6 +264,89 @@ public:
 private:
     uint64_t vd_, size_;
 };
+// A full disc dump in a layout with its XDVDFS volume at `base`: filler
+// everywhere (zeros before the volume, random bytes in it, as a full
+// dump's game partition holds), and the sectors `set` holds over it.
+class DumpImage final : public vfs::File {
+public:
+    DumpImage(uint64_t base, uint64_t volume_sectors) : base_(base), size_(base + volume_sectors * 2048) {}
+    std::map<uint64_t, std::vector<uint8_t>> sectors;   // volume sector -> its 2048 bytes
+    // Sector `s` of the volume, or zeros when `s` is filler.
+    std::vector<uint8_t> volume_sector(uint64_t s) const {
+        auto it = sectors.find(s);
+        return it != sectors.end() ? it->second : std::vector<uint8_t>(2048, 0);
+    }
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        if (off >= size_) return 0;
+        len = size_t(std::min<uint64_t>(len, size_ - off));
+        uint8_t* out = static_cast<uint8_t*>(buf);
+        for (size_t i = 0; i < len; ++i) {
+            const uint64_t at = off + i;
+            if (at < base_) { out[i] = 0; continue; }
+            const uint64_t v = at - base_;
+            auto it = sectors.find(v / 2048);
+            if (it != sectors.end()) { out[i] = it->second[size_t(v % 2048)]; continue; }
+            uint64_t h = (v / 8) * 0x9E3779B97F4A7C15ull;   // filler: random-looking, fixed
+            h ^= h >> 29;
+            h *= 0xBF58476D1CE4E5B9ull;
+            h ^= h >> 32;
+            out[i] = uint8_t(h >> (8 * (v % 8)));
+        }
+        return len;
+    }
+
+private:
+    uint64_t base_, size_;
+};
+
+// An XDVDFS directory table: `entries` (name, sector, size, folder), in a
+// chain of right children, in name order as given.
+std::vector<uint8_t> xdvdfs_table(const std::vector<std::tuple<std::string, uint32_t, uint32_t, bool>>& entries) {
+    std::vector<uint8_t> t(2048, 0xFF);
+    size_t o = 0;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        const auto& [name, sector, size, dir] = entries[i];
+        const size_t len = (14 + name.size() + 3) & ~size_t(3);
+        const uint16_t right = i + 1 < entries.size() ? uint16_t((o + len) / 4) : 0;
+        const uint16_t left = 0;
+        std::memcpy(&t[o], &left, 2);
+        std::memcpy(&t[o + 2], &right, 2);
+        std::memcpy(&t[o + 4], &sector, 4);
+        std::memcpy(&t[o + 8], &size, 4);
+        t[o + 12] = dir ? 0x10 : 0x20;
+        t[o + 13] = uint8_t(name.size());
+        std::memcpy(&t[o + 14], name.data(), name.size());
+        for (size_t k = 14 + name.size(); k < len; ++k) t[o + k] = 0;
+        o += len;
+    }
+    return t;
+}
+// A small volume in `img`: root table at `root`, a.bin (3000 bytes) at 60,
+// sub/ (its table at `sub`), sub/b.bin (5000 bytes) at 200; the rest filler.
+void dump_volume(DumpImage& img, uint32_t root, uint32_t sub) {
+    std::vector<uint8_t> vd(2048, 0);
+    std::memcpy(vd.data(), "MICROSOFT*XBOX*MEDIA", 20);
+    const uint32_t root_size = 2048;
+    std::memcpy(&vd[20], &root, 4);
+    std::memcpy(&vd[24], &root_size, 4);
+    std::memcpy(&vd[0x7EC], "MICROSOFT*XBOX*MEDIA", 20);
+    img.sectors[32] = vd;
+    img.sectors[root] = xdvdfs_table({{"a.bin", 60, 3000, false}, {"sub", sub, 2048, true}});
+    img.sectors[sub] = xdvdfs_table({{"b.bin", 200, 5000, false}});
+    const std::vector<uint8_t> a = data(3000, 41), b = data(5000, 42);
+    for (uint32_t k = 0; k < 2; ++k) {
+        std::vector<uint8_t> sa(2048, 0);
+        std::memcpy(sa.data(), a.data() + k * 2048, std::min<size_t>(2048, a.size() - k * 2048));
+        img.sectors[60 + k] = sa;
+    }
+    for (uint32_t k = 0; k < 3; ++k) {
+        std::vector<uint8_t> sb(2048, 0);
+        std::memcpy(sb.data(), b.data() + k * 2048, std::min<size_t>(2048, b.size() - k * 2048));
+        img.sectors[200 + k] = sb;
+    }
+}
+
 void write_file(const fs::path& p, const std::vector<uint8_t>& v) {
     std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(v.data()), std::streamsize(v.size()));
 }
@@ -1011,6 +1096,53 @@ int main() {
             wc.abort();
             check(wrote && during >= 2 && gone() == 0, "CciWriter: a cancelled split image leaves no part and no temporary file");
         }
+        // A full dump's game partition, its filler left out.
+        {
+            namespace media = systems::xbox::media;
+            constexpr uint64_t base = 0x02080000ull, vsectors = 400;   // (the XGD3 layout)
+            DumpImage dump(base, vsectors);
+            dump_volume(dump, 40, 100);
+            const fs::path whole = cdir / "Dump whole.cci", trim = cdir / "Dump trimmed.cci";
+            bool trimmed = false;
+            check(vfs::write_cci(dump, base, vsectors * 2048, str(whole), nullptr, err) &&
+                  media::write_xdvdfs_volume(dump, base, vsectors * 2048, str(trim), nullptr, err, 2, vfs::ImageFormat::Cci, &trimmed) &&
+                  trimmed, "a full dump's volume written, trimmed");
+            bool same = media::open_disc(str(trim), d, err) && d.xdvdfs && d.xdvdfs_base == 0 && d.image->size() == 203 * 2048;
+            for (uint64_t s = 0; same && s < 203; ++s) {
+                std::vector<uint8_t> got(2048);
+                same = d.image->read_exact(s * 2048, got.data(), 2048) && got == dump.volume_sector(s);
+            }
+            xbe::XisoImage tx;
+            xbe::XisoImage::Entry ta, tb;
+            std::vector<uint8_t> ga(3000), gb(5000);
+            check(same && tx.open(str(trim), err) && tx.lookup("a.bin", ta) && tx.lookup("sub/b.bin", tb) &&
+                  tx.read(ta, 0, ga.data(), ga.size()) == ga.size() && tx.read(tb, 0, gb.data(), gb.size()) == gb.size() &&
+                  ga == data(3000, 41) && gb == data(5000, 42),
+                  "trimmed: every sector the volume uses at its offset, the filler zeros, the end after sub/b.bin; files read");
+            const uint64_t ws = fs::file_size(whole), ts = fs::file_size(trim);
+            std::printf("    a %llu-sector volume: %llu bytes whole, %llu trimmed\n", (unsigned long long)vsectors,
+                        (unsigned long long)ws, (unsigned long long)ts);
+            check(ts * 20 < ws, "trimmed: a twentieth of the whole volume's CCI or less");
+            // A folder's table placed before the table that names it: not
+            // followed in one pass, so the volume is written whole.
+            DumpImage back(base, vsectors);
+            dump_volume(back, 100, 40);
+            const fs::path bw = cdir / "Dump back.cci";
+            std::vector<uint8_t> all(vsectors * 2048);
+            back.read(base, all.data(), all.size());
+            check(media::write_xdvdfs_volume(back, base, vsectors * 2048, str(bw), nullptr, err, 2, vfs::ImageFormat::Cci, &trimmed) &&
+                  !trimmed && media::open_disc(str(bw), d, err) && same_all(d.image, all),
+                  "a table before the one naming it: the volume written whole, as it is");
+            // CSO keeps the volume's size (its index comes first), the filler zeros.
+            const fs::path tc = cdir / "Dump trimmed.cso";
+            std::vector<uint8_t> want(vsectors * 2048, 0);
+            for (uint64_t sct = 0; sct < 203; ++sct) {
+                const std::vector<uint8_t> v = dump.volume_sector(sct);
+                std::memcpy(&want[sct * 2048], v.data(), 2048);
+            }
+            check(media::write_xdvdfs_volume(dump, base, vsectors * 2048, str(tc), nullptr, err, 2, vfs::ImageFormat::Cso, &trimmed) &&
+                  trimmed && media::open_disc(str(tc), d, err) && same_all(d.image, want), "trimmed as CSO: the volume's size, the filler zeros");
+        }
     }
 
     std::printf("the CCI cache\n");
@@ -1281,6 +1413,22 @@ int main() {
             check(iw && il.size() == 1 &&
                   il[0].name == "Game" && same_all(vfs::open(str(itx) + "!/Game/Disc.iso", err), iso),
                   "a tar.xz holding an XISO: still the tar");
+        }
+        // A full dump in a zip: its game partition converted, the filler
+        // left out.
+        {
+            DumpImage dump(0x02080000ull, 400);
+            dump_volume(dump, 40, 100);
+            std::vector<uint8_t> bytes(size_t(dump.size()));
+            dump.read(0, bytes.data(), bytes.size());
+            const fs::path dz = dir / "Dump.zip";
+            media::CciTarget dt;
+            vfs::CciProgress pd;
+            check(write_archive(dz, Kind::Zip, Members().add("Dump.iso", bytes).v) &&
+                  media::cci_target(str(dz), vfs::CacheFormat::Cci, dt, err) && dt.as_is.empty() &&
+                  media::convert_to_cci(dt, pd, err) && media::open_disc(dt.cci, d, err) && d.xdvdfs_base == 0 &&
+                  d.image->size() == 203 * 2048 && pd.done.load() == pd.total.load() && pd.total.load() == 400 * 2048,
+                  "a full dump in a zip: converted, the game partition alone, its filler left out");
         }
         // A CSO in a lone .xz: its size is in its header, so it converts.
         const fs::path cso_src = dir / "Game.cso", cxz = dir / "Game.cso.xz";

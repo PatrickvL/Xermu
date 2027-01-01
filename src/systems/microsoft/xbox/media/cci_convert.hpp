@@ -8,7 +8,8 @@
 // decoded in one forward pass and nothing goes to the disc cache.
 //
 // What is stored is the disc's XDVDFS volume (the game partition; all of
-// an XISO), or the whole image when it has none.  A game folder in an
+// an XISO), or the whole image when it has none; of a full dump's game
+// partition only the sectors the volume uses (write_xdvdfs_volume).  A game folder in an
 // archive becomes the XDVDFS image build_xdvdfs makes of it, with the
 // files' data in the archive's order.
 // ---------------------------------------------------------------------------
@@ -65,6 +66,20 @@ bool check_disc_folder(const std::string& folder, std::string& err, vfs::Access 
 // with `err` when check_xdvdfs_entries refuses the tree (a file lost or
 // read as another), as the image would then pass for whole.
 bool plan_folder_image(const std::vector<vfs::TreeEntry>& tree, XdvdfsPlan& plan, std::string& err);
+
+// The XDVDFS volume at `base` in `image` (`size` bytes from there) as the
+// image `path` in `fmt`, the filler left out: only the sectors the volume
+// uses (its descriptor, directory tables and files' data) are stored, each
+// at its own offset, every other one as zeros, and the image ends after the
+// last one used (a CSO keeps `size`: its index comes first).  A full dump's
+// game partition holds random filler between and after its files, which
+// does not compress.  The image is read forward once: the tables are
+// parsed as they pass.  A table or file placed before the table that names
+// it, or a damaged table, cannot be followed so: the volume is then written
+// whole, read a second time (`trimmed` false).
+bool write_xdvdfs_volume(const File& image, uint64_t base, uint64_t size, const std::string& path,
+                         vfs::CciProgress* progress, std::string& err, unsigned threads = 0,
+                         vfs::ImageFormat fmt = vfs::ImageFormat::Cci, bool* trimmed = nullptr);
 
 // Converts `t.disc` to `t.cci` in `t.format`, making room in the cache
 // first.  False with `err` on an error or a cancel (progress.cancel, which

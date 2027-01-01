@@ -44,7 +44,12 @@ before); **Conversion cache** caps the folder's size (64 GB by default; the
 images used longest ago are removed first) and **Clear cache** empties it.
 Game folders, `.xbe`, `.iso`/`.xiso`, `.cci` and `.cso` are fast to read and
 start without conversion. A game folder in an archive becomes an XISO-layout
-image of its files. A plain disc image whose archive does not record its
+image of its files. Of a full disc dump (the video partition, then the game
+partition) only the game partition is kept, and of that only the sectors its
+files and folders use, each at its own place: the random filler between and
+after the files becomes zeros and the image ends after the last file, so the
+converted image is about as small as one built from the files (tested with
+synthetic dumps only). A plain disc image whose archive does not record its
 size (a lone `.xz` or `.gz`) starts as it is, not converted; such a stream
 is found as the disc image it holds even when the image starts with zero
 sectors, as an XISO does (tested with synthetic images only). A game folder
