@@ -141,7 +141,12 @@ struct Client {
         ::close(s);
 #endif
     }
-    void send_raw(const std::string& d) { ::send(s, d.data(), int(d.size()), 0); }
+#ifdef MSG_NOSIGNAL
+    static constexpr int SEND_FLAGS = MSG_NOSIGNAL;   // a stub gone: a failed check, not SIGPIPE
+#else
+    static constexpr int SEND_FLAGS = 0;
+#endif
+    void send_raw(const std::string& d) { ::send(s, d.data(), int(d.size()), SEND_FLAGS); }
     // The next packet's payload (acks skipped, each packet acked); "<eof>" at the end.
     std::string reply() {
         gdb_rsp::Reader r;
@@ -388,7 +393,7 @@ const uint8_t kIsr2[] = {0xF4};                                    // hlt
 const uint8_t kApc[] = {0x42, 0xC3};                               // 1900 inc edx; ret
 constexpr uint32_t APC_CODE = 0x1900;
 bool g_in_isr = false;
-bool g_isr = true;                        // an ISR run before each thread run
+std::atomic<bool> g_isr{true};            // an ISR run before each thread run
 std::atomic<uint32_t> g_apc_fs{0};        // a kernel APC for this thread before its next run
 std::atomic<bool> g_relaunch{false};      // boot another image (a relaunch)
 
@@ -562,8 +567,9 @@ void test_continue_off() {
 // an exit address first) when thread Y stops there in its own run; gdb
 // steps Y off it the usual way (remove it, step, put it back, go on).
 // X's continue survives that step: X's next stop is one call later.
-void test_step_over_other() {
-    std::printf("another thread's step off the same breakpoint\n");
+// `isr`: an ISR run comes before Y's (it finds X's armed continue first);
+// without, Y's run starts at the breakpoint with it still armed.
+void step_over_other(bool isr) {
     using namespace threads;
     Guest g;
     if (!g.ok) { check(false, "executor up"); return; }
@@ -586,6 +592,7 @@ void test_step_over_other() {
         std::string r = c.ask("g");
         x = reg32(r, 7), x_ebp = reg32(r, 5);
         e.stop_at_eip = S + 2;                   // X's run ends before the RET runs
+        g_isr = isr;
         c.ask("c");                              // Y stops at the RET
         y = reg32(c.ask("g"), 7);
         c.ask("z0,1202,1");
@@ -601,8 +608,65 @@ void test_step_over_other() {
     });
     threads::run(g, stub);
     client.join();
+    g_isr = true;
     check(y == 15 - x && y_ret == (y == 7 ? T_CODE : U_CODE) + 5, "Y stepped off the RET");
     check(ebp_x == x_ebp + 1, "X's continue kept: its next stop is one call later");
+}
+
+void test_step_over_other() {
+    std::printf("another thread's step off the same breakpoint\n");
+    step_over_other(true);
+    step_over_other(false);
+}
+
+// One thread looping over INC EBX; INC EAX (a breakpoint); JMP.  A step,
+// then a continue, from the breakpoint, each in a run that ends at an exit
+// address there before the instruction runs; the thread's next run starts
+// at the breakpoint.  The step is answered after the INC EAX; the continue
+// runs it once (the next stop is one loop later).
+void test_rearm_next_run() {
+    std::printf("a step and a continue armed over the end of a run, same thread\n");
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    const uint8_t loop[] = {0x43, 0x40, 0xEB, 0xFC};   // 1000 inc ebx; 1001 inc eax; 1002 jmp 1000
+    e.load_guest(CODE, loop, sizeof loop);
+    GdbStub stub;
+    if (!stub.listen(0)) { check(false, "listen"); return; }
+    stub.attach(e);
+    std::string stop, a, b, c2;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+#ifdef _WIN32
+        const DWORD wait_ms = 5000;
+#else
+        const timeval wait_ms{5, 0};
+#endif
+        ::setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof wait_ms);
+        c.ask("Z0,1001,1");
+        c.ask("c");
+        a = c.ask("g");                          // at the INC EAX
+        e.stop_at_eip = CODE + 1;
+        stop = c.ask("s");
+        b = c.ask("g");
+        c.ask("c");                              // at the INC EAX again
+        e.stop_at_eip = CODE + 1;
+        c.ask("c");
+        c2 = c.ask("g");
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    stub.wait_for_client();
+    for (int i = 0; i < 400 && !stub.killed(); ++i) {
+        stub.poll();
+        e.run(e.ctx.eip, 50);
+        e.stop_at_eip = ~0u;
+    }
+    client.join();
+    check(stop == "T05thread:1;" && reg32(b, 8) == CODE + 2 && reg32(b, 0) == reg32(a, 0) + 1,
+          "the step is answered in the next run, after the INC EAX");
+    check(reg32(c2, 8) == CODE + 1 && reg32(c2, 3) == reg32(a, 3) + 2,
+          "the continue runs it once: the next stop is one loop later");
 }
 
 // A step armed in Y's run that ends before its instruction runs (an exit
@@ -693,6 +757,39 @@ void test_relaunch_step() {
     check(stop == "T05thread:1;" && reg32(regs, 8) == CODE, "a stop at the new image's first instruction");
 }
 
+// Attached while the machine still boots (slices that run no
+// instruction, as HLE's while the launch XBE loads): the stop is taken
+// between slices, so the run loop waits and no step budget runs out.
+void test_attach_while_booting() {
+    std::printf("attach while no instruction runs\n");
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    GdbStub stub;
+    if (!stub.listen(0)) { check(false, "listen"); return; }
+    stub.attach(*g.exec);
+    std::atomic<int> slices{0};
+    std::string q, regs;
+    int seen = -1;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        q = c.ask("?");
+        regs = c.ask("g");
+        seen = slices.load();
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    stub.wait_for_client();
+    for (int i = 0; i < 2000 && !stub.killed(); ++i) {   // the step budget; booting, no instruction runs
+        stub.poll();
+        ++slices;
+    }
+    stub.exited(0);
+    client.join();
+    check(q.rfind("T05", 0) == 0 && reg32(regs, 8) == CODE && seen == 1,
+          "the stop holds the run loop: 'g' answers after the budget's time, one slice in");
+}
+
 void test_refused() {
     std::printf("refused attach\n");
     GdbStub stub;
@@ -731,6 +828,8 @@ int main(int argc, char** argv) {
     test_threads();
     test_continue_off();
     test_step_over_other();
+    test_rearm_next_run();
+    test_attach_while_booting();
     test_step_across_runs();
     test_relaunch_step();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

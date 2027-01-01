@@ -284,10 +284,19 @@ public:
     }
 
     // Between run slices: take a new connection or an interrupt from the
-    // connected one; the guest stops at its next instruction.
+    // connected one; the guest stops at its next instruction.  A stop a
+    // whole slice did not reach (no instruction ran: a machine still
+    // booting) is taken here, between the slices, so the run loop waits.
     void poll() {
         if (client_ == BAD_SOCK) { if (accept_client(false)) request_break(0); return; }
-        if (break_sig_ >= 0) return;   // stopping: what the client sent is for the stop
+        if (break_sig_ >= 0) {   // stopping: what the client sent is for the stop
+            if (break_polls_++ == 0) return;
+            const int sig = break_sig_;
+            break_sig_ = -1;
+            keep_others_continue(thread_now());
+            stopped(sig);
+            return;
+        }
         while (readable(client_, 0)) {
             char c;
             if (::recv(client_, &c, 1, 0) <= 0) { detach(); return; }
@@ -331,6 +340,7 @@ private:
     bool no_ack_ = false, killed_ = false;
     std::set<uint32_t> breakpoints_, installed_;
     int break_sig_ = -1;                 // a stop asked for (0: attach, no reply)
+    int break_polls_ = 0;                // polls since it was asked for
     // A step is pending_ until its thread runs; a step, or the step off a
     // breakpoint (OVER, then run on), is armed_ while its instruction runs.
     enum Resume { NONE, STEP, OVER };
@@ -444,18 +454,27 @@ private:
 
     // A breakpoint reached: the thread's own continue off it runs the
     // instruction once (a step, interrupts held, the bypass used at once);
-    // otherwise a stop.  A step armed in a run that ended before its
-    // instruction ran (the bypass cleared at the end) is taken up again:
-    // its own thread runs it now, another thread's waits for that run.
+    // otherwise a stop.  A step or continue armed in a run that ended
+    // before its instruction ran (the bypass cleared at the end) is armed
+    // again when its thread stands there with the same ESP (not an APC on
+    // its stack); another thread's is set aside for that thread's run.
     void breakpoint(uint32_t eip) {
         const uint32_t th = thread_now();
-        if (armed_ == STEP && armed_thread_ == th && armed_eip_ == eip) { exec_->hook_bypass_ = eip; return; }
+        if (armed_ != NONE && armed_thread_ == th && armed_eip_ == eip && armed_esp_ == exec_->ctx.gp[GP_ESP]) {
+            arm(armed_, th, eip);
+            return;
+        }
         const auto it = own_over(th);
-        if (it == overs_.end()) { stopped(SIGTRAP_, true); return; }
+        if (it == overs_.end()) { keep_others_continue(th); stopped(SIGTRAP_, true); return; }
         overs_.erase(it);
         if (armed_ == STEP) { pending_ = STEP; exec_->debug_break_next_run = true; }
-        if (armed_ == OVER) overs_[armed_thread_] = Over{armed_eip_, armed_esp_};
+        keep_others_continue(th);
         arm(OVER, th, eip);
+    }
+    // Another thread's armed continue goes back to waiting for it (a stop
+    // of this thread does not end it).
+    void keep_others_continue(uint32_t th) {
+        if (armed_ == OVER && armed_thread_ != th) overs_[armed_thread_] = Over{armed_eip_, armed_esp_};
     }
     // This thread's continue, if it stands where it was given.
     std::map<uint32_t, Over>::iterator own_over(uint32_t th) {
@@ -484,7 +503,13 @@ private:
     // on_debug_stop: a break asked for, a step waiting for its thread, a
     // continue off a breakpoint, or the instruction of an armed step done.
     void boundary() {
-        if (break_sig_ >= 0) { const int sig = break_sig_; break_sig_ = -1; stopped(sig); return; }
+        if (break_sig_ >= 0) {
+            const int sig = break_sig_;
+            break_sig_ = -1;
+            keep_others_continue(thread_now());
+            stopped(sig);
+            return;
+        }
         if (armed_ != NONE) {
             const Resume done = armed_;
             armed_ = NONE;
@@ -516,6 +541,7 @@ private:
 
     void request_break(int sig) {
         break_sig_ = sig;
+        break_polls_ = 0;
         if (exec_) exec_->debug_break();
     }
 
