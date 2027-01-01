@@ -2425,6 +2425,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             break;
         }
     }
+    // A debugger's step whose instruction has not run: the next run may be
+    // another thread's, so no bypass of a breakpoint carries over.
+    if (boundary_flags_ & BOUNDARY_DEBUG_STEP) hook_bypass_ = ~0u;
     // A debugger's stop the loop did not reach (a halt, a yield): now, while
     // the context is still this run's.
     if ((boundary_flags_ & BOUNDARY_DEBUG_STOP) && on_debug_stop) {

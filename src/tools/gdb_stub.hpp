@@ -335,10 +335,12 @@ private:
     // breakpoint (OVER, then run on), is armed_ while its instruction runs.
     enum Resume { NONE, STEP, OVER };
     Resume pending_ = NONE, armed_ = NONE;
-    uint32_t armed_thread_ = 0, armed_eip_ = 0;
+    uint32_t armed_thread_ = 0, armed_eip_ = 0, armed_esp_ = 0;
     // Continues off a breakpoint not yet done: thread -> the breakpoint it
-    // runs once when it next stands there (kept through other threads' stops).
-    std::map<uint32_t, uint32_t> overs_;
+    // runs once when it next stands there with the same ESP (not an APC on
+    // its stack reaching it), kept through other threads' stops.
+    struct Over { uint32_t eip, esp; };
+    std::map<uint32_t, Over> overs_;
     uint32_t stop_thread_ = 0;           // thread_id at the last stop
     static constexpr int WAIT_MS = 100;  // blocking waits look at stop_requested() this often
 
@@ -442,13 +444,25 @@ private:
 
     // A breakpoint reached: the thread's own continue off it runs the
     // instruction once (a step, interrupts held, the bypass used at once);
-    // otherwise a stop.
+    // otherwise a stop.  A step armed in a run that ended before its
+    // instruction ran (the bypass cleared at the end) is taken up again:
+    // its own thread runs it now, another thread's waits for that run.
     void breakpoint(uint32_t eip) {
         const uint32_t th = thread_now();
-        const auto it = overs_.find(th);
-        if (it == overs_.end() || it->second != eip) { stopped(SIGTRAP_, true); return; }
+        if (armed_ == STEP && armed_thread_ == th && armed_eip_ == eip) { exec_->hook_bypass_ = eip; return; }
+        const auto it = own_over(th);
+        if (it == overs_.end()) { stopped(SIGTRAP_, true); return; }
         overs_.erase(it);
+        if (armed_ == STEP) { pending_ = STEP; exec_->debug_break_next_run = true; }
+        if (armed_ == OVER) overs_[armed_thread_] = Over{armed_eip_, armed_esp_};
         arm(OVER, th, eip);
+    }
+    // This thread's continue, if it stands where it was given.
+    std::map<uint32_t, Over>::iterator own_over(uint32_t th) {
+        const auto it = overs_.find(th);
+        const bool here = it != overs_.end() && it->second.eip == exec_->ctx.eip &&
+                          it->second.esp == exec_->ctx.gp[GP_ESP];
+        return here ? it : overs_.end();
     }
 
     void arm(Resume r, uint32_t th, uint32_t eip) {
@@ -456,6 +470,7 @@ private:
         armed_ = r;
         armed_thread_ = th;
         armed_eip_ = eip;
+        armed_esp_ = exec_->ctx.gp[GP_ESP];
         exec_->debug_step();
     }
     static void on_step(Executor& exec, void* user) {
@@ -475,7 +490,7 @@ private:
             armed_ = NONE;
             if (thread_now() != armed_thread_) {   // it ran in another run: not done, the bypass unused
                 exec_->hook_bypass_ = ~0u;
-                if (done == OVER) overs_[armed_thread_] = armed_eip_;
+                if (done == OVER) overs_[armed_thread_] = Over{armed_eip_, armed_esp_};
                 else { pending_ = STEP; exec_->debug_break_next_run = true; }
                 return;
             }
@@ -483,15 +498,18 @@ private:
             return;   // OVER: off the breakpoint, run on
         }
         if (pending_ == NONE) {   // a continue: off the breakpoint now if this thread stands on it
-            const auto it = overs_.find(thread_now());
-            if (it != overs_.end() && it->second == exec_->ctx.eip) {
-                const uint32_t eip = it->second;
-                overs_.erase(it);
-                arm(OVER, thread_now(), eip);
-            }
+            const auto it = own_over(thread_now());
+            if (it == overs_.end()) return;
+            overs_.erase(it);
+            if (exec_->is_hooked(exec_->ctx.eip)) arm(OVER, thread_now(), exec_->ctx.eip);
+            return;   // (a breakpoint removed since: nothing to step off)
+        }
+        if (!stopped_thread_runs()) {   // not its run (a continue off a breakpoint removed meanwhile is run)
+            const auto it = own_over(thread_now());
+            if (it != overs_.end() && !exec_->is_hooked(it->second.eip)) overs_.erase(it);
+            exec_->debug_break_next_run = true;
             return;
         }
-        if (!stopped_thread_runs()) { exec_->debug_break_next_run = true; return; }   // not its run
         pending_ = NONE;
         arm(STEP, thread_now(), exec_->ctx.eip);
     }
@@ -528,12 +546,16 @@ private:
     // from a breakpoint runs its instruction once when this thread next
     // stands there (breakpoint()): at once, or after an APC or a switch.
     // Either runs as a step with interrupts held, so a breakpoint's bypass
-    // is that thread's alone.
+    // is that thread's alone.  A continue also ends the continues off
+    // breakpoints removed; a step does not (gdb steps off one breakpoint
+    // with it removed, then puts it back).
     void resume(bool step) {
         apply_breakpoints();
         if (step) { pending_ = STEP; exec_->debug_break(); return; }
+        for (auto it = overs_.begin(); it != overs_.end();)   // a continue off a removed one is done
+            it = breakpoints_.count(it->second.eip) ? std::next(it) : overs_.erase(it);
         if (!exec_->is_hooked(exec_->ctx.eip)) return;
-        overs_[stop_thread_] = exec_->ctx.eip;
+        overs_[stop_thread_] = Over{exec_->ctx.eip, exec_->ctx.gp[GP_ESP]};
         exec_->debug_break();   // before an interrupt is taken, if this run goes on
     }
 
@@ -549,8 +571,6 @@ private:
         for (uint32_t a : installed_) exec_->hooks_.erase(a);
         for (uint32_t a : breakpoints_) exec_->hooks_.insert(a);
         installed_ = breakpoints_;
-        for (auto it = overs_.begin(); it != overs_.end();)   // a continue off a removed one is done
-            it = breakpoints_.count(it->second) ? std::next(it) : overs_.erase(it);
         exec_->reset_translations();   // code may already continue into them
     }
 

@@ -388,6 +388,7 @@ const uint8_t kIsr2[] = {0xF4};                                    // hlt
 const uint8_t kApc[] = {0x42, 0xC3};                               // 1900 inc edx; ret
 constexpr uint32_t APC_CODE = 0x1900;
 bool g_in_isr = false;
+bool g_isr = true;                        // an ISR run before each thread run
 std::atomic<uint32_t> g_apc_fs{0};        // a kernel APC for this thread before its next run
 std::atomic<bool> g_relaunch{false};      // boot another image (a relaunch)
 
@@ -422,12 +423,15 @@ void run(Guest& g, GdbStub& stub) {
         std::memcpy(e.ctx.gp, t.gp, sizeof t.gp);
         e.ctx.fs_base = t.fs;
         stub.poll();
-        g_in_isr = true;   // the ISR, on this thread's stack
-        e.ctx.halted = false;
-        e.run(ISR_CODE, 50);
-        g_in_isr = false;
+        if (g_isr) {
+            g_in_isr = true;   // the ISR, on this thread's stack
+            e.ctx.halted = false;
+            e.run(ISR_CODE, 50);
+            g_in_isr = false;
+        }
         e.ctx.halted = false;
         e.run(t.eip, 200);
+        e.stop_at_eip = ~0u;   // (a client's, for one run)
         std::memcpy(t.gp, e.ctx.gp, sizeof t.gp);
         t.eip = e.ctx.eip;
     }
@@ -490,15 +494,9 @@ void test_threads() {
     check(e.hook_bypass_ == ~0u, "no bypass left after the session");
 }
 
-// Threads with S = INC EBP; HLT; RET (EBP counts each thread's calls).  A
-// stop at S's RET at the end of a run (a step of the HLT), then continue:
-// the thread runs the RET when it next stands there, even after another
-// thread stopped there first (`other`) or an APC ran first (`apc`).
-void continue_off_at_run_end(bool apc, const char* what_other, const char* what_self) {
+// Threads with S = INC EBP; HLT; RET (EBP counts each thread's calls).
+bool setup_s2(Executor& e, GdbStub& stub) {
     using namespace threads;
-    Guest g;
-    if (!g.ok) { check(false, "executor up"); return; }
-    Executor& e = *g.exec;
     const uint8_t s2[] = {0x45, 0xF4, 0xC3};   // 1200 inc ebp; 1201 hlt; 1202 ret
     e.load_guest(T_CODE, kT, sizeof kT);
     e.load_guest(U_CODE, kU, sizeof kU);
@@ -506,11 +504,23 @@ void continue_off_at_run_end(bool apc, const char* what_other, const char* what_
     e.load_guest(ISR_CODE, kIsr2, sizeof kIsr2);
     e.load_guest(APC_CODE, kApc, sizeof kApc);
     e.ctx.virtual_if = false;
-    GdbStub stub;
-    if (!stub.listen(0)) { check(false, "listen"); return; }
+    if (!stub.listen(0)) { check(false, "listen"); return false; }
     stub.thread_id = [](void* u) { return g_in_isr ? 0u : static_cast<Executor*>(u)->ctx.fs_base; };
     stub.thread_user = &e;
     stub.attach(e);
+    return true;
+}
+
+// A stop at S's RET at the end of a run (a step of the HLT), then
+// continue: the thread runs the RET when it next stands there, even after
+// another thread stopped there first (`other`) or an APC ran first (`apc`).
+void continue_off_at_run_end(bool apc, const char* what_other, const char* what_self) {
+    using namespace threads;
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    GdbStub stub;
+    if (!setup_s2(e, stub)) return;
     uint32_t a = 0, a_ebp = 0, at_a = 0, ebp_a = 0, edx_a = 0;
     bool other_stopped = false;
     std::thread client([&] {
@@ -546,6 +556,98 @@ void test_continue_off() {
     continue_off_at_run_end(false, "the other thread stops at the breakpoint first",
                             "then the first runs the RET: its next stop is one call later");
     continue_off_at_run_end(true, "", "an APC before its run: it returns to the RET and runs it");
+}
+
+// Thread X's continue off S's RET is pending (armed, but its run ended at
+// an exit address first) when thread Y stops there in its own run; gdb
+// steps Y off it the usual way (remove it, step, put it back, go on).
+// X's continue survives that step: X's next stop is one call later.
+void test_step_over_other() {
+    std::printf("another thread's step off the same breakpoint\n");
+    using namespace threads;
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    GdbStub stub;
+    if (!setup_s2(e, stub)) return;
+    uint32_t x = 0, x_ebp = 0, y = 0, y_ret = 0, ebp_x = 0;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+        c.ask("Z0,1201,1");
+        c.ask("c");                              // X at the HLT
+        c.ask("z0,1201,1");
+        c.ask("Z0,1800,1");
+        c.ask("c");                              // the ISR before Y's run
+        c.ask("c");                              // the ISR before X's run: Y halted at the RET
+        c.ask("z0,1800,1");
+        c.ask("Z0,1202,1");
+        c.ask("c");                              // X at the RET
+        std::string r = c.ask("g");
+        x = reg32(r, 7), x_ebp = reg32(r, 5);
+        e.stop_at_eip = S + 2;                   // X's run ends before the RET runs
+        c.ask("c");                              // Y stops at the RET
+        y = reg32(c.ask("g"), 7);
+        c.ask("z0,1202,1");
+        c.ask("s");
+        y_ret = reg32(c.ask("g"), 8);
+        c.ask("Z0,1202,1");
+        for (int i = 0; i < 8; ++i) {
+            c.ask("c");
+            r = c.ask("g");
+            if (reg32(r, 7) == x) { ebp_x = reg32(r, 5); break; }
+        }
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    threads::run(g, stub);
+    client.join();
+    check(y == 15 - x && y_ret == (y == 7 ? T_CODE : U_CODE) + 5, "Y stepped off the RET");
+    check(ebp_x == x_ebp + 1, "X's continue kept: its next stop is one call later");
+}
+
+// A step armed in Y's run that ends before its instruction runs (an exit
+// address, as HLE's callbacks use) while X's continue off S's RET is
+// pending; X's run comes next and starts at that RET.  The step waits
+// for Y's run and is answered there.
+void test_step_across_runs() {
+    std::printf("a step armed over the end of a run\n");
+    using namespace threads;
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    GdbStub stub;
+    if (!setup_s2(e, stub)) return;
+    g_isr = false;   // the next run starts at X's breakpoint
+    uint32_t x = 0, y = 0;
+    std::string stop, regs;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+#ifdef _WIN32
+        const DWORD wait_ms = 5000;
+#else
+        const timeval wait_ms{5, 0};
+#endif
+        ::setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof wait_ms);
+        c.ask("Z0,1201,1");
+        c.ask("c");
+        c.ask("Z0,1202,1");
+        c.ask("s");                              // X at S's RET, at its run's end
+        x = reg32(c.ask("g"), 7);
+        c.ask("c");                              // Y stops at the HLT
+        y = reg32(c.ask("g"), 7);
+        c.ask("z0,1201,1");
+        e.stop_at_eip = S + 1;                   // Y's run ends with the step armed
+        stop = c.ask("s");
+        regs = c.ask("g");
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    threads::run(g, stub);
+    client.join();
+    g_isr = true;
+    check(y == 15 - x, "Y stopped at the HLT");
+    check(stop == "T05thread:1;" && reg32(regs, 8) == S + 2 && reg32(regs, 7) == y,
+          "the step is answered in Y's next run: at the RET");
 }
 
 // A step waiting for its thread when the image relaunches (a new
@@ -628,6 +730,8 @@ int main(int argc, char** argv) {
     test_step_bad_jump();
     test_threads();
     test_continue_off();
+    test_step_over_other();
+    test_step_across_runs();
     test_relaunch_step();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

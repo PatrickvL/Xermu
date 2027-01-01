@@ -29,13 +29,28 @@ with the CPU (see
 | `g` `G` `p` `P` | registers. The x87 and SSE state go through the FXSAVE image (`save_fpu_state` / `load_fpu_state`); the tag word is converted from the abridged form. Segment selectors are read only (a write must leave them as they are), and so is EFLAGS.TF (the guest's); an MXCSR with bits outside MXCSR_MASK is refused (FXRSTOR would fault) |
 | `m` `M` | guest virtual memory through a page walk without side effects (no TLB fill, A/D bits or CR2); RAM only, so a debugger read never reaches a device. A write into a code page drops its traces (`prepare_host_write`) |
 | `Z0` `z0` | software breakpoints as Executor hooks: a trace ends before a hooked EIP. No `INT3` is written into guest code. Changes are applied once when the guest resumes, so gdb's remove/insert round at every stop costs nothing |
-| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step waits for a run of the thread it stopped in, its own run, not an ISR's or a DPC's on its stack (`Executor::debug_break_next_run`). A continue from a breakpoint runs its instruction once when that thread next stands there: at once, or after a switch or a kernel APC; other threads stopping first do not cancel it, and other threads and ISRs reaching the breakpoint meanwhile stop there. A step still waiting when the title relaunches stops at the new image's first instruction |
+| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step waits for a run of the thread it stopped in, its own run, not an ISR's or a DPC's on its stack (`Executor::debug_break_next_run`). A continue from a breakpoint runs its instruction once when that thread next stands there: at once, or after a switch or a kernel APC; other threads stopping first do not cancel it, nor does gdb stepping another thread off the same breakpoint (it removes the breakpoint for that step; only a continue with the breakpoint removed ends it, or the thread running through it while it is removed), and other threads and ISRs reaching the breakpoint meanwhile stop there. The thread is recognised by its EIP and ESP, so a kernel APC on its stack that reaches the breakpoint stops there (by design; no test covers it yet). A step armed in a run that ends before its instruction runs (at an exit address) waits for its thread's next run; no breakpoint bypass outlives the run. A step still waiting when the title relaunches stops at the new image's first instruction |
 | Ctrl-C | seen between run slices; the guest stops at its next instruction (SIGINT). Under HLE, when no thread runs (all wait), the stop waits for the next one that does |
 | `?` `k` `D` `H` `T` `qC` `qAttached` `qfThreadInfo` | stop reason, kill (ends the run: `end=gdb-kill`), detach (breakpoints removed, the guest runs on), one thread |
 
 Not yet: watchpoints (`Z2`-`Z4`; the Executor's write watches report a store
 mid-trace, so the stop would come a few instructions late), HLE threads as
 gdb threads, the stub in the Xermu frontend.
+
+## Known limits
+
+- A thread keeps one continue. Any stop of it before it is back at the
+  breakpoint (Ctrl-C, or another breakpoint inside a kernel APC on its
+  stack) ends that continue, so the breakpoint reports once more when the
+  thread returns to it.
+- A continue is matched by thread, EIP and ESP. An APC on the thread's
+  stack that reaches the breakpoint with the same ESP would use it up;
+  the APC's return address on the stack makes that impossible for the
+  routine's own frame.
+- A continue off a breakpoint that gdb removes for another thread's step,
+  and that the thread passes inside a run it did not start at the
+  breakpoint (after an APC), is kept, so it runs the breakpoint once
+  without a stop the next time it stands there.
 
 ## Cost when off
 
@@ -74,7 +89,7 @@ page-faults (it stops at the handler), a step to a bad jump, and two
 threads switched between runs with an ISR run before each (a resume at the
 end of a run waits for the thread's own run; the other thread stops at the
 breakpoint meanwhile, and the first still runs the instruction afterwards,
-also when an APC runs before it), and a step waiting over a relaunch. `gdb_stub_client` (ctest, with Python) drives
+also when an APC runs before it; it also survives gdb stepping the other thread off the same breakpoint), a step armed at a run's end that another thread's continue off a breakpoint would have overwritten, and a step waiting over a relaunch. `gdb_stub_client` (ctest, with Python) drives
 `test_gdb_stub --serve` from `tools/gdb_stub_check.py`, and gdb itself when
 it is installed. `tools/gdb_stub_check.py --port N` runs the same checks
 against `xermu_capture --gdb N`: it lets the guest run for 3 s, interrupts
