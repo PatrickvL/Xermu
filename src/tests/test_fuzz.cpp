@@ -15,6 +15,12 @@
 // instructions that behave the same in both modes (no stack, no ESP, no
 // string instructions, no short INC/DEC, no [disp32]).
 //
+// Both runs must execute on the same kind of host core: the JIT runs most
+// instructions as themselves, and the flags x86 leaves undefined (OF after
+// a multi-bit SHLD/SHRD/ROR, ZF after IMUL, ...) differ between the
+// performance and efficiency cores of a hybrid CPU.  The test pins itself
+// to the core it starts on.
+//
 // Memory operands address the data area through ESI, which stays fixed
 // (string instructions save and restore it), or the stack through ESP.
 //
@@ -31,11 +37,13 @@
 
 #include <Zydis/Zydis.h>
 #include <cinttypes>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <random>
+#include <string>
 #include <vector>
 
 #ifdef _WIN32
@@ -44,6 +52,9 @@
 #  include <windows.h>
 #else
 #  include <sys/mman.h>
+#endif
+#ifdef __linux__
+#  include <sched.h>
 #endif
 
 #if defined(__linux__) && defined(__x86_64__)
@@ -700,6 +711,28 @@ private:
     bool no_stack_ = false;
 };
 
+// Keep this thread on the logical CPU it runs on now (see the top): false if
+// the host cannot pin it.
+bool pin_to_current_cpu() {
+#if defined(_WIN32)
+    PROCESSOR_NUMBER pn;
+    GetCurrentProcessorNumberEx(&pn);
+    GROUP_AFFINITY ga{};
+    ga.Group = pn.Group;
+    ga.Mask  = KAFFINITY(1) << pn.Number;
+    return SetThreadGroupAffinity(GetCurrentThread(), &ga, nullptr) != 0;
+#elif defined(__linux__)
+    const int cpu = sched_getcpu();
+    if (cpu < 0 || cpu >= CPU_SETSIZE) return false;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(cpu, &set);
+    return sched_setaffinity(0, sizeof set, &set) == 0;
+#else
+    return false;
+#endif
+}
+
 // ---------------------------------------------------------------------------
 // Native execution
 // ---------------------------------------------------------------------------
@@ -1007,9 +1040,23 @@ void write_repro(const char* path, const Case& c) {
     }
 }
 
+// The differences check() finds, for printing later: a failure that does not
+// happen again on the minimised case still shows what differed.
+struct Report {
+    std::string text;
+    void operator()(const char* fmt, ...) {
+        char line[256];
+        va_list ap;
+        va_start(ap, fmt);
+        std::vsnprintf(line, sizeof line, fmt, ap);
+        va_end(ap);
+        text += line;
+    }
+};
+
 // Compare the FPU/SSE parts of two FXSAVE images that do not hold addresses
 // (FIP/FDP/FOP do).
-bool fpu_equal(const uint8_t* a, const uint8_t* b, bool report) {
+bool fpu_equal(const uint8_t* a, const uint8_t* b, Report* report) {
     struct Part { int off, len; const char* name; };
     static const Part parts[] = { { 0, 2, "fcw" }, { 2, 2, "fsw" }, { 4, 1, "ftw" }, { 24, 4, "mxcsr" } };
     bool ok = true;
@@ -1020,13 +1067,13 @@ bool fpu_equal(const uint8_t* a, const uint8_t* b, bool report) {
             uint32_t va = 0, vb = 0;
             std::memcpy(&va, a + p.off, p.len);
             std::memcpy(&vb, b + p.off, p.len);
-            std::printf("  %s: native %X  jit %X\n", p.name, va, vb);
+            (*report)("  %s: native %X  jit %X\n", p.name, va, vb);
         }
     }
     for (int i = 0; i < 8; ++i) {
         if (std::memcmp(a + 32 + 16 * i, b + 32 + 16 * i, 10) == 0) continue;
         ok = false;
-        if (report) std::printf("  st%d differs\n", i);
+        if (report) (*report)("  st%d differs\n", i);
     }
     for (int i = 0; i < 8; ++i) {
         if (std::memcmp(a + 160 + 16 * i, b + 160 + 16 * i, 16) == 0) continue;
@@ -1035,15 +1082,15 @@ bool fpu_equal(const uint8_t* a, const uint8_t* b, bool report) {
             uint64_t na[2], ja[2];
             std::memcpy(na, a + 160 + 16 * i, 16);
             std::memcpy(ja, b + 160 + 16 * i, 16);
-            std::printf("  xmm%d: native %016" PRIX64 "%016" PRIX64 "  jit %016" PRIX64 "%016" PRIX64 "\n",
-                        i, na[1], na[0], ja[1], ja[0]);
+            (*report)("  xmm%d: native %016" PRIX64 "%016" PRIX64 "  jit %016" PRIX64 "%016" PRIX64 "\n",
+                      i, na[1], na[0], ja[1], ja[0]);
         }
     }
     return ok;
 }
 
 // Run one case natively and as guest code; describe the differences.
-bool check(Native& native, Guest& guest, const Case& c, bool report) {
+bool check(Native& native, Guest& guest, const Case& c, Report* report = nullptr) {
     const Bytes seq = c.code();
     static const bool trace = std::getenv("XERMU_FUZZ_TRACE") != nullptr;
     if (const char* repro = std::getenv("XERMU_FUZZ_REPRO")) write_repro(repro, c);
@@ -1065,29 +1112,29 @@ bool check(Native& native, Guest& guest, const Case& c, bool report) {
     bool ok = true;
     if (got.eip != guest.hlt_eip && got.eip != guest.hlt_eip + 1) {
         ok = false;
-        if (report) std::printf("  jit stopped at EIP %08X (final HLT at %08X)\n", got.eip, guest.hlt_eip);
+        if (report) (*report)("  jit stopped at EIP %08X (final HLT at %08X)\n", got.eip, guest.hlt_eip);
     }
     static const char* names[] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
     for (int i = 0; i < 8; ++i) {
         if (want.gp[i] == got.gp[i]) continue;
         ok = false;
-        if (report) std::printf("  %s: native %08X  jit %08X\n", names[i], want.gp[i], got.gp[i]);
+        if (report) (*report)("  %s: native %08X  jit %08X\n", names[i], want.gp[i], got.gp[i]);
     }
     if ((want.eflags ^ got.eflags) & CMP_FLAGS) {
         ok = false;
-        if (report) std::printf("  eflags: native %08X  jit %08X (mask %03X)\n", want.eflags, got.eflags, CMP_FLAGS);
+        if (report) (*report)("  eflags: native %08X  jit %08X (mask %03X)\n", want.eflags, got.eflags, CMP_FLAGS);
     }
     for (uint32_t i = 0; i < DATA_SIZE; ++i) {
         if (want_data[i] == got_data[i]) continue;
         ok = false;
-        if (report) std::printf("  data[esi%+d]: native %02X  jit %02X\n",
-                                int(DATA_PA + i - ESI_VALUE), want_data[i], got_data[i]);
+        if (report) (*report)("  data[esi%+d]: native %02X  jit %02X\n",
+                              int(DATA_PA + i - ESI_VALUE), want_data[i], got_data[i]);
         break;
     }
     for (uint32_t i = 0; i < 4096; ++i) {
         if (want_stack[i] == got_stack[i]) continue;
         ok = false;
-        if (report) std::printf("  stack[%08X]: native %02X  jit %02X\n", STACK_PAGE + i, want_stack[i], got_stack[i]);
+        if (report) (*report)("  stack[%08X]: native %02X  jit %02X\n", STACK_PAGE + i, want_stack[i], got_stack[i]);
         break;
     }
     if (!fpu_equal(want.fx, got.fx, report)) ok = false;
@@ -1099,7 +1146,7 @@ Case minimise(Native& native, Guest& guest, Case c) {
     for (size_t i = 0; i < c.insns.size();) {
         Case t = c;
         t.insns.erase(t.insns.begin() + i);
-        if (!t.insns.empty() && !check(native, guest, t, false)) c = t;
+        if (!t.insns.empty() && !check(native, guest, t)) c = t;
         else ++i;
     }
     return c;
@@ -1122,6 +1169,8 @@ int main(int argc, char** argv) {
         return SKIP;
     }
     std::printf("test_fuzz: native runs as %s code\n", FUZZ_COMPAT32 ? "32-bit" : "64-bit");
+    if (!pin_to_current_cpu())
+        std::printf("test_fuzz: cannot pin the thread to one CPU; on a hybrid CPU, undefined flags may differ\n");
 
     const char* first_env = std::getenv("XERMU_FUZZ_FIRST");  // skip the cases before this one
     const int first = first_env ? std::atoi(first_env) : 0;
@@ -1148,7 +1197,8 @@ int main(int argc, char** argv) {
             for (uint32_t i = 0; i < 4096; ++i) c.stack[i] = uint8_t(gen.u32());
 
             if (n < first) continue;
-            if (check(native, guest, c, false)) continue;
+            Report first_diff;
+            if (check(native, guest, c, &first_diff)) continue;
             ++failures;
             if (++mode_failures > 5) continue;
             const Case m = minimise(native, guest, c);
@@ -1157,7 +1207,13 @@ int main(int argc, char** argv) {
             std::printf("  initial: eax=%08X ecx=%08X edx=%08X ebx=%08X esp=%08X ebp=%08X edi=%08X eflags=%08X\n",
                         m.init.gp[0], m.init.gp[1], m.init.gp[2], m.init.gp[3], m.init.gp[4], m.init.gp[5],
                         m.init.gp[7], m.init.eflags);
-            check(native, guest, m, true);
+            Report again;
+            if (check(native, guest, m, &again)) {
+                std::printf("  (passes when run again; the first run of the %zu instructions differed in:)\n%s",
+                            c.insns.size(), first_diff.text.c_str());
+            } else {
+                std::printf("%s", again.text.c_str());
+            }
         }
         std::printf("test_fuzz %-8s: %d cases, %d failures\n", mode_name(mode), cases, mode_failures);
         guest.exec.destroy();
