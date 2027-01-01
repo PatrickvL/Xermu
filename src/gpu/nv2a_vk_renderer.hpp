@@ -1503,6 +1503,7 @@ private:
     // then skipped), and from it on the entry's watch and key.
     bool surface_resident(const PfifoControlBlock* c);
     static bool batch_may_write_color(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws, uint32_t cf);
+    bool batch_color_untouched(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws) const;
     // After a parse: a RAM write it listed (dirty[from..]) drops the entries
     // it overlaps; `own`: the list ends with the batch's own stores.
     void surface_resident_writes(const PfifoControlBlock* c, uint32_t from, bool own = true);
@@ -1526,6 +1527,10 @@ private:
     void bind_surface_set(VkCommandBuffer cmd);
     bool load_resident = false;   // record_iteration: skip the load pass
     uint32_t load_skip = 0;       // the load pass skips these parts (bit 0 colour, 1 zeta; surface_resident())
+    // The batch leaves its colour surface as it is (batch_color_untouched()):
+    // surface_resident() then neither needs nor loads the colour part.
+    bool color_untouched = false;
+    bool color_stale = false;     // surface_resident(): the target's colour not as RAM holds it (no chained store)
     // A CPU-known batch's store, postponed while the render's next batch may
     // continue on the same resident entry (state slots only): that batch then
     // takes the drawn rows over (rows_from_slot) and stores both; else the

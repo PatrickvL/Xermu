@@ -3386,6 +3386,23 @@ bool Nv2aVkRenderer::batch_may_write_color(const PfifoControlBlock* c, const uin
     return false;
 }
 
+// Whether batch c's store writes nothing to its colour surface and nothing
+// of the batch reads that surface's pixels: no draw or clear writes colour
+// (batch_may_write_color), so no pixel is marked drawn, and no draw reads the
+// target (the blender reads it only for a colour write, nv2a_draw.frag.glsl).
+// Then the target's colour only has to be unmarked, as a load or a store's
+// read-back leaves it (scale 1), not equal to RAM.  Not with the zeta on the
+// colour's RAM, whose store changes both.
+bool Nv2aVkRenderer::batch_color_untouched(const PfifoControlBlock* c, const uint32_t* state, uint32_t draws) const {
+    const uint32_t* bs = c->batch_surface;
+    const uint32_t cf = bs[2] & 0xFu;
+    if (!bs[5] || !bs[6] || !bs[1] || cf < 1u || cf > 0xAu || batch_may_write_color(c, state, draws, cf)) return false;
+    if (!c->batch_zeta[3]) return true;
+    uint32_t key[Nv2aSurfacePool::KEY_DW], lo[2], hi[2];
+    surface_key(c, key, lo, hi);
+    return !(lo[1] < hi[0] && lo[0] < hi[1]);
+}
+
 bool Nv2aVkRenderer::pool_pages_unchanged(const Nv2aSurfacePool::Entry& x, int part) const {
     const auto& w = texcache.ram_watch;
     size_t g = 0;
@@ -3456,6 +3473,7 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
                         hi[0] <= ram_bytes && hi[1] <= ram_bytes && x1 <= rt_width && y1 <= rt_height;
     int i = surf_pool.find(key);
     load_skip = 0;
+    color_stale = false;
     if (!usable) {
         // The full-size target; no entry keeps this key.
         if (i >= 0) surf_pool.e[i].set_valid(false);
@@ -3470,8 +3488,12 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
     // only when its draws use it): the load reads only those.
     const bool kept = i >= 0 && surf_pool.holds(i, key);
     bool need[2];
+    // (An untouched colour: a kept entry's target is unmarked, whatever RAM
+    // holds, once its last store ran, see color_stale.)
     for (int s = 0; s < 2; ++s)
-        need[s] = (s == 0 || c->batch_zeta[3]) && !(kept && surf_pool.e[i].part[s] && pool_pages_unchanged(surf_pool.e[i], s));
+        need[s] = (s == 0 ? !(kept && color_untouched) : c->batch_zeta[3] != 0u) &&
+                  !(kept && surf_pool.e[i].part[s] && pool_pages_unchanged(surf_pool.e[i], s));
+    color_stale = kept && color_untouched && !(surf_pool.e[i].part[0] && pool_pages_unchanged(surf_pool.e[i], 0));
     const bool resident = kept && !need[0] && !need[1];
     load_skip = kept ? (need[0] ? 0u : 1u) | (need[1] ? 0u : 2u) : 0u;
     // (A zeta neither loaded nor held stays as it was: a batch without one
@@ -3503,10 +3525,15 @@ bool Nv2aVkRenderer::surface_resident(const PfifoControlBlock* c) {
         x.lo[s] = lo[s];
         x.hi[s] = hi[s];
         for (uint32_t p = lo[s] & ~0xFFFu; p < hi[s]; p += 0x1000u) {
-            if (!w.watched(w.user, p)) { x.set_valid(false); return resident; }
+            if (!w.watched(w.user, p)) {
+                // (An untouched colour, not watched: the zeta stays held.)
+                if (s > 0 || !color_untouched) { x.set_valid(false); return resident; }
+                x.part[0] = false;
+            }
             x.gens.push_back(w.gen(w.user, p));
         }
     }
+    if (color_stale) x.part[0] = false;
     return resident;
 }
 
@@ -4729,6 +4756,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             return false;
         };
+        color_untouched = batch_color_untouched(c, host_state, draws);
         do {
             DrawRange r;
             r.first = d;
@@ -4765,7 +4793,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const bool postpone = store && slotted && render_scale <= 1 && surf_pool.e[surf_cur].valid() &&
                                   surface_color_exact(NV_GET(c->batch_surface[2], NV097_SET_SURFACE_FORMAT_COLOR));
             const uint32_t* clip = Nv2aSurfacePool::chain_clip(pend.clip, c->batch_surface + 3, postpone);
-            const bool chain = load && pend.active && load_resident && surf_cur == pend.entry && c->clear[0] == 0 &&
+            const bool chain = load && pend.active && load_resident && !color_stale && surf_cur == pend.entry && c->clear[0] == 0 &&
                                pend.zeta == c->batch_zeta[3] && clip && !reads_entry(pend.entry);
             if (!chain) clip = c->batch_surface + 3;
             const bool flush = load && pend.active && !chain;
