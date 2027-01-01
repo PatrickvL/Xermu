@@ -183,7 +183,28 @@ void test_video_standard() {
         const uint32_t n = vblanks_per_second(m);
         std::snprintf(what, sizeof what, "default: %u vblanks a second (59.94 Hz: 59 or 60)", n);
         check(n == 59 || n == 60, what);
-        check(m.hw->nv2a.vblank_period() == 11945, "default: vblank period 11945 ticks (716000 x 1001 / 60000)");
+        const uint32_t per = m.hw->nv2a.vblank_period();
+        check(per == 11945 || per == 11946, "default: vblank period 11945 or 11946 ticks (716000 x 1001 / 60000 = 11945.03)");
+        // The rest of each period carried into the next: over 60000 periods
+        // exactly 1001 seconds of device time (716000 x 1001 ticks).
+        auto nvp = std::make_unique<systems::xbox::Nv2aState>();
+        auto& nv = *nvp;
+        nv.device_clock_hz = 716000;
+        uint64_t sum = 0, lo = ~0ull, hi = 0;
+        for (int i = 0; i < 60000; ++i) {
+            nv.vblank_next_period();
+            sum += nv.vblank_period();
+            lo = std::min<uint64_t>(lo, nv.vblank_period());
+            hi = std::max<uint64_t>(hi, nv.vblank_period());
+        }
+        std::snprintf(what, sizeof what, "60000 vblank periods at 59.94 Hz: %llu ticks (716716000), each %llu-%llu (11945-11946)",
+                      (unsigned long long)sum, (unsigned long long)lo, (unsigned long long)hi);
+        check(sum == 716716000ull && lo == 11945 && hi == 11946, what);
+        nv.set_refresh(50, 1);
+        nv.vblank_next_period();
+        check(nv.vblank_period() == 14320, "50 Hz: 14320 ticks, no rest");
+        nv.set_refresh(100, 2);
+        check(nv.vblank_period() == 14320, "the same rate as another fraction: the period kept");
     }
     {
         Machine m(systems::xbox::VideoStandard::PalI);
@@ -232,7 +253,7 @@ void test_video_standard() {
         check(!m.hw->pal60 && !(ee32(m, 0x94) & 0x00400000), "NTSC-M + PAL-60 asked: no bit, pal60 false");
         const uint32_t n = vblanks_per_second(m);
         std::snprintf(what, sizeof what, "NTSC-M + PAL-60 asked: %u vblanks a second (59.94 Hz: 59 or 60)", n);
-        check((n == 59 || n == 60) && m.hw->nv2a.vblank_period() == 11945, what);
+        check((n == 59 || n == 60) && m.hw->nv2a.vblank_period() >= 11945 && m.hw->nv2a.vblank_period() <= 11946, what);
     }
     {
         // Auto keeps an imported EEPROM's standard; an explicit one overwrites it.

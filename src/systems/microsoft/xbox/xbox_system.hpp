@@ -493,8 +493,7 @@ inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
 // CRTC's vertical total takes precedence, raster_total).  `lines` 0: 625
 // below 55 Hz, else 525 (assumed from the TV standards).
 inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den, uint32_t lines = 0) {
-    hw->nv2a.refresh_num = num;
-    hw->nv2a.refresh_den = den;
+    hw->nv2a.set_refresh(num, den);
     hw->nv2a.raster_lines = lines ? lines : num * 100 < den * 5500 ? 625 : 525;
 }
 

@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <numeric>
 #include <cstdio>
 #include <cstdlib>
 
@@ -584,10 +585,32 @@ struct Nv2aState {
                             uint32_t(crtc_cr[0x25] & 0x01) << 10;
         return vt ? vt + 2 : raster_lines;
     }
-    // Ticks between vblanks at the refresh rate (VBLANK_PERIOD without a
-    // device clock).
+    // Ticks of the current vblank period (VBLANK_PERIOD without a device
+    // clock): device_clock_hz x refresh_den / refresh_num is not a whole
+    // number of ticks (11945.05 at 59.94 Hz), so each period takes the whole
+    // ticks and carries the rest (vblank_rem, in 1 / refresh_num ticks) into
+    // the next: 11945 or 11946 ticks, the long-run rate exactly the
+    // refresh rate.  (vblank_len 0: not yet started, or the rate changed.)
+    uint32_t vblank_len = 0;
+    uint64_t vblank_rem = 0;
     uint32_t vblank_period() const {
-        return device_clock_hz ? uint32_t(uint64_t(device_clock_hz) * refresh_den / refresh_num) : VBLANK_PERIOD;
+        if (!device_clock_hz) return VBLANK_PERIOD;
+        return vblank_len ? vblank_len : uint32_t(uint64_t(device_clock_hz) * refresh_den / refresh_num);
+    }
+    void vblank_next_period() {
+        if (!device_clock_hz) return;
+        const uint64_t t = uint64_t(device_clock_hz) * refresh_den + (vblank_len ? vblank_rem : 0);
+        vblank_len = uint32_t(t / refresh_num);
+        vblank_rem = t % refresh_num;
+    }
+    void set_refresh(uint64_t num, uint64_t den) {
+        const uint64_t g = std::gcd(num, den);   // (the same rate, the same fraction: the rest is kept)
+        if (g) { num /= g; den /= g; }
+        if (num == refresh_num && den == refresh_den) return;
+        refresh_num = num;
+        refresh_den = den;
+        vblank_len = 0;
+        vblank_rem = 0;
     }
     // Input status 1: the vertical retrace runs from the vblank for the
     // CRTC's retrace length (CR11 end less CR10 start, low 4 bits: the VGA
@@ -881,6 +904,7 @@ struct Nv2aState {
         alarm_check(ptimer_seen_ns());
         if (++vblank_counter >= vblank_period()) {
             vblank_counter = 0;
+            vblank_next_period();
             ++vblank_count;
             if ((pcrtc_regs[pcrtc::INTR_EN / 4] & 1) && !(pcrtc_regs[pcrtc::INTR / 4] & 1)) {
                 pcrtc_regs[pcrtc::INTR / 4] |= 1;

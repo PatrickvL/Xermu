@@ -196,7 +196,7 @@ void test_machine_under_stalls() {
     uint64_t a_min = ~0ull, a_max = 0;
     for (const Event& e : ref) {
         if (e.kind == 'V') {
-            if (prev_v) v_even &= e.tick - prev_v == period;
+            if (prev_v) v_even &= e.tick - prev_v == period || e.tick - prev_v == period + 1;
             if (prev_field != ~0u) field_flips += e.value != prev_field;
             prev_field = e.value;
             prev_v = e.tick;
@@ -212,9 +212,11 @@ void test_machine_under_stalls() {
         prev_tick = e.tick;
     }
     a_even = a_max - a_min <= 1;
-    std::snprintf(what, sizeof what, "%u vblanks in 500 ms (59.94 Hz: %llu), each %u ticks after the last",
-                  vblanks, (unsigned long long)(TICKS / period), period);
-    check(vblanks == TICKS / period && v_even, what);
+    // (Each period 11945 or 11946 ticks, the rest carried: the count from the exact rate.)
+    const uint64_t exact = TICKS * 60000 / (uint64_t(xb::DEVICE_TICKS_PER_SECOND) * 1001);
+    std::snprintf(what, sizeof what, "%u vblanks in 500 ms (59.94 Hz: %llu), each %u or %u ticks after the last",
+                  vblanks, (unsigned long long)exact, period, period + 1);
+    check((vblanks == exact || vblanks == exact + 1) && v_even, what);
     std::snprintf(what, sizeof what, "the encoder's field flips at each of the %u vblanks after the first", field_flips);
     check(field_flips + 1 == vblanks, what);
     // Alarm k fires in the tick TIME_0 crosses it: 16.683 ms = 11945.2 ticks, re-armed from the

@@ -155,7 +155,8 @@ void test_frame_advance() {
     check(st.count == 3, "three pauses, one at each vblank asked for");
     check(st.vblank[0] == v0 + 1 && st.vblank[1] == v0 + 2 && st.vblank[2] == v0 + 3, "each one frame after the last");
     check(st.counter[0] == 0 && st.counter[1] == 0 && st.counter[2] == 0, "each at its vblank's tick");
-    check(st.tick[1] - st.tick[0] == period && st.tick[2] - st.tick[1] == period, "a vblank period apart");
+    auto one_period = [&](uint64_t d) { return d == period || d == period + 1 || d + 1 == period; };   // (11945 or 11946)
+    check(one_period(st.tick[1] - st.tick[0]) && one_period(st.tick[2] - st.tick[1]), "a vblank period apart");
     check(st.wire[0] == b_wire_at_stop, "at the end of the tick: every device has ticked (the NIC's wire clock)");
     check(c_old_at_d && same_next,
           "a change made during the pause (device time D) and its replay both reach the devices in tick D + 1");
