@@ -1369,6 +1369,20 @@ int main() {
             check(write_archive(ez, Kind::RawXz, Members().add("empty.iso", {}).v) &&
                       vfs::unpack(str(ez) + "!/empty.iso", ue, ce) && ue.keep.size() == 1 && ue.keep[0]->size() == 0,
                   "unpack: an empty lone stream");
+            std::vector<std::pair<size_t, size_t>> sunk_e;
+            std::string se2;
+            check(vfs::stream_tree(str(ez) + "!/", [&](size_t en, const void* p, size_t n) {
+                      sunk_e.push_back({en, p ? n : size_t(~0)});
+                      return true;
+                  }, se2) && sunk_e.size() == 1 && sunk_e[0].first == 0 && sunk_e[0].second == size_t(~0),
+                  "  stream_tree: its one file, delivered as its end");
+            // No entries at all: not an archive.
+            const fs::path e7 = dir / "nothing.7z", zg = dir / "zero.iso.gz";
+            { std::ofstream(zg, std::ios::binary); }
+            std::string ne;
+            check(write_archive(e7, Kind::SevenZip, {}) && !vfs::open(str(e7) + "!/x", ne) && !vfs::is_directory(str(e7) + "!/") &&
+                      !vfs::open(str(zg) + "!/zero.iso", ne) && !vfs::is_directory(str(zg) + "!/"),
+                  "an empty .7z and a 0-byte .gz: no archive");
             {   // The archive's end is no member (it listed as an empty-named one).
                 std::string le;
                 const auto la = vfs::detail::Archive::get(vfs::HostFile::open(str(bf)), "listing-bf", "Budget Files.7z",

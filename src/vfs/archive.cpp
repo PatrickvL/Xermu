@@ -300,7 +300,9 @@ uint64_t disk_room(const fs::path& dir) {
 // partial files of crashed runs too.  "In use" is this process's
 // (g_in_use): another Xermu on the same cache folder may remove a member
 // held here whose read handle is not open yet (it opens on the first read),
-// which then reads short.  (Not solved: one cache folder per instance.)  (A scan per member made a solid
+// which then reads short: an unpack opens its members at once only within
+// its open file budget (unpack_open_budget), the rest on their first
+// read.  (Not solved: one cache folder per instance.)  (A scan per member made a solid
 // archive of thousands of small files decode ~10x slower.)
 void evict(const fs::path& dir, uint64_t need) {
     std::lock_guard<std::mutex> lock(g_cache_m);
@@ -910,10 +912,14 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
         // whole stream).
         if (raw_fmt) { hr = ARCHIVE_EOF; break; }
     }
-    // An empty lone stream has no header at all (libarchive's "empty"
-    // format): its member is empty.
-    if (hr == ARCHIVE_EOF && a->members_.empty() && a->raw_ && archive_format(r.a) == ARCHIVE_FORMAT_EMPTY &&
-        archive_filter_count(r.a) > 1) {
+    // No entries at all: not an archive (an empty .7z, a 0-byte file),
+    // except a lone compressed stream that decodes to nothing (libarchive's
+    // "empty" format behind a filter): its one member is empty.
+    if (hr == ARCHIVE_EOF && a->members_.empty()) {
+        if (!(a->raw_ && archive_format(r.a) == ARCHIVE_FORMAT_EMPTY && archive_filter_count(r.a) > 1)) {
+            err = "not an archive";
+            return nullptr;
+        }
         Member m;
         m.name = raw_member;
         m.index = 0;
@@ -984,7 +990,8 @@ bool Archive::stream(const std::function<bool(const Member&)>& want,
     if (!r.open(file_, raw_, err)) return false;
     struct archive_entry* e = nullptr;
     int hr;
-    for (size_t idx = 0; (hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN && hr != ARCHIVE_EOF; ++idx) {
+    size_t idx = 0;
+    for (; (hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN && hr != ARCHIVE_EOF; ++idx) {
         if (idx >= members_.size()) break;
         const Member& m = members_[idx];   // (members are in entry order, implied folders after them)
         if (m.dir || m.encrypted || !want(m)) continue;
@@ -1004,6 +1011,10 @@ bool Archive::stream(const std::function<bool(const Member&)>& want,
         if (!data(m, nullptr, 0)) return false;
     }
     if (hr < ARCHIVE_WARN && hr != ARCHIVE_EOF) { err = r.error(); return false; }
+    // Listed empty members the entries never reached (an empty lone
+    // stream's, which has no header): each is delivered, as its end.
+    for (const Member& m : members_)
+        if (m.index >= int(idx) && !m.dir && !m.encrypted && m.size == 0 && want(m) && !data(m, nullptr, 0)) return false;
     return true;
 }
 
@@ -1014,6 +1025,11 @@ std::atomic<uint64_t> g_member_opens{0};
 uint64_t member_opens() { return g_member_opens.load(); }
 uint64_t read_handle_opens() { return g_read_opens.load(); }
 
+// Known limits: a member past the budget opens on its first read and
+// stays open, so a title with more files than the process may open can
+// still fail a read at run time; a held member without an open handle is
+// not kept from another Xermu's eviction on the same cache folder
+// (evict()); and the budget assumes no other held unpack is using handles.
 size_t unpack_open_budget() {
     if (const size_t o = g_budget_override.load()) return o == SIZE_MAX ? 0 : o;
     raise_open_file_limit();
