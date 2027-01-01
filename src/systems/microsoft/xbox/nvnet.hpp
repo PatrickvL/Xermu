@@ -165,6 +165,7 @@ struct NetBackend {
         bool        dhcp_leased = false;   // the guest took its address
         uint32_t    dns_answered = 0, dns_failed = 0;
         uint32_t    udp_out = 0, udp_in = 0, tcp_connects = 0;
+        uint32_t    frames_out = 0, frames_in = 0;   // a bridge: Ethernet frames
         std::string last_error;            // "" when none
     };
     virtual Status status() const { return {}; }
@@ -588,19 +589,29 @@ private:
 };
 
 // Host networking for the NIC.
-enum class NetworkMode : uint8_t { Off, Nat };
+enum class NetworkMode : uint8_t { Off, Nat, Tap };
 
-// XERMU_NET=nat turns the user-mode NAT on (default off).
+// XERMU_NET=nat turns the user-mode NAT on, XERMU_NET=tap:NAME bridges the
+// NIC to the host's tap device NAME (default off).
 inline NetworkMode network_mode_from_env() {
     const char* e = std::getenv("XERMU_NET");
     if (e && (!strcmp(e, "nat") || !strcmp(e, "NAT") || !strcmp(e, "1"))) return NetworkMode::Nat;
+    if (e && !strncmp(e, "tap:", 4)) return NetworkMode::Tap;
     return NetworkMode::Off;
+}
+// The tap device XERMU_NET=tap:NAME names ("" otherwise).
+inline std::string tap_name_from_env() {
+    const char* e = std::getenv("XERMU_NET");
+    return e && !strncmp(e, "tap:", 4) ? std::string(e + 4) : std::string();
 }
 
 // The user-mode NAT (net_nat.hpp), started and delivering into `nic`; null
 // when the host sockets cannot be set up.  Defined in net_nat.cpp, which
 // keeps the socket headers out of everything else.
 std::unique_ptr<NetBackend> make_user_nat(NvNetState& nic);
+// The bridge to the existing tap device `name` (net_tap.hpp), delivering
+// into `nic`; null with `err` set when it cannot be opened.  net_tap.cpp.
+std::unique_ptr<NetBackend> make_tap_bridge(NvNetState& nic, const std::string& name, std::string& err);
 
 inline uint32_t nvnet_read(uint32_t pa, unsigned size, void* user) {
     return static_cast<NvNetState*>(user)->mmio_read(pa - NVNET_BASE, size);

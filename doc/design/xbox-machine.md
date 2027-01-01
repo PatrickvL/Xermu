@@ -436,12 +436,50 @@ from the host (non-blocking connect; the bytes relayed in order within the
 guest's window, retransmitted toward it).  No ICMP or inbound connections;
 LAN broadcasts stay inside.
 
+**Bridged networking** (`src/systems/microsoft/xbox/net_tap.hpp`, `XERMU_NET=tap:NAME`, off by
+default): the NIC's frames go to and come from the host tap device NAME,
+one frame per read and write, so LAN broadcasts (system link) reach the
+segment the user put the tap on: a bridge with the host's LAN interface
+(consoles on the LAN), or with other taps (instances on one host). Xermu
+opens an existing tap only; it creates and configures nothing, which
+would need privileges. The user sets it up once, for example on Linux:
+
+```sh
+sudo ip tuntap add dev xermu0 mode tap user $USER   # one per instance
+sudo ip link add br0 type bridge                    # or an existing bridge
+sudo ip link set xermu0 master br0 && sudo ip link set xermu0 up
+sudo ip link set eth0 master br0                    # to reach consoles on the LAN
+XERMU_NET=tap:xermu0 xermu ...
+```
+
+What the guest's network stack then does on the LAN (DHCP, its own
+address) is untried. Each instance on one segment needs its own MAC address,
+which comes from the EEPROM: the built-in EEPROM has one fixed MAC, so a
+second instance needs another EEPROM (a console's own dump). The network
+being on holds the online rules (guest time on the wall clock, no
+speed-ups), as with the NAT. Status: frames each way
+(`NetBackend::Status::frames_out` / `frames_in`).
+
+Other hosts (not built): on Windows, a TAP-Windows6 adapter (OpenVPN's
+driver, installed by the user and bridged in the network settings),
+opened by name through `\\.\Global\{GUID}.tap` with its media status set
+connected, reads and writes overlapped; or Npcap on a LAN adapter
+(`pcap_open_live` for reading, `pcap_sendpacket` for writing), which needs
+no bridge but the Npcap driver. On macOS, BPF (`/dev/bpf*`, readable once
+the user installs Wireshark's ChmodBPF or equivalent) bound to one end of a
+`feth` pair the user creates and bridges, or `vmnet.framework` in bridged
+mode, which needs an entitlement or root. Each fits the same backend: one
+frame per read or write, received frames handed to the NIC from a thread.
+
 The EEPROM (`src/systems/microsoft/xbox/eeprom.hpp`) can be the user's own dump: its serial,
 MAC, online key, video standard and user settings back
 `ExQueryNonVolatileSetting` and the SMBus EEPROM, and with the user's
 EEPROM key its security section (HDD key → `XboxHDKey`, game region).
 
-Tests: `test_nvnet`, `test_net_nat` (host loopback only), `test_eeprom`.
+Tests: `test_nvnet`, `test_net_nat` (host loopback only), `test_net_tap`
+(socket pairs standing in for a tap: frames both ways unchanged, a
+broadcast between two instances on one segment reaching the other's NIC,
+a missing tap refused without creating one), `test_eeprom`.
 
 **Title updates (HLE)** ✅
 

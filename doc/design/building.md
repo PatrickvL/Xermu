@@ -212,6 +212,7 @@ The headless tools always log to the console.
 | `XERMU_VK_PIPELINE_CACHE_MB=<n>` | that folder's size, trimmed oldest-used first at start-up (default 1024) |
 | `XERMU_VK_SPECIALIZE_PASSES="<spirv-opt flags>"`, `XERMU_VK_SPECIALIZE_DUMP=<dir>` | tuning: the passes after the freeze; each variant's input module and constants written to the directory |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
+| `XERMU_NET=tap:NAME` | bridge the network port to the existing host tap device NAME (Linux; set up by the user, see xbox-machine.md "Bridged networking") |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_REPORT_EMUREADY_URL=<url>` | the API base the Report dialog's EmuReady target uses (default `https://www.emuready.com/api/mobile/trpc`); HTTPS, or `http://127.0.0.1:<port>/...` for a local mock server ([compat-reports.md](compat-reports.md)) |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |

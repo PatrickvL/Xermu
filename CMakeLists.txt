@@ -494,6 +494,8 @@ target_sources(xermu_cpu PRIVATE src/chip/dsp/dsp563xx/dsp56300_jit.cpp)
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp src/systems/microsoft/xbox/hdd_image.cpp)
 # The NIC's user-mode NAT (src/systems/microsoft/xbox/net_nat.hpp): host sockets, a poll thread.
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_nat.cpp)
+# Bridged networking to a host tap device (net_tap.hpp; Linux so far).
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_tap.cpp)
 if(WIN32)
     target_link_libraries(xermu_cpu PUBLIC ws2_32)
 else()
@@ -852,6 +854,10 @@ xermu_warnings(test_ide_atapi)
 add_executable(test_net_nat src/tests/test_net_nat.cpp)
 target_link_libraries(test_net_nat PRIVATE xermu_cpu)   # logging, sockets, threads
 xermu_warnings(test_net_nat)
+
+add_executable(test_net_tap src/tests/test_net_tap.cpp)
+target_link_libraries(test_net_tap PRIVATE xermu_cpu)
+xermu_warnings(test_net_tap)
 
 add_executable(test_boot_clock src/tests/test_boot_clock.cpp)
 target_include_directories(test_boot_clock PRIVATE src src/cpu)
@@ -1334,7 +1340,7 @@ endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks stall_timing gdb_stub api lib86cpu_compat lib86cpu_boot pe_loader
           nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
-          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
+          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat net_tap eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

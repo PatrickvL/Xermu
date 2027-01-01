@@ -126,6 +126,16 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
         }
         xlog::print(xlog::Level::info, "[net] user-mode NAT %s (guest 10.0.2.15, gateway 10.0.2.2)\n",
                     hw->net ? "on" : "failed to start");
+    } else if (opts.network == NetworkMode::Tap) {
+        std::string err;
+        hw->net = make_tap_bridge(hw->nvnet, opts.tap_name, err);
+        if (hw->net) {
+            hw->nvnet.attach_backend(hw->net.get());
+            hw->online.begin();
+            xlog::print(xlog::Level::info, "[net] bridged to tap device %s\n", opts.tap_name.c_str());
+        } else {
+            xlog::print(xlog::Level::error, "[net] bridge not started: %s\n", err.c_str());
+        }
     }
     hw->bars.add_mmio(0, 4, 0, 0, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->mmio.add(BIOS_BASE, BIOS_SIZE, bios_read, bios_write, hw);

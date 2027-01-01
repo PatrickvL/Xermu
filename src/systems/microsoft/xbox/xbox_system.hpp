@@ -143,9 +143,11 @@ struct XboxOptions {
     // GUEST_RAM_SIZE by default).  Applied by the boot functions before the
     // machine is built (apply_ram_size).
     uint32_t ram_size = 0;
-    // Host networking for the NIC: off (no cable) or the user-mode NAT.
-    // XERMU_NET=nat in the environment makes NAT the default.
+    // Host networking for the NIC: off (no cable), the user-mode NAT, or a
+    // bridge to the host tap device tap_name.  XERMU_NET=nat or tap:NAME in
+    // the environment makes that the default.
     NetworkMode network = network_mode_from_env();
+    std::string tap_name = tap_name_from_env();
     // The console board (board_profiles.hpp), as resolve_board chose it:
     // its MCPX and NV2A revisions, SMC version and video encoder.
     BoardChoice board;

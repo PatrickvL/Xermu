@@ -87,7 +87,7 @@ far each got.
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| System link (XLink Kai, XBSlink) | xemu, Cxbx-Reloaded | A bridged network backend (pcap or TAP) for NVNet beside the NAT, so the console's frames reach a LAN or a tunnelling tool |
+| System link (XLink Kai, XBSlink) | xemu, Cxbx-Reloaded | **Written (Linux):** `XERMU_NET=tap:NAME` bridges NVNet to a tap device the user set up ([xbox-machine.md](xbox-machine.md)); tested with socket pairs standing in for the tap, not yet with a real tap, a title or a console. Still to do: Windows (TAP-Windows6 or Npcap), macOS (BPF on a feth pair, or vmnet), a MAC per instance without a second EEPROM, a frontend setting |
 | Built-in tunnel | none | Ethernet frames over UDP between Xermu instances |
 | Incoming connections | – | Optional port forwards for the NAT |
 
