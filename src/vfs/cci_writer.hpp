@@ -8,8 +8,11 @@
 // blocks+1 index entries (offset >> 2, bit 31 = LZ4).  A block is stored
 // LZ4-compressed (a padding-count byte, the raw LZ4 block, that many zero
 // bytes up to a multiple of 4) when that is smaller than 2048 bytes, else as
-// is.  One file, never split (the index reaches 8 GiB, more than an Xbox
-// game partition).
+// is.  One file (the index reaches 8 GiB, more than an Xbox game
+// partition), or, with a part limit, parts no larger than it: name.1.cci,
+// name.2.cci, ... (split_part_name), each a CCI of its own blocks (its
+// header, its blocks, its index), as open_cci reads them in turn.  A part
+// ends before the block that would take its file past the limit.
 //
 // CSO (version 2, the layout open_cso reads): the 24-byte header
 // (CISO, 0x18, image size, 2048, version 2, index shift 2), blocks+1 index
@@ -28,8 +31,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace vfs {
 
@@ -53,14 +58,20 @@ public:
     // compress (0: the host's threads but one).  `progress` (optional)
     // counts the bytes taken and is asked for a cancel.  `size`: the
     // image's, which CSO needs first.
+    // `part_limit` (CCI only; 0: one file): the parts' largest file size.
     bool open(const std::string& path, std::string& err, unsigned threads = 0, CciProgress* progress = nullptr,
-              ImageFormat fmt = ImageFormat::Cci, uint64_t size = 0);
+              ImageFormat fmt = ImageFormat::Cci, uint64_t size = 0, uint64_t part_limit = 0);
     // The image's next bytes.  False on a write error or a cancel (error()).
     bool write(const void* data, size_t len);
     bool write_zeros(uint64_t len);
     // Pads the last block with zeros, writes the index and the header and
-    // renames the file to its name.  False with `err` on an error.
+    // renames the file to its name (the parts to theirs, when it was split).
+    // False with `err` on an error.
     bool finish(std::string& err);
+    // After finish: the parts written (1: one file, under its name).
+    int parts() const { return parts_; }
+    // Part n's name (1, 2, ...: name.n.cci); 0: the one file's.
+    std::string part_path(int n) const;
     // Stops and removes the temporary file.
     void abort();
 
@@ -76,16 +87,21 @@ private:
     bool drain(bool all);
     bool fail(const std::string& e);
     bool write_zeros_raw(uint64_t n);
+    bool next_part();
+    std::string current_tmp() const;
+    static bool write_cci_tail(std::FILE* f, const std::vector<uint32_t>& index, uint64_t pos);
 
     std::unique_ptr<Impl> impl_;
     std::string path_, tmp_, err_;
     uint64_t taken_ = 0;
+    int parts_ = 0;
     CciProgress* progress_ = nullptr;
 };
 
 // `size` bytes of `image` from `offset` (the last block padded with zeros)
-// as the image `path` (CCI unless `fmt` says otherwise).
+// as the image `path` (CCI unless `fmt` says otherwise; split at
+// `part_limit`, CciWriter::open).
 bool write_cci(const File& image, uint64_t offset, uint64_t size, const std::string& path, CciProgress* progress,
-               std::string& err, unsigned threads = 0, ImageFormat fmt = ImageFormat::Cci);
+               std::string& err, unsigned threads = 0, ImageFormat fmt = ImageFormat::Cci, uint64_t part_limit = 0);
 
 } // namespace vfs

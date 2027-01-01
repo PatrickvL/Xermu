@@ -969,6 +969,48 @@ int main() {
             w.abort();
             check(wrote && !fs::exists(ccan) && !fs::exists(w.temp_path()), "CciWriter: a cancel leaves neither the image nor its temporary file");
         }
+        // Split into parts no larger than a limit: name.1.cci, name.2.cci, ...
+        {
+            const fs::path sp = cdir / "Parts.cci";
+            constexpr uint64_t limit = 300u << 10;
+            vfs::CciWriter w;
+            bool ok = w.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit) && w.write(mixed.data(), mixed.size()) &&
+                      w.finish(err);
+            const int n = w.parts();
+            bool sizes = n >= 3 && !fs::exists(sp);
+            for (int k = 1; k <= n; ++k) {
+                const fs::path pk = w.part_path(k);
+                const std::vector<uint8_t> b = slurp(pk);
+                sizes = sizes && b.size() <= limit && b.size() >= 32 &&
+                        std::memcmp(b.data(), "CCIM", 4) == 0 && str(pk.filename()) == "Parts." + std::to_string(k) + ".cci";
+            }
+            check(ok && sizes && !fs::exists(cdir / ("Parts." + std::to_string(n + 1) + ".cci")),
+                  "CciWriter: split into parts, none past the limit, each a CCI of its own");
+            check(systems::xbox::media::open_disc(str(cdir / "Parts.1.cci"), d, err) && same_all(d.image, padded) &&
+                  reads_back(d.image, padded) && systems::xbox::media::open_disc(str(cdir / "Parts.2.cci"), d, err) &&
+                  same_all(d.image, padded), "CciWriter: the parts read back as one image, from either part");
+            vfs::CciWriter w1;
+            check(w1.open(str(cdir / "One.cci"), err, 2, nullptr, vfs::ImageFormat::Cci, 0, 64u << 20) &&
+                  w1.write(mixed.data(), mixed.size()) && w1.finish(err) && w1.parts() == 1 && fs::exists(cdir / "One.cci") &&
+                  !fs::exists(cdir / "One.1.cci"), "CciWriter: an image under the limit is one file, under its name");
+            vfs::CciWriter wc;
+            vfs::CciProgress prog;
+            // (One thread: the fifth job waits for the first, which is
+            // written, in parts, before the cancel.)
+            bool wrote = wc.open(str(cdir / "Gone.cci"), err, 1, &prog, vfs::ImageFormat::Cci, 0, 64u << 10) &&
+                         wc.write(mixed.data(), mixed.size());
+            const auto gone = [&] {
+                size_t n = 0;
+                for (const auto& e : fs::directory_iterator(cdir))
+                    if (str(e.path().filename()).rfind("Gone.", 0) == 0) ++n;
+                return n;
+            };
+            const size_t during = gone();
+            prog.cancel = true;
+            wrote = wrote && !wc.write(mixed.data(), 4096);
+            wc.abort();
+            check(wrote && during >= 2 && gone() == 0, "CciWriter: a cancelled split image leaves no part and no temporary file");
+        }
     }
 
     std::printf("the CCI cache\n");

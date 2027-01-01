@@ -88,6 +88,8 @@ struct Batch {
 struct CciWriter::Impl {
     std::FILE* f = nullptr;
     ImageFormat fmt = ImageFormat::Cci;
+    uint64_t part_limit = 0;             // CCI: a part's file at most this (0: one file)
+    std::vector<std::string> parts;      // the temporary files of the parts finished
     uint64_t blocks = 0;                 // CSO: the image's, its index before them
     uint64_t pos = kHeader;              // where the next block goes
     std::vector<uint32_t> index;
@@ -142,12 +144,23 @@ bool CciWriter::fail(const std::string& e) {
     return false;
 }
 
+std::string CciWriter::part_path(int n) const {
+    if (n == 0) return path_;
+    const size_t dot = path_.rfind('.');
+    const size_t slash = path_.find_last_of("/\\");
+    const bool ext = dot != std::string::npos && (slash == std::string::npos || dot > slash);
+    return ext ? path_.substr(0, dot) + "." + std::to_string(n) + path_.substr(dot) : path_ + "." + std::to_string(n);
+}
+
 bool CciWriter::open(const std::string& path, std::string& err, unsigned threads, CciProgress* progress, ImageFormat fmt,
-                     uint64_t size) {
+                     uint64_t size, uint64_t part_limit) {
     if (fmt == ImageFormat::Cso && !size) { err = "a CSO image's size is needed first"; return false; }
+    // (The smallest part: its header, a stored block and its index.)
+    if (part_limit && part_limit < kHeader + BLOCK + 8) { err = "a CCI part limit under one block"; return false; }
     abort();
     err_.clear();
     taken_ = 0;
+    parts_ = 0;
     path_ = path;
     tmp_ = path + "." + std::to_string((long long)xermu_getpid()) + ".tmp";
     progress_ = progress;
@@ -160,6 +173,7 @@ bool CciWriter::open(const std::string& path, std::string& err, unsigned threads
     }
     std::setvbuf(impl_->f, nullptr, _IOFBF, 1u << 20);
     impl_->fmt = fmt;
+    impl_->part_limit = fmt == ImageFormat::Cci ? part_limit : 0;
     // The header (and a CSO's index) go in last: until then the file
     // starts with zeros.
     impl_->blocks = (size + BLOCK - 1) / BLOCK;
@@ -188,6 +202,20 @@ bool CciWriter::drain(bool all) {
             if (!im.queue.front()->done) return true;
             b = im.queue.front();
             im.queue.pop_front();
+        }
+        if (im.part_limit) {   // block by block: a part ends before one that would pass its limit
+            size_t at = 0;
+            for (size_t i = 0; i < b->blocks; ++i) {
+                if (!im.index.empty() && im.pos + b->len[i] + (im.index.size() + 2) * 4 > im.part_limit && !next_part())
+                    return false;
+                if ((im.pos >> kShift) >= kFlag) return fail("the image is too large for its index");
+                im.index.push_back(uint32_t(im.pos >> kShift) | (b->packed[i] ? kFlag : 0));
+                if (std::fwrite(b->out.data() + at, 1, b->len[i], im.f) != b->len[i])
+                    return fail("cannot write " + current_tmp() + " (disk full?)");
+                im.pos += b->len[i];
+                at += b->len[i];
+            }
+            continue;
         }
         for (size_t i = 0; i < b->blocks && im.fmt != ImageFormat::Xiso; ++i) {
             if ((im.pos >> kShift) >= kFlag) return fail("the image is too large for its index");
@@ -261,22 +289,13 @@ bool CciWriter::finish(std::string& err) {
     if (ok && im.fmt == ImageFormat::Xiso) {
         ok = std::fflush(im.f) == 0;
     } else if (ok) {
-        const uint64_t blocks = im.index.size();
-        im.index.push_back(uint32_t(im.pos >> kShift));
-        std::vector<uint8_t> raw(im.index.size() * 4);
-        for (size_t i = 0; i < im.index.size(); ++i) put32(&raw[i * 4], im.index[i]);
         if (im.fmt == ImageFormat::Cci) {   // the index after the blocks, then the header
-            uint8_t h[kHeader] = {};
-            put32(h, kMagic);
-            put32(h + 4, kHeader);
-            put64(h + 8, blocks * BLOCK);
-            put64(h + 0x10, im.pos);
-            put32(h + 0x18, BLOCK);
-            h[0x1C] = 1;
-            h[0x1D] = uint8_t(kShift);
-            ok = std::fwrite(raw.data(), 1, raw.size(), im.f) == raw.size() && std::fflush(im.f) == 0 &&
-                 detail::fseek64(im.f, 0) && std::fwrite(h, 1, kHeader, im.f) == kHeader && std::fflush(im.f) == 0;
+            ok = write_cci_tail(im.f, im.index, im.pos);
         } else {   // CSO: the index after the header, the header last
+            const uint64_t blocks = im.index.size();
+            std::vector<uint8_t> raw((blocks + 1) * 4);
+            for (size_t i = 0; i < blocks; ++i) put32(&raw[i * 4], im.index[i]);
+            put32(&raw[blocks * 4], uint32_t(im.pos >> kShift));
             uint8_t h[kCsoHeader] = {};
             put32(h, kCsoMagic);
             put32(h + 4, kCsoHeader);
@@ -293,22 +312,76 @@ bool CciWriter::finish(std::string& err) {
 #else
         ok = ok && fsync(fileno(im.f)) == 0;
 #endif
-        if (!ok) fail("cannot write " + tmp_ + " (disk full?)");
+        if (!ok) fail("cannot write " + current_tmp() + " (disk full?)");
     }
     const bool closed = std::fclose(im.f) == 0;
     im.f = nullptr;
     ok = ok && closed;
     std::error_code ec;
-    if (ok) {
-        fs::rename(u8path(tmp_), u8path(path_), ec);
-        if (ec) { ok = false; fail("cannot rename " + tmp_ + ": " + ec.message()); }
+    // One file under its name, or the parts as name.1.cci, name.2.cci, ...
+    std::vector<std::string> tmps = im.parts;
+    tmps.push_back(current_tmp());
+    for (size_t k = 0; ok && k < tmps.size(); ++k) {
+        const std::string to = part_path(tmps.size() == 1 ? 0 : int(k + 1));
+        fs::rename(u8path(tmps[k]), u8path(to), ec);
+        if (ec) {
+            ok = false;
+            fail("cannot rename " + tmps[k] + ": " + ec.message());
+            for (size_t j = 0; j < k; ++j) fs::remove(u8path(part_path(int(j + 1))), ec);   // (no image, not half of one)
+        }
     }
     if (!ok) {
-        fs::remove(u8path(tmp_), ec);
-        err = err_.empty() ? "cannot write " + tmp_ : err_;
+        for (const std::string& t : tmps) fs::remove(u8path(t), ec);
+        err = err_.empty() ? "cannot write " + current_tmp() : err_;
     }
+    parts_ = ok ? int(tmps.size()) : 0;
     impl_.reset();
     return ok;
+}
+
+std::string CciWriter::current_tmp() const {
+    const size_t n = impl_ ? impl_->parts.size() : 0;
+    return n == 0 ? tmp_ : tmp_.substr(0, tmp_.size() - 4) + "." + std::to_string(n + 1) + ".tmp";
+}
+
+bool CciWriter::write_cci_tail(std::FILE* f, const std::vector<uint32_t>& index, uint64_t pos) {
+    const uint64_t blocks = index.size();
+    std::vector<uint8_t> raw((blocks + 1) * 4);
+    for (size_t i = 0; i < blocks; ++i) put32(&raw[i * 4], index[i]);
+    put32(&raw[blocks * 4], uint32_t(pos >> kShift));
+    uint8_t h[kHeader] = {};
+    put32(h, kMagic);
+    put32(h + 4, kHeader);
+    put64(h + 8, blocks * BLOCK);
+    put64(h + 0x10, pos);
+    put32(h + 0x18, BLOCK);
+    h[0x1C] = 1;
+    h[0x1D] = uint8_t(kShift);
+    return std::fwrite(raw.data(), 1, raw.size(), f) == raw.size() && std::fflush(f) == 0 && detail::fseek64(f, 0) &&
+           std::fwrite(h, 1, kHeader, f) == kHeader && std::fflush(f) == 0;
+}
+
+// The part being written is complete: its index and header, and the next
+// part's file started.
+bool CciWriter::next_part() {
+    Impl& im = *impl_;
+    const std::string done = current_tmp();
+    bool ok = write_cci_tail(im.f, im.index, im.pos);
+#ifdef _WIN32
+    ok = ok && _commit(_fileno(im.f)) == 0;
+#else
+    ok = ok && fsync(fileno(im.f)) == 0;
+#endif
+    ok = std::fclose(im.f) == 0 && ok;
+    im.f = nullptr;
+    if (!ok) return fail("cannot write " + done + " (disk full?)");
+    im.parts.push_back(done);
+    im.index.clear();
+    im.pos = kHeader;
+    im.f = detail::fopen_utf8(current_tmp(), "wb");
+    if (!im.f) return fail("cannot write " + current_tmp());
+    std::setvbuf(im.f, nullptr, _IOFBF, 1u << 20);
+    return write_zeros_raw(kHeader) || fail("cannot write " + current_tmp() + " (disk full?)");
 }
 
 bool CciWriter::write_zeros_raw(uint64_t n) {
@@ -325,16 +398,17 @@ void CciWriter::abort() {
     if (!impl_) return;
     impl_->stop_threads();
     if (impl_->f) std::fclose(impl_->f);
-    impl_.reset();
     std::error_code ec;
-    fs::remove(u8path(tmp_), ec);
+    for (const std::string& t : impl_->parts) fs::remove(u8path(t), ec);
+    fs::remove(u8path(current_tmp()), ec);
+    impl_.reset();
 }
 
 bool write_cci(const File& image, uint64_t offset, uint64_t size, const std::string& path, CciProgress* progress,
-               std::string& err, unsigned threads, ImageFormat fmt) {
+               std::string& err, unsigned threads, ImageFormat fmt, uint64_t part_limit) {
     CciWriter w;
     if (progress) progress->total.store(size);
-    if (!w.open(path, err, threads, progress, fmt, size)) return false;
+    if (!w.open(path, err, threads, progress, fmt, size, part_limit)) return false;
     std::vector<uint8_t> buf(4u << 20);
     for (uint64_t at = 0; at < size;) {
         const size_t n = size_t(std::min<uint64_t>(buf.size(), size - at));
