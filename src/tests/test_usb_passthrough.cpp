@@ -107,6 +107,7 @@ struct FakeHost : HostUsbDevice {
 
 // A control transfer by tokens, as the OHCI sends them.
 int ctl(UsbDevice& d, const uint8_t s[8], uint8_t* buf = nullptr) {
+    uint8_t zlp[8] = {};                   // (a zero-length packet's buffer, never null)
     d.setup(s);
     int got = 0;
     if (s[0] & DIR_IN) {
@@ -115,10 +116,10 @@ int ctl(UsbDevice& d, const uint8_t s[8], uint8_t* buf = nullptr) {
             if (d.in(0, buf + got, 8, len) != UsbStatus::ack) return -1;
             got += len;
         } while (len == 8);
-        return d.out(0, nullptr, 0) == UsbStatus::ack ? got : -1;
+        return d.out(0, zlp, 0) == UsbStatus::ack ? got : -1;
     }
     int len = 0;
-    return d.in(0, nullptr, 0, len) == UsbStatus::ack ? 0 : -1;
+    return d.in(0, zlp, 0, len) == UsbStatus::ack ? 0 : -1;
 }
 
 template <class F> bool eventually(F f) {
