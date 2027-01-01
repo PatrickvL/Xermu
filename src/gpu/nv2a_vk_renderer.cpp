@@ -4337,8 +4337,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // and columns [0, x1) at the surface's bytes per pixel, or the whole
     // swizzled surface: an upper bound of what surface.comp.glsl writes (and its
     // load reads).  And the RAM its draws read (textures, palettes, vertex
-    // arrays: Nv2aTexCache::watch_sources, collected in hz_reads).
-    auto hz_mark_batch = [&] {
+    // arrays: Nv2aTexCache::watch_sources, collected in hz_reads).  The
+    // colour surface only when the batch's store may write it
+    // (batch_may_write_color, as watch_draw_reads watches it): a depth-only
+    // pass with its colour offset at 0 otherwise guards low RAM, which the
+    // CPU then waits on for the whole render.
+    auto hz_mark_batch = [&](const uint32_t* host_state, uint32_t draws) {
         for (size_t i = 0; i + 1 < hz_reads.size(); i += 2) hz_mark(hz_reads[i], hz_reads[i + 1], false);
         hz_reads.clear();
         const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
@@ -4360,7 +4364,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         if (hc->dispatch[0] && hc->dispatch[1]) {
             const uint32_t* bs = hc->batch_surface;
-            surface(bs[0], bs[1], bs[2], nv2a_color_bpp(bs[2]), bs[3] + bs[5], bs[4] + bs[6]);
+            if (batch_may_write_color(hc, host_state, draws, bs[2] & 0xFu))
+                surface(bs[0], bs[1], bs[2], nv2a_color_bpp(bs[2]), bs[3] + bs[5], bs[4] + bs[6]);
             if (hc->batch_zeta[3])
                 surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], nv2a_zeta_bpp(hc->batch_zeta[2]), bs[3] + bs[5], bs[4] + bs[6]);
         }
@@ -4846,7 +4851,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             drain();   // (a lost device ends the loop early)
         } else if (any_busy() || pend_store.active) {
             // Queued: what later parses and texture hashes must wait for.
-            hz_mark_batch();
+            hz_mark_batch(host_state, draws);
             if (batch_counts_zpass(draws)) zpass_pending = true;
             cpu_parser.hazard.active = true;
         }
