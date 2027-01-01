@@ -16,6 +16,7 @@
 #include <zstd.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -613,11 +614,34 @@ private:
 };
 
 // The drain before a save (save-states.md, "Save: drain first"), with the
-// device threads already stopped: host work outside the machine first,
-// then every event now due commits.
-void drain(XboxHardware& hw, const SaveStateOptions& so) {
-    for (const SaveDrainHook& h : so.drain) if (h.fn) h.fn(h.user);
-    hw.commit_device_events();
+// device threads already stopped: host work outside the machine (the
+// hooks), then every event now due commits; again until a pass does no
+// work, since a commit can start host work (a GPU run) and host work can
+// make events due.  False and `err` if it does not settle, or a hook says
+// the host is still busy.
+constexpr int DRAIN_PASSES = 8;
+bool drain(XboxHardware& hw, const SaveStateOptions& so, std::string& err) {
+    bool settled = false;
+    for (int pass = 0; pass < DRAIN_PASSES && !settled; ++pass) {
+        bool work = false;
+        for (const SaveDrainHook& h : so.drain) if (h.fn) work |= h.fn(h.user);
+        if (hw.events.has_due(hw.device_time)) {
+            hw.commit_device_events();
+            work = true;
+        }
+        settled = !work;
+    }
+    if (!settled) {
+        err = "the drain did not settle in " + u64s(DRAIN_PASSES) + " passes (host work or due events keep coming)";
+        return false;
+    }
+    for (const SaveDrainHook& h : so.drain)
+        if (const char* why = h.busy ? h.busy(h.user) : nullptr) {
+            assert(!"the drain settled with the host still busy");
+            err = std::string("after the drain: ") + why;
+            return false;
+        }
+    return true;
 }
 
 bool parse_header(Reader& r, SaveStateHeader& h) {
@@ -763,7 +787,7 @@ bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
         if (!why.empty()) { err = "save refused: " + join(why); return false; }
     }
     if (event_refusal(hw, /*before_drain=*/true, err)) { err = "save refused: " + err; return false; }
-    drain(hw, so);
+    if (!drain(hw, so, err)) { err = "save refused: " + err; return false; }
     // Again after the drain (it may commit device work).
     {
         std::vector<std::string> why;

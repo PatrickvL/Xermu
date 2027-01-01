@@ -1883,6 +1883,23 @@ struct Nv2aLagModelT {
     // work writes and reads is guarded (the renderer's ready_hook).  (HL2
     // pauses the pusher, DMA_PUSH, about 90 times a second; each pause
     // waited for the GPU.)
+    // A save's drain (PusherSync::drain_for_save), with nothing pending (a
+    // save waits for that: busy): the render thread's jobs done, the owned
+    // surfaces written back, the GPU idle, the occlusion reports and the GPU
+    // time model's batches resolved.  Nothing commits: the guest sees what it
+    // would have seen without the save.  Whether it did any work.
+    bool settle_for_save() {
+        if (!pending.empty()) return false;
+        const bool work = (threaded && !worker.idle()) || !retired.empty() || lazy_n.load(std::memory_order_acquire) ||
+                          r->gpu_pending_mt() || r->owned_mt.load(std::memory_order_acquire);
+        sync(Nv2aS0Stats::RT_BARRIER);
+        write_back_owned();
+        reap();
+        if (r->gpu_pending_mt()) r->wait_gpu_idle_mt();
+        flush_reports(true);
+        r->cost_harvest();
+        return work;
+    }
     void barrier(bool gpu = true) {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
@@ -2002,8 +2019,36 @@ struct PusherSync {
         if (renderer->gpu_cost) k += ", cost";
         return k + ", pusher " + Nv2aVkRenderer::pusher_mode_name(renderer->pusher_mode);
     }
-    // A save's drain hook (SaveDrainHook): the pending effects commit.
-    static void drain_for_save(void* self) { static_cast<PusherSync*>(self)->lag_barrier(); }
+    // A save's drain hook (SaveDrainHook): the renderer settles without
+    // committing anything early (Nv2aLagModelT::settle_for_save); whether it
+    // did any work.  save_busy: why the save must wait (the capture and the
+    // frontend try again at the next step while the lag model is not
+    // settled), or null.
+    static bool drain_for_save(void* self) {
+        auto* ps = static_cast<PusherSync*>(self);
+        if (!ps->renderer) return false;
+        if (ps->lag) return ps->lag->settle_for_save();
+        const bool work = ps->renderer->gpu_pending_mt();
+        if (work) ps->renderer->wait_gpu_idle_mt();
+        return work;
+    }
+    static constexpr const char* NOT_SETTLED = "lag model not settled";
+    static const char* save_busy(void* self) {
+        auto* ps = static_cast<PusherSync*>(self);
+        if (!ps->renderer) return nullptr;
+        if (ps->lag && !ps->lag->pending.empty()) return NOT_SETTLED;
+        if (ps->lag && ps->lag->lazy_n.load(std::memory_order_acquire)) return "occlusion reports wait for the GPU";
+        if (ps->renderer->gpu_pending_mt()) return "a render is in flight";
+        if (ps->renderer->owned_mt.load(std::memory_order_acquire)) return "a surface is not written back to RAM";
+        {
+            std::lock_guard<std::mutex> g(ps->renderer->cost_m);
+            if (!ps->renderer->cost_batches.empty()) return "GPU time model batches not resolved";
+        }
+        return nullptr;
+    }
+    // A save refused only because the lag model was not settled (try the
+    // next step).
+    static bool save_not_settled(const std::string& err) { return err.find(NOT_SETTLED) != std::string::npos; }
     // The render thread ends, its queued jobs done: before the renderer
     // lets go of the machine's RAM (attach_guest_ram(nullptr, 0)).
     void lag_stop() { if (lag) lag->stop_thread(); }

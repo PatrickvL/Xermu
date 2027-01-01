@@ -54,9 +54,16 @@ using SaveStateKey = std::vector<std::pair<std::string, std::string>>;
 
 // Host work outside the machine to finish before a save (the design's
 // drain, steps 2-3: the renderer's lag barrier and write-back of GPU
-// resources to guest RAM), run first.
+// resources to guest RAM).  The drain runs every hook's `fn`, then commits
+// the device events now due, and repeats until a pass does no work (`fn`
+// returns whether it did any); a drain still busy after 8 passes refuses
+// the save.  Then `busy` (optional) says why the host is not settled (a
+// render in flight, a surface not written back to RAM), or null: a reason
+// refuses the save (and asserts in debug builds: the drain should have
+// settled it).
 struct SaveDrainHook {
-    void (*fn)(void* user) = nullptr;
+    bool (*fn)(void* user) = nullptr;
+    const char* (*busy)(void* user) = nullptr;
     void* user = nullptr;
 };
 

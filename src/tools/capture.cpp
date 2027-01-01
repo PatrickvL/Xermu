@@ -1140,21 +1140,27 @@ int capture_main(int argc, char** argv) {
         }
         for (Options::SaveAt& sa : opt.save_at) {   // --save-state-at: at the end of this step
             if (sa.done || guest_ticks() * 1000 / TPS < sa.ms) continue;
-            sa.done = true;
             systems::xbox::SaveStateOptions so;
             so.timestamp = 0;   // no wall time: the same run gives the same file
-            so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &pusher_sync});
+            so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &systems::xbox::PusherSync::save_busy,
+                                &pusher_sync});
             std::vector<uint8_t> out;
             std::string err;
             if (!systems::xbox::save_state_save(*sys.exec, *sys.hw, state_opts, state_id(), so, out, err)) {
+                // The GPU's lag model not settled: the next step tries again
+                // (it settles within a fraction of a millisecond of guest time).
+                if (systems::xbox::PusherSync::save_not_settled(err)) continue;
+                sa.done = true;
                 printf("[capture] step %u: state not saved: %s\n", step, err.c_str());
                 continue;
             }
+            sa.done = true;
             sys.hw->device_threads = state_opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
             std::ofstream f(frontend::path_from_utf8(sa.file), std::ios::binary);
             f.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
-            printf("[capture] step %u: state %s %s at guest %.3f s (%zu bytes)\n", step, f.good() ? "saved to" : "NOT WRITTEN to",
-                   sa.file.c_str(), double(guest_ticks()) / TPS, out.size());
+            printf("[capture] step %u: state %s %s at guest %.3f s (asked %.3f s; %zu bytes)\n", step,
+                   f.good() ? "saved to" : "NOT WRITTEN to", sa.file.c_str(), double(guest_ticks()) / TPS,
+                   double(sa.ms) / 1000, out.size());
         }
         if (!alive) {
             end = "halted";

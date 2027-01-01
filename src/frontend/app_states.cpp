@@ -5,6 +5,8 @@
 #include "frontend/app.hpp"
 
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <fstream>
 #include <iterator>
 
@@ -62,17 +64,29 @@ void App::save_state_now(int slot, std::vector<uint8_t> png) {
     // Between slices, also while paused: the core stops the device threads,
     // drains (the GPU's pending work) and saves, or refuses and leaves the
     // machine as it was.
-    emu_thread.post_even_paused([this, slot, path, id, opts, png = std::move(png)](systems::xbox::XboxSystem& s) mutable {
+    // A save waits for the GPU's lag model to settle (PusherSync::save_busy):
+    // tried again after the next slices, a bounded number of times (it
+    // settles within a fraction of a millisecond of guest time), before the
+    // refusal is shown.
+    constexpr int SETTLE_TRIES = 64;
+    auto attempt = std::make_shared<std::function<void(systems::xbox::XboxSystem&)>>();
+    std::weak_ptr<std::function<void(systems::xbox::XboxSystem&)>> self = attempt;
+    *attempt = [this, slot, path, id, opts, png = std::move(png), self, tries = 0](systems::xbox::XboxSystem& s) mutable {
         systems::xbox::SaveStateOptions so;
         so.version = XERMU_VERSION;
-        so.thumbnail_png = std::move(png);
-        so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &pusher_sync});
+        so.thumbnail_png = png;
+        so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &systems::xbox::PusherSync::save_busy, &pusher_sync});
         std::vector<uint8_t> out;
         std::string err, note, line;
         const std::string name = slot_name(slot);
         if (!s.hw) {
             note = "Not saved: the title stopped";
         } else if (!systems::xbox::save_state_save(*s.exec, *s.hw, opts, id, so, out, err)) {
+            if (systems::xbox::PusherSync::save_not_settled(err) && ++tries < SETTLE_TRIES) {
+                if (auto again = self.lock())
+                    emu_thread.post([again](systems::xbox::XboxSystem& x) { (*again)(x); });   // (after the next slice)
+                return;
+            }
             note = "Slot " + std::to_string(slot) + ": " + err;
         } else {
             s.hw->device_threads = opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
@@ -101,7 +115,8 @@ void App::save_state_now(int slot, std::vector<uint8_t> png) {
         state_note = note;
         state_note_log = line.empty() ? "[ui] " + note : line;
         state_saved = true;
-    });
+    };
+    emu_thread.post_even_paused([attempt](systems::xbox::XboxSystem& s) { (*attempt)(s); });
     end_guest_slice();
 }
 

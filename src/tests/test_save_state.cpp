@@ -221,10 +221,11 @@ struct Machine {
         hw->events.post(due1, mark_commit, hw.get(), 7);
         hw->events.post(due2, mark_commit, hw.get(), 11);
     }
-    bool save(std::vector<uint8_t>& out, std::string& err) {
+    bool save(std::vector<uint8_t>& out, std::string& err, std::vector<xb::SaveDrainHook> drain = {}) {
         xb::SaveStateOptions so;
         so.timestamp = 0;   // fixed: the files are compared byte for byte
         so.version = "test";
+        so.drain = std::move(drain);
         return xb::save_state_save(*exec, *hw, opts, id, so, out, err);
     }
     bool load(const std::vector<uint8_t>& s, std::string& err) {
@@ -337,6 +338,49 @@ std::vector<uint8_t> resume_test(MemoryMode mode, const std::vector<uint8_t>& pr
     check(same(rb, with_marks), "B ends as a run never stopped: " + describe(rb));
     check(with_marks.mark != 0 && with_marks.mark != ref.mark, "the queued events' commits reached guest RAM");
     return s_m;
+}
+
+// ---------------------------------------------------------------------------
+// The drain: hooks and due events repeat until a pass does no work (a hook
+// that works for three passes settles; one that never stops refuses the
+// save), and a hook still busy after it refuses the save.
+struct DrainProbe { int work_left = 0, calls = 0; const char* busy = nullptr; };
+bool probe_fn(void* u) {
+    auto* p = static_cast<DrainProbe*>(u);
+    ++p->calls;
+    if (p->work_left < 0) return true;
+    return p->work_left > 0 && p->work_left-- > 0;
+}
+const char* probe_busy(void* u) { return static_cast<DrainProbe*>(u)->busy; }
+
+void drain_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) {
+    std::printf("drain\n");
+    std::string err;
+    std::vector<uint8_t> out;
+    {
+        Machine m(MemoryMode::fastmem, prog, opts);
+        m.run_to(1000);
+        DrainProbe p{3};
+        const bool ok = m.save(out, err, {{probe_fn, probe_busy, &p}}) && p.calls == 4;
+        CHECK(ok, "a hook with work for three passes settles on the fourth: " + std::to_string(p.calls) + " calls " + err);
+    }
+    {
+        Machine m(MemoryMode::fastmem, prog, opts);
+        m.run_to(1000);
+        DrainProbe p{-1};
+        const bool ok = !m.save(out, err, {{probe_fn, probe_busy, &p}}) && p.calls == 8 &&
+                        err.find("did not settle") != std::string::npos;
+        check(ok, "a hook that never settles refuses the save after 8 passes (" + err + ")");
+    }
+#ifdef NDEBUG   // (debug builds assert there)
+    {
+        Machine m(MemoryMode::fastmem, prog, opts);
+        m.run_to(1000);
+        DrainProbe p{0, 0, "a render is in flight"};
+        const bool ok = !m.save(out, err, {{probe_fn, probe_busy, &p}}) && err.find("a render is in flight") != std::string::npos;
+        check(ok, "a hook still busy after the drain refuses the save (" + err + ")");
+    }
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +914,7 @@ int main(int argc, char** argv) {
     refusal_tests(prog, opts, s_m);
     blocker_tests(prog, opts, s_m);
     key_tests(prog, opts);
+    drain_tests(prog, opts);
     // The HLE kernel's clock starts at the host's time unless told (the key's boot_time).
 #ifdef _WIN32
     _putenv_s("XERMU_BOOT_TIME", "1700000000");
