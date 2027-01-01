@@ -121,6 +121,9 @@ struct SaveEventKind {
 };
 // False if the id or the function is registered already.
 bool save_state_register_event_kind(const SaveEventKind& kind);
+// The NV2A lag model's commit events' user on a machine (Nv2aState::lag_user),
+// for its kind (registered where the lag model is installed).
+void* save_state_nv2a_lag_user(XboxHardware& hw);
 
 // The file header, for tools and tests.
 struct SaveStateHeader {
@@ -172,6 +175,10 @@ inline constexpr uint32_t HDD  = id('H', 'D', 'D', ' ');
 // the ACI (AC'97 controller and codec).
 inline constexpr uint32_t APU  = id('A', 'P', 'U', ' ');
 inline constexpr uint32_t ACI  = id('A', 'C', 'I', ' ');
+// The NV2A: its registers and units (Nv2aState), and PGRAPH's and the
+// pusher's state the renderer keeps (nv2a_pgrs.hpp).
+inline constexpr uint32_t NV2A = id('N', 'V', '2', 'A');
+inline constexpr uint32_t PGRS = id('P', 'G', 'R', 'S');
 }  // namespace save_section
 
 }  // namespace systems::xbox

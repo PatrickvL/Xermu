@@ -1,9 +1,10 @@
-# Save states (steps 1, 4, 5, 6 and 7 built)
+# Save states (steps 1, 2, 4, 5, 6 and 7 built, step 3 in part)
 
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
 Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built"),
 then xermu_capture's and the frontend's use of them (steps 6 and 7; see "xermu_capture and the frontend: what is built").
-Steps 2 and 3 are design: until the NV2A and APU have sections, a title that draws or plays sound is refused (the idle check).
+Step 2 (NV2A) and the APU and AC97 part of step 3 are built (see "NV2A, APU and AC97: what is built"). USB, NVNet, PCI configuration, SMBus, ACPI and IDE have no sections yet,
+so a title that used them since boot is refused (the idle check). Every retail title tried so far (Ford Racing 2) is refused this way.
 
 ## How to add a device
 
@@ -85,8 +86,9 @@ Both need an exact state. Loading a state and running on must give the same gues
   - oxkrnl and BIOS boots: NboxkrnlState and the I/O bridge only; everything else is guest RAM.
 - **Timing work:** no sections.
   - HLE call time keeps no guest state. `XbeHeap::call_time` is a setting and is in the key (`hle_call_time`).
-  - The GPU cost model's in-flight work (`Nv2aVkRenderer::cost_batches`, the lag model's posted commit event) is empty once the drain has run, because the drain waits for every run to commit.
-    The cost model asserts this in debug builds after the drain (cost_batches empty, no pending commit event); that assert lands with the cost model.
+  - The GPU cost model's in-flight work (`Nv2aVkRenderer::cost_batches`) is empty once the drain has run, with its prices final.
+    A save is refused otherwise (`save_busy`), and debug builds assert. A lag model commit event may still be queued after a barrier committed its run early;
+    it is saved (kind `NVLG`) and does nothing when it fires.
 
 Never saved: host GPU objects, host code, or host caches.
 
@@ -121,6 +123,7 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
 2. Flush the GPU lag effects (barrier). The render thread commits all its jobs, and the GPU goes idle.
 3. Write back every resident GPU resource, owned page and mirror to guest RAM.
 4. Commit due device and APU work, and save the rest of the event queue.
+   Steps 2 to 4 repeat (the drain hooks, then the due device events) until a pass does no work, at most 8 passes; a machine still busy then is refused.
 5. Flush cached CPU stores.
 6. Serialise.
 
@@ -170,8 +173,8 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 ## Steps
 
 1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The oxkrnl XDK sample check is still open: no boot path marks its boot yet.
-2. NV2A drain and rebuild.
-3. APU, USB, IDE, SMBus and EEPROM.
+2. NV2A drain and rebuild: **done** (see "NV2A, APU and AC97").
+3. APU and AC97: **done**. USB, IDE, SMBus and EEPROM, NVNet, PCI configuration and ACPI: open.
 4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.
 5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay and for IDE (step 3).
 6. xermu_capture: **done** (see "xermu_capture and the frontend"). Timing scripts: a replayed input script's events have no registered kind yet, so a save refuses while one is queued.
@@ -201,7 +204,8 @@ Code:
 - `PIC `, `PIT `, `CMOS`.
 - `CLCK`: device_time, tsc_last, tick_accum.
 - `EVNT`: the queue's seq and now, then the events as {kind id, due, seq, arg} in (due, seq) order. The kinds are registered; the APU frame (`APUF`) is built in.
-- `IDLE`: counters that unserialised devices advance on their own while idle. These are the NV2A vblank phase and count, PTIMER's step and alarm check, PTIMER_INTR, PMC_INTR_0, the APU and ACI frame pacing, and the NIC's wire clock and timer.
+- `IDLE` (version 2): counters that unserialised devices advance on their own while idle: the NIC's wire clock and timer.
+  Version 1 also held the NV2A vblank, PTIMER and PMC_INTR_0 counters and the APU and ACI frame pacing, which their own sections now hold.
 
 **Refusals (the save or load names the reason):**
 - the boot was not marked (`save_state_mark_boot`; no boot path calls it yet);
@@ -315,13 +319,16 @@ Code:
   `patches` (the patched XBE's SHA-1 when a game patch applied, and the trainer's), and the call time.
   The host adds `gpu_model` (`PusherSync::state_key`: sync or lag and its ticks, the render thread, the cost model, the pusher)
   and `input_script` (`InputScript::digest`). `hdd` and `memory_units` stay empty: the `HDD ` section holds the hard disk's digest.
-- `PusherSync::drain_for_save`: the drain hook (the lag model's barrier).
+- `PusherSync::drain_for_save` and `save_busy`: the drain hook (`SaveDrainHook {fn, busy, user}`; `fn` returns whether it did work).
+  Under the lag model a save lands only where no run is pending: `drain_for_save` never commits a run before it is due, and `save_busy` answers
+  "lag model not settled" (`save_not_settled`). Measured on Ford Racing 2, The Simpsons Road Rage, Ford Mustang and Spyro: the longest unsettled stretch was 0.2-0.3 ms of guest time.
 - The HLE boot is marked when the machine is set up and before it runs: xermu_capture when a state option is given, the frontend at every HLE start (start_emu).
   Other boots are not marked, so the core refuses them ("this boot path does not support save states yet").
 - `EmuThread::post_even_paused`: work between slices that also runs while the title is paused.
 
-**xermu_capture.** `--save-state-at T FILE` (repeatable) saves at the end of the first step at or past guest millisecond T.
-A refusal prints the core's reason and the run goes on. States from the capture carry timestamp 0, so the same run writes the same file.
+**xermu_capture.** `--save-state-at T FILE` (repeatable) saves at the end of the first step at or past guest millisecond T where the lag model is settled
+(it tries again after each step while the refusal is "lag model not settled"). The saved line gives the step and guest time, and T next to them.
+Any other refusal prints the core's reason and the run goes on. States from the capture carry timestamp 0, so the same run writes the same file.
 `--load-state FILE` checks the file, sets `XERMU_BOOT_TIME` to the state's boot time, boots, marks, and loads before the first step;
 a refusal ends the run with `end=load-refused`. Steps count from the load.
 The hard disk must be the one saved with: xermu_capture's temporary hard disk is new in each run, so both runs need the same `XERMU_HDD_DIR`.
@@ -330,6 +337,7 @@ The hard disk must be the one saved with: xermu_capture's temporary hard disk is
 F5 and F7, the usual pair, are Restart and Eject here.
 Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a title ID: `xbe-` and 16 hex digits of its SHA-1); a save is written aside and then renamed over the slot.
 - A save reads back the picture shown (without the UI) for a 160-pixel-wide thumbnail, then runs on the emulation thread between slices, also while paused.
+  While the lag model is not settled it is posted again, at most 64 times, before the refusal is shown.
   The core refuses or saves; the notice shows its reason as it is.
 - A load reads the file and its header, compares the key with the running machine's (marked at its start) except the boot time,
   then starts the title again with the state's boot time and loads before the first slice. A refusal then (the hard disk's digest, a device not as at boot)
@@ -339,7 +347,7 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
   (a game save, a cache), older slots are refused with the core's message, which says why. Nothing snapshots the folders.
 - A title that relaunched (XLaunchNewImage, a dashboard): its states name the image it relaunched into, and a load starts the session's first title, so they are refused (key field `program`).
 
-**What is refused today**, in practice: every title that draws or plays sound (NV2A, APU, AC97 not as at boot), any other unserialised device used since boot
+**What is refused today**, in practice: any unserialised device used since boot (USB, NVNet, PCI configuration, SMBus, ACPI, IDE)
 (the idle check names it), a controller in a port (USB; in the frontend port 1 holds one by default, so a save needs every port set to Unplugged in Settings > Input > Ports),
 the network, a queued input replay, the guest kernels and BIOS boots (not marked). So the feature works end to end for HLE titles that use neither, such as the test XBE.
 
@@ -347,4 +355,26 @@ the network, a queued input replay, the guest kernels and BIOS boots (not marked
 - xermu_capture: A saves at 150 and 400 ms and runs to 0.6 s; B loads A's first state in a new process (no `XERMU_BOOT_TIME` of its own), saves at 400 ms and runs to 0.6 s;
   C runs to 0.6 s without states. B's state at 400 ms is byte-identical to A's; A, B and C end with the same guest time, EIP and last picture (md5),
   and A's steps equal the steps before its save plus B's, and C's.
+- `--cross-parser`: A and C run the CPU command parser, B loads under the GPU parser (the sync GPU model, `XERMU_PUSHER=cpu` / `gpu`).
+- `--title FILE`: the same A/B/C check on a title (saves at 3 and 5 s, ends at 6 s). Not in ctest: Ford Racing 2 is refused by the devices above.
 - The frontend (--ui-script, no controllers in the ports): Shift+F4 saves to slot 1, F4 loads it (the title starts again into the state), an empty slot's load says so.
+
+## NV2A, APU and AC97: what is built
+
+Each device has one `state(ar, device)` next to it and one line in SECTIONS (save_state.cpp), after `HDD `. All at version 1.
+- `APU ` (mcpx_apu.hpp, mcpx_dsp.hpp, dsp56300.hpp, mcpx_apu_vp.hpp): the MCPX audio registers, voices, VP state (filters, HRTF, mix),
+  the GP and EP DSPs (registers, X/Y/P memories, DMA and interrupt state) and their DMA engines, the frame pacing, and an APU frame job in flight, whole.
+  post_load drops both DSPs' decoded instructions.
+- `ACI ` (ac97_controller.hpp): the AC97 controller's and codec's registers, the channels, frame pacing and S/PDIF counters.
+- `NV2A` (nv2a.hpp): `Nv2aState`: the register files, RAMIN, PTIMER's offset and alarm check, PCRTC and vblank, the PFIFO run and CACHE1, the PGRAPH context state.
+  post_load resets the host's PTIMER cache and the idle and stall keys.
+- `PGRS` (nv2a_pgrs.hpp): the renderer's guest state, independent of the parser: the state buffer without its host-only areas, the CPU parser's
+  evaluation state, the ZPASS list sequence, and the lag model's sequence, GPU end and ZPASS total. The host sets `XboxHardware::nv2a_save` (`PusherSync::save_link`);
+  without a renderer the section is empty.
+  Load: quiesce (the lag model's barrier, the render worker idle), then the renderer resets its state, writes the saved state into every state slot,
+  drops its parser, surface and pending-store caches.
+- The parser is not in the key: a state saved under the CPU parser loads under the GPU parser (shown on the test XBE, which does not draw).
+- Refused at save (and asserted in debug): a report, a render or a surface write-back still in flight, or cost batches, after the drain.
+
+Tested: ctest `save_state` (an APU test with a GP program running: A/B/C byte-identical; the drain loop settling, giving up after 8 passes, and refusing a busy hook),
+`save_state_runs`, and `save_state_test.py --cross-parser`. The NV2A and APU sections on a title that draws are not tested yet: see the refusals above.

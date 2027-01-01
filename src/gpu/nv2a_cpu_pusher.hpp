@@ -223,6 +223,12 @@ struct Nv2aCpuPusher {
             for (uint32_t i = 0; i < n; ++i) shadow[dw + i] = state[dw + i];
     }
 
+    // Save states (nv2a_pgrs.hpp): the evaluator's scratch, out and in.
+    void save_eval(std::vector<uint32_t>& out) const { out.assign(eval_scratch, eval_scratch + EVAL_SCRATCH_DWORDS); }
+    void load_eval(const std::vector<uint32_t>& in) {
+        for (uint32_t i = 0; i < EVAL_SCRATCH_DWORDS; ++i) eval_scratch[i] = i < in.size() ? in[i] : 0u;
+    }
+
 private:
     std::vector<uint32_t> shadow;
     // The evaluator's coefficients and row buffers (pushbuf_parse.glsl

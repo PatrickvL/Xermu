@@ -11,6 +11,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "core/device_events.hpp"
 #include "systems/microsoft/xbox/nv2a.hpp"
+#include "systems/microsoft/xbox/save_state.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1956,6 +1957,10 @@ struct PusherSync {
         if (renderer->gpu_cost) xlog::print(xlog::Level::info, "[nv2a] lag model: GPU time model on (XERMU_GPU_MODEL=cost)\n");
         lag->install(*renderer, *nv, q, device_time, lock, Nv2aLagModel::render_thread_from_env());
         lag->gpu_cost = renderer->gpu_cost;
+        // Its commit events, in save states (a save lands where none is
+        // pending, but a barrier's leave theirs queued: they find nothing).
+        save_state_register_event_kind({save_section::id('N', 'V', 'L', 'G'), "NV2A lag model commit",
+                                        &Nv2aLagModel::commit_event, save_state_nv2a_lag_user, nullptr, nullptr});
         if (lag->threaded) {
             // A CPU-thread store into a RAM-watched page while jobs are
             // pending waits for them, inside the fault handler (and before
@@ -2011,13 +2016,15 @@ struct PusherSync {
     // thread: every job is done first).
     void lag_barrier() { if (lag) lag->barrier(); }
     // The GPU model as the save-state key names it (SaveStateIdentity::
-    // gpu_model): the model, its lag, the render thread, the pusher.
+    // gpu_model): the model, its lag, the render thread.  Not the push
+    // buffer parser: either one takes the state (nv2a_pgrs.hpp), and Auto
+    // picks it per title and machine.
     std::string state_key() const {
         if (!renderer) return "none";
         std::string k = lag ? "lag " + std::to_string(lag->lag) + " ticks" : std::string("sync");
         if (lag && lag->threaded) k += ", render thread";
         if (renderer->gpu_cost) k += ", cost";
-        return k + ", pusher " + Nv2aVkRenderer::pusher_mode_name(renderer->pusher_mode);
+        return k;
     }
     // A save's drain hook (SaveDrainHook): the renderer settles without
     // committing anything early (Nv2aLagModelT::settle_for_save); whether it
@@ -2049,6 +2056,42 @@ struct PusherSync {
     // A save refused only because the lag model was not settled (try the
     // next step).
     static bool save_not_settled(const std::string& err) { return err.find(NOT_SETTLED) != std::string::npos; }
+    // The machine's link for the PGRS section (XboxHardware::nv2a_save).
+    Nv2aSaveLink save_link() {
+        Nv2aSaveLink l;
+        if (!renderer) return l;
+        l.user = this;
+        l.state_dwords = GpuBufferLayout::TOTAL_SIZE / 4;
+        l.eval_dwords = Nv2aCpuPusher::EVAL_SCRATCH_DWORDS;
+        l.quiesce = [](void* u) {   // (a load: the state about to be replaced; its commits do not matter)
+            auto* ps = static_cast<PusherSync*>(u);
+            if (ps->lag) ps->lag->barrier();
+            else ps->renderer->wait_gpu_idle_mt();
+        };
+        l.save = [](void* u, Nv2aPgrs& p) {
+            auto* ps = static_cast<PusherSync*>(u);
+            ps->renderer->save_guest_state(p);
+            if (Nv2aLagModel* m = ps->lag.get()) {
+                p.lag_seq = m->seq;
+                p.gpu_end = m->gpu_end;
+                std::lock_guard<std::mutex> g(m->lazy_m);
+                p.zpass_acc = m->zpass_acc;
+            }
+        };
+        l.load = [](void* u, const Nv2aPgrs& p) {
+            auto* ps = static_cast<PusherSync*>(u);
+            ps->renderer->load_guest_state(p);
+            if (Nv2aLagModel* m = ps->lag.get()) {
+                m->valid = false;   // (reloaded from the registers and the control block)
+                m->seq = p.lag_seq;
+                m->last_due = 0;
+                m->gpu_end = p.gpu_end;
+                std::lock_guard<std::mutex> g(m->lazy_m);
+                m->zpass_acc = p.zpass_acc;
+            }
+        };
+        return l;
+    }
     // The render thread ends, its queued jobs done: before the renderer
     // lets go of the machine's RAM (attach_guest_ram(nullptr, 0)).
     void lag_stop() { if (lag) lag->stop_thread(); }

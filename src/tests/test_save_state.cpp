@@ -600,10 +600,16 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
     std::vector<uint8_t> out;
     std::string err;
     {
-        Machine m(MemoryMode::fastmem, prog, opts);
-        m.run_to(200'000);
-        xb::nv2a_write(xb::NV2A_BASE + 0x600140, 1, 4, &m.hw->nv2a);   // PCRTC_INTR_EN
-        CHECK(!m.save(out, err) && err.find("NV2A") != std::string::npos, "a used NV2A refuses the save (" + err + ")");
+        // The NV2A has its section: a register the guest wrote is saved and loaded.
+        std::vector<uint8_t> s;
+        {
+            Machine m(MemoryMode::fastmem, prog, opts);
+            m.run_to(200'000);
+            xb::nv2a_write(xb::NV2A_BASE + 0x600140, 1, 4, &m.hw->nv2a);   // PCRTC_INTR_EN
+            CHECK(m.save(s, err), "a used NV2A saves " + err);
+        }
+        Machine b(MemoryMode::fastmem, prog, opts);
+        CHECK(b.load(s, err) && b.hw->nv2a.pcrtc_regs[0x140 / 4] == 1, "its register is loaded " + err);
     }
     {
         // A refused save or load leaves the device threads as they were.
@@ -611,7 +617,7 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
         chip::apu_start_thread(m.hw->apu, &m.hw->events, /*threaded=*/true);
         m.hw->device_threads = true;
         m.run_to(200'000);
-        xb::nv2a_write(xb::NV2A_BASE + 0x600140, 1, 4, &m.hw->nv2a);   // PCRTC_INTR_EN
+        m.exec->io_write(0x1F6, 0xA0, 1);   // IDE: select the master (not serialised yet)
         CHECK(!m.save(out, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
               "a refused save with device threads on leaves them on (" + err + ")");
         CHECK(!m.load(s_any, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,

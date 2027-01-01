@@ -4,6 +4,7 @@
 #include "cpu/log.hpp"
 #include "nv2a.hpp"
 #include "nv2a_thread.hpp"
+#include "nv2a_pgrs.hpp"
 #include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "io_activity.hpp"
 #include "devices/usb/xid_gamepad.hpp"
@@ -309,6 +310,8 @@ struct XboxHardware {
     uint64_t    ke_boot_system_time = 0;
     // Save states (save_state.hpp): the machine as marked at boot.
     std::shared_ptr<SaveStateBaseline> save_baseline;
+    // Save states: the renderer's part of the NV2A's state (the PGRS section).
+    Nv2aSaveLink nv2a_save;
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
     XboxHardware& operator=(const XboxHardware&) = delete;

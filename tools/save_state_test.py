@@ -15,20 +15,27 @@ xermu (with --xermu): a scripted UI run (SDL's dummy video driver) saves to
   slot 1 (Shift+F4), loads it (F4: the title restarts into the state), and
   an empty slot's load says so.
 
+--title FILE (an XBE or disc image) runs the xermu_capture check on that
+  title instead (saves at 3 and 5 s, ends at 6 s, a picture every second).
+--cross-parser: A and C run the CPU command parser, B loads under the GPU
+  parser (both in the sync GPU model, where the GPU parser is used).
+
 usage: save_state_test.py --test-save-state EXE --capture EXE [--xermu EXE] --work DIR
+                          [--title FILE] [--cross-parser]
 Uses the GPU (Vulkan); exit 77 (skipped) without one.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
-M_MS, N_MS, END_S = 150, 400, 0.6
+TEST_TIMES = (150, 400, 0.6, [])
+TITLE_TIMES = (3000, 5000, 6.0, ['--capture-every-ms', '1000', '--steps', '2000000000'])
 
 
-def capture(exe, xbe, work, name, args, env):
+def capture(exe, xbe, work, name, args, env, times):
     out = os.path.join(work, name)
     os.makedirs(out, exist_ok=True)
-    cmd = [exe, '--out', out, '--guest-seconds', str(END_S)] + args + [xbe]
+    cmd = [exe, '--out', out, '--guest-seconds', str(times[2])] + times[3] + args + [xbe]
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
-                       timeout=300)
+                       timeout=900)
     lines = r.stdout.splitlines()
     result = next((l for l in reversed(lines) if '[capture] RESULT' in l), '')
     return r.returncode, lines, result, out
@@ -47,11 +54,14 @@ def last_png_md5(out):
         return hashlib.md5(f.read()).hexdigest()
 
 
-def check_capture(exe, xbe, work):
+def check_capture(exe, xbe, work, times=TEST_TIMES, cross_parser=False):
+    M_MS, N_MS = times[0], times[1]
     env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0')
+    if cross_parser:
+        env.update(XERMU_GPU_MODEL='sync', XERMU_PUSHER='cpu')
     a_m, a_n, b_n = (os.path.join(work, n) for n in ('a_m.xsav', 'a_n.xsav', 'b_n.xsav'))
     rc, lines, ra, out_a = capture(exe, xbe, work, 'a', ['--save-state-at', str(M_MS), a_m,
-                                                           '--save-state-at', str(N_MS), a_n], env)
+                                                           '--save-state-at', str(N_MS), a_n], env, times)
     if 'end=vulkan-failed' in ra:
         print('no Vulkan device: skipped')
         return 77
@@ -65,12 +75,15 @@ def check_capture(exe, xbe, work):
     # B loads with no boot time of its own: the state's is used.
     env_b = dict(env)
     env_b.pop('XERMU_BOOT_TIME')
-    rc, lines, rb, out_b = capture(exe, xbe, work, 'b', ['--load-state', a_m, '--save-state-at', str(N_MS), b_n], env_b)
+    if cross_parser:
+        env_b['XERMU_PUSHER'] = 'gpu'
+    rc, lines, rb, out_b = capture(exe, xbe, work, 'b', ['--load-state', a_m, '--save-state-at', str(N_MS), b_n], env_b,
+                                   times)
     if rc != 0 or not os.path.isfile(b_n):
         print('\n'.join(lines[-30:]))
         print('B: not loaded or not saved')
         return 1
-    rc, lines, rc_, out_c = capture(exe, xbe, work, 'c', [], env)
+    rc, lines, rc_, out_c = capture(exe, xbe, work, 'c', [], env, times)
     print('A: ' + ra)
     print('B: ' + rb)
     print('C: ' + rc_)
@@ -148,12 +161,16 @@ def main():
     p.add_argument('--capture', required=True)
     p.add_argument('--xermu')
     p.add_argument('--work', required=True)
+    p.add_argument('--title')
+    p.add_argument('--cross-parser', action='store_true')
     a = p.parse_args()
     shutil.rmtree(a.work, ignore_errors=True)
     os.makedirs(os.path.join(a.work, 'title'))
+    if a.title:
+        return check_capture(a.capture, os.path.abspath(a.title), a.work, TITLE_TIMES, a.cross_parser)
     xbe = os.path.join(a.work, 'title', 'default.xbe')
     subprocess.run([a.test_save_state, '--write-xbe', xbe], check=True)
-    r = check_capture(a.capture, xbe, a.work)
+    r = check_capture(a.capture, xbe, a.work, cross_parser=a.cross_parser)
     if r == 0 and a.xermu:
         r = check_frontend(a.xermu, xbe, a.work)
     if r == 0:

@@ -110,6 +110,7 @@ struct Machine {
     Executor& exec;
     XboxHardware& hw;
     XboxSystem* hle;   // the HLE kernel's machine, or null
+    Nv2aPgrs pgrs = {};   // (a load: the PGRS section's, for its post_load)
 };
 
 // The XboxSystem whose HLE kernel runs on `exec` (boot_hle: its interrupt
@@ -256,17 +257,34 @@ template<class Ar> void state_events(Ar& ar, Machine& m) {
 }
 
 // What the devices without a section change while idle, on their own: the
-// NV2A's vblank phase and count, PTIMER's monotonic step, its alarm check
-// and the interrupt bits it sets (PTIMER_INTR bit 0 also while masked, once
-// TIME_0 passes ALARM_0, and PMC_INTR_0's summary of it); the NIC's wire
-// clock and polling timer.  Left out of the idle check (device_fingerprints)
-// and saved here.  A device's own section replaces its part of this one
-// (version 2: the APU's and ACI's frame pacing went to their sections).
+// NIC's wire clock and polling timer.  Left out of the idle check
+// (device_fingerprints) and saved here.  A device's own section replaces its
+// part of this one (version 2: the NV2A's vblank and PTIMER counters went to
+// its section, the APU's and ACI's pacing to theirs).
 template<class Ar> void state_idle(Ar& ar, Machine& m) {
-    Nv2aState& n = m.hw.nv2a;
-    ar(n.vblank_counter, n.vblank_count, n.vblank_len, n.vblank_rem, n.ptimer_last, n.alarm_prev,
-       n.alarm_prev_valid, n.ptimer_regs[ptimer::INTR / 4], n.pmc_regs[pmc::INTR_0 / 4]);
     ar(m.hw.nvnet.wire_now, m.hw.nvnet.timer_phase, m.hw.nvnet.autoneg_left);
+}
+
+// The renderer's part of the NV2A (nv2a_pgrs.hpp), through the machine's
+// link to it: a flag (the machine has a renderer), then its state.  A load
+// keeps it for the post_load, which hands it to the renderer.
+template<class Ar> void state_pgrs(Ar& ar, Machine& m) {
+    const Nv2aSaveLink& l = m.hw.nv2a_save;
+    bool present = l.save != nullptr;
+    Nv2aPgrs p;
+    if constexpr (!Ar::loading)
+        if (present) l.save(l.user, p);
+    ar.local(present, p);
+    ar.check(present == (l.load != nullptr), present ? "the state has the NV2A renderer's state, this machine has no renderer"
+                                                     : "this machine has an NV2A renderer, the state has none");
+    ar.check(!present || (p.state.size() == l.state_dwords && p.eval.size() == l.eval_dwords),
+             "the NV2A renderer's state buffer is " + u64s(p.state.size()) + " dwords, this build's " + u64s(l.state_dwords));
+    if (ar.stores()) m.pgrs = std::move(p);
+}
+void pgrs_post_load(Machine& m) {
+    const Nv2aSaveLink& l = m.hw.nv2a_save;
+    if (l.load) l.load(l.user, m.pgrs);
+    m.pgrs = {};
 }
 
 // The HLE kernel's sections: a flag, then (with the kernel) its part.
@@ -359,6 +377,10 @@ const Section SECTIONS[] = {
                 chip::dsp563xx::invalidate_decoded(m.hw.apu.ep.core);
             }),
     section(save_section::ACI,  1, "ACI (AC'97)", [](auto& ar, Machine& m) { ar(m.hw.ac97); }),
+    section(save_section::NV2A, 1, "NV2A (registers, PTIMER, vblank, pusher)", [](auto& ar, Machine& m) { ar(m.hw.nv2a); },
+            [](Machine& m) { nv2a_after_load(m.hw.nv2a); }),
+    section(save_section::PGRS, 1, "NV2A PGRAPH and pusher state (renderer)",
+            [](auto& ar, Machine& m) { state_pgrs(ar, m); }, pgrs_post_load),
 };
 
 // ---------------------------------------------------------------------------
@@ -399,23 +421,6 @@ std::vector<Fingerprint> device_fingerprints(const Executor& exec, const XboxHar
         body(h);
         out.emplace_back(name, h.hash());
     };
-    add("NV2A (GPU)", [&](Hasher& h) {
-        const Nv2aState& n = hw.nv2a;
-        constexpr size_t pmc_intr = pmc::INTR_0 / 4, ptimer_intr = ptimer::INTR / 4;   // (state_idle)
-        h(slice(n.pmc_regs, 0, pmc_intr), slice(n.pmc_regs, pmc_intr + 1, std::size(n.pmc_regs)));
-        h(n.pbus_regs, n.pfifo_regs, n.pvideo_regs);
-        h(slice(n.ptimer_regs, 0, ptimer_intr), slice(n.ptimer_regs, ptimer_intr + 1, std::size(n.ptimer_regs)));
-        h(n.pfb_regs, n.pgraph_regs, n.pcrtc_regs, n.pramdac_regs, n.pramin);
-        h(n.pramin_ram_base, n.pramin_ram_size, n.pramin_reversed, n.pramin_top, n.ptimer_offset, n.pbus_pci_mirror);
-        h(n.av_mode, n.av_format, n.av_pitch, n.crtc_index, n.crtc_cr, n.dac_palette, n.dac_write_pos,
-          n.dac_read_pos, n.dac_palette_written, n.refresh_num, n.refresh_den, n.raster_lines);
-        h(n.fifo_get, n.fifo_get_valid, n.cache1_pointers_written, n.gpu_pusher, n.pgraph_trap_pending,
-          n.pgraph_hung, n.pgraph_held, n.dma_state_written, n.ctx_switch1_written, n.kelvin_disabled,
-          n.cache1_methods);
-        h(n.fifo_run.get, n.fifo_run.method, n.fifo_run.subchan, n.fifo_run.left, n.fifo_run.increasing);
-        h(n.lag_busy, n.lag_get, n.lag_next_due, n.notifier_ctx, n.subchan_class, n.semaphore_ctx, n.report_ctx,
-          n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped);
-    });
     add("IDE (ATA, DVD)", [&](Hasher& h) {
         for (const AtaChannel* ch : {&hw.ide.primary, &hw.ide.secondary}) {
             const AtaBus& b = ch->bus;
@@ -750,6 +755,8 @@ std::vector<std::string> save_state_blockers(const Executor& exec, const XboxHar
     return why;
 }
 
+void* save_state_nv2a_lag_user(XboxHardware& hw) { return hw.nv2a.lag_user; }
+
 bool save_state_register_event_kind(const SaveEventKind& kind) {
     std::lock_guard<std::mutex> lock(kinds_mutex());
     for (const SaveEventKind& k : kinds())
@@ -920,6 +927,7 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     // Apply.  The device threads stay off (save_state.hpp); RAM is about to
     // change under the JIT: drop the code-page protection first.
     threads.keep();
+    if (hw.nv2a_save.quiesce) hw.nv2a_save.quiesce(hw.nv2a_save.user);
     exec.flush_translations();
     exec.prepare_host_write(0, exec.ram_size);
     // The writes into RAM are the load's, not the guest's: the watches that

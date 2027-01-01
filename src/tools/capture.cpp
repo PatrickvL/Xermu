@@ -853,6 +853,7 @@ int capture_main(int argc, char** argv) {
         pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
         pusher_sync.install_write_flush(*sys.exec);
         pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // (XERMU_GPU_MODEL=sync: off)
+        sys.hw->nv2a_save = pusher_sync.save_link();   // (save states: the PGRS section)
         return true;
     };
     if (!attach_machine()) {

@@ -1044,6 +1044,30 @@ void Nv2aVkRenderer::reset_state() {
     texcache.reset();
 }
 
+void Nv2aVkRenderer::save_guest_state(Nv2aPgrs& p) {
+    constexpr uint32_t n = GpuBufferLayout::TOTAL_SIZE / 4;
+    p.state.assign(n, 0);
+    if (state_ptr) std::memcpy(p.state.data(), state_ptr, size_t(n) * 4);
+    for (const Nv2aCpuPusher::Range& r : STATE_LOCAL_AREAS)
+        std::fill_n(p.state.begin() + r.first, std::min<uint32_t>(r.count, n - r.first), 0u);
+    cpu_parser.save_eval(p.eval);
+    p.zq_seq = cpu_parser.zq.seq;
+    p.zq_mark = cpu_parser.zq.mark;
+}
+
+void Nv2aVkRenderer::load_guest_state(const Nv2aPgrs& p) {
+    reset_state();   // (waits for the GPU; power-on state, then the state below on top)
+    if (state_base && p.state.size() == GpuBufferLayout::TOTAL_SIZE / 4)
+        for (uint32_t s = 0; s < state_slots; ++s) std::memcpy(slot_base(s), p.state.data(), GpuBufferLayout::TOTAL_SIZE);
+    slot_sync.clear();
+    cpu_parser.invalidate();
+    cpu_parser.load_eval(p.eval);
+    cpu_parser.zq.seq = p.zq_seq;
+    cpu_parser.zq.mark = p.zq_mark;
+    surf_pool.invalidate_all();
+    pend_store = {};
+}
+
 void Nv2aVkRenderer::destroy_ram_buffer() {
     if (!device) return;
     {

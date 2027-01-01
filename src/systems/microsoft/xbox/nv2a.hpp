@@ -1616,6 +1616,34 @@ struct Nv2aState {
     }
 };
 
+// Save states (doc/design/save-states.md): the NV2A's registers and the
+// state of its units outside PGRAPH's method state (that is the renderer's:
+// the PGRS section), as the guest sees it between two runs: the register
+// files, instance memory, CRTC and DAC, vblank and PTIMER (the monotonic
+// step, the alarm check), the DMA pusher's position and run, the pull side
+// and the lag model's registers.  Not saved: host links and callbacks, caches
+// recomputed from the fields (ptimer_cc, the stall and idle-sync keys: reset
+// by nv2a_after_load), statistics and diagnostics.
+template<class Ar> void state(Ar& ar, Nv2aState::FifoRun& r) { ar(r.get, r.method, r.subchan, r.left, r.increasing); }
+template<class Ar> void state(Ar& ar, Nv2aState& n) {
+    ar(n.pmc_regs, n.pbus_regs, n.pfifo_regs, n.pvideo_regs, n.ptimer_regs, n.pfb_regs, n.pgraph_regs, n.pcrtc_regs,
+       n.pramdac_regs, n.pramin, n.pramin_ram_base, n.pramin_ram_size, n.pramin_reversed, n.pramin_top,
+       n.ptimer_offset, n.ptimer_last, n.alarm_prev, n.alarm_prev_valid, n.pbus_pci_mirror);
+    ar(n.av_mode, n.av_format, n.av_pitch, n.crtc_index, n.crtc_cr, n.dac_palette, n.dac_write_pos, n.dac_read_pos,
+       n.dac_palette_written, n.vblank_counter, n.vblank_count, n.refresh_num, n.refresh_den, n.raster_lines,
+       n.vblank_len, n.vblank_rem);
+    ar(n.fifo_get, n.fifo_get_valid, n.cache1_pointers_written, n.gpu_pusher, n.pgraph_trap_pending, n.pgraph_hung,
+       n.pgraph_held, n.dma_state_written, n.ctx_switch1_written, n.kelvin_disabled, n.cache1_methods, n.fifo_run,
+       n.lag_busy, n.lag_get, n.lag_next_due, n.notifier_ctx, n.subchan_class, n.semaphore_ctx, n.report_ctx,
+       n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped);
+}
+// After a load: the caches recomputed from the loaded fields.
+inline void nv2a_after_load(Nv2aState& n) {
+    n.ptimer_cc = {};
+    n.idle_sync_put = n.idle_sync_get = 0xFFFFFFFFu;
+    n.stall_key_get = n.stall_key_put = ~0u;
+}
+
 // ========================== MMIO Handlers ==================================
 
 // XERMU_NV2A_MMIO=1: every guest access to the NV2A's registers, logged (xlog trace),

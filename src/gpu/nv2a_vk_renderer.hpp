@@ -79,6 +79,7 @@
 #include "host_perf.hpp"
 #include "core/s0_counter.hpp"
 #include "nv2a_wait_stats.hpp"
+#include "systems/microsoft/xbox/nv2a_pgrs.hpp"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -1152,6 +1153,14 @@ struct Nv2aVkRenderer {
     // registers, vertex program and constants, draw records) as at power-on.
     // The device must be idle.
     void reset_state();
+    // Save states (nv2a_pgrs.hpp), the GPU idle (the drain, or a load's
+    // barrier): the state buffer as the last run left it (the current slot;
+    // either parser's), its batch-local areas zero, and the CPU parser's
+    // evaluator scratch and report list position.  A load puts it into every
+    // slot, whichever parser runs next, and drops what the host kept of the
+    // previous state (texture cache, resident surfaces: rebuilt from RAM).
+    void save_guest_state(Nv2aPgrs& p);
+    void load_guest_state(const Nv2aPgrs& p);
     // The power-on contents of a state buffer (GpuBufferLayout::TOTAL_SIZE
     // bytes at `state`): what reset_state() writes.
     static void power_on_state(void* state) {
