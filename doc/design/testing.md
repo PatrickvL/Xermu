@@ -348,7 +348,8 @@ NASM suites (fastmem and handler mode), shader conformance tests, boot and
 kernel tests, the frontend UI test driver. Run with
 `XERMU_DEVICE_THREADS=1` and `=0`. Labels: `known-failure` (reasons in
 `XERMU_KNOWN_FAILING_TESTS`, `CMakeLists.txt`), `needs-cpu-backend`,
-`kernel`. More: [building.md](building.md#tests).
+`kernel`. More: [building.md](building.md#tests). `stall_timing` stalls
+the host for up to 500 ms on purpose, so it takes about 1.5 s.
 
 - **2026-12-29, 36adcb1a:** 362 of 362 passed, 4 skipped (data not
   configured). On b4578197 361 of 361 with `vfs` excluded (nearly full
@@ -410,6 +411,13 @@ timing) go here, not to nxdk_pgraph_tests.
 - **Context load at start.** CHANNEL_CTX_POINTER/CTX_CONTROL differ at the
   probe's ctx_load start; presumably a context-switch interrupt Xermu does
   not raise.
+- **Vblank against CPU time.** Xermu's vblank period is a whole number of
+  device ticks (11945 at 59.94 Hz, 36 ppm short of 60000/1001 s); the
+  console's video and CPU clocks come from separate crystals, so the real
+  ratio, and its spread between consoles, is unmeasured. Test: PTIMER and
+  RDTSC across 10,000 vblanks.
+- **Field bit in progressive modes.** Whether 0x80C0 bit 5 still toggles
+  per vblank at 480p/720p, and which level is the even field at 1080i.
 
 ### Kernel API quirks → [xbox_kernel_test_suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
 

@@ -1043,6 +1043,11 @@ add_executable(test_xbox_clocks src/tests/test_xbox_clocks.cpp)
 target_include_directories(test_xbox_clocks PRIVATE src src/cpu)
 target_link_libraries(test_xbox_clocks PRIVATE xermu_cpu)
 xermu_warnings(test_xbox_clocks)
+# Guest timing under host stalls: the pacer, a machine's interrupts, nboxkrnl's clock.
+add_executable(test_stall_timing src/tests/test_stall_timing.cpp)
+target_include_directories(test_stall_timing PRIVATE src src/cpu)
+target_link_libraries(test_stall_timing PRIVATE xermu_cpu)
+xermu_warnings(test_stall_timing)
 add_executable(test_determinism src/tests/test_determinism.cpp)
 target_include_directories(test_determinism PRIVATE src src/cpu)
 target_link_libraries(test_determinism PRIVATE xermu_cpu)
@@ -1309,7 +1314,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
+foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks stall_timing api lib86cpu_compat lib86cpu_boot pe_loader
           nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)

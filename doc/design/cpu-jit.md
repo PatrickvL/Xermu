@@ -509,6 +509,28 @@ The guest's clocks run on emulated time, never on the host clock
   wall clock, so the guest never runs ahead of real time (it may fall
   behind when the host is too slow).
 
+**Host stalls.** A stall of the emulation thread (a page fault, a shader
+compile, a wait for the render thread, the scheduler, a slow disk read)
+stops device time with it: every guest clock above counts device ticks,
+one tick at a time, so the guest sees no jump, no burst and no lost
+event, whatever the stall's length.  What differs is only what the host
+sees (`RealtimePacer`, `online_session.hpp`):
+
+| Stall | Guest clocks (TSC, PIT, PM timer, PTIMER alarm, vblank and field, APU and AC'97 frames, RTC, kernel time) | Host (frames shown, audio out) |
+|---|---|---|
+| 5 ms | unchanged: each event at the same device tick | the guest then runs unslowed for about 2 x 5 ms of its time (on a host twice as fast) and is back on time |
+| 50 ms | unchanged | the same, about 100 ms unslowed: a few frames shown quickly; the audio ring underruns during the stall |
+| 500 ms | unchanged | more than 250 ms behind: the pacer starts over, the guest stays that far behind the wall clock, no burst |
+
+Two things still follow the host, by design: network packets (the NAT
+talks to the real world) and nboxkrnl's file I/O (its host worker thread
+completes a request when the host has read it, so a slow disk shows up as
+a slower drive).  nboxkrnl's clock ports (KeInterruptTime increment,
+KeTickCount) and its ACPI time run on device time.  `test_stall_timing`
+checks the pacer on a fake host clock, a machine's vblank, field, PTIMER
+alarm and PIT interrupts with and without host stalls of 5, 50 and
+500 ms, and nboxkrnl's clock through a stall.
+
 How much guest time an instruction costs comes from one of two models:
 
 * **Step model** (`XERMU_CYCLE_TIME=0`): one step per

@@ -90,10 +90,10 @@ emulator through I/O ports `0x200`–`0x210`, which do not exist on a console
 | 0x200 | `DBG_STR` | guest address of a debug string |
 | 0x201 | `MACHINE_TYPE` | Xbox, Chihiro or development kit |
 | 0x202 | `ABORT` | stop emulation |
-| 0x203–0x205 | clock increment, boot time | time since boot |
+| 0x203–0x205 | clock increment, boot time | time since boot, on device time: the clock interrupt's KeInterruptTime increment and KeTickCount |
 | 0x206–0x208, 0x20A | `IO_START`, `IO_RETRY`, `IO_QUERY`, `IO_CHECK_ENQUEUE` | asynchronous file I/O packets, served by the host (`nboxkrnl_io.hpp`) |
 | 0x20D–0x20E | XBE path | the launch path |
-| 0x20F–0x210 | ACPI time | the ACPI timer |
+| 0x20F–0x210 | ACPI time | the ACPI timer (the PM timer's count on device time) |
 
 `src/systems/microsoft/xbox/nboxkrnl_boot.hpp` loads the PE and builds its page tables;
 `nboxkrnl_keys.hpp` passes the EEPROM and certificate keys;

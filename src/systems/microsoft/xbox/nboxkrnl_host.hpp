@@ -57,9 +57,11 @@ enum ConsoleType : uint32_t {
 struct HostState {
     // Timing state.
     std::chrono::steady_clock::time_point boot_time;
-    uint64_t last_clock_us       = 0;
+    uint64_t last_clock_100ns    = 0;
     uint64_t lost_clock_increment = 0;
     uint64_t cached_clock_increment = 0;
+    uint64_t cached_tick_ms      = 0;
+    bool     tick_ms_cached      = false;   // set by a 0x203 read, taken by the next 0x205 read
     uint64_t cached_acpi_time    = 0;
 
     // XBE launch path in Xbox format, e.g. "\Device\CdRom0\default.xbe".
@@ -71,8 +73,11 @@ struct HostState {
     // Back-pointer to the executor (for read/write_guest_block).
     Executor* exec = nullptr;
 
-    // The machine's device clock (XboxHardware::device_time): the ACPI
-    // time is the PM timer's count on it.  Null: host time instead.
+    // The machine's device clock (XboxHardware::device_time): the kernel's
+    // clock (KeInterruptTime, KeSystemTime, KeTickCount) and the ACPI time
+    // (the PM timer's count) run on it, so a host stall (a page fault, a
+    // shader compile, the scheduler) moves none of them.  Null (port tests
+    // without a machine): host time instead.
     const DeviceTime* device_clock = nullptr;
 };
 
@@ -82,21 +87,27 @@ static constexpr uint64_t XBOX_ACPI_HZ = 3'375'000;
 // ---------------------------------------------------------------------------
 // Clock increment calculation (matches nxbx kernel.cpp).
 //
-// The kernel reads ports 0x203/0x204/0x205 in quick succession with
-// interrupts disabled.  Port 0x203 computes the new increment; 0x204 and
-// 0x205 return the cached values from that computation.
+// The kernel's clock interrupt reads ports 0x203/0x204/0x205 in quick
+// succession with interrupts disabled (HalpClockIsr, nboxkrnl's only
+// reader of 0x205).  Port 0x203 computes the new increment; 0x204 and the
+// next 0x205 return the values cached by that computation, so KeTickCount
+// and the increments added to the kernel's times come from one reading of
+// the clock.  A 0x205 read without a 0x203 before it reads the clock.
 // ---------------------------------------------------------------------------
 
-static inline uint64_t calculate_clock_increment(HostState& s) {
+// Time since power-on in 100 ns units: device time, else host time.
+static inline uint64_t since_boot_100ns(const HostState& s) {
+    if (s.device_clock) return systems::xbox::device_time_cycles(*s.device_clock, 10'000'000);
     using namespace std::chrono;
-    auto now = steady_clock::now();
-    uint64_t curr_us = duration_cast<microseconds>(now - s.boot_time).count();
-    uint64_t elapsed_us = curr_us - s.last_clock_us;
-    s.last_clock_us = curr_us;
+    return uint64_t(duration_cast<microseconds>(steady_clock::now() - s.boot_time).count()) * 10;
+}
 
-    // Convert to 100 ns units.
-    uint64_t elapsed_increment = elapsed_us * 10;
-    s.lost_clock_increment += elapsed_increment;
+static inline uint64_t calculate_clock_increment(HostState& s) {
+    const uint64_t now = since_boot_100ns(s);
+    s.lost_clock_increment += now - s.last_clock_100ns;
+    s.last_clock_100ns = now;
+    s.cached_tick_ms = now / 10000;
+    s.tick_ms_cached = true;
 
     // Floor to nearest multiple of 10000 (= 1 ms clock tick).
     uint64_t actual = (s.lost_clock_increment / 10000) * 10000;
@@ -124,10 +135,9 @@ inline uint32_t nboxkrnl_host_read(uint16_t port, unsigned /*size*/, void* user)
         return static_cast<uint32_t>(s.cached_clock_increment >> 32);
 
     case PORT_BOOT_TIME_MS: {
-        using namespace std::chrono;
-        auto now = steady_clock::now();
-        uint64_t us = duration_cast<microseconds>(now - s.boot_time).count();
-        return static_cast<uint32_t>(us / 1000);
+        const uint64_t ms = s.tick_ms_cached ? s.cached_tick_ms : since_boot_100ns(s) / 10000;
+        s.tick_ms_cached = false;
+        return static_cast<uint32_t>(ms);
     }
 
     case PORT_IO_CHECK_ENQUEUE:

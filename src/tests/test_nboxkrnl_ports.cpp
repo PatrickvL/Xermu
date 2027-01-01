@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <chrono>
 #include <memory>
+#include <thread>
 
 // ---------------------------------------------------------------------------
 // Stub MMIO
@@ -64,41 +66,65 @@ static bool test_machine_type() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 2: Read BOOT_TIME_MS — expect > 0 (some time has passed).
+// Test 2: the clock interrupt's port sequence (nboxkrnl's HalpClockIsr):
+// 0x203 the KeInterruptTime increment (100 ns), 0x204 its high half,
+// 0x205 KeTickCount, which equals the accumulated increment / 10000 (the
+// same reading of the clock).  On the device clock (37 ms of device time)
+// and on the host-time fallback (after 20 ms of host time); a 0x205 read
+// on its own reads the clock.
 //
 // Guest code:
-//   mov dx, 0x205     ; PORT_BOOT_TIME_MS
-//   in  eax, dx
+//   mov dx, 0x203 ; in eax, dx ; mov esi, eax
+//   inc edx       ; in eax, dx ; mov edi, eax
+//   inc edx       ; in eax, dx
 //   hlt
 // ---------------------------------------------------------------------------
 
 static const uint8_t test_boot_time_code[] = {
-    0x66, 0xBA, 0x05, 0x02,    // mov dx, 0x205
+    0x66, 0xBA, 0x03, 0x02,    // mov dx, 0x203
     0xED,                      // in  eax, dx
+    0x89, 0xC6,                // mov esi, eax
+    0x42,                      // inc edx
+    0xED,                      // in  eax, dx (0x204)
+    0x89, 0xC7,                // mov edi, eax
+    0x42,                      // inc edx
+    0xED,                      // in  eax, dx (0x205)
     0xF4,                      // hlt
 };
 
-static bool test_boot_time() {
-    printf("=== Test: BOOT_TIME_MS read ===\n");
-
+static bool test_boot_time_on(bool device) {
     MmioMap mmio = make_mmio();
     auto exec = make_test_executor();
     if (!exec->init(&mmio)) { printf("  init failed\n"); return false; }
 
+    DeviceTime clock = 37 * 716;   // 37 ms of device time
     nboxkrnl::HostState state;
+    if (device) state.device_clock = &clock;
     nboxkrnl::register_host_ports(*exec, state);
+    if (!device) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
     exec->load_guest(0x1000, test_boot_time_code, sizeof(test_boot_time_code));
     exec->ctx.eflags = 0x202;
     exec->run(0x1000, 100);
 
-    uint32_t eax = exec->ctx.gp[GP_EAX];
-    // Boot time could be 0 if we run fast enough, so just verify no crash.
-    bool pass = true;  // any value is valid (including 0)
-    printf("  BOOT_TIME_MS = %u ms: %s\n", eax, pass ? "PASS" : "FAIL");
+    const uint32_t inc = exec->ctx.gp[GP_ESI], high = exec->ctx.gp[GP_EDI], ms = exec->ctx.gp[GP_EAX];
+    bool pass = high == 0 && uint64_t(ms) * 10000 == inc && (device ? ms == 37 : ms >= 20);
+    if (device) {   // on its own, 0x205 reads the clock: 5 ms later
+        clock += 5 * 716;
+        pass &= nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_BOOT_TIME_MS, 4, &state) == 42;
+    }
+    printf("  %s: increment %u, KeTickCount %u ms: %s\n", device ? "device clock" : "host time", inc, ms,
+           pass ? "PASS" : "FAIL");
 
     exec->destroy();
     return pass;
+}
+
+static bool test_boot_time() {
+    printf("=== Test: clock interrupt ports (0x203-0x205) ===\n");
+    const bool a = test_boot_time_on(true);
+    const bool b = test_boot_time_on(false);
+    return a && b;
 }
 
 // ---------------------------------------------------------------------------

@@ -100,10 +100,18 @@ struct MiniPE {
 //   cmp eax, 0
 //   jne .fail
 //
-//   ; Read BOOT_TIME_MS
-//   mov dx, 0x205
+//   ; The clock interrupt's sequence (HalpClockIsr): the increment, then
+//   ; KeTickCount, which must equal the accumulated increment / 10000
+//   mov dx, 0x203
 //   in  eax, dx
-//   ; any non-negative value is fine
+//   mov esi, eax
+//   inc edx
+//   in  eax, dx         ; 0x204: high half (0)
+//   inc edx
+//   in  eax, dx         ; 0x205: KeTickCount
+//   imul eax, eax, 10000
+//   cmp eax, esi
+//   jne .fail
 //
 //   ; Read XBE path length
 //   mov dx, 0x20D
@@ -121,20 +129,28 @@ static const uint8_t mock_code[] = {
     0x66, 0xBA, 0x01, 0x02,                   // mov dx, 0x201
     0xED,                                      // in  eax, dx
     0x83, 0xF8, 0x00,                          // cmp eax, 0
-    0x75, 0x15,                                // jne .fail
+    0x75, 0x24,                                // jne .fail
 
-    0x66, 0xBA, 0x05, 0x02,                   // mov dx, 0x205
+    0x66, 0xBA, 0x03, 0x02,                   // mov dx, 0x203
     0xED,                                      // in  eax, dx
+    0x89, 0xC6,                                // mov esi, eax
+    0x42,                                      // inc edx
+    0xED,                                      // in  eax, dx (0x204)
+    0x42,                                      // inc edx
+    0xED,                                      // in  eax, dx (0x205)
+    0x69, 0xC0, 0x10, 0x27, 0x00, 0x00,       // imul eax, eax, 10000
+    0x39, 0xF0,                                // cmp eax, esi
+    0x75, 0x0F,                                // jne .fail
 
     0x66, 0xBA, 0x0D, 0x02,                   // mov dx, 0x20D
     0xED,                                      // in  eax, dx
     0x85, 0xC0,                                // test eax, eax
-    0x74, 0x07,                                // jz  .fail
+    0x74, 0x06,                                // jz  .fail
 
     0xB8, 0x00, 0x00, 0x00, 0x00,             // mov eax, 0
     0xF4,                                      // hlt
 
-    0xB8, 0xAD, 0xDE, 0x00, 0x00,             // mov eax, 0xDEAD
+    0xB8, 0xAD, 0xDE, 0x00, 0x00,             // .fail: mov eax, 0xDEAD
     0xF4,                                      // hlt
 };
 

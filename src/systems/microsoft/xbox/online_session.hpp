@@ -80,16 +80,30 @@ inline bool online_safe_allows(const char* feature, std::string* why = nullptr) 
     return false;
 }
 
+// The host's wall clock for RealtimePacer: a monotonic clock and a sleep.
+// (Tests put a fake one in its place to stall the host on purpose.)
+struct SteadyHostClock {
+    using time_point = std::chrono::steady_clock::time_point;
+    static time_point now() { return std::chrono::steady_clock::now(); }
+    static void sleep_for(std::chrono::nanoseconds d) { std::this_thread::sleep_for(d); }
+};
+
 // Holds a device clock to the wall clock: pace() sleeps while the guest is
-// ahead of real time.  It cannot help a host that is behind; after a stall
-// (pause, a slow stretch) it starts over instead of letting the guest
-// catch up at speed.
-class RealtimePacer {
+// ahead of real time.  It cannot help a host that is behind.  After a host
+// stall (a page fault, a shader compile, the scheduler) of up to
+// MAX_CATCH_UP the guest runs unslowed until it is back on time; after a
+// longer one (pause, a slow stretch) it starts over instead of letting the
+// guest race to catch up.  Either way only the host sees it: the guest's
+// clocks count device time, which a stall does not move.
+template <class HostClock = SteadyHostClock>
+class BasicRealtimePacer {
 public:
-    explicit RealtimePacer(uint64_t ticks_per_second) : hz_(ticks_per_second) {}
+    static constexpr std::chrono::milliseconds MAX_CATCH_UP{250};
+    static constexpr std::chrono::milliseconds MAX_NAP{100};
+    explicit BasicRealtimePacer(uint64_t ticks_per_second) : hz_(ticks_per_second) {}
     void reset(uint64_t device_ticks) {
         start_ticks_ = device_ticks;
-        start_wall_ = std::chrono::steady_clock::now();
+        start_wall_ = HostClock::now();
         started_ = true;
     }
     // Returns how long it slept.
@@ -97,12 +111,12 @@ public:
         using namespace std::chrono;
         if (!started_ || device_ticks < start_ticks_) { reset(device_ticks); return nanoseconds(0); }
         const auto guest = nanoseconds(int64_t(double(device_ticks - start_ticks_) * 1e9 / double(hz_)));
-        const auto wall = steady_clock::now() - start_wall_;
+        const auto wall = HostClock::now() - start_wall_;
         const auto ahead = guest - duration_cast<nanoseconds>(wall);
-        if (ahead < -milliseconds(250)) { reset(device_ticks); return nanoseconds(0); }   // fell behind
+        if (ahead < -MAX_CATCH_UP) { reset(device_ticks); return nanoseconds(0); }   // fell behind
         if (ahead <= nanoseconds(0)) return nanoseconds(0);
-        const auto nap = std::min<nanoseconds>(ahead, milliseconds(100));
-        std::this_thread::sleep_for(nap);
+        const auto nap = std::min<nanoseconds>(ahead, MAX_NAP);
+        HostClock::sleep_for(nap);
         slept_ns.add(uint64_t(nap.count()));
         return nap;
     }
@@ -110,8 +124,9 @@ public:
 private:
     uint64_t hz_;
     uint64_t start_ticks_ = 0;
-    std::chrono::steady_clock::time_point start_wall_{};
+    typename HostClock::time_point start_wall_{};
     bool started_ = false;
 };
+using RealtimePacer = BasicRealtimePacer<>;
 
 } // namespace systems::xbox
