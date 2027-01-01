@@ -342,6 +342,9 @@ int main(int argc, char** argv) {
     if (app.title_updates_env) app.ui.title_updates_env_value = SDL_getenv("XERMU_TITLE_UPDATES");
     app.held_keys = app_held_keys;
     app.ui.settings = &app.settings;
+    // Per-game settings: the user's beside xermu.ini, the shipped ones in data/.
+    if (!data_root.empty()) app.profile_shipped_dir = data_root;
+    app.profile_init();
     app.ui.library = &app.library;
     app.titles = frontend::titles::load();
     app.ui.titles = &app.titles;
@@ -1022,6 +1025,9 @@ int main(int argc, char** argv) {
         // Requests from the UI (one that ends a recorded title after its last picture).
         if (end_act && end_taken) { ui.act = std::move(*end_act); end_act.reset(); end_taken = false; }
         else if (defer_end(ui.act)) ui.act = {};
+        // The window's edits to their layer (per-game settings), its requests.
+        app.sync_profile();
+        app.profile_actions();
         const auto& act = ui.act;
         if (act.settings_changed) {
             app.mark_settings();

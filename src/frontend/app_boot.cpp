@@ -2,8 +2,11 @@
 #include "frontend/app.hpp"
 
 void App::stop_title(bool relaunch) {
-    if (!relaunch) end_recording(rec_us(), "no picture");   // ended without its last picture
-    if (!relaunch) vfs::cci_cache_keep(std::string());   // its converted image (boot keeps the next one)
+    if (!relaunch) {
+        end_recording(rec_us(), "no picture");   // ended without its last picture
+        vfs::cci_cache_keep(std::string());   // its converted image (boot keeps the next one)
+        profile_end();   // the title's own settings go with it
+    }
     log_run_time();
     ui.alerts.clear();
     alert_parked_seen = alert_misses_seen = 0;
@@ -194,6 +197,11 @@ bool App::boot(const Launch& l, bool relaunch) {
     const systems::xbox::BootConfig base = l.has_base ? l.base : l.cfg;
     systems::xbox::BootConfig cfg = relaunch ? l.cfg : base;
     if (!relaunch) {
+        {   // the title's own settings on top of the global ones (profiles.hpp)
+            std::string name;
+            const uint32_t tid = launch_title_id(cfg, name);
+            profile_begin(tid, name);
+        }
         apply_system_settings(cfg);
         blocked_relaunches = 0;
     }

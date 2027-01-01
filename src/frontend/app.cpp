@@ -171,7 +171,10 @@ void App::mark_settings() {
 
 void App::save_settings() {
     if (settings_path.empty()) return;
-    if (!frontend::settings_save(settings_path, settings))
+    // The global settings to xermu.ini, this game's to its profile file.
+    sync_profile();
+    profile_save();
+    if (!frontend::settings_save(settings_path, settings_view))
         log(("[ui] cannot write " + settings_path).c_str());
     settings_dirty = false;
 }

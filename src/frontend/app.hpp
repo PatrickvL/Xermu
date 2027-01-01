@@ -36,6 +36,7 @@
 #include "systems/microsoft/xbox/media/cci_convert.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/settings_class.hpp"
+#include "frontend/profiles.hpp"
 #include "frontend/netplay.hpp"
 #include "frontend/title_watch.hpp"
 #include "frontend/stop_reason.hpp"
@@ -227,6 +228,30 @@ struct App {
     // it, a launch replaces it.
     bool                   library_over_title = false;
     frontend::Settings     started_with;             // what the running title started with (boot)
+    // Per-game settings (frontend/profiles.hpp, app_profiles.cpp).
+    // `settings` is what is in effect: the global settings with the running
+    // (or chosen) title's layers on top.  The settings window edits it in
+    // "This game" mode, else `settings_view` (the global ones); sync_profile()
+    // routes each change to its layer and composes `settings` again.
+    frontend::ProfileStack profiles;
+    frontend::Settings     settings_view;
+    std::string            profile_text_eff, profile_text_view;   // as last composed (changes: the text differs)
+    frontend::SettingKeys  profile_keys_eff, profile_keys_view;
+    bool                   profile_this_game = false;   // the window's switch
+    bool                   profile_online = false;      // composed for networked play (presentation only)
+    bool                   profile_dirty = false;       // the user layer changed: write its file
+    bool                   profile_from_library = false;   // chosen with Game settings... (no title running)
+    bool                   profile_ready = false;       // profile_init() ran: changes are applied
+    std::string            profile_shipped_dir;         // <data>/ (its profiles/ folder), "" none
+    void profile_init();                                // after the settings are read
+    void profile_begin(uint32_t title_id, const std::string& name);
+    void profile_end();
+    void sync_profile(bool force = false);
+    void profile_save();
+    bool profile_network_on() const;
+    uint32_t launch_title_id(const systems::xbox::BootConfig& cfg, std::string& name) const;
+    void profile_actions();                             // the UI's requests (the switch, resets, Game settings...)
+    void profile_to_ui();
     // Networked play (frontend/netplay.hpp): the NIC has a cable and moved
     // frames in the last 10 s.  update_netplay() each frame; the scripted
     // test can force it (netplay on|off|auto).

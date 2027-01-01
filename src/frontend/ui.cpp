@@ -12,6 +12,7 @@
 #include "systems/microsoft/xbox/board_profiles.hpp"
 #include "vfs/vfs.hpp"
 #include "frontend/settings_class.hpp"
+#include "frontend/profiles.hpp"
 #include "systems/microsoft/xbox/board_profiles.hpp"
 
 #include "imgui.h"
@@ -54,6 +55,7 @@ namespace {
 const ImVec4 kDim(0.55f, 0.55f, 0.6f, 1.0f);
 const ImVec4 kAccent(0.45f, 0.85f, 0.45f, 1.0f);
 const ImVec4 kWarn(1.0f, 0.6f, 0.2f, 1.0f);
+const ImVec4 kPicked(0.45f, 0.7f, 1.0f, 1.0f);   // a patch picked for the game, a setting of its own (kAccent: from Settings)
 const ImVec4 kGone(0.38f, 0.38f, 0.42f, 1.0f);   // a title or folder no longer on disk: darker than kDim
 
 // Starts a title from the list (not one whose file is gone: its tooltip
@@ -111,10 +113,14 @@ int search_callback(ImGuiInputTextCallbackData* d) {
 constexpr const char* kPauseOffTip = "Pause is off during network play: the other players' games keep running.";
 constexpr const char* kLockedTip = "Locked during network play for fairness: every player runs the console's "
                                    "original timing and speed.";
+constexpr const char* kProfileOnlineTip = "This game's own value is off while the network is on: in networked play "
+                                          "only presentation and volume come from a game's settings.";
 constexpr const char* kFooterHint = "Point at a setting, or move to it with the keyboard or a controller, to see "
                                     "what it does.  Ctrl+PageUp / PageDown or the shoulder buttons change the section.";
 
 std::string g_help;   // the footer's text this frame: the row pointed at or focused
+// A row's "Use all games" pressed this frame (draw_settings hands it to UiState::act).
+std::string& s_ui_reset_request() { static std::string id; return id; }
 bool g_restart_marks = false;   // a row this frame has kRestartMark (the footer explains it)
 constexpr const char* kRestartMark = " *";
 constexpr const char* kRestartLegend = "* applies after the title restarts";
@@ -126,8 +132,14 @@ struct RowState {
     const char* tip = nullptr;
     bool label_hovered = false;
     bool nav_seen = false;     // the focused item was drawn before the row
+    bool disabled = false;     // the control column is read-only (row_end ends it)
 };
 RowState g_row;
+// The next row's per-game setting (row(ui, ...)): a "Use all games" button
+// under its name, and its control read-only (networked play).
+const char* g_row_reset = nullptr;
+bool g_row_disable = false;
+std::string g_row_note;   // the row's note when built from parts
 
 // The width of a row's control (a combo, a slider, a short field).
 float control_width() { return std::min(px(260), ImGui::GetContentRegionAvail().x); }
@@ -182,15 +194,29 @@ void row(const char* label, const char* tip, const char* note = nullptr, const I
         g_row.label_hovered |= ImGui::IsItemHovered();
     }
     ImGui::PopTextWrapPos();
+    if (g_row_reset) {   // a per-game value: back to the all-games one
+        const std::string id = g_row_reset;
+        if (ImGui::SmallButton(("Use all games##" + id).c_str()) || scripted("settings:reset=" + id))
+            s_ui_reset_request() = id;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Drop this game's own value: it follows the setting for all games again.");
+    }
+    g_row_reset = nullptr;
     ImGui::TableSetColumnIndex(1);
     ImGui::BeginGroup();
+    g_row.disabled = g_row_disable;
+    g_row_disable = false;
+    if (g_row.disabled) ImGui::BeginDisabled();
     ImGui::SetNextItemWidth(control_width());
 }
 
 // Ends the row; its tip goes to the footer when it is pointed at (mouse)
 // or holds the focus (keyboard, controller).
 void row_end() {
+    const bool disabled = g_row.disabled;
+    if (disabled) ImGui::EndDisabled();
+    g_row.disabled = false;
     ImGui::EndGroup();
+    if (disabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kProfileOnlineTip);
     const ImGuiContext& g = *GImGui;
     const bool here = g.NavCursorVisible ? !g_row.nav_seen && g.NavIdIsAlive
                                          : g_row.label_hovered ||
@@ -241,13 +267,50 @@ const char* setting_note_text(const UiState& ui, const char* id, ImVec4& col) {
         col = kWarn;
         return "locked during network play";
     }
-    if (info->cls == SettingClass::Restart && ui.started_with && info->differs(*ui.started_with, *ui.settings)) {
+    const Settings& now = ui.effective ? *ui.effective : *ui.settings;
+    if (info->cls == SettingClass::Restart && ui.started_with && info->differs(*ui.started_with, now)) {
         col = kWarn;
         return "changed: applies after restart";
     }
     return info->cls == SettingClass::XermuRestart ? "applies when Xermu starts" : nullptr;
 }
 
+// Per-game settings (profiles.hpp): the setting's per-game note, with the
+// other note (`note`) after it; sets the row's reset button and its lock.
+// `ids`: the row's settings_class.hpp ids, comma separated (a row can
+// hold two, as Volume and Mute).
+const char* profile_note(const UiState& ui, const char* ids, const char* note, ImVec4& col) {
+    const UiState::ProfileView& p = ui.profile;
+    if (!p.title_id) return note;
+    bool own = false, shipped = false, profilable = false, presentation = true;
+    for (std::string_view rest = ids; !rest.empty();) {
+        const size_t comma = rest.find(',');
+        const std::string_view id = rest.substr(0, comma);
+        rest = comma == std::string_view::npos ? std::string_view() : rest.substr(comma + 1);
+        own |= p.has(p.own, id);
+        shipped |= p.has(p.shipped, id);
+        profilable |= setting_profilable(id);
+        presentation &= setting_presentation(id);
+    }
+    const bool held = p.online && !presentation;   // networked play: presentation only
+    const char* mine = nullptr;
+    bool coloured = false;
+    if (own || shipped) {
+        mine = held ? (own ? "this game's value: off while online" : "shipped for this game: off while online")
+                    : (own ? (p.this_game ? "this game" : "set for this game") : "shipped for this game");
+        coloured = true;
+        if (own) g_row_reset = ids;
+    } else if (p.this_game && !profilable) {
+        mine = "all games";
+    }
+    if (p.this_game && held && profilable) g_row_disable = true;
+    if (!mine) return note;
+    const ImVec4 mine_col = !coloured ? kDim : held ? kWarn : kPicked;
+    if (!note) { col = mine_col; return mine; }
+    g_row_note = std::string(mine) + "; " + note;
+    if (coloured) col = mine_col;
+    return g_row_note.c_str();
+}
 
 // A Restart setting while a title runs (offline every setting is read at
 // the next start anyway): its name ends in kRestartMark, explained once
@@ -259,9 +322,9 @@ bool restart_marked(const UiState& ui, const char* id) {
 
 // A setting's row (settings_class.hpp `id`): the restart mark after its
 // name, its note under it.
-void row(const UiState& ui, const char* id, const char* label, const char* tip) {
+void row(const UiState& ui, const char* id, const char* label, const char* tip, const char* ids = nullptr) {
     ImVec4 col;
-    const char* note = setting_note_text(ui, id, col);
+    const char* note = profile_note(ui, ids ? ids : id, setting_note_text(ui, id, col), col);
     if (!restart_marked(ui, id)) return row(label, tip, note, col);
     g_restart_marks = true;
     const std::string marked = std::string(label) + kRestartMark;
@@ -1065,7 +1128,7 @@ void section_display(UiState& ui) {
     Settings& s = *ui.settings;
     auto changed = [&] { ui.act.settings_changed = ui.act.display_changed = true; };
     if (!begin_rows("display")) return;
-    row("Presentation", "How the console's picture is shown on this screen (the game never sees it, so it is "
+    row(ui, "display", "Presentation", "How the console's picture is shown on this screen (the game never sees it, so it is "
                         "allowed online).  Faithful: the right display aspect and pixel shape, sharp scaling.  "
                         "Authentic: Faithful plus the look of the AV pack's cable and a CRT television "
                         "(approximations).  Custom: the settings below.  Applies at once.");
@@ -1183,7 +1246,7 @@ void section_audio(UiState& ui) {
     }
     row_end();
 
-    row("Volume", "Xermu's volume, and Mute to silence it.  Applies at once.");
+    row(ui, "audio_volume", "Volume", "Xermu's volume, and Mute to silence it.  Applies at once.", "audio_volume,audio_muted");
     if (ImGui::SliderInt("##volume", &s.audio_volume, 0, 100, "%d%%")) changed();
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) changed();
@@ -1212,7 +1275,7 @@ void section_audio(UiState& ui) {
              "Whatever the console audio mode, the title is heard: stereo titles on the front pair, 5.1 mixes "
              "downmixed for stereo speakers.  Applies at once.",
              s.audio_output_51 && !can51 ? "  (5.1 is kept for when a 5.1 device is back: stereo now.)" : "");
-    row("Speakers", tip);
+    row(ui, "audio_output", "Speakers", tip);
     if (ImGui::BeginCombo("##speakers", is51 ? "5.1" : "Stereo")) {
         if (ImGui::Selectable("Stereo", !is51) && s.audio_output_51) { s.audio_output_51 = false; changed(); }
         if (ImGui::Selectable("5.1", is51, can51 ? 0 : ImGuiSelectableFlags_Disabled) && !s.audio_output_51) {
@@ -1440,18 +1503,18 @@ void input_ports(UiState& ui) {
 
     ImGui::SeparatorText("Tuning");
     if (begin_rows("tuning")) {
-        row("Mouse sensitivity", "How far the stick moves for a mouse movement.");
+        row(ui, "mouse_sensitivity", "Mouse sensitivity", "How far the stick moves for a mouse movement.");
         if (ImGui::SliderFloat("##mouse_sens", &s.tuning.mouse_sensitivity, 0.1f, 5.0f, "%.2f")) ui.act.settings_changed = true;
         row_end();
-        row("Invert mouse Y", "Moving the mouse up moves the stick down, as some players prefer for aiming.");
+        row(ui, "mouse_invert_y", "Invert mouse Y", "Moving the mouse up moves the stick down, as some players prefer for aiming.");
         if (ImGui::Checkbox("##invert_y", &s.tuning.mouse_invert_y)) ui.act.settings_changed = true;
         row_end();
-        row("Key smoothing", "Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
+        row(ui, "stick_smoothing", "Key smoothing", "Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
         if (ImGui::SliderFloat("##smoothing", &s.tuning.stick_smoothing, 0.0f, 0.5f,
                                s.tuning.stick_smoothing > 0 ? "%.2f s" : "off"))
             ui.act.settings_changed = true;
         row_end();
-        row("Pad deadzone", "How far a gamepad's stick must move before it counts (against drift).");
+        row(ui, "pad_deadzone", "Pad deadzone", "How far a gamepad's stick must move before it counts (against drift).");
         if (ImGui::SliderFloat("##deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
         row_end();
         ImGui::EndTable();
@@ -1474,6 +1537,24 @@ void section_input(UiState& ui) {
         row_end();
         ImGui::EndTable();
     }
+    // Per-game bindings (profiles.hpp): marked, with the way back to the
+    // all-games table; read-only for this game while online.
+    ImVec4 note_col = kDim;
+    const char* note = profile_note(ui, "bindings", nullptr, note_col);
+    const char* reset = g_row_reset;
+    const bool held = g_row_disable;
+    g_row_reset = nullptr;
+    g_row_disable = false;
+    if (note) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(note_col, "Bindings: %s", note);
+        if (reset) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Use all games##bindings") || scripted("settings:reset=bindings"))
+                s_ui_reset_request() = "bindings";
+        }
+    }
+    ImGui::BeginDisabled(held);
     if (ImGui::Button("Reset to defaults")) {
         s.bindings = Bindings::defaults();
         ui.act.settings_changed = true;
@@ -1506,6 +1587,8 @@ void section_input(UiState& ui) {
         }
         ImGui::EndTable();
     }
+    ImGui::EndDisabled();
+    if (held && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kProfileOnlineTip);
 }
 
 // A hotkey cell: click, then press the chord (modifiers first); right-click clears.
@@ -1852,10 +1935,18 @@ void draw_library(UiState& ui) {
             if (ImGui::BeginPopupContextItem("title_menu")) {
                 if (ImGui::MenuItem("Launch", nullptr, false, e.available)) launch(ui, e);
                 if (ImGui::MenuItem("Game patches...")) open_patches(ui, e);
+                if (ImGui::MenuItem("Game settings...", nullptr, false, e.title_id != 0)) {
+                    ui.act.game_settings = e.title_id;
+                    ui.act.game_settings_title = e.title;
+                }
                 if (ImGui::MenuItem("Report compatibility...")) open_report(ui, e);
                 ImGui::EndPopup();
             }
             if (scripted("library:patches=" + e.title)) open_patches(ui, e);
+            if (scripted("library:settings=" + e.title) && e.title_id) {
+                ui.act.game_settings = e.title_id;
+                ui.act.game_settings_title = e.title;
+            }
             if (scripted("library:report=" + e.title)) open_report(ui, e);
             if (ImGui::IsItemFocused() && ui.gamepad_mode && !overlay_open && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, false))
                 open_patches(ui, e);
@@ -2519,7 +2610,6 @@ const pdb::TitlePlan& title_plan(UiState& ui, uint32_t title_id) {
     return it->second;
 }
 
-const ImVec4 kPicked(0.45f, 0.7f, 1.0f, 1.0f);   // a patch picked for the game (kAccent: from Settings)
 const char* const kPatchColours = "Green: from Settings (Use automatically).  Blue: picked for this game.";
 
 // A category's active patch in a plan (-1 none).
@@ -2852,6 +2942,29 @@ void settings_section_combo(UiState& ui) {
     if (GImGui->NavCursorVisible ? ImGui::IsItemFocused() : ImGui::IsItemHovered()) g_help = cur.summary;
 }
 
+// Per-game settings (profiles.hpp): while a title runs or was chosen with
+// Game settings..., whether the window changes its own settings or those
+// of all games.
+void profile_switch(UiState& ui) {
+    const UiState::ProfileView& p = ui.profile;
+    if (!p.title_id) return;
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Settings for");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("All games", !p.this_game) || scripted("settings:all games")) ui.act.profile_mode = 1;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Changes apply to every game, except where a game has its own value (marked).");
+    ImGui::SameLine();
+    const std::string label = "This game: " + (p.title.empty() ? std::string("the title") : p.title);
+    if (ImGui::RadioButton(label.c_str(), p.this_game) || scripted("settings:this game")) ui.act.profile_mode = 2;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Changes apply to this game only, in a file of its own; \"Use all games\" drops one.  "
+                          "Settings marked \"all games\" have no per-game value.");
+    if (p.online && (p.this_game || !p.own.empty() || !p.shipped.empty()))
+        ImGui::TextColored(kWarn, "The network is on: of this game's own settings only presentation and volume apply.");
+    ImGui::Separator();
+}
+
 void settings_sections(UiState& ui) {
     settings_section_choose(ui);
     g_help.clear();
@@ -2891,10 +3004,13 @@ void draw_settings(UiState& ui) {
     }
     if (ui.networked_play)
         ImGui::TextColored(kAccent, "Network play: the title keeps running; fairness settings are locked.");
+    s_ui_reset_request().clear();
+    profile_switch(ui);
     // Restart settings changed since the title started: what, and a restart
     // (which asks first).
     if (ui.running && ui.started_with) {
-        const std::vector<std::string> pending = pending_restart_settings(*ui.started_with, *ui.settings);
+        const std::vector<std::string> pending =
+            pending_restart_settings(*ui.started_with, ui.effective ? *ui.effective : *ui.settings);
         if (!pending.empty()) {
             std::string list;
             for (const std::string& p : pending) list += (list.empty() ? "" : ", ") + p;
@@ -2914,6 +3030,10 @@ void draw_settings(UiState& ui) {
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (ui.gamepad_mode && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         ui.show_settings = false;
     ImGui::End();
+    if (!s_ui_reset_request().empty()) {
+        ui.act.profile_reset = s_ui_reset_request();
+        ui.act.settings_changed = true;
+    }
     if (!ui.show_settings) {
         ui.rebind.active = false;
         if (ui.library_over_title || !ui.running) ui.focus_library = true;

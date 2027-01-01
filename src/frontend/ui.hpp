@@ -144,6 +144,24 @@ struct UiState {
     // The settings the running title started with (Restart-class settings
     // that differ are pending: settings_class.hpp); nullptr: no title.
     const Settings* started_with = nullptr;
+    // The settings in effect (with the title's per-game ones): `settings`
+    // is the global ones while the window shows "All games" for a title.
+    const Settings* effective = nullptr;
+    // Per-game settings (profiles.hpp): the title they are for (0: none,
+    // the switch is hidden), the window's switch, and the settings that have
+    // a per-game value (settings_class.hpp ids: the user's, the shipped).
+    // online: only the presentation ones apply (networked play).
+    struct ProfileView {
+        uint32_t title_id = 0;
+        std::string title;
+        bool this_game = false;
+        bool online = false;
+        std::vector<std::string> own, shipped;
+        bool has(const std::vector<std::string>& v, std::string_view id) const {
+            for (const std::string& s : v) if (s == id) return true;
+            return false;
+        }
+    } profile;
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;
@@ -320,6 +338,10 @@ struct UiState {
         bool boot_files_cancel = false;
         bool boot_found_yes = false;  // the search's hit (BootFilesView::ask): use it, or not
         bool boot_found_no = false;
+        int  profile_mode = 0;        // the This game / All games switch: 1 all games, 2 this game
+        std::string profile_reset;    // a setting (settings_class.hpp id): back to the all-games value
+        uint32_t game_settings = 0;   // the library's Game settings...: this title's (title ID)
+        std::string game_settings_title;
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;

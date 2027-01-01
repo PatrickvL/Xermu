@@ -10,6 +10,8 @@
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/settings_class.hpp"
+#include "frontend/profiles.hpp"
+#include "systems/microsoft/xbox/online_session.hpp"
 #include "frontend/hotkeys.hpp"
 #include "frontend/netplay.hpp"
 #include "frontend/ui.hpp"
@@ -42,6 +44,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1347,6 +1350,146 @@ static void test_setting_classes() {
     CHECK(setting_info("display")->differs(started, now) && pending_restart_settings(started, now).size() == 2);
 }
 
+// Per-game settings (profiles.hpp): which settings a profile may hold, the
+// layers (global < shipped < user), the file (only differing keys; keys a
+// profile may not hold are ignored), the routing of edits, and online
+// fairness winning over a profile.
+static void test_profiles(const std::filesystem::path& dir) {
+    // What may be per game.
+    for (const char* id : {"ram_mb", "pusher", "board", "video_encoder", "av_pack", "video_standard", "pal60", "video_modes",
+                           "video_override", "fast_disc", "language", "region_follow_title", "audio_volume", "audio_muted",
+                           "audio_output", "audio_mode", "mouse_sensitivity", "mouse_invert_y", "stick_smoothing",
+                           "pad_deadzone", "bindings", "display"})
+        CHECK(setting_profilable(id) && setting_info(id));
+    for (const char* id : {"library_dirs", "render_scale", "device_threads", "record_input", "dvd", "hdd", "hdd_format",
+                           "hdd_dir", "use_found_bios_files", "audio_device", "audio_background", "ui_scale", "show_overlay",
+                           "pause_in_background", "show_log", "log_level", "network_nat", "title_updates", "eeprom",
+                           "eeprom_key", "ports", "hotkeys"})
+        CHECK(!setting_profilable(id) && setting_info(id));
+    for (const char* id : {"display", "audio_volume", "audio_muted", "audio_output"}) CHECK(setting_presentation(id));
+    for (const char* id : {"bindings", "fast_disc", "ram_mb", "audio_mode", "mouse_sensitivity"}) CHECK(!setting_presentation(id));
+    CHECK(profile_field("bindings", target_id(PadTarget(0))) && !profile_field("bindings", "NoSuchControl"));
+    CHECK(profile_field("display/gamma") && !profile_field("system/hdd_dir") && !profile_field("input/port1"));
+
+    // The settings as keys and back: nothing lost.
+    Settings g;
+    g.library_dirs = {"/games/a", "/games/b"};
+    g.recent = {"/games/a/default.xbe"};
+    g.ram_mb = 128;
+    g.hdd_dir = "/hdd";
+    g.audio_volume = 80;
+    CHECK(settings_to_text(settings_from_keys(setting_keys(g))) == settings_to_text(g));
+
+    // Layers: global < shipped < user; base() is global < shipped.
+    ProfileStack st;
+    st.global = setting_keys(g);
+    st.title_id = 0x4d530004;
+    st.shipped = profile_from_text("[system]\nram_mb = 64\n[display]\npreset = authentic\n");
+    st.user = profile_from_text("[system]\nram_mb = 256\n");
+    Settings e = settings_from_keys(st.compose(false));
+    CHECK(e.ram_mb == 256 && e.display_preset == systems::xbox::PresentPreset::Authentic && e.audio_volume == 80);
+    CHECK(e.hdd_dir == "/hdd" && e.library_dirs == g.library_dirs);
+    CHECK(settings_from_keys(st.base()).ram_mb == 64);
+    CHECK(st.layer_of("ram_mb") == 2 && st.layer_of("display") == 1 && st.layer_of("audio_volume") == 0);
+    {   // no title: the global settings alone
+        ProfileStack none = st;
+        none.title_id = 0;
+        CHECK(settings_from_keys(none.compose(false)).ram_mb == 128);
+    }
+
+    // Only differing keys: a changed RAM size and one control's binding.
+    Settings want = g;
+    want.ram_mb = 64;
+    InputSource w;
+    CHECK(parse_source("Key:W", w));
+    want.bindings[PadTarget(0)][1] = w;
+    want.hdd_dir = "/other";   // not per game: never in a profile
+    ProfileLayer d = profile_diff(g, want);
+    CHECK(d.keys.size() == 2 && d.keys.count("system/ram_mb") && d.keys.count(std::string("bindings/") + target_id(PadTarget(0))));
+    CHECK(d.has_setting("bindings") && d.has_setting("ram_mb") && !d.has_setting("hdd_dir"));
+
+    // The file: a round trip; only what the layer holds; empty: no file.
+    const std::string path = profile_path(path_to_utf8(dir), 0x4d530004);
+    CHECK(path.find("4d530004.ini") != std::string::npos);
+    CHECK(profile_save(path, d, 0x4d530004, "Test Title"));
+    ProfileLayer back;
+    CHECK(profile_load(path, back) && back.keys == d.keys);
+    {
+        std::ifstream f(path_from_utf8(path));
+        std::stringstream ss;
+        ss << f.rdbuf();
+        const std::string text = ss.str();
+        CHECK(text.find("[system]") != std::string::npos && text.find("ram_mb = 64") != std::string::npos);
+        CHECK(text.find("hdd_dir") == std::string::npos && text.find("[ui]") == std::string::npos);
+        CHECK(text.find("4d530004") != std::string::npos);
+    }
+    CHECK(profile_save(path, ProfileLayer{}, 0x4d530004, "Test Title") && !std::filesystem::exists(path_from_utf8(path)));
+    CHECK(!profile_load(path, back) && back.empty());
+
+    // Keys a profile may not hold, and rejected values, are ignored.
+    int ignored = 0;
+    const ProfileLayer f = profile_from_text("[system]\nhdd_dir = /x\nram_mb = 64\nboard = 9.9\nbogus = 1\n"
+                                             "[network]\nmode = nat\n[input]\nport1 = kbm\n[hotkeys]\npause = F5\n"
+                                             "[bindings]\nNoSuchControl = Key:W\n[audio]\nvolume = 150\n",
+                                             &ignored);
+    CHECK(ignored == 7);
+    CHECK(f.keys.size() == 2 && f.keys.at("system/ram_mb") == "64" && f.keys.at("audio/volume") == "100");   // clamped
+
+    // Routing: "This game" edits go to the user layer (dropped again when
+    // equal to the all-games value); other edits, and settings a profile
+    // may not hold, go to the global settings.
+    {
+        ProfileStack r;
+        r.global = setting_keys(g);
+        r.title_id = 1;
+        Settings before = settings_from_keys(r.compose(false)), now = before;
+        now.ram_mb = 64;
+        now.hdd_dir = "/new";
+        CHECK(r.route(setting_keys(before), setting_keys(now), true));
+        CHECK(r.user.keys.size() == 1 && r.user.keys.at("system/ram_mb") == "64");
+        CHECK(settings_from_keys(r.global).ram_mb == 128 && settings_from_keys(r.global).hdd_dir == "/new");
+        before = settings_from_keys(r.compose(false));
+        now = before;
+        now.ram_mb = 128;   // back to the all-games value: not stored
+        CHECK(r.route(setting_keys(before), setting_keys(now), true) && r.user.empty());
+        before = now;
+        now.audio_volume = 30;   // "All games"
+        CHECK(!r.route(setting_keys(before), setting_keys(now), false) && r.user.empty());
+        CHECK(settings_from_keys(r.global).audio_volume == 30);
+        r.user = profile_from_text("[audio]\nvolume = 20\n[system]\nram_mb = 64\n");
+        CHECK(r.reset("audio_volume") && !r.reset("audio_volume") && r.user.keys.size() == 1);
+    }
+
+    // Online fairness wins: with the network on or in networked play only a
+    // profile's presentation keys apply (also when networked play starts
+    // while the profile is active), and the fairness-locked settings stay at
+    // their fair values on top.
+    {
+        ProfileStack o;
+        o.global = setting_keys(g);
+        o.title_id = 2;
+        o.user = profile_from_text(std::string("[system]\nfast_disc = true\nram_mb = 64\n[audio]\nvolume = 40\n"
+                                               "[display]\npreset = custom\n[bindings]\n") + target_id(PadTarget(0)) +
+                                   " = Key:W, , \n");
+        CHECK(o.user.keys.size() == 5);
+        const Settings off = settings_from_keys(o.compose(false));
+        CHECK(off.fast_disc && off.ram_mb == 64 && off.audio_volume == 40 &&
+              off.display_preset == systems::xbox::PresentPreset::Custom && off.bindings[PadTarget(0)][0] == w);
+        CHECK(!fair_settings(off).fast_disc);   // networked play: make_fair as for the global settings
+        const Settings on = settings_from_keys(o.compose(true));
+        CHECK(!on.fast_disc && on.ram_mb == 128 && on.bindings.map == g.bindings.map);
+        CHECK(on.audio_volume == 40 && on.display_preset == systems::xbox::PresentPreset::Custom);
+        // What decides "online": networked play, the network configured on,
+        // or a machine with its network connected (online_safe_allows).
+        CHECK(!profile_online(false, false) && profile_online(true, false) && profile_online(false, true));
+        systems::xbox::OnlineSession session;
+        session.begin();
+        CHECK(!systems::xbox::online_safe_allows("test") && profile_online(false, false));
+        session.end();
+        CHECK(!profile_online(false, false));
+    }
+}
+
 // The settings window: the right 65 % over a visible title, else the whole window.
 static void test_settings_layout() {
     SettingsLayout l = settings_layout(0, 19, 1280, 701, true, 420);
@@ -1967,6 +2110,7 @@ int main(int argc, char** argv) {
     test_netplay();
     test_background();
     test_setting_classes();
+    test_profiles(dir);
     test_settings_layout();
     test_compat_report();
     fs::remove_all(dir, ec);

@@ -1,0 +1,148 @@
+// app_profiles.cpp — App (app.hpp): per-game settings (frontend/profiles.hpp).
+#include "frontend/app.hpp"
+
+void App::profile_init() {
+    profiles = frontend::ProfileStack{};
+    profiles.global = frontend::setting_keys(settings);
+    sync_profile(true);   // (nothing to apply yet: the renderer and the audio come after)
+    profile_ready = true;
+}
+
+bool App::profile_network_on() const {
+    return network_env ? systems::xbox::network_mode_from_env() != systems::xbox::NetworkMode::Off : settings.network_nat;
+}
+
+uint32_t App::launch_title_id(const systems::xbox::BootConfig& cfg, std::string& name) const {
+    const std::string& path = !cfg.xiso_path.empty() ? cfg.xiso_path : cfg.xbe_path;
+    if (path.empty()) return 0;
+    for (const frontend::TitleEntry& e : library)
+        if (e.path == path && e.title_id) { name = e.title; return e.title_id; }
+    // Not in the library (opened, dropped): its header, unless reading it
+    // means decoding an archive (its ID is learned at its first start).
+    if (vfs::is_archive_path(path)) return 0;
+    const frontend::TitleEntry e = frontend::make_entry(path);
+    if (!e.valid) return 0;
+    name = e.title;
+    return e.title_id;
+}
+
+void App::profile_save() {
+    if (!profile_dirty || !profiles.title_id || settings_path.empty()) return;
+    const std::string dir = frontend::path_to_utf8(frontend::path_from_utf8(settings_path).parent_path());
+    const std::string path = frontend::profile_path(dir, profiles.title_id);
+    if (!frontend::profile_save(path, profiles.user, profiles.title_id, profiles.title))
+        log(("[ui] cannot write " + path).c_str());
+    profile_dirty = false;
+}
+
+void App::profile_begin(uint32_t title_id, const std::string& name) {
+    if (title_id == profiles.title_id) return;
+    profile_end();
+    if (!title_id) return;
+    profiles.title_id = title_id;
+    profiles.title = name;
+    if (!profile_shipped_dir.empty())
+        frontend::profile_load(frontend::profile_path(profile_shipped_dir, title_id), profiles.shipped);
+    if (!settings_path.empty()) {
+        const std::string dir = frontend::path_to_utf8(frontend::path_from_utf8(settings_path).parent_path());
+        frontend::profile_load(frontend::profile_path(dir, title_id), profiles.user);
+    }
+    if (!profiles.user.empty() || !profiles.shipped.empty())
+        log(("[ui] Settings for this game: " + std::to_string(profiles.user.keys.size() + profiles.shipped.keys.size()) +
+             " per-game value(s)").c_str());
+    sync_profile(true);
+}
+
+void App::profile_end() {
+    if (!profiles.title_id) return;
+    sync_profile();
+    profile_save();
+    profiles.title_id = 0;
+    profiles.title.clear();
+    profiles.user = {};
+    profiles.shipped = {};
+    profile_this_game = false;
+    profile_from_library = false;
+    sync_profile(true);
+}
+
+void App::sync_profile(bool force) {
+    const bool separate = ui.settings == &settings_view;
+    bool changed = force;
+    if (separate && frontend::settings_to_text(settings_view) != profile_text_view) {
+        profiles.route(profile_keys_view, frontend::setting_keys(settings_view), false);
+        changed = true;
+    }
+    if (const std::string eff = frontend::settings_to_text(settings); eff != profile_text_eff) {
+        if (profiles.route(profile_keys_eff, frontend::setting_keys(settings), profile_this_game && profiles.title_id))
+            profile_dirty = true;
+        changed = true;
+    }
+    // Networked play or the network on: a profile's presentation keys only
+    // (online fairness; also when it starts while the profile is active).
+    const bool online = frontend::profile_online(networked_play(), profile_network_on());
+    if (online != profile_online) changed = true;
+    if (!changed) return;
+    profile_online = online;
+    const frontend::Settings before = settings;
+    profile_keys_eff = profiles.compose(online);
+    profile_keys_view = profiles.global;
+    settings = frontend::settings_from_keys(profile_keys_eff);
+    settings_view = frontend::settings_from_keys(profile_keys_view);
+    profile_text_eff = frontend::settings_to_text(settings);
+    profile_text_view = frontend::settings_to_text(settings_view);
+    // The window edits the global settings for "All games" while a title
+    // has per-game settings; else what is in effect.
+    ui.settings = profiles.title_id && !profile_this_game ? &settings_view : &settings;
+    ui.effective = &settings;
+    profile_to_ui();
+    // What applies at once follows a layer that came or went.
+    if (!profile_ready) return;
+    if (frontend::setting_info("display")->differs(before, settings)) apply_display();
+    if (before.audio_volume != settings.audio_volume || before.audio_muted != settings.audio_muted ||
+        before.audio_output_51 != settings.audio_output_51)
+        if (std::string m = audio_settings_changed(settings, ui); !m.empty()) ui.notify(m);
+}
+
+void App::profile_to_ui() {
+    frontend::UiState::ProfileView& v = ui.profile;
+    v.title_id = profiles.title_id;
+    v.title = profiles.title;
+    v.this_game = profile_this_game;
+    v.online = profile_online;
+    v.own.clear();
+    v.shipped.clear();
+    for (const frontend::SettingInfo& i : frontend::kSettingInfo) {
+        const int layer = profiles.layer_of(i.id);
+        if (layer == 2) v.own.emplace_back(i.id);
+        else if (layer == 1) v.shipped.emplace_back(i.id);
+    }
+}
+
+void App::profile_actions() {
+    const frontend::UiState::Actions& act = ui.act;
+    if (act.game_settings) {
+        if (state != AppState::Menu && act.game_settings != profiles.title_id) {
+            ui.notify("Another title is running: its own settings are the ones shown");
+        } else {
+            if (state == AppState::Menu) {
+                profile_begin(act.game_settings, act.game_settings_title);
+                profile_from_library = true;
+            }
+            profile_this_game = true;
+            sync_profile(true);
+            ui.show_settings = true;
+        }
+    }
+    if (act.profile_mode && (act.profile_mode == 2) != profile_this_game) {
+        profile_this_game = act.profile_mode == 2;
+        sync_profile(true);
+    }
+    if (!act.profile_reset.empty() && profiles.reset(act.profile_reset)) {
+        profile_dirty = true;
+        sync_profile(true);
+        mark_settings();
+    }
+    // Chosen from the library: the layers go once the window closes.
+    if (profile_from_library && !ui.show_settings && state == AppState::Menu) profile_end();
+}

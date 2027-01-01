@@ -591,6 +591,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     add_library(xermu_frontend_core STATIC
         src/frontend/input_map.cpp
         src/frontend/settings.cpp
+        src/frontend/profiles.cpp
         src/frontend/log_config.cpp
         src/frontend/library.cpp
         src/frontend/network.cpp
@@ -937,6 +938,7 @@ endif()
 add_executable(xermu src/main.cpp
     src/frontend/app.cpp
     src/frontend/app_boot.cpp
+    src/frontend/app_profiles.cpp
     src/frontend/app_input.cpp
     src/frontend/input_test.cpp
     src/frontend/script_host.cpp
