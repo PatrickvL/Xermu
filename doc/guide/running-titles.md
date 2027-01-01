@@ -49,8 +49,8 @@ partition) only the game partition is kept, and of that only the sectors its
 files and folders use, each at its own place: the random filler between and
 after the files becomes zeros and the image ends after the last file, so the
 converted image is about as small as one built from the files; a volume
-whose folders cannot be followed in one pass, or that names sectors past its
-end, is kept whole (tested with synthetic dumps only). A plain disc image whose archive does not record its
+whose folders cannot be followed in one pass, that names sectors past its
+end, or a folder table larger than 4 MiB (damaged), is kept whole (tested with synthetic dumps only). A plain disc image whose archive does not record its
 size (a lone `.xz` or `.gz`) starts as it is, not converted; such a stream
 is found as the disc image it holds even when the image starts with zero
 sectors, as an XISO does (tested with synthetic images only). A game folder

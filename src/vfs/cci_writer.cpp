@@ -334,11 +334,21 @@ bool CciWriter::finish(std::string& err) {
     if (ok) {
         // An earlier image under this name in the other form, or with more
         // parts, would be read with this one (open_cci appends the parts
-        // that follow): gone.
+        // that follow): gone.  If one stays, so does not this image, which
+        // would read wrong with it.
         const int n = int(tmps.size());
-        if (n > 1) fs::remove(u8path(part_path(0)), ec);
-        for (int k = n == 1 ? 1 : n + 1; fs::exists(u8path(part_path(k)), ec); ++k) fs::remove(u8path(part_path(k)), ec);
-    } else {
+        const auto drop = [&](int k) {
+            std::error_code rc;
+            fs::remove(u8path(part_path(k)), rc);
+            if (rc) ok = fail("cannot remove " + part_path(k) + ", an earlier image under this name: " + rc.message());
+        };
+        if (n > 1) drop(0);
+        for (int k = n == 1 ? 1 : n + 1; ok && fs::exists(u8path(part_path(k)), ec); ++k) drop(k);
+        if (ok && ec) ok = fail("cannot check for " + part_path(n == 1 ? 1 : n + 1) + ": " + ec.message());
+        if (!ok)
+            for (int k = 0; k < n; ++k) fs::remove(u8path(part_path(n == 1 ? 0 : k + 1)), ec);
+    }
+    if (!ok) {
         for (const std::string& t : tmps) fs::remove(u8path(t), ec);
         err = err_.empty() ? "cannot write " + current_tmp() : err_;
     }

@@ -314,8 +314,12 @@ bool App::boot(const Launch& l, bool relaunch) {
     // A converted image the title reads stays in the conversion cache.
     vfs::cci_cache_keep(l.chosen().empty() ? std::string() : l.converted);
     // The disc in the drive and its set (Next disc): under HLE the XISO
-    // or the title's folder (D:), else the drive's image.
-    disc_path = boot_mode != systems::xbox::BootMode::Hle ? cfg.dvd_path
+    // or the title's folder (D:), else the drive's image.  None when the
+    // HLE boot left the drive empty (a dashboard given a disc it cannot
+    // read, or with no disc).
+    const bool hle_empty_drive = boot_mode == systems::xbox::BootMode::Hle && !sys.hle_heap.fs.dvd_medium();
+    disc_path = hle_empty_drive ? std::string()
+                : boot_mode != systems::xbox::BootMode::Hle ? cfg.dvd_path
                 : !l.chosen().empty()        ? l.chosen()   // (not its converted image)
                 : !cfg.xiso_path.empty()     ? cfg.xiso_path
                 : !cfg.media_dir.empty()     ? cfg.media_dir

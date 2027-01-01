@@ -67,7 +67,8 @@ public:
     // Pads the last block with zeros, writes the index and the header and
     // renames the file to its name (the parts to theirs, when it was split),
     // removing an earlier image there in the other form or with more parts.
-    // False with `err` on an error.
+    // False with `err` on an error, also when such a file cannot be removed
+    // (then this image is removed too).
     bool finish(std::string& err);
     // After finish: the parts written (1: one file, under its name).
     int parts() const { return parts_; }

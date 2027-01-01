@@ -277,7 +277,17 @@ public:
         return it != sectors.end() ? it->second : std::vector<uint8_t>(2048, 0);
     }
     uint64_t size() const override { return size_; }
+    // Reads: `restarted` once one starts before the end of an earlier one;
+    // `stop` is cancelled after `stop_after` bytes read.
+    mutable bool restarted = false;
+    mutable uint64_t read_bytes = 0, read_end = 0;
+    vfs::CciProgress* stop = nullptr;
+    uint64_t stop_after = 0;
     size_t read(uint64_t off, void* buf, size_t len) const override {
+        if (off < read_end) restarted = true;
+        read_end = std::max<uint64_t>(read_end, off + len);
+        read_bytes += len;
+        if (stop && read_bytes > stop_after) stop->cancel = true;
         if (off >= size_) return 0;
         len = size_t(std::min<uint64_t>(len, size_ - off));
         uint8_t* out = static_cast<uint8_t*>(buf);
@@ -1093,6 +1103,24 @@ int main() {
                   fs::exists(sp) && !fs::exists(part(1)) && !fs::exists(part(2)) &&
                   systems::xbox::media::open_disc(str(sp), d, err) && same_all(d.image, padded),
                   "CciWriter: one file over earlier parts: the parts removed, the file reads back");
+#ifdef _WIN32
+            // A stale part that cannot be removed (open elsewhere, without
+            // delete sharing): finish fails, and the new image goes too.
+            d = {};
+            std::ofstream(part(1), std::ios::binary) << "stale";
+            if (std::FILE* held = std::fopen(str(part(1)).c_str(), "rb")) {
+                vfs::CciWriter w4;
+                std::string e4;
+                const bool opened = w4.open(str(sp), err, 3) && w4.write(mixed.data(), mixed.size());
+                const bool done = opened && w4.finish(e4);
+                std::fclose(held);
+                check(opened && !done && e4.find("cannot remove") != std::string::npos && !fs::exists(sp) && fs::exists(part(1)),
+                      "CciWriter: a stale part that cannot be removed: finish fails, the new image removed");
+                fs::remove(part(1));
+            } else {
+                check(false, "CciWriter: a stale part held open");
+            }
+#endif
             vfs::CciWriter w1;
             check(w1.open(str(cdir / "One.cci"), err, 2, nullptr, vfs::ImageFormat::Cci, 0, 64u << 20) &&
                   w1.write(mixed.data(), mixed.size()) && w1.finish(err) && w1.parts() == 1 && fs::exists(cdir / "One.cci") &&
@@ -1185,8 +1213,8 @@ int main() {
                 nsame = d.image->read_exact(sct * 2048, got.data(), 2048) && got == nest.volume_sector(sct);
             }
             check(nsame, "nested and overlapping extents: trimmed, every sector of their union kept");
-            // A damaged table size (past the volume's end): not buffered to
-            // the end; the volume is written whole.
+            // A damaged table size past the volume's end: the volume is
+            // written whole.
             DumpImage huge(base, vsectors);
             dump_volume(huge, 40, 100);
             descriptor(huge, 40, 0xFFFFF000u);
@@ -1195,6 +1223,24 @@ int main() {
             check(media::write_xdvdfs_volume(huge, base, vsectors * 2048, str(hc), nullptr, err, 2, vfs::ImageFormat::Cci, &trimmed) &&
                   !trimmed && media::open_disc(str(hc), d, err) && same_all(d.image, all),
                   "a table size past the volume's end: the volume written whole, as it is");
+            // A damaged table size within a full-size volume (0xFFFFF000
+            // bytes from sector 40 of 2.2M): the walk stops at the volume
+            // descriptor, not after buffering it, and the volume is written
+            // whole from its start.  (Cancelled after 64 MiB read: the
+            // whole write is 4.5 GB.)
+            {
+                constexpr uint64_t big = 2200000;
+                DumpImage large(base, big);
+                dump_volume(large, 40, 100);
+                descriptor(large, 40, 0xFFFFF000u);
+                vfs::CciProgress prog;
+                large.stop = &prog;
+                large.stop_after = 64u << 20;
+                const fs::path lc = cdir / "Dump large table.cci";
+                const bool wrote = media::write_xdvdfs_volume(large, base, big * 2048, str(lc), &prog, err, 2, vfs::ImageFormat::Cci, &trimmed);
+                check(!wrote && err == "cancelled" && large.restarted && !fs::exists(lc),
+                      "a table size of 4 GiB in a full-size volume: not buffered, the volume written whole from its start");
+            }
         }
     }
 

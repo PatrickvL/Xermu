@@ -254,6 +254,12 @@ class VolumeWalk {
 public:
     static constexpr uint64_t SECTOR = 2048;
 
+    // A directory table's largest size.  Its entries link by u16 offsets in
+    // dwords, so the last one starts below 256 KiB and ends within 272
+    // bytes after; 4 MiB is a generous bound.  A larger size is damage:
+    // the table would be buffered up to it (up to 4 GiB) before parsing.
+    static constexpr uint64_t MAX_TABLE = 4u << 20;
+
     // A volume of `sectors` sectors: an extent past them is damage.
     explicit VolumeWalk(uint64_t sectors) : sectors_(sectors) {}
 
@@ -311,7 +317,7 @@ private:
     void add(uint64_t at, uint64_t bytes, bool table) {
         if (bytes == 0) return;
         const uint64_t n = (bytes + SECTOR - 1) / SECTOR;
-        if (at < passed_ || at > sectors_ || n > sectors_ - at) { ok_ = false; return; }
+        if (at < passed_ || at > sectors_ || n > sectors_ - at || (table && bytes > MAX_TABLE)) { ok_ = false; return; }
         uint64_t lo = at, hi = at + n;
         auto it = used_.upper_bound(lo);
         if (it != used_.begin() && std::prev(it)->second >= lo) {
