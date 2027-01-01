@@ -1053,6 +1053,17 @@ void Nv2aVkRenderer::save_guest_state(Nv2aPgrs& p) {
     // The drawn-row flags: each batch's surface load starts them anew
     // (surface.comp.glsl), the surfaces' host copies are dropped at a load.
     std::fill_n(p.state.begin() + GpuBufferLayout::ROWS_DRAWN_OFFSET / 4, GpuBufferLayout::ROWS_DRAWN_SIZE / 4, 0u);
+    // The dirty list past its count (all of it when it overflowed: the
+    // count alone says so): earlier batches' entries, never read.
+    {
+        const uint32_t c = GpuBufferLayout::CTL_OFFSET / 4, list = c + uint32_t(offsetof(PfifoControlBlock, dirty) / 4);
+        const uint32_t used = std::min(p.state[c + offsetof(PfifoControlBlock, dirty_count) / 4], PfifoControlBlock::MAX_DIRTY + 1);
+        const uint32_t keep = used > PfifoControlBlock::MAX_DIRTY ? 0 : used;
+        std::fill_n(p.state.begin() + list + 2 * keep, 2 * (PfifoControlBlock::MAX_DIRTY - keep), 0u);
+        // The parser's loop budget: the host's (its GPU time per dispatch),
+        // set before every parse.
+        p.state[c + offsetof(PfifoControlBlock, loop_budget) / 4] = 0;
+    }
     cpu_parser.save_eval(p.eval);
     p.zq_seq = cpu_parser.zq.seq;
     p.zq_mark = cpu_parser.zq.mark;
