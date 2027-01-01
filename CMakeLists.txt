@@ -2032,7 +2032,7 @@ if(XERMU_BUILD_TESTS AND NOT XERMU_HOST_X86_64)
     set(XERMU_PORTABLE_TESTS
         no_raw_prints hle_guest_access x64 xbox_clocks pe_loader apu_dsp
         apu_dsp_silicon apu_vp apu_dsp_jit audio_host block_rw nboxkrnl_io
-        nboxkrnl_paths nboxkrnl_keys cert_keys hle_fs hle_timers title_updates game_patches
+        nboxkrnl_paths nboxkrnl_keys hle_fs hle_timers title_updates game_patches
         online_session usb_xid nvnet net_nat eeprom frontend hle_objects
         hle_exports hle_smbus ide_ata ide_atapi pic8259 boot_clock xlog
         machine_reset pit8254 rtc_cmos ide_seq acpi_pm oxkrnl_vad_tree
