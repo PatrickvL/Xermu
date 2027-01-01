@@ -454,15 +454,16 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
     uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
     if (npot) {
         // (The device's filter reads such a size's coordinates inexactly:
-        // the integer filter's S from four texels.)
-        uvec4 sum = uvec4(0u);
-        [[dont_unroll]] for (uint c = 0u; c < 4u; c++) {
-            ivec2 o = ivec2(c & 1u, c >> 1), i = i0 + o;
-            ivec2 a = ivec2(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y));
-            uvec4 b = uvec4(round(host_texel(t, a, face, int(level)) * 255.0));
-            sum += (o.x != 0 ? w.x : 256u - w.x) * (o.y != 0 ? w.y : 256u - w.y) * b;
-        }
-        return vec4(sum);
+        // the integer filter's S from four texels, each axis addressed once
+        // for both of its texels.)
+        ivec2 a0 = ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y));
+        ivec2 a1 = ivec2(address(i0.x + 1, is.x, modes.x), address(i0.y + 1, is.y, modes.y));
+        uvec2 v = 256u - w;
+        uvec4 b00 = uvec4(round(host_texel(t, a0, face, int(level)) * 255.0));
+        uvec4 b10 = uvec4(round(host_texel(t, ivec2(a1.x, a0.y), face, int(level)) * 255.0));
+        uvec4 b01 = uvec4(round(host_texel(t, ivec2(a0.x, a1.y), face, int(level)) * 255.0));
+        uvec4 b11 = uvec4(round(host_texel(t, a1, face, int(level)) * 255.0));
+        return vec4(v.x * v.y * b00 + w.x * v.y * b10 + v.x * w.y * b01 + w.x * w.y * b11);
     }
     // One period: wrap [0, size), mirror [0, 2 size), clamp [-1, size - 1].
     ivec2 per = mix(is, 2 * is, equal(modes.xy, uvec2(2u)));
