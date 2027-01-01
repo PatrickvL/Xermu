@@ -146,7 +146,12 @@ void cases() {
     expect("host cube map", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2) | L | H);
     expect("host cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2), 0, true),
            word(0, 1, 2) | L);
-    expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3) | L);
+    // Border (mode 4) on a 2D read: bit 9 and bit 31 (the shader's border
+    // taps); not for a cube map.
+    expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3) | L | H | 0x80000000u);
+    expect("host border U and V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x404u), word(2, 1, 3) | L | H | 0x80000000u);
+    expect("host cube map border", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true, 0x104u),
+           word(3, 1, 2) | L);
     expect("host OGL clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x501u), word(2, 1, 3) | L);
     expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3) | L);
     expect("host colour key", key(1, a8, EN | 1u, filt_word(6, 2), 0, true), word(2, 1, 3) | L | 0x400u);

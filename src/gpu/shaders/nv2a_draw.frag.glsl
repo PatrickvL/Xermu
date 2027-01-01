@@ -427,6 +427,12 @@ vec4 host_texel(uint t, ivec2 a, uint face, int level) {
     if (t == 2u) return texelFetch(tc_stage2, c, level);
     return texelFetch(tc_stage3, c, level);
 }
+// Its bytes, or a border texel's (a < 0: address() in border mode) the
+// border colour's (sample_level()'s integer filter: g_tex.border_bytes).
+uvec4 host_texel_bytes(uint t, ivec2 a, uint face, int level) {
+    if (any(lessThan(a, ivec2(0)))) return g_tex.border_bytes;
+    return uvec4(round(host_texel(t, a, face, level) * 255.0));
+}
 vec4 host_filter(uint t, vec2 uv, uint face, float level) {
     vec3 c = vec3(uv, float(face));
     if (t == 0u) return textureLod(tc_stage0, c, level);
@@ -444,7 +450,16 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
     // (A linear texture's size need not be a power of two: address().  Only
     // a stage keyed as one, class bit 16, compiles that.)
     bool npot = (TK_WORD[t] & TK_NPOT) != 0u && any(notEqual(is & (is - 1), ivec2(0)));
+    // (Border, mode 4, class bit 31: a texel outside the level is the border
+    // colour, as sample_level()'s (address() -1): the point sample its float
+    // (unpack_color(), not nv_rgba8() of the bytes: the two differ by an ulp
+    // for some bytes), the integer filter its bytes.  A footprint inside the
+    // level reads what clamp to edge reads.)
+    bool border = (TK_WORD[t] & TK_BORDER) != 0u;
+    bvec2 bax = equal(modes.xy, uvec2(4u));
     if (!linear) {
+        if (border && any(bvec2(bax.x && uint(i0.x) >= uint(is.x), bax.y && uint(i0.y) >= uint(is.y))))
+            return g_tex.border_color;
         ivec2 a = npot ? ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y))
                        : ivec2(address_pow2(i0.x, is.x, modes.x), address_pow2(i0.y, is.y, modes.y));
         vec4 tx = host_texel(t, a, face, int(level));
@@ -452,17 +467,19 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
         return nv_rgba8(b.x, b.y, b.z, b.w);
     }
     uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
-    if (npot) {
-        // (The device's filter reads such a size's coordinates inexactly:
-        // the integer filter's S from four texels, each axis addressed once
-        // for both of its texels.)
+    bool edge = border && any(bvec2(bax.x && uint(i0.x) >= uint(is.x - 1), bax.y && uint(i0.y) >= uint(is.y - 1)));
+    if (npot || edge) {
+        // (A non-power-of-two size: the device's filter reads its
+        // coordinates inexactly; a footprint reaching a border texel.  The
+        // integer filter's S from four texels, each axis addressed once for
+        // both of its texels, a border texel as the border colour's bytes.)
         ivec2 a0 = ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y));
         ivec2 a1 = ivec2(address(i0.x + 1, is.x, modes.x), address(i0.y + 1, is.y, modes.y));
         uvec2 v = 256u - w;
-        uvec4 b00 = uvec4(round(host_texel(t, a0, face, int(level)) * 255.0));
-        uvec4 b10 = uvec4(round(host_texel(t, ivec2(a1.x, a0.y), face, int(level)) * 255.0));
-        uvec4 b01 = uvec4(round(host_texel(t, ivec2(a0.x, a1.y), face, int(level)) * 255.0));
-        uvec4 b11 = uvec4(round(host_texel(t, a1, face, int(level)) * 255.0));
+        uvec4 b00 = host_texel_bytes(t, a0, face, int(level));
+        uvec4 b10 = host_texel_bytes(t, ivec2(a1.x, a0.y), face, int(level));
+        uvec4 b01 = host_texel_bytes(t, ivec2(a0.x, a1.y), face, int(level));
+        uvec4 b11 = host_texel_bytes(t, a1, face, int(level));
         return vec4(v.x * v.y * b00 + w.x * v.y * b10 + v.x * w.y * b01 + w.x * w.y * b11);
     }
     // One period: wrap [0, size), mirror [0, 2 size), clamp [-1, size - 1].

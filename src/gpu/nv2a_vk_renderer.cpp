@@ -1457,9 +1457,11 @@ VkDescriptorSet Nv2aVkRenderer::stage_set_for(uint32_t draw) {
     uint64_t key = 0;
     for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
         const uint32_t am = ext[nv2a_rec::EXT_TEX_ADDRESS + t], u = am & 15u, v = (am >> 8) & 15u;
-        const bool ok = u >= 1 && u <= 3 && v >= 1 && v <= 3;
+        // (Border, mode 4: its host image through the clamp-to-edge sampler, for
+        // the footprints inside the level; nv_tex_host_ok(), nv2a_draw.frag.glsl.)
+        const bool ok = u >= 1 && u <= 4 && v >= 1 && v <= 4;
         slot[t] = ok ? texcache.host_slot(draw, t) : Nv2aTexCache::NONE;
-        smp[t] = slot[t] != Nv2aTexCache::NONE ? (u - 1) * 3 + (v - 1) : 0u;
+        smp[t] = slot[t] != Nv2aTexCache::NONE ? (std::min(u, 3u) - 1) * 3 + (std::min(v, 3u) - 1) : 0u;
         key |= uint64_t(((slot[t] & 0xFFFu) << 4) | smp[t]) << (16 * t);   // (NONE: FFF; slots are < 1024)
     }
     if (key == stage_last_key) return stage_last_set;

@@ -50,6 +50,8 @@
 //   [30]   a 3D texture (filter class 0) whose MAG and MIN filters are
 //          point or linear, no convolution: a host image stage may sample
 //          it (nv_tex_host_ok(), its 3D image).
+//   [31]   a host image stage (bit 9) with U or V in border mode (4):
+//          its taps outside the level read the border colour.
 // A stage of format class 0 counts as having bits 10, 11 and 13.
 // ---------------------------------------------------------------------------
 
@@ -87,6 +89,7 @@ CONST uint TK_GIN_SHIFT    = 23u;
 CONST uint TK_GMAP_SHIFT   = 25u;
 CONST uint TK_DEP2D        = 0x20000000u;
 CONST uint TK_VOL          = 0x40000000u;
+CONST uint TK_BORDER       = 0x80000000u;
 
 // Whether a stage in SET_SHADER_STAGE_PROGRAM mode `mode` with CONTROL0 `c0`
 // samples its texture (texture_stages()): an enabled texture in mode 1-3,
@@ -193,14 +196,20 @@ bool nv_tex_lean_ok(uint w) {
 // (s, t) (bit 29), a colour format, unsigned, no colour key,
 // point or up to 4 texels per level (anisotropy: that per tap) (no convolution), or a
 // 3D texture's point or linear filter (bit 30: projective mode, not anisotropic), and U and V wrap,
-// mirror or clamp to edge (the device's samplers; border and the OpenGL
-// clamp stay generic), for a 3D texture P as well.
+// mirror or clamp to edge (the device's samplers), for a 3D texture P as well,
+// or, for a 2D read (projective or bit 29, not a cube map or 3D texture),
+// border (mode 4: the shader reads the border colour for the taps outside
+// the level, nv_tex_host_border(); the OpenGL clamp stays generic).
 bool nv_tex_host_ok(uint w, uint am) {
     uint f = (w >> TK_FMT_SHIFT) & 15u, k = (w >> TK_FILT_SHIFT) & 3u;
     uint u = am & 15u, v = (am >> 8) & 15u, p = (am >> 16) & 15u;
     bool vol = (w & TK_VOL) != 0u;
+    uint top = vol || (w & 7u) == TK_MODE_CUBE ? 3u : 4u;
     return ((w & 7u) == TK_MODE_PROJ || (w & 7u) == TK_MODE_CUBE || (w & TK_DEP2D) != 0u) &&
            (f == TK_FMT_BYTES || f == TK_FMT_DXT || f == TK_FMT_P8 || f == TK_FMT_YUV) &&
            (vol ? (w & 7u) == TK_MODE_PROJ && (w & TK_ANISO) == 0u && p >= 1u && p <= 3u : k != TK_FILT_GENERIC) &&
-           (w & (TK_CKEY | TK_SIGNED)) == 0u && u >= 1u && u <= 3u && v >= 1u && v <= 3u;
+           (w & (TK_CKEY | TK_SIGNED)) == 0u && u >= 1u && u <= top && v >= 1u && v <= top;
 }
+// Bit 31 for a host image stage (bit 9) of SET_TEXTURE_ADDRESS `am`: U or V
+// in border mode, so its shader compiles the border taps.
+bool nv_tex_host_border(uint am) { return (am & 15u) == 4u || ((am >> 8) & 15u) == 4u; }
