@@ -28,8 +28,9 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // A direct XISO boot: the image alone (no XBE path, or one inside it,
     // "<xiso>/name.xbe", after a relaunch): its default.xbe runs with D: on
-    // the image, no dashboard needed.  An XBE path outside the image (the
-    // dashboard) hosts the disc instead.
+    // the image, no dashboard needed.  An XBE path outside the image runs
+    // instead; the image is in the drive when that XBE is the dashboard
+    // (is_host_dashboard).
     // The disc may be in an archive, also named by an XBE in it
     // ("a.7z!/Game/default.xbe": that XBE, D: on its folder; "a.7z!/x.xbe":
     // D: on the archive's root).
@@ -40,7 +41,8 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         if (xbe_path.empty()) xbe_path = std::string(xbe::HleFs::XISO_ROOT) + "/" + vfs::filename(disc_path);
         disc_path = dir;
     }
-    if (!disc_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path))) {
+    const bool dashboard_hosts_disc = !disc_path.empty() && is_host_dashboard(xbe_path);
+    if (!disc_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path) || dashboard_hosts_disc)) {
         xiso = std::make_shared<xbe::XisoImage>();
         std::string err;
         if (!xiso->open(disc_path, err)) {
@@ -52,7 +54,7 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // Load XBE file.
     std::vector<uint8_t> xbe_data;
-    if (xiso) {
+    if (xiso && !dashboard_hosts_disc) {
         xbe::XisoImage::Entry e;
         if (xiso->lookup(xbe_path.substr(std::strlen(xbe::HleFs::XISO_ROOT)), e) && !e.dir && e.size) {
             xbe_data.resize(e.size);
@@ -62,7 +64,7 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         xbe_data = read_file_to_vec(cfg.xbe_path);
     }
     if (xbe_data.empty()) {
-        say(xiso ? "[boot] Failed to read the XBE from the XISO" : "[boot] Failed to read XBE file");
+        say(xiso && !dashboard_hosts_disc ? "[boot] Failed to read the XBE from the XISO" : "[boot] Failed to read XBE file");
         return false;
     }
     // Its section digests, before anything patches it: a failure names a
@@ -73,7 +75,9 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         if (integrity.modified)
             xlog::print(xlog::Level::warning, "[xbe] %s: the image may be a bad dump, or patched\n", integrity.detail.c_str());
     }
-    if (xiso) {
+    if (xiso && dashboard_hosts_disc) {
+        say(("[boot] XISO " + cfg.xiso_path + ": in the drive, the dashboard runs").c_str());
+    } else if (xiso) {
         char msg[1024];
         snprintf(msg, sizeof msg, "[boot] XISO %s%s%s: %s from the image (XDVDFS at byte 0x%llX)", cfg.xiso_path.c_str(),
                  xiso->source() != cfg.xiso_path ? " -> " : "",
@@ -258,8 +262,10 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         sys.hle_heap.relaunch.dashboard_available =
             !cfg.dashboards.empty() || (!r.host.empty() && std::filesystem::is_regular_file(r.host, ec));
     }
-    // (A dashboard from an archive was installed on C:; the drive stays empty.)
-    if (xiso && !(dashboard && !xbe::HleFs::in_image(sys.hle_heap.xbe_path))) sys.hle_heap.fs.set_dvd_image(xiso);
+    // (A dashboard from an archive was installed on C:; the drive stays
+    // empty.  A host dashboard given a disc has it in the drive.)
+    if (xiso && (dashboard_hosts_disc || !(dashboard && !xbe::HleFs::in_image(sys.hle_heap.xbe_path))))
+        sys.hle_heap.fs.set_dvd_image(xiso);
     // The SMC's tray is the title media's drive: the HLE kernel reads its
     // disc from HleFs, not through the IDE drive (the frontend swaps discs
     // there while the tray is open).

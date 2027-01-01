@@ -6,7 +6,8 @@
 // (xiso.hpp: case-insensitive lookup, listing, reads), the HLE file system
 // serving \Device\CdRom0 from it (opens, reads, queries, enumeration,
 // refused writes) and a direct boot: boot_hle with only the image, no
-// dashboard, runs the image's default.xbe with D: on the image.  No GPU.
+// dashboard, runs the image's default.xbe with D: on the image; with a host
+// dashboard, the dashboard runs with the image in the drive.  No GPU.
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/xbox_system.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
@@ -197,6 +198,37 @@ int main() {
         cfg.hdd_dir = (dir / "hdd").string();
         systems::xbox::XboxSystem sys;
         check(systems::xbox::boot_hle(sys, cfg) && sys.hle_heap.fs.dvd_image() == nullptr, "boots, the image not served");
+    }
+    {
+        // The dashboard on the host given the image (the frontend's Open
+        // XISO): the dashboard runs from its folder (C: and Y:), the image
+        // is in the drive.
+        std::printf("boot_hle with a host dashboard and the image: the disc is in the drive\n");
+        fs::create_directories(dir / "dash");
+        const std::vector<uint8_t> xbe = tiny_xbe();
+        std::ofstream((dir / "dash" / "xboxdash.xbe"), std::ios::binary).write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+        systems::xbox::BootConfig cfg;
+        cfg.xbe_path = (dir / "dash" / "xboxdash.xbe").string();
+        cfg.xiso_path = path;
+        cfg.hdd_dir = (dir / "hdd").string();
+        systems::xbox::XboxSystem sys;
+        const bool ok = systems::xbox::boot_hle(sys, cfg);
+        check(ok && sys.hle_heap.fs.dvd_image() != nullptr, "boots, the image in the drive");
+        if (ok) {
+            auto& hfs = sys.hle_heap.fs;
+            uint32_t h = 0;
+            auto r = hfs.create("\\??\\D:\\MEDIA\\a.txt", 0, 0x80000000u, 1, 0, h);
+            check(r.status == 0 && h, "D: is the image");
+            if (h) hfs.close(h);
+            h = 0;
+            r = hfs.create("\\??\\C:\\xboxdash.xbe", 0, 0x80000000u, 1, 0, h);
+            check(r.status == 0 && h, "C: is the dashboard's folder");
+            if (h) hfs.close(h);
+            h = 0;
+            r = hfs.create("\\??\\Y:\\xboxdash.xbe", 0, 0x80000000u, 1, 0, h);
+            check(r.status == 0 && h, "Y: too");
+            if (h) hfs.close(h);
+        }
     }
     fs::remove_all(dir);
     std::printf("test_hle_xiso: %s\n", g_failures ? "FAIL" : "PASS");

@@ -419,6 +419,18 @@ inline std::string archive_xbe_folder(const std::string& path) {
     return dir;
 }
 
+// A dashboard XBE on the host (xboxdash.xbe, or its data file beside it):
+// given a disc as well (the frontend's Open XISO), the dashboard runs from
+// its folder and the disc is in the drive.
+inline bool is_host_dashboard(const std::string& xbe_path) {
+    if (xbe_path.empty() || xbe::HleFs::in_image(xbe_path) || vfs::is_archive_path(xbe_path)) return false;
+    if (xbe_path.find("xboxdash.xbe") != std::string::npos) return true;
+    const size_t sep = xbe_path.find_last_of("/\\");
+    std::error_code ec;
+    return std::filesystem::exists((sep == std::string::npos ? std::string(".") : xbe_path.substr(0, sep)) +
+                                   "/xboxdashdata.185ead00", ec);
+}
+
 inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
     std::string media_dir = !cfg.media_dir.empty() ? cfg.media_dir : xbe_dir;
     if (!cfg.xiso_path.empty()) media_dir = vfs::host_directory(cfg.xiso_path);   // (also for a disc in an archive)
@@ -443,14 +455,17 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
         // (C:\TDATA); the drive holds no disc.  From a host folder that
         // folder is the system partition; from an archive it is installed
         // there; from a disc image the image stands in for it, read-only.
+        // A host dashboard given a disc runs from its folder, the disc in
+        // the drive (boot_hle inserts it).
         const std::string archive_dir = archive_xbe_folder(cfg.xiso_path);
-        bool host_folder = cfg.xiso_path.empty() && std::filesystem::is_directory(xbe_dir, ec);
+        const bool hosts_disc = !cfg.xiso_path.empty() && is_host_dashboard(cfg.xbe_path);
+        bool host_folder = (cfg.xiso_path.empty() || hosts_disc) && std::filesystem::is_directory(xbe_dir, ec);
         if (host_folder) fs.set_partition_dir(2, xbe_dir);
         else if (std::string err; !archive_dir.empty() && media::install_dashboard(cfg.xiso_path, hdd + "/Partition2", err)) {
             host_folder = true;   // XeLoadSection reads the installed XBE
             sys.hle_heap.set_xbe_path(hdd + "/Partition2/" + vfs::filename(cfg.xiso_path));
         }
-        if (host_folder && cfg.media_dir.empty()) fs.set_dvd_none();
+        if (host_folder && !hosts_disc && cfg.media_dir.empty()) fs.set_dvd_none();
         const char* sys_part = host_folder ? "\\Device\\Harddisk0\\Partition2" : "\\Device\\CdRom0";
         xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\E:", "\\Device\\Harddisk0\\Partition1");
         xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", sys_part);
