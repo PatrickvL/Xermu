@@ -371,6 +371,32 @@ static uint32_t swap_pages(const void*, uint32_t va) {
     const uint32_t page = va & ~0xFFFu;
     return page == 0x1000 ? va + 0x1000 : page == 0x2000 ? va - 0x1000 : va;
 }
+// A synchronous unbuffered hard disk read's stand-in place on the disk
+// (drive timing) follows the guest's path, not where the host keeps the
+// hard disk's folder: the same title's reads seek alike on every host.
+static void test_hdd_extent_host_independent(const fsys::path& root) {
+    printf("=== hard disk stand-in extents ===\n");
+    constexpr uint32_t UNBUFFERED_SYNC = 0x00000008u | 0x00000020u;   // FILE_NO_INTERMEDIATE_BUFFERING, _SYNCHRONOUS_IO_NONALERT
+    auto extent = [&](const fsys::path& hdd, const char* name, int64_t off, HleFs::HddExtent& e) {
+        HleFs fs;
+        fs.configure((root / "dvd").string(), hdd.string());
+        uint32_t h = 0;
+        if (fs.create(name, 0, GENERIC_READ | GENERIC_WRITE, OVERWRITE_IF, UNBUFFERED_SYNC, h).status != SUCCESS) return false;
+        const bool ok = fs.hdd_extent(h, off, 4096, e);
+        fs.close(h);
+        return ok;
+    };
+    HleFs::HddExtent a, b, c, d;
+    const char* file = "\\Device\\Harddisk0\\Partition1\\TDATA\\Cache.Bin";
+    CHECK(extent(root / "hdd_a", file, 8192, a));
+    CHECK(extent(root / "some other folder" / "deeper" / "hdd_b", file, 8192, b));
+    CHECK(a.lba == b.lba && a.count == b.count && a.count == 8);
+    // The guest's spelling does not matter (FATX ignores case); another
+    // file or partition lies elsewhere.
+    CHECK(extent(root / "hdd_c", "\\Device\\Harddisk0\\Partition1\\tdata\\CACHE.BIN", 8192, c) && c.lba == a.lba);
+    CHECK(extent(root / "hdd_d", "\\Device\\Harddisk0\\Partition1\\TDATA\\Other.Bin", 8192, d) && d.lba != a.lba);
+}
+
 static void test_guest_mem_scattered() {
     printf("=== GuestMem across scattered pages ===\n");
     std::vector<uint8_t> ram(0x4000);
@@ -411,6 +437,7 @@ int main() {
 
     {
         test_guest_mem_scattered();
+        test_hdd_extent_host_independent(root);
         HleFs fs;
         fs.configure(dvd.string(), hdd.string());
         fs.create_link("\\??\\D:", "\\Device\\CdRom0");

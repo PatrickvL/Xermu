@@ -1489,8 +1489,11 @@ public:
     // read of the title media, or nothing to read.
     // A synchronous unbuffered read of a hard disk file (drive timing): its
     // sectors, at a stand-in position on the disk (the host folder keeps no
-    // sector layout: each file gets a fixed place from its path's hash, its
-    // data contiguous from there).
+    // sector layout: each file gets a fixed place from the hash of its guest
+    // path, the partition and the path below it in upper case, its data
+    // contiguous from there).  Not the host path: where the hard disk's
+    // folder lies, and the host's separators, would move the file and so
+    // change the seek times a title sees.
     struct HddExtent { uint32_t lba = 0, count = 0; };
     static constexpr uint32_t HDD_STAND_IN_SECTORS = 15'633'072;   // an 8 GB disk
     bool hdd_extent(uint32_t handle, int64_t offset, uint32_t length, HddExtent& e) {
@@ -1499,7 +1502,10 @@ public:
         if (!h->unbuffered || !h->synchronous) return false;
         const uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
         uint32_t hash = 2166136261u;   // FNV-1a
-        for (const char c : h->host) hash = (hash ^ (uint8_t)c) * 16777619u;
+        auto mix = [&](char c) { hash = (hash ^ (uint8_t)c) * 16777619u; };
+        for (const char c : std::to_string(devices_[h->device].partition)) mix(c);
+        for (const char c : saved_path(h->host, h->device).second)
+            mix(c == '/' ? '\\' : (char)std::toupper((unsigned char)c));
         e.lba = (uint32_t)((hash % (HDD_STAND_IN_SECTORS / 2) + pos / 512) % HDD_STAND_IN_SECTORS);
         e.count = (uint32_t)((pos % 512 + length + 511) / 512);
         return true;
