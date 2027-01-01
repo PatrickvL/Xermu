@@ -1429,22 +1429,14 @@ int main(int argc, char** argv) {
             quit = true;
         }
         if (script_shot.recorded && script_shot.buffer) {
-            bool ok;
-            {
-                systems::xbox::RendererLock g(&app.gpu_lock);
-                ok = write_screenshot(vk, script_shot);
-            }
+            const bool ok = write_screenshot(vk, script_shot);   // (the queue lock alone)
             xlog::print(xlog::Level::info, "[ui-script] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED",
                         script_shot.path.c_str(), vk.swapchain_extent.width, vk.swapchain_extent.height);
             script_shot.recorded = false;
             app.script_shot_done = ok;
         }
         if (user_shot.recorded && user_shot.buffer) {
-            bool ok;
-            {
-                systems::xbox::RendererLock g(&app.gpu_lock);   // the queue is shared with the pusher
-                ok = write_screenshot(vk, user_shot);
-            }
+            const bool ok = write_screenshot(vk, user_shot);   // (the queue lock alone)
             app.log(((ok ? "[ui] Screenshot saved: " : "[ui] Screenshot FAILED: ") + user_shot.path).c_str());
             ui.notify(ok ? "Screenshot saved: " + user_shot.path : "Screenshot failed: " + user_shot.path);
             if (ok) ui.last_screenshot = user_shot.path;
@@ -1459,11 +1451,7 @@ int main(int argc, char** argv) {
             app.state_shot_slot = 0;
         }
         if (end_shot.recorded && end_shot.buffer) {
-            bool ok;
-            {
-                systems::xbox::RendererLock g(&app.gpu_lock);
-                ok = write_screenshot(vk, end_shot);
-            }
+            const bool ok = write_screenshot(vk, end_shot);   // (the queue lock alone)
             end_shot.recorded = false;
             end_line(ok ? frontend::path_to_utf8(frontend::path_from_utf8(end_shot.path).filename()) : "no picture");
             app.log(((ok ? "[ui] The title's last picture: " : "[ui] The title's last picture FAILED: ") + end_shot.path).c_str());
