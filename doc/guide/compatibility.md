@@ -41,6 +41,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Ford Mustang Racing | a race § |
 | Ford Racing 2 | a driving-skills race |
 | Full Spectrum Warrior: Ten Hammers | a squad in the field † |
+| Furious Karting | a race ¶ |
 | Future Tactics: The Uprising | a battle, in the frontend \* |
 | Fuzion Frenzy | a minigame |
 | Gauntlet: Dark Legacy | the Tower hub |
@@ -59,13 +60,16 @@ mode (the default). In those runs the titles below reach gameplay:
 | MechAssault | the first mission † |
 | Midtown Madness 3 | driving |
 | Mojo! | gameplay |
+| MotoGP 3 | a Quick Race ¶ |
 | Namco Museum 50th Anniversary | Pac-Man |
 | Need for Speed: Underground 2 | a race † |
 | Otogi: Myth of Demons | the first stage |
 | Panzer Dragoon Orta | in-game, after the menu \*\* |
+| Prince of Persia: The Sands of Time | the Prince under control, after the prologue ¶ |
 | Pure Pinball | the Excessive Speed table |
 | Rayman Arena | a race |
 | Smashing Drive | driving |
+| Strike Force Bowling | the first ball rolled ¶ |
 | Super Bubble Pop | gameplay § |
 | Taz: Wanted | the first tutorial † |
 | The Elder Scrolls III: Morrowind Game of the Year Edition | in-game on the prison ship |
@@ -87,11 +91,17 @@ that got it there).
 ‡ Gameplay from 76 guest seconds, in a run of 2026-12-28 on main ce4c76b9.
 § With an input route written for the title, in runs of 2026-12-30 on main
 f828f7b8 (Beyond Good & Evil: 62d950f9).
+¶ In runs of 2027-01-01 on main 6578e574, with an input route written for
+the title (MotoGP 3: scripted Start/A presses).
 
 Further, but not yet in-game: Galleon plays its in-engine opening and
 shows its loading screen, Conker: Live & Reloaded reaches its loading
 screen, and Fable plays its intro and an in-engine cutscene (2026-12-30,
-62d950f9).
+62d950f9). In runs of 2027-01-01 on main 6578e574, Spyro: A Hero's Tail
+plays in-engine story scenes, Far Cry Instincts reaches the opening
+in-engine scene of a Story Mode level, and Steel Battalion: Line
+of Contact shows its title screen, then asks for the Steel Battalion
+controller, which Xermu does not emulate yet.
 
 Results differ between hosts. On a Windows 11 laptop (Core i7-1370P, Iris
 Xe), in HLE runs of 2026-12-30 on main ef406dea, 18 of the titles above
