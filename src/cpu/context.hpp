@@ -480,3 +480,17 @@ static_assert(CTX_ASM_GUEST_MXCSR  == CTX_ASM_GUEST_FPU + 24);
 static_assert(CTX_ASM_HOST_MXCSR   == CTX_ASM_HOST_FPU + 24);
 static_assert(CTX_ASM_GUEST_XMM0   == CTX_ASM_GUEST_FPU + 160);
 static_assert(CTX_ASM_GUEST_XMM7   == CTX_ASM_GUEST_FPU + 160 + 7 * 16);
+
+// Save states: an FXSAVE image (guest_fpu, an HLE thread's) without its
+// last x87 instruction pointer and selector (bytes 8-15).  The host's FXSAVE
+// stores the host code address of the x87 instruction that ran last (the
+// JIT runs guest x87 code natively), so it differs between runs and
+// processes; a state holds zero there.
+template<class Ar> void state_fxsave_image(Ar& ar, uint8_t (&img)[512]) {
+    constexpr size_t FIP = 8, FIP_END = 16;
+    alignas(16) uint8_t copy[512];
+    for (size_t i = 0; i < sizeof copy; ++i) copy[i] = (i >= FIP && i < FIP_END) ? 0 : img[i];
+    ar(copy);
+    if (ar.stores())
+        for (size_t i = 0; i < sizeof copy; ++i) img[i] = copy[i];
+}

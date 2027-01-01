@@ -30,11 +30,13 @@ struct Nv2aPgrs {
     uint32_t zq_seq = 0, zq_mark = 0;
     // The lag model's (zero without it): its run sequence number (the commit
     // events' argument), the GPU time model's clock at the last run's end,
-    // the occlusion count since the last report clear.
-    uint64_t lag_seq = 0, gpu_end = 0, zpass_acc = 0;
+    // the occlusion count since the last report clear, and the last run's
+    // due time (the next run's is not earlier; after a barrier's early
+    // commits it can be in the future).
+    uint64_t lag_seq = 0, gpu_end = 0, zpass_acc = 0, lag_last_due = 0;
 };
 template<class Ar> void state(Ar& ar, Nv2aPgrs& p) {
-    ar(p.state, p.eval, p.zq_seq, p.zq_mark, p.lag_seq, p.gpu_end, p.zpass_acc);
+    ar(p.state, p.eval, p.zq_seq, p.zq_mark, p.lag_seq, p.gpu_end, p.zpass_acc, p.lag_last_due);
 }
 
 // The machine's link to its renderer for the PGRS section (set where the

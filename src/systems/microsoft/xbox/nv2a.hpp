@@ -1621,9 +1621,11 @@ struct Nv2aState {
 // the PGRS section), as the guest sees it between two runs: the register
 // files, instance memory, CRTC and DAC, vblank and PTIMER (the monotonic
 // step, the alarm check), the DMA pusher's position and run, the pull side
-// and the lag model's registers.  Not saved: host links and callbacks, caches
-// recomputed from the fields (ptimer_cc, the stall and idle-sync keys: reset
-// by nv2a_after_load), statistics and diagnostics.
+// and the lag model's registers, and the stalled fetcher's and the idle
+// poll's keys (what they hold was computed from guest RAM that may have
+// changed since: recomputing it after a load could answer otherwise).  Not
+// saved: host links and callbacks, the PTIMER clock cache (reset by
+// nv2a_after_load), statistics and diagnostics.
 template<class Ar> void state(Ar& ar, Nv2aState::FifoRun& r) { ar(r.get, r.method, r.subchan, r.left, r.increasing); }
 template<class Ar> void state(Ar& ar, Nv2aState& n) {
     ar(n.pmc_regs, n.pbus_regs, n.pfifo_regs, n.pvideo_regs, n.ptimer_regs, n.pfb_regs, n.pgraph_regs, n.pcrtc_regs,
@@ -1636,13 +1638,10 @@ template<class Ar> void state(Ar& ar, Nv2aState& n) {
        n.pgraph_held, n.dma_state_written, n.ctx_switch1_written, n.kelvin_disabled, n.cache1_methods, n.fifo_run,
        n.lag_busy, n.lag_get, n.lag_next_due, n.notifier_ctx, n.subchan_class, n.semaphore_ctx, n.report_ctx,
        n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped);
+    ar(n.idle_sync_put, n.idle_sync_get, n.stall_key_get, n.stall_key_put, n.stall_get, n.stall_dma_state);
 }
-// After a load: the caches recomputed from the loaded fields.
-inline void nv2a_after_load(Nv2aState& n) {
-    n.ptimer_cc = {};
-    n.idle_sync_put = n.idle_sync_get = 0xFFFFFFFFu;
-    n.stall_key_get = n.stall_key_put = ~0u;
-}
+// After a load: the PTIMER clock cache recomputed from the loaded fields.
+inline void nv2a_after_load(Nv2aState& n) { n.ptimer_cc = {}; }
 
 // ========================== MMIO Handlers ==================================
 

@@ -128,7 +128,9 @@ template<class Ar> void state_cpu(Ar& ar, Machine& m) {
     Executor& x = m.exec;
     GuestContext& c = x.ctx;
     ar(c.gp, c.eip, c.eflags, c.cr0, c.cr2, c.cr3, c.cr4, c.gdtr_base, c.gdtr_limit, c.idtr_base, c.idtr_limit,
-       c.virtual_if, c.halted, c.irq_window, c.fs_base, c.gs_base, c.pf_error_code, c.guest_fpu, c.sysenter_cs,
+       c.virtual_if, c.halted, c.irq_window, c.fs_base, c.gs_base, c.pf_error_code);
+    state_fxsave_image(ar, c.guest_fpu);
+    ar(c.sysenter_cs,
        c.sysenter_esp, c.sysenter_eip, c.mtrr_physbase, c.mtrr_physmask, c.mtrr_fix64k, c.mtrr_fix16k, c.mtrr_fix4k,
        c.mtrr_def_type, c.dr, c.tr_sel, c.ldtr_sel, c.es_sel, c.cs_sel, c.ss_sel, c.ds_sel, c.fs_sel, c.gs_sel,
        c.cache_flushes, c.nm_checks, c.perfctr, c.perfevtsel, c.guest_tf, c.guest_vflags, c.pat);
@@ -377,9 +379,9 @@ const Section SECTIONS[] = {
                 chip::dsp563xx::invalidate_decoded(m.hw.apu.ep.core);
             }),
     section(save_section::ACI,  1, "ACI (AC'97)", [](auto& ar, Machine& m) { ar(m.hw.ac97); }),
-    section(save_section::NV2A, 1, "NV2A (registers, PTIMER, vblank, pusher)", [](auto& ar, Machine& m) { ar(m.hw.nv2a); },
+    section(save_section::NV2A, 2, "NV2A (registers, PTIMER, vblank, pusher)", [](auto& ar, Machine& m) { ar(m.hw.nv2a); },
             [](Machine& m) { nv2a_after_load(m.hw.nv2a); }),
-    section(save_section::PGRS, 1, "NV2A PGRAPH and pusher state (renderer)",
+    section(save_section::PGRS, 2, "NV2A PGRAPH and pusher state (renderer)",
             [](auto& ar, Machine& m) { state_pgrs(ar, m); }, pgrs_post_load),
 };
 

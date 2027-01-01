@@ -1050,6 +1050,9 @@ void Nv2aVkRenderer::save_guest_state(Nv2aPgrs& p) {
     if (state_ptr) std::memcpy(p.state.data(), state_ptr, size_t(n) * 4);
     for (const Nv2aCpuPusher::Range& r : STATE_LOCAL_AREAS)
         std::fill_n(p.state.begin() + r.first, std::min<uint32_t>(r.count, n - r.first), 0u);
+    // The drawn-row flags: each batch's surface load starts them anew
+    // (surface.comp.glsl), the surfaces' host copies are dropped at a load.
+    std::fill_n(p.state.begin() + GpuBufferLayout::ROWS_DRAWN_OFFSET / 4, GpuBufferLayout::ROWS_DRAWN_SIZE / 4, 0u);
     cpu_parser.save_eval(p.eval);
     p.zq_seq = cpu_parser.zq.seq;
     p.zq_mark = cpu_parser.zq.mark;

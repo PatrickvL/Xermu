@@ -417,8 +417,8 @@ struct XboxSystem {
 // sections of their own; xbe_info, eeprom, patch_video_modes and
 // callback_overrun_logged (a warning's) are the boot's.
 template<class Ar> void state(Ar& ar, ThreadSlot& t) {
-    ar(t.gp, t.eip, t.eflags, t.fs_base, t.handle, t.stack, t.alive, t.last_run, t.blocked_gen, t.alertable, t.quantum,
-       t.fpu);
+    ar(t.gp, t.eip, t.eflags, t.fs_base, t.handle, t.stack, t.alive, t.last_run, t.blocked_gen, t.alertable, t.quantum);
+    state_fxsave_image(ar, t.fpu);
 }
 template<class Ar> void state(Ar& ar, XboxSystem& s) {
     std::vector<ThreadSlot> threads;

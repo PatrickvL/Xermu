@@ -2073,6 +2073,7 @@ struct PusherSync {
             ps->renderer->save_guest_state(p);
             if (Nv2aLagModel* m = ps->lag.get()) {
                 p.lag_seq = m->seq;
+                p.lag_last_due = m->last_due;
                 p.gpu_end = m->gpu_end;
                 std::lock_guard<std::mutex> g(m->lazy_m);
                 p.zpass_acc = m->zpass_acc;
@@ -2084,7 +2085,7 @@ struct PusherSync {
             if (Nv2aLagModel* m = ps->lag.get()) {
                 m->valid = false;   // (reloaded from the registers and the control block)
                 m->seq = p.lag_seq;
-                m->last_due = 0;
+                m->last_due = p.lag_last_due;
                 m->gpu_end = p.gpu_end;
                 std::lock_guard<std::mutex> g(m->lazy_m);
                 m->zpass_acc = p.zpass_acc;
