@@ -92,15 +92,20 @@ FetchContent_Declare(zstd
     GIT_REPOSITORY https://github.com/facebook/zstd.git
     GIT_TAG        v1.5.7
     GIT_SHALLOW    TRUE
-    SOURCE_SUBDIR  lib/none   # (no CMakeLists: fetch only, the library is defined below)
+    SOURCE_SUBDIR  lib/none   # (no CMakeLists.txt there: fetched only, the library is defined below)
     ${_xermu_exclude}
 )
-xermu_fetch_excluded(zstd)
+# Not xermu_fetch_excluded: before CMake 3.28 it adds the source root as a
+# subdirectory, and zstd's root has no CMakeLists.txt.  MakeAvailable adds
+# SOURCE_SUBDIR only where a CMakeLists.txt exists, so this only fetches.
+FetchContent_MakeAvailable(zstd)
 enable_language(C)   # (the project is C++; zstd is C)
 file(GLOB _xermu_zstd_sources ${zstd_SOURCE_DIR}/lib/common/*.c ${zstd_SOURCE_DIR}/lib/compress/*.c
      ${zstd_SOURCE_DIR}/lib/decompress/*.c)
 add_library(zstd STATIC EXCLUDE_FROM_ALL ${_xermu_zstd_sources})
 target_include_directories(zstd PUBLIC ${zstd_SOURCE_DIR}/lib)
+# No assembly, no threads (ZSTD_MULTITHREAD unset); like the other _deps,
+# compiled without Xermu's warnings (xermu_warnings is not applied).
 target_compile_definitions(zstd PRIVATE ZSTD_DISABLE_ASM)
 set_target_properties(zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
 

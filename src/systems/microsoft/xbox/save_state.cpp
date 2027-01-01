@@ -430,13 +430,15 @@ void machine_blockers(const Executor& exec, const XboxHardware& hw, std::vector<
 }
 
 // A queued event a save cannot describe: no registered kind, another
-// machine's, or still being worked on.
-bool event_refusal(XboxHardware& hw, std::string& err) {
+// machine's, or still being worked on.  `before_drain`: leaves out the
+// events the drain commits (due by now).
+bool event_refusal(XboxHardware& hw, bool before_drain, std::string& err) {
     std::vector<DeviceEventQueue::Record> recs;
     uint64_t seq = 0;
     DeviceTime now = 0;
     hw.events.save(recs, seq, now);
     for (const DeviceEventQueue::Record& e : recs) {
+        if (before_drain && e.due <= hw.device_time) continue;
         const SaveEventKind* k = kind_by_fn(e.fn);
         if (!k) {
             char addr[32];
@@ -462,12 +464,36 @@ std::string join(const std::vector<std::string>& v) {
     return s;
 }
 
-// The drain before a save (save-states.md, "Save: drain first"): host work
-// outside the machine first, then the device threads end (their jobs
-// finish and publish), and every event now due commits.
+// The device threads, stopped for a save or load (their jobs finish and
+// publish; nothing then reads or writes device state behind the checks),
+// and started again as they were unless the save or load went through
+// (keep()): a refused save or load leaves the machine running as before.
+class ThreadsStopped {
+public:
+    explicit ThreadsStopped(XboxHardware& hw)
+        : hw_(hw), apu_threaded_(hw.apu.worker.threaded()), device_threads_(hw.device_threads) {
+        hw.stop_device_threads();
+    }
+    ~ThreadsStopped() {
+        if (keep_) return;
+        if (apu_threaded_) chip::apu_start_thread(hw_.apu, &hw_.events, true);
+        hw_.device_threads = device_threads_;
+    }
+    ThreadsStopped(const ThreadsStopped&) = delete;
+    ThreadsStopped& operator=(const ThreadsStopped&) = delete;
+    void keep() { keep_ = true; }
+
+private:
+    XboxHardware& hw_;
+    bool apu_threaded_, device_threads_;
+    bool keep_ = false;
+};
+
+// The drain before a save (save-states.md, "Save: drain first"), with the
+// device threads already stopped: host work outside the machine first,
+// then every event now due commits.
 void drain(XboxHardware& hw, const SaveStateOptions& so) {
     for (const SaveDrainHook& h : so.drain) if (h.fn) h.fn(h.user);
-    hw.stop_device_threads();
     hw.commit_device_events();
 }
 
@@ -599,18 +625,25 @@ bool save_state_register_event_kind(const SaveEventKind& kind) {
 
 bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, const SaveStateIdentity& id,
                      const SaveStateOptions& so, std::vector<uint8_t>& out, std::string& err) {
+    // The device threads stop first: the checks read device state.  A
+    // refusal below starts them again (threads' destructor).
+    ThreadsStopped threads(hw);
+    // Every check that does not need the drain, before the drain changes
+    // anything.
     {
         std::vector<std::string> why;
         machine_blockers(exec, hw, why);
         if (!why.empty()) { err = "save refused: " + join(why); return false; }
     }
+    if (event_refusal(hw, /*before_drain=*/true, err)) { err = "save refused: " + err; return false; }
     drain(hw, so);
+    // Again after the drain (it may commit device work).
     {
         std::vector<std::string> why;
-        machine_blockers(exec, hw, why);   // (the drain may commit device work)
+        machine_blockers(exec, hw, why);
         if (!why.empty()) { err = "save refused: " + join(why); return false; }
     }
-    if (event_refusal(hw, err)) { err = "save refused: " + err; return false; }
+    if (event_refusal(hw, /*before_drain=*/false, err)) { err = "save refused: " + err; return false; }
 
     Machine m{exec, hw};
     std::vector<uint8_t> body;
@@ -643,6 +676,7 @@ bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     f(digest, uint32_t(so.thumbnail_png.size()));
     f.bytes(so.thumbnail_png.data(), so.thumbnail_png.size());
     out.swap(file);
+    threads.keep();   // saved: the device threads stay off (save_state.hpp)
     return true;
 }
 
@@ -658,6 +692,9 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     const uint8_t* zbody = nullptr;
     uint64_t zlen = 0, raw_len = 0;
     if (!open_file(data, size, h, zbody, zlen, raw_len, err)) { err = "load refused: " + err; return false; }
+    // The device threads stop before the checks read device state; a
+    // refusal below starts them again (threads' destructor).
+    ThreadsStopped threads(hw);
     {
         std::vector<std::string> why;
         machine_blockers(exec, hw, why);
@@ -725,9 +762,9 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     };
     if (!pass(true)) { err = "load refused: " + err; return false; }
 
-    // Apply.  The device threads are off (save_state.hpp); RAM is about to
+    // Apply.  The device threads stay off (save_state.hpp); RAM is about to
     // change under the JIT: drop the code-page protection first.
-    hw.stop_device_threads();
+    threads.keep();
     exec.flush_translations();
     exec.prepare_host_write(0, exec.ram_size);
     if (!pass(false)) { err = "load failed after the check passed (a bug; the machine is not usable): " + err; return false; }

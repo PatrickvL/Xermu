@@ -452,7 +452,7 @@ void refusal_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
 }
 
 // Saves refused on machines step 1 cannot save.
-void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) {
+void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts, const std::vector<uint8_t>& s_any) {
     std::printf("devices not serialised yet\n");
     std::vector<uint8_t> out;
     std::string err;
@@ -461,6 +461,20 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
         m.run_to(200'000);
         xb::nv2a_write(xb::NV2A_BASE + 0x600140, 1, 4, &m.hw->nv2a);   // PCRTC_INTR_EN
         CHECK(!m.save(out, err) && err.find("NV2A") != std::string::npos, "a used NV2A refuses the save (" + err + ")");
+    }
+    {
+        // A refused save or load leaves the device threads as they were.
+        Machine m(MemoryMode::fastmem, prog, opts);
+        chip::apu_start_thread(m.hw->apu, &m.hw->events, /*threaded=*/true);
+        m.hw->device_threads = true;
+        m.run_to(200'000);
+        xb::nv2a_write(xb::NV2A_BASE + 0x600140, 1, 4, &m.hw->nv2a);   // PCRTC_INTR_EN
+        CHECK(!m.save(out, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
+              "a refused save with device threads on leaves them on (" + err + ")");
+        CHECK(!m.load(s_any, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
+              "a refused load with device threads on leaves them on (" + err + ")");
+        m.run_to(400'000);
+        check(m.hw->apu.worker.threaded() && !m.exec->ctx.halted, "the machine runs on with its threads");
     }
     {
         Machine m(MemoryMode::fastmem, prog, opts);
@@ -550,7 +564,7 @@ int main() {
     const std::vector<uint8_t> s_m = resume_test(MemoryMode::fastmem, prog, opts);
     resume_test(MemoryMode::handlers, prog, opts);
     refusal_tests(prog, opts, s_m);
-    blocker_tests(prog, opts);
+    blocker_tests(prog, opts, s_m);
     key_tests(prog, opts);
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;

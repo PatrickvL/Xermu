@@ -214,7 +214,7 @@ A load also refuses:
 - an unknown, duplicate or missing section, or a section at another version;
 - a section that is short, too long or has bad values. The whole file is checked before the machine changes.
 
-**Device threads** are stopped by the drain and by a load, and stay off (see Determinism).
+**Device threads** are stopped before a save's or load's checks (they read device state), and stay off after one that goes through (see Determinism). A refused save or load starts them again as they were, so the machine runs on as before. A save runs every check that does not need the drain before it.
 
 **Load:** after the dry pass, it stops device threads, drops translations and code-page protection, writes every section into the live machine, runs post_load hooks, then drops translations and the soft TLB again and re-syncs #NM.
 

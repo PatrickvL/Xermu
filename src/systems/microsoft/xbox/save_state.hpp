@@ -9,8 +9,9 @@
 // was when the boot was marked (save_state_mark_boot) apart from the
 // free-running counters it keeps while idle, which are saved (section IDLE).
 //
-// Device threads are off while a state is saved or loaded and stay off
-// afterwards: the APU's GP DSP scratch DMA reads live guest RAM at host time
+// Device threads are off while a state is saved or loaded, and stay off
+// after a save or load that went through (one that is refused starts them
+// again as they were): the APU's GP DSP scratch DMA reads live guest RAM at host time
 // (mcpx_apu.hpp, apu_gp_dma_load), so with the APU thread on, what a frame
 // reads depends on the host's scheduling and a resumed run could differ.
 //
@@ -82,7 +83,7 @@ SaveStateKey save_state_key(const Executor& exec, const XboxHardware& hw, const 
 std::vector<std::string> save_state_blockers(const Executor& exec, const XboxHardware& hw);
 
 // Save the machine, stopped between two runs (a trace boundary), into
-// `out`.  Drains first (hooks, device threads, due events).  False and
+// `out`.  Stops the device threads, then drains (hooks, due events).  False and
 // `err` when it refuses; `out` is then unchanged.
 bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, const SaveStateIdentity& id,
                      const SaveStateOptions& so, std::vector<uint8_t>& out, std::string& err);
