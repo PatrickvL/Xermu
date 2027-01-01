@@ -743,12 +743,18 @@ bool read_cpu_list(const char* path, cpu_set_t& set) {
 
 int pin_to_core_type() {
 #if defined(_WIN32)
+    // Looked up at run time: MinGW headers declare it only for
+    // _WIN32_WINNT >= 0x0A00, and Windows before 10 lacks it.
+    using CpuSetInfoFn = BOOL (WINAPI*)(SYSTEM_CPU_SET_INFORMATION*, ULONG, ULONG*, HANDLE, ULONG);
+    const auto cpu_set_info = reinterpret_cast<CpuSetInfoFn>(reinterpret_cast<void*>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetSystemCpuSetInformation")));
+    if (!cpu_set_info) return PIN_UNKNOWN;
     ULONG len = 0;
-    GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    cpu_set_info(nullptr, 0, &len, GetCurrentProcess(), 0);
     if (!len) return PIN_UNKNOWN;
     std::vector<uint8_t> buf(len);
     auto* const first = reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buf.data());
-    if (!GetSystemCpuSetInformation(first, len, &len, GetCurrentProcess(), 0)) return PIN_UNKNOWN;
+    if (!cpu_set_info(first, len, &len, GetCurrentProcess(), 0)) return PIN_UNKNOWN;
     PROCESSOR_NUMBER pn;
     GetCurrentProcessorNumberEx(&pn);
     // The current CPU's EfficiencyClass, then the CPUs of that class in its
