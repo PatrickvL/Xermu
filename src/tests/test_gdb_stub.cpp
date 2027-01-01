@@ -757,6 +757,118 @@ void test_relaunch_step() {
     check(stop == "T05thread:1;" && reg32(regs, 8) == CODE, "a stop at the new image's first instruction");
 }
 
+// A step (`step`) or a continue from S's HLT (a breakpoint) in thread A's
+// run that ends at an exit address before the instruction runs; A's next
+// run delivers a kernel APC first (INC EDX; RET).  The APC runs on its
+// own, and the step or continue happens when A is back at the HLT.
+void apc_after_dropped(bool step) {
+    using namespace threads;
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    GdbStub stub;
+    if (!setup_s2(e, stub)) return;
+    uint32_t a = 0, a_ebp = 0, a_edx = 0, at = 0, ebp = 0, edx = 0;
+    std::string stop;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+#ifdef _WIN32
+        const DWORD wait_ms = 5000;
+#else
+        const timeval wait_ms{5, 0};
+#endif
+        ::setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&wait_ms), sizeof wait_ms);
+        c.ask("Z0,1201,1");
+        c.ask("c");                              // A at the HLT
+        std::string r = c.ask("g");
+        a = reg32(r, 7), a_ebp = reg32(r, 5), a_edx = reg32(r, 2);
+        e.stop_at_eip = S + 1;                   // A's run ends with the step armed
+        g_apc_fs = fs_of(a);
+        if (step) {
+            c.ask("z0,1201,1");                  // (the other thread passes)
+            stop = c.ask("s");
+            r = c.ask("g");
+        } else {
+            for (int i = 0; i < 8; ++i) {        // the other thread stops there too
+                c.ask("c");
+                r = c.ask("g");
+                if (reg32(r, 7) == a) break;
+            }
+        }
+        at = reg32(r, 8), ebp = reg32(r, 5), edx = reg32(r, 2);
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    threads::run(g, stub);
+    client.join();
+    g_apc_fs = 0;
+    if (step)
+        check(stop == "T05thread:1;" && at == S + 2 && edx == a_edx + 1,
+              "the step: the APC runs, then the HLT, answered at the RET");
+    else
+        check(at == S + 1 && ebp == a_ebp + 1 && edx == a_edx + 1,
+              "the continue: the APC runs, then the HLT once; the next stop is one call later");
+}
+
+void test_apc_after_dropped() {
+    std::printf("a kernel APC before a dropped step or continue\n");
+    apc_after_dropped(true);
+    apc_after_dropped(false);
+}
+
+// A stop between slices while no instruction runs (HLE loading the launch
+// XBE) with the thread's context in its slot (HLE runs restore it): the
+// debugger sees the slot's registers, and a register written there is
+// what the thread runs with.
+void test_slice_stop_slot() {
+    std::printf("a stop between slices: the thread's saved context\n");
+    Guest g;
+    if (!g.ok) { check(false, "executor up"); return; }
+    Executor& e = *g.exec;
+    const uint8_t loop[] = {0x43, 0x40, 0xEB, 0xFC};   // 1000 inc ebx; 1001 inc eax; 1002 jmp 1000
+    e.load_guest(CODE, loop, sizeof loop);
+    static uint32_t slot[8];
+    static uint32_t slot_eip;
+    std::memcpy(slot, e.ctx.gp, sizeof slot);
+    slot[0] = 0x11;
+    slot_eip = CODE;
+    e.ctx.gp[0] = 0xDEAD;                                // the Executor holds something else
+    GdbStub stub;
+    if (!stub.listen(0)) { check(false, "listen"); return; }
+    stub.attach(e);
+    stub.slice_user = &e;
+    stub.on_slice_stop = [](void* u, bool leave) {
+        Executor& ex = *static_cast<Executor*>(u);
+        if (leave) { std::memcpy(slot, ex.ctx.gp, sizeof slot); slot_eip = ex.ctx.eip; }
+        else { std::memcpy(ex.ctx.gp, slot, sizeof slot); ex.ctx.eip = slot_eip; }
+    };
+    std::string shown, ran;
+    std::thread client([&] {
+        Client c;
+        if (!c.connect(stub.port())) return;
+        c.ask("?");
+        shown = c.ask("g");
+        c.ask("P0=34120000");
+        c.ask("Z0,1001,1");
+        c.ask("c");
+        ran = c.ask("g");
+        c.send_raw(gdb_rsp::frame("k"));
+    });
+    stub.wait_for_client();
+    for (int i = 0; i < 400 && !stub.killed(); ++i) {
+        stub.poll();
+        if (i < 5) continue;                             // booting: no instruction runs
+        std::memcpy(e.ctx.gp, slot, sizeof slot);        // as a run restores the thread
+        e.ctx.eip = slot_eip;
+        e.run(e.ctx.eip, 50);
+        std::memcpy(slot, e.ctx.gp, sizeof slot);
+        slot_eip = e.ctx.eip;
+    }
+    client.join();
+    check(reg32(shown, 0) == 0x11, "the stop shows the slot's EAX");
+    check(reg32(ran, 8) == CODE + 1 && reg32(ran, 0) == 0x1234, "the thread runs with the EAX written there");
+}
+
 // Attached while the machine still boots (slices that run no
 // instruction, as HLE's while the launch XBE loads): the stop is taken
 // between slices, so the run loop waits and no step budget runs out.
@@ -830,6 +942,8 @@ int main(int argc, char** argv) {
     test_step_over_other();
     test_rearm_next_run();
     test_attach_while_booting();
+    test_apc_after_dropped();
+    test_slice_stop_slot();
     test_step_across_runs();
     test_relaunch_step();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

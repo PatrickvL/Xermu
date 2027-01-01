@@ -781,17 +781,19 @@ struct Executor {
     // with interrupts held, and then calls on_debug_stop at the next trace
     // boundary; debug_break() calls it at the next boundary.  A run does
     // not end at its step limit or on an exit request while one of them is
-    // pending, and one pending when it ends otherwise (a halt, a yield) is
-    // called before it returns.  CPU thread: from a hook or on_debug_stop,
+    // pending; a stop pending when it ends otherwise (a halt, a yield) is
+    // called before it returns, and a step whose instruction has not run is
+    // dropped (debug_step_dropped).  CPU thread: from a hook or on_debug_stop,
     // or between runs.
     using DebugStopFn = void(*)(Executor& exec, void* user);
     DebugStopFn on_debug_stop = nullptr;
     void*       debug_user    = nullptr;
     void debug_step() { boundary_flags_ |= BOUNDARY_DEBUG_STEP; }
     void debug_break() { boundary_flags_ |= BOUNDARY_DEBUG_STOP; }
-    // debug_break() at the first boundary of the next run (a debugger
-    // waiting for a thread's run: HLE switches threads between runs).
-    bool debug_break_next_run = false;
+    // Set while on_debug_stop runs as a run ends with a step whose
+    // instruction has not run: the step is dropped (the next run may be
+    // another thread's), the debugger takes it up again.
+    bool debug_step_dropped = false;
     // run() returns RunExit::exit_requested when execution reaches this
     // address at a trace boundary (~0u: never).  Linked loops and the
     // indirect branch cache are off while it is set.

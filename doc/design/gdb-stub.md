@@ -18,8 +18,10 @@ instruction it runs. The guest stops inside the Executor's run loop
 running thread's, so what the debugger writes stays (under HLE the thread's
 slot is saved after the run). A stop that a whole slice does not reach,
 because no instruction runs (under HLE while the launch XBE still loads),
-is taken between slices instead; either way the run loop waits, and no
-step budget runs out while the guest is stopped. While the guest is stopped, device time stops
+is taken between slices instead, with the current thread's saved context
+loaded for it and saved after it (`GdbStub::on_slice_stop`); either way
+the run loop waits, and no step budget runs out while the guest is
+stopped. While the guest is stopped, device time stops
 with the CPU (see
 [cpu-jit.md](cpu-jit.md#214-guest-time)); wall time still passes, so leave
 `--time-limit` at 0.
@@ -32,7 +34,7 @@ with the CPU (see
 | `g` `G` `p` `P` | registers. The x87 and SSE state go through the FXSAVE image (`save_fpu_state` / `load_fpu_state`); the tag word is converted from the abridged form. Segment selectors are read only (a write must leave them as they are), and so is EFLAGS.TF (the guest's); an MXCSR with bits outside MXCSR_MASK is refused (FXRSTOR would fault) |
 | `m` `M` | guest virtual memory through a page walk without side effects (no TLB fill, A/D bits or CR2); RAM only, so a debugger read never reaches a device. A write into a code page drops its traces (`prepare_host_write`) |
 | `Z0` `z0` | software breakpoints as Executor hooks: a trace ends before a hooked EIP. No `INT3` is written into guest code. Changes are applied once when the guest resumes, so gdb's remove/insert round at every stop costs nothing |
-| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step waits for a run of the thread it stopped in, its own run, not an ISR's or a DPC's on its stack (`Executor::debug_break_next_run`). A continue from a breakpoint runs its instruction once when that thread next stands there: at once, or after a switch (for a kernel APC delivered first, see Known limits); other threads stopping first do not cancel it, nor does gdb stepping another thread off the same breakpoint (it removes the breakpoint for that step; only a continue with the breakpoint removed ends it, or the thread running through it while it is removed), and other threads and ISRs reaching the breakpoint meanwhile stop there. The thread is recognised by its EIP and ESP, so a kernel APC on its stack that reaches the breakpoint stops there (by design; no test covers it yet). A step or a continue armed in a run that ends before its instruction runs (at an exit address) is armed again when its thread next stands there with the same ESP, and waits while other threads run or stop; no breakpoint bypass outlives the run. A step still waiting when the title relaunches stops at the new image's first instruction |
+| `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step runs when the thread it stopped in stands where it stopped (same EIP and ESP), in its own run, not an ISR's or a DPC's on its stack, and not inside a kernel APC delivered first; the stub hooks that address while the step waits, and other threads pass it. A continue from a breakpoint runs its instruction once when that thread next stands there: at once, or after a switch or a kernel APC delivered first; other threads stopping first do not cancel it, nor does gdb stepping another thread off the same breakpoint (the address stays hooked while the continue waits; only a continue with the breakpoint removed ends it, or the thread running through it while it is removed), and other threads and ISRs reaching the breakpoint meanwhile stop there. The thread is recognised by its EIP and ESP, so a kernel APC on its stack that reaches the breakpoint stops there (by design; no test covers it yet). A step or a continue armed in a run that ends before its instruction runs (at an exit address) is dropped at the run's end (`Executor::debug_step_dropped`) and waits the same way; no single step or breakpoint bypass outlives the run. A step still waiting when the title relaunches stops at the new image's first instruction |
 | Ctrl-C | seen between run slices; the guest stops at its next instruction (SIGINT). Under HLE, when no thread runs (all wait), the stop waits for the next one that does |
 | `?` `k` `D` `H` `T` `qC` `qAttached` `qfThreadInfo` | stop reason, kill (ends the run: `end=gdb-kill`), detach (breakpoints removed, the guest runs on), one thread |
 
@@ -50,19 +52,6 @@ gdb threads, the stub in the Xermu frontend.
   stack that reaches the breakpoint with the same ESP would use it up;
   the APC's return address on the stack makes that impossible for the
   routine's own frame.
-- A continue off a breakpoint that gdb removes for another thread's step,
-  and that the thread passes inside a run it did not start at the
-  breakpoint (after an APC), is kept, so it runs the breakpoint once
-  without a stop the next time it stands there.
-- A step or a continue whose run ends before its instruction runs keeps
-  its single-step flag into the thread's next run. If that run first
-  delivers a kernel APC to the thread, the APC's first instruction takes
-  the step: a step is answered inside the APC, and a continue ends there,
-  so the breakpoint reports once more when the APC returns to it.
-- Under HLE, a stop taken between slices while the launch XBE still loads
-  (an early attach, or a step waiting over a relaunch) shows the executor's
-  registers, not the thread's saved ones. The first run reloads the thread
-  from its slot, so a register write made at that stop is lost.
 
 ## Cost when off
 
@@ -94,7 +83,7 @@ once.
 reader's events, the x87 tag word), a session over TCP against a guest loop
 on the Executor (target description, breakpoint, registers, single step,
 memory, register writes including a refused MXCSR, continue to the end),
-Ctrl-C and `k`, a refused attach, an attach while no instruction runs (the stop holds the run loop), an oversized packet, a step and a
+Ctrl-C and `k`, a refused attach, an attach while no instruction runs (the stop holds the run loop), a step and a continue dropped at a run's end with a kernel APC delivered first in the thread's next run (the APC runs alone, then the instruction), a stop between slices showing and keeping the thread's saved registers, an oversized packet, a step and a
 continue from a breakpoint with an interrupt pending (the step runs the
 instruction, the ISR stops at the breakpoint too), a step whose fetch
 page-faults (it stops at the handler), a step to a bad jump, and two

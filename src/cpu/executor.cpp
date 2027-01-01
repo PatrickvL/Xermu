@@ -1558,10 +1558,6 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         loop_skip_learn(steps);
     };
-    if (debug_break_next_run) {
-        debug_break_next_run = false;
-        debug_break();
-    }
     while (!ctx.halted) {
         if (yield_pending) {
             result = RunExit::yielded;
@@ -2426,8 +2422,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
     }
     // A debugger's step whose instruction has not run: the next run may be
-    // another thread's, so no bypass of a breakpoint carries over.
-    if (boundary_flags_ & BOUNDARY_DEBUG_STEP) hook_bypass_ = ~0u;
+    // another thread's, or deliver an APC first, so neither the step nor a
+    // breakpoint's bypass carries over; the debugger waits for the thread.
+    if ((boundary_flags_ & BOUNDARY_DEBUG_STEP) && on_debug_stop) {
+        boundary_flags_ &= uint8_t(~BOUNDARY_DEBUG_STEP);
+        hook_bypass_ = ~0u;
+        debug_step_dropped = true;
+        on_debug_stop(*this, debug_user);
+        debug_step_dropped = false;
+    }
     // A debugger's stop the loop did not reach (a halt, a yield): now, while
     // the context is still this run's.
     if ((boundary_flags_ & BOUNDARY_DEBUG_STOP) && on_debug_stop) {

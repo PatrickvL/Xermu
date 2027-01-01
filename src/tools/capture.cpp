@@ -805,6 +805,15 @@ int capture_main(int argc, char** argv) {
                 const auto& s = *static_cast<systems::xbox::XboxSystem*>(u);
                 return s.in_callback ? 0u : s.exec->ctx.fs_base;
             };
+            // A stop between slices: the current thread's saved context (a
+            // run restores it from its slot).
+            gdb->slice_user = &sys;
+            gdb->on_slice_stop = [](void* u, bool leave) {
+                auto& s = *static_cast<systems::xbox::XboxSystem*>(u);
+                if (s.current_thread < 0) return;   // none yet: the Executor's context becomes thread 0
+                if (leave) s.save_thread(s.current_thread);
+                else s.restore_thread(s.current_thread);
+            };
         }
         gdb->attach(*sys.exec);
         printf("[capture] gdb: listening on 127.0.0.1:%u, waiting for a debugger\n", unsigned(gdb->port()));
