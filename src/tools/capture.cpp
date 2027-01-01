@@ -130,6 +130,19 @@
 //                          HLE boots only.  The hard disk must be as it was at
 //                          the save: give both runs the same XERMU_HDD_DIR (the
 //                          temporary one is new in each run).
+//     --snapshot-every S   rolling snapshots (frontend/snapshots.hpp): a state
+//                          at the end of the first step at or past each
+//                          multiple of S guest seconds, written off the run's
+//                          thread as guest_<ms>.xsav (timestamp 0, as above);
+//                          the newest --snapshot-keep N (default 8) are kept,
+//                          older ones deleted.  A save the GPU's lag model is
+//                          not settled for is tried again after the next step;
+//                          another refusal is printed once and ends them.  They
+//                          stop, with a notice, rather than leave the disk with
+//                          less than --snapshot-min-free MB (default 1024).
+//     --snapshot-dir DIR   their folder (default: <--out>/snapshots); also
+//                          where the GDB monitor commands' files resolve
+//                          (doc/design/gdb-stub.md, "Monitor commands")
 //     --raster-from N      diagnostic fast-forward: before step N the GPU
 //                          pusher only parses the push buffer (no surface
 //                          clears, loads, draws or stores), from step N on
@@ -163,6 +176,7 @@
 #include "frontend/sbc_map.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
+#include "frontend/snapshots.hpp"
 #include "cpu/log.hpp"
 #include "systems/microsoft/xbox/media/cci_convert.hpp"
 #include "vfs/cci_cache.hpp"
@@ -170,6 +184,7 @@
 
 #include <volk.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -254,7 +269,65 @@ struct Options {
     bool end_after_saves = false; // --end-after-saves
     std::string save_when;        // --save-state-when (for the next --save-state-at)
     std::string load_state;       // --load-state
+    double snapshot_every = 0;    // --snapshot-every (guest seconds; 0 off)
+    int snapshot_keep = frontend::kSnapshotKeepDefault;   // --snapshot-keep
+    std::string snapshot_dir;     // --snapshot-dir ("" <out>/snapshots)
+    uint64_t snapshot_min_free = frontend::kSnapshotMinFree;   // --snapshot-min-free (MB)
 };
+
+// gdb's monitor commands (--gdb; doc/design/gdb-stub.md): save-state and
+// load-state FILE run at the end of the current step (between slices, where
+// a state can be taken), then the guest stops; snapshots lists the rolling
+// ones.  Files resolve inside the snapshot folder only.
+struct MonitorState {
+    std::string dir;                              // the snapshot folder
+    frontend::SnapshotWriter* writer = nullptr;   // (flushed before a listing)
+    enum Op { NONE, SAVE, LOAD } op = NONE;
+    std::string path;                             // the op's file, resolved
+};
+
+const char* const kMonitorHelp =
+    "Xermu monitor commands (files are in the snapshot folder; relative names, or absolute paths inside it):\n"
+    "  save-state FILE.xsav   save at the end of the current step; the guest stops after it\n"
+    "  load-state FILE.xsav   load at the end of the current step (this run's key: its boot time, HDD, ...);\n"
+    "                         the guest stops after it\n"
+    "  snapshots              the rolling snapshots (--snapshot-every) and the folder\n";
+
+std::string monitor_command(void* user, const std::string& text) {
+    auto& m = *static_cast<MonitorState*>(user);
+    const size_t b = text.find_first_not_of(" \t\r\n");
+    const std::string t = b == std::string::npos ? std::string() : text.substr(b, text.find_last_not_of(" \t\r\n") - b + 1);
+    const size_t sp = t.find(' ');
+    const std::string cmd = t.substr(0, sp);
+    std::string arg = sp == std::string::npos ? std::string() : t.substr(t.find_first_not_of(' ', sp));
+    if (arg.size() >= 2 && arg.front() == '"' && arg.back() == '"') arg = arg.substr(1, arg.size() - 2);
+    if (cmd.empty() || cmd == "help") return kMonitorHelp;
+    if (cmd == "snapshots") {
+        if (m.writer) m.writer->flush();
+        const std::vector<frontend::SnapshotFile> v = frontend::list_snapshots(m.dir);
+        std::string out = "snapshot folder " + m.dir + ": " + std::to_string(v.size()) + " rolling snapshot" +
+                          (v.size() == 1 ? "" : "s") + "\n";
+        for (const frontend::SnapshotFile& f : v)
+            out += "  " + f.name + "  guest " + frontend::snapshot_label(f) + "  " + frontend::snapshot_mb(f.bytes) + "\n";
+        return out;
+    }
+    if (cmd == "save-state" || cmd == "load-state") {
+        if (arg.empty()) return "usage: monitor " + cmd + " FILE.xsav (in " + m.dir + ")\n";
+        std::string path, err;
+        if (!frontend::resolve_state_path({m.dir}, arg, path, err)) return cmd + ": " + err + "\n";
+        if (cmd == "load-state") {   // the file checked now; the key when it loads
+            std::ifstream f(frontend::path_from_utf8(path), std::ios::binary);
+            const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            systems::xbox::SaveStateHeader h;
+            if (bytes.empty()) return cmd + ": cannot read " + path + "\n";
+            if (!systems::xbox::save_state_read_header(bytes.data(), bytes.size(), h, err)) return cmd + ": " + err + "\n";
+        }
+        m.op = cmd == "save-state" ? MonitorState::SAVE : MonitorState::LOAD;
+        m.path = path;
+        return cmd + " " + path + ": queued; it runs at the end of the current step (continue: the guest stops again after it)\n";
+    }
+    return "unknown monitor command: " + cmd + "\n" + kMonitorHelp;
+}
 
 bool load_input_script(const char* path, Options& o) {
     std::string err;
@@ -373,6 +446,19 @@ bool parse_args(int argc, char** argv, Options& o) {
             }
         }
         else if (a == "--load-state" && (v = next())) o.load_state = v;
+        else if (a == "--snapshot-every" && (v = next())) {
+            o.snapshot_every = atof(v);
+            if (!(o.snapshot_every >= 0)) { fprintf(stderr, "bad --snapshot-every %s\n", v); return false; }
+        }
+        else if (a == "--snapshot-keep" && (v = next())) {
+            o.snapshot_keep = atoi(v);
+            if (o.snapshot_keep < 1 || o.snapshot_keep > frontend::kSnapshotKeepMax) {
+                fprintf(stderr, "bad --snapshot-keep %s (1 to %d)\n", v, frontend::kSnapshotKeepMax);
+                return false;
+            }
+        }
+        else if (a == "--snapshot-dir" && (v = next())) o.snapshot_dir = v;
+        else if (a == "--snapshot-min-free" && (v = next())) o.snapshot_min_free = strtoull(v, nullptr, 10) << 20;
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
@@ -729,6 +815,9 @@ int capture_main(int argc, char** argv, const char* version) {
             "  --save-state-at T FILE (repeatable): save a state at guest ms T (--save-state-barrier before\n"
             "  it, a test: at a step with GPU runs pending, committed early); --load-state FILE:\n"
             "  resume from one (HLE; its boot time; the same XERMU_HDD_DIR as the save).\n"
+            "  --snapshot-every S [--snapshot-keep N] [--snapshot-dir DIR] [--snapshot-min-free MB]: rolling\n"
+            "  states every S guest seconds, the newest N (8) kept in DIR (<out>/snapshots); with --gdb,\n"
+            "  `monitor save-state F`, `monitor load-state F` and `monitor snapshots` (files in DIR).\n"
             "  Guest debugging (hex values; logged to stderr):\n"
             "    XERMU_BREAK=E,..  log registers and stack at these EIPs and run on;\n"
             "      XERMU_BREAK_STACK=N dwords (8), XERMU_BREAK_LIMIT=N hits each (16),\n"
@@ -923,6 +1012,13 @@ int capture_main(int argc, char** argv, const char* version) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
+    // Rolling snapshots (--snapshot-every) and the GDB monitor's states:
+    // written on the writer's thread; their folder.
+    frontend::SnapshotWriter snap_writer;
+    MonitorState monitor;
+    monitor.dir = opt.snapshot_dir.empty() ? frontend::path_to_utf8(frontend::path_from_utf8(opt.out) / "snapshots")
+                                           : opt.snapshot_dir;
+    monitor.writer = &snap_writer;
     if (opt.gdb_port >= 0) {
         auto allow = [](std::string* why) { return systems::xbox::online_safe_allows("The debugger", why); };
         std::string err;
@@ -931,6 +1027,8 @@ int capture_main(int argc, char** argv, const char* version) {
         else {
             gdb = std::make_unique<GdbStub>();
             gdb->allow = allow;
+            gdb->monitor = &monitor_command;
+            gdb->monitor_user = &monitor;
             if (!gdb->listen(uint16_t(opt.gdb_port), &err)) gdb.reset();
         }
         if (!gdb) {
@@ -973,7 +1071,7 @@ int capture_main(int argc, char** argv, const char* version) {
     // the machine is set up (again after a relaunch), and --load-state
     // loads before the first step.  The key's host part: the GPU model and
     // the input script.
-    const bool states = !opt.save_at.empty() || !opt.load_state.empty();
+    const bool states = !opt.save_at.empty() || !opt.load_state.empty() || opt.snapshot_every > 0 || gdb != nullptr;
     systems::xbox::XboxOptions state_opts = cfg.options;   // the running machine's (a relaunch: its plan's)
     auto state_id = [&] {
         systems::xbox::SaveStateIdentity id = sys.state_id;
@@ -1086,6 +1184,19 @@ int capture_main(int argc, char** argv, const char* version) {
     const uint32_t trace_insns = trace_n_env ? uint32_t(atoi(trace_n_env)) : 4000;
     bool tracing = false;
     systems::xbox::RealtimePacer pacer(systems::xbox::DEVICE_TICKS_PER_SECOND);   // online: real time
+    // Rolling snapshots: when the next is due; off after a refusal (printed
+    // once) or when the disk would run low (the writer says so).
+    frontend::SnapshotClock snap_clock;
+    snap_clock.start(uint64_t(opt.snapshot_every * 1000 + 0.5), guest_ticks() * 1000 / TPS);
+    bool snap_stopped = false;
+    std::atomic<bool> snap_no_room{false};
+    auto save_options = [&]() {
+        systems::xbox::SaveStateOptions so;
+        so.timestamp = 0;   // no wall time: the same run gives the same file
+        so.version = version;
+        so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &systems::xbox::PusherSync::save_busy, &pusher_sync});
+        return so;
+    };
     while (step < opt.steps) {
         renderer.raster = step >= opt.raster_from;
         if (trace_at_step && step >= trace_at_step && !tracing) {
@@ -1233,6 +1344,90 @@ int capture_main(int argc, char** argv, const char* version) {
                    f.good() ? "saved to" : "NOT WRITTEN to", sa.file.c_str(), double(guest_ticks()) / TPS,
                    double(sa.ms) / 1000, out.size(), save_in_flight(sys).str().c_str());
         }
+        if (snap_no_room.load() && !snap_stopped) snap_stopped = true;   // (the writer printed why)
+        if (!snap_stopped && snap_clock.due(guest_ticks() * 1000 / TPS)) {   // --snapshot-every
+            std::vector<uint8_t> out;
+            std::string err;
+            if (gdb) gdb->lift_hooks();   // (the debugger's breakpoints are not the guest's)
+            const bool saved = systems::xbox::save_state_save(*sys.exec, *sys.hw, state_opts, state_id(), save_options(), out, err);
+            if (gdb) gdb->restore_hooks();
+            if (saved) {
+                sys.hw->device_threads = state_opts.device_threads;   // on again as set: the caller's job (save_state.hpp)
+                const uint64_t ms = guest_ticks() * 1000 / TPS;
+                snap_clock.taken(ms);
+                frontend::SnapshotWriter::Job j;
+                j.path = frontend::path_to_utf8(frontend::path_from_utf8(monitor.dir) / frontend::snapshot_name(ms));
+                j.bytes = std::move(out);
+                j.keep = opt.snapshot_keep;
+                j.min_free = opt.snapshot_min_free;
+                j.done = [&snap_no_room, s = step](frontend::SnapshotWriter::Result r, const std::string& note,
+                                                   const std::vector<std::string>& removed) {
+                    std::string gone;
+                    for (const std::string& n : removed) gone += (gone.empty() ? "; removed " : ", ") + n;
+                    if (r == frontend::SnapshotWriter::Result::NoRoom) {
+                        snap_no_room = true;
+                        printf("[capture] step %u: rolling snapshots stop: %s\n", s, note.c_str());
+                    } else {
+                        printf("[capture] step %u: snapshot %s%s\n", s, note.c_str(), gone.c_str());
+                    }
+                    fflush(stdout);
+                };
+                snap_writer.post(std::move(j));
+            } else if (!systems::xbox::PusherSync::save_not_settled(err)) {   // (not settled: the next step tries again)
+                snap_stopped = true;
+                printf("[capture] step %u: rolling snapshots stop: %s\n", step, err.c_str());
+            }
+        }
+        if (monitor.op != MonitorState::NONE) {   // gdb's monitor save-state / load-state, then a stop
+            const bool save = monitor.op == MonitorState::SAVE;
+            std::string msg, err;
+            bool again = false, loaded = false;
+            if (gdb) gdb->lift_hooks();
+            if (save) {
+                std::vector<uint8_t> out;
+                if (!systems::xbox::save_state_save(*sys.exec, *sys.hw, state_opts, state_id(), save_options(), out, err)) {
+                    again = systems::xbox::PusherSync::save_not_settled(err);
+                    msg = "save-state: " + err;
+                } else {
+                    sys.hw->device_threads = state_opts.device_threads;
+                    char b[96];
+                    snprintf(b, sizeof b, " at guest %.3f s (%zu bytes)", double(guest_ticks()) / TPS, out.size());
+                    msg = frontend::write_state_file(monitor.path, out, err) ? "save-state: saved " + monitor.path + b
+                                                                              : "save-state: " + err;
+                }
+            } else if (!opt.input.empty() || recorder.on()) {
+                msg = "load-state: refused: not while an input script replays or input is recorded (they follow the run's time)";
+            } else {
+                std::ifstream f(frontend::path_from_utf8(monitor.path), std::ios::binary);
+                const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (!systems::xbox::save_state_load(*sys.exec, *sys.hw, state_opts, state_id(), bytes.data(), bytes.size(), err)) {
+                    msg = "load-state: " + err;
+                } else {
+                    sys.hw->device_threads = state_opts.device_threads;
+                    loaded = true;
+                    char b[64];
+                    snprintf(b, sizeof b, ": guest %.3f s", double(guest_ticks()) / TPS);
+                    msg = "load-state: loaded " + monitor.path + b;
+                }
+            }
+            if (gdb) gdb->restore_hooks();
+            if (!again) {
+                monitor.op = MonitorState::NONE;
+                if (loaded) {   // the run goes on from the state's time
+                    const uint64_t now_ms = guest_ticks() * 1000 / TPS;
+                    if (opt.capture_every_ms) next_ms_capture = (now_ms / opt.capture_every_ms + 1) * opt.capture_every_ms;
+                    snap_clock.taken(now_ms);
+                    if (gdb) gdb->attach(*sys.exec);   // (its breakpoints again; steps and continues in flight dropped)
+                }
+                printf("[capture] step %u: %s\n", step, msg.c_str());
+                fflush(stdout);
+                if (gdb) {
+                    gdb->console(msg + "\n");
+                    gdb->stop_now();
+                    if (gdb->killed()) { end = "gdb-kill"; break; }
+                }
+            }
+        }
         if (!alive) {
             end = "halted";
             // A relaunch (XLaunchNewImage): under HLE the image it names
@@ -1289,6 +1484,7 @@ int capture_main(int argc, char** argv, const char* version) {
             break;
         }
     }
+    snap_writer.flush();   // (the rolling snapshots on disk before the RESULT)
     if (gdb) gdb->exited(0);
     if (!sys.hw) {   // a relaunch that did not boot: no machine left to report on
         printf("[capture] RESULT end=%s steps=%u images=%u relaunches=%u into=%s\n", end, step, images,

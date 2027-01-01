@@ -12,6 +12,9 @@
 //     #DB), ?, k, D, and Ctrl-C (seen between run slices, poll).  One
 //     thread to gdb; with thread_id a step, or a continue off a
 //     breakpoint, waits for the run of the thread it began on.
+//   - monitor CMD (qRcmd): the host's commands (MonitorFn; xermu_capture's
+//     save and load states, doc/design/gdb-stub.md), with console() for
+//     their output while the guest runs and stop_now() to stop after them.
 //
 // The guest always stops inside the Executor's run loop (a hook, or
 // on_debug_stop after a step or Executor::debug_break), where the context
@@ -232,6 +235,12 @@ public:
     using SliceStopFn = void(*)(void* user, bool leave);
     SliceStopFn on_slice_stop = nullptr;
     void* slice_user = nullptr;
+    // gdb's `monitor CMD` (qRcmd): the command's text in, its output back
+    // (shown by the debugger; empty: none).  Called while the guest is
+    // stopped.  Null: monitor commands are not supported.
+    using MonitorFn = std::string(*)(void* user, const std::string& cmd);
+    MonitorFn monitor = nullptr;
+    void* monitor_user = nullptr;
 
     GdbStub() = default;
     GdbStub(const GdbStub&) = delete;
@@ -269,6 +278,7 @@ public:
     void attach(Executor& exec) {
         exec_ = &exec;
         installed_.clear();
+        lifted_ = false;
         exec.on_hook = on_hook;
         exec.hook_user = this;
         exec.on_debug_stop = on_step;
@@ -324,6 +334,41 @@ public:
     bool connected() const { return client_ != BAD_SOCK; }
     bool killed() const { return killed_; }
 
+    // Text for the debugger's console while the guest runs (an 'O' packet:
+    // the debugger waits for a stop then and shows it).
+    void console(const std::string& text) {
+        if (client_ == BAD_SOCK || text.empty()) return;
+        std::string r = "O";
+        gdb_rsp::put_hex(r, text.data(), text.size());
+        send_packet(r);
+    }
+
+    // Stop here, between run slices (the host did something the debugger
+    // asked for there: a monitor command's save or load), and serve the
+    // debugger until it resumes.  Nothing without one.
+    void stop_now() {
+        if (client_ == BAD_SOCK || !exec_) return;
+        break_sig_ = -1;
+        if (on_slice_stop) on_slice_stop(slice_user, false);
+        stopped(SIGTRAP_);
+        if (on_slice_stop) on_slice_stop(slice_user, true);
+    }
+
+    // Save states refuse host hooks on guest code (the core's blockers):
+    // the breakpoints are taken out of the executor around a save or load
+    // between slices, and put back after.  No translation is dropped
+    // (nothing runs in between; a load drops them all itself).
+    void lift_hooks() {
+        if (!exec_ || lifted_) return;
+        for (uint32_t a : installed_) exec_->hooks_.erase(a);
+        lifted_ = true;
+    }
+    void restore_hooks() {
+        if (!exec_ || !lifted_) return;
+        lifted_ = false;
+        for (uint32_t a : installed_) exec_->hooks_.insert(a);
+    }
+
 private:
 #ifdef _WIN32
     using sock_t = SOCKET;
@@ -346,6 +391,7 @@ private:
     uint16_t port_ = 0;
     gdb_rsp::Reader reader_;
     bool no_ack_ = false, killed_ = false;
+    bool lifted_ = false;                // lift_hooks: installed_ is out of the executor
     std::set<uint32_t> breakpoints_, installed_;
     int break_sig_ = -1;                 // a stop asked for (0: attach, no reply)
     int break_polls_ = 0;                // polls since it was asked for
@@ -849,6 +895,17 @@ private:
         if (p == "qC") return "QC1";
         if (p == "qfThreadInfo") return "m1";
         if (p == "qsThreadInfo") return "l";
+        if (starts("qRcmd,")) {   // monitor CMD: the command in hex; the reply its output in hex, or OK
+            if (!monitor) return std::string();
+            const size_t len = p.size() - 6;
+            std::string cmd(len / 2, '\0');
+            if (!gdb_rsp::get_hex(p.data() + 6, len, reinterpret_cast<uint8_t*>(&cmd[0]))) return "E01";
+            const std::string out = monitor(monitor_user, cmd);
+            if (out.empty()) return "OK";
+            std::string r;
+            gdb_rsp::put_hex(r, out.data(), out.size());
+            return r;
+        }
         if (starts("qXfer:features:read:target.xml:")) {
             size_t pos = std::strlen("qXfer:features:read:target.xml:");
             const uint32_t off = gdb_rsp::get_num(p, pos);

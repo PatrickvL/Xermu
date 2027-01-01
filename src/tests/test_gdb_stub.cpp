@@ -175,11 +175,18 @@ void test_session() {
     std::string err;
     check(stub.listen(0, &err), ("listen on a free port " + err).c_str());
     stub.attach(*g.exec);
+    // monitor CMD (qRcmd): the command in, its output back; none: OK.
+    stub.monitor = [](void*, const std::string& cmd) { return cmd == "quiet" ? std::string() : "echo: " + cmd + "\n"; };
+    auto hex = [](const std::string& s) { std::string h; gdb_rsp::put_hex(h, s.data(), s.size()); return h; };
     std::string too_long, supported, xml, stop1, regs1, stop2, pc2, mem, write_ok, stop3, regs3, end, bad_reg, mxcsr_bad, mxcsr_ok;
+    std::string mon, mon_quiet, mon_bad;
     std::thread client([&] {
         Client c;
         if (!c.connect(stub.port())) return;
         supported = c.ask("qSupported:multiprocess+;swbreak+;xmlRegisters=i386");
+        mon = c.ask("qRcmd," + hex("snapshots"));
+        mon_quiet = c.ask("qRcmd," + hex("quiet"));
+        mon_bad = c.ask("qRcmd,7");
         char at[40];
         for (std::string part; std::snprintf(at, sizeof at, "%zx,200", xml.size()),
              (part = c.ask(std::string("qXfer:features:read:target.xml:") + at)).size() && (part[0] == 'm' || part[0] == 'l');) {
@@ -206,6 +213,8 @@ void test_session() {
     client.join();
     check(supported.find("qXfer:features:read+") != std::string::npos && supported.find("swbreak+") != std::string::npos,
           "qSupported: target description, swbreak");
+    check(mon == hex("echo: snapshots\n") && mon_quiet == "OK" && mon_bad == "E01",
+          "qRcmd: the monitor's output in hex, OK for none, E01 for bad hex");
     check(xml.find("org.gnu.gdb.i386.core") != std::string::npos && xml.find("</target>") != std::string::npos,
           "target.xml read whole in parts (i386 core + sse)");
     check(too_long == "E01", "a packet past PacketSize: E01");

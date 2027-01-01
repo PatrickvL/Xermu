@@ -37,10 +37,65 @@ with the CPU (see
 | `c` `s` | continue; single step (`Executor::debug_step`: the next instruction runs alone with interrupts held, as QEMU's single step does, and the stub gets control at the boundary after it; no #DB, the guest sees nothing). A fault the instruction raises, or a page fault on its fetch, stops at the handler. A run does not end at its step limit while a step is pending, and a step that cannot run (a bad jump, a trace that cannot be built) stops where it stands. Resuming from a breakpoint steps off it first. Under HLE, where threads switch between runs, a step runs when the thread it stopped in stands where it stopped (same EIP and ESP), in its own run, not an ISR's or a DPC's on its stack, and not inside a kernel APC delivered first; the stub hooks that address while the step waits, and other threads pass it. A continue from a breakpoint runs its instruction once when that thread next stands there: at once, or after a switch or a kernel APC delivered first; other threads stopping first do not cancel it, nor does gdb stepping another thread off the same breakpoint (the address stays hooked while the continue waits; only a continue with the breakpoint removed ends it, or the thread running through it while it is removed), and other threads and ISRs reaching the breakpoint meanwhile stop there. The thread is recognised by its EIP and ESP, so a kernel APC on its stack that reaches the breakpoint stops there (by design; no test covers it yet). A step or a continue armed in a run that ends before its instruction runs (at an exit address) is dropped at the run's end (`Executor::debug_step_dropped`) and waits the same way; no single step or breakpoint bypass outlives the run. A step still waiting when the title relaunches stops at the new image's first instruction |
 | Ctrl-C | seen between run slices; the guest stops at its next instruction (SIGINT). Under HLE, when no thread runs (all wait), the stop waits for the next one that does |
 | `?` `k` `D` `H` `T` `qC` `qAttached` `qfThreadInfo` | stop reason, kill (ends the run: `end=gdb-kill`), detach (breakpoints removed, the guest runs on), one thread |
+| `qRcmd` | gdb's `monitor CMD`: the host's commands (`GdbStub::monitor`), below. The reply is the command's output (hex), or `OK` |
 
 Not yet: watchpoints (`Z2`-`Z4`; the Executor's write watches report a store
 mid-trace, so the stop would come a few instructions late), HLE threads as
 gdb threads, the stub in the Xermu frontend.
+
+## Monitor commands
+
+For short round trips while debugging, `xermu_capture` takes save states
+through gdb's `monitor` command (save-states.md; rolling snapshots:
+`--snapshot-every`, frontend/snapshots.hpp):
+
+| Command | What |
+|---|---|
+| `monitor save-state FILE.xsav` | save the machine at the end of the current step; the guest then stops |
+| `monitor load-state FILE.xsav` | load a state into the running machine at the end of the current step; the guest then stops there |
+| `monitor snapshots` | the rolling snapshots in the snapshot folder: name, guest time, when written, size |
+| `monitor help` | these |
+
+```text
+(gdb) monitor save-state before.xsav
+save-state .../snapshots/before.xsav: queued; it runs at the end of the current step (continue: the guest stops again after it)
+(gdb) continue
+save-state: saved .../snapshots/before.xsav at guest 12.345 s (4123456 bytes)
+Program received signal SIGTRAP
+...
+(gdb) monitor load-state before.xsav
+(gdb) continue
+load-state: loaded .../snapshots/before.xsav: guest 12.345 s
+Program received signal SIGTRAP
+```
+
+- **When.** A state is taken between two run steps (the core's rule: no ISR or
+  DPC running, the HLE threads' contexts in their slots), while the debugger
+  stops the guest inside a run. So the command is queued, and runs when the
+  debugger continues and the current step ends; the host then prints the
+  result to gdb's console (an `O` packet) and stops the guest between the
+  slices (`GdbStub::stop_now`), where `stepi` and `continue` go on as usual.
+  A save the GPU's lag model is not settled for is tried again after the next
+  step, as `--save-state-at` does.
+- **Breakpoints.** The core refuses states while host hooks are set on guest
+  code; the debugger's breakpoints are not the guest's, so the stub takes
+  them out of the executor around a save or load (`lift_hooks`,
+  `restore_hooks`) and puts them back. A load drops every translation and the
+  steps and continues in flight (`attach` again); breakpoints stay.
+- **Load in place.** The state goes into the running machine
+  (`save_state_load`), so its key must match this run's: the same title,
+  settings and boot time (a state of this run, or of one with the same
+  `XERMU_BOOT_TIME`), and the hard disk as it was at the save. Refused while an
+  input script replays or input is recorded (they follow the run's time).
+  After a load, `--capture-every-ms` and the rolling snapshots go on from the
+  state's time.
+- **Files.** A name resolves inside the snapshot folder only (`--snapshot-dir`,
+  default `<--out>/snapshots`): a relative name, or an absolute path inside it;
+  it must end in `.xsav`, and `..` or a link that leads out is refused
+  (`resolve_state_path`). The stub listens on 127.0.0.1 with no
+  authentication, so it must not write or read files elsewhere.
+- Save states themselves: HLE boots only; the guest kernel and BIOS boots
+  are refused with the core's reason.
 
 ## Known limits
 
@@ -94,4 +149,9 @@ also when an APC runs before it; it also survives gdb stepping the other thread 
 `test_gdb_stub --serve` from `tools/gdb_stub_check.py`, and gdb itself when
 it is installed. `tools/gdb_stub_check.py --port N` runs the same checks
 against `xermu_capture --gdb N`: it lets the guest run for 3 s, interrupts
-it and sets its breakpoint where the guest stood.
+it and sets its breakpoint where the guest stood. `test_gdb_stub` also
+checks `qRcmd` (the output in hex, `OK`, bad hex). The monitor commands are
+checked in `save_state_runs` (tools/save_state_test.py, M): a save at attach
+with a breakpoint set, `snapshots`, refused paths, and a load of another
+run's snapshot into the running process, whose later save is byte-identical
+to that run's.
