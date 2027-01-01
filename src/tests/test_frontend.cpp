@@ -1458,6 +1458,62 @@ static void test_profiles(const std::filesystem::path& dir) {
         CHECK(settings_from_keys(r.global).audio_volume == 30);
         r.user = profile_from_text("[audio]\nvolume = 20\n[system]\nram_mb = 64\n");
         CHECK(r.reset("audio_volume") && !r.reset("audio_volume") && r.user.keys.size() == 1);
+        // A row's two ids (Volume and Mute): each one goes.
+        r.user = profile_from_text("[audio]\nvolume = 20\nmuted = true\n[system]\nram_mb = 64\n");
+        CHECK(r.reset("audio_volume,audio_muted") && r.user.keys.size() == 1 && r.user.keys.count("system/ram_mb"));
+        CHECK(!r.reset("audio_volume,audio_muted"));
+    }
+
+    // A rebind in "All games" mode edits the global settings' view: the
+    // game's own bindings stay its own, and only the rebound line reaches
+    // the global settings (xermu.ini).
+    {
+        ProfileStack r;
+        r.global = setting_keys(g);
+        r.title_id = 3;
+        InputSource q;
+        CHECK(parse_source("Key:Q", q));
+        r.user = profile_from_text(std::string("[bindings]\n") + target_id(PadTarget(0)) + " = Key:W, , \n");
+        const SettingKeys global_before = r.global;
+        Settings view = settings_from_keys(r.global), view_now = view;
+        view_now.bindings[PadTarget(1)][0] = q;   // the window's rebind, in the view
+        CHECK(!r.route(setting_keys(view), setting_keys(view_now), false));
+        size_t changed = 0;
+        for (const auto& [k, v] : r.global) changed += global_before.at(k) != v;
+        CHECK(changed == 1 && r.global.at(std::string("bindings/") + target_id(PadTarget(1))).find("Key:Q") == 0);
+        CHECK(r.global.at(std::string("bindings/") + target_id(PadTarget(0))) == global_before.at(std::string("bindings/") + target_id(PadTarget(0))));
+        const Settings eff = settings_from_keys(r.compose(false));
+        CHECK(eff.bindings[PadTarget(0)][0] == w && eff.bindings[PadTarget(1)][0] == q);
+    }
+
+    // Lines a build does not apply are kept and written back unchanged.
+    {
+        const std::string kept_path = profile_path(path_to_utf8(dir), 0x12345678);
+        ProfileLayer k = profile_from_text("[system]\nram_mb = 64\nfuture_key  =  some value\nhdd_dir = /x\n"
+                                           "[future_section]\nthing = 1\n");
+        CHECK(k.keys.size() == 1 && k.kept.size() == 3);
+        k.keys["audio/volume"] = "50";   // an edit of the layer
+        CHECK(profile_save(kept_path, k, 0x12345678, "Kept"));
+        std::string text;
+        {   // (closed again: Windows cannot replace an open file)
+            std::ifstream in(path_from_utf8(kept_path));
+            std::stringstream ss;
+            ss << in.rdbuf();
+            text = ss.str();
+        }
+        CHECK(text.find("future_key  =  some value\n") != std::string::npos && text.find("hdd_dir = /x\n") != std::string::npos);
+        CHECK(text.find("[future_section]\nthing = 1\n") != std::string::npos && text.find("volume = 50") != std::string::npos);
+        ProfileLayer again;
+        CHECK(profile_load(kept_path, again) && again.keys == k.keys && again.kept.size() == 3);
+        // A kept line for a key the layer now sets is dropped (the new value wins).
+        ProfileLayer bad = profile_from_text("[system]\nboard = 9.9\n");
+        CHECK(bad.keys.empty() && bad.kept.size() == 1);
+        bad.keys["system/board"] = "1.2";
+        CHECK(profile_to_text(bad, 1, "x").find("9.9") == std::string::npos);
+        // Only kept lines: the file stays.
+        ProfileLayer only;
+        only.kept = k.kept;
+        CHECK(profile_save(kept_path, only, 0x12345678, "Kept") && std::filesystem::exists(path_from_utf8(kept_path)));
     }
 
     // Online fairness wins: with the network on or in networked play only a

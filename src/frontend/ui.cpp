@@ -1059,7 +1059,7 @@ void section_console(UiState& ui) {
         const int pack = std::max(av_pack_index(s.av_pack), 0);
         if (choice_combo("##av_pack", "AV pack", kAvPacks, kAvPackCount, pack, kAvPacks[pack].label,
                          [&](int i) { s.av_pack = kAvPacks[i].id; }))
-            ui.act.settings_changed = ui.act.av_pack_changed = true;
+            ui.act.settings_changed = true;   // (App::sync_profile: a cable swap when the AV pack in effect changes)
     }
     row_end();
 

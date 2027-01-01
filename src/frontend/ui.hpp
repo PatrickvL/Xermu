@@ -325,7 +325,6 @@ struct UiState {
         bool power = false;           // the console's power button
         bool force_stop = false;      // the guest did not power off: stop it
         bool keep_waiting = false;    // the guest did not power off yet: wait again
-        bool av_pack_changed = false; // Settings::av_pack changed (a cable swap while a title runs)
         bool display_changed = false; // the Display settings changed: new presentation parameters
         bool import_patch_archive = false;   // file dialog: an archive of game patches to import
         bool import_patch_folder = false;    // folder dialog: a folder of game patches to import

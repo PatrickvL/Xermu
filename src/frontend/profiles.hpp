@@ -63,6 +63,11 @@ bool setting_presentation(std::string_view setting_id);
 // A profile layer: the per-game keys it sets ("section/key" -> value).
 struct ProfileLayer {
     SettingKeys keys;
+    // Lines of its file this build does not apply (a key a profile may not
+    // hold, one from a newer Xermu, a rejected value): written back as they
+    // were, so saving never loses a hand edit.
+    struct Kept { std::string section, key, line; };
+    std::vector<Kept> kept;
     bool empty() const { return keys.empty(); }
     bool has_setting(std::string_view setting_id) const;
     // Drops every key of the setting; true if one was there.
@@ -70,12 +75,13 @@ struct ProfileLayer {
 };
 
 // Reads a profile file's text: keys a profile may not hold, and values the
-// settings file would reject, are left out (`ignored` counts them).
+// settings file would reject, are not applied (`ignored` counts them; the
+// layer keeps their lines for profile_to_text).
 ProfileLayer profile_from_text(std::string_view text, int* ignored = nullptr);
 // The file: a comment naming the title, then the keys by section.
 std::string profile_to_text(const ProfileLayer& p, uint32_t title_id, const std::string& title);
 bool profile_load(const std::string& path, ProfileLayer& p);   // false: no file (p empty)
-// Writes the file, or removes it when the layer is empty.
+// Writes the file, or removes it when the layer is empty (no keys, no kept lines).
 bool profile_save(const std::string& path, const ProfileLayer& p, uint32_t title_id, const std::string& title);
 
 // <dir>/profiles/<titleid>.ini (title ID as 8 lower-case hex digits).
@@ -109,8 +115,9 @@ struct ProfileStack {
     // when `this_game` (dropped from it again when it equals base()), every
     // other change to the global settings.  True if the user layer changed.
     bool route(const SettingKeys& before, const SettingKeys& now, bool this_game);
-    // "Use the all-games value" for one setting.  True if it had one.
-    bool reset(std::string_view setting_id) { return user.remove_setting(setting_id); }
+    // "Use the all-games value" for a setting, or for each of a row's
+    // comma-separated ids ("audio_volume,audio_muted").  True if one had a value.
+    bool reset(std::string_view setting_ids);
 };
 
 } // namespace frontend

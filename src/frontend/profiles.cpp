@@ -90,7 +90,7 @@ void each_line(std::string_view text, Fn&& fn) {
         }
         const size_t eq = line.find('=');
         if (eq == std::string_view::npos) continue;
-        fn(std::string_view(section), trim(line.substr(0, eq)), trim(line.substr(eq + 1)));
+        fn(std::string_view(section), trim(line.substr(0, eq)), trim(line.substr(eq + 1)), line);
     }
 }
 
@@ -121,7 +121,7 @@ const std::string* find(const SettingKeys& k, const std::string& key) {
 
 SettingKeys setting_keys(const Settings& s) {
     SettingKeys k;
-    each_line(settings_to_text(s), [&](std::string_view sec, std::string_view key, std::string_view v) {
+    each_line(settings_to_text(s), [&](std::string_view sec, std::string_view key, std::string_view v, std::string_view) {
         std::string sk = std::string(sec) + "/" + std::string(key);
         auto [it, fresh] = k.emplace(std::move(sk), std::string(v));
         if (!fresh) it->second += "\n" + std::string(v);
@@ -187,17 +187,22 @@ bool ProfileLayer::remove_setting(std::string_view setting_id) {
 ProfileLayer profile_from_text(std::string_view text, int* ignored) {
     ProfileLayer p;
     int bad = 0;
-    each_line(text, [&](std::string_view sec, std::string_view key, std::string_view v) {
-        if (!profile_field(sec, key)) { ++bad; return; }
+    each_line(text, [&](std::string_view sec, std::string_view key, std::string_view v, std::string_view raw) {
+        // A line this build does not apply is kept as it is (written back).
+        auto keep = [&] {
+            ++bad;
+            p.kept.push_back({std::string(sec), std::string(key), std::string(raw)});
+        };
+        if (!profile_field(sec, key)) return keep();
         // The value as the settings file reads it (a rejected one is left
         // out; a clamped one is kept clamped).
         Settings t;
         const std::string line = "[" + std::string(sec) + "]\n" + std::string(key) + " = " + std::string(v) + "\n";
-        if (!settings_from_text(line, t)) { ++bad; return; }
+        if (!settings_from_text(line, t)) return keep();
         const std::string sk = std::string(sec) + "/" + std::string(key);
         const SettingKeys tk = setting_keys(t);
         if (const std::string* val = find(tk, sk)) p.keys[sk] = *val;
-        else ++bad;
+        else keep();
     });
     if (ignored) *ignored = bad;
     return p;
@@ -208,7 +213,16 @@ std::string profile_to_text(const ProfileLayer& p, uint32_t title_id, const std:
     snprintf(id, sizeof id, "%08x", unsigned(title_id));
     std::string out = "# Xermu settings for one game: " + (title.empty() ? std::string("title") : title) + " (title ID " + id +
                       ")\n# Only what differs from xermu.ini (written by Xermu; edit while it is not running)\n";
-    return out + keys_to_text(p.keys);
+    out += keys_to_text(p.keys);
+    // The lines kept from the file (not applied by this build), unchanged,
+    // unless a key of the layer now sets the same key.
+    std::string section;
+    for (const ProfileLayer::Kept& k : p.kept) {
+        if (p.keys.count(k.section + "/" + k.key)) continue;
+        if (k.section != section) { out += "[" + k.section + "]\n"; section = k.section; }
+        out += k.line + "\n";
+    }
+    return out;
 }
 
 bool profile_load(const std::string& path, ProfileLayer& p) {
@@ -225,7 +239,7 @@ bool profile_save(const std::string& path, const ProfileLayer& p, uint32_t title
     namespace fs = std::filesystem;
     const fs::path target = path_from_utf8(path);
     std::error_code ec;
-    if (p.empty()) {   // nothing of its own: no file
+    if (p.empty() && p.kept.empty()) {   // nothing of its own: no file
         fs::remove(target, ec);
         return !ec;
     }
@@ -290,6 +304,16 @@ int ProfileStack::layer_of(std::string_view setting_id) const {
     if (!title_id) return 0;
     if (user.has_setting(setting_id)) return 2;
     return shipped.has_setting(setting_id) ? 1 : 0;
+}
+
+bool ProfileStack::reset(std::string_view setting_ids) {
+    bool any = false;
+    while (!setting_ids.empty()) {
+        const size_t comma = setting_ids.find(',');
+        any |= user.remove_setting(setting_ids.substr(0, comma));
+        setting_ids = comma == std::string_view::npos ? std::string_view() : setting_ids.substr(comma + 1);
+    }
+    return any;
 }
 
 bool ProfileStack::route(const SettingKeys& before, const SettingKeys& now, bool this_game) {

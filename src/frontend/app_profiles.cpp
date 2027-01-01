@@ -84,7 +84,8 @@ void App::sync_profile(bool force) {
     if (online != profile_online) changed = true;
     if (!changed) return;
     profile_online = online;
-    const frontend::Settings before = settings;
+    // As last composed (an edit in the window has already changed `settings`).
+    const frontend::Settings before = frontend::settings_from_keys(profile_keys_eff);
     profile_keys_eff = profiles.compose(online);
     profile_keys_view = profiles.global;
     settings = frontend::settings_from_keys(profile_keys_eff);
@@ -99,6 +100,15 @@ void App::sync_profile(bool force) {
     // What applies at once follows a layer that came or went.
     if (!profile_ready) return;
     if (frontend::setting_info("display")->differs(before, settings)) apply_display();
+    // The AV pack in effect changed (an edit, a layer, the online state):
+    // a cable swap for the running machine (the title keeps its mode).
+    if (before.av_pack != settings.av_pack && state == AppState::Running && sys.hw) {
+        const int pack = std::max(frontend::av_pack_index(settings.av_pack), 0);
+        const uint8_t smc = frontend::kAvPacks[pack].smc;
+        post([smc](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
+        ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label +
+                  " (the title keeps its video mode until it restarts)");
+    }
     if (before.audio_volume != settings.audio_volume || before.audio_muted != settings.audio_muted ||
         before.audio_output_51 != settings.audio_output_51)
         if (std::string m = audio_settings_changed(settings, ui); !m.empty()) ui.notify(m);
@@ -138,7 +148,7 @@ void App::profile_actions() {
         profile_this_game = act.profile_mode == 2;
         sync_profile(true);
     }
-    if (!act.profile_reset.empty() && profiles.reset(act.profile_reset)) {
+    if (!act.profile_reset.empty() && profiles.reset(act.profile_reset)) {   // a row's ids ("audio_volume,audio_muted")
         profile_dirty = true;
         sync_profile(true);
         mark_settings();

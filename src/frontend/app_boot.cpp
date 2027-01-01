@@ -252,6 +252,12 @@ bool App::boot(const Launch& l, bool relaunch) {
         stop_title();
         return false;
     }
+    // The XBE that runs decides the per-game settings: a relaunch into
+    // another title (dashboard to game, XLaunchNewImage) switches to its
+    // own, as does a title whose ID only its start revealed (an archive).
+    // Its "after a restart" settings apply at its next start.
+    if (sys.xbe_info.title_id && sys.xbe_info.title_id != profiles.title_id)
+        profile_begin(sys.xbe_info.title_id, sys.xbe_info.title);
     if (!relaunch) {
         last = l;
         last.cfg = cfg;   // with the settings it started with (relaunches keep them)

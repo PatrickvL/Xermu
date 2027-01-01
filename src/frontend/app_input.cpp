@@ -179,7 +179,8 @@ bool App::bind(const frontend::InputSource& src) {
     frontend::RebindRequest& rb = ui.rebind;
     if (rb.hotkey) return false;   // keys with their modifiers: rebind_event
     {
-        settings.bindings.map[size_t(rb.target)][size_t(rb.slot)] = src;
+        // The window's settings: this game's, or all games' (per-game settings).
+        ui.settings->bindings.map[size_t(rb.target)][size_t(rb.slot)] = src;
     }
     rb.active = false;
     mark_settings();
@@ -199,7 +200,7 @@ bool App::rebind_event(const SDL_Event& e) {
             if (frontend::is_modifier_key(name)) { ui.rebind.mods_peak |= key_mods(e.key.mod); return true; }
             const int a = ui.rebind.target;
             if (a >= 0 && a < frontend::kHotkeyCount)
-                settings.hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{key_mods(e.key.mod), name};
+                ui.settings->hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{key_mods(e.key.mod), name};
             ui.rebind.active = false;
             mark_settings();
             return true;
@@ -217,7 +218,7 @@ bool App::rebind_event(const SDL_Event& e) {
         if ((peak & (peak - 1)) == 0) return true;   // none or one modifier: keep waiting
         const int a = ui.rebind.target;
         if (a >= 0 && a < frontend::kHotkeyCount)
-            settings.hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{peak, ""};
+            ui.settings->hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{peak, ""};
         ui.rebind.active = false;
         mark_settings();
         return true;

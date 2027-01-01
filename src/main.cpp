@@ -1095,13 +1095,6 @@ int main(int argc, char** argv) {
         if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
         if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());
         if (act.display_changed) app.apply_display();
-        if (act.av_pack_changed && app.state == AppState::Running && app.sys.hw) {
-            // A cable swap: the SMC reports it; the title keeps its mode.
-            const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);
-            const uint8_t smc = frontend::kAvPacks[pack].smc;
-            app.post([smc](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
-            ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
-        }
         if (act.cancel_unpack) app.cancel_unpack();
         if (!act.launch.empty()) app.launch_xbe(act.launch);
         if (want_fullscreen) {
