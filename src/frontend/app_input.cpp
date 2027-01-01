@@ -158,6 +158,8 @@ void App::update_input(float dt, bool focused) {
             post([p, c](systems::xbox::XboxSystem& s) { systems::xbox::xbox_pad_set_connected(s.hw, p, c); });
         }
         set_guest_pad(p, pad_out[p]);
+        if (dynamic_cast<device::usb::SteelBattalion*>(sys.hw->port_devices[p].get()))
+            sbc_mapper.update(pad_out[p], sbc_keys, settings.tuning, k, sys.hw->sbc);
         const device::usb::XboxPadInput& dst = sys.hw->pads[p];
         // Rumble back to the host gamepad (re-sent while on: SDL's is timed).
         if (r.pad >= 0) {

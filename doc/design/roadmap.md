@@ -73,8 +73,8 @@ far each got.
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| USB passthrough | xemu (in progress), Cxbx-Reloaded (partly) | A libusb backend behind the `UsbDevice` interface: real controllers, Steel Battalion controller, light guns. Gives pressure-sensitive buttons with original controllers |
-| Steel Battalion controller | Cxbx-Reloaded; xemu partly | Emulated USB device mapped to host input |
+| USB passthrough | xemu (in progress), Cxbx-Reloaded (partly) | **Written (Linux):** `XERMU_PORT_DEVICES=N:usb:VID:PID` puts a host device in a controller port through libusb (loaded at run time): control requests as sent, interrupt endpoints on background threads (`UsbPassthrough`). Tested against a fake device and with libusb reading a host device's descriptor; not yet with a title. Planned: the frontend's port setting, Windows and macOS backends, light guns |
+| Steel Battalion controller | Cxbx-Reloaded; xemu partly | **Written:** `XERMU_PORT_DEVICES=N:sbc`, an emulated XID device (`SteelBattalion`, layout in [steel-battalion.md](steel-battalion.md)) fed from the port's controller bindings and panel keys. Steel Battalion: Line of Contact enumerates it, drives its LEDs and takes its main weapon button past the title screen. Planned: rebindable panel keys, the frontend's port setting, checking the pedals, tuner and gear |
 | Light gun | Cxbx-Reloaded; xemu partly (a fork) | Emulated device driven by the mouse or a pointing gamepad |
 | Arcade stick | Cxbx-Reloaded; xemu partly | Emulated device |
 | Xbox Live Communicator | xemu | Headset device using the host microphone and speaker through SDL audio, for in-game and Insignia voice |

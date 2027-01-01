@@ -77,6 +77,11 @@
 //                          for D ms (default 150); repeatable.  Steps cover
 //                          very different guest times (a guest kernel's idle
 //                          loop, HLE waits): this spaces presses evenly.
+//     --sbc T:C=V          from guest millisecond T on, control C of the
+//                          Steel Battalion controller (XERMU_PORT_DEVICES=
+//                          N:sbc) reads V; repeatable.  C: a name from
+//                          frontend/sbc_map.hpp (mainweapon ... vtlocation:
+//                          0 / 1; aimx, pedall, gear ...: their range)
 //     --panel S:ACTION     the console's front panel at step S; repeatable.
 //                          ACTION: eject, power (the buttons: SMC events
 //                          the kernel answers), insert=FILE (the drive's
@@ -123,6 +128,7 @@
 #include "gpu/gpu_fault.hpp"
 #include "tools/png_write.hpp"
 #include "frontend/input_replay.hpp"
+#include "frontend/sbc_map.hpp"
 #include "frontend/settings.hpp"
 #include "cpu/log.hpp"
 #include "systems/microsoft/xbox/media/cci_convert.hpp"
@@ -165,6 +171,7 @@ struct Options {
     uint32_t progress = 0;        // --progress N
     bool ramfb = false;
     int gdb_port = -1;            // --gdb PORT (-1: off)
+    frontend::SbcScript sbc;      // --sbc
     frontend::InputScript input;  // scripted controller 1 input (--press, --press-ms, --input-script)
     std::string record_input;     // --record-input FILE
     uint32_t frame_advance_ms = 0, frame_advance_n = 0;   // --frame-advance T:N
@@ -247,6 +254,9 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--press-ms" && (v = next())) {
             if (!o.input.add(v)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
+        }
+        else if (a == "--sbc" && (v = next())) {
+            if (!o.sbc.add(v)) { fprintf(stderr, "bad --sbc %s\n", v); return false; }
         }
         else if (a == "--input-script" && (v = next())) {
             if (!load_input_script(v, o)) return false;
@@ -994,6 +1004,8 @@ int capture_main(int argc, char** argv) {
             stops.left = opt.frame_advance_n;
             stops.fa.step(1);
         }
+        if (!opt.sbc.sets.empty())              // the Steel Battalion controller as --sbc says
+            opt.sbc.apply(guest_ticks() * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, sys.hw->sbc);
         if (guest_debug.active()) guest_debug.poll();
         if (gdb) gdb->poll();
         if (gdb && gdb->killed()) { end = "gdb-kill"; break; }

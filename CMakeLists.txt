@@ -496,6 +496,9 @@ target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/xkernel_disk.cpp src
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_nat.cpp)
 # Bridged networking to a host tap device (net_tap.hpp; Linux so far).
 target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/net_tap.cpp)
+# Devices in controller ports instead of the controller (port_devices.cpp).
+target_sources(xermu_cpu PRIVATE src/systems/microsoft/xbox/port_devices.cpp src/devices/usb/host_libusb.cpp)
+target_link_libraries(xermu_cpu PRIVATE ${CMAKE_DL_LIBS})   # libusb, loaded at run time
 if(WIN32)
     target_link_libraries(xermu_cpu PUBLIC ws2_32)
 else()
@@ -855,6 +858,11 @@ add_executable(test_net_nat src/tests/test_net_nat.cpp)
 target_link_libraries(test_net_nat PRIVATE xermu_cpu)   # logging, sockets, threads
 xermu_warnings(test_net_nat)
 
+# Devices in controller ports: host USB passthrough (fake host), Steel Battalion controller.
+add_executable(test_usb_passthrough src/tests/test_usb_passthrough.cpp)
+target_include_directories(test_usb_passthrough PRIVATE src src/cpu)
+target_link_libraries(test_usb_passthrough PRIVATE xermu_frontend_core)
+xermu_warnings(test_usb_passthrough)
 add_executable(test_net_tap src/tests/test_net_tap.cpp)
 target_link_libraries(test_net_tap PRIVATE xermu_cpu)
 xermu_warnings(test_net_tap)
@@ -1345,7 +1353,7 @@ endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks input_replay stall_timing gdb_stub api lib86cpu_compat lib86cpu_boot pe_loader
           nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
-          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat net_tap eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
+          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid usb_passthrough nvnet net_nat net_tap eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

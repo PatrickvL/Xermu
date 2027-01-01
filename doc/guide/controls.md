@@ -155,3 +155,56 @@ Limits: only controller 1 is recorded. A replay was checked to reach the
 same screen as the session it came from with the same Xermu build, under
 HLE; another build, other settings (language, EEPROM, a hard disk with
 other saves) or a guest kernel may take the title elsewhere.
+
+## Other devices in a controller port
+
+`XERMU_PORT_DEVICES` puts another device in a controller port instead of
+the Xbox controller, as a comma-separated list of `PORT:KIND` (port 1-4):
+
+- `sbc`: the Steel Battalion controller, emulated. Its sticks, pedals and
+  main buttons come from that port's controller bindings: left stick aims,
+  right stick changes the sight, D-pad left / right turns the rotation lever,
+  D-pad up / down shifts gears (one gear per press), the left and right
+  triggers are the left and right pedals, A main weapon, B fire, X lock-on,
+  Y sight change, Black sub weapon, White magazine change, Start start, Back
+  ignition. The panel's other buttons are keys: keypad 7-9 F1-F3, 5-9 comm
+  1-5, End eject, H hatch, O open / close, M map zoom, N mode select, U sub
+  monitor, Page Up / Page Down main monitor zoom, keypad 1-6 chaff,
+  extinguisher, washing, tank detach, override, night scope, T FSS,
+  Y manipulator, P line colour, keypad 0 . / * - the five toggles (filter,
+  oxygen, fuel flow, buffer material, VT location). These keys cannot be
+  rebound yet.
+- `usb:VID:PID`: a USB device of the host, passed through (Linux; see
+  below), for example `2:usb:045e:0202` for an original controller on a
+  USB adapter.
+
+A port with such a device stays with it while Xermu runs: connecting the
+port in the settings does not put a controller there.
+
+### USB passthrough (Linux)
+
+Xermu talks to the device through libusb-1.0 (the `libusb-1.0-0` package;
+tested with 1.0.26), loaded when a device is passed through. The device
+must be accessible to your user; Xermu changes nothing on the system, so add
+a udev rule yourself, for example `/etc/udev/rules.d/70-xermu-usb.rules`
+with one line per device:
+
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="045e", ATTR{idProduct}=="0202", MODE="0660", TAG+="uaccess"
+```
+
+then `sudo udevadm control --reload` and plug the device in again (this
+rule has not been tried here). While Xermu holds the device, libusb detaches
+a kernel driver bound to it (such as `xpad`) and attaches it again when
+Xermu lets go (libusb's auto-detach; not tried here either).
+
+What is passed through: the guest's control requests as sent (its address
+and configuration stay local, the configuration is also set on the
+device) and the interrupt endpoints, read and written by background
+threads. Bulk and isochronous endpoints are not. A control request waits
+for the device, and interrupt data arrives on the device's schedule, so
+runs with a passed-through device are not reproducible.
+
+Tested so far: against a fake device in the unit test, and opening a host
+device through libusb and reading its device descriptor. Not tried yet: a
+title with a passed-through controller.

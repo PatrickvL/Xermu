@@ -22,6 +22,7 @@
 #include "gpu/vk_loader.hpp"
 #include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
+#include "frontend/sbc_map.hpp"
 #include "frontend/input_script.hpp"
 #include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
@@ -216,6 +217,10 @@ struct App {
     bool                   mouse_captured = false;
     std::vector<SDL_Gamepad*> gamepads;      // connection order
     frontend::PadMapper    mappers[device::usb::XBOX_PAD_PORTS];
+    // The Steel Battalion controller (XERMU_PORT_DEVICES=N:sbc): fed from
+    // its port's mapped pad and the panel keys (sbc_map.hpp defaults).
+    frontend::SbcMapper    sbc_mapper;
+    frontend::SbcKeys      sbc_keys = frontend::SbcKeys::defaults();
     device::usb::XboxPadInput     pad_out[device::usb::XBOX_PAD_PORTS];
     bool                   port_connected[device::usb::XBOX_PAD_PORTS] = {};
     int                    port_pad[device::usb::XBOX_PAD_PORTS] = {-1, -1, -1, -1};

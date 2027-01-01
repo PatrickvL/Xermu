@@ -7,6 +7,7 @@
 #include "chip/sound/mcpx_apu/mcpx_apu.hpp"
 #include "io_activity.hpp"
 #include "devices/usb/xid_gamepad.hpp"
+#include "devices/usb/steel_battalion.hpp"
 #include "nvnet.hpp"
 #include "ram_mirror.hpp"
 #include "pci.hpp"
@@ -135,6 +136,16 @@ inline void eeprom_apply_video_standard(uint8_t* e, VideoStandard req, bool pal6
     pal60_out = standard == VideoStandard::PalI && (want & EEPROM_VIDEO_FLAG_PAL60) != 0;
 }
 
+inline std::string env_or_empty(const char* name) {
+    const char* e = std::getenv(name);
+    return e ? std::string(e) : std::string();
+}
+
+struct XboxHardware;
+// Plug the devices of XboxOptions::port_devices; false (and `err`) for a
+// spec it cannot parse or a device it cannot open (the rest still plug).
+bool xbox_plug_port_devices(XboxHardware* hw, const std::string& spec, std::string& err);
+
 struct XboxOptions {
     // Device emulation on device threads (device_events.hpp); false keeps it
     // on the CPU thread, deterministically.  XERMU_DEVICE_THREADS=0 in the
@@ -149,6 +160,12 @@ struct XboxOptions {
     // the environment makes that the default.
     NetworkMode network = network_mode_from_env();
     std::string tap_name = tap_name_from_env();
+    // Devices in controller ports instead of the controller, as
+    // "PORT:KIND[,...]" (port 1-4): "sbc" the Steel Battalion controller,
+    // "usb:VID:PID" a host USB device passed through (usb_passthrough.hpp).
+    // XERMU_PORT_DEVICES in the environment sets the default; none by
+    // default.
+    std::string port_devices = env_or_empty("XERMU_PORT_DEVICES");
     // The console board (board_profiles.hpp), as resolve_board chose it:
     // its MCPX and NV2A revisions, SMC version and video encoder.
     BoardChoice board;
@@ -252,6 +269,11 @@ struct XboxHardware {
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
     std::unique_ptr<XboxController> controllers[XBOX_PAD_PORTS];
+    // Another device in a controller port instead of the controller (a
+    // host device passed through, the Steel Battalion controller:
+    // xbox_port_set_device), and the Steel Battalion controller's input.
+    std::unique_ptr<device::usb::UsbDevice> port_devices[XBOX_PAD_PORTS];
+    device::usb::SbcInput sbc;
     // The 1.0 board's internal hub on USB0 root port 1, the controllers
     // behind it (xbox_apply_board); null on the other boards.
     std::unique_ptr<device::usb::Tusb2046Hub> internal_hub;
@@ -419,6 +441,7 @@ inline void xbox_pad_plug(XboxHardware* hw, int port, device::usb::UsbDevice* d)
 inline void xbox_pad_set_connected(XboxHardware* hw, int port, bool connected) {
     if (port < 0 || port >= XBOX_PAD_PORTS) return;
     hw->pads[port].connected = connected;
+    if (hw->port_devices[port]) return;   // another device has the port
     if (connected == (hw->controllers[port] != nullptr)) return;
     if (connected) {
         hw->controllers[port] = std::make_unique<XboxController>(&hw->pads[port]);
@@ -427,6 +450,19 @@ inline void xbox_pad_set_connected(XboxHardware* hw, int port, bool connected) {
         xbox_pad_plug(hw, port, nullptr);
         hw->controllers[port].reset();
     }
+}
+
+// Plug device `d` into controller port `port` (0-3) instead of the
+// controller; null gives the port back to the controller, as connected.
+inline void xbox_port_set_device(XboxHardware* hw, int port, std::unique_ptr<device::usb::UsbDevice> d) {
+    if (port < 0 || port >= XBOX_PAD_PORTS) return;
+    const bool pad = hw->pads[port].connected;
+    xbox_pad_set_connected(hw, port, false);
+    if (hw->port_devices[port]) xbox_pad_plug(hw, port, nullptr);
+    hw->port_devices[port] = std::move(d);
+    if (hw->port_devices[port]) xbox_pad_plug(hw, port, hw->port_devices[port].get());
+    hw->pads[port].connected = pad;
+    if (!hw->port_devices[port]) xbox_pad_set_connected(hw, port, pad);
 }
 
 inline void nv2a_irq_callback(void* user, bool level) {
@@ -583,10 +619,14 @@ inline void xbox_apply_board(XboxHardware* hw, Board board) {
     hw->nv2a.pmc_regs[pmc::BOOT_42 / 4] = boot_0;
     hw->smbus.smc.version = b.smc_version;
     if (b.internal_usb_hub != (hw->internal_hub != nullptr)) {   // (controllers plugged in move along)
-        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (hw->controllers[p]) xbox_pad_plug(hw, p, nullptr);
+        const auto in_port = [hw](int p) -> device::usb::UsbDevice* {
+            if (hw->port_devices[p]) return hw->port_devices[p].get();
+            return hw->controllers[p] ? &hw->controllers[p]->hub : nullptr;
+        };
+        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (in_port(p)) xbox_pad_plug(hw, p, nullptr);
         hw->internal_hub.reset(b.internal_usb_hub ? new device::usb::Tusb2046Hub : nullptr);
         hw->usb0.attach(0, hw->internal_hub.get());
-        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (hw->controllers[p]) xbox_pad_plug(hw, p, &hw->controllers[p]->hub);
+        for (int p = 0; p < XBOX_PAD_PORTS; ++p) if (in_port(p)) xbox_pad_plug(hw, p, in_port(p));
     }
 }
 

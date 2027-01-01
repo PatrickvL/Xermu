@@ -111,6 +111,11 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
     // A controller in port 1, nothing pressed, until the frontend says
     // otherwise.
     xbox_pad_set_connected(hw, 0, true);
+    if (!opts.port_devices.empty()) {
+        std::string err;
+        if (!xbox_plug_port_devices(hw, opts.port_devices, err))
+            xlog::print(xlog::Level::error, "[usb] port devices: %s\n", err.c_str());
+    }
     hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, OhciState::mmio_read, OhciState::mmio_write, &hw->usb0, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, OhciState::mmio_read, OhciState::mmio_write, &hw->usb1, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->nvnet.ram = exec.phys;
