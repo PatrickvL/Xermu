@@ -777,6 +777,13 @@ struct Executor {
     // Run the guest code at this hooked address once instead of the hook
     // (a trampoline to the original function).
     uint32_t hook_bypass_ = ~0u;
+    // A debugger (tools/gdb_stub.hpp): debug_step() runs one instruction
+    // and then calls on_debug_stop at the next trace boundary (CPU thread:
+    // from a hook or on_debug_stop, or between runs).
+    using DebugStopFn = void(*)(Executor& exec, void* user);
+    DebugStopFn on_debug_stop = nullptr;
+    void*       debug_user    = nullptr;
+    void debug_step() { boundary_flags_ |= BOUNDARY_DEBUG_STEP; }
     // run() returns RunExit::exit_requested when execution reaches this
     // address at a trace boundary (~0u: never).  Linked loops and the
     // indirect branch cache are off while it is set.
@@ -1397,8 +1404,13 @@ struct Executor {
     // boundary, unless an interrupt or exception came first (deliver_interrupt).
     // Rare work at the next trace boundary, all in one byte the run loop
     // reads once per dispatch (zero: none).
-    static constexpr uint8_t BOUNDARY_STI_SHADOW = 1, BOUNDARY_TF = 2, BOUNDARY_TF_TRAP = 4;
+    // A debugger's single step (debug_step): BOUNDARY_DEBUG_STEP runs the
+    // next instruction alone, BOUNDARY_DEBUG_STOP calls on_debug_stop at the
+    // boundary after it.  Invisible to the guest (no #DB, TF unchanged).
+    static constexpr uint8_t BOUNDARY_STI_SHADOW = 1, BOUNDARY_TF = 2, BOUNDARY_TF_TRAP = 4,
+                             BOUNDARY_DEBUG_STEP = 8, BOUNDARY_DEBUG_STOP = 16;
     uint8_t  boundary_flags_ = 0;
+    uint8_t  step_after_ = 0;   // the run loop: what a one-instruction step raises (boundary_flags_)
     // inline_if while the CPU is at CPL 0 (CPL 3 runs CLI/STI on the
     // privileged path: the IOPL check); updated where the CPL changes.
     bool     inline_if_cpl0_ = true;

@@ -25,6 +25,10 @@
 //     --progress N         every N steps print the step, device and wall seconds and the
 //                          frames shown so far (changes of the displayed buffer)
 //     --ramfb              also write step_N_ramfb.png from guest RAM
+//     --gdb PORT           a GDB remote stub on 127.0.0.1:PORT (tools/gdb_stub.hpp):
+//                          waits for a debugger (HLE: after the first step); off while
+//                          the network is on (online play).  Give --time-limit 0
+//                          (the default): wall time passes while the guest stops.
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
 //     --xkernel FILE       boot this kernel image (the open kernel, oxkrnl/)
@@ -116,6 +120,7 @@
 #include <string>
 #include <vector>
 #include "core/stop_request.hpp"
+#include "gdb_stub.hpp"
 #include "guest_debug.hpp"
 
 namespace {
@@ -139,6 +144,7 @@ struct Options {
     double guest_seconds = 0;     // --guest-seconds: device-time budget
     uint32_t progress = 0;        // --progress N
     bool ramfb = false;
+    int gdb_port = -1;            // --gdb PORT (-1: off)
     frontend::InputScript input;  // scripted controller 1 input (--press, --press-ms, --input-script)
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
@@ -179,6 +185,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--gdb" && (v = next())) o.gdb_port = std::clamp(atoi(v), 0, 65535);
         else if (a == "--raster-from" && (v = next())) o.raster_from = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
@@ -553,7 +560,7 @@ int capture_main(int argc, char** argv) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
-            "                     [--raster-from N] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
+            "                     [--raster-from N] [--gdb PORT] <default.xbe> | --bios <flash.bin> [--mcpx F] [--rc4-key F] [--hdd IMG]\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
             "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
@@ -674,9 +681,11 @@ int capture_main(int argc, char** argv) {
     systems::xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
     GuestDebug guest_debug;   // XERMU_BREAK*, XERMU_WATCH* (see guest_debug.hpp)
     guest_debug.configure_from_env();
+    std::unique_ptr<GdbStub> gdb;   // --gdb
     auto attach_machine = [&]() {
         sys.hw->nv2a.gpu_pusher = true;
         guest_debug.attach(*sys.exec);
+        if (gdb) gdb->attach(*sys.exec);
 #ifdef _WIN32
         const int ram_fd = -1;
         void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
@@ -697,6 +706,25 @@ int capture_main(int argc, char** argv) {
     if (!attach_machine()) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
+    }
+    if (opt.gdb_port >= 0) {
+        auto allow = [](std::string* why) { return systems::xbox::online_safe_allows("The debugger", why); };
+        std::string err;
+        if (guest_debug.active()) err = "XERMU_BREAK / XERMU_WATCH are set: one debugger at a time";
+        else if (!allow(&err)) {}
+        else {
+            gdb = std::make_unique<GdbStub>();
+            gdb->allow = allow;
+            if (!gdb->listen(uint16_t(opt.gdb_port), &err)) gdb.reset();
+        }
+        if (!gdb) {
+            printf("[capture] gdb: %s\n[capture] RESULT end=gdb-failed steps=0 images=0\n", err.c_str());
+            return 2;
+        }
+        gdb->attach(*sys.exec);
+        printf("[capture] gdb: listening on 127.0.0.1:%u, waiting for a debugger\n", unsigned(gdb->port()));
+        fflush(stdout);
+        if (xkernel) gdb->wait_for_client();   // at the kernel's entry (HLE: after the first step)
     }
     if (pusher_sync.lag)
         printf("[capture] gpu model: lag, %llu device ticks%s\n", (unsigned long long)pusher_sync.lag->lag,
@@ -830,6 +858,8 @@ int capture_main(int argc, char** argv) {
         if (!opt.input.empty())                 // controller 1 as the script says
             opt.input.apply(guest_ticks() * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, step, sys.hw->pads[0]);
         if (guest_debug.active()) guest_debug.poll();
+        if (gdb) gdb->poll();
+        if (gdb && gdb->killed()) { end = "gdb-kill"; break; }
         bool alive;
         if (xkernel) {   // a kernel of its own: plain execution, real interrupts
             sys.exec->ctx.halted = false;
@@ -840,6 +870,9 @@ int capture_main(int argc, char** argv) {
         }
         ++step;
         if (tracing) { end = "trace-done"; break; }
+        // HLE: the first step loads the first thread's context.
+        if (gdb && step == 1 && !xkernel) gdb->wait_for_client();
+        if (gdb && gdb->killed()) { end = "gdb-kill"; break; }
         // The kernel's SMC POWER write: shut down, the console is off.
         if (sys.hw->smbus.smc.power_request.load(std::memory_order_acquire) & chip::pic16lc_smc::POWER_SHUTDOWN) {
             capture("");
@@ -916,6 +949,7 @@ int capture_main(int argc, char** argv) {
         if (xermu::stop_requested()) { end = "stop"; break; }   // SIGTERM etc.: the clean end below
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
+    if (gdb) gdb->exited(0);
     if (!sys.hw) {   // a relaunch that did not boot: no machine left to report on
         printf("[capture] RESULT end=%s steps=%u images=%u relaunches=%u into=%s\n", end, step, images,
                relaunch_count, relaunches.c_str());

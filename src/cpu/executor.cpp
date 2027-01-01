@@ -1598,6 +1598,13 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 deliver_interrupt(1, ctx.eip);
                 prev_trace = nullptr;
             }
+            if (slow & BOUNDARY_DEBUG_STOP) {   // a debugger's step is done
+                boundary_flags_ |= uint8_t(slow & (BOUNDARY_STI_SHADOW | BOUNDARY_TF));
+                prev_trace = nullptr;
+                ++ff_epoch_;
+                if (on_debug_stop) on_debug_stop(*this, debug_user);
+                continue;   // the boundary again, with what the debugger asked
+            }
             shadow = (slow & BOUNDARY_STI_SHADOW) != 0;
         }
         bool step_one = shadow && has_irq && ctx.virtual_if;
@@ -1619,17 +1626,27 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             prev_trace = nullptr; // chain broken by interrupt
             if (stats) stats->add(CpuStats::IRQ_DELIVERED);
         }
-        // Guest TF (Xbox Linux's ptrace and debuggers): one instruction a time.
-        const bool tf_step = slow && ctx.guest_tf;
+        // Guest TF (Xbox Linux's ptrace and debuggers; an interrupt just
+        // taken cleared it) or a debugger's step: one instruction alone, and
+        // the boundary flags it raises.
+        bool tf_step = false;
+        if (slow) {
+            step_after_ = uint8_t((ctx.guest_tf ? BOUNDARY_TF | BOUNDARY_TF_TRAP : 0) |
+                                  (slow & BOUNDARY_DEBUG_STEP ? BOUNDARY_DEBUG_STOP : 0));
+            tf_step = step_after_ != 0;
+        }
         step_one |= tf_step;
-        // What a boundary that does not run the instruction keeps.
-        const uint8_t keep = uint8_t((shadow ? BOUNDARY_STI_SHADOW : 0) | (tf_step ? BOUNDARY_TF : 0));
+        // What a boundary that does not run the instruction keeps (rare paths).
+        auto keep = [&] {
+            return uint8_t((shadow ? BOUNDARY_STI_SHADOW : 0) | (tf_step ? step_after_ & BOUNDARY_TF : 0) |
+                           (slow & BOUNDARY_DEBUG_STEP));
+        };
 
         uint32_t eip = ctx.eip;
         if (stats) cpu_stats_tick();
 
         if (eip == stop_at_eip) {
-            boundary_flags_ |= keep;   // still before the instruction
+            boundary_flags_ |= keep();   // still before the instruction
             result = RunExit::exit_requested;
             break;
         }
@@ -1840,7 +1857,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (!register_trace_code(t, code_pa, code_ptr)) {
                 t->valid = false;
                 if (!step_one) tcache.invalidate(eip);
-                boundary_flags_ |= keep;   // the shadow holds until the instruction runs
+                boundary_flags_ |= keep();   // the shadow holds until the instruction runs
                 ++stale_builds;
                 continue;
             }
@@ -1953,7 +1970,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         ctx.jit_base = ctx.paged_fastmem && (ctx.cr0 & 0x80000000u) ? (uint64_t)(uintptr_t)vwin_.base
                                                                      : ctx.fastmem_base;
         ctx.pa_window_from_jit = ctx.fastmem_base - ctx.jit_base;
-        if (tf_step) boundary_flags_ |= BOUNDARY_TF | BOUNDARY_TF_TRAP;
+        if (tf_step) boundary_flags_ |= step_after_;
         dispatch_trace(&ctx, t->host_code);
         MmioMap::tl_time = nullptr;
         if (ctx.ic_site) {

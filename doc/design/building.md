@@ -137,6 +137,8 @@ app and makes the disk image, and `packaging/macos/check-app.sh` checks it.
   `--raster-from N` is a diagnostic fast-forward: before step N the parser
   only parses and nothing is drawn, so a title that reads rendered surfaces
   or occlusion results may behave differently before step N.
+  `--gdb PORT` starts a GDB remote stub on localhost
+  ([gdb-stub.md](gdb-stub.md)).
   At log level `debug` the renderer logs a `[host-perf]` line every half
   second: the shares of wall time the GPU ran its submissions, the CPU
   waited for them and the renderer worked, measured on the host (also

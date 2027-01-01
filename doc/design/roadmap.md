@@ -101,7 +101,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 | EEPROM editor | Cxbx-Reloaded; xemu in progress | Edit region, video standard, language, parental controls and HDTV modes next to the existing EEPROM import |
 | Automatic region switching | none | Pick the region (and, optionally, the video standard) from the regions the XBE certificate allows |
 | Debug kit mode | all partly | A debug-kit machine mode (128 MB is already offered) and XBDM reachable through a NAT port forward |
-| Debugger | xemu, Cxbx-Reloaded | A GDB remote stub; breakpoints by invalidating JIT traces |
+| Debugger | xemu, Cxbx-Reloaded | A GDB remote stub: in `xermu_capture --gdb` ([gdb-stub.md](gdb-stub.md)); next: watchpoints, HLE threads, the frontend |
 | Chihiro | xemu; Cxbx-Reloaded partly | 128 MB, media board, JVS baseboard, GD-ROM/DIMM images. Large; after retail titles are in-game |
 | DVD Movie Playback Kit, host optical drive | xemu partly (kit); none (drive) | Low priority |
 

@@ -1049,6 +1049,18 @@ add_executable(test_xbox_clocks src/tests/test_xbox_clocks.cpp)
 target_include_directories(test_xbox_clocks PRIVATE src src/cpu)
 target_link_libraries(test_xbox_clocks PRIVATE xermu_cpu)
 xermu_warnings(test_xbox_clocks)
+# The GDB remote stub (tools/gdb_stub.hpp): packets and a session over TCP.
+add_executable(test_gdb_stub src/tests/test_gdb_stub.cpp)
+target_include_directories(test_gdb_stub PRIVATE src src/cpu)
+target_link_libraries(test_gdb_stub PRIVATE xermu_cpu)
+xermu_warnings(test_gdb_stub)
+# The same stub driven from Python (and by gdb itself when it is installed).
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND AND NOT CMAKE_CROSSCOMPILING)
+    add_test(NAME gdb_stub_client COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gdb_stub_check.py
+             --serve $<TARGET_FILE:test_gdb_stub>)
+    set_tests_properties(gdb_stub_client PROPERTIES TIMEOUT 180)
+endif()
 # Guest timing under host stalls: the pacer, a machine's interrupts, nboxkrnl's clock.
 add_executable(test_stall_timing src/tests/test_stall_timing.cpp)
 target_include_directories(test_stall_timing PRIVATE src src/cpu)
@@ -1320,7 +1332,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks stall_timing api lib86cpu_compat lib86cpu_boot pe_loader
+foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks stall_timing gdb_stub api lib86cpu_compat lib86cpu_boot pe_loader
           nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)
