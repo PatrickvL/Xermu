@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdlib>
+#include <memory>
 
 namespace systems::inline microsoft::xbox {
 
@@ -142,6 +143,7 @@ inline std::string env_or_empty(const char* name) {
 }
 
 struct XboxHardware;
+struct SaveStateBaseline;   // save_state.cpp
 // Plug the devices of XboxOptions::port_devices; false (and `err`) for a
 // spec it cannot parse or a device it cannot open (the rest still plug).
 bool xbox_plug_port_devices(XboxHardware* hw, const std::string& spec, std::string& err);
@@ -304,6 +306,8 @@ struct XboxHardware {
     // (0 = none), and the system time at boot (100 ns units since 1601).
     uint32_t    ke_interrupt_time_addr = 0, ke_system_time_addr = 0;
     uint64_t    ke_boot_system_time = 0;
+    // Save states (save_state.hpp): the machine as marked at boot.
+    std::shared_ptr<SaveStateBaseline> save_baseline;
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
     XboxHardware& operator=(const XboxHardware&) = delete;

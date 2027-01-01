@@ -419,5 +419,11 @@ struct Mc146818 {
     }
 };
 
+// Save states (doc/design/save-states.md).  Not irq, device_clock and
+// device_hz, the links and rate the machine sets up.
+template<class Ar, class Bank> void state(Ar& ar, Mc146818<Bank>& m) {
+    ar(m.selected_reg, m.index, m.regs, m.boot_time, m.next_update, m.div_phase, m.pf_index, m.next_event, m.line);
+}
+
 } // namespace io
 } // namespace chip

@@ -340,6 +340,13 @@ struct I8254Channel {
     }
 };
 
+// Save states (doc/design/save-states.md): the channel's fields.  A field
+// added to the channel goes here, and the PIT section's version goes up.
+template<class Ar> void state(Ar& ar, I8254Channel& c) {
+    ar(c.mode_bits, c.mode, c.rw, c.bcd, c.cr, c.ce, c.ol, c.status, c.ol_latched, c.status_latched,
+       c.null_count, c.write_msb, c.read_msb, c.loaded, c.strobe, c.load_out, c.out, c.gate, c.st, c.rises);
+}
+
 template<class Clock>
 struct I8254 {
     static constexpr ChipInfo INFO = {"8254", "Intel", "8254 PIT"};
@@ -438,6 +445,12 @@ struct I8254 {
         else        pit->write(c, uint8_t(val));
     }
 };
+
+// Save states: the channels and the count.  Not irq0 and clock, the links
+// the machine sets up.
+template<class Ar, class Clock> void state(Ar& ar, I8254<Clock>& p) {
+    ar(p.ch, p.counted, p.synced, p.ch0_due);
+}
 
 } // namespace io
 } // namespace chip

@@ -40,6 +40,7 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include "core/device_time.hpp"
 #include "cpu/host_thread.hpp"
 
@@ -167,6 +168,38 @@ public:
     }
     // Commits that had to wait for a device thread (CPU thread).
     uint64_t waits() const { return waits_; }
+
+    // Save states (systems/microsoft/xbox/save_state.hpp): the queue as it
+    // is, events in (due, seq) order, and the queue's counters.  CPU thread,
+    // with no device thread running.  restore() replaces the queue with
+    // `events`, each with its saved sequence number, so that ties commit in
+    // the saved order.
+    struct Record {
+        DeviceTime due;
+        uint64_t   seq;
+        CommitFn   fn;
+        void*      user;
+        uint64_t   arg;
+        bool       ready;
+        HelpFn     help;
+        void*      help_user;
+    };
+    void save(std::vector<Record>& events, uint64_t& seq, DeviceTime& now) const {
+        std::lock_guard<std::mutex> lock(m_);
+        events.clear();
+        for (const Event& e : q_) events.push_back({e.due, e.seq, e.fn, e.user, e.arg, e.ready, e.help, e.help_user});
+        seq = seq_;
+        now = now_;
+    }
+    void restore(const std::vector<Record>& events, uint64_t seq, DeviceTime now) {
+        std::lock_guard<std::mutex> lock(m_);
+        q_.clear();
+        for (const Record& r : events)
+            q_.push_back(Event{r.due, r.seq, r.fn, r.user, r.arg, r.ready, r.help, r.help_user});
+        seq_ = seq;
+        now_ = now;
+        update_next_due_locked();
+    }
 
 private:
     struct Event {

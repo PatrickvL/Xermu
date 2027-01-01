@@ -18,7 +18,7 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [chip-catalog.md](chip-catalog.md) | plan: chips as a reusable catalog (cermu), decoupled without slowdown; NV2A as an NV-family chip |
 | [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
 | [gdb-stub.md](gdb-stub.md) | the GDB remote stub: packets served, cost when off, tests |
-| [save-states.md](save-states.md) | save states: contents, format and reproducibility key, drain, determinism, steps (design, not built) |
+| [save-states.md](save-states.md) | save states: how to add a device, contents, format and reproducibility key, drain, determinism, steps (step 1 built) |
 | [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
 | [compat-reports.md](compat-reports.md) | the Report compatibility dialog: the service-neutral report, its targets (EmuReady, web forms), privacy rules |

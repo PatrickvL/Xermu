@@ -133,6 +133,12 @@ struct I8259 {
     }
 };
 
+// Save states (doc/design/save-states.md).
+template<class Ar> void state(Ar& ar, I8259& p) {
+    ar(p.irr, p.imr, p.isr, p.level, p.elcr, p.elcr_mask, p.vector_base, p.icw3, p.icw4_needed, p.auto_eoi,
+       p.read_isr, p.ltim, p.init_step, p.single_mode);
+}
+
 struct PicPair {
     // On the Xbox a function of the MCPX, 8259A compatible.
     static constexpr ChipInfo INFO = {"8259A", "Intel", "8259A PIC pair"};
@@ -224,6 +230,8 @@ inline bool pic_irq_check(void* user) {
 inline uint8_t pic_irq_ack(void* user) {
     return static_cast<PicPair*>(user)->ack();
 }
+
+template<class Ar> void state(Ar& ar, PicPair& p) { ar(p.master, p.slave); }
 
 } // namespace io
 } // namespace chip

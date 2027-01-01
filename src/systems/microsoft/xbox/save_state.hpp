@@ -1,0 +1,143 @@
+#pragma once
+// save_state.hpp — save states of the Xbox machine (doc/design/save-states.md).
+//
+// Step 1 of the design: the file format, the reproducibility key, the
+// drain before a save, and the state of the CPU (GuestContext and the run
+// loop's boundary state), RAM (its non-zero pages), the PIC, the PIT, the
+// CMOS/RTC, the device clock and the device event queue.  Every other device
+// is not serialised yet: a save refuses, naming it, unless it is still as it
+// was when the boot was marked (save_state_mark_boot) apart from the
+// free-running counters it keeps while idle, which are saved (section IDLE).
+//
+// Device threads are off while a state is saved or loaded and stay off
+// afterwards: the APU's GP DSP scratch DMA reads live guest RAM at host time
+// (mcpx_apu.hpp, apu_gp_dma_load), so with the APU thread on, what a frame
+// reads depends on the host's scheduling and a resumed run could differ.
+//
+// Nothing here runs unless a state is saved or loaded: the run loop and the
+// devices are unchanged.
+#include "cpu/executor.hpp"
+#include "core/device_events.hpp"
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace systems::inline microsoft::xbox {
+
+struct XboxHardware;
+struct XboxOptions;
+
+// The inputs of the reproducibility key that only the boot path knows
+// (save-states.md, "Reproducibility key"); the rest come from XboxOptions,
+// the executor and the machine as marked at boot.  Text, compared as is:
+// an empty field means "none".
+struct SaveStateIdentity {
+    std::string program;        // SHA-1 of the XBE, or of a flat guest program
+    std::string disc;           // the disc or archive identity
+    std::string kernel;         // the kernel kind and build ("hle", "oxkrnl", "bios", "none")
+    std::string patches;        // patch ids and hashes
+    std::string hdd;            // HDD identity, initial hash and overlay generation
+    std::string memory_units;   // memory units in the controllers
+    std::string input_script;   // SHA-1 of the input script
+    std::string gpu_model;      // GPU model options where guest-visible (model, lag ticks, render thread or pusher)
+    std::string hle_call_time;  // the HLE kernel's call time in effect (XbeHeap::call_time, hle_kernel.cpp
+                                // call_time_on): "on" or "off"; empty without the HLE kernel
+};
+
+// The key, as (field, value) pairs in a fixed order.
+using SaveStateKey = std::vector<std::pair<std::string, std::string>>;
+
+// Host work outside the machine to finish before a save (the design's
+// drain, steps 2-3: the renderer's lag barrier and write-back of GPU
+// resources to guest RAM), run first.
+struct SaveDrainHook {
+    void (*fn)(void* user) = nullptr;
+    void* user = nullptr;
+};
+
+struct SaveStateOptions {
+    // Header fields.  timestamp: Unix seconds; ~0: the time of the save.
+    uint64_t timestamp = ~0ull;
+    std::string version;        // Xermu's version (XERMU_VERSION)
+    std::string commit;
+    // A PNG for a slot list, after the checksum (never compared).
+    std::vector<uint8_t> thumbnail_png;
+    std::vector<SaveDrainHook> drain;
+};
+
+// The boot is complete: the machine is set up and the host has loaded what
+// it loads (kernel, program, EEPROM, RTC time).  Records what the key takes
+// from the machine (the flash's, MCPX ROM's and EEPROM's hashes, the
+// controllers, the RTC's boot time) and the state of every device step 1
+// does not serialise.  A machine without the mark refuses saves and loads.
+void save_state_mark_boot(Executor& exec, XboxHardware& hw);
+
+// The key this machine's states carry (what save_state_load compares).
+SaveStateKey save_state_key(const Executor& exec, const XboxHardware& hw, const XboxOptions& opts,
+                            const SaveStateIdentity& id);
+
+// The devices step 1 does not serialise that are not as marked at boot
+// (empty: all idle), and the other reasons a save or load must refuse.
+std::vector<std::string> save_state_blockers(const Executor& exec, const XboxHardware& hw);
+
+// Save the machine, stopped between two runs (a trace boundary), into
+// `out`.  Drains first (hooks, device threads, due events).  False and
+// `err` when it refuses; `out` is then unchanged.
+bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, const SaveStateIdentity& id,
+                     const SaveStateOptions& so, std::vector<uint8_t>& out, std::string& err);
+
+// Load a state into a machine booted the same way (same key) and marked,
+// with its unserialised devices still as marked.  The whole file is checked
+// (checksum, header, key, every section and its version) before anything
+// changes; a state that does not pass is refused with a message naming
+// what failed and the machine is left as it was.  The JIT's translations
+// and the soft TLB are dropped; resume with exec.run(exec.ctx.eip, ...).
+bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, const SaveStateIdentity& id,
+                     const uint8_t* data, size_t size, std::string& err);
+
+// A device event kind (save-states.md: event function pointers become
+// registered ids).  `user_of` / `help_user_of` give the commit's and the
+// help function's user pointer on a machine; a queued event is saved only
+// if its fn and user match a registered kind on the machine saving it.
+struct SaveEventKind {
+    uint32_t id = 0;            // stable: written into states
+    const char* name = "";
+    DeviceEventQueue::CommitFn fn = nullptr;
+    void* (*user_of)(XboxHardware& hw) = nullptr;
+    DeviceEventQueue::HelpFn help = nullptr;
+    void* (*help_user_of)(XboxHardware& hw) = nullptr;
+};
+// False if the id or the function is registered already.
+bool save_state_register_event_kind(const SaveEventKind& kind);
+
+// The file header, for tools and tests.
+struct SaveStateHeader {
+    uint32_t format_version = 0;
+    std::string version, commit;
+    uint64_t timestamp = 0;
+    uint64_t guest_steps = 0;   // device_time * tick_period + tick_counter
+    uint64_t device_time = 0;
+    SaveStateKey key;
+};
+bool save_state_read_header(const uint8_t* data, size_t size, SaveStateHeader& h, std::string& err);
+
+// Section ids (body of the file).  The timing work needs none: HLE call
+// time keeps no guest state (its setting is in the key), and the GPU cost
+// model's in-flight work (cost batches, the lag model's commit event) is
+// empty after the drain.
+namespace save_section {
+constexpr uint32_t id(char a, char b, char c, char d) {
+    return uint32_t(uint8_t(a)) | uint32_t(uint8_t(b)) << 8 | uint32_t(uint8_t(c)) << 16 | uint32_t(uint8_t(d)) << 24;
+}
+inline constexpr uint32_t CPU  = id('C', 'P', 'U', ' ');
+inline constexpr uint32_t RAM  = id('R', 'A', 'M', ' ');
+inline constexpr uint32_t PIC  = id('P', 'I', 'C', ' ');
+inline constexpr uint32_t PIT  = id('P', 'I', 'T', ' ');
+inline constexpr uint32_t CMOS = id('C', 'M', 'O', 'S');
+inline constexpr uint32_t CLCK = id('C', 'L', 'C', 'K');
+inline constexpr uint32_t EVNT = id('E', 'V', 'N', 'T');
+inline constexpr uint32_t IDLE = id('I', 'D', 'L', 'E');
+}  // namespace save_section
+
+}  // namespace systems::xbox

@@ -556,8 +556,7 @@ add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp
             src/vfs/compressed_image.cpp src/vfs/cci_writer.cpp src/vfs/cci_cache.cpp src/vfs/format_registry.cpp
             src/vfs/launch.cpp src/vfs/chd_image.cpp src/vfs/qcow2_image.cpp)
 target_include_directories(xermu_vfs PUBLIC src)
-target_include_directories(xermu_vfs PRIVATE ${libchdr_SOURCE_DIR}/deps/zstd-1.6.0)   # libchdr's bundled zstd (qcow2)
-target_link_libraries(xermu_vfs PRIVATE xermu_libarchive chdr-static zstd)
+target_link_libraries(xermu_vfs PRIVATE xermu_libarchive chdr-static zstd)   # zstd: qcow2 (archive_deps.cmake)
 if(NOT WIN32)
     target_link_libraries(xermu_vfs PUBLIC Threads::Threads)
 endif()
@@ -578,8 +577,9 @@ xermu_warnings(xermu_xbox_media)
 if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     add_library(xermu_machine STATIC src/systems/microsoft/xbox/hle/bootstrap.cpp
                 src/systems/microsoft/xbox/hle/hle_kernel.cpp src/systems/microsoft/xbox/xbox_system.cpp
-                src/systems/microsoft/xbox/xkernel_boot.cpp)
+                src/systems/microsoft/xbox/xkernel_boot.cpp src/systems/microsoft/xbox/save_state.cpp)
     target_link_libraries(xermu_machine PUBLIC xermu_cpu xermu_xbox_media)
+    target_link_libraries(xermu_machine PRIVATE zstd)   # save states (save_state.cpp)
     xermu_warnings(xermu_machine)
 endif()
 
@@ -1104,6 +1104,14 @@ add_executable(test_determinism src/tests/test_determinism.cpp)
 target_include_directories(test_determinism PRIVATE src src/cpu)
 target_link_libraries(test_determinism PRIVATE xermu_cpu)
 xermu_warnings(test_determinism)
+# Save states: a state saved at step M and resumed gives the same state at
+# step N as the run that never stopped; corrupt files and other machines are
+# refused (doc/design/save-states.md).
+add_executable(test_save_state src/tests/test_save_state.cpp)
+target_include_directories(test_save_state PRIVATE src src/cpu)
+target_link_libraries(test_save_state PRIVATE xermu_cpu zstd)
+xermu_warnings(test_save_state)
+add_test(NAME save_state COMMAND test_save_state)
 
 xermu_warnings(test_runner)
 if(NOT MSVC)

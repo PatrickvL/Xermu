@@ -83,6 +83,27 @@ FetchContent_Declare(libarchive
 )
 xermu_fetch_excluded(libarchive)
 
+# zstd (BSD-3): compression and decompression, for save states
+# (doc/design/save-states.md) and the readers (qcow2, CHD).  Its library
+# sources only, single-threaded, without the x86-64 assembly decoder
+# loop; defined before libchdr, which then uses it instead of its bundled
+# decoder (one zstd in the build).
+FetchContent_Declare(zstd
+    GIT_REPOSITORY https://github.com/facebook/zstd.git
+    GIT_TAG        v1.5.7
+    GIT_SHALLOW    TRUE
+    SOURCE_SUBDIR  lib/none   # (no CMakeLists: fetch only, the library is defined below)
+    ${_xermu_exclude}
+)
+xermu_fetch_excluded(zstd)
+enable_language(C)   # (the project is C++; zstd is C)
+file(GLOB _xermu_zstd_sources ${zstd_SOURCE_DIR}/lib/common/*.c ${zstd_SOURCE_DIR}/lib/compress/*.c
+     ${zstd_SOURCE_DIR}/lib/decompress/*.c)
+add_library(zstd STATIC EXCLUDE_FROM_ALL ${_xermu_zstd_sources})
+target_include_directories(zstd PUBLIC ${zstd_SOURCE_DIR}/lib)
+target_compile_definitions(zstd PRIVATE ZSTD_DISABLE_ASM)
+set_target_properties(zstd PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 # libchdr (BSD-3): reads CHD images; its codecs come bundled.
 set(CHDR_WANT_TESTS OFF CACHE BOOL "" FORCE)
 set(INSTALL_STATIC_LIBS OFF CACHE BOOL "" FORCE)
