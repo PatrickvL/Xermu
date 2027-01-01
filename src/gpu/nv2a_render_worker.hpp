@@ -118,11 +118,13 @@ public:
     // is read, none left open) counts only marks, not a job's end: a job
     // can end with a draw, or methods, that a later job parses.
     enum Mark : uint32_t { PARSED, READY, CONSUMED, MARKS };
-    void mark_running(Mark k = PARSED) {
+    void mark_running(Mark k = PARSED) { mark(done_.load(std::memory_order_relaxed) + 1, k); }
+    // (The worker) Job `seq`, the running one or an earlier one, marked k.
+    void mark(uint64_t seq, Mark k) {
         if (!threaded()) return;
         {
             std::lock_guard<std::mutex> lock(m_);
-            marked_[k].store(done_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+            if (marked_[k].load(std::memory_order_relaxed) < seq) marked_[k].store(seq, std::memory_order_release);
         }
         done_cv_.notify_all();
     }

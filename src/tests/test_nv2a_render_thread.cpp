@@ -155,7 +155,7 @@ struct ParserRenderer {
     // (While set: a run waits before it parses.)
     std::atomic<bool> hold{false};
     // (Nv2aVkRenderer's: the render thread marks a job's parse done.)
-    void (*parsed_hook)(void* user, bool consumed) = nullptr;
+    void (*parsed_hook)(void* user, bool no_draw_open) = nullptr;
     void* parsed_user = nullptr;
     uint64_t parsed_calls = 0;
     // (And once its results are final, before its GPU part: after_parse_us.)
@@ -236,7 +236,7 @@ struct ParserRenderer {
             seen.assign(guest_ram + read_at, guest_ram + read_at + read_n);
             texcache.cow.patch(seen.data(), read_at, read_at + read_n);
         }
-        if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user, c->status == 0 && !Nv2aVkRenderer::draw_open(state.data())); }
+        if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user, !Nv2aVkRenderer::draw_open(state.data())); }
         if (short_at && c->dma_get == short_at) {
             c->dma_get -= 8;
             short_at = 0;
@@ -664,6 +664,59 @@ void test_sync_points() {
         check(m.r.parsed_calls == 2 && m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() == 1 &&
               m.lag.worker.marked(1, Nv2aRenderWorker::CONSUMED),
               "trap: a store into the page waits for the job that parses the draw");
+        m.lag.barrier();
+    }
+    {   // A job a trap stops after its draw is consumed once a later run
+        // has run its methods and none is left open, also when that run
+        // stops at a trap too; not while a draw is open, nor while methods
+        // it left queued behind its trap are still to run.
+        Machine m(true, 0);
+        uint32_t put = 0;
+        auto m1 = [&](uint32_t method, uint32_t d) {
+            m.w32(PB_BASE + put, (1u << 18) | method);
+            m.w32(PB_BASE + put + 4, d);
+            put += 8;
+        };
+        auto trap = [&] { m1(NV097_NO_OPERATION, 1); };   // (Kelvin's NO_OPERATION with a parameter)
+        auto kick = [&] {
+            m.kick(put);
+            m.lag.worker.wait_idle();
+            return m.lag.worker.posted();
+        };
+        auto ack = [&] {
+            for (int i = 0; i < 100 && !m.trap_visible(); ++i) m.advance(lag_ticks);
+            m.ack_trap();
+            m.lag.worker.wait_idle();
+        };
+        auto consumed = [&](uint64_t job) { return m.lag.worker.marked(job, Nv2aRenderWorker::CONSUMED); };
+        m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+        m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END);
+        trap();
+        const uint64_t j1 = kick();
+        check(m.r.ctl()->status == 2 && !consumed(j1), "consumed: a job a trap stops is not consumed by its own parse");
+        ack();
+        m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+        trap();
+        const uint64_t j2 = kick();
+        check(Nv2aVkRenderer::draw_open(m.r.state.data()) && !consumed(j1), "consumed: not while a later run leaves a draw open");
+        ack();
+        m1(NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END);
+        trap();
+        const uint64_t j3 = kick();
+        check(m.r.ctl()->status == 2 && consumed(j2) && !consumed(j3),
+              "consumed: a later run a trap stops with no draw open: the jobs before it");
+        ack();
+        trap();
+        trap();
+        m1(NV097_NO_OPERATION, 0);
+        const uint64_t j4 = kick();
+        check(m.r.ctl()->status == 2 && m.r.ctl()->cache1_count == 2 && consumed(j3) && !consumed(j4),
+              "consumed: a job that left methods queued behind its trap is not");
+        ack();
+        check(m.r.ctl()->status == 2 && m.r.ctl()->cache1_count == 1 && !consumed(j4),
+              "consumed: nor while the methods it left queued are still to run");
+        ack();
+        check(m.r.ctl()->status == 0 && consumed(m.lag.worker.posted()), "consumed: a run to PUT: every job");
         m.lag.barrier();
     }
     {   // A commit waits for the job's results, not for the job's GPU part

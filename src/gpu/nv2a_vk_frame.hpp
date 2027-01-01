@@ -754,10 +754,10 @@ struct Nv2aLagModelT {
             // (The renderer: once a job's batches are parsed and their vertex
             // arrays copied, before it waits for their GPU work.)
             rr.parsed_user = this;
-            rr.parsed_hook = [](void* u, bool consumed) {
-                auto& w = static_cast<Nv2aLagModelT*>(u)->worker;
-                if (consumed) w.mark_running(Nv2aRenderWorker::CONSUMED);
-                w.mark_running();
+            rr.parsed_hook = [](void* u, bool no_draw_open) {
+                auto* m = static_cast<Nv2aLagModelT*>(u);
+                if (no_draw_open) m->consumed();
+                m->worker.mark_running();
             };
             // (And once its results are final: what the commit waits for.)
             rr.ready_hook = [](void* u, const Nv2aVkRenderer::PusherRegs& p) { static_cast<Nv2aLagModelT*>(u)->ready(p); };
@@ -781,6 +781,30 @@ struct Nv2aLagModelT {
             r->wait_gpu_idle_mt();   // (deferred render ends: their GPU work)
             r->defer_drain = false;
         }
+    }
+
+    // (Render thread) CONSUMED at the end of a parse with no draw open: the
+    // running job if the run reached PUT; else the jobs before it whose
+    // methods, and the methods they left queued in CACHE1, the parser has
+    // all run (a run a trap or flip stall stops).  `unconsumed`: those jobs
+    // run since, as far as the parser agreed with their walks, each with
+    // the parser's method count by which it is consumed.
+    struct Unconsumed { uint64_t job; uint32_t methods; };
+    static constexpr size_t UNCONSUMED_MAX = 1024;
+    std::deque<Unconsumed> unconsumed;
+    void consumed() {
+        const PfifoControlBlock* c = r->ctl();
+        const bool on_worker = worker.on_worker_thread();   // (the list is the render thread's)
+        if (c->status == 0) {
+            if (on_worker) unconsumed.clear();
+            worker.mark_running(Nv2aRenderWorker::CONSUMED);
+            return;
+        }
+        if (!on_worker) return;
+        uint64_t job = 0;
+        for (; !unconsumed.empty() && int32_t(c->stat_methods - unconsumed.front().methods) >= 0; unconsumed.pop_front())
+            job = unconsumed.front().job;
+        if (job) worker.mark(job, Nv2aRenderWorker::CONSUMED);
     }
 
     // CPU thread: wait until render thread job `job_seq` is done.
@@ -1583,6 +1607,14 @@ struct Nv2aLagModelT {
                 rt_diverged = true;
                 rt_mismatch.store(true, std::memory_order_release);
             }
+        }
+        // (Its walk agreed with the parse: what it noted is run once the
+        // parser has run its methods and those it left queued.)
+        if (rt_diverged) {
+            unconsumed.clear();
+        } else {
+            if (unconsumed.size() >= UNCONSUMED_MAX) unconsumed.pop_front();   // (a later job's mark covers it)
+            unconsumed.push_back({worker.done() + 1, j.s_e.methods + j.s_qcount});
         }
         rt_get = j.p.dma_get;
         rt_subr = j.p.subroutine;
