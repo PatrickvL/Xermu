@@ -109,7 +109,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box; plan in [releases.md](releases.md) |
+| Update check | xbased | Preview setups are published (v0.1.0-preview.1), but the update check waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box; plan in [releases.md](releases.md) |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
 | Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), and CHD through libchdr (876aad6b), read a block at a time ([running titles](../guide/running-titles.md)), as image wrappers in the VFS format registry. Titles boot from CCI images made by Xermu's test scripts. Still to do: try images made by Repackinator, `ciso.py` and `chdman` (compressed CHD hunks are untested), and check the licences of the code libchdr bundles. A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |
@@ -159,20 +159,75 @@ change notes to learn, and copy no code. Everything below is unscheduled.
 Not to adopt: hacks keyed on title IDs, and fixes that search guest memory
 for byte patterns. Both hide emulation bugs instead of fixing them.
 
+### 2.9 From other projects' issue trackers (January 2027)
+
+A read of the open and closed issues of xemu (about 2,100), Cxbx-Reloaded
+(about 1,000), xqemu and xbased (about 950 in its first two months), on
+2027-01-01. The items below are problems those projects keep meeting, or
+requests they have not met, that the sections above do not cover yet. The
+issue numbers are theirs; we have not reproduced the problems in Xermu.
+The other projects are references to learn from: no code is copied.
+Everything below is unscheduled.
+
+| Area | What the trackers show | Plan |
+|---|---|---|
+| Guest timing under host stalls | The largest bug class of 2026. Shader compiles, window drags and a present loop running at the monitor's rate starve or jump the guest clock; titles then miss PTIMER alarms or vblanks and freeze ([xemu #1124](https://github.com/xemu-project/xemu/issues/1124), [#2790](https://github.com/xemu-project/xemu/issues/2790), [#2845](https://github.com/xemu-project/xemu/issues/2845)) | An audit of Xermu's PTIMER alarm, vblank and TV-encoder field timing against the device-thread clock, with tests that stall the host on purpose. Offline, the guest clock does not advance while the host is stalled; online, the wall-clock rule above still holds |
+| PAL 50 Hz presentation | PAL movies drift from their audio and subtitles when the host presents at 60 Hz ([xemu #3191](https://github.com/xemu-project/xemu/issues/3191)) | Present at the emulated field rate (50 Hz for PAL), with the variable refresh rate item in 2.5 |
+| Drive query answers | A wrong answer to a DVD drive query gives "problem with the disc" errors ([xbased #363](https://github.com/crazyriddler/xbased/issues/363)); some titles need realistic disc and hard disk read speeds ([xemu #3157](https://github.com/xemu-project/xemu/issues/3157)) | Check the IDE/ATAPI answers against hardware traces or the test ROMs; the disc speed choice in 2.5 covers the rest |
+| Hard disk cache after a crash | Titles such as Halo, MechAssault, Ninja Gaiden Black and Jet Set Radio Future break on a corrupted X/Y/Z cache partition ([xemu #2100](https://github.com/xemu-project/xemu/issues/2100)) | The "Clear title caches" action in 2.5, offered when a title fails after an unclean stop, and writes to the hard disk image that survive a host crash |
+| Audio events | Missing or late APU and DSP events hang titles, not only their sound ([xemu #904](https://github.com/xemu-project/xemu/issues/904)) | Tests of the voice processor's and the DSP's interrupts and completion flags against the test ROMs, before accuracy work on the sound itself. Dolby Digital (AC-3) output for 5.1 later |
+| System link key | An HLE kernel that leaves the system-link key empty can talk only to copies of itself ([xbased #642](https://github.com/crazyriddler/xbased/issues/642)) | Derive the key from the XBE certificate as the real kernel does, in the HLE kernel, before the bridged backend in 2.3 |
+| Save signatures | Saves are signed per title and per console; importing them needs the right keys, and an EEPROM from the console for console-locked saves | Part of the save manager (2.1): check and re-sign on import, with the user's own EEPROM and keys, never shipped ones |
+| State compatibility | Save states that a newer version cannot load ([xemu #1159](https://github.com/xemu-project/xemu/issues/1159)) | Already in the save state plan (2.1): sections versioned and checked. Add a test that loads states kept from older builds |
+| Shader fallback | A GPU accuracy change tested on one fast GPU made Intel and some AMD GPUs much slower; xbased reverted it and now draws with a generic shader while the exact one compiles | Measure each renderer change on an Intel iGPU and on one discrete GPU before it lands. A generic draw while a pipeline compiles only if it gives the same image; otherwise the pipeline prebuild in 2.8 |
+| Hardware test ROMs and a debugger | Every hard fix in xemu and xbased leaned on test ROMs checked on a console, a GDB stub and tracing | The GDB stub (2.4) moves up. More test programs in the style of the pgraph tests, for timers, the APU and the IDE, run on hardware once and kept as golden results |
+| Translations | Requested in xemu ([#150](https://github.com/xemu-project/xemu/issues/150)); xbased ships 11 languages | Strings of the frontend in one table, so translations can be added |
+| Screen readers | Requested in xemu ([#2760](https://github.com/xemu-project/xemu/issues/2760)), which points to AccessKit for immediate-mode UIs; no Xbox emulator has it | Look at AccessKit for the frontend once its layout settles |
+| RetroAchievements | The most-voted xemu issue ([#582](https://github.com/xemu-project/xemu/issues/582)); no Xbox emulator has it | As in 2.7: depends on RetroAchievements supporting the Xbox |
+| Regression runs | Per-title issues did not scale in Cxbx-Reloaded; users ask for a list of glitches that also happen on a real console | The title runs that feed the website's titles.json, repeated on each main as a regression check, with a column for glitches seen on hardware |
+
+Lessons seen on the trackers, not features: upgrading SDL broke PS5 and
+Bluetooth controllers and AppImage audio; fast releases brought
+regressions; issue comments offering malware as a "fix" are circulating on
+GitHub; and fixes that treat a symptom were refused as hacks. Xermu
+already follows the last point (see the rules at the top).
+
 ## 3. Suggested order
 
-1. Compatibility (section 1, Titles in-game), ongoing.
-2. Save states, with the hash test.
-3. Memory unit and save manager.
-4. Per-title profiles and the overrides database; the patch database comes through them.
-5. Presentation: preset effects, supersampling, anisotropic filtering, post-processing.
-6. Input recording and frame advance, then rewind.
-7. Bridged networking for system link.
-8. USB passthrough and the Communicator.
-9. Chihiro.
+The order weighs what players ask for most on the other projects'
+trackers (2.9): first that a title runs correctly and without stutter or
+freezes; then better looks (render scale, widescreen, 60 fps); playing
+with friends; controllers and saves that just work; and RetroAchievements,
+the single most-voted request there.
+
+1. Compatibility (section 1, Titles in-game), ongoing, with speed on
+   weak GPUs (Intel iGPUs, Steam Deck) measured on every renderer change.
+2. Guest timing under host stalls, with the test ROMs and the GDB stub
+   that make such fixes safe (2.9).
+3. Per-title profiles (per-game settings) and the overrides database; the
+   patch database comes through them, with the widescreen, HD and 60 fps
+   patches checked on screen.
+4. Controllers: controller remapping is written (Settings > Input >
+   Bindings, keyboard, mouse and gamepads); still to do: try DualSense
+   and Bluetooth pads and a wheel through SDL, and offer a
+   binding set per title through the profiles.
+5. Save states, with the hash test.
+6. Memory unit and save manager, with save signatures (2.9).
+7. Playing with friends: the system link key, then bridged networking for
+   system link and XLink Kai, then Insignia tried end to end.
+8. Presentation: preset effects, supersampling, anisotropic filtering,
+   post-processing.
+9. Library: cover art beside the XBE's own title image, and translations
+   of the frontend (2.9).
+10. RetroAchievements, as soon as RetroAchievements supports the Xbox (2.7).
+11. Input recording and frame advance, then rewind.
+12. USB passthrough and the Communicator; then the Steel Battalion
+    controller and light guns (2.2).
+13. Chihiro.
 
 Small items can be taken up at any point: automatic region switching, the
 EEPROM editor, the USB keyboard. Region switching and
 the EEPROM editor touch the EEPROM model (devices) and the HLE kernel's
-settings, so they go with those areas' owners. The update check waits
-for published setups (2.5).
+settings, so they go with those areas' owners. Preview setups are
+published since v0.1.0-preview.1; the update check still waits for the
+release bar (2.5).
