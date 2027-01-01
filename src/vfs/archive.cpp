@@ -12,6 +12,8 @@
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
@@ -34,6 +36,8 @@
 #include <windows.h>   // SetThreadPriority
 #define xermu_getpid _getpid
 #else
+#include <climits>
+#include <sys/resource.h>
 #include <unistd.h>
 #define xermu_getpid getpid
 #endif
@@ -205,6 +209,46 @@ void note_progress(const std::string& ident, uint64_t done, uint64_t total) {
     g_progress[ident] = {done, total};
 }
 
+// vfs::set_log's sink.
+std::mutex g_log_m;
+std::function<void(const std::string&)> g_log;
+void warn(const std::string& line) {
+    std::function<void(const std::string&)> f;
+    {
+        std::lock_guard<std::mutex> lock(g_log_m);
+        f = g_log;
+    }
+    if (f) f(line);
+}
+
+// A decoded member keeps its read handle for as long as it is held, and an
+// unpack holds every file of a game (thousands): the process's limit on
+// open files is raised once to what it may be (the C runtime's 512
+// streams on Windows, a soft RLIMIT_NOFILE of 1024 or 256 elsewhere).
+void raise_open_file_limit() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+#ifdef _WIN32
+        if (_setmaxstdio(8192) == -1)
+            warn("[vfs] cannot raise the open file limit to 8192 (it stays " + std::to_string(_getmaxstdio()) + ")");
+#else
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur >= rl.rlim_max) return;
+        rlim_t want = rl.rlim_max;
+#ifdef __APPLE__
+        if (want > rlim_t(OPEN_MAX)) want = rlim_t(OPEN_MAX);   // (setrlimit refuses more)
+#endif
+        if (want <= rl.rlim_cur) return;
+        rl.rlim_cur = want;
+        if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+            warn(std::string("[vfs] cannot raise the open file limit: ") + std::strerror(errno));
+#endif
+    });
+}
+
+// Read handles opened for decoded members (tests).
+std::atomic<uint64_t> g_read_opens{0};
+
 // vfs::set_wait_abort's test.
 std::mutex g_abort_m;
 std::function<bool()> g_wait_abort;
@@ -242,7 +286,10 @@ uint64_t disk_room(const fs::path& dir) {
 // Make room for `need` more bytes: while the running total fits under the
 // limit and the disk has room, just count them; else scan the folder and
 // remove least recently used members (not in use) until they fit, old
-// partial files of crashed runs too.  (A scan per member made a solid
+// partial files of crashed runs too.  "In use" is this process's
+// (g_in_use): another Xermu on the same cache folder may remove a member
+// held here whose read handle is not open yet (it opens on the first read),
+// which then reads short.  (Not solved: one cache folder per instance.)  (A scan per member made a solid
 // archive of thousands of small files decode ~10x slower.)
 void evict(const fs::path& dir, uint64_t need) {
     std::lock_guard<std::mutex> lock(g_cache_m);
@@ -337,19 +384,6 @@ bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& tota
     return true;
 }
 
-struct Slot;
-
-namespace {
-// The read handles open (Slot::rd), least recently used first: at most
-// MAX_READ_HANDLES, as a game of thousands of files, all held for an unpack,
-// would otherwise run out of them (the C runtime's 512 streams on Windows).
-// Lock order: a slot's io, then g_rd_m; under g_rd_m another slot's io is
-// only tried.
-constexpr size_t MAX_READ_HANDLES = 128;
-std::mutex g_rd_m;
-std::list<Slot*> g_rd_open;
-} // namespace
-
 // One member's decoded bytes in the cache.
 struct Slot {
     std::string key;
@@ -368,38 +402,10 @@ struct Slot {
     std::mutex io;
     std::FILE* rd = nullptr;
     fs::path rd_path;
-    std::list<Slot*>::iterator rd_at;   // in g_rd_open while rd is open
-
-    // rd, open (io held): opened if closed, made the most recently used.
-    std::FILE* reader() {
-        std::lock_guard<std::mutex> lock(g_rd_m);
-        if (rd) {
-            g_rd_open.splice(g_rd_open.end(), g_rd_open, rd_at);
-            return rd;
-        }
-        for (auto it = g_rd_open.begin(); g_rd_open.size() >= MAX_READ_HANDLES && it != g_rd_open.end();) {
-            Slot* v = *it;
-            if (!v->io.try_lock()) { ++it; continue; }   // (reading: the next one)
-            std::fclose(v->rd);
-            v->rd = nullptr;
-            it = g_rd_open.erase(it);
-            v->io.unlock();
-        }
-        rd = detail::fopen_utf8(u8str(rd_path), "rb");
-        if (rd) rd_at = g_rd_open.insert(g_rd_open.end(), this);
-        return rd;
-    }
-    // Close rd (io held, or the last owner).
-    void close_reader() {
-        std::lock_guard<std::mutex> lock(g_rd_m);
-        if (!rd) return;
-        g_rd_open.erase(rd_at);
-        std::fclose(rd);
-        rd = nullptr;
-    }
+    bool rd_failed = false;            // (its open failed: said once)
 
     ~Slot() {
-        close_reader();
+        if (rd) std::fclose(rd);
         std::error_code ec;
         if (!complete) fs::remove(part, ec);   // a kept head
         std::lock_guard<std::mutex> lock(g_cache_m);
@@ -465,6 +471,15 @@ public:
         return s.complete ? s.size : s.done;
     }
     uint64_t wait_size(Slot& s) { return wait(s, ~0ull); }
+    // Wait until `s` is decoded whole: false with `err` when it failed or
+    // the wait gave up (a cancel).
+    bool wait_whole(Slot& s, std::string& err) {
+        wait(s, ~0ull);
+        std::lock_guard<std::mutex> lock(m_);
+        if (s.complete) return true;
+        err = s.failed ? s.err : vfs::read_cancelled() ? std::string("cancelled") : std::string("stopped");
+        return false;
+    }
 
 private:
     static constexpr uint64_t PREFETCH_MAX = 64ull << 20;
@@ -649,7 +664,7 @@ private:
         // handle is reopened on the new name (Windows can't rename an open file).
         {
             std::lock_guard<std::mutex> io(s.io);
-            s.close_reader();
+            if (s.rd) { std::fclose(s.rd); s.rd = nullptr; }
             fs::remove(s.bin, ec);
             fs::rename(s.part, s.bin, ec);
             s.rd_path = ec ? s.part : s.bin;
@@ -698,9 +713,18 @@ public:
         if (avail <= off) return 0;
         len = (size_t)((std::min)(end, avail) - off);
         std::lock_guard<std::mutex> io(s_->io);
-        std::FILE* rd = s_->reader();
-        if (!rd || !detail::fseek64(rd, off)) return 0;
-        return std::fread(buf, 1, len, rd);
+        if (!s_->rd) {   // opened on the first read, kept while the member is held
+            s_->rd = detail::fopen_utf8(u8str(s_->rd_path), "rb");
+            if (!s_->rd) {   // a read error (short), said once
+                const int e = errno;
+                if (!s_->rd_failed) warn("[vfs] cannot open " + u8str(s_->rd_path) + ": " + std::strerror(e));
+                s_->rd_failed = true;
+                return 0;
+            }
+            g_read_opens.fetch_add(1);
+        }
+        if (!detail::fseek64(s_->rd, off)) return 0;
+        return std::fread(buf, 1, len, s_->rd);
     }
 
 private:
@@ -967,9 +991,17 @@ std::atomic<uint64_t> g_member_opens{0};
 }
 
 uint64_t member_opens() { return g_member_opens.load(); }
+uint64_t read_handle_opens() { return g_read_opens.load(); }
+
+bool Archive::wait_decoded(const Member& m, std::string& err) {
+    if (access_ != Access::Random || m.dir || m.size == 0) return true;
+    auto s = extractor_->slot(m, err);
+    return s && extractor_->wait_whole(*s, err);
+}
 
 FilePtr Archive::open_member(const Member& m, std::string& err) {
     g_member_opens.fetch_add(1);
+    if (access_ == Access::Random) raise_open_file_limit();
     if (m.dir) { err = "a folder"; return nullptr; }
     if (m.encrypted) { err = "encrypted (not supported)"; return nullptr; }
     if (m.index < 0) { err = "member not found"; return nullptr; }
@@ -992,6 +1024,11 @@ FilePtr Archive::open_member(const Member& m, std::string& err) {
 // ===========================================================================
 
 namespace vfs {
+
+void set_log(std::function<void(const std::string& line)> warning) {
+    std::lock_guard<std::mutex> lock(detail::g_log_m);
+    detail::g_log = std::move(warning);
+}
 
 void set_wait_abort(std::function<bool()> abort) {
     std::lock_guard<std::mutex> lock(detail::g_abort_m);

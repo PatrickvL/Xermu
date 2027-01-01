@@ -1327,7 +1327,20 @@ int main() {
                 std::vector<uint8_t> g(100 + i);
                 same = um.keep[size_t(i)]->read_exact(0, g.data(), g.size()) && g == data(100 + i, uint8_t(i));
             }
-            check(same, "  and read back right, more than the read handles kept open");
+            check(same, "  and read back right");
+            // Read in rotation, twice over: each member opens for reading
+            // once, on its first read, and stays open while held.
+            const uint64_t before = vfs::detail::read_handle_opens();
+            bool rot = true;
+            for (int pass = 0; pass < 2 && rot; ++pass)
+                for (int i = 0; i < 700 && rot; ++i) {
+                    uint8_t b0 = 0;
+                    rot = um.keep[size_t(i)]->read_exact(size_t(i % 50), &b0, 1) && b0 == data(100 + i, uint8_t(i))[size_t(i % 50)];
+                }
+            const uint64_t opened = vfs::detail::read_handle_opens() - before;
+            const std::string msg = "  700 members read in rotation, twice: each opened once (" + std::to_string(opened) +
+                                    " opens, 100 open already)";
+            check(rot && opened == 600, msg.c_str());
         }
         {
             // A later copy of a path is not checked (only the first is used).

@@ -210,6 +210,9 @@ uint64_t cache_limit();
 // a short read, once `abort` returns true (asked every 50 ms): the run's
 // end (a time limit, quit), not to be held up by the decoder.
 void set_wait_abort(std::function<bool()> abort);
+// Where the VFS says what went wrong once (a decoded member it cannot open,
+// the open file limit it cannot raise): one line each.  Default: nowhere.
+void set_log(std::function<void(const std::string& line)> warning);
 
 // For as long as it lives, this thread's archive reads give up once
 // `*cancel` is set (a conversion's Cancel): decoding fails at its next read

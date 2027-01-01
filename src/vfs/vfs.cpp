@@ -428,10 +428,10 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
     }
     for (size_t i = 0; i <= last; ++i) {
         if (status.cancel.load()) { err = "cancelled"; return false; }
-        const uint64_t n = open[i]->size();
-        uint8_t b;
-        if (n && !open[i]->read_exact(n - 1, &b, 1)) {
-            err = read_cancelled() ? "cancelled" : "cannot unpack " + path;
+        // (Held, not opened for reading: that waits for the first read.)
+        std::string e;
+        if (!r.archive->wait_decoded(*members[i], e)) {
+            err = read_cancelled() ? std::string("cancelled") : "cannot unpack " + path + ": " + e;
             return false;
         }
     }

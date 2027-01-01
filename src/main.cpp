@@ -45,6 +45,8 @@
 // ---------------------------------------------------------------------------
 
 #include "frontend/app.hpp"
+#include "cpu/log.hpp"
+#include "vfs/vfs.hpp"
 #include "xermu_version.h"
 #include "frontend/icon_atlas.hpp"
 #include "frontend/vk_context.hpp"
@@ -324,6 +326,7 @@ int main(int argc, char** argv) {
         app.ui.log_file_default = app.pref_dir.empty() ? std::string() : app.pref_dir + frontend::kLogFileName;
     };
     apply_log_settings();
+    vfs::set_log([](const std::string& line) { xlog::print(xlog::Level::warning, "%s\n", line.c_str()); });
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
     if (const char* e = SDL_getenv("XERMU_INPUT_RECORD"); e && *e) {
         app.record_env = true;

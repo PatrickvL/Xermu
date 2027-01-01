@@ -43,6 +43,11 @@ public:
     std::vector<const Member*> children(std::string_view rel) const;
     // Access::Scan reads a member decoded in the cache before from there.
     FilePtr open_member(const Member& m, std::string& err);
+    // Wait until `m`, opened (and so held in the cache) with open_member,
+    // is decoded whole, without opening it for reading (Access::Random;
+    // true at once otherwise): false with `err` when it failed or the wait
+    // gave up (a cancel: "cancelled").
+    bool wait_decoded(const Member& m, std::string& err);
     // The cache file of a member decoded whole before; "" none.
     std::string cached(const Member& m) const;
     // The members `want` picks decoded in one pass, in archive order,
@@ -72,6 +77,8 @@ bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& tota
 uint64_t cache_capacity();
 // The members opened (Archive::open_member) so far, in all archives (tests).
 uint64_t member_opens();
+// The read handles opened for decoded members so far (tests).
+uint64_t read_handle_opens();
 
 // The host file's identity part: absolute path, size, modification time.
 std::string host_identity(const std::string& host_path);
