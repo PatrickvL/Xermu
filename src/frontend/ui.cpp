@@ -1981,7 +1981,7 @@ void draw_library(UiState& ui) {
         ImGui::TextColored(kDim, "Other:");
         for (size_t i = 0; i < ui.extra_boots.size(); ++i) {
             ImGui::SameLine();
-            if (ImGui::SmallButton(ui.extra_boots[i].c_str())) ui.act.extra_boot = int(i);
+            if (ImGui::SmallButton(ui.extra_boots[i].c_str()) || scripted("library:" + ui.extra_boots[i])) ui.act.extra_boot = int(i);
         }
     }
     // The hints and the last status line, in what the Log checkbox leaves:

@@ -65,6 +65,7 @@
 //                             hotkey:<action id>[_alt] (start recording it)
 //   click widgets also: settings:Disc conversion=cci|cso|xiso|off, settings:Conversion cache=<GB>,
 //                             settings:Clear conversion cache, convert:Cancel (the Converting window)
+//   click widgets also: library:<label of an "Other:" boot> (library:Open XISO..., then a pick)
 //   quit                     end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
