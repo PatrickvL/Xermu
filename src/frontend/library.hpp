@@ -41,6 +41,12 @@ struct TitleEntry {
 
 // One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
+// The certificate's title ID and name of the XBE a boot runs, whatever
+// reading it costs (an archive's member is decoded; a start does that
+// anyway): `path` an XBE (on the host or in an archive) or a disc (its
+// default.xbe), or with `member` that file of the disc `path`.  False if
+// it has no XBE header (title_id 0).
+bool peek_title_id(const std::string& path, const std::string& member, uint32_t& title_id, std::string& title);
 
 // A title image: RGBA8 texels (R in the low byte), row by row.
 struct TitleImage {

@@ -11,6 +11,7 @@
 #include "frontend/settings.hpp"
 #include "frontend/settings_class.hpp"
 #include "frontend/profiles.hpp"
+#include "vfs/vfs.hpp"
 #include "systems/microsoft/xbox/online_session.hpp"
 #include "frontend/hotkeys.hpp"
 #include "frontend/netplay.hpp"
@@ -497,6 +498,39 @@ static void test_file_browser(const std::filesystem::path& dir) {
 }
 
 // A minimal XBE: image header + certificate with a title and title ID.
+// A zip with its members stored (no compression), for the archive reads.
+static void write_stored_zip(const std::filesystem::path& p,
+                             const std::vector<std::pair<std::string, std::vector<uint8_t>>>& members) {
+    auto crc32 = [](const std::vector<uint8_t>& d) {
+        uint32_t c = 0xFFFFFFFFu;
+        for (uint8_t b : d) {
+            c ^= b;
+            for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+        }
+        return ~c;
+    };
+    std::vector<uint8_t> out, central;
+    auto put = [](std::vector<uint8_t>& v, uint32_t x, int n) { for (int i = 0; i < n; ++i) v.push_back(uint8_t(x >> (8 * i))); };
+    for (const auto& [name, data] : members) {
+        const uint32_t crc = crc32(data), size = uint32_t(data.size()), at = uint32_t(out.size());
+        put(out, 0x04034B50, 4); put(out, 20, 2); put(out, 0, 2); put(out, 0, 2); put(out, 0, 4);
+        put(out, crc, 4); put(out, size, 4); put(out, size, 4); put(out, uint32_t(name.size()), 2); put(out, 0, 2);
+        out.insert(out.end(), name.begin(), name.end());
+        out.insert(out.end(), data.begin(), data.end());
+        put(central, 0x02014B50, 4); put(central, 20, 2); put(central, 20, 2); put(central, 0, 2); put(central, 0, 2);
+        put(central, 0, 4); put(central, crc, 4); put(central, size, 4); put(central, size, 4);
+        put(central, uint32_t(name.size()), 2); put(central, 0, 2); put(central, 0, 2); put(central, 0, 2);
+        put(central, 0, 2); put(central, 0, 4); put(central, at, 4);
+        central.insert(central.end(), name.begin(), name.end());
+    }
+    const uint32_t cd_at = uint32_t(out.size()), cd_size = uint32_t(central.size()), n = uint32_t(members.size());
+    out.insert(out.end(), central.begin(), central.end());
+    put(out, 0x06054B50, 4); put(out, 0, 2); put(out, 0, 2); put(out, n, 2); put(out, n, 2);
+    put(out, cd_size, 4); put(out, cd_at, 4); put(out, 0, 2);
+    std::ofstream o(p, std::ios::binary);
+    o.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size()));
+}
+
 static void write_xbe(const std::filesystem::path& p, const char* title, uint32_t title_id) {
     std::filesystem::create_directories(p.parent_path());
     std::vector<uint8_t> f(0x1000, 0);
@@ -605,6 +639,25 @@ static void test_library(const std::filesystem::path& dir) {
     auto discs = scan_library({path_to_utf8(isos)});
     CHECK(discs.size() == 1 && discs[0].title == "Disc Game" && discs[0].title_id == 0x58540002 && discs[0].valid &&
           discs[0].path.find("Game.iso") != std::string::npos);
+
+    // The XBE a boot runs (peek_title_id, per-game settings): on the host,
+    // a disc's default.xbe or a named file of it, an XBE in an archive, a
+    // disc in an archive.
+    uint32_t id = 0;
+    std::string name;
+    CHECK(peek_title_id(path_to_utf8(games / "Halo" / "default.xbe"), "", id, name) && id == 0x4D530004 && name == "Halo");
+    CHECK(peek_title_id(path_to_utf8(isos / "Game.iso"), "", id, name) && id == 0x58540002 && name == "Disc Game");
+    CHECK(peek_title_id(path_to_utf8(isos / "Game.iso"), "default.xbe", id, name) && id == 0x58540002);
+    CHECK(!peek_title_id(path_to_utf8(isos / "Game.iso"), "other.xbe", id, name) && id == 0);
+    CHECK(!peek_title_id(path_to_utf8(isos / "junk.iso"), "", id, name) && id == 0);
+    {   // a stored zip: the XBE and the disc image as members
+        std::vector<uint8_t> halo(0x1000);
+        { std::ifstream in(games / "Halo" / "default.xbe", std::ios::binary); in.read(reinterpret_cast<char*>(halo.data()), 0x1000); }
+        const fs::path zip = dir / "lib" / "peek.zip";
+        write_stored_zip(zip, {{"Halo/default.xbe", halo}, {"Game.iso", img}});
+        CHECK(peek_title_id(path_to_utf8(zip) + "!/Halo/default.xbe", "", id, name) && id == 0x4D530004);
+        CHECK(peek_title_id(path_to_utf8(zip) + "!/Game.iso", "", id, name) && id == 0x58540002 && name == "Disc Game");
+    }
 }
 
 static void test_network(const std::filesystem::path& dir) {
@@ -1510,6 +1563,14 @@ static void test_profiles(const std::filesystem::path& dir) {
         CHECK(bad.keys.empty() && bad.kept.size() == 1);
         bad.keys["system/board"] = "1.2";
         CHECK(profile_to_text(bad, 1, "x").find("9.9") == std::string::npos);
+        // A line before any [section] stays before them (its section is none).
+        ProfileLayer top = profile_from_text("loose = 1\n[system]\nram_mb = 64\n[later]\nx = 2\n");
+        CHECK(top.keys.size() == 1 && top.kept.size() == 2 && top.kept[0].section.empty());
+        const std::string top_text = profile_to_text(top, 1, "x");
+        CHECK(top_text.find("loose = 1") < top_text.find("[system]") && top_text.find("[later]\nx = 2") != std::string::npos);
+        ProfileLayer top2 = profile_from_text(top_text);
+        CHECK(top2.keys == top.keys && top2.kept.size() == 2 && top2.kept[0].section.empty() &&
+              top2.kept[1].section == "later" && profile_to_text(top2, 1, "x") == top_text);
         // Only kept lines: the file stays.
         ProfileLayer only;
         only.kept = k.kept;
@@ -2135,6 +2196,7 @@ int main(int argc, char** argv) {
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir);
+    vfs::set_cache_dir(path_to_utf8(dir / "vfs_cache"));   // archive reads decode here, not in the user's cache
 
     test_sources();
     test_mapper();

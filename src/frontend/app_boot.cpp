@@ -5,7 +5,6 @@ void App::stop_title(bool relaunch) {
     if (!relaunch) {
         end_recording(rec_us(), "no picture");   // ended without its last picture
         vfs::cci_cache_keep(std::string());   // its converted image (boot keeps the next one)
-        profile_end();   // the title's own settings go with it
     }
     log_run_time();
     ui.alerts.clear();
@@ -46,6 +45,9 @@ void App::stop_title(bool relaunch) {
     ui.power_no_answer = false;
     ui.focus_search = true;
     SDL_SetWindowTitle(window, "Xermu " XERMU_VERSION);
+    // The title's own settings go with it, once its machine is gone (no
+    // AV pack swap or notice for a machine that is stopping).
+    if (!relaunch) profile_end();
 }
 
 void App::apply_system_settings(systems::xbox::BootConfig& cfg) const {
@@ -196,15 +198,26 @@ bool App::boot(const Launch& l, bool relaunch) {
     // changed since (DVD drive, fast disc loading, ...) take effect.
     const systems::xbox::BootConfig base = l.has_base ? l.base : l.cfg;
     systems::xbox::BootConfig cfg = relaunch ? l.cfg : base;
-    if (!relaunch) {
-        {   // the title's own settings on top of the global ones (profiles.hpp)
-            std::string name;
-            const uint32_t tid = launch_title_id(cfg, name);
-            profile_begin(tid, name);
-        }
-        apply_system_settings(cfg);
-        blocked_relaunches = 0;
+    // The per-game settings of the XBE that will run (profiles.hpp; none
+    // for an XBE without a title ID), before the machine is built from the
+    // settings: a relaunch into another title (dashboard to game,
+    // XLaunchNewImage) gets its own.  A relaunch into the same title keeps
+    // the configuration it started with.
+    bool settings_applied = !relaunch;
+    {
+        std::string name;
+        const uint32_t tid = launch_title_id(cfg, name);
+        if (relaunch && tid != profiles.title_id) settings_applied = true;
+        profile_begin(tid, name);
     }
+    if (settings_applied) {
+        // A relaunch is a reboot of the same console: the RAM that holds
+        // persisted pages stays (the board is carried by the plan).
+        const uint32_t ram = cfg.options.ram_size;
+        apply_system_settings(cfg);
+        if (relaunch && !cfg.persisted_memory.empty()) cfg.options.ram_size = ram;
+    }
+    if (!relaunch) blocked_relaunches = 0;
     title_update_blocks_seen = 0;
     // Boot messages also go to the log file / console, when on.
     auto log_fn = [&](const char* msg) { log(msg); xlog::print(xlog::Level::info, "%s\n", msg); };
@@ -252,19 +265,24 @@ bool App::boot(const Launch& l, bool relaunch) {
         stop_title();
         return false;
     }
-    // The XBE that runs decides the per-game settings: a relaunch into
-    // another title (dashboard to game, XLaunchNewImage) switches to its
-    // own, as does a title whose ID only its start revealed (an archive).
-    // Its "after a restart" settings apply at its next start.
-    if (sys.xbe_info.title_id && sys.xbe_info.title_id != profiles.title_id)
-        profile_begin(sys.xbe_info.title_id, sys.xbe_info.title);
     if (!relaunch) {
         last = l;
         last.cfg = cfg;   // with the settings it started with (relaunches keep them)
         last.base = base;
         last.has_base = true;
-        started_with = settings;   // Restart settings changed from these are pending
+        restart_launch = last;
+    } else {
+        // Restart boots what runs now, the relaunched XBE, as a fresh start
+        // (nothing a quick reboot carried); `last` stays the session its
+        // next relaunches are planned from.
+        restart_launch = l;
+        restart_launch.base = l.cfg;
+        restart_launch.base.persisted_memory.clear();
+        restart_launch.base.av_saved_data = 0;
+        restart_launch.cfg = cfg;
+        restart_launch.has_base = true;
     }
+    if (settings_applied) started_with = settings;   // Restart settings changed from these are pending
     // A modified XBE (patched code) goes online only with a warning:
     // other players run the original (online_session.hpp).
     ui.modified_xbe = false;

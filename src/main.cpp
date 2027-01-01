@@ -1086,7 +1086,8 @@ int main(int argc, char** argv) {
         if (act.library && app.state != AppState::Menu) app.show_library();
         if (act.back_to_title) app.back_to_title();
         if (act.stop_title && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped the title"); }
-        if (act.restart && app.state != AppState::Menu && app.last.kind != Launch::Kind::None) app.boot(app.last);
+        if (act.restart && app.state != AppState::Menu && app.restart_launch.kind != Launch::Kind::None)
+            app.boot(app.restart_launch);
         if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
         if (act.eject) app.eject();
         if (act.next_disc) app.next_disc();

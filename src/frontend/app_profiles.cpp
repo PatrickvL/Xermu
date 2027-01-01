@@ -13,17 +13,24 @@ bool App::profile_network_on() const {
 }
 
 uint32_t App::launch_title_id(const systems::xbox::BootConfig& cfg, std::string& name) const {
-    const std::string& path = !cfg.xiso_path.empty() ? cfg.xiso_path : cfg.xbe_path;
+    // The XBE the boot runs: cfg.xbe_path (a file of the disc when it names
+    // one in the image: a relaunch on an XISO's D:), else the disc's
+    // default.xbe.  None (a BIOS start): 0.
+    std::string path, member;
+    if (!cfg.xbe_path.empty() && xbe::HleFs::in_image(cfg.xbe_path)) {
+        path = cfg.xiso_path;
+        member = cfg.xbe_path.size() > 7 ? cfg.xbe_path.substr(7) : std::string();
+        if (member.empty()) return 0;
+    } else {
+        path = !cfg.xbe_path.empty() ? cfg.xbe_path : cfg.xiso_path;
+    }
     if (path.empty()) return 0;
-    for (const frontend::TitleEntry& e : library)
-        if (e.path == path && e.title_id) { name = e.title; return e.title_id; }
-    // Not in the library (opened, dropped): its header, unless reading it
-    // means decoding an archive (its ID is learned at its first start).
-    if (vfs::is_archive_path(path)) return 0;
-    const frontend::TitleEntry e = frontend::make_entry(path);
-    if (!e.valid) return 0;
-    name = e.title;
-    return e.title_id;
+    if (member.empty())   // the library's entry names it as the user knows it
+        for (const frontend::TitleEntry& e : library)
+            if (e.path == path && e.title_id) { name = e.title; return e.title_id; }
+    uint32_t id = 0;
+    frontend::peek_title_id(path, member, id, name);   // its certificate (an archive's XBE: decoded)
+    return id;
 }
 
 void App::profile_save() {

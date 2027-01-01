@@ -213,12 +213,17 @@ std::string profile_to_text(const ProfileLayer& p, uint32_t title_id, const std:
     snprintf(id, sizeof id, "%08x", unsigned(title_id));
     std::string out = "# Xermu settings for one game: " + (title.empty() ? std::string("title") : title) + " (title ID " + id +
                       ")\n# Only what differs from xermu.ini (written by Xermu; edit while it is not running)\n";
-    out += keys_to_text(p.keys);
     // The lines kept from the file (not applied by this build), unchanged,
-    // unless a key of the layer now sets the same key.
+    // unless a key of the layer now sets the same key: those from before any
+    // [section] first (where they were), then the layer's keys, then the
+    // rest under their sections.
+    auto superseded = [&](const ProfileLayer::Kept& k) { return p.keys.count(k.section + "/" + k.key) != 0; };
+    for (const ProfileLayer::Kept& k : p.kept)
+        if (k.section.empty() && !superseded(k)) out += k.line + "\n";
+    out += keys_to_text(p.keys);
     std::string section;
     for (const ProfileLayer::Kept& k : p.kept) {
-        if (p.keys.count(k.section + "/" + k.key)) continue;
+        if (k.section.empty() || superseded(k)) continue;
         if (k.section != section) { out += "[" + k.section + "]\n"; section = k.section; }
         out += k.line + "\n";
     }

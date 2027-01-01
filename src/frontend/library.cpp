@@ -197,20 +197,21 @@ TitleEntry missing_entry(const std::string& path) {
 namespace {
 
 // A title's XBE for reads: an .xbe on the host or in an archive, or a disc's
-// (an XISO, an archive, a disc or game folder in one) default.xbe.
+// (an XISO, an archive, a disc or game folder in one) default.xbe, or
+// `member` of the disc.
 struct XbeReader {
     xbe::XisoImage iso;
     xbe::XisoImage::Entry iso_xbe;
     vfs::FilePtr file;
     bool is_iso = false;
-    XbeReader(const std::string& xbe_path, vfs::Access access) {
+    XbeReader(const std::string& xbe_path, vfs::Access access, const std::string& member = "default.xbe") {
         const bool in_archive = vfs::is_archive_path(xbe_path);
         const bool xbe_in_archive = in_archive && vfs::extension(xbe_path) == ".xbe";
         is_iso = !xbe_in_archive && (has_xiso_ext(path_from_utf8(xbe_path)) || in_archive ||
                                      vfs::is_archive_extension(vfs::extension(xbe_path)));
         std::string err;
         if (is_iso) {
-            if (!iso.open(xbe_path, err, access) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
+            if (!iso.open(xbe_path, err, access) || !iso.lookup(member, iso_xbe) || iso_xbe.dir) iso_xbe = {};
         } else {
             file = xbe_in_archive ? vfs::open(xbe_path, err, access) : vfs::FilePtr(vfs::HostFile::open(xbe_path));
         }
@@ -340,6 +341,28 @@ TitleEntry read_entry(const std::string& xbe_path, bool learn) {
 } // namespace
 
 TitleEntry make_entry(const std::string& xbe_path) { return read_entry(xbe_path, false); }
+
+bool peek_title_id(const std::string& path, const std::string& member, uint32_t& title_id, std::string& title) {
+    title_id = 0;
+    title.clear();
+    const bool disc = !member.empty();
+    XbeReader xbe(path, vfs::Access::Random, disc ? member : std::string("default.xbe"));
+    if (disc && !xbe.is_iso) return false;
+    // XBE header: magic, base address at 0x104, certificate address at
+    // 0x118; certificate: title ID at 8, the UCS-2 title at 0x0C.
+    uint8_t hdr[0x120] = {};
+    auto rd32 = [](const uint8_t* b) { uint32_t v; memcpy(&v, b, 4); return v; };
+    if (!xbe.read(0, hdr, sizeof hdr) || rd32(hdr) != 0x48454258u) return false;
+    const uint32_t base = rd32(hdr + 0x104), cert_va = rd32(hdr + 0x118);
+    uint8_t cert[0x5C] = {};
+    if (cert_va <= base || !xbe.read(cert_va - base, cert, sizeof cert)) return false;
+    title_id = rd32(cert + 8);
+    uint16_t name[40];
+    memcpy(name, cert + 0x0C, sizeof name);
+    title = xbe::ucs2_to_utf8(name, 40);
+    while (!title.empty() && title.back() == ' ') title.pop_back();
+    return true;
+}
 
 bool decode_xpr_image(const uint8_t* data, size_t size, TitleImage& out) {
     auto rd32 = [&](size_t off) { uint32_t v; memcpy(&v, data + off, 4); return v; };

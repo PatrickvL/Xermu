@@ -486,7 +486,6 @@ struct XbeInfo {
     uint32_t kdata_base;        // where kernel data exports were placed (RAM address)
     bool     valid;
     std::string title;          // software title from certificate (UTF-8)
-    uint32_t title_id = 0;      // title ID from certificate (0: none)
 };
 
 // Decode an XOR-encoded value. Try retail key first, fall back to debug.
@@ -561,7 +560,6 @@ inline XbeInfo load_xbe(uint8_t* ram, uint32_t ram_size, const uint8_t* file_dat
         if (cert_off + sizeof(Certificate) <= file_size) {
             const auto* cert = reinterpret_cast<const Certificate*>(file_data + cert_off);
             info.title = ucs2_to_utf8(cert->title_name, 40);
-            info.title_id = cert->title_id;
         }
     }
 
