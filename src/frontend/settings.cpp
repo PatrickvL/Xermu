@@ -124,6 +124,8 @@ std::string settings_to_text(const Settings& s) {
     o << "eeprom_key = " << s.eeprom_key_path << "\n";
     o << "# mac: the console's MAC address without an EEPROM file (made at the first start; unicast)\n";
     o << "mac = " << s.mac << "\n";
+    o << "# cert_key_from_bios: take the certificate key from your BIOS (saves signed under the zero key may not load)\n";
+    o << "cert_key_from_bios = " << fmt_bool(s.cert_key_from_bios) << "\n";
     o << "\n[audio]\n";
     o << "device = " << s.audio_device << "\n";
     o << "volume = " << s.audio_volume << "\n";
@@ -322,6 +324,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "eeprom") s.eeprom_path = std::string(v);
             else if (key == "eeprom_key") s.eeprom_key_path = std::string(v);
+            else if (key == "cert_key_from_bios") good = parse_bool(v, s.cert_key_from_bios);
             else if (key == "mac") {
                 const std::string m = normalize_mac(v);
                 if (!m.empty() || v.empty()) s.mac = m;

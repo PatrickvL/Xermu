@@ -73,6 +73,7 @@ void App::apply_system_settings(systems::xbox::BootConfig& cfg) const {
         cfg.dashboard_choice = settings.dashboard;
     }
     cfg.eeprom_key_path = settings.eeprom_key_path;
+    cfg.cert_key_from_bios = settings.cert_key_from_bios;   // opt-in (bios_cert_key.hpp)
     cfg.mac = settings.mac;   // the built-in EEPROM's (an imported one keeps its own)
     cfg.audio_mode = settings.audio_mode;
     cfg.region_follow_title = settings.region_follow_title;

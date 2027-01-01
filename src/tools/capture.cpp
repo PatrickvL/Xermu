@@ -50,6 +50,10 @@
 //                          own, unless --video-override.  The kernel offers
 //                          the HD modes with the HDTV AV pack (the default)
 //     --video-override     write --video-modes over the EEPROM's own choice
+//     --cert-key-from-bios take the certificate key (title keys: system link,
+//                          save signatures) from the BIOS (--bios, else
+//                          XERMU_KEY_BIOS) when no key file gives one; off:
+//                          the zero key, as before (XERMU_CERT_KEY_BIOS=1)
 //   Under --xkernel a step is --step-size guest instructions run straight
 //   through (the kernel's idle loop and ISRs included); under HLE it is a
 //   scheduler step of the host-side kernel.  The same step number is about,
@@ -166,6 +170,7 @@ struct Options {
     bool pal60 = systems::xbox::pal60_from_env();                                    // --pal60
     int video_modes = 0;          // --video-modes (frontend::kVideoFlag* bits)
     bool video_override = false;  // --video-override
+    bool cert_key_from_bios = false;   // --cert-key-from-bios
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
     double guest_seconds = 0;     // --guest-seconds: device-time budget
@@ -250,6 +255,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             if (!frontend::video_modes_from_list(v, o.video_modes)) { fprintf(stderr, "bad --video-modes %s\n", v); return false; }
         }
         else if (a == "--video-override") o.video_override = true;
+        else if (a == "--cert-key-from-bios") o.cert_key_from_bios = true;
         else if (a == "--ide-timing" && (v = next())) {
             if (!systems::xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
         }
@@ -730,6 +736,7 @@ int capture_main(int argc, char** argv) {
     cfg.options.pal60 = opt.pal60;
     cfg.video_flags = frontend::video_flags_to_apply(opt.video_modes, opt.video_override);
     cfg.video_flags_override = opt.video_override;
+    cfg.cert_key_from_bios = opt.cert_key_from_bios;
     cfg.bios_path = opt.bios;
     cfg.mcpx_path = opt.mcpx;
     cfg.rc4_key_path = opt.rc4_key;

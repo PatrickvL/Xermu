@@ -47,7 +47,7 @@ Every setting belongs to one of these classes:
 | Class | Settings | Takes effect |
 |---|---|---|
 | **At once** | library folders, AV pack, presentation, audio output, volume, mute, speakers, audio in the background, UI scale, FPS overlay, pause in the background, log window and level, controller ports, input bindings and tuning, hotkeys | immediately, also while a title runs |
-| **After a title restart** | RAM, push buffer parser, device threads, record controller input, DVD drive, hard disk, hard disk folder, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region, console audio mode, online (NAT), title updates, EEPROM, EEPROM key, MAC address | when a title starts; while a title runs such a setting's name ends in \* ("\* applies after the title restarts" under the section), one changed since the title started reads "changed: applies after restart", and a banner lists the pending ones with **Restart now** |
+| **After a title restart** | RAM, push buffer parser, device threads, record controller input, DVD drive, hard disk, hard disk folder, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region, console audio mode, online (NAT), title updates, EEPROM, EEPROM key, MAC address, certificate key from BIOS | when a title starts; while a title runs such a setting's name ends in \* ("\* applies after the title restarts" under the section), one changed since the title started reads "changed: applies after restart", and a banner lists the pending ones with **Restart now** |
 | **When Xermu starts** | render scale | at the next start of Xermu |
 
 Fast disc loading is also **held fair**: during network play it keeps the
@@ -332,6 +332,17 @@ use Insignia:
 3. Follow Insignia's own instructions to sign up. No credentials are entered
    in Xermu, no EEPROMs, keys or accounts ship with it, and the online key
    is never written to the log.
+
+**Certificate key from BIOS** (EEPROM page, off by default): titles derive
+their system-link key and their save-signature keys from the console's
+certificate key. Without a key file Xermu uses a zero key, which matches
+no console: copies of Xermu can play system link with one another, not
+with consoles. Turned on, Xermu takes the key from your own BIOS (the one
+it found, with its MCPX 1.0 ROM), read on your computer only and never
+stored or sent. It is a choice because it changes every title's keys:
+saves made with the other key may not load (a title may call them
+damaged), so turn it on before making saves you want to keep, or leave
+it. Applies when a title starts.
 
 ### Fair play online
 

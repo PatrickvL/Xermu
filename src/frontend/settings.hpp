@@ -192,6 +192,11 @@ struct Settings {
     // (ensure_console_mac) so that two Xermus on one network differ.  A
     // console setting: applies when a title starts.
     std::string mac;
+    // Take the console's certificate key from the user's own BIOS (when one
+    // is found and no key file gives one; BootConfig::cert_key_from_bios).
+    // Off: the zero key.  Title keys change with it: saves signed under one
+    // key do not load under the other.  Applies when a title starts.
+    bool cert_key_from_bios = false;
     // Disc image in the DVD drive for BIOS / guest-kernel boots ("" = no
     // disc); --dvd overrides it.  HLE boots keep their folder D:.
     std::string dvd_path;

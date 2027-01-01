@@ -1405,6 +1405,14 @@ void network_eeprom(UiState& ui) {
         if (path_field("eeprom_key", "Optional", s.eeprom_key_path, ui.act.browse_eeprom_key, "Clear"))
             ui.act.settings_changed = true;
         row_end();
+        row(ui, "cert_key_from_bios", "Certificate key from BIOS",
+            "Take the console's certificate key from your own BIOS (the BIOS Xermu found, with its MCPX 1.0 ROM), "
+            "when no key file gives one.  Titles derive their system-link and save-signature keys from it: off, "
+            "they use a zero key that matches no console.  Read locally, never stored or sent.  Applies when a "
+            "title starts.");
+        if (ImGui::Checkbox("##cert_key_from_bios", &s.cert_key_from_bios)) ui.act.settings_changed = true;
+        tag("saves made with the other key may not load", kWarn);
+        row_end();
         // What the file is (re-read when a path changes).
         const std::string key = s.eeprom_path + '\n' + s.eeprom_key_path;
         if (key != ui.eeprom_checked_for) {

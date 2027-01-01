@@ -1,7 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // bios_cert_key.hpp — the console's certificate key (XboxCERTKey), found in
-// the user's own BIOS image when they pass one.
+// the user's own BIOS image when they pass one and opt in (off by default:
+// BootConfig::cert_key_from_bios, the boot's load_cert_key).
 //
 // A console's 2BL hands the kernel two 16-byte keys, the EEPROM key and the
 // certificate key, from its own data (nboxkrnl takes them in that order at

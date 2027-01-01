@@ -318,19 +318,23 @@ static void test_guest_bios_key() {
 #ifdef _WIN32
     _putenv_s("XERMU_KEY_BIOS", "");
     _putenv_s("XERMU_EEPROM", "");
+    _putenv_s("XERMU_CERT_KEY_BIOS", "");
 #else
     unsetenv("XERMU_KEY_BIOS");
     unsetenv("XERMU_EEPROM");
+    unsetenv("XERMU_CERT_KEY_BIOS");
 #endif
     const fs::path dir = fs::temp_directory_path() /
         ("xermu_test_bios_title_keys_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(dir / "hdd");
     synth::save(dir / "bios.bin", synth::bios(true));
     synth::save(dir / "mcpx.bin", synth::mcpx_rom());
-    auto with_bios = [&](bool rom) {
-        return [&, rom](BootConfig& c) {
+    // opt_in: the switch (BootConfig::cert_key_from_bios); off by default.
+    auto with_bios = [&](bool rom, bool opt_in = true) {
+        return [&, rom, opt_in](BootConfig& c) {
             c.bios_path = (dir / "bios.bin").string();
             if (rom) c.mcpx_path = (dir / "mcpx.bin").string();
+            c.cert_key_from_bios = opt_in;
         };
     };
     uint8_t cert[cert_keys::CERT_MIN_SIZE] = {};
@@ -349,6 +353,25 @@ static void test_guest_bios_key() {
               !std::memcmp(out + 16, under_bios.signature, 16) && !std::memcmp(out + 32, under_bios.alternate[15], 16),
           "XboxLANKey, XboxSignatureKey, alternate key 15 under the BIOS's key");
     check(log.find("[boot] certificate key: from BIOS") != std::string::npos, "logged: from BIOS");
+    // Not opted in: the BIOS and its MCPX ROM there, still the zero key.
+    log.clear();
+    check(guest::run(dir, "", 0xA0, out, with_bios(true, false), &log) && !std::memcmp(out, under_zero.lan, 16) &&
+              !std::memcmp(out + 16, under_zero.signature, 16), "not opted in: the zero key, BIOS or not");
+    check(log.find("[boot] certificate key: zero (BIOS key not enabled)") != std::string::npos &&
+              log.find("from BIOS") == std::string::npos, "logged: zero (BIOS key not enabled)");
+    // XERMU_CERT_KEY_BIOS=1 opts in too.
+#ifdef _WIN32
+    _putenv_s("XERMU_CERT_KEY_BIOS", "1");
+#else
+    setenv("XERMU_CERT_KEY_BIOS", "1", 1);
+#endif
+    check(guest::run(dir, "", 0xA0, out, with_bios(true, false)) && !std::memcmp(out, under_bios.lan, 16),
+          "XERMU_CERT_KEY_BIOS=1: from the BIOS");
+#ifdef _WIN32
+    _putenv_s("XERMU_CERT_KEY_BIOS", "");
+#else
+    unsetenv("XERMU_CERT_KEY_BIOS");
+#endif
     synth::save(dir / "cert.bin", std::vector<uint8_t>(file_key, file_key + 16));
     log.clear();
     check(guest::run(dir, (dir / "cert.bin").string(), 0xA0, out, with_bios(true), &log) &&

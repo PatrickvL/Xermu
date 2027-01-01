@@ -111,6 +111,11 @@ struct BootConfig {
     // user's own) the title keys derive from (cert_keys.hpp).  Empty:
     // XERMU_CERT_KEY, else the second half of a 32-byte eeprom_key_path.
     std::string cert_key_path;
+    // Opt-in: take the certificate key from that BIOS (bios_cert_key.hpp)
+    // when no key file gives one.  Off by default: titles then keep the
+    // zero key's title keys, and saves signed under one key do not verify
+    // under the other.  XERMU_CERT_KEY_BIOS=1 turns it on.
+    bool cert_key_from_bios = false;
     // The console's audio setting the title reads (the EEPROM's AudioFlags):
     // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
     // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
@@ -826,13 +831,15 @@ inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
 
 // The console's certificate key, for the title keys: the user's key file
 // (cert_keys::load_user_cert_key: cert_key_path, else the second half of a
-// 32-byte `eeprom_key_path`) first, else the one in the user's own BIOS
+// 32-byte `eeprom_key_path`) first, else, only when the user opted in
+// (cert_key_from_bios, XERMU_CERT_KEY_BIOS=1), the one in the user's own BIOS
 // (bios_cert_key.hpp; the BIOS the public key is taken from: key_bios_path,
 // else XERMU_KEY_BIOS, else bios_path; its 2BL decrypted with their MCPX
 // ROM's or RC4 key file's key, the EEPROM key beside it checked against
 // their EEPROM when one is given), else zero.  Says only where it came
 // from, "[boot] certificate key: from file|from BIOS|zero", and why a given
-// file or BIOS was not used; never the key.
+// file or BIOS was not used; never the key.  Not opted in, a BIOS that
+// holds a usable key only adds "zero (BIOS key not enabled)".
 template <typename Say>
 inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_path, uint8_t key[cert_keys::KEY_SIZE],
                           const char* tag, Say&& say) {
@@ -848,6 +855,8 @@ inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_p
         const std::string bios = !cfg.key_bios_path.empty() ? cfg.key_bios_path
                                  : env && *env           ? std::string(env)
                                                          : cfg.bios_path;
+        const char* optenv = getenv("XERMU_CERT_KEY_BIOS");
+        const bool opted_in = cfg.cert_key_from_bios || (optenv && !strcmp(optenv, "1"));
         if (!bios.empty()) {
             // The user's EEPROM, when given: the EEPROM key beside the
             // certificate key must verify it.
@@ -857,12 +866,14 @@ inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_p
             std::string err;
             const bool have_ee = !ee_path.empty() && ee.load(ee_path, err);
             std::string why;
-            if (bios_cert_key::load(bios, cfg.mcpx_path, cfg.rc4_key_path, have_ee ? &ee : nullptr, key, why) ==
-                bios_cert_key::Result::Found) {
+            const bool found = bios_cert_key::load(bios, cfg.mcpx_path, cfg.rc4_key_path, have_ee ? &ee : nullptr, key,
+                                                   why) == bios_cert_key::Result::Found;
+            if (found && opted_in) {
                 from = "from BIOS";
             } else {
                 memset(key, 0, cert_keys::KEY_SIZE);
-                say((std::string(tag) + " certificate key not taken from the BIOS: " + why).c_str());
+                if (found) from = "zero (BIOS key not enabled)";
+                else if (opted_in) say((std::string(tag) + " certificate key not taken from the BIOS: " + why).c_str());
             }
         }
     }
