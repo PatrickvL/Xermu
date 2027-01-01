@@ -6,6 +6,8 @@
 #include "nv2a_ram_mirror.hpp"
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
+#include "costselftest.vert.glsl.h"
+#include "costselftest.frag.glsl.h"
 #include <algorithm>
 #include <functional>
 #include <chrono>
@@ -1005,6 +1007,7 @@ bool Nv2aVkRenderer::create_vxf_buffer() {
 void Nv2aVkRenderer::reset_state() {
     close_group();
     wait_gpu_idle_mt();   // (a deferred render end's work: done first)
+    cost_harvest();
     if (state_base) {
         use_state_slot(0);
         for (uint32_t s = 0; s < state_slots; ++s) power_on_state(slot_base(s));
@@ -2778,6 +2781,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     cai.commandBufferCount = SUBMIT_SLOTS;
     vk_check(vkAllocateCommandBuffers(device, &cai, cmd_slots), "command buffer");
     vk_check(vkAllocateCommandBuffers(device, &cai, cmd_pre), "command buffer");
+    if (gpu_cost) cost_selftest();
     VkFenceCreateInfo fci = {};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
@@ -4038,40 +4042,231 @@ struct Cost {   // (nv2a_cost.glsl as C++)
 };
 } // namespace glsl
 
-// The batch just drawn, its passes done (GPU_COST_COUNTS): each draw's
-// pixels the fragment shader counted, at the rates the parse wrote in its
-// extension record (nv2a_cost.glsl), on the modelled clock, and on the
-// timestamps the batch logged after each draw (Nv2aFenceWrite::draw).
-// Texturing is priced on the pixels past the depth test or killed by the
-// alpha test: those a failed depth test rejects are taken as culled before
-// they are textured (gl_depth_culling on a console: 75 ms back to front,
-// 6.3 front to back; not modelled per tile).
-void Nv2aVkRenderer::cost_pixels(uint32_t draws, size_t fence0) {
+// A batch drawn, its GPU work done (GPU_COST_COUNTS): each draw's pixels
+// the fragment shader counted, at the rates the parse wrote in its
+// extension record (nv2a_cost.glsl), as the batch's pixel time before each
+// draw.  Texturing is priced on the pixels past the depth test or killed by
+// the alpha test: those a failed depth test rejects are taken as culled
+// before they are textured (gl_depth_culling on a console: 75 ms back to
+// front, 6.3 front to back; not modelled per tile).
+void Nv2aVkRenderer::cost_price(Nv2aCostBatch& b) {
     using namespace nv2a_rec;
-    const uint32_t* ext = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(state_ptr) +
-                                                            GpuBufferLayout::DRAW_EXT_OFFSET);
-    cost_prefix.resize(size_t(draws) + 1);
+    const uint32_t* ext = reinterpret_cast<const uint32_t*>(slot_base(b.slot) + GpuBufferLayout::DRAW_EXT_OFFSET);
+    b.prefix.resize(size_t(b.draws) + 1);
     glsl::Cost model;
     uint64_t sum = 0;
-    for (uint32_t d = 0; d < draws; ++d, ext += GpuBufferLayout::DRAW_EXT_DWORDS) {
-        cost_prefix[d] = sum;
+    for (uint32_t d = 0; d < b.draws; ++d, ext += GpuBufferLayout::DRAW_EXT_DWORDS) {
+        b.prefix[d] = sum;
         sum += model.nv_cost_ns(ext[EXT_COST_KILLED] + ext[EXT_COST_PASSED], ext[EXT_COST_TEX]) +
                model.nv_cost_ns(ext[EXT_COST_PASSED], ext[EXT_COST_ROP]);
     }
-    cost_prefix[draws] = sum;
-    if (!sum) return;
-    PfifoControlBlock* c = ctl();
-    const uint64_t end = (uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo) + sum;
-    c->ptimer_lo = uint32_t(end);
-    c->ptimer_hi = uint32_t(end >> 32);
-    if (!cpu_parser.fence_log) return;
-    std::vector<Nv2aFenceWrite>& log = *cpu_parser.fence_log;
-    for (size_t i = fence0; i < log.size(); ++i) {
-        Nv2aFenceWrite& f = log[i];
-        f.ns += cost_prefix[std::min(f.draw, draws)];
-        if (f.kind == Nv2aFenceWrite::TIME_LO) f.value = uint32_t(f.ns) & NV_PLACE(NV_PTIMER_TIME_0_NSEC);
-        if (f.kind == Nv2aFenceWrite::TIME_HI) f.value = uint32_t(f.ns >> 32);
+    b.prefix[b.draws] = sum;
+    b.done = true;
+}
+
+// (cost_m held) The records whose GPU work is done, in order: priced.  Called before a slot is
+// reused (its records' work is done then).
+void Nv2aVkRenderer::cost_harvest_locked() {
+    for (Nv2aCostBatch& b : cost_batches) {
+        if (b.done) continue;
+        if (!gpu_done_now_mt(b.serial)) break;
+        cost_price(b);
     }
+}
+
+bool Nv2aVkRenderer::cost_done(uint64_t end) {
+    std::lock_guard<std::mutex> g(cost_m);
+    cost_harvest_locked();
+    // (Priced in order: the last one tells.)
+    return end <= cost_id0 || cost_batches.empty() || cost_batches[std::min<size_t>(end - cost_id0, cost_batches.size()) - 1].done;
+}
+
+uint64_t Nv2aVkRenderer::cost_apply(uint64_t b0, uint64_t b1, std::vector<Nv2aFenceWrite>& log) {
+    uint64_t serial = 0;
+    {
+        std::lock_guard<std::mutex> g(cost_m);
+        b1 = std::min<uint64_t>(b1, cost_id0 + cost_batches.size());
+        if (b1 > cost_id0) serial = cost_batches[b1 - cost_id0 - 1].serial;
+    }
+    wait_gpu_mt(serial);
+    std::lock_guard<std::mutex> g(cost_m);
+    if (b1 <= cost_id0) return 0;   // (none left: a reset)
+    b0 = std::max(b0, cost_id0);
+    const auto first = cost_batches.begin() + ptrdiff_t(b0 - cost_id0), last = cost_batches.begin() + ptrdiff_t(b1 - cost_id0);
+    for (auto it = first; it != last; ++it)
+        if (!it->done) cost_price(*it);   // (a lost device: whatever the counts hold)
+    const uint64_t sum = nv2a_cost_apply(first, last, log);
+    cost_batches.erase(cost_batches.begin(), last);
+    cost_id0 = b1;
+    return sum;
+}
+
+// A Vulkan info struct of type `t`, zeroed.
+template <class T> static T vk_info(VkStructureType t) {
+    T x = {};
+    x.sType = t;
+    return x;
+}
+
+// The counts the model prices (GPU_COST_COUNTS) come from fragment-shader
+// counting under Vulkan's rasterization rules, the same on every conformant
+// driver (not checked across vendors): this draws known triangles
+// (costselftest.*.glsl) and takes the counts only if they come out exact.
+void Nv2aVkRenderer::cost_selftest() {
+    constexpr uint32_t WANT = 32 * 32 + 171;
+    VkBuffer buf = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    VkShaderModule mods[2] = {};
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkRenderPass rp = VK_NULL_HANDLE;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    uint32_t* count = nullptr;
+    const bool ran = [&] {
+        auto bi = vk_info<VkBufferCreateInfo>(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
+        bi.size = 4;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (vkCreateBuffer(device, &bi, nullptr, &buf) != VK_SUCCESS) return false;
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, buf, &req);
+        auto ai = vk_info<VkMemoryAllocateInfo>(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO);
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        void* p = nullptr;
+        if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device, &ai, nullptr, &mem) != VK_SUCCESS ||
+            vkBindBufferMemory(device, buf, mem, 0) != VK_SUCCESS || vkMapMemory(device, mem, 0, 4, 0, &p) != VK_SUCCESS)
+            return false;
+        count = static_cast<uint32_t*>(p);
+        *count = 0;
+        const uint32_t* code[2] = {spv_costselftest_vert, spv_costselftest_frag};
+        const size_t words[2] = {spv_costselftest_vert_size, spv_costselftest_frag_size};
+        for (int i = 0; i < 2; ++i) {
+            auto mi = vk_info<VkShaderModuleCreateInfo>(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO);
+            mi.codeSize = words[i] * sizeof(uint32_t);
+            mi.pCode = code[i];
+            if (vkCreateShaderModule(device, &mi, nullptr, &mods[i]) != VK_SUCCESS) return false;
+        }
+        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        auto di = vk_info<VkDescriptorSetLayoutCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO);
+        di.bindingCount = 1;
+        di.pBindings = &b;
+        VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+        auto pi = vk_info<VkDescriptorPoolCreateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO);
+        pi.maxSets = 1;
+        pi.poolSizeCount = 1;
+        pi.pPoolSizes = &ps;
+        auto li = vk_info<VkPipelineLayoutCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO);
+        li.setLayoutCount = 1;
+        li.pSetLayouts = &dsl;
+        VkSubpassDescription sub = {};
+        sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        auto ri = vk_info<VkRenderPassCreateInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO);
+        ri.subpassCount = 1;
+        ri.pSubpasses = &sub;
+        if (vkCreateDescriptorSetLayout(device, &di, nullptr, &dsl) != VK_SUCCESS ||
+            vkCreateDescriptorPool(device, &pi, nullptr, &pool) != VK_SUCCESS ||
+            vkCreatePipelineLayout(device, &li, nullptr, &pl) != VK_SUCCESS ||
+            vkCreateRenderPass(device, &ri, nullptr, &rp) != VK_SUCCESS)
+            return false;
+        auto fi = vk_info<VkFramebufferCreateInfo>(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO);   // (no attachments)
+        fi.renderPass = rp;
+        fi.width = fi.height = 64;
+        fi.layers = 1;
+        if (vkCreateFramebuffer(device, &fi, nullptr, &fb) != VK_SUCCESS) return false;
+        VkPipelineShaderStageCreateInfo st[2] = {vk_info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO),
+                                                 vk_info<VkPipelineShaderStageCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)};
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+        for (int i = 0; i < 2; ++i) { st[i].module = mods[i]; st[i].pName = "main"; }
+        auto vi = vk_info<VkPipelineVertexInputStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO);
+        auto ia = vk_info<VkPipelineInputAssemblyStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO);
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        const VkViewport vp = {0, 0, 64, 64, 0, 1};
+        const VkRect2D sc = {{0, 0}, {64, 64}};
+        auto vs = vk_info<VkPipelineViewportStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO);
+        vs.viewportCount = vs.scissorCount = 1;
+        vs.pViewports = &vp;
+        vs.pScissors = &sc;
+        auto rs = vk_info<VkPipelineRasterizationStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO);
+        rs.cullMode = VK_CULL_MODE_NONE;
+        rs.lineWidth = 1;
+        auto ms = vk_info<VkPipelineMultisampleStateCreateInfo>(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO);
+        ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        auto gi = vk_info<VkGraphicsPipelineCreateInfo>(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO);
+        gi.stageCount = 2;
+        gi.pStages = st;
+        gi.pVertexInputState = &vi;
+        gi.pInputAssemblyState = &ia;
+        gi.pViewportState = &vs;
+        gi.pRasterizationState = &rs;
+        gi.pMultisampleState = &ms;
+        gi.layout = pl;
+        gi.renderPass = rp;
+        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &pipe) != VK_SUCCESS) return false;
+        auto dai = vk_info<VkDescriptorSetAllocateInfo>(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO);
+        dai.descriptorPool = pool;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &dsl;
+        VkDescriptorSet set;
+        if (vkAllocateDescriptorSets(device, &dai, &set) != VK_SUCCESS) return false;
+        const VkDescriptorBufferInfo dbi = {buf, 0, 4};
+        auto w = vk_info<VkWriteDescriptorSet>(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET);
+        w.dstSet = set;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w.pBufferInfo = &dbi;
+        vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+        auto cai = vk_info<VkCommandBufferAllocateInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+        cai.commandPool = cmd_pool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        auto fci = vk_info<VkFenceCreateInfo>(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+        if (vkAllocateCommandBuffers(device, &cai, &cmd) != VK_SUCCESS || vkCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS)
+            return false;
+        auto cbi = vk_info<VkCommandBufferBeginInfo>(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+        cbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &cbi);
+        auto rbi = vk_info<VkRenderPassBeginInfo>(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO);
+        rbi.renderPass = rp;
+        rbi.framebuffer = fb;
+        rbi.renderArea = sc;
+        vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
+        vkCmdDraw(cmd, 9, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+        auto hb = vk_info<VkMemoryBarrier>(VK_STRUCTURE_TYPE_MEMORY_BARRIER);
+        hb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        hb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &hb, 0, nullptr, 0, nullptr);
+        auto si = vk_info<VkSubmitInfo>(VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        return vkEndCommandBuffer(cmd) == VK_SUCCESS && vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS &&
+               vkWaitForFences(device, 1, &fence, VK_TRUE, 5'000'000'000ull) == VK_SUCCESS;
+    }();
+    const uint32_t got = ran && count ? *count : 0;
+    cost_counts_ok = ran && got == WANT;
+    if (fence) vkDestroyFence(device, fence, nullptr);
+    if (cmd) vkFreeCommandBuffers(device, cmd_pool, 1, &cmd);
+    if (pipe) vkDestroyPipeline(device, pipe, nullptr);
+    if (fb) vkDestroyFramebuffer(device, fb, nullptr);
+    if (rp) vkDestroyRenderPass(device, rp, nullptr);
+    if (pl) vkDestroyPipelineLayout(device, pl, nullptr);
+    if (pool) vkDestroyDescriptorPool(device, pool, nullptr);
+    if (dsl) vkDestroyDescriptorSetLayout(device, dsl, nullptr);
+    for (VkShaderModule m : mods) if (m) vkDestroyShaderModule(device, m, nullptr);
+    if (buf) vkDestroyBuffer(device, buf, nullptr);
+    if (mem) vkFreeMemory(device, mem, nullptr);
+    if (cost_counts_ok)
+        xlog::print(xlog::Level::info, "[nv2a_vk] GPU time model: pixel counts exact (%u): draws priced by their counted pixels\n", got);
+    else
+        xlog::print(xlog::Level::warning, "[nv2a_vk] GPU time model: pixel count self-test %s (%u, want %u): draws priced by the surface clip\n",
+                    ran ? "failed" : "could not run", got, WANT);
 }
 
 void Nv2aVkRenderer::render(PusherRegs& regs) {
@@ -4091,6 +4286,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (state_slot != 0 && (!defer_drain || !cpu_pusher)) {
         close_group();
         wait_gpu_idle_mt();
+        cost_harvest();   // (before the slots are written)
         if (cpu_parser.host_state()) {
             slot_sync.sync(0, cpu_parser.host_state());
             slot_sync.copy_ranges(state_slot, 0, cpu_parser.refresh, cpu_parser.refresh_n);
@@ -4115,8 +4311,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         c->ptimer_lo = regs.ptimer_lo;
         c->ptimer_hi = regs.ptimer_hi;
     }
-    // (The pixels counted: the batches one at a time, each priced once drawn.)
-    const bool cost_counts = gpu_cost && cpu_pusher && raster;
+    // (The pixels counted, each batch priced once its GPU work is done: cost_batches.)
+    const bool cost_counts = gpu_cost && cost_counts_ok && cpu_pusher && raster;
     c->gpu_cost    = cost_counts ? PfifoControlBlock::GPU_COST_COUNTS : gpu_cost ? PfifoControlBlock::GPU_COST_ESTIMATE : 0u;
     // The parser's loop budget: the time-adapted one, and no more than a
     // driver's own limit (llvmpipe).
@@ -4326,7 +4522,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // occlusion count, the texture cache's host image changes (its hash of
     // RAM a queued batch stores is skipped: the entry decodes after it);
     // and render()'s end, which also brings slot 0 up to date.
-    const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster && !cost_counts;
+    // (Counted pixels: a slot's records are priced once its serial is done, known only with the timeline.)
+    const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster && !(cost_counts && !timeline.sem);
     group_max = defer && !wb_only && vxf_records > 1 ? std::min(state_slots - 2, group_wide ? GROUP_BATCHES_WIDE : GROUP_BATCHES) : 0;
     bool& zpass_pending = zpass_pending_;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] { cpu_parser.hazard.active = false; hz.clear(); };
@@ -4946,6 +5143,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (zpass_pending) { ++slot_stats.drain_zpass; s0_cause = NW_ZPASS; drain(); zpass_pending = false; }
             s0_cause = NW_STATE_SLOT;
             if (complete_to(slot_serial[b])) ++slot_stats.drain_slot_reuse;
+            if (cost_counts) cost_harvest();   // (its records, before the slot is written)
             slot_sync.sync(b, cpu_parser.host_state());
             slot_sync.copy_ranges(state_slot, b, cpu_parser.refresh, cpu_parser.refresh_n);
             use_state_slot(b);
@@ -4962,6 +5160,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (any_busy()) ++slot_stats.overlapped;
             }
             c->loop_budget = 0;
+            if (cost_counts) cost_harvest();   // (one slot: the batch before is done)
             auto t_parse = profiler.now();
             const auto t_measure = measure_cpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             const size_t fence0 = cpu_parser.fence_log ? cpu_parser.fence_log->size() : 0;
@@ -4991,7 +5190,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 job_more = c->status == 1 && parses < MAX_ITERATIONS;
                 raster_parts(draws, [](uint32_t) { return 0u; });
                 job_more = false;
-                if (cost_counts) cost_pixels(draws, fence0);
+                if (cost_counts && cpu_parser.fence_log && draws) {
+                    std::lock_guard<std::mutex> g(cost_m);
+                    Nv2aCostBatch& b = cost_batches.emplace_back();
+                    b.serial = cur_serial(); b.slot = state_slot; b.draws = draws;
+                    b.fence0 = fence0; b.fence1 = cpu_parser.fence_log->size();
+                }
             }
             if (slotted) slot_serial[state_slot] = cur_serial();
             trace_submit(parses - 1);
@@ -5045,6 +5249,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (!deferred) {
                 s0_cause = NW_RENDER_END;
                 drain();
+                if (cost_counts) cost_harvest();   // (before slot 0 is written)
                 zpass_pending = false;
                 if (defer) ++defer_stats.drained;
             }

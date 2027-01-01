@@ -626,6 +626,17 @@ struct Nv2aLagModelT {
     // A fence write into a page still under that guard (Executor::write_guarded).
     bool (*report_page_write)(void* exec, uint32_t pa, uint64_t serial, uint32_t value) = nullptr;
 
+    // The GPU time model: a run's modelled GPU clock as the parse left it, a
+    // lower bound (its pixel parts 0): PTIMER at its input, the clock at its
+    // start, and its batches' pixel records [b0, b1) (the renderer's
+    // cost_batches).  gpu_end: the last run committed ended there (exact).
+    struct RunCost { uint64_t input_ns = 0, l_start = 0, b0 = 0, b1 = 0; };
+    uint64_t gpu_end = 0;
+    uint64_t cost_end() {
+        if constexpr (requires { r->cost_end(); }) return r->cost_end();
+        else return 0;
+    }
+
     // The pusher's own state, ahead of the registers by `pending`.  Loaded
     // from the registers (and the scanner from the parser's control block)
     // when invalid: at the start and after a barrier.
@@ -658,6 +669,7 @@ struct Nv2aLagModelT {
         // Out (the render thread; final once marked READY, Nv2aVkRenderer::ready_hook):
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
+        RunCost  cost;
         bool     ready = false;
     };
 
@@ -669,6 +681,8 @@ struct Nv2aLagModelT {
         Nv2aPusherEffects e;
         std::vector<Nv2aFenceWrite> fences;
         size_t   fences_done = 0;     // (the GPU time model: those made before the run's end)
+        RunCost  cost;
+        bool     exact = false;       // (the GPU time model: its times include the pixel parts, resolve)
         Job*     job = nullptr;   // the render thread: its results, once job_seq is done
         uint64_t job_seq = 0;
     };
@@ -1235,8 +1249,9 @@ struct Nv2aLagModelT {
     // far as it produces them: everything but a pusher error and the fence
     // writes other than semaphore releases (Nv2aStallScanner::sem_writes);
     // the trap the run raised included.  `scanned`: neither of those in it,
-    // nor a trap it only waited behind (and not with the GPU time model,
-    // whose commits follow the run's modelled end).
+    // nor a trap it only waited behind (with the GPU time model: nor a
+    // draw or a clear, Nv2aStallScanner::costed: the run then takes no GPU
+    // time of its own).
     Nv2aPusherEffects scanned_effects(uint32_t predicted) const {
         Nv2aPusherEffects e;
         e.dma_get = scan.get;
@@ -1253,7 +1268,7 @@ struct Nv2aLagModelT {
         e.trap_addr = scan.trap_addr;
         e.trap_data = scan.trap_data;
         e.trap_nsource = scan.trap_nsource;
-        e.scanned = !gpu_cost && reads_watched && !scan.uncovered && (predicted != Nv2aStallScanner::TRAP || scan.trap_new) && !scan.fault;
+        e.scanned = !(gpu_cost && scan.costed) && reads_watched && !scan.uncovered && (predicted != Nv2aStallScanner::TRAP || scan.trap_new) && !scan.fault;
         return e;
     }
     // The parser's effects `e` (its fence writes `fences`) are the
@@ -1436,7 +1451,13 @@ struct Nv2aLagModelT {
     // 2. The puller over what was fetched; fence writes logged.  (Either
     // thread, under the renderer's lock.)
     void pull(Nv2aVkRenderer::PusherRegs& p, const Nv2aFetchSource& from, std::vector<Nv2aFenceWrite>& fences,
-              bool trap_fill, bool carry_busy) {
+              bool trap_fill, bool carry_busy, RunCost& cost) {
+        if (gpu_cost) {   // (the renderer starts the clock at the later of its own and the input's PTIMER)
+            const PfifoControlBlock* c = r->ctl();
+            cost.input_ns = uint64_t(p.ptimer_hi) << 32 | p.ptimer_lo;
+            cost.l_start = std::max(cost.input_ns, uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo);
+            cost.b0 = cost.b1 = cost_end();
+        }
         r->cpu_parser.fetch = &from;
         r->cpu_parser.fence_log = &fences;
         r->cpu_parser.flip_fill = scan.flip_fill;
@@ -1499,7 +1520,9 @@ struct Nv2aLagModelT {
         const PfifoControlBlock* c = r->ctl();
         const uint32_t get0 = p.dma_get, methods0 = c->stat_methods, batches0 = c->stat_batches;
         n.s0.runs_by_cause[cause].add();
-        pull(p, src, fence_buf, trap_fill, !pending.empty());
+        RunCost cost;
+        pull(p, src, fence_buf, trap_fill, !pending.empty(), cost);
+        cost.b1 = cost_end();
         c = r->ctl();
         s0_after_run(*r, n, p, get0, methods0, batches0);
         if (!agrees(predicted)) log_mismatch(scan.get, predicted, scan.qcount);
@@ -1513,6 +1536,7 @@ struct Nv2aLagModelT {
         Pending& pe = reserve();
         pe.e = pusher_effects(*r, p);
         pe.fences.swap(fence_buf);
+        pe.cost = cost;
         events->post(pe.due, &Nv2aLagModelT::commit_event, this, pe.seq);
     }
 
@@ -1555,19 +1579,23 @@ struct Nv2aLagModelT {
         pe.job = j;
         // A run that only fetched into CACHE1 (behind a trap, at a flip
         // stall): its effects are the scanner's, known now, and its commit
-        // does not wait for the job.  (Not with the GPU time model, whose
-        // commits follow the run's modelled end.)
-        if (!scan.pulled && !gpu_cost && (j->predicted == Nv2aStallScanner::TRAP || j->predicted == Nv2aStallScanner::FLIP)) {
+        // does not wait for the job.  With the GPU time model, neither
+        // takes GPU time of its own: both start and end at the later of the
+        // input's PTIMER and the last run's end.
+        pe.cost.input_ns = pe.cost.l_start = uint64_t(j->p.ptimer_hi) << 32 | j->p.ptimer_lo;
+        if (!scan.pulled && (j->predicted == Nv2aStallScanner::TRAP || j->predicted == Nv2aStallScanner::FLIP)) {
             pe.fetch_only = pe.e.fetch_only = true;
             pe.e.dma_get = scan.get;
             pe.e.subroutine = scan.subr;
             pusher_fetch_effects(pe.e, j->predicted, scan.qcount, scan.pm, scan.pc, scan.jmp_shadow, scan.data_shadow);
+            pe.e.gpu_end_ns = pe.cost.input_ns;
             n.s0.rt_fetch_jobs.add();
         } else if (j->s_e.scanned) {
             // A run whose every effect the scanner produces: the same.
             pe.scanned = true;
             pe.e = j->s_e;
-            for (const auto& w : j->s_sems) pe.fences.push_back(Nv2aFenceWrite{w.addr, w.value});
+            pe.e.gpu_end_ns = pe.cost.input_ns;
+            for (const auto& w : j->s_sems) pe.fences.push_back(Nv2aFenceWrite{w.addr, w.value, 0, Nv2aFenceWrite::PLAIN, pe.cost.input_ns});
             n.s0.rt_scan_jobs.add();
         }
         n.s0.rt_jobs.add();
@@ -1589,7 +1617,7 @@ struct Nv2aLagModelT {
         if constexpr (requires { r->arena_snap; }) r->arena_snap = &j.snap;
         // (The copies its parses read: Nv2aTexCache::cow.)
         if constexpr (requires { r->texcache.cow; }) r->texcache.cow.job = worker.done() + 1;
-        pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy);
+        pull(j.p, j.src, j.fences, j.trap_fill, j.carry_busy, j.cost);
         if constexpr (requires { r->texcache.cow; }) r->texcache.cow.job = 0;
         if constexpr (requires { r->arena_snap; }) r->arena_snap = nullptr;
         if (guard_repend) guard_repend(guard_pending_user);
@@ -1597,7 +1625,10 @@ struct Nv2aLagModelT {
         c = r->ctl();
         nv->s0.dwords.add(uint32_t(c->stat_methods - methods0));
         nv->s0.batches.add(uint32_t(c->stat_batches - batches0));
-        if (!j.ready) j.e = pusher_effects(*r, j.p);   // (READY: the CPU thread may read them already)
+        if (!j.ready) {   // (READY: the CPU thread may read them already)
+            j.e = pusher_effects(*r, j.p);
+            j.cost.b1 = cost_end();
+        }
         if (!rt_diverged) {
             const bool stop = job_agrees(j);
             const char* what = stop ? effects_differ(j.s_e, j.e, j.s_sems, j.fences) : nullptr;
@@ -1626,6 +1657,7 @@ struct Nv2aLagModelT {
         if (!rt_job || !worker.on_worker_thread()) return;
         if (guard_repend) guard_repend(guard_pending_user);
         rt_job->e = pusher_effects(*r, p);
+        rt_job->cost.b1 = cost_end();
         rt_job->ready = true;
         worker.mark_running(Nv2aRenderWorker::READY);
     }
@@ -1653,9 +1685,23 @@ struct Nv2aLagModelT {
         // meanwhile left it to this loop).
         // Its fence writes become visible one by one, each once the
         // modelled GPU has reached it; the rest of its effects at its end.
+        // The times first as the parse left them, a lower bound (pixel
+        // parts 0); once PTIMER has reached that, the exact ones (resolve):
+        // so the counts are read at the same device time however soon the
+        // host GPU returns them.
         while (!m->pending.empty() && m->pending.front().due <= m->now()) {
             Pending& pe = m->pending.front();
             m->take(pe, false);
+            if (!pe.exact) {
+                const uint64_t lb = (pe.fences.empty() ? pe.e.gpu_end_ns : pe.fences.front().ns) + m->start_shift(pe);
+                if (lb > m->nv->ptimer_raw_ns()) {
+                    pe.due = m->gpu_due(pe, lb);
+                    m->update_busy();
+                    m->events->post(pe.due, &Nv2aLagModelT::commit_event, m, pe.seq);
+                    return;
+                }
+                m->resolve(pe);
+            }
             m->make_fences(pe, m->nv->ptimer_raw_ns());
             const uint64_t due = m->gpu_due(pe, pe.e.gpu_end_ns);
             if (due > m->now()) {
@@ -1666,6 +1712,36 @@ struct Nv2aLagModelT {
             }
             m->commit_front(false);
         }
+    }
+    // How much later than the parse's clock run `pe` starts: at the later of
+    // its input's PTIMER and the last run's end, which the pixel parts may
+    // have moved past the parse's.
+    uint64_t start_shift(const Pending& pe) const {
+        const uint64_t start = std::max(pe.cost.input_ns, gpu_end);
+        return start > pe.cost.l_start ? start - pe.cost.l_start : 0;
+    }
+    // Run `pe`'s exact times: its batches' pixel parts (the CPU thread
+    // waits for their counts here if they are not back: host time only,
+    // device time does not move) added to its fence writes and end, all
+    // shifted to its start.
+    void resolve(Pending& pe) {
+        if (pe.exact) return;
+        pe.exact = true;
+        uint64_t px = 0;
+        if constexpr (requires { r->cost_apply(0, 0, pe.fences); })
+            if (pe.cost.b1 != pe.cost.b0) {
+                const auto t0 = std::chrono::steady_clock::now();
+                const bool late = !r->cost_done(pe.cost.b1);
+                px = r->cost_apply(pe.cost.b0, pe.cost.b1, pe.fences);
+                if (late) waited(Nv2aS0Stats::RT_COST, t0);
+            }
+        const uint64_t d = start_shift(pe);
+        for (Nv2aFenceWrite& f : pe.fences) {
+            f.ns += d;
+            if (f.kind == Nv2aFenceWrite::TIME_LO) f.value = uint32_t(f.ns) & NV_PLACE(NV_PTIMER_TIME_0_NSEC);
+            if (f.kind == Nv2aFenceWrite::TIME_HI) f.value = uint32_t(f.ns >> 32);
+        }
+        pe.e.gpu_end_ns += d + px;
     }
     // The device time the modelled GPU reaches `ns` in run `pe`: once
     // PTIMER, as the guest reads it, has reached it (its rate is the
@@ -1772,6 +1848,7 @@ struct Nv2aLagModelT {
         if (!pe.fetch_only && !pe.scanned) {
             pe.e = j->e;
             pe.fences.swap(j->fences);
+            pe.cost = j->cost;
         }
         pe.taken = true;
         if (worker.done(pe.job_seq)) free_job(j);
@@ -1782,6 +1859,10 @@ struct Nv2aLagModelT {
         Pending pe = std::move(pending.front());
         pending.pop_front();
         take(pe, early);
+        if (gpu_cost) {
+            resolve(pe);
+            gpu_end = pe.e.gpu_end_ns;
+        }
         // The guest's INCREMENTs since the run apply on top of the flip
         // counters it left.
         for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);

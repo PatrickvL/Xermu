@@ -230,6 +230,8 @@ set(SHADER_SOURCES
     bcselftest.comp.glsl
     texbufselftest.comp.glsl
     filterselftest.comp.glsl
+    costselftest.vert.glsl
+    costselftest.frag.glsl
 )
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
@@ -249,6 +251,8 @@ set(SHADER_ARRAY_NAMES
     spv_bcselftest_comp
     spv_texbufselftest_comp
     spv_filterselftest_comp
+    spv_costselftest_vert
+    spv_costselftest_frag
 )
 
 set(SPIRV_HEADERS)

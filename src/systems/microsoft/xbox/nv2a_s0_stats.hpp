@@ -127,10 +127,11 @@ struct Nv2aS0Stats {
         RT_REPORT,    // a commit: the GPU work of the report list draws its reports count (nv2a_zpass_resolve)
         RT_REPORT_PAGE,   // an access (any thread) to a report's page that waited for that work and wrote the count
         RT_QUEUE,     // an input with the most jobs outstanding (Nv2aLagModelT::JOBS_MAX)
+        RT_COST,      // a commit (the GPU time model): the pixel counts of its run's draws (Nv2aLagModelT::resolve)
         RT_N
     };
     static const char* rt_wait_name(uint32_t c) {
-        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page", "queue"};
+        static const char* const n[RT_N] = {"commit", "barrier", "store", "rdi", "store-vtx", "gpu", "guard", "report", "report-page", "queue", "cost-counts"};
         return c < RT_N ? n[c] : "?";
     }
     S0Counter rt_jobs, rt_fetch_jobs, rt_scan_jobs, rt_waits[RT_N], rt_wait_ns[RT_N];

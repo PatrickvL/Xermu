@@ -23,8 +23,14 @@
 // 4. A job that disagrees with the scanner: counted, and the next input
 //    starts over from what the parser committed.
 // 5. A flip stall: the registers as the console shows them.
+// 6. The GPU time model (Nv2aLagModelT::resolve) over pixel records the
+//    renderer prices late: the guest sees the same as with the counts back
+//    at once, thread off or on; a commit reads them only once PTIMER has
+//    reached its lower bound.
 #include <atomic>
 #include <chrono>
+#include <deque>
+#include <mutex>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -188,6 +194,45 @@ struct ParserRenderer {
     } texcache;
     uint32_t read_at = 0, read_n = 0;
     std::vector<uint8_t> seen;
+    // The GPU time model's pixel records (Nv2aVkRenderer::cost_batches),
+    // faked: with cost_ns set a render adds vertex_ns to the clock before it
+    // parses and, if it wrote a timestamp, leaves a record of its fence writes whose pixel time
+    // follows from where it stopped (the same every play), priced a random
+    // time up to cost_late_us later (host time: late counts).
+    uint32_t cost_ns = 0, vertex_ns = 0;
+    int cost_late_us = 0;
+    Rng late_rng{777};
+    std::mutex cost_m;
+    std::deque<Nv2aCostBatch> costs;
+    std::deque<std::chrono::steady_clock::time_point> cost_at;
+    uint64_t cost_id0 = 0;
+    const uint64_t* clock = nullptr;
+    uint64_t first_apply_at = ~0ull;   // (the device time of the first cost_apply)
+    uint64_t cost_end() { std::lock_guard<std::mutex> g(cost_m); return cost_id0 + costs.size(); }
+    bool cost_done(uint64_t end) {
+        std::lock_guard<std::mutex> g(cost_m);
+        const auto now = std::chrono::steady_clock::now();
+        for (uint64_t k = cost_id0; k < end && k - cost_id0 < costs.size(); ++k)
+            if (cost_at[k - cost_id0] > now) return false;
+        return true;
+    }
+    uint64_t cost_apply(uint64_t b0, uint64_t b1, std::vector<Nv2aFenceWrite>& log) {
+        if (first_apply_at == ~0ull && clock) first_apply_at = *clock;
+        std::unique_lock<std::mutex> g(cost_m);
+        b1 = std::min<uint64_t>(b1, cost_id0 + costs.size());
+        if (b1 <= cost_id0) return 0;
+        b0 = std::max(b0, cost_id0);
+        const auto at = cost_at[b1 - cost_id0 - 1];
+        g.unlock();
+        std::this_thread::sleep_until(at);
+        g.lock();
+        const auto first = costs.begin() + ptrdiff_t(b0 - cost_id0), last = costs.begin() + ptrdiff_t(b1 - cost_id0);
+        const uint64_t sum = nv2a_cost_apply(first, last, log);
+        cost_at.erase(cost_at.begin(), cost_at.begin() + ptrdiff_t(b1 - cost_id0));
+        costs.erase(costs.begin(), last);
+        cost_id0 = b1;
+        return sum;
+    }
     void wait_gpu_mt(uint64_t) {}
     void wait_gpu_idle_mt() {}
 
@@ -219,18 +264,47 @@ struct ParserRenderer {
         c->pgraph_debug7 = regs.pgraph_debug7;
         for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
         c->dma_limit = regs.dma_limit;
-        c->ptimer_lo = regs.ptimer_lo;
-        c->ptimer_hi = regs.ptimer_hi;
+        const uint64_t input_ns = uint64_t(regs.ptimer_hi) << 32 | regs.ptimer_lo;
+        uint64_t clock_ns = uint64_t(c->ptimer_hi) << 32 | c->ptimer_lo;
+        if (!cost_ns || clock_ns < input_ns) clock_ns = input_ns;
+        c->ptimer_lo = uint32_t(clock_ns);
+        c->ptimer_hi = uint32_t(clock_ns >> 32);
         c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
         c->trap_pending = 0;
         c->status = c->dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
         if (!c->status) return;
         if (delay_us) std::this_thread::sleep_for(std::chrono::microseconds(delay_rng.below(uint32_t(delay_us) + 1)));
         while (hold.load()) std::this_thread::sleep_for(std::chrono::microseconds(200));
+        const size_t fence0 = cpu_parser.fence_log ? cpu_parser.fence_log->size() : 0;
+        if (cost_ns && cpu_parser.fence_log) {
+            clock_ns += vertex_ns;
+            c->ptimer_lo = uint32_t(clock_ns);
+            c->ptimer_hi = uint32_t(clock_ns >> 32);
+        }
         for (int i = 0; c->status == 1 && i < 64; ++i) {
             c->loop_budget = 0;
             cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
             c->dirty_count = 0;
+        }
+        // (A render that wrote a report's timestamp stands for one that drew: such a run is never the
+        // scanner's, whose runs have no draws and take no time of their own.)
+        auto timed = [&] {
+            for (size_t i = fence0; i < cpu_parser.fence_log->size(); ++i)
+                if ((*cpu_parser.fence_log)[i].kind == Nv2aFenceWrite::TIME_LO) return true;
+            return false;
+        };
+        if (cost_ns && cpu_parser.fence_log && timed()) {
+            Nv2aCostBatch b;
+            b.draws = 1;
+            b.fence0 = fence0;
+            b.fence1 = cpu_parser.fence_log->size();
+            b.prefix = {0, cost_ns + (c->dma_get * 2654435761u) % cost_ns};
+            b.done = true;
+            const auto at = std::chrono::steady_clock::now() +
+                            std::chrono::microseconds(cost_late_us ? late_rng.below(uint32_t(cost_late_us) + 1) : 0);
+            std::lock_guard<std::mutex> g(cost_m);
+            costs.push_back(std::move(b));
+            cost_at.push_back(at);
         }
         if (read_n && c->status == 0) {
             seen.assign(guest_ram + read_at, guest_ram + read_at + read_n);
@@ -264,9 +338,13 @@ struct Machine {
     void w32(uint32_t a, uint32_t v) { memcpy(ram.data() + a, &v, 4); }
     uint32_t r32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
 
-    Machine(bool threaded, int delay_us) {
+    // `cost_ns`: the GPU time model, with ParserRenderer's faked pixel records.
+    Machine(bool threaded, int delay_us, uint32_t cost_ns = 0, int late_us = 0) {
         r.init(ram.data(), RAM);
         r.delay_us = delay_us;
+        r.cost_ns = cost_ns;
+        r.cost_late_us = late_us;
+        r.clock = &time;
         // RAMHT: handle → instance (class in its first dword), as test_nv2a_fetch.
         const struct { uint32_t handle, inst, cls; } objs[] = {
             {0x11, 0x2000, 0x97}, {0x22, 0x2010, 0x44}, {0x33, 0x2020, 0x62}, {0x44, 0x2030, 0x97}, {0x55, 0x2040, 0x02},
@@ -291,6 +369,9 @@ struct Machine {
         nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = 0x30000000;   // modulo 3
         nv.pgraph_regs[pgraph_ctl::FIFO / 4] = 1;
         lag.install(r, nv, events, &time, nullptr, threaded);
+        lag.gpu_cost = cost_ns != 0;
+        // (With the model: every GET_REPORT writes its report with its timestamp, into the logged words.)
+        if (cost_ns) r.state[GpuBufferLayout::PGRAPH_STATE_OFFSET / 4 + NV097_SET_CONTEXT_DMA_REPORT_SLOT] = 0x55;
     }
 
     // The guest's MMIO writes, as nv2a_write makes them.
@@ -370,12 +451,13 @@ constexpr size_t SNAPSHOT_DWORDS = 21 + 0x80 / 4;   // Machine::snapshot
 
 struct PlayStats {
     uint64_t commits = 0, mismatches = 0, traps = 0, flips = 0, barriers = 0, rt_waits = 0, jobs = 0, kicks = 0;
-    uint64_t effect_mismatches = 0, scan_jobs = 0;
+    uint64_t effect_mismatches = 0, scan_jobs = 0, cost_waits = 0;
 };
 
 // One guest, from `seed`; its log of guest-visible state.
-std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats& st, uint32_t steps = 500, bool calm = false) {
-    Machine m(threaded, delay_us);
+std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats& st, uint32_t steps = 500, bool calm = false,
+                           uint32_t cost_ns = 0, int late_us = 0) {
+    Machine m(threaded, delay_us, cost_ns, late_us);
     Rng rng{seed * 2654435761u + 1};
     Writer<Machine> w{m, rng, 0, 0, {}, calm};
     std::vector<uint32_t> log;
@@ -422,6 +504,7 @@ std::vector<uint32_t> play(uint32_t seed, bool threaded, int delay_us, PlayStats
     st.barriers += m.nv.s0.lag_barriers.get();
     st.jobs += m.nv.s0.rt_jobs.get();
     for (uint32_t c = 0; c < Nv2aS0Stats::RT_N; ++c) st.rt_waits += m.nv.s0.rt_waits[c].get();
+    st.cost_waits += m.nv.s0.rt_waits[Nv2aS0Stats::RT_COST].get();
     return log;
 }
 
@@ -1022,6 +1105,51 @@ void test_effect_mismatch() {
 
 } // namespace
 
+void test_cost() {
+    PlayStats now, late, late_rt, lag;
+    bool moved = false;
+    for (uint32_t seed = 1; seed <= 8; ++seed) {
+        const std::vector<uint32_t> a = play(seed, false, 0, now, 300, false, 150000);
+        const std::vector<uint32_t> b = play(seed, false, 0, late, 300, false, 150000, 400);
+        const std::vector<uint32_t> c = play(seed, true, 0, late_rt, 300, false, 150000, 400);
+        moved = moved || a != play(seed, false, 0, lag, 300);
+        char what[112];
+        std::snprintf(what, sizeof what, "seed %u: the GPU time model, counts late == counts at once (%zu dwords)", seed, a.size());
+        check(a == b, what);
+        std::snprintf(what, sizeof what, "seed %u: the GPU time model, counts late, thread on == counts at once", seed);
+        check(a == c, what);
+    }
+    check(moved, "the GPU time model moves what the guest sees");
+    check(now.cost_waits == 0 && late.cost_waits > 10 && late_rt.cost_waits > 10, "late counts: the CPU thread waited for them (cost counts)");
+    check(late_rt.commits == now.commits && now.commits > 300, "the same commits, and many");
+    {   // The two steps: a run's commit reads its counts once PTIMER has reached the run's lower bound, and
+        // commits at its exact end; late counts change neither.
+        const uint64_t lag_ticks = render_lag_ticks();
+        const uint32_t v_ns = 500'000, px_ns = 1'000'000;   // (the pixel time: cost_ns plus a part from GET)
+        uint64_t got[2] = {}, read[2] = {};
+        for (int late_i = 0; late_i < 2; ++late_i) {
+            Machine m(true, 0, px_ns, late_i ? 30000 : 0);
+            m.r.vertex_ns = v_ns;
+            m.advance(1000);
+            uint32_t put = write_run(m, 0, 8);   // (and a report)
+            m.w32(PB_BASE + put, (1u << 18) | NV097_GET_REPORT);
+            m.w32(PB_BASE + put + 4, 0x01000000u);
+            put += 8;
+            const uint64_t kick = m.time;
+            m.kick(put);
+            while (m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != put && m.time < kick + 100000) m.advance(1);
+            got[late_i] = m.time - kick;
+            read[late_i] = m.r.first_apply_at - kick;
+            m.lag.barrier();
+        }
+        const uint64_t v_ticks = uint64_t(v_ns) * DEVICE_TICKS_PER_SECOND / 1'000'000'000u;
+        const uint64_t px_max = 2ull * px_ns * DEVICE_TICKS_PER_SECOND / 1'000'000'000u;
+        check(read[0] >= v_ticks && read[0] > lag_ticks && read[0] <= v_ticks + 2, "lower bound: the counts read once PTIMER reached it");
+        check(got[0] > read[0] + px_max / 2 - 2 && got[0] <= v_ticks + px_max + 4, "exact: the commit at the run's end, pixels included");
+        check(read[1] == read[0] && got[1] == got[0], "late counts: the same device times");
+    }
+}
+
 int main() {
     test_worker();
     test_equivalence();
@@ -1030,6 +1158,7 @@ int main() {
     test_flip_stall();
     test_mismatch();
     test_effect_mismatch();
+    test_cost();
     std::printf("test_nv2a_render_thread: %s (%d failures)\n", g_bad ? "FAILED" : "all passed", g_bad);
     return g_bad ? 1 : 0;
 }

@@ -416,6 +416,9 @@ struct Nv2aStallScanner {
     // BEGIN_END method: a draw runs at its END, which may come in a later
     // kick than its first vertex.)
     bool     uncovered = false;
+    // The last run() may have drawn or cleared (the GPU time model prices
+    // those): a draw open at its start, a BEGIN_END or a CLEAR_SURFACE.
+    bool     costed = false;
     // The trap the last run raised (not one it waited behind), as the
     // parser's pgraph_trap records it: method | subchannel << 16, data,
     // NV_PGRAPH_NSOURCE.
@@ -532,6 +535,7 @@ struct Nv2aStallScanner {
         bool prefetch = trap_fill;
         pulled = fault = false;
         uncovered = false;
+        costed = begin_end != 0u;
         sem_writes.clear();
         trap_new = false;
         uint32_t stall = trap_fill ? uint32_t(TRAP) : 0u;
@@ -707,6 +711,7 @@ struct Nv2aStallScanner {
             case NV097_SET_DEPTH_TEST_ENABLE: depth_test = d; break;
             case NV097_SET_STENCIL_TEST_ENABLE: stencil_test = d; break;
             case NV097_SET_BEGIN_END:   // (a BEGIN while one is open: ignored)
+                costed = true;
                 if (d != 0u && begin_end == 0u) comb_check();
                 if (d == 0u || begin_end == 0u) begin_end = d;
                 break;
@@ -716,6 +721,7 @@ struct Nv2aStallScanner {
                 else value_ok(method, d);
                 break;
             case NV097_CLEAR_SURFACE:
+                costed = true;
                 if (const uint32_t ns = nv2a_merr::nv_clear_format_error(surf_fmt, d)) trap(method, d, ns);
                 break;
             case NV097_CLEAR_REPORT_VALUE:

@@ -1229,7 +1229,8 @@ bool cost_tiled(uint addr) {
 // blending and the texture stages the shader samples.  The pixels: the
 // surface clip's estimate, or (GPU_COST_COUNTS) those the fragment shader
 // counts into the draw's extension record (the next draw slot's), which
-// the renderer prices once the batch is drawn.
+// the renderer prices once the batch's GPU work is done (the lag model's
+// commit adds them to the run's times: Nv2aLagModelT::resolve).
 void cost_draw(uint prim, uint stream_count, uint list_count) {
     uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
     uint stages = pg_read(NV097_SET_SHADER_STAGE_PROGRAM), units = 0u;

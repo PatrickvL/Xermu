@@ -356,7 +356,7 @@ struct PfifoControlBlock {
     // ptimer_lo / hi, which then hold the modelled GPU clock.  0 = off,
     // GPU_COST_ESTIMATE, or GPU_COST_COUNTS: the draws' pixel parts are the
     // renderer's, from the pixels the fragment shader counts
-    // (Nv2aVkRenderer::cost_pixels).
+    // (Nv2aVkRenderer::cost_price, once the batch's GPU work is done).
     uint32_t gpu_cost;                        // 3925
     static constexpr uint32_t GPU_COST_ESTIMATE = 1, GPU_COST_COUNTS = 2;   // (nv2a_common.glsl)
     // The GPU parser's report list (pushbuf_parse.glsl zpass_resolve): the
@@ -1265,9 +1265,30 @@ struct Nv2aVkRenderer {
     // Run the GPU pusher over [dma_get, dma_put) and everything it draws.
     // Blocking.  Updates regs.dma_get / subroutine / ref.
     void render(PusherRegs& regs);
-    // The GPU time model's pixel part of the batch just drawn (counted).
-    void cost_pixels(uint32_t draws, size_t fence0);
-    std::vector<uint64_t> cost_prefix;   // (cost_pixels: per draw, the batch's pixel time before it)
+    // The GPU time model's pixel parts (GPU_COST_COUNTS, the lag model's
+    // runs): each batch with draws leaves a record (Nv2aCostBatch, numbered
+    // from cost_id0 on) that is priced once its GPU work is done, without
+    // waiting for it: before its state slot is reused, or by the commit
+    // that needs it (cost_apply, which waits then).  The render thread adds
+    // records, any thread prices them (cost_m).
+    std::deque<Nv2aCostBatch> cost_batches;
+    uint64_t cost_id0 = 0;
+    std::mutex cost_m;
+    uint64_t cost_end() { std::lock_guard<std::mutex> g(cost_m); return cost_id0 + cost_batches.size(); }
+    void cost_harvest() { std::lock_guard<std::mutex> g(cost_m); cost_harvest_locked(); }
+    void cost_harvest_locked();
+    void cost_price(Nv2aCostBatch& b);
+    // Whether records before `end` are priced (no wait).
+    bool cost_done(uint64_t end);
+    // Records [b0, b1) added to run `log`'s fence times (nv2a_cost_apply),
+    // their GPU work waited for first; they and those before are dropped.
+    // Returns their pixel time.
+    uint64_t cost_apply(uint64_t b0, uint64_t b1, std::vector<Nv2aFenceWrite>& log);
+    // The startup check of the counts (cost_selftest): known triangles
+    // counted exactly by this driver.  Else the model prices draws by the
+    // surface clip (GPU_COST_ESTIMATE).
+    bool cost_counts_ok = false;
+    void cost_selftest();
     static void regs_from_ctl(PusherRegs& regs, const PfifoControlBlock* c) {   // (render()'s results)
         regs.pgraph_surface = c->pgraph_surface;
         regs.trapped    = c->trap_pending != 0;

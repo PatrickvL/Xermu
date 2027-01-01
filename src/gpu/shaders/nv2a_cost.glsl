@@ -19,14 +19,16 @@
 // The split of a pass between texturing and the ROP is not measured: one
 // trilinear unit is taken as 1.5 ns a pixel, the rest of each pass is the
 // ROP's; three units lie halfway between two and four (not measured).
-// Not modelled: per-draw set-up, the vertex program's length, texture
-// formats and sizes; Z-cull and depth-test rejection only where the
-// renderer counts the pixels (GPU_COST_COUNTS, Nv2aVkRenderer::cost_pixels:
-// a pixel failing the depth test is neither textured nor written).
+// Not modelled (0 until measured on a console): per-draw set-up, the
+// vertex program's length, texture formats and sizes, tile and Z-cull
+// effects beyond the counts; depth-test rejection only where the renderer
+// counts the pixels (GPU_COST_COUNTS, Nv2aVkRenderer::cost_price: a pixel
+// failing the depth test is neither textured nor written).
 // ---------------------------------------------------------------------------
 
-// A vertex: the NV2A's two vertex units at 233 MHz, four clocks a vertex
-// (not measured on a console: an assumption).
+// A vertex: the NV2A's two vertex units at 233 MHz, four clocks a vertex.
+// Assumed, not measured: a vertex-throughput test in the low-level NV2A
+// test repo is to measure it on a console.
 CONST uint NV_COST_VERTEX_Q10 = 8790u;   // 8.58 ns
 
 // The ROP's part of a pixel: colour 16- or 32-bit, in a tile region or not,

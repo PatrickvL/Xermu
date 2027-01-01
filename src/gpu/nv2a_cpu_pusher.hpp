@@ -9,6 +9,7 @@
 // PARSE_LANES = 1 writes.  Method logic changes go into that one source.
 // ---------------------------------------------------------------------------
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -23,8 +24,8 @@ struct Nv2aFetchSource;   // nv2a_fetch.hpp
 // parser logged instead of making (Nv2aCpuPusher::fence_log), with the
 // modelled GPU clock there (the GPU time model: the write becomes visible
 // once PTIMER reaches it) and the draws of its batch before it (whose
-// counted pixels Nv2aVkRenderer::cost_pixels adds to the clock later, and
-// to a timestamp's value).
+// counted pixels nv2a_cost_apply adds to its time at the commit, and to a
+// timestamp's value).
 struct Nv2aFenceWrite {
     // ZPASS_*: the report list (Nv2aCpuPusher::ZpassList), resolved at the
     // commit (nv2a_zpass_resolve): the draws [q0, q1) of the report ring
@@ -52,6 +53,32 @@ bool nv2a_zpass_resolve(Nv2aFenceWrite& f, uint64_t& acc, Sum&& sum) {
     f.kind = Nv2aFenceWrite::PLAIN;   // (resolved)
     f.q0 = f.q1 = 0;
     return true;
+}
+
+// The GPU time model's pixel part of one batch (GPU_COST_COUNTS): its
+// draws' counted pixels priced once its GPU work is done (`serial`), read
+// from its state slot's extension records before the slot is reused.
+struct Nv2aCostBatch {
+    uint64_t serial = 0;
+    uint32_t slot = 0, draws = 0;
+    size_t   fence0 = 0, fence1 = 0;   // the fence writes it logged, in its run's log
+    bool     done = false;
+    std::vector<uint64_t> prefix;      // per draw, the batch's pixel time before it; [draws]: all of it
+};
+
+// A run's batches [b, e) (in order, priced) added to the modelled times of
+// the run's fence writes `log`: each write is later by the pixel time of
+// the draws before it.  Returns the run's pixel time.
+template <class It> uint64_t nv2a_cost_apply(It b, It e, std::vector<Nv2aFenceWrite>& log) {
+    uint64_t sum = 0;
+    size_t i = 0;
+    for (; b != e; ++b) {
+        for (; i < b->fence0 && i < log.size(); ++i) log[i].ns += sum;
+        for (; i < b->fence1 && i < log.size(); ++i) log[i].ns += sum + b->prefix[std::min(log[i].draw, b->draws)];
+        sum += b->prefix[b->draws];
+    }
+    for (; i < log.size(); ++i) log[i].ns += sum;
+    return sum;
 }
 
 struct Nv2aCpuPusher {
