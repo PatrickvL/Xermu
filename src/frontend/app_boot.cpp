@@ -22,6 +22,8 @@ void App::stop_title(bool relaunch) {
     state_saving = false;
     state_key.clear();
     state_dir.clear();
+    snap_dir.clear();           // (rolling snapshots: mark_state starts them again)
+    snap_list_stale = true;
     if (!relaunch) {            // a relaunch goes on replaying (boot: start_replay)
         replaying = false;
         replay_path.clear();

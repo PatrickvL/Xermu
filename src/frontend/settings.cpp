@@ -89,6 +89,9 @@ std::string settings_to_text(const Settings& s) {
     o << "pusher = " << s.pusher << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
     o << "record_input = " << fmt_bool(s.record_input) << "\n";
+    o << "# snapshot_every: a rolling save state every N guest seconds (0 off); snapshot_keep: the newest kept (1-64)\n";
+    o << "snapshot_every = " << s.snapshot_every << "\n";
+    o << "snapshot_keep = " << s.snapshot_keep << "\n";
     o << "# board: auto (from the BIOS kernel or the title's XDK) or 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.6b\n";
     o << "board = " << s.board << "\n";
     o << "# video_encoder_custom: board (the board's), conexant, focus or xcalibur\n";
@@ -275,6 +278,12 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
             else if (key == "record_input") good = parse_bool(v, s.record_input);
+            else if (key == "snapshot_every" || key == "snapshot_keep") {   // (out of range: the value stays)
+                int n = 0;
+                const bool every = key == "snapshot_every";
+                good = parse_int(v, n) && (every ? n >= 0 : n >= 1 && n <= 64);
+                if (good) (every ? s.snapshot_every : s.snapshot_keep) = n;
+            }
             else if (key == "board") {
                 systems::xbox::Board b;
                 good = systems::xbox::parse_board(std::string(v).c_str(), b);

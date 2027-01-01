@@ -140,7 +140,13 @@ struct Settings {
     // Record controller 1 to a script xermu_capture replays (input_script.hpp),
     // with device threads off; XERMU_INPUT_RECORD overrides.
     bool record_input = false;
-    std::string board = "auto";             // the console board: auto, 1.0 ... 1.6b (board_profiles.hpp)
+    // Rolling snapshots (snapshots.hpp): a save state every snapshot_every
+    // guest seconds (0: off), the newest snapshot_keep kept, in the title's
+    // states folder (auto/).  For debugging; --snapshot-every / --snapshot-keep
+    // override them.
+    int snapshot_every = 0;
+    int snapshot_keep = 8;
+    std::string board = "auto";            // the console board: auto, 1.0 ... 1.6b (board_profiles.hpp)
     std::string video_encoder = "board";    // the board's, or a custom one: conexant, focus or xcalibur
     // The AV pack (kAvPacks id): the kernel offers video modes by it (HD
     // modes only on HDTV / VGA).  Applies when a title starts; changed

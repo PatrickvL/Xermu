@@ -27,6 +27,8 @@
 #include "frontend/input_replay.hpp"
 #include "frontend/input_tools.hpp"
 #include "frontend/state_slots.hpp"
+#include "frontend/snapshots.hpp"
+#include "frontend/control_pipe.hpp"
 #include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
 #include "frontend/title_db.hpp"
@@ -245,7 +247,9 @@ struct App {
     systems::xbox::SaveStateKey state_key;          // the running machine's key, at its mark ({} unmarked)
     systems::xbox::XboxOptions state_opts;          // the options it was booted with
     std::vector<uint8_t>   state_pending;           // a load for the next boot
-    int                    state_pending_slot = 0;
+    std::string            state_pending_name;      // its name ("slot 1", a file name) and file
+    std::string            state_pending_path;
+    frontend::ControlRequestPtr state_pending_req;  // the control pipe's load, answered when it is done
     std::string            state_pending_boot;      // its boot time (XERMU_BOOT_TIME)
     std::vector<std::string> state_labels;          // the menu's lines, for state_labels_dir
     std::string            state_labels_dir;
@@ -259,8 +263,47 @@ struct App {
     void save_state(int slot);                 // asks for the thumbnail first
     void save_state_now(int slot, std::vector<uint8_t> png);
     void load_state(int slot);
+    // A state file `name`d so in notices and the log: checked, then the title
+    // starts again into it (the checks and refusals of a slot's load).  The
+    // control pipe's `req` is answered when it is done.
+    void load_state_from(const std::string& path, const std::string& name, frontend::ControlRequestPtr req);
     void mark_state();                         // start_emu: the machine set up, not running
     void states_to_ui();                       // each frame: notes, the menu's view
+    // A state made on the emulation thread between slices (also while
+    // paused with `even_paused`), retried while the GPU's lag model is not
+    // settled (as a slot's save); `done` there gets the bytes and the guest
+    // time (ms), or the core's refusal (`busy`: still not settled).
+    using StateDone = std::function<void(std::vector<uint8_t> bytes, const std::string& err, bool busy, uint64_t guest_ms)>;
+    void make_state(StateDone done, bool even_paused);
+    // Rolling snapshots (frontend/snapshots.hpp): a state every
+    // snapshot_every() guest seconds, made by make_state and written by
+    // snap_writer into snap_dir (the title's states folder's auto/, or
+    // --snapshot-dir), the newest snapshot_keep() kept.  A refusal other
+    // than "not settled", or a disk running low, stops them until the
+    // title starts again (logged once).  No thumbnail: the frame loop's
+    // readback is left to the slots.
+    int                    snapshot_every_cli = -1;   // --snapshot-every (-1: the setting)
+    int                    snapshot_keep_cli = -1;    // --snapshot-keep
+    std::string            snapshot_dir_cli;          // --snapshot-dir: their folder; the control pipe's files may be there too
+    int snapshot_every() const { return snapshot_every_cli >= 0 ? snapshot_every_cli : settings.snapshot_every; }
+    int snapshot_keep() const { return snapshot_keep_cli > 0 ? snapshot_keep_cli : settings.snapshot_keep; }
+    std::string            snap_dir;                  // the running title's ("" none)
+    frontend::SnapshotClock snap_clock;
+    std::atomic<bool>      snap_busy{false};          // one on its way
+    bool                   snap_stopped = false;      // until the title starts again
+    std::string            snap_stop_note;            // under state_mtx: why they stop ("" none)
+    std::vector<std::string> snap_log;                // under state_mtx: the writer's lines for the log
+    std::atomic<bool>      snap_list_stale{true};
+    uint64_t               snap_list_ms = 0;
+    std::vector<frontend::SnapshotFile> snap_list;    // newest guest time first (the menu's order)
+    void snapshots_tick();                            // each frame
+    void load_snapshot(int index);                    // the State menu's (snap_list)
+    frontend::SnapshotWriter snap_writer;             // (after what its jobs touch: its thread ends first)
+    // The control pipe (frontend/control_pipe.hpp, --control-pipe NAME): a
+    // local tool's save, load and list, answered from the UI thread.
+    std::unique_ptr<frontend::ControlServer> control;
+    void control_tick();                              // each frame
+    std::vector<std::string> control_roots() const;   // where its files resolve
     bool                   network_env = false;       // XERMU_NET set: it decides
     bool                   port_devices_env = false;  // XERMU_PORT_DEVICES set: it decides
     std::string            hdd_format_cli, hdd_dir_cli;   // --hdd-format, --hdd-dir: they decide

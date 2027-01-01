@@ -811,6 +811,32 @@ void section_emulation(UiState& ui) {
     env_note(ui.record_input_env, "XERMU_INPUT_RECORD");
     row_end();
 
+    row(ui, "snapshot_every", "Rolling snapshots", "For debugging: a save state every N seconds of guest time while a title "
+                                "runs (0: off), the newest kept (older ones deleted) in the title's states folder, auto/.  "
+                                "The State menu's Snapshots starts the title again into one.  A save the core refuses stops "
+                                "them until the title starts again, as does a disk that would have less than 1 GB free.  "
+                                "The use shown is the running title's.  --snapshot-every and --snapshot-keep override these.");
+    {
+        ImGui::BeginDisabled(ui.snapshot_cli);
+        int every = s.snapshot_every, keep = s.snapshot_keep;
+        ImGui::SetNextItemWidth(px(100));
+        if (ImGui::InputInt("s##snapshot_every", &every, 1, 10) && std::max(0, every) != s.snapshot_every) {
+            s.snapshot_every = std::max(0, every);
+            ui.act.settings_changed = true;
+        }
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(px(100));
+        if (ImGui::InputInt("kept##snapshot_keep", &keep, 1, 4) && std::clamp(keep, 1, 64) != s.snapshot_keep) {
+            s.snapshot_keep = std::clamp(keep, 1, 64);
+            ui.act.settings_changed = true;
+        }
+        ImGui::EndDisabled();
+        const std::string use = (ui.snapshot_cli ? std::string("set on the command line") + (ui.snapshot_use.empty() ? "" : "; ")
+                                                 : std::string()) + ui.snapshot_use;
+        if (!use.empty()) tag(use.c_str(), kDim);
+    }
+    row_end();
+
     // One start recorded to a file of the user's, or a recording replayed
     // (as the running bar's Input menu does).
     const InputToolsView& v = ui.input_tools;
@@ -2296,8 +2322,25 @@ static void state_menu(UiState& ui) {
     if (open) {
         ImGui::Separator();
         for (const std::string& l : v.labels) ImGui::TextColored(kDim, "%s", l.c_str());
+    }
+    // The rolling snapshots (Settings > Emulation), newest first: a click
+    // starts the title again into one.  The scripted test: bar:Snapshot <N>.
+    bool snaps = false;
+    if (open && !v.snapshots.empty()) {
+        ImGui::Separator();
+        snaps = ImGui::BeginMenu("Snapshots", v.usable && !v.busy);
+    }
+    for (int i = 0; i < int(v.snapshots.size()); ++i) {
+        const bool clicked = scripted("bar:Snapshot " + std::to_string(i + 1), v.usable && !v.busy);
+        if ((snaps && ImGui::MenuItem((v.snapshots[size_t(i)] + "##snap" + std::to_string(i)).c_str())) || clicked)
+            ui.act.snapshot_load = i + 1;
+    }
+    if (snaps) {
+        ImGui::Separator();
+        ImGui::TextColored(kDim, "Loading one starts the title again into it");
         ImGui::EndMenu();
     }
+    if (open) ImGui::EndMenu();
 }
 
 // The Report dialog for the running title: its library entry, else one

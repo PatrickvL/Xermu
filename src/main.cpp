@@ -39,6 +39,13 @@
 //                            title, focus or not (with --screenshot-ui)
 //   --fullscreen, --windowed start so (default: fullscreen on a Steam Deck
 //                            or in Steam's Gaming Mode, frontend/host_env.hpp)
+//   --snapshot-every S       rolling save states every S guest seconds (the
+//   --snapshot-keep N        setting's, for this session; frontend/snapshots.hpp),
+//   --snapshot-dir DIR       the newest N kept in DIR (default: the title's
+//                            states folder, auto/)
+//   --control-pipe NAME      debugging: take save / load / list of states from
+//                            a local tool on a named pipe (Windows) or a socket
+//                            (frontend/control_pipe.hpp); off without it
 // A gamepad drives the UI too: Guide, or Back + Start held for a second,
 // opens the controller menu (pausing the title); the library and the
 // settings take the D-pad.
@@ -214,7 +221,9 @@ int main(int argc, char** argv) {
     //   --debug, --log-console                       log to the console as well
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_rc4_key, cli_hdd, cli_hdd_format, cli_hdd_dir, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     std::string cli_ui_script;
-    std::vector<std::string> cli_dashboards;   // --dashboard, repeated: dashboard sources
+    std::string cli_snapshot_dir, cli_control_pipe;
+    int cli_snapshot_every = -1, cli_snapshot_keep = -1;
+    std::vector<std::string> cli_dashboards;  // --dashboard, repeated: dashboard sources
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
     UiScreenshot shot;
@@ -246,6 +255,10 @@ int main(int argc, char** argv) {
         else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
         else if (flag == "--settings-tab" && i + 1 < argc) cli_tab = value();
         else if (flag == "--ui-script" && i + 1 < argc) cli_ui_script = value();
+        else if (flag == "--snapshot-every" && i + 1 < argc) cli_snapshot_every = std::max(0, atoi(value().c_str()));
+        else if (flag == "--snapshot-keep" && i + 1 < argc) cli_snapshot_keep = std::clamp(atoi(value().c_str()), 1, 64);
+        else if (flag == "--snapshot-dir" && i + 1 < argc) cli_snapshot_dir = value();
+        else if (flag == "--control-pipe" && i + 1 < argc) cli_control_pipe = value();
         else if (flag == "--fullscreen") cli_fullscreen = +1;
         else if (flag == "--windowed") cli_fullscreen = -1;
         else if (flag == "--hold-keys" && i + 1 < argc) {
@@ -343,6 +356,23 @@ int main(int argc, char** argv) {
     app.hdd_format_cli = cli_hdd_format;
     app.ui.hdd_dir_default = xbe::HleFs::default_hdd_dir();
     app.hdd_dir_cli = cli_hdd_dir;
+    app.snapshot_every_cli = cli_snapshot_every;
+    app.snapshot_keep_cli = cli_snapshot_keep;
+    if (!cli_snapshot_dir.empty()) {   // (absolute: the control pipe's paths resolve against it)
+        std::error_code ec;
+        app.snapshot_dir_cli = frontend::path_to_utf8(std::filesystem::absolute(frontend::path_from_utf8(cli_snapshot_dir), ec));
+    }
+    // The control pipe: nothing listens without the flag.
+    if (!cli_control_pipe.empty()) {
+        app.control = std::make_unique<frontend::ControlServer>();
+        std::string err;
+        if (app.control->start(cli_control_pipe, err)) {
+            xlog::print(xlog::Level::info, "[ui] control pipe: listening on %s\n", app.control->endpoint().c_str());
+        } else {
+            xlog::print(xlog::Level::error, "[ui] control pipe: %s\n", err.c_str());
+            app.control.reset();
+        }
+    }
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
     if (app.network_env) app.ui.network_env_value = SDL_getenv("XERMU_NET");
     if (app.title_updates_env) app.ui.title_updates_env_value = SDL_getenv("XERMU_TITLE_UPDATES");
@@ -1134,6 +1164,7 @@ int main(int argc, char** argv) {
         if (act.state_slot) app.state_slot = act.state_slot;
         if (act.state_save) app.save_state(act.state_save);
         if (act.state_load) app.load_state(act.state_load);
+        if (act.snapshot_load) app.load_snapshot(act.snapshot_load - 1);
         if (act.power) app.press_power();
         if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
         if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());

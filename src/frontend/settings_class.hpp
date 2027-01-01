@@ -53,6 +53,9 @@ inline const SettingInfo kSettingInfo[] = {
     {"pusher", "Push buffer parser", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(pusher)},
     {"device_threads", "Device threads", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(device_threads)},
     {"record_input", "Record controller input", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(record_input)},
+    // Rolling snapshots: the next one follows the setting at once.
+    {"snapshot_every", "Rolling snapshots", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(snapshot_every)},
+    {"snapshot_keep", "Snapshots kept", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(snapshot_keep)},
     {"board", "Console board", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(board)},
     {"video_encoder", "Video encoder", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(video_encoder)},
     {"dvd", "DVD drive", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(dvd_path)},

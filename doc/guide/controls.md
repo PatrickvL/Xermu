@@ -224,6 +224,27 @@ are refused, and the message says so. A state from a title another one
 started (a dashboard's launch, a disc's second program) is refused too, as
 the load starts the first one again.
 
+### Rolling snapshots
+
+Settings > Emulation > **Rolling snapshots** saves a state on its own every
+so many seconds of the title's time (0, the default, is off) and keeps the
+newest ones (**kept**, 8 by default, at most 64), deleting older ones. The
+line next to it shows the space they take, or will take once that many are
+kept. They go in the title's `states` folder under `auto`, and are not saved
+when the disk would have less than 1 GB free: the snapshots then stop with
+a notice, as they do when a save is refused, until the title starts again.
+The **State** menu's **Snapshots** lists them, newest first, with the
+title's time and when each was written; choosing one loads it as a slot
+loads. For one session, `--snapshot-every SECONDS`, `--snapshot-keep N`
+and `--snapshot-dir DIR` set them on the command line instead.
+
+`--control-pipe NAME` lets a tool on the same computer, run by the same user,
+ask for a save or a load (debugging, tests): `list`, `save [FILE]` and
+`load FILE`, one per line, on the named pipe `\\.\pipe\NAME` (Windows) or the
+socket `NAME.sock` in the runtime folder (elsewhere). Files are only read or
+written in the title's `states` folder or the `--snapshot-dir` folder.
+Nothing listens without the option.
+
 ## Other devices in a controller port
 
 Settings > Input > Ports, **Devices in the ports**, puts another device in a

@@ -197,7 +197,10 @@ struct UiState {
         int  slot = 1;
         bool usable = false;
         bool busy = false;                 // a save on its way
+        std::vector<std::string> snapshots;   // the rolling snapshots, newest guest time first (snapshot_label)
     } state_slots;
+    std::string snapshot_use;                          // the rolling snapshots' use ("" no title: snapshot_use_text)
+    bool        snapshot_cli = false;                  // --snapshot-every / --snapshot-keep override the settings
     bool        modified_xbe = false;                  // the running title's XBE fails its digests
     std::string modified_xbe_detail;
     std::vector<std::string> extra_boots;              // other boot options (labels)
@@ -369,7 +372,8 @@ struct UiState {
         int  state_save = 0;          // save states: save to / load from this slot (0 none)
         int  state_load = 0;
         int  state_slot = 0;          // the hotkeys' slot becomes this one
-        int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
+        int  snapshot_load = 0;       // load the rolling snapshot at this index + 1 (state_slots.snapshots; 0 none)
+        int  picked_kind = 0;        // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;
 

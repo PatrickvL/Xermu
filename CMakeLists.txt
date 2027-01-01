@@ -613,9 +613,13 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/title_db.cpp
         src/frontend/title_icons.cpp
         src/frontend/boot_files.cpp
+        src/frontend/control_pipe.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
     target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_xbox_media PRIVATE xermu_nv2a_cpu)
+    if(WIN32)
+        target_link_libraries(xermu_frontend_core PRIVATE advapi32)   # (control_pipe.cpp: the pipe's access list)
+    endif()
     xermu_warnings(xermu_frontend_core)
 
     # The NV2A code compiled as C++ for the CPU (the push buffer parser, the

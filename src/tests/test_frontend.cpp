@@ -36,12 +36,15 @@
 #include "frontend/input_script.hpp"
 #include "frontend/input_tools.hpp"
 #include "frontend/state_slots.hpp"
+#include "frontend/snapshots.hpp"
+#include "frontend/control_pipe.hpp"
 #include "systems/microsoft/xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/present_params.hpp"
 #include "systems/microsoft/xbox/eeprom.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -1483,7 +1486,7 @@ static void test_setting_classes() {
     }
     auto cls = [](const char* id) { const SettingInfo* i = setting_info(id); return i ? int(i->cls) : -1; };
     const int imm = int(SettingClass::Immediate), rst = int(SettingClass::Restart), app = int(SettingClass::XermuRestart);
-    for (const char* id : {"library_dirs", "av_pack", "display", "audio_device", "audio_volume", "audio_muted",
+    for (const char* id : {"library_dirs", "av_pack", "display", "audio_device", "audio_volume", "audio_muted", "snapshot_every", "snapshot_keep",
                            "audio_output", "audio_background", "pause_in_background", "ui_scale", "show_overlay", "show_log", "log_level", "ports",
                            "mouse_sensitivity", "mouse_invert_y", "stick_smoothing", "pad_deadzone", "bindings", "hotkeys",
                            "sbc_keys"})
@@ -2335,6 +2338,143 @@ static void test_state_slots(const std::filesystem::path& base) {
     CHECK(state_thumbnail_png(nullptr, 0, 0).empty() && !state_thumbnail_png(px.data(), 4, 1).empty());
 }
 
+// Rolling snapshots (snapshots.hpp): names, the newest kept, their use, the
+// clock, the paths a tool may name, the writer; the settings; the control
+// pipe (control_pipe.hpp) end to end on this host.
+static void test_snapshots(const std::filesystem::path& base) {
+    namespace fs = std::filesystem;
+    printf("=== snapshots ===\n");
+    uint64_t ms = 0;
+    CHECK(snapshot_name(12345) == "guest_0000012345.xsav");
+    CHECK(snapshot_guest_ms("guest_0000012345.xsav", ms) && ms == 12345);
+    CHECK(!snapshot_guest_ms("guest_12345.xsav", ms) && !snapshot_guest_ms("guest_00000123x5.xsav", ms) &&
+          !snapshot_guest_ms("slot1.xsav", ms));
+    CHECK(path_from_utf8(snapshot_auto_dir(path_to_utf8(base / "st"))) == base / "st" / "auto" && snapshot_auto_dir("").empty());
+    // Five written at guest 1..5 s, the one at 2 s last: kept by when they were
+    // written, not by guest time (a load into the past keeps the new run's).
+    const fs::path dir = base / "snaps";
+    fs::create_directories(dir);
+    const auto t0 = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    const int order[] = {1, 3, 4, 5, 2};
+    for (int i = 0; i < 5; ++i) {
+        const fs::path p = dir / snapshot_name(uint64_t(order[i]) * 1000);
+        { std::ofstream(p, std::ios::binary) << std::string(size_t(100 * order[i]), 'x'); }
+        fs::last_write_time(p, t0 + std::chrono::minutes(i));
+    }
+    { std::ofstream(dir / "notes.txt") << "kept"; }
+    std::vector<SnapshotFile> v = list_snapshots(path_to_utf8(dir));
+    CHECK(v.size() == 5 && v[0].guest_ms == 1000 && v[4].guest_ms == 5000 && v[1].bytes == 200 && snapshots_bytes(v) == 1500);
+    CHECK(snapshot_label(v[0]).rfind("1.000 s (20", 0) == 0);
+    CHECK(snapshot_use_text(8, v) == "5 of 8, 0.0 MB (about 0.0 MB at 8)" && snapshot_use_text(8, {}) == "none yet (8 kept)");
+    const std::vector<std::string> gone = prune_snapshots(path_to_utf8(dir), 3);
+    CHECK(gone.size() == 2 && gone[0] == snapshot_name(1000) && gone[1] == snapshot_name(3000));
+    v = list_snapshots(path_to_utf8(dir));
+    CHECK(v.size() == 3 && v[0].guest_ms == 2000 && v[1].guest_ms == 4000 && v[2].guest_ms == 5000);
+    CHECK(fs::exists(dir / "notes.txt") && prune_snapshots(path_to_utf8(dir), 3).empty());
+    // The clock: at each multiple; from a load's time, the next multiple.
+    SnapshotClock c;
+    c.start(0, 0);
+    CHECK(!c.due(1'000'000));
+    c.start(5000, 0);
+    CHECK(!c.due(4999) && c.due(5000));
+    c.taken(5003);
+    CHECK(c.next_ms == 10000 && !c.due(9999));
+    c.start(5000, 12345);
+    CHECK(c.next_ms == 15000);
+    // The paths a tool may name: .xsav inside the roots, nothing else.
+    const std::string r0 = path_to_utf8(base / "states"), r1 = path_to_utf8(dir);
+    fs::create_directories(base / "states" / "auto");
+    std::string out, err;
+    CHECK(resolve_state_path({r0, r1}, "a.xsav", out, err) && path_from_utf8(out) == fs::weakly_canonical(base / "states" / "a.xsav"));
+    CHECK(resolve_state_path({r0, r1}, "auto/" + snapshot_name(5), out, err));
+    CHECK(resolve_state_path({r0, r1}, path_to_utf8(dir / snapshot_name(2000)), out, err));   // absolute, in the second root
+    CHECK(!resolve_state_path({r0, r1}, "../x.xsav", out, err) && err.find("..") != std::string::npos);
+    CHECK(!resolve_state_path({r0, r1}, "auto/../../x.xsav", out, err));
+    CHECK(!resolve_state_path({r0, r1}, "a.txt", out, err) && !resolve_state_path({r0, r1}, "", out, err));
+    CHECK(!resolve_state_path({r0, r1}, path_to_utf8(base / "x.xsav"), out, err) && err.find("outside") != std::string::npos);
+    CHECK(!resolve_state_path({}, "a.xsav", out, err));
+#ifdef _WIN32
+    CHECK(!resolve_state_path({r0}, "C:x.xsav", out, err) && !resolve_state_path({r0}, "\\x.xsav", out, err));
+#endif
+    {   // a link out of the root (where links can be made: Windows needs the privilege)
+        std::error_code ec;
+        fs::create_directories(base / "outside");
+        fs::create_directory_symlink(base / "outside", base / "states" / "link", ec);
+        if (!ec) CHECK(!resolve_state_path({r0}, "link/x.xsav", out, err) && err.find("outside") != std::string::npos);
+        else printf("  (no directory link: %s; the link check skipped)\n", ec.message().c_str());
+    }
+    std::string why;
+    CHECK(snapshot_room(r1, 1, 0, why) && !snapshot_room(r1, 1, ~0ull >> 1, why) && why.find("free") != std::string::npos);
+    // The writer: in order, the folder pruned after each.
+    {
+        SnapshotWriter w;
+        int written = 0, no_room = 0;
+        std::vector<std::string> removed;
+        for (int i = 6; i <= 8; ++i) {
+            SnapshotWriter::Job j;
+            j.path = path_to_utf8(dir / snapshot_name(uint64_t(i) * 1000));
+            j.bytes.assign(10, uint8_t(i));
+            j.keep = 3;
+            j.done = [&](SnapshotWriter::Result r, const std::string&, const std::vector<std::string>& gone_now) {
+                written += r == SnapshotWriter::Result::Written;
+                removed.insert(removed.end(), gone_now.begin(), gone_now.end());
+            };
+            w.post(std::move(j));
+        }
+        SnapshotWriter::Job big;
+        big.path = path_to_utf8(dir / snapshot_name(9000));
+        big.bytes.assign(10, 9);
+        big.min_free = ~0ull >> 1;
+        big.done = [&](SnapshotWriter::Result r, const std::string&, const std::vector<std::string>&) { no_room += r == SnapshotWriter::Result::NoRoom; };
+        w.post(std::move(big));
+        w.flush();
+        CHECK(written == 3 && no_room == 1 && removed.size() == 3);
+        v = list_snapshots(path_to_utf8(dir));
+        CHECK(v.size() == 3 && v[0].guest_ms == 6000 && v[2].guest_ms == 8000 && !fs::exists(dir / snapshot_name(9000)));
+    }
+    // The settings: off by default, 8 kept; read back; out of range refused.
+    Settings s0, s1;
+    CHECK(s0.snapshot_every == 0 && s0.snapshot_keep == 8);
+    s0.snapshot_every = 30;
+    s0.snapshot_keep = 5;
+    CHECK(settings_from_text(settings_to_text(s0), s1) && s1.snapshot_every == 30 && s1.snapshot_keep == 5);
+    Settings s2;
+    CHECK(!settings_from_text("[system]\nsnapshot_keep = 0\nsnapshot_every = -1\n", s2) && s2.snapshot_keep == 8 &&
+          s2.snapshot_every == 0);
+    // The control pipe: its lines, its names, a round trip on this host.
+    ControlCommand cc = parse_control_line("  load  \"auto/guest_0000001000.xsav\" \r");
+    CHECK(cc.verb == "load" && cc.arg == "auto/guest_0000001000.xsav");
+    cc = parse_control_line("list");
+    CHECK(cc.verb == "list" && cc.arg.empty());
+    CHECK(control_name_ok("xermu-1_a.b") && !control_name_ok("") && !control_name_ok("a/b") && !control_name_ok("..") &&
+          !control_name_ok(std::string(65, 'a')) && !control_name_ok("a b"));
+    {
+        const std::string name = "xermu-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
+        ControlServer srv, dup;
+        std::string e1, e2;
+        CHECK(!srv.start("bad/name", e1));
+        CHECK(srv.start(name, e1));
+        CHECK(!dup.start(name, e2) && e2.find("in use") != std::string::npos);   // one owner per name
+        if (e2.find("in use") == std::string::npos) std::printf("  (the second start: %s)\n", e2.c_str());
+        std::atomic<bool> done{false};
+        std::thread ui_thread([&] {   // the UI thread's part: answers list, drops the rest
+            while (!done) {
+                for (const ControlRequestPtr& r : srv.take())
+                    if (r->line == "list") r->answer("a line\nok 1 snapshot");
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        });
+        std::string a;
+        CHECK(control_request(name, "list", a, e1) && a == "a line\nok 1 snapshot\n");
+        CHECK(control_request(name, "other", a, e1) && a.rfind("error", 0) == 0);
+        CHECK(control_request(name, "list", a, e1) && a == "a line\nok 1 snapshot\n");   // another connection
+        done = true;
+        ui_thread.join();
+        srv.stop();
+        CHECK(!control_request(name, "list", a, e1));   // nothing listens after stop
+    }
+}
+
 static void test_compat_report() {
     using namespace report;
     const CompatReport r = sample_report();
@@ -2468,6 +2608,7 @@ int main(int argc, char** argv) {
     test_settings_layout();
     test_compat_report();
     test_state_slots(dir);
+    test_snapshots(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");
