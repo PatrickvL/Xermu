@@ -602,6 +602,9 @@ int main(int argc, char** argv) {
     int frame_slot[VulkanContext::FRAMES] = {-1, -1};   // the display slot each frame's scanout holds
     constexpr uint64_t FRAME_WAIT_NS = 16'000'000;       // a window frame's wait for the GPU, at most
     uint64_t gpu_wait_since = 0;                         // the window's frames waiting for the GPU since (ns)
+    constexpr uint64_t ACQUIRE_STALL_NS = 1'000'000'000, ACQUIRE_STALL_MAX_NS = 8'000'000'000;
+    uint64_t acquire_stall_since = 0;                    // no swapchain image, the window's frames done, since (ns)
+    uint64_t acquire_stall_limit = ACQUIRE_STALL_NS;     // how long that may last before the swapchain is made again
     uint64_t stats_start = 0, stats_dev = 0;   // overlay
     int stats_frames = 0;
     ActivityTotals stats_act;
@@ -1192,6 +1195,7 @@ int main(int argc, char** argv) {
                 const double waited = double(SDL_GetTicksNS() - gpu_wait_since) * 1e-9;
                 if (waited >= 2.0) systems::xbox::gpu_fault::report_fence_timeout("presenter fence", waited);
                 systems::xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", waited);
+                acquire_stall_since = 0;   // (the GPU holds this thread's frames)
                 continue;
             }
             if (wr == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
@@ -1222,9 +1226,32 @@ int main(int argc, char** argv) {
             }
         }
         if (acq == VK_TIMEOUT || acq == VK_NOT_READY) {   // (as the fence above)
-            if (!gpu_wait_since) gpu_wait_since = SDL_GetTicksNS();
+            const uint64_t now = SDL_GetTicksNS();
+            if (!gpu_wait_since) gpu_wait_since = now;
+            // No image while every frame this thread submitted is done (so
+            // each image it presented can be shown): under FIFO one comes
+            // back within a few refreshes.  When none has for a second, the
+            // presentation engine no longer shows this swapchain (seen in
+            // fullscreen on an Iris Xe after the window had been "not
+            // responding": no image until the window left fullscreen, which
+            // makes the swapchain again): it is made again, as a resize
+            // does, then after 2, 4 and at most 8 s if that did not help (a
+            // window the compositor keeps hidden).
+            const bool frames_done = vk.acquired_image[fi] < 0 &&
+                                     vkGetFenceStatus(vk.device, vk.in_flight[(fi + 1) % VulkanContext::FRAMES]) == VK_SUCCESS;
+            if (!frames_done) acquire_stall_since = 0;
+            else if (!acquire_stall_since) acquire_stall_since = now;
+            else if (now - acquire_stall_since >= acquire_stall_limit) {
+                xlog::print(xlog::Level::warning, "[ui] no swapchain image for %llu ms with the window's frames done: "
+                            "the swapchain is made again\n", (unsigned long long)((now - acquire_stall_since) / 1'000'000ull));
+                swapchain_stale = true;
+                acquire_stall_since = 0;
+                acquire_stall_limit = std::min<uint64_t>(acquire_stall_limit * 2, ACQUIRE_STALL_MAX_NS);
+            }
             continue;
         }
+        acquire_stall_since = 0;
+        acquire_stall_limit = ACQUIRE_STALL_NS;
         if (gpu_wait_since) {   // the frames the GPU held up: said once they go on
             const uint64_t ms = (SDL_GetTicksNS() - gpu_wait_since) / 1'000'000ull;
             gpu_wait_since = 0;
