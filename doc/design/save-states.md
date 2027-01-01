@@ -376,7 +376,74 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
   ctest runs it on the file `XERMU_SAVE_STATE_TITLE` names, if set.
 - The frontend (--ui-script, the default ports: a controller in port 1): Shift+F4 saves to slot 1, F4 loads it (the title starts again into the state),
   an empty slot's load says so.
+- Rolling snapshots and debugging (below): G, H, M and the frontend's snapshots and control pipe.
 - Tools: `test_save_state --same-state A B` (the sections that differ) and `--events FILE...` (the queued events' kinds).
+
+## Rolling snapshots and debugging: what is built
+
+For short round trips while debugging: states taken on their own every few seconds, the newest kept, and a running
+process that takes "save now" and "load this one" from a tool. All of it is off unless asked for.
+
+**Rolling snapshots** (frontend/snapshots.hpp, shared by xermu_capture and the frontend): a state every T guest seconds, at the
+first slice end at or past each multiple of T (from a load's time on, the next multiple), named `guest_<guest ms, 10 digits>.xsav`.
+The state is made on the emulation thread (the core needs the machine between slices); the file is written by `SnapshotWriter`, a
+thread of its own, aside then renamed, after which the folder keeps the newest N by write time (not by guest time: after a load into
+an earlier time, the new run's snapshots are kept over the old run's later ones; a snapshot at a guest time an older file has replaces it).
+- A save the GPU's lag model is not settled for is tried again (xermu_capture: after the next step; the frontend: up to 64 slices, as a
+  slot's save, then the next due time). Any other refusal is logged once and stops the rolling snapshots until the title starts again.
+- Disk: at most N files (N × the state's size; the setting shows the use, or an estimate at N from the mean size). A snapshot that would
+  leave the disk with less than 1 GB free is not written: the snapshots stop with a notice (`kSnapshotMinFree`; xermu_capture
+  `--snapshot-min-free MB`).
+- xermu_capture: `--snapshot-every S [--snapshot-keep N] [--snapshot-dir DIR]` (default 8 kept, `<--out>/snapshots`); timestamp 0, as
+  `--save-state-at`, so a run gives the same files. `--load-state` takes any of them.
+- Frontend: Settings > Emulation > Rolling snapshots (`snapshot_every` seconds, 0 = off, the default; `snapshot_keep`, default 8, 1-64;
+  applied at once), `--snapshot-every`, `--snapshot-keep`, `--snapshot-dir` for a session. Files in `<user data dir>/states/<title>/auto/`.
+  The State menu's Snapshots lists them (guest time, when written), newest first; a click loads one as a slot loads (the title starts
+  again into it). No thumbnail: a slot's thumbnail is the frame loop's readback, which the snapshots leave alone, and the menu shows none.
+
+**xermu_capture's GDB monitor** (doc/design/gdb-stub.md, "Monitor commands"): `monitor save-state FILE`, `monitor load-state FILE`,
+`monitor snapshots`. A save or load runs at the end of the current step, then the guest stops. The load goes into the running machine
+(no restart): its key must be this run's, boot time included.
+
+**The frontend's control pipe** (frontend/control_pipe.hpp): `xermu --control-pipe NAME` listens for `list`, `save [FILE]` and
+`load FILE`, one per line, each answered with lines ending in one that starts with `ok` or `error`. A save is made as the
+rolling ones are (also while paused) and answered once written; a load is a slot's load (the title starts again into it), answered
+once the state is in or refused.
+
+```text
+> save before.xsav                  (sent on \\.\pipe\xermu-dbg, or xermu-dbg.sock)
+ok saved C:\Users\...\states\4D530004\before.xsav guest 12.345 s
+> load before.xsav
+ok loaded C:\Users\...\states\4D530004\before.xsav guest 12.345 s
+```
+
+Why a pipe, and not the alternatives:
+- *Not the GDB stub in the frontend*: that stays xermu_capture's (a decision; a debugger owns the run loop, the frontend's emulation
+  thread runs on its own).
+- *Not `--ui-script` fed while running*: the script is a test's plan of UI actions and checks with its own timing and pass/fail result;
+  reading it live would make a file (or stdin) a second input path into the UI, and a file has no owner check or answer channel. A
+  tool needs an answer (the file written, the refusal) per command.
+- *Not TCP*: a port on loopback is open to every local user and process; it would need a token. A named pipe and a Unix socket carry
+  the OS's own access control.
+- The pipe: local and owner-only. Windows: `\\.\pipe\NAME`, one instance (`FILE_FLAG_FIRST_PIPE_INSTANCE`: a name another process
+  holds is refused, so nothing can squat it first and answer for Xermu), an access list with this user's SID alone, remote clients refused
+  (`PIPE_REJECT_REMOTE_CLIENTS`). Unix: `NAME.sock` in `$XDG_RUNTIME_DIR` (else `$TMPDIR`, else `/tmp`), mode 0600, the client's
+  credentials checked (`SO_PEERCRED`, `getpeereid`); a file already there that is not this user's socket is refused, not replaced.
+- Three commands, nothing else: no file reads or writes but states. FILE ends in `.xsav` and resolves (links followed) inside the title's
+  states folder or inside `--snapshot-dir` (a scratch folder for a tool session); `..`, absolute paths elsewhere and links out are refused.
+- The server thread only queues a command and waits (at most 120 s) for the UI thread, which takes the commands once a frame
+  (`App::control_tick`), so everything the pipe does goes through the same code as the menu.
+
+**Tests** (tools/save_state_test.py, `save_state_runs`):
+- G: `--snapshot-every 0.1 --snapshot-keep 3`, saves at 550 ms too: 3 kept, the others deleted; its snapshot past 400 ms equals A's
+  state at 400 ms (`--same-state`); H loads G's middle snapshot in a new process and saves at 550 ms: byte-identical to G's, same end.
+- M: `--gdb`: `monitor save-state` at attach with a breakpoint set (lifted around the save), `monitor snapshots`, paths outside the
+  folder refused, `monitor load-state` of G's middle snapshot into the running process; after a detach, its save at 550 ms is G's.
+- The frontend: `--snapshot-every 1 --snapshot-keep 2 --snapshot-dir DIR --control-pipe NAME`: the pipe's list (2 snapshots), refusals,
+  save and load (the title starts again into the state); then the State menu's newest snapshot; 2 kept at the end.
+- test_frontend: names, the newest kept by write time, the use text, the clock, the path rules (`..`, absolute outside, a link out, other
+  extensions), the free-space floor, the writer, the settings, and the pipe on the host (a round trip, a second owner refused, a dropped
+  command answered with an error, nothing after stop). test_gdb_stub: `qRcmd`.
 
 ## NV2A, APU and AC97: what is built
 

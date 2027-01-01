@@ -12,10 +12,16 @@ xermu_capture:
   B's and D's states at N are byte-identical to A's; A, B and C end alike (guest time,
   EIP, the last picture's md5), and B's steps plus those before A's save at
   M are A's and C's.
+  G: rolling snapshots every 100 ms, 3 kept (the rest deleted); the one past
+  400 ms is A's state there; H loads G's middle one and saves at 550 ms as G.
+  M: --gdb: monitor save-state at attach, monitor load-state of G's middle
+  snapshot in the running process; its save at 550 ms is G's.
 xermu (with --xermu): a scripted UI run (SDL's dummy video driver, a controller
   in port 1) saves to
   slot 1 (Shift+F4), loads it (F4: the title restarts into the state), and
-  an empty slot's load says so.
+  an empty slot's load says so.  Then rolling snapshots (2 kept) and the
+  control pipe: list, save, load (the title restarts into it), refusals; the
+  State menu's newest snapshot.
 
 --title FILE (an XBE or disc image) runs the xermu_capture check on that
   title instead (saves at 3 and 5 s, ends at 6 s, a picture every second),
@@ -31,7 +37,7 @@ usage: save_state_test.py --test-save-state EXE --capture EXE [--xermu EXE] --wo
                           [--cross-parser]
 Uses the GPU (Vulkan); exit 77 (skipped) without one.
 """
-import argparse, hashlib, os, re, shutil, subprocess, sys
+import argparse, hashlib, os, re, shutil, subprocess, sys, time
 
 TEST_TIMES = (150, 400, 0.6, [])
 TITLE_TIMES = (3000, 5000, 6.0, ['--capture-every-ms', '1000', '--steps', '2000000000'])
@@ -165,6 +171,167 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
     return 0 if ok else 1
 
 
+def check_rolling(exe, tss, xbe, work, times=TEST_TIMES):
+    """--snapshot-every: G takes a snapshot every 100 ms and keeps the newest
+    3 (the others deleted), and saves at 550 ms.  Its snapshot at the first
+    step past 400 ms is A's state at 400 ms (a snapshot leaves the run as it
+    was); H loads G's middle snapshot in a new process and saves at 550 ms:
+    byte-identical to G's, and both end alike.  Returns G's middle snapshot
+    and its state at 550 ms for check_gdb_monitor."""
+    env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_AUDIO='0')
+    gdir, g_550, h_550 = (os.path.join(work, n) for n in ('g_snaps', 'g_550.xsav', 'h_550.xsav'))
+    rc, lines, rg, _ = capture(exe, xbe, work, 'g', ['--snapshot-every', '0.1', '--snapshot-keep', '3', '--snapshot-dir', gdir,
+                                                     '--save-state-at', '550', g_550], env, times)
+    wrote = [l for l in lines if '] step' in l and 'snapshot wrote' in l]
+    print('\n'.join(l for l in lines if 'snapshot' in l))
+    kept = sorted(f for f in os.listdir(gdir) if re.fullmatch(r'guest_\d{10}\.xsav', f)) if os.path.isdir(gdir) else []
+    written = [re.search(r'(guest_\d{10}\.xsav)', l).group(1) for l in wrote]
+    removed = sum(len(re.findall(r'guest_\d{10}\.xsav', l.split('; removed', 1)[1])) for l in wrote if '; removed' in l)
+    ok = True
+    if rc != 0 or len(written) < 5 or not os.path.isfile(g_550):
+        print('\n'.join(lines[-30:]))
+        print(f'FAIL: G: {len(written)} snapshots written (5 or more expected), state at 550 ms: {os.path.isfile(g_550)}')
+        return 1, None, None
+    if kept != sorted(written)[-3:] or removed != len(written) - 3:
+        print(f'FAIL: G kept {kept}, wrote {written}, removed {removed}: the newest 3 should stay')
+        ok = False
+    ms = [int(f[6:16]) for f in kept]
+    at_400 = next((f for f, m in zip(kept, ms) if 400 <= m < 500), None)
+    if at_400:
+        same = subprocess.run([tss, '--same-state', os.path.join(work, 'a_n.xsav'), os.path.join(gdir, at_400)],
+                              stdout=subprocess.PIPE, text=True)
+        if same.returncode != 0:
+            print(same.stdout.strip())
+            print(f'FAIL: G\'s snapshot {at_400} differs from A\'s state at 400 ms')
+            ok = False
+    else:
+        print(f'FAIL: no kept snapshot between 400 and 500 ms: {kept}')
+        ok = False
+    middle = os.path.join(gdir, kept[1])
+    env_h = dict(env)
+    env_h.pop('XERMU_BOOT_TIME')
+    rc, lines, rh, _ = capture(exe, xbe, work, 'h', ['--load-state', middle, '--save-state-at', '550', h_550], env_h, times,
+                               hdd_from=os.path.join(work, 'hdd_g'))
+    with open(g_550, 'rb') as f1, open(h_550, 'rb') if os.path.isfile(h_550) else open(os.devnull, 'rb') as f2:
+        if f1.read() != f2.read():
+            print('\n'.join(lines[-20:]))
+            print(f'FAIL: H (loaded {kept[1]}) saved at 550 ms differently from G')
+            ok = False
+    for name in ('guest', 'eip', 'end'):
+        if field(rg, name) != field(rh, name):
+            print(f'FAIL: {name} differs: G {field(rg, name)}, H {field(rh, name)}')
+            ok = False
+    if ok:
+        print(f'rolling: {len(written)} snapshots, the newest 3 kept ({", ".join(kept)}); the one at {at_400} is A\'s '
+              f'state at 400 ms; {kept[1]} loaded in a new process saves at 550 ms byte-identical')
+    return (0 if ok else 1), middle, g_550
+
+
+def check_gdb_monitor(exe, xbe, work, middle, g_550, times=TEST_TIMES):
+    """--gdb: `monitor save-state` at attach (with a breakpoint set that is
+    never hit: the save lifts it), `monitor snapshots`, then `monitor
+    load-state` of G's middle snapshot in the running process; after a
+    detach the run saves at 550 ms: byte-identical to G's (the in-place
+    load is exact).  Paths outside the snapshot folder are refused."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from gdb_stub_check import Rsp
+    mdir = os.path.join(work, 'm_snaps')
+    os.makedirs(mdir, exist_ok=True)
+    shutil.copy(middle, os.path.join(mdir, 'mid.xsav'))
+    m_550 = os.path.join(work, 'm_550.xsav')
+    out = os.path.join(work, 'm')
+    os.makedirs(out, exist_ok=True)
+    hdd = os.path.join(work, 'hdd_m')
+    shutil.rmtree(hdd, ignore_errors=True)
+    shutil.copytree(os.path.join(work, 'hdd_g'), hdd, copy_function=shutil.copy)
+    env = dict(os.environ, XERMU_BOOT_TIME='1700000000', XERMU_AUDIO='0', XERMU_HDD_DIR=hdd)
+    cmd = [exe, '--out', out, '--guest-seconds', str(times[2]), '--gdb', '0', '--snapshot-dir', mdir,
+           '--save-state-at', '550', m_550, xbe]
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    lines = []
+    ok = True
+
+    def hexs(s):
+        return s.encode().hex()
+
+    def monitor(r, text):
+        reply = r.ask('qRcmd,' + hexs(text))
+        return '' if reply == 'OK' else bytes.fromhex(reply).decode(errors='replace')
+
+    def run_to_stop(r):   # c, then the console output up to the stop
+        r.s.sendall(b'$c#63')
+        said = ''
+        while True:
+            pk = r.reply()
+            if pk.startswith('O') and pk != 'OK':
+                said += bytes.fromhex(pk[1:]).decode(errors='replace')
+            else:
+                return pk, said
+
+    try:
+        port = None
+        for line in p.stdout:
+            lines.append(line.rstrip())
+            m = re.search(r'gdb: listening on 127\.0\.0\.1:(\d+)', line)
+            if m:
+                port = int(m.group(1))
+                break
+        if port is None:
+            print('\n'.join(lines[-20:]))
+            print('FAIL: the capture did not listen')
+            return 1
+        r = Rsp(port)
+        r.ask('qSupported:swbreak+')
+        ok &= r.ask('?').startswith('T')
+        ok &= r.ask('Z0,10,1') == 'OK'   # never reached: a hook the saves lift
+        said = monitor(r, 'save-state first.xsav')
+        ok &= 'queued' in said
+        stop, said = run_to_stop(r)
+        print(' ', said.strip(), '|', stop)
+        first = os.path.join(mdir, 'first.xsav')
+        ok &= stop.startswith('T05') and 'save-state: saved' in said and os.path.isfile(first)
+        if os.path.isfile(first):
+            with open(first, 'rb') as f:
+                ok &= f.read(8) == b'XERMUSAV'
+        listing = monitor(r, 'snapshots')
+        ok &= 'snapshot folder' in listing
+        for bad in ('load-state ../x.xsav', 'save-state ' + os.path.join(work, 'x.xsav'), 'save-state x.txt'):
+            said = monitor(r, bad)
+            print('  refused:', said.strip())
+            ok &= 'queued' not in said
+        said = monitor(r, 'load-state mid.xsav')
+        ok &= 'queued' in said
+        stop, said = run_to_stop(r)
+        print(' ', said.strip(), '|', stop)
+        ok &= stop.startswith('T05') and 'load-state: loaded' in said
+        ok &= r.ask('z0,10,1') == 'OK'
+        ok &= r.ask('D') == 'OK'
+        rest, _ = p.communicate(timeout=600)
+        lines += rest.splitlines()
+    except Exception as e:   # noqa: BLE001 (any failure: report it with the log)
+        print(f'FAIL: gdb session: {e!r}')
+        ok = False
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    result = next((l for l in reversed(lines) if '[capture] RESULT' in l), '')
+    print('M: ' + result)
+    with open(g_550, 'rb') as f1, open(m_550, 'rb') if os.path.isfile(m_550) else open(os.devnull, 'rb') as f2:
+        if f1.read() != f2.read():
+            print('\n'.join(l for l in lines if 'state' in l)[-3000:])
+            print('FAIL: M (monitor load-state of G\'s middle snapshot) saved at 550 ms differently from G')
+            ok = False
+    if field(result, 'end') != 'guest-seconds':
+        print('\n'.join(lines[-20:]))
+        print('FAIL: M did not run to its end')
+        ok = False
+    if ok:
+        print('gdb monitor: save-state at attach (a breakpoint set), snapshots, load-state in the running process: '
+              'its save at 550 ms is G\'s; paths outside the folder refused')
+    return 0 if ok else 1
+
+
 def check_queued_commits(exe, tss, xbe, work, times):
     """--save-state-barrier: E's save at M lands where the GPU's lag model has
     runs pending and commits them early, so their commit events (NVLG) are
@@ -271,6 +438,130 @@ def check_frontend(exe, xbe, work):
     return 0
 
 
+def control_request(name, line, timeout=150):
+    """One command on xermu's control pipe (frontend/control_pipe.hpp); its answer."""
+    if os.name == 'nt':
+        deadline = time.time() + 30
+        while True:
+            try:
+                f = open('\\\\.\\pipe\\' + name, 'r+b', buffering=0)
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.2)
+        with f:
+            f.write((line + '\n').encode())
+            answer = b''
+            while not re.search(rb'(^|\n)(ok|error)[^\n]*\n$', answer):
+                chunk = f.read(4096)
+                if not chunk:
+                    break
+                answer += chunk
+        return answer.decode(errors='replace')
+    import socket
+    base = (os.environ.get('XDG_RUNTIME_DIR') or os.environ.get('TMPDIR') or '/tmp').rstrip('/') or '/'
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    deadline = time.time() + 30
+    while True:
+        try:
+            s.connect(os.path.join(base, name + '.sock'))
+            break
+        except OSError:
+            if time.time() > deadline:
+                raise
+            time.sleep(0.2)
+    with s:
+        s.sendall((line + '\n').encode())
+        answer = b''
+        while not re.search(rb'(^|\n)(ok|error)[^\n]*\n$', answer):
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            answer += chunk
+    return answer.decode(errors='replace')
+
+
+def check_frontend_snapshots(exe, xbe, work):
+    """xermu --snapshot-every 1 --snapshot-keep 2 --snapshot-dir DIR
+    --control-pipe NAME: the rolling snapshots (2 kept), the control pipe's
+    list, save and load (the title starts again into the state) and its
+    refusals, then the State menu's newest snapshot."""
+    import threading
+    snaps = os.path.join(work, 'fe_snaps')
+    name = 'xermu-save-state-test-%d' % os.getpid()
+    lines = ['expect state running within 90', 'expect notice Loaded ctl.xsav within 240', 'expect state running within 90',
+             'wait 4', 'click bar:Snapshot 1', 'expect notice Loaded guest_ within 90', 'expect state running within 90',
+             'wait 1', 'quit']
+    script = os.path.join(work, 'ui_snap.txt')
+    with open(script, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    with open(os.path.join(work, 'xermu_snap.ini'), 'w') as f:
+        f.write('[input]\n')
+    data = os.path.join(work, 'data')
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd_ui2'), XERMU_AUDIO='0',
+               XDG_DATA_HOME=data, LOCALAPPDATA=data, APPDATA=data)
+    cmd = [exe, '--config', os.path.join(work, 'xermu_snap.ini'), '--log-level', 'info', '--log-console', '--windowed',
+           '--snapshot-every', '1', '--snapshot-keep', '2', '--snapshot-dir', snaps, '--control-pipe', name,
+           '--ui-script', script, xbe]
+    p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    out = []
+    reader = threading.Thread(target=lambda: out.extend(l.rstrip() for l in p.stdout), daemon=True)
+    reader.start()
+    ok = True
+    ctl = os.path.join(snaps, 'ctl.xsav')
+    try:
+        listing = ''
+        for _ in range(120):   # two rolling snapshots first
+            listing = control_request(name, 'list')
+            if listing.count('\nsnapshot ') >= 2:
+                break
+            time.sleep(1)
+        print('  list:', listing.strip().splitlines()[-1])
+        ok &= listing.count('\nsnapshot ') >= 2 and listing.splitlines()[-1].startswith('ok')
+        for bad in ('load ../x.xsav', 'save ' + os.path.join(work, 'x.xsav'), 'load nothing.txt', 'frobnicate'):
+            a = control_request(name, bad)
+            print('  refused:', a.strip())
+            ok &= a.startswith('error')
+        a = control_request(name, 'save ' + ctl)
+        print('  save:', a.strip())
+        ok &= a.startswith('ok saved') and os.path.isfile(ctl)
+        a = control_request(name, 'load ' + ctl)
+        print('  load:', a.strip())
+        ok &= a.startswith('ok loaded')
+        p.wait(timeout=600)
+    except Exception as e:   # noqa: BLE001 (any failure: report it with the log)
+        print(f'FAIL: control pipe: {e!r}')
+        ok = False
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+    reader.join(timeout=10)
+    for l in out:
+        if '[ui-script]' in l or 'napshot' in l or 'control' in l:
+            print(l)
+    kept = [f for f in os.listdir(snaps) if re.fullmatch(r'guest_\d{10}\.xsav', f)] if os.path.isdir(snaps) else []
+    with open(xbe, 'rb') as f:
+        title = 'xbe-' + hashlib.sha1(f.read()).hexdigest()[:16]
+    for b in (data, os.environ.get('APPDATA', ''), os.path.expanduser('~/Library/Application Support'),
+              os.path.expanduser('~/.local/share')):   # the title's own states folder (the test XBE's only)
+        for sub in (('Xermu', 'Xermu'), ('Xermu',)):
+            if b:
+                shutil.rmtree(os.path.join(b, *sub, 'states', title), ignore_errors=True)
+    if p.returncode != 0:
+        print('\n'.join(out[-40:]))
+        print(f'frontend snapshots: xermu exited with {p.returncode}')
+        ok = False
+    if len(kept) != 2:
+        print(f'FAIL: {len(kept)} rolling snapshots kept (2 expected): {kept}')
+        ok = False
+    if ok:
+        print('frontend: rolling snapshots (2 kept), control pipe list / save / load and refusals, the menu\'s newest snapshot')
+    return 0 if ok else 1
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--test-save-state', required=True)
@@ -299,8 +590,14 @@ def main():
     xbe = os.path.join(a.work, 'title', 'default.xbe')
     subprocess.run([a.test_save_state, '--write-xbe', xbe], check=True)
     r = check_capture(a.capture, a.test_save_state, xbe, a.work, cross_parser=a.cross_parser)
+    if r == 0 and not a.cross_parser:
+        r, middle, g_550 = check_rolling(a.capture, a.test_save_state, xbe, a.work)
+        if r == 0:
+            r = check_gdb_monitor(a.capture, xbe, a.work, middle, g_550)
     if r == 0 and a.xermu:
         r = check_frontend(a.xermu, xbe, a.work)
+    if r == 0 and a.xermu and not a.cross_parser:
+        r = check_frontend_snapshots(a.xermu, xbe, a.work)
     title = os.environ.get('XERMU_SAVE_STATE_TITLE')
     if r == 0 and title:
         if not os.path.isfile(title):
