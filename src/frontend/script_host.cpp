@@ -296,6 +296,11 @@ bool ScriptHost::run(const frontend::UiScriptLine& l, bool first, std::string& d
         detail = st.empty() ? "no input badge" : "input \"" + st + "\"";
         return arg == "none" ? st.empty() : st.find(arg) != std::string::npos;
     }
+    if (what == "net") {   // TEXT: the overlay's network line (the overlay on: F3) has TEXT
+        const std::string line = frontend::format_net_brief(app.ui.net_status);
+        detail = "net \"" + line + "\"";
+        return app.settings.show_overlay && line.find(arg) != std::string::npos;
+    }
     if (what == "frameadv") {   // off | running | paused: frame advance, and whether it waits at a frame's end
         const char* now = !app.frame_advance_on ? "off" : app.fa_waiting.load() ? "paused" : "running";
         detail = std::string("frame advance ") + now + ", " + std::to_string(app.fa_frames.load()) + " frames";

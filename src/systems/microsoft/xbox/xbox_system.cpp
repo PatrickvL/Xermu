@@ -129,6 +129,7 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
             hw->nvnet.attach_backend(hw->net.get());
             hw->online.begin();
         }
+        if (!hw->net) hw->net_error = "the user-mode NAT failed to start";
         xlog::print(xlog::Level::info, "[net] user-mode NAT %s (guest 10.0.2.15, gateway 10.0.2.2)\n",
                     hw->net ? "on" : "failed to start");
     } else if (opts.network == NetworkMode::Tap) {
@@ -139,6 +140,7 @@ XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts) {
             hw->online.begin();
             xlog::print(xlog::Level::info, "[net] bridged to tap device %s\n", opts.tap_name.c_str());
         } else {
+            hw->net_error = err;
             xlog::print(xlog::Level::error, "[net] bridge not started: %s\n", err.c_str());
         }
     }

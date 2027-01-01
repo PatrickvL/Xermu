@@ -71,7 +71,8 @@
 //                             (the running bar's Input menu, open or not), settings:Record input to...,
 //                             settings:Replay input... (Settings > Emulation)
 //   expect also: input <text>|none (the badge of recording, replay and frame advance has it; none shown),
-//                             frameadv off|running|paused (frame advance; paused: at the end of a frame)
+//                             frameadv off|running|paused (frame advance; paused: at the end of a frame),
+//                             net <text> (the overlay's network line has it; the overlay on)
 //   quit                     end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //

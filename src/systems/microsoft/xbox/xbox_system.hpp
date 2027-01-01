@@ -246,6 +246,7 @@ struct XboxHardware {
     OhciState   usb1;
     NvNetState  nvnet;      // MCPX Ethernet (no backend attached: no cable)
     std::unique_ptr<NetBackend> net;   // after nvnet: stops before the NIC goes
+    std::string net_error;              // why the network asked for has no backend ("" none: the frontend's status)
     // Held while the network is connected: online_session_active() (the
     // online-safe gate) and real-time pacing of the device clock.
     OnlineSession online;

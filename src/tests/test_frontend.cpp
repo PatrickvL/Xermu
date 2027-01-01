@@ -732,14 +732,42 @@ static void test_network(const std::filesystem::path& dir) {
     CHECK(!looks_like_eeprom(path_to_utf8(bad)));
     CHECK(looks_like_eeprom_key(path_to_utf8(key)) && !looks_like_eeprom_key(path_to_utf8(junk)));
 
+    const std::string dot = " \xc2\xb7 ";
     NetStatusView v;
-    CHECK(format_net_status(v) == "Not connected (no cable)");
-    v.nat = true;
-    CHECK(format_net_status(v).find("Link down") == 0);
+    CHECK(format_net_status(v) == "Not connected (no cable)" && format_net_brief(v) == "Net: off");
+    v.mode = NetStatusView::Mode::Nat;
+    CHECK(format_net_status(v) == "NAT: down" && format_net_brief(v) == "Net: NAT down");
+    v.up = true;
+    CHECK(format_net_status(v).find("NAT" + dot + "Link down") == 0 && format_net_brief(v) == "Net: NAT, link down");
     v.link_up = true; v.dhcp_leased = true; v.dns_answered = 3; v.last_error = "DNS: x not found";
+    v.mac = "02:12:34:56:78:9A";
     const std::string line = format_net_status(v);
-    CHECK(line.find("Link up") == 0 && line.find("DHCP 10.0.2.15") != std::string::npos);
+    CHECK(line.find("NAT" + dot + "Link up") == 0 && line.find("DHCP 10.0.2.15") != std::string::npos);
     CHECK(line.find("DNS ok (3)") != std::string::npos && line.find("last error: DNS: x not found") != std::string::npos);
+    CHECK(line.size() > 21 && line.substr(line.size() - 21) == "MAC 02:12:34:56:78:9A");
+    CHECK(format_net_brief(v) == "Net: NAT, link up" + dot + "MAC 02:12:34:56:78:9A");
+    // A bridge (XERMU_NET=tap:NAME): up with its frames, or down and why.
+    NetStatusView br;
+    br.mode = NetStatusView::Mode::Tap;
+    br.tap_name = "tap0";
+    br.up = true;
+    br.link_up = true;
+    br.frames_out = 12;
+    br.frames_in = 3;
+    CHECK(format_net_status(br) == "Bridged to tap0" + dot + "Link up" + dot + "12 frames out, 3 in");
+    CHECK(format_net_brief(br) == "Net: tap:tap0 up, link up");
+    br.up = false;
+    br.down_reason = "bridged networking (XERMU_NET=tap:NAME) is Linux-only so far";
+    CHECK(format_net_status(br) == "Bridged to tap0: down (bridged networking (XERMU_NET=tap:NAME) is Linux-only so far)");
+    CHECK(format_net_brief(br) == (net_tap_supported() ? "Net: tap:tap0 down" : "Net: tap:tap0 down (Linux only so far)"));
+#ifdef __linux__
+    CHECK(net_tap_supported());
+#else
+    CHECK(!net_tap_supported());
+#endif
+    NetStatusView off;
+    off.mac = "02:12:34:56:78:9A";
+    CHECK(format_net_status(off) == "Not connected (no cable)" + dot + "MAC 02:12:34:56:78:9A");
 
     // The network settings round-trip with everything set.
     Settings s;

@@ -1523,12 +1523,31 @@ void section_network(UiState& ui) {
         if (ui.network_env) tag(("set by XERMU_NET=" + ui.network_env_value).c_str(), kDim);
         row_end();
         network_mac(ui);
+        // System link over a bridge (net_tap.hpp): no setting yet, only
+        // XERMU_NET=tap:NAME; said plainly where the build has none.
+        row("Bridge (tap)", "System link: the console's network bridged to a tap device you set up (on a LAN "
+                            "segment with other consoles or Xermus), instead of the NAT.  Started with "
+                            "XERMU_NET=tap:NAME; Xermu opens an existing tap only.  Linux only so far.");
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::AlignTextToFramePadding();
+        if (!net_tap_supported())
+            ImGui::TextColored(kDim, "Not available on this system: bridged networking is Linux-only so far");
+        else if (ui.network_env && ui.network_env_value.rfind("tap:", 0) == 0)
+            ImGui::TextColored(kAccent, "On: %s (XERMU_NET)", ui.network_env_value.c_str());
+        else
+            ImGui::TextColored(kDim, "Off: start Xermu with XERMU_NET=tap:NAME to bridge to tap device NAME");
+        ImGui::PopTextWrapPos();
+        row_end();
         if (ui.running) {   // the guest's network right now
-            row("Now", "The running console's network: the link, the DHCP lease, DNS answers and the last error.");
-            const bool bad = ui.net_status.nat && (!ui.net_status.link_up || !ui.net_status.last_error.empty());
+            row("Now", "The running console's network: NAT or the bridge, the link, the DHCP lease, DNS answers or "
+                       "frames, the last error, and the console's MAC address.");
+            const NetStatusView& n = ui.net_status;
+            const bool on = n.mode != NetStatusView::Mode::Off;
+            const bool bad = on && (!n.up || !n.link_up || !n.last_error.empty());
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(bad ? kWarn : (ui.net_status.nat ? kAccent : kDim), "%s",
-                               format_net_status(ui.net_status).c_str());
+            ImGui::TextColored(bad ? kWarn : (on ? kAccent : kDim), "%s", format_net_status(n).c_str());
+            ImGui::PopTextWrapPos();
             row_end();
         }
         ImGui::EndTable();
@@ -3217,6 +3236,10 @@ void draw_overlay(UiState& ui) {
             // What runs: a stall shows as all of it going quiet.
             ImGui::Text("CPU %.0f%%  GPU %.0f%%  APU %.0f%%", ui.cpu_load * 100.0f, ui.gpu_load * 100.0f, ui.apu_load * 100.0f);
             ImGui::Text("DVD %.1f  HDD %.1f / %.1f MB/s", ui.dvd_mbs, ui.hdd_read_mbs, ui.hdd_write_mbs);
+            // The network: NAT, the bridge up or down, the link, the MAC.
+            const NetStatusView& n = ui.net_status;
+            const bool bad = n.mode != NetStatusView::Mode::Off && (!n.up || !n.link_up);
+            ImGui::TextColored(bad ? kWarn : ImGui::GetStyleColorVec4(ImGuiCol_Text), "%s", format_net_brief(n).c_str());
         }
         ImGui::End();
     }

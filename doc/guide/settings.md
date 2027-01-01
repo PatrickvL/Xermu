@@ -306,7 +306,15 @@ internet over UDP and TCP (connections it opens). Xbox Live, and so
 [Insignia](https://insignia.live/), which revives it, runs over UDP.
 Connections into the console and system link to other consoles are not
 supported yet. While a title runs, the Network section's **Connection** page
-shows the link, the DHCP lease, DNS answers and the last network error.
+shows the mode (NAT, or a bridge to a tap device), the link, the DHCP lease,
+DNS answers (a bridge: the frames each way), the last network error and the
+console's MAC address; the FPS overlay (F3) has a short form of it.
+
+System link over a bridge (`XERMU_NET=tap:NAME`, a tap device you set up:
+[xbox-machine.md](../design/xbox-machine.md)) has no setting yet; the
+Connection page's **Bridge (tap)** row says whether the environment turned
+it on, and on Windows and macOS that it is not available (Linux only so
+far). Started there anyway, the status says the bridge is down and why.
 
 The console's **MAC address** (Connection page) is made at random when
 Xermu first starts and kept in its settings file (`mac` under `[network]`

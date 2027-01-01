@@ -955,25 +955,41 @@ int main(int argc, char** argv) {
         ui.running_kernel = app.state == AppState::Menu ? "" : app.kernel_label();
         ui.board_running = app.state != AppState::Menu && app.sys.hw ? int(app.sys.hw->board.board) : -1;
         ui.status = app.status;
-        // The Network section's status line and restart hint (only while it can show).
-        if (ui.show_settings) {
+        // The network's status: the Network section's line and the overlay's
+        // (only while one can show).  The mode is the machine's, as it started.
+        if (ui.show_settings || app.settings.show_overlay) {
             ui.net_status = {};
             if (ui.running && app.sys.hw) {
                 systems::xbox::XboxHardware& hw = *app.sys.hw;
-                ui.net_status.nat = hw.net != nullptr;
-                ui.net_status.link_up =
+                frontend::NetStatusView& n = ui.net_status;
+                using Mode = frontend::NetStatusView::Mode;
+                const systems::xbox::XboxOptions& o = app.last.cfg.options;
+                n.mode = o.network == systems::xbox::NetworkMode::Nat ? Mode::Nat
+                       : o.network == systems::xbox::NetworkMode::Tap ? Mode::Tap : Mode::Off;
+                n.tap_name = o.tap_name;
+                n.up = hw.net != nullptr;
+                n.down_reason = hw.net_error;
+                n.link_up =
                     (std::atomic_ref<uint16_t>(hw.nvnet.phy[systems::xbox::nvnet::MII_BMSR]).load(std::memory_order_relaxed) &
                      systems::xbox::nvnet::BMSR_LINK) != 0;
                 if (hw.net) {
                     const systems::xbox::NetBackend::Status st = hw.net->status();
-                    ui.net_status.dhcp_leased = st.dhcp_leased;
-                    ui.net_status.dns_answered = st.dns_answered;
-                    ui.net_status.dns_failed = st.dns_failed;
-                    ui.net_status.udp_in = st.udp_in;
-                    ui.net_status.udp_out = st.udp_out;
-                    ui.net_status.tcp_connects = st.tcp_connects;
-                    ui.net_status.last_error = st.last_error;
+                    n.dhcp_leased = st.dhcp_leased;
+                    n.dns_answered = st.dns_answered;
+                    n.dns_failed = st.dns_failed;
+                    n.udp_in = st.udp_in;
+                    n.udp_out = st.udp_out;
+                    n.tcp_connects = st.tcp_connects;
+                    n.frames_in = st.frames_in;
+                    n.frames_out = st.frames_out;
+                    n.last_error = st.last_error;
                 }
+                // The console's MAC address: an imported EEPROM's, the HLE's, else the SMBus EEPROM's.
+                using Eeprom = systems::xbox::XboxEeprom;
+                const uint8_t* mac = app.sys.eeprom.imported ? app.sys.eeprom.raw + Eeprom::MAC
+                                   : app.boot_mode == systems::xbox::BootMode::Hle ? app.sys.hle_heap.mac
+                                   : hw.smbus.eeprom.data + Eeprom::MAC;
+                n.mac = Eeprom::format_mac(mac);
             }
         }
         ui.gamepads.clear();

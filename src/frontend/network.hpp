@@ -31,16 +31,38 @@ EepromSummary describe_eeprom(const std::string& path, const std::string& key_pa
 bool looks_like_eeprom(const std::string& path);
 bool looks_like_eeprom_key(const std::string& path);
 
-// The guest's network, as the status line shows it.
+// Bridged networking (XERMU_NET=tap:NAME, systems/microsoft/xbox/net_tap.hpp)
+// in this build: Linux only so far.
+constexpr bool net_tap_supported() {
+#ifdef __linux__
+    return true;
+#else
+    return false;
+#endif
+}
+
+// The guest's network, as the status lines show it.
 struct NetStatusView {
-    bool        nat = false;          // the machine has the NAT
+    enum class Mode : uint8_t { Off, Nat, Tap };
+    Mode        mode = Mode::Off;     // as the machine started: no cable, the NAT, a bridge to tap_name
+    std::string tap_name;
+    bool        up = false;           // the NAT or the bridge runs
+    std::string down_reason;          // why not (the machine's net_error; "" none known)
     bool        link_up = false;      // the NIC's PHY reports a link
     bool        dhcp_leased = false;
     uint32_t    dns_answered = 0, dns_failed = 0;
     uint32_t    udp_in = 0, udp_out = 0, tcp_connects = 0;
+    uint32_t    frames_in = 0, frames_out = 0;   // a bridge: Ethernet frames
     std::string last_error;
+    std::string mac;                  // the console's MAC address ("" none known)
 };
-// One line, e.g. "Link up · DHCP 10.0.2.15 · DNS ok (3) · last error: ...".
+// One line, e.g. "NAT · Link up · DHCP 10.0.2.15 · DNS ok (3) · last error: ...
+// · MAC 02:12:34:56:78:9A", "Bridged to tap0 · Link up · 12 frames out, 3 in",
+// "Bridged to tap0: down (why)".
 std::string format_net_status(const NetStatusView& v);
+// The short form for the overlay: "Net: off", "Net: NAT, link up",
+// "Net: tap:tap0 up, link down", "Net: tap:tap0 down (Linux only so far)";
+// the MAC after " · MAC ".
+std::string format_net_brief(const NetStatusView& v);
 
 } // namespace frontend

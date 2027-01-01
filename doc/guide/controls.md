@@ -53,7 +53,10 @@ each over the last half second: `CPU` the share of time the emulation
 thread works (the rest it waits to keep real-time speed), `GPU` the host
 GPU busy with the title's graphics, `APU` the host time of the audio
 processor's work; `DVD` the disc reads and `HDD` the hard disk reads /
-writes in MB/s. A title that stalls shows all of them going quiet.
+writes in MB/s. A title that stalls shows all of them going quiet. The last
+line is the network: `Net: off` (no cable), `Net: NAT, link up`, or with a
+bridge `Net: tap:NAME up` or `down` (in orange: on Windows and macOS it says
+`Linux only so far`), then the console's MAC address.
 
 Restart works only with a title running, and always asks first ("Restart
 <title>? Unsaved progress is lost.", Cancel focused; B or Esc cancels). A

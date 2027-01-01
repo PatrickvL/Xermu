@@ -462,7 +462,12 @@ which comes from the EEPROM: the built-in EEPROM has one fixed MAC, so a
 second instance needs another EEPROM (a console's own dump). The network
 being on holds the online rules (guest time on the wall clock, no
 speed-ups), as with the NAT. Status: frames each way
-(`NetBackend::Status::frames_out` / `frames_in`).
+(`NetBackend::Status::frames_out` / `frames_in`); why a bridge (or the NAT)
+did not start is kept in `XboxHardware::net_error`. The frontend shows the
+mode, up or down with the reason, the link, the frames and the MAC on the
+Network section's Connection page and in the FPS overlay
+(`frontend::format_net_status` / `format_net_brief`), and on hosts without
+a tap backend says so there.
 
 Other hosts (not built): on Windows, a TAP-Windows6 adapter (OpenVPN's
 driver, installed by the user and bridged in the network settings),
@@ -596,8 +601,9 @@ Settings (F2) → Network: **Online (NAT)** (one toggle), **Title updates**
 `eeprom.bin` on the window: a 256-byte file with a valid factory checksum is
 taken as the EEPROM, a 16- or 32-byte key file as its key), with the
 serial, MAC, checksums and whether the key decrypts the security section;
-a status line for the running guest (link, DHCP lease, DNS answers, last
-NAT error, from `NetBackend::status()`); `XERMU_NET` and
+a status line for the running guest (NAT or the bridge, up or down, link,
+DHCP lease, DNS answers or frames, last error, MAC, from
+`NetBackend::status()`), also short in the FPS overlay; `XERMU_NET` and
 `XERMU_TITLE_UPDATES` shown as set by the environment; a short Insignia
 note with a link.  Settings are saved in `xermu.ini` ([network] mode,
 title_updates, eeprom, eeprom_key) and apply when a title starts; when they
