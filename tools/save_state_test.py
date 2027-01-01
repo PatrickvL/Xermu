@@ -45,7 +45,7 @@ def capture(exe, xbe, work, name, args, env, times, hdd_from=None):
     hdd = os.path.join(work, 'hdd_' + name)
     shutil.rmtree(hdd, ignore_errors=True)
     if hdd_from:
-        shutil.copytree(hdd_from, hdd)
+        shutil.copytree(hdd_from, hdd, copy_function=shutil.copy)   # new host times: the digest has none
     env = dict(env, XERMU_HDD_DIR=hdd)
     cmd = [exe, '--out', out, '--guest-seconds', str(times[2])] + times[3] + args + [xbe]
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
@@ -110,8 +110,6 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False):
         if f1.read() != f2.read():
             print('FAIL: B\'s state at N differs from A\'s')
             ok = False
-    # (Apart from the hard disk folders' digest: D wrote its files at other
-    # wall times.)
     same = subprocess.run([tss, '--same-state', a_n, d_n], stdout=subprocess.PIPE, text=True)
     if same.returncode != 0:
         print(same.stdout.strip())

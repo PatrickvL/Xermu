@@ -417,7 +417,7 @@ const Section SECTIONS[] = {
     section(save_section::HLEF, 1, "HLE file system",
             [](auto& ar, Machine& m) { if_hle(ar, m, [&](XboxSystem& s) { ar(s.hle_heap.fs); }); },
             [](Machine& m) { if (m.hle) m.hle->hle_heap.fs.reopen_files(); }),
-    section(save_section::HDD, 1, "hard disk (HLE)",
+    section(save_section::HDD, 2, "hard disk (HLE)",
             [](auto& ar, Machine& m) { if_hle(ar, m, [&](XboxSystem& s) { state_hdd(ar, s.hle_heap.fs); }); }),
     section(save_section::APU,  1, "APU (VP, GP, EP)", [](auto& ar, Machine& m) { ar(m.hw.apu); },
             [](Machine& m) {   // the DSPs' decode caches and JIT code follow the loaded P memory

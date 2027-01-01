@@ -25,6 +25,7 @@
 // STATUS_DISK_FULL — and their host files are left as they are.
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/hdd_layout.hpp"
+#include "systems/microsoft/xbox/hle/hdd_content_hashes.hpp"
 #include "systems/microsoft/xbox/hle/title_updates.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/io_activity.hpp"
@@ -217,6 +218,7 @@ public:
             failed_open_count_ = o.failed_open_count_;
             guest_now = std::move(o.guest_now);
             guest_times_ = std::move(o.guest_times_);
+            std::swap(content_hashes_, o.content_hashes_);
             o.handles_.clear();
         }
         return *this;
@@ -237,6 +239,7 @@ public:
         dvd_layout_.reset();
         dvd_layout_gen_ = ~0u;
         hdd_dir_ = hdd_dir;
+        content_hashes_->open(hdd_dir);
         dvd_misses_.store(0, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lock(dvd_miss_m_);
@@ -945,6 +948,7 @@ public:
         for (auto& [k, t] : moved) map[k] = t;
     }
     void stamp(const std::string& host) {
+        content_hashes_->dirty(host);
         if (guest_now) set_time(host, guest_now());
     }
     // The file's time (FILETIME) for the guest, and the host's for later
@@ -1238,16 +1242,21 @@ public:
                 for (const auto& [at, s] : sectors)
                     ar.check(part >= 1 && part <= 5 && !(at & 511) && s.size() == 512, "a written sector is not one");
             if (ar.ok() && !ar.stores())
-                ar.check(digest == fs.hdd_digest(), "the hard disk's folders (" + fs.hdd_dir_ +
-                                                        ") are not as they were when the state was saved (a state "
-                                                        "holds no copy of them: it loads only onto the hard disk as "
-                                                        "it was then, so the title must not have written to it since)");
+                ar.check(digest == fs.hdd_digest(),
+                         "the hard disk's files (" + fs.hdd_dir_ +
+                             ") changed since the state was saved: the state predates the disk's current contents, "
+                             "so load a newer state or restore the disk from when the state was made (a state holds "
+                             "no copy of the disk's files)");
             if (ar.stores()) fs.raw_sectors_ = std::move(raw);
         }
     }
     // SHA-1 (hex) over the hard disk's host folders: each partition's files
-    // and folders (path below the partition, kind, size, the host's time,
-    // contents), partition0.bin and the boot sectors.
+    // and folders (path below the partition, kind, size, contents),
+    // partition0.bin and the boot sectors.  No host times: a copy, backup or
+    // sync of the folders that leaves names and contents alone keeps the
+    // states made on them loadable.  Each file's contents hash is kept by its
+    // size and host time (HddContentHashes, persisted next to the folders),
+    // so an unchanged file is not read again.
     std::string hdd_digest() const {
         sha1_detail::SHA1_CTX c;
         sha1_detail::sha1_init(&c);
@@ -1264,18 +1273,12 @@ public:
             const bool dir = std::filesystem::is_directory(st);
             mix(rel.c_str(), rel.size() + 1);
             mix_u64(dir);
-            mix_u64(dir ? 0 : uint64_t(std::filesystem::file_size(p, ec)));
-            // The host's time (not the session's guest_times_), as a FILETIME
-            // as stat_host converts it: the same on every host's file clock.
-            const int64_t t_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                        std::filesystem::last_write_time(p, ec).time_since_epoch()).count() / 100;
-            mix_u64(uint64_t(t_100ns - file_clock_offset_100ns() + FILETIME_UNIX_EPOCH));
             if (dir) return;
-            if (FILE* f = fopen(p.string().c_str(), "rb")) {
-                std::vector<uint8_t> buf(65536);
-                for (size_t n; (n = fread(buf.data(), 1, buf.size(), f)) > 0;) mix(buf.data(), n);
-                fclose(f);
-            }
+            const uint64_t size = uint64_t(std::filesystem::file_size(p, ec));
+            mix_u64(size);
+            uint8_t h[20];
+            content_hashes_->get(p, size, std::filesystem::last_write_time(p, ec).time_since_epoch().count(), h);
+            mix(h, sizeof h);
         };
         for (const Device& d : devices_) {
             if (d.partition < 1 || d.host.empty()) continue;
@@ -1292,6 +1295,7 @@ public:
         mix_file("partition0.bin", hdd_dir_ + "/partition0.bin");
         for (int p = 1; p <= 5; ++p) mix_file("Partition" + std::to_string(p) + ".fatx", boot_sector_path(p));
         uint8_t d[20];
+        content_hashes_->persist();
         sha1_detail::sha1_final(&c, d);
         static const char* hexd = "0123456789abcdef";
         std::string s;
@@ -1407,6 +1411,7 @@ private:
             FILE* f = fopen(p.c_str(), "r+b");
             if (!f) f = fopen(p.c_str(), "w+b");
             if (f) { if (seek(f, pos)) fwrite(buf, 1, len, f); fclose(f); }
+            content_hashes_->dirty(p);
             return;
         }
         // A FATX boot sector at offset 0 formats the volume.
@@ -1421,6 +1426,7 @@ private:
                 fwrite(buf, 1, std::min<uint32_t>(len, 512), f);
                 fclose(f);
             }
+            content_hashes_->dirty(boot_sector_path(part));
         }
         auto& m = raw_sectors_[part];
         for (uint32_t i = 0; i < len; ++i) {
@@ -1435,6 +1441,8 @@ private:
     // (event, thread) handles.
     uint32_t fallback_handle_ = 0x10000;
     std::string hdd_dir_;
+    // hdd_digest's per-file contents hashes.
+    std::unique_ptr<HddContentHashes> content_hashes_ = std::make_unique<HddContentHashes>();
     std::vector<Device> devices_;
     std::vector<std::pair<std::string, std::string>> links_;
     // Handles to the same file object (NtDuplicateObject) share it.

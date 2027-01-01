@@ -42,6 +42,9 @@ public:
         if (dir_.empty()) return;
         std::error_code ec;
         std::filesystem::remove_all(dir_, ec);
+        // The digest's contents hashes, beside the folder (HddContentHashes::file_path).
+        std::filesystem::remove(dir_.string() + ".content-hashes", ec);
+        std::filesystem::remove(dir_.string() + ".content-hashes.tmp", ec);
     }
     TempHddDir(const TempHddDir&) = delete;
     TempHddDir& operator=(const TempHddDir&) = delete;

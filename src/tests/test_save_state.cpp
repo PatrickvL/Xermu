@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <iterator>
 #include <chrono>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -979,6 +980,24 @@ void hdd(const std::vector<uint8_t>& image) {
               "a raw sector and a file written (host side)");
         a.steps(20);
         CHECK(a.save(s, err), "saves with a written sector and two open files " + err);
+        // The digest's hashes are kept beside the folder, never in what the guest sees.
+        bool inside = false;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(dir / "hdd", ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec))
+            inside |= it->path().filename().string().find("content-hashes") != std::string::npos;
+        check(!inside && fs::is_regular_file(xbe::HddContentHashes::file_path((dir / "hdd").string())),
+              "the contents hashes are kept beside the hard disk folder, not in it");
+        uint32_t root = 0;
+        int names = 0;
+        bool listed = false;
+        xbe::HleFs::Handle* h = f.create("\\Device\\Harddisk0\\Partition1\\", 0, 0x80000000u, 1, 0x1, root).status == 0
+                                    ? f.get(root) : nullptr;
+        xbe::HleFs::Stat st;
+        for (std::string name; h && h->dir && f.next_dir_entry(*h, "*", names == 0, name, st); ++names)
+            listed |= name.find("content-hashes") != std::string::npos;
+        check(names > 0 && !listed,
+              "a listing of the partition root (" + std::to_string(names) + " names) does not show them");
     }
     {
         Hle b(dir, image);
@@ -995,10 +1014,24 @@ void hdd(const std::vector<uint8_t>& image) {
         b.steps(20);
     }
     {
+        // A backup, copy or sync touches the files' host times only: the
+        // digest holds none, so the state still loads.
+        std::error_code ec;
+        const auto past = fs::file_time_type::clock::now() - std::chrono::hours(24 * 400);
+        int touched = 0;
+        for (auto it = fs::recursive_directory_iterator(dir / "hdd", ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec)) {
+            fs::last_write_time(it->path(), past, ec);
+            touched += !ec;
+        }
+        check(touched > 0, "the hard disk's files get other host times (" + std::to_string(touched) + ")");
+    }
+    {
         // The folder changed since the save (B wrote the file): refused.
         Hle c(dir, image);
         const std::string before = c.fingerprint();
-        CHECK(!c.load(s, err) && err.find("hard disk") != std::string::npos && c.fingerprint() == before,
+        CHECK(!c.load(s, err) && err.find("predates the disk's current contents") != std::string::npos &&
+                  c.fingerprint() == before,
               "a state does not load onto changed hard disk folders, machine unchanged (" + err + ")");
     }
     std::error_code ec;
@@ -1039,10 +1072,52 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    // --hdd-digest DIR: the hard disk digest's cost on the folder DIR: a first
+    // digest (no hashes kept: every file read, the warm-up thread alongside),
+    // again (kept hashes), in a new session (the persisted hashes), and in a
+    // new session after every file got another host time (a copy: all read);
+    // and a first digest 3 s after the session starts (the warm-up's work).
+    if (argc == 3 && std::string(argv[1]) == "--hdd-digest") {
+        const std::string dir = argv[2];
+        std::error_code ec;
+        std::filesystem::remove(xbe::HddContentHashes::file_path(dir), ec);
+        auto timed = [](xbe::HleFs& f, const char* what) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::string d = f.hdd_digest();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            std::printf("%-28s %9.2f ms  %s\n", what, ms, d.c_str());
+        };
+        {
+            xbe::HleFs f;
+            f.configure("", dir);
+            timed(f, "first (nothing kept)");
+            timed(f, "again");
+        }
+        {
+            xbe::HleFs f;
+            f.configure("", dir);
+            timed(f, "new session (persisted)");
+        }
+        {
+            std::filesystem::remove(xbe::HddContentHashes::file_path(dir), ec);
+            xbe::HleFs f;
+            f.configure("", dir);
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+            timed(f, "nothing kept, warm-up 3 s");
+        }
+        const auto past = std::filesystem::file_time_type::clock::now() - std::chrono::hours(24 * 400);
+        for (auto it = std::filesystem::recursive_directory_iterator(dir, ec); !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+            std::filesystem::last_write_time(it->path(), past, ec);
+        {
+            xbe::HleFs f;
+            f.configure("", dir);
+            timed(f, "new session, new host times");
+            timed(f, "again");
+        }
+        return 0;
+    }
     // --same-state A B: whether two states hold the same machine, section by
-    // section, apart from the hard disk folders' digest (their files' host
-    // times: two runs from boot write them at other wall times); the
-    // sections that differ are named.
+    // section; the sections that differ are named.
     if (argc == 4 && std::string(argv[1]) == "--same-state") {
         std::vector<std::pair<uint32_t, std::vector<uint8_t>>> s[2];
         for (int i = 0; i < 2; ++i) {
@@ -1054,15 +1129,9 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
-        constexpr size_t DIGEST = 4 + 40;   // the HDD section ends with the digest (a string)
         bool same = s[0].size() == s[1].size();
         for (size_t i = 0; i < std::min(s[0].size(), s[1].size()); ++i) {
-            auto a = s[0][i].second, b = s[1][i].second;
-            if (s[0][i].first == xb::save_section::HDD && a.size() >= DIGEST && b.size() >= DIGEST) {
-                a.resize(a.size() - DIGEST);
-                b.resize(b.size() - DIGEST);
-            }
-            if (s[0][i].first != s[1][i].first || a != b) {
+            if (s[0][i] != s[1][i]) {
                 std::printf("section %s differs\n", save_state::fourcc_name(s[0][i].first).c_str());
                 same = false;
             }

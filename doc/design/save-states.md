@@ -271,14 +271,22 @@ Code:
   A host path is never in the file: each is saved as (device, relative path), so a state moves between hosts and OSes.
   A load checks that every open regular file still exists, and its `post_load` opens the files again (read-write where the handle is writable).
 - `HDD ` (hard disk, HLE): the sectors written to raw partition volumes (HleFs keeps them in memory; the only copy-on-write layer the HLE hard disk has),
-  and a SHA-1 digest of the hard disk's host folders: every file and folder of Partition1-5 by relative path, with its kind, size,
-  host modification time and contents, plus partition0.bin and the PartitionN.fatx boot sector files.
-  A load refuses when the folders' digest differs.
+  and a SHA-1 digest of the hard disk's host folders: every file and folder of Partition1-5 by relative path, with its kind, size
+  and contents hash, plus partition0.bin and the PartitionN.fatx boot sector files (version 2; version 1 also held the host times).
+  No host times: a backup, copy, sync or virus scan that leaves names and contents alone keeps the states loadable.
+  A load refuses when the folders' digest differs, saying the state predates the disk's contents (load a newer state, or restore the disk).
 
 **Why a digest, not the contents.** The HLE hard disk is host folders that the guest writes in place, so no overlay exists to snapshot,
 and its contents can be gigabytes (game data, saves, caches). The digest is what makes a load exact with the least code:
-a state loads only onto the folders it was saved with, byte for byte. The cost is that a save or load reads the whole hard disk folder once;
-a large one makes that slow. Reverting the folders to a save's contents (a snapshot of them) is for when the frontend needs
+a state loads only onto the folders it was saved with, byte for byte.
+Each file's contents hash is kept with its size and host time (HddContentHashes), trusted while both match, and persisted in
+`<hdd_dir>.content-hashes` (beside the folder, outside what the guest sees), so a file is read once per version. Files the guest writes through HleFs are marked dirty and hashed
+again at the next digest (their host time is the guest's, which a guest can set back). When a session starts, a thread hashes
+what the file lacks, so a first save need not read the disk.
+Measured (Linux, warm page cache, a 102 MB dashboard hard disk of 95 files): 0.55-0.62 s with nothing kept, 0.8-1.0 ms with the hashes
+kept (the same session, a new session from the file, or a first save 3 s after the start), 0.51-0.66 s after every file got a new host time.
+A 26 MB folder of 284 files: 0.28 s and 5 ms. A multi-GB folder was not measured; at this rate (about 170 MB/s) its first hash takes seconds,
+which the warm-up thread takes off the save unless the save comes first. Reverting the folders to a save's contents (a snapshot of them) is for when the frontend needs
 several slots on one hard disk (step 7).
 
 **Key:** `hle_host_granule`, the host fastmem granule under the HLE kernel (empty without it).
@@ -309,8 +317,7 @@ sets a synchronization event every fourth round and sleeps 0.5 ms; a worker it c
   the test's XBE keeps data on its code page so that this stays covered.
 - A load checks host files (the open files exist, the hard disk digest matches) that are outside the state. They stay the same between
   the dry pass and the apply pass, so rule 4 still holds in effect, but a file removed between the two passes would fail the apply pass.
-- HleFs's file times come from guest_times_ where the guest set them; the digest takes the host's own modification time, so a guest's
-  SetFileTime does not change it.
+- HleFs's file times come from guest_times_ where the guest set them; the digest holds no times.
 
 ## xermu_capture and the frontend: what is built
 
@@ -355,7 +362,7 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
 - xermu_capture: A saves at 150 and 400 ms and runs to 0.6 s; B loads A's first state in a new process (no `XERMU_BOOT_TIME` of its own), saves at 400 ms and runs to 0.6 s;
   C runs to 0.6 s without states. B's state at 400 ms is byte-identical to A's; A, B and C end with the same guest time, EIP and last picture (md5),
   and A's steps equal the steps before its save plus B's, and C's. D saves at 400 ms only: its state equals A's (`test_save_state --same-state`:
-  every section, apart from the hard disk folders' digest, which holds their files' host times). Each run has its own new hard disk; B a copy of A's.
+  every section). Each run has its own new hard disk; B a copy of A's, made without the files' times.
 - `--cross-parser`: A and C run the CPU command parser, B loads under the GPU parser (the sync GPU model, `XERMU_PUSHER=cpu` / `gpu`).
 - `--title FILE`: the same check on a title (saves at 3 and 5 s, ends at 6 s, a picture a second), then the queued-commits check:
   E saves at 3 s with `--save-state-barrier` (xermu_capture, a test: the save waits for a step with GPU runs pending and commits them early,
@@ -417,7 +424,7 @@ Findings from the title runs (each a difference between a saving run, or a loade
 - The host FXSAVE stores the host code address of the last x87 instruction (bytes 8-15): states hold zero there (`state_fxsave_image`), for
   the CPU and each HLE thread.
 - The lag model's last due time, the stalled-fetcher and idle-poll keys, and the DVD drive's mechanics are guest-timing state (see above).
-- A run's hard disk folder must be new or a copy with the files' times kept (the digest holds them).
+- A run's hard disk folder had to be new or a copy with the files' times kept, while the digest held them (HDD version 1).
 
 Tested (built with gcc 12, Release, -Werror): `save_state_test.py --title` on Ford Racing 2 (the queued-commits check skipped: no step with GPU runs
 pending from 3 s on) and on The Simpsons Road Rage (both checks); `--title --cross-parser` on Ford Racing 2; `save_state_runs` with a controller
