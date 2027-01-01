@@ -246,7 +246,8 @@ bool cheap_read(const std::string& xbe_path) {
 
 // make_entry; `learn`: after a start, the headers read whatever the archive
 // costs (its default.xbe is in the disc cache by then), never from the cache.
-TitleEntry read_entry(const std::string& xbe_path, bool learn) {
+// `image`: the disc image converted from it, read instead of the archive.
+TitleEntry read_entry(const std::string& xbe_path, bool learn, const std::string& image = {}) {
     TitleEntry e;
     e.path = xbe_path;
     const bool in_archive = vfs::is_archive_path(xbe_path);
@@ -302,7 +303,7 @@ TitleEntry read_entry(const std::string& xbe_path, bool learn) {
     // A disc (an XISO, an archive, a disc or game folder in one) stands for
     // its default.xbe, read from the image; an XBE in an archive is read
     // from there.  Scan mode: nothing is decoded to the cache.
-    XbeReader xbe(xbe_path, learn ? vfs::Access::Random : vfs::Access::Scan);
+    XbeReader xbe(image.empty() ? xbe_path : image, learn ? vfs::Access::Random : vfs::Access::Scan);
     auto read_at = [&](uint64_t off, void* buf, size_t len) { return xbe.read(off, buf, len); };
 
     // XBE image header: magic "XBEH" at 0, base address at 0x104,
@@ -403,11 +404,11 @@ bool read_title_image(const std::string& path, TitleImage& out) {
     return false;
 }
 
-TitleEntry learn_entry(const std::string& path) {
+TitleEntry learn_entry(const std::string& path, const std::string& image) {
     ArchiveCache cache;
     cache.load();
     g_archive_cache = &cache;
-    TitleEntry e = read_entry(path, true);
+    TitleEntry e = read_entry(path, true, image);
     cache.save();
     g_archive_cache = nullptr;
     return e;

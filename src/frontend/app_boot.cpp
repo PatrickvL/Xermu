@@ -409,7 +409,9 @@ bool App::boot(const Launch& l, bool relaunch) {
         frontend::settings_add_recent(settings, recent_path);
         frontend::settings_played(settings, recent_path, int64_t(std::time(nullptr)));
         play_path = recent_path;
-        learn_title(recent_path);
+        // (Started from its converted image: read there, not from the
+        // archive, which this thread would decode whole for the header.)
+        learn_title(recent_path, !l.chosen().empty() && recent_path == l.chosen() ? l.converted : std::string());
         resolve_recent();
         save_settings();
     }

@@ -1354,6 +1354,12 @@ int main() {
                    got == m.bytes;
         }
         check(same, "the CCI's XDVDFS holds every file, read back identical");
+        // The start from the CCI learns the title's header from there
+        // (App::learn_title), decoding nothing of the archive.
+        const frontend::TitleEntry learned = frontend::learn_entry(t.disc, t.cci);
+        check(learned.valid && learned.title_id == 0x41420004 && learned.title == "Game Three" && learned.path == t.disc &&
+                  learned.size == fs::file_size(g7) && vfs_files() == decoded_before,
+              "learn_entry from the converted image: the certificate, the archive's size, nothing decoded");
         media::CciTarget again;
         check(media::cci_target(str(g7) + "!/Game Three", vfs::CacheFormat::Cci, again, err) && again.cci == t.cci && again.cached,
               "the same title again: its CCI, cached");

@@ -288,12 +288,12 @@ void App::stop_rumble() {
     memset(rumble_sent, 0, sizeof rumble_sent);
 }
 
-void App::learn_title(const std::string& path) {
+void App::learn_title(const std::string& path, const std::string& image) {
     auto it = std::find_if(library.begin(), library.end(), [&](const frontend::TitleEntry& e) { return e.path == path; });
     if (it == library.end() || (it->title_id && it->region) ||
         !(vfs::is_archive_path(path) || vfs::is_archive_extension(vfs::extension(path))))
         return;
-    frontend::TitleEntry fresh = frontend::learn_entry(path);
+    frontend::TitleEntry fresh = frontend::learn_entry(path, image);
     if (!fresh.valid || !fresh.title_id) return;
     fresh.folder = it->folder;
     frontend::titles::name_title(titles, fresh);

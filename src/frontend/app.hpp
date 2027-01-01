@@ -408,8 +408,9 @@ struct App {
     std::string play_path;   // the running title's path in the play history
     // A title in an archive, after its first start: what the scan could not
     // read without decoding the game (title ID, region, XDK) read now, and
-    // kept for the next scans (library.cpp learn_entry).
-    void learn_title(const std::string& path);
+    // kept for the next scans (library.cpp learn_entry); from `image`, the
+    // disc image converted from it, when it started from that.
+    void learn_title(const std::string& path, const std::string& image = {});
     void log_run_time();
     // The recording's guest time in µs (the machines before a relaunch count on).
     uint64_t rec_us() const;

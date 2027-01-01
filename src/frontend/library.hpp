@@ -64,8 +64,12 @@ bool read_title_image(const std::string& path, TitleImage& out);
 
 // After a title in an archive started (its default.xbe decoded into the
 // disc cache): its entry read again, headers too, and kept in the archive
-// cache (library.tsv) for the next scans.
-TitleEntry learn_entry(const std::string& path);
+// cache (library.tsv) for the next scans.  A title started from the disc
+// image converted from it (`image`, a CCI) is read from that image: the
+// conversion read the archive as a stream, so its default.xbe is not in
+// the disc cache, and reading it there would decode the game again (the
+// whole archive when 7-Zip stored default.xbe last).
+TitleEntry learn_entry(const std::string& path, const std::string& image = {});
 
 // Whether a title's file is on disk (for a path in an archive: the archive
 // file), and whether a library folder is.  Nothing is opened.
