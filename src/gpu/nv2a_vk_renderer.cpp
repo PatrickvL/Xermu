@@ -3438,8 +3438,17 @@ VkDescriptorSet Nv2aVkRenderer::surface_source(void* user, uint32_t lo, uint32_t
 
 uint32_t Nv2aVkRenderer::surface_image(void* user, uint32_t fmt, uint32_t offset, uint32_t pitch, uint32_t rect) {
     auto& r = *static_cast<Nv2aVkRenderer*>(user);
-    const uint32_t w = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH), h = NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
-    if (NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR) != NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_A8R8G8B8 ||
+    // A swizzled texture on a swizzled surface of the same log2 sizes: both
+    // interleave the low bits of x and y, then the longer axis's rest
+    // (nv_swizzle_offset(), surface.comp.glsl pixel_address()), so texel
+    // (u, v) is the target's pixel (u, v).  Not a bordered texture, whose
+    // texels sit elsewhere.
+    const uint32_t cf = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_COLOR);
+    const bool swz = cf == NV097_SET_TEXTURE_FORMAT_COLOR_SZ_A8R8G8B8;
+    const uint32_t lu = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_U), lv = NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_BASE_SIZE_V);
+    const uint32_t w = swz ? 1u << std::min(lu, 12u) : NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_WIDTH);
+    const uint32_t h = swz ? 1u << std::min(lv, 12u) : NV_GET(rect, NV097_SET_TEXTURE_IMAGE_RECT_HEIGHT);
+    if ((cf != NV097_SET_TEXTURE_FORMAT_COLOR_LU_IMAGE_A8R8G8B8 && !(swz && NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_BORDER_SOURCE))) ||
         NV_TEST(fmt, NV097_SET_TEXTURE_FORMAT_CUBEMAP_ENABLE) || NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_DIMENSIONALITY) != 2u ||
         NV_GET(fmt, NV097_SET_TEXTURE_FORMAT_MIPMAP_LEVELS) > 1u || r.render_scale > 1)
         return Nv2aTexCache::NONE;
@@ -3449,7 +3458,9 @@ uint32_t Nv2aVkRenderer::surface_image(void* user, uint32_t fmt, uint32_t offset
     for (uint32_t i = 1; i < r.surf_pool.count; ++i) {
         const auto& x = r.surf_pool.e[i];
         // (Key: colour offset, pitch, format, clip x, y, w, h; the load's extent from 0 to the clip's end.)
-        if (!x.part[0] || x.lo[0] != offset || x.key[1] != pitch || Nv2aSurfacePool::swizzled(x.key[2]) ||
+        if (!x.part[0] || x.lo[0] != offset || Nv2aSurfacePool::swizzled(x.key[2]) != swz ||
+            (swz ? NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_WIDTH) != lu || NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_HEIGHT) != lv
+                 : x.key[1] != pitch) ||
             (!npot && (x.width != w || x.height != h)) || int(i) == r.surf_target ||
             NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_COLOR) != NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 ||
             NV_GET(x.key[2], NV097_SET_SURFACE_FORMAT_ANTI_ALIASING) != 0u || x.key[3] + x.key[5] < w ||

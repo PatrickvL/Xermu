@@ -1519,7 +1519,8 @@ private:
     static VkDescriptorSet surface_source(void* user, uint32_t lo, uint32_t hi, uint32_t* j);
     // Nv2aTexCache::SurfaceSources::image: the entry (as a host slot) whose
     // colour target is exactly the texture: A8R8G8B8 on an A8R8G8B8 surface
-    // of the texture's size, offset and pitch, no anti-aliasing, not the
+    // of the texture's size, offset and pitch (swizzled: on a swizzled
+    // surface of its log2 sizes, unbordered), no anti-aliasing, not the
     // batch's own target.
     static uint32_t surface_image(void* user, uint32_t fmt, uint32_t offset, uint32_t pitch, uint32_t rect);
     // A pool entry's targets (w x h), its set 2, made now; false: none.

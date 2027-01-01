@@ -1527,8 +1527,9 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                             e.by_write = false;
                             ++(host != NONE ? stats.pool_stages : stats.direct_written);
                         } else if (e.needs_decode && e.job_batch != batch_serial) {
-                            // (So too a render target to decode, for a host image stage.)
-                            if (!cp && lin && surf.image && nv2a_tex_host_class(ds, ext, t))
+                            // (So too a render target to decode, for a host image stage:
+                            // linear, or swizzled on a swizzled surface, surf.image.)
+                            if (!cp && surf.image && nv2a_tex_host_class(ds, ext, t))
                                 host = surf.image(surf.user, fmt, k.offset, k.pitch, k.rect);
                             // (Decode jobs: the copies' reserve kept for entries that read them.)
                             const size_t room = MAX_JOBS - (cow.ok.load(std::memory_order_relaxed) ? RESERVE_JOBS : 0);

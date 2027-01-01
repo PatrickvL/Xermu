@@ -350,8 +350,9 @@ struct Nv2aTexCache {
     // target holds reads that target instead (texdecode.comp.glsl; dwords
     // 12-18: entry, RAM base, bytes, pitch, format, x1, y1), through the
     // descriptor set `source` returns (VK_NULL_HANDLE: none).
-    // A linear texture (format word, offset, pitch, image rect) that a
-    // resident target holds exactly, sampled from it: its host slot
+    // A linear texture (format word, offset, pitch, image rect), or a
+    // swizzled one on a swizzled surface, that a resident target holds
+    // exactly, sampled from it: its host slot
     // (POOL_SLOT + entry, host_slot()) from `image`, else NONE.
     struct SurfaceSources {
         VkDescriptorSet (*source)(void* user, uint32_t lo, uint32_t hi, uint32_t* j) = nullptr;
