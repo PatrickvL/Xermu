@@ -120,12 +120,14 @@ struct ProfileStack {
     bool reset(std::string_view setting_ids);
 };
 
-// A cable swap for the running machine when the AV pack in effect goes
-// from `before` to `now`: only for the user's own change of it (an edit,
-// "Use all games"), and only while the machine has the value that was in
-// effect (`machine`).  A recomposition (the network on or off, a relaunch
-// into a title with its own AV pack) never swaps: the console keeps its
-// cable, and the value waits for a start.
+// A cable swap for the running machine when the console's AV pack (the
+// one Restart builds: what is in effect, or while a relaunched title runs
+// the session's) goes from `before` to `now`: only for the user's own
+// change (an edit, "Use all games"), and only while the machine has the
+// old value (`machine`).  A recomposition (the network on or off, a
+// relaunch into a title with its own AV pack) never swaps, nor does an
+// edit of a relaunched title's own AV pack (Restart's stays): the console
+// keeps its cable, and the value waits for a start.
 inline bool av_pack_swap(bool user_change, const std::string& before, const std::string& now,
                          const std::string& machine) {
     return user_change && before != now && before == machine;

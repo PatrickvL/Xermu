@@ -90,8 +90,11 @@ game settings.
 
 The AV pack is the console's cable: it changes while a title runs only
 when you change it yourself (or pick **Use all games** for it) and the
-console has the value that was in effect. Otherwise the new value waits:
-for a restart, or for the game's own start.
+console has the value that was in effect. After a relaunch that is the AV
+pack of the title you started (or of all games), the one **Restart**
+starts with; a value set for the relaunched title waits for its own start,
+as its other console settings do. Otherwise the new value waits for a
+restart.
 
 | Can differ per game | Cannot (and why) |
 |---|---|
@@ -120,8 +123,9 @@ Another (same date) had the homebrew XBE start the dashboard, whose own
 settings held an AV pack and a volume: the volume applied; the AV pack
 stayed the console's, read "applies when this game is started directly"
 with no restart banner, and stayed so with network play turned on and off;
-**Use all games** and then picking the dashboard's AV pack again swapped
-the cable; **Restart** started the homebrew XBE with the all-games AV pack.
+**Restart** started the homebrew XBE with the all-games AV pack. With no
+AV pack of the dashboard's own, one set for it while it ran kept the
+console's cable and read the same.
 
 ## Library
 

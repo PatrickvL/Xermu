@@ -100,6 +100,7 @@ void App::sync_profile(bool force) {
     profile_keys_view = profiles.global;
     settings = frontend::settings_from_keys(profile_keys_eff);
     settings_view = frontend::settings_from_keys(profile_keys_view);
+    const std::string restart_av_before = restart_settings.av_pack;
     if (session_stashed) {   // Restart: the session's title's layers over the global settings of now
         frontend::ProfileStack s = session_profile;
         s.global = profiles.global;
@@ -115,14 +116,18 @@ void App::sync_profile(bool force) {
     // What applies at once follows a layer that came or went.
     if (!profile_ready) return;
     if (frontend::setting_info("display")->differs(before, settings)) apply_display();
-    // The user changed the AV pack in effect: a cable swap for the running
+    // The user changed the console's AV pack: a cable swap for the running
     // machine (the title keeps its mode), and what the machine has now
-    // (frontend::av_pack_swap: never for a recomposition).
-    if (frontend::av_pack_swap(av_user, before.av_pack, settings.av_pack, started_with.av_pack) &&
+    // (frontend::av_pack_swap: never for a recomposition).  The console's
+    // is the one Restart builds: while a relaunched title runs, the
+    // session's (its own waits for its start, as its other console values).
+    const std::string& av_before = session_stashed ? restart_av_before : before.av_pack;
+    const std::string& av_now = session_stashed ? restart_settings.av_pack : settings.av_pack;
+    if (frontend::av_pack_swap(av_user, av_before, av_now, started_with.av_pack) &&
         state == AppState::Running && sys.hw) {
-        const int pack = std::max(frontend::av_pack_index(settings.av_pack), 0);
+        const int pack = std::max(frontend::av_pack_index(av_now), 0);
         const uint8_t smc = frontend::kAvPacks[pack].smc;
-        started_with.av_pack = settings.av_pack;
+        started_with.av_pack = av_now;
         post([smc](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
         ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label +
                   " (the title keeps its video mode until it restarts)");

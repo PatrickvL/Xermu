@@ -1644,6 +1644,23 @@ static void test_profiles(const std::filesystem::path& dir) {
         g2.ram_mb = 64;
         r.global = setting_keys(g2);
         CHECK(pending_restart_settings(machine, settings_from_keys(r.compose(false))).size() == 1);
+        // A relaunched title without an AV pack of its own: the user sets
+        // one for it.  Restart's AV pack (the session's) stays: no swap.
+        ProfileStack c = session;
+        c.title_id = 3;
+        const std::string restart_before = settings_from_keys(r.compose(false)).av_pack;
+        c.user = profile_from_text("[system]\nav_pack = composite\n");
+        CHECK(settings_from_keys(c.compose(false)).av_pack == "composite");
+        ProfileStack r2 = session;
+        r2.global = c.global;
+        const std::string restart_after = settings_from_keys(r2.compose(false)).av_pack;
+        CHECK(restart_before == "hdtv" && restart_after == "hdtv");
+        CHECK(!av_pack_swap(true, restart_before, restart_after, machine.av_pack));
+        // The user's change of the global AV pack (the session's): a swap.
+        Settings g3 = g;
+        g3.av_pack = "svideo";
+        r2.global = setting_keys(g3);
+        CHECK(av_pack_swap(true, restart_before, settings_from_keys(r2.compose(false)).av_pack, machine.av_pack));
     }
 }
 
