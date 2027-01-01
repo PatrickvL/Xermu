@@ -1274,10 +1274,11 @@ public:
             mix(rel.c_str(), rel.size() + 1);
             mix_u64(dir);
             if (dir) return;
+            // The length hashed, not the listed size (HddContentHashes: on
+            // Windows it lags while a handle writes the file).
             const uint64_t size = uint64_t(std::filesystem::file_size(p, ec));
-            mix_u64(size);
             uint8_t h[20];
-            content_hashes_->get(p, size, std::filesystem::last_write_time(p, ec).time_since_epoch().count(), h);
+            mix_u64(content_hashes_->get(p, size, std::filesystem::last_write_time(p, ec).time_since_epoch().count(), h));
             mix(h, sizeof h);
         };
         for (const Device& d : devices_) {

@@ -1088,6 +1088,30 @@ void hdd(const std::vector<uint8_t>& image) {
                   c.fingerprint() == before,
               "a state does not load onto changed hard disk folders, machine unchanged (" + err + ")");
     }
+    {
+        // The listed size and time may lag behind a file a handle writes
+        // (Windows, until the handle closes): the digest counts the bytes
+        // hashed, so the listing catching up at the process's exit changes
+        // nothing.
+        const fs::path d = dir / "lag", p = d / "file.bin";
+        std::error_code ec;
+        fs::create_directories(d, ec);
+        { std::ofstream(p, std::ios::binary) << "0123456789"; }
+        uint8_t h1[20], h2[20];
+        uint64_t l1, l2;
+        {
+            xbe::HddContentHashes c;
+            c.open(d.string(), false);
+            l1 = c.get(p, 3, 1, h1);   // a listing that lags: 3 bytes, an old time
+        }
+        {
+            xbe::HddContentHashes c;
+            c.open(d.string(), false);
+            l2 = c.get(p, 10, 2, h2);  // caught up, in a new session
+        }
+        check(l1 == 10 && l2 == 10 && !std::memcmp(h1, h2, 20),
+              "a file's contents length and hash do not follow a lagging listing");
+    }
     std::error_code ec;
     fs::remove_all(dir, ec);
 }

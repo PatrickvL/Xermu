@@ -37,14 +37,15 @@ TEST_TIMES = (150, 400, 0.6, [])
 TITLE_TIMES = (3000, 5000, 6.0, ['--capture-every-ms', '1000', '--steps', '2000000000'])
 
 
-def capture(exe, xbe, work, name, args, env, times, hdd_from=None):
+def capture(exe, xbe, work, name, args, env, times, hdd_from=None, hdd_in=None):
     out = os.path.join(work, name)
     os.makedirs(out, exist_ok=True)
     # Each run its own hard disk, new (as at boot) or a copy of another run's
     # (a load needs the hard disk as it was at the save: B takes that of A0,
-    # which ends at A's save at M).
-    hdd = os.path.join(work, 'hdd_' + name)
-    shutil.rmtree(hdd, ignore_errors=True)
+    # which ends at A's save at M), or another run's itself (hdd_in).
+    hdd = hdd_in or os.path.join(work, 'hdd_' + name)
+    if not hdd_in:
+        shutil.rmtree(hdd, ignore_errors=True)
     if hdd_from:
         shutil.copytree(hdd_from, hdd, copy_function=shutil.copy)   # new host times: the digest has none
     env = dict(env, XERMU_HDD_DIR=hdd)
@@ -114,6 +115,12 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
     # N is A's).
     d_n = os.path.join(work, 'd_n.xsav')
     capture(exe, xbe, work, 'd', wn + ['--save-state-at', str(N_MS), d_n], env, times)
+    # G: as a user who saved and closed Xermu, then opened it again: a new
+    # process loads A0's state onto A0's hard disk folder itself (its files
+    # as A0's exit left them, its persisted contents hashes), not a copy.
+    g_n = os.path.join(work, 'g_n.xsav')
+    rc, lines, rg, _ = capture(exe, xbe, work, 'g', ['--load-state', a0_m] + wn + ['--save-state-at', str(N_MS), g_n],
+                               env_b, times, hdd_in=os.path.join(work, 'hdd_a0'))
     print('A: ' + ra)
     print('B: ' + rb)
     print('C: ' + rc_)
@@ -126,6 +133,15 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
         if f1.read() != f2.read():
             print('FAIL: B\'s state at N differs from A\'s')
             ok = False
+    if not os.path.isfile(g_n):
+        print('\n'.join(lines[-30:]))
+        print('FAIL: G (a new process, the saving run\'s own hard disk folder) did not load or save')
+        ok = False
+    else:
+        with open(a_n, 'rb') as f1, open(g_n, 'rb') as f2:
+            if f1.read() != f2.read():
+                print('FAIL: G\'s state at N differs from A\'s')
+                ok = False
     same = subprocess.run([tss, '--same-state', a_n, d_n], stdout=subprocess.PIPE, text=True)
     if same.returncode != 0:
         print(same.stdout.strip())
@@ -143,7 +159,8 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
         print(f'FAIL: last pictures differ: {md5}')
         ok = False
     if ok:
-        print(f'capture: save at {M_MS} ms, load in a new process, save at {N_MS} ms: byte-identical; '
+        print(f'capture: save at {M_MS} ms, load in a new process (on a copy of the hard disk, and on the saving run\'s '
+              f'own folder), save at {N_MS} ms: byte-identical; '
               f'ends as a straight run ({field(ra, "steps")} steps, md5 {md5[0]})')
     return 0 if ok else 1
 
@@ -216,6 +233,18 @@ def check_frontend(exe, xbe, work):
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
                        timeout=600)
     out = r.stdout.splitlines()
+    # Xermu closed and opened again: the title boots and runs, then slot 1
+    # loads (a restart into the state) onto the hard disk folder as the
+    # first process left it.
+    if r.returncode == 0:
+        script2 = os.path.join(work, 'ui2.txt')
+        with open(script2, 'w') as f:
+            f.write('\n'.join(['expect state running within 90', 'wait 2', 'key F4',
+                               'expect notice Loaded slot 1 within 90', 'expect state running within 90', 'wait 1',
+                               'quit']) + '\n')
+        r = subprocess.run(cmd[:-2] + [script2, xbe], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors='replace', timeout=600)
+        out += r.stdout.splitlines()
     for l in out:
         if '[ui-script]' in l or 'slot' in l.lower():
             print(l)
@@ -237,7 +266,8 @@ def check_frontend(exe, xbe, work):
     if not folders:
         print(f'frontend: no slot1.xsav in a states/{name} folder')
         return 1
-    print('frontend: saved to slot 1, loaded it (a restart into the state), an empty slot named')
+    print('frontend: saved to slot 1, loaded it (a restart into the state), an empty slot named; '
+          'loaded slot 1 in a new process')
     return 0
 
 

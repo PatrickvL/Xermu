@@ -3,9 +3,13 @@
 // hdd_content_hashes.hpp — the HLE hard disk's per-file contents hashes
 // (SHA-1), for the save-state digest (HleFs::hdd_digest).
 //
-// A hash is kept with the file's size and host time, and trusted while both
-// match; the files the guest writes are marked dirty (their host time is the
-// guest's, which a guest can set back).  The hashes persist beside the
+// A hash is kept with the file's length and host time, and trusted while
+// both match the file's metadata; the files the guest writes are marked dirty
+// (their host time is the guest's, which a guest can set back).  The length
+// kept and returned is the count of bytes hashed, never the metadata's: on
+// Windows a file's size and time as listed (the directory entry) may lag
+// behind its contents while a handle writes it, and catch up only when the
+// handle closes, at the process's exit.  The hashes persist beside the
 // folder, in <hdd_dir>.content-hashes (outside what the guest sees; by path
 // below hdd_dir), so a file is read once
 // per version, not once per session.  open() starts a thread that hashes
@@ -56,8 +60,13 @@ public:
         map_.clear();
     }
 
-    // The contents hash of file `p` (below the directory) of this size and time.
-    void get(const std::filesystem::path& p, uint64_t size, Time time, uint8_t out[20]) { lookup(p, size, time, out, nullptr); }
+    // The contents hash of file `p` (below the directory) whose metadata
+    // gives this size and time; returns the contents' length.
+    uint64_t get(const std::filesystem::path& p, uint64_t size, Time time, uint8_t out[20]) {
+        uint64_t length = 0;
+        lookup(p, size, time, out, nullptr, &length);
+        return length;
+    }
     // The guest wrote file `p`: hash it again.
     void dirty(const std::string& p) {
         std::lock_guard<std::mutex> lock(m_);
@@ -97,7 +106,7 @@ public:
 
 private:
     struct Entry {
-        uint64_t size = 0;
+        uint64_t size = 0;   // the bytes hashed
         Time time = 0;
         bool dirty = false;
         uint32_t writes = 0;   // dirty() calls: a hash taken across one is not kept
@@ -105,7 +114,8 @@ private:
     };
 
     // get(); `stop`: gives up (nothing kept) when it turns true.
-    bool lookup(const std::filesystem::path& p, uint64_t size, Time time, uint8_t out[20], const std::atomic<bool>* stop) {
+    bool lookup(const std::filesystem::path& p, uint64_t size, Time time, uint8_t out[20], const std::atomic<bool>* stop,
+                uint64_t* length = nullptr) {
         const std::string key = rel(p);
         uint32_t writes = 0;
         {
@@ -115,16 +125,19 @@ private:
                 const Entry& e = it->second;
                 if (!e.dirty && e.size == size && e.time == time) {
                     std::copy(std::begin(e.sha1), std::end(e.sha1), out);
+                    if (length) *length = e.size;
                     return true;
                 }
                 writes = e.writes;
             }
         }
-        if (!hash_file(p, out, stop)) return false;
+        uint64_t hashed = 0;
+        if (!hash_file(p, out, stop, hashed)) return false;
+        if (length) *length = hashed;
         std::lock_guard<std::mutex> lock(m_);
         Entry& e = map_[key];
         if (e.writes != writes) return true;   // written meanwhile (the warm-up thread)
-        e.size = size;
+        e.size = hashed;
         e.time = time;
         e.dirty = false;
         std::copy(out, out + 20, e.sha1);
@@ -135,7 +148,7 @@ private:
     std::string rel(const std::filesystem::path& p) const {
         return std::filesystem::path(p).lexically_relative(dir_).generic_string();
     }
-    static bool hash_file(const std::filesystem::path& p, uint8_t out[20], const std::atomic<bool>* stop) {
+    static bool hash_file(const std::filesystem::path& p, uint8_t out[20], const std::atomic<bool>* stop, uint64_t& length) {
         sha1_detail::SHA1_CTX c;
         sha1_detail::sha1_init(&c);
         bool done = true;
@@ -144,6 +157,7 @@ private:
             for (size_t n; (n = fread(buf.data(), 1, buf.size(), f)) > 0;) {
                 if (stop && *stop) { done = false; break; }
                 sha1_detail::sha1_update(&c, buf.data(), n);
+                length += n;
             }
             fclose(f);
         }
