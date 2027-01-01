@@ -168,6 +168,10 @@ inline constexpr uint32_t HLES = id('H', 'L', 'E', 'S');
 inline constexpr uint32_t HLEK = id('H', 'L', 'E', 'K');
 inline constexpr uint32_t HLEF = id('H', 'L', 'E', 'F');
 inline constexpr uint32_t HDD  = id('H', 'D', 'D', ' ');
+// The MCPX audio: the APU (VP, GP and EP DSPs, the frame in flight) and
+// the ACI (AC'97 controller and codec).
+inline constexpr uint32_t APU  = id('A', 'P', 'U', ' ');
+inline constexpr uint32_t ACI  = id('A', 'C', 'I', ' ');
 }  // namespace save_section
 
 }  // namespace systems::xbox

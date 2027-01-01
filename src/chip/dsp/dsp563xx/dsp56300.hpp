@@ -2153,6 +2153,16 @@ inline void invalidate_decoded(Core& c) {
     if (c.jit.p) { jit_note_pwrite(c, 0); jit_note_pwrite(c, Core::kMaxP - 1); }
 }
 
+// Save states (doc/design/save-states.md): the core's architectural state
+// between two instructions.  Not saved: the sizes and the X alias and Y ROM
+// (the owner sets them up), the decode cache and JIT code (invalidate_decoded()
+// after a load), the peripheral links, the name and the warning budget.
+template<class Ar> void state(Ar& ar, Core& c) {
+    ar(c.xmem, c.ymem, c.pmem, c.pc, c.npc, c.branched, c.xy, c.acc, c.r, c.n, c.m, c.sr, c.omr, c.sp, c.la, c.lc,
+       c.vba, c.sc, c.sz, c.ep, c.ssh, c.ssl, c.rep_count, c.rep_saved_lc, c.exc_pending, c.fault_left, c.fast_irq,
+       c.fast_irq_end, c.fast_irq_ret, c.cycles, c.instructions, c.idle, c.halted, c.yrom_missed);
+}
+
 // Take the highest-priority pending exception.  A JSR at the vector makes it
 // a long interrupt (return address and SR stacked, handler entered); any
 // other instruction a fast interrupt (the two words at the vector run, then

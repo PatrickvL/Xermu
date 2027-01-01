@@ -255,18 +255,17 @@ template<class Ar> void state_events(Ar& ar, Machine& m) {
     }
 }
 
-// What the devices step 1 does not serialise change while idle, on their
-// own: the NV2A's vblank phase and count, PTIMER's monotonic step, its
-// alarm check and the interrupt bits it sets (PTIMER_INTR bit 0 also while
-// masked, once TIME_0 passes ALARM_0, and PMC_INTR_0's summary of it); the
-// APU's and ACI's frame pacing; the NIC's wire clock and polling timer.
-// Left out of the idle check (device_fingerprints) and saved here.  A
-// device's own section replaces its part of this one.
+// What the devices without a section change while idle, on their own: the
+// NV2A's vblank phase and count, PTIMER's monotonic step, its alarm check
+// and the interrupt bits it sets (PTIMER_INTR bit 0 also while masked, once
+// TIME_0 passes ALARM_0, and PMC_INTR_0's summary of it); the NIC's wire
+// clock and polling timer.  Left out of the idle check (device_fingerprints)
+// and saved here.  A device's own section replaces its part of this one
+// (version 2: the APU's and ACI's frame pacing went to their sections).
 template<class Ar> void state_idle(Ar& ar, Machine& m) {
     Nv2aState& n = m.hw.nv2a;
     ar(n.vblank_counter, n.vblank_count, n.vblank_len, n.vblank_rem, n.ptimer_last, n.alarm_prev,
        n.alarm_prev_valid, n.ptimer_regs[ptimer::INTR / 4], n.pmc_regs[pmc::INTR_0 / 4]);
-    ar(m.hw.apu.frame_accum, m.hw.ac97.sample_accum);
     ar(m.hw.nvnet.wire_now, m.hw.nvnet.timer_phase, m.hw.nvnet.autoneg_left);
 }
 
@@ -340,7 +339,7 @@ const Section SECTIONS[] = {
     section(save_section::CLCK, 1, "device clock",
             [](auto& ar, Machine& m) { ar(m.hw.device_time, m.hw.tsc_last, m.hw.tick_accum); }),
     section(save_section::EVNT, 1, "device events", [](auto& ar, Machine& m) { state_events(ar, m); }),
-    section(save_section::IDLE, 1, "idle devices' counters", [](auto& ar, Machine& m) { state_idle(ar, m); }),
+    section(save_section::IDLE, 2, "idle devices' counters", [](auto& ar, Machine& m) { state_idle(ar, m); }),
     section(save_section::HLES, 1, "HLE scheduler and threads", [](auto& ar, Machine& m) {
         if_hle(ar, m, [&](XboxSystem& s) {
             ar(s, m.exec.hle_halted_, m.exec.hle_idt_base, m.exec.hle_idt_gate, m.hw.ke_tick_addr,
@@ -354,6 +353,12 @@ const Section SECTIONS[] = {
             [](Machine& m) { if (m.hle) m.hle->hle_heap.fs.reopen_files(); }),
     section(save_section::HDD, 1, "hard disk (HLE)",
             [](auto& ar, Machine& m) { if_hle(ar, m, [&](XboxSystem& s) { state_hdd(ar, s.hle_heap.fs); }); }),
+    section(save_section::APU,  1, "APU (VP, GP, EP)", [](auto& ar, Machine& m) { ar(m.hw.apu); },
+            [](Machine& m) {   // the DSPs' decode caches and JIT code follow the loaded P memory
+                chip::dsp563xx::invalidate_decoded(m.hw.apu.gp.core);
+                chip::dsp563xx::invalidate_decoded(m.hw.apu.ep.core);
+            }),
+    section(save_section::ACI,  1, "ACI (AC'97)", [](auto& ar, Machine& m) { ar(m.hw.ac97); }),
 };
 
 // ---------------------------------------------------------------------------
@@ -371,12 +376,6 @@ void idle_fields(Hasher& h, const device::usb::Hub& d) {
     idle_fields(h, static_cast<const device::usb::UsbDevice&>(d));
     for (const auto& p : d.ports) h(ptr(p.dev), p.status, p.change);
     h(d.nports);
-}
-void idle_fields(Hasher& h, const chip::McpxDsp& d) {
-    const auto& c = d.core;
-    h(c.xmem, c.ymem, c.pmem, c.pc, c.r, c.n, c.m, c.sr, c.omr, c.sp, c.cycles, c.instructions, c.idle, c.halted);
-    h(d.interrupts, d.periph, d.dma_config, d.dma_control, d.dma_start, d.dma_next, d.dma_eol, d.dma_eol_due,
-      d.dma_done, d.frames, d.xfer);
 }
 void idle_fields(Hasher& h, const AtaDevice& d) {
     h(d.regs, d.features, d.present, d.is_atapi, d.identify, ptr(d.disk), d.image_size, d.capacity, d.irq_pending,
@@ -416,21 +415,6 @@ std::vector<Fingerprint> device_fingerprints(const Executor& exec, const XboxHar
         h(n.fifo_run.get, n.fifo_run.method, n.fifo_run.subchan, n.fifo_run.left, n.fifo_run.increasing);
         h(n.lag_busy, n.lag_get, n.lag_next_due, n.notifier_ctx, n.subchan_class, n.semaphore_ctx, n.report_ctx,
           n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped);
-    });
-    add("APU (VP, GP, EP)", [&](Hasher& h) {
-        const chip::McpxApu& a = hw.apu;
-        h(a.regs, a.voices, a.frames_owed, uint64_t(a.idle_queue.size()), a.voice_locked, a.ssl_base_page,
-          a.inbuf_sge, a.global_2a0, a.outbuf_ba, a.outbuf_len, a.outbuf_sge, a.outbuf_sge_page, a.hrtf_entry,
-          a.hrtf_seq, a.gp_ctl, a.ep_ctl, a.ep_frame_div, a.image_lo, a.image_hi, a.frame_in_flight, a.frame_seq);
-        idle_fields(h, a.gp);
-        idle_fields(h, a.ep);
-    });
-    add("AC97 (ACI)", [&](Hasher& h) {
-        const Ac97State& a = hw.ac97;
-        h(a.regs, a.codec.regs, a.irq_level);
-        for (const auto& c : a.ch)
-            h(c.bd_valid, c.bd_addr, c.bd_ctl, c.samples, c.buffers, c.fifo, c.fifo_rd, c.fifo_n);
-        h(a.spdif_bursts, a.spdif_frames);
     });
     add("IDE (ATA, DVD)", [&](Hasher& h) {
         for (const AtaChannel* ch : {&hw.ide.primary, &hw.ide.secondary}) {

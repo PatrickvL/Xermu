@@ -384,6 +384,79 @@ void drain_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) 
 }
 
 // ---------------------------------------------------------------------------
+// The APU section: the sample counter on and the GP DSP running a loop
+// (four NOPs and JMP $0, bootstrapped from a scratch page near the top of
+// RAM) that takes its whole budget every frame, so frames start at device
+// ticks and one is in flight at almost any time (its commit, APUF, queued a
+// frame later).  A saves at M with a
+// frame in flight and at N; B loads M and saves at N; C runs to N from
+// boot.  The three states at N are byte-identical and A and B end alike.
+void apu_setup(Machine& m) {
+    const uint32_t table = m.exec->ram_size - 0x10000, code = table + 0x1000;
+    const uint32_t sge[4] = {code, 0, code + 0x1000, 0};   // (entries of 8 bytes: page, control)
+    const uint32_t prog[5] = {0, 0, 0, 0, 0x0C0000};   // NOP x4, JMP $0
+    std::memcpy(m.hw->ram + table, sge, sizeof sge);
+    std::memcpy(m.hw->ram + code, prog, sizeof prog);
+    chip::apu_write(chip::papu::GPSADDR, table, 4, &m.hw->apu);
+    chip::apu_write(chip::papu::GPSMAXSGE, 1, 4, &m.hw->apu);
+    chip::apu_write(chip::papu::SECTL, chip::papu::SECTL_XCNTMODE, 4, &m.hw->apu);
+    chip::apu_write(chip::papu::GP_BASE + chip::papu::GPRST, chip::papu::GPRST_GPRST | chip::papu::GPRST_GPDSPRST, 4,
+                    &m.hw->apu);
+}
+
+void apu_test(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) {
+    std::printf("APU: a frame in flight at the save, resume, save again\n");
+    uint64_t end_pos = 0;
+    {
+        Machine r(MemoryMode::fastmem, prog, opts);
+        apu_setup(r);
+        r.run_to_end();
+        end_pos = r.pos();
+    }
+    const uint64_t M = end_pos / 3, N = end_pos * 2 / 3;
+    struct Apu { uint64_t frames, gp_cycles, gp_pc; Machine::Results r; };
+    auto apu_of = [](const Machine& m) {
+        return Apu{m.hw->apu.frame_seq, m.hw->apu.gp.core.cycles, m.hw->apu.gp.core.pc, m.results()};
+    };
+    std::vector<uint8_t> s_m, s_a, s_b, s_c;
+    std::string err;
+    Apu a_end{}, b_end{};
+    {
+        Machine a(MemoryMode::fastmem, prog, opts);
+        apu_setup(a);
+        a.run_to(M);
+        check(a.hw->apu.frame_in_flight && a.hw->apu.frame_seq > 1 && a.hw->apu.gp.core.cycles > 0,
+              "A: at M the GP ran " + std::to_string(a.hw->apu.frame_seq) + " frames and one is in flight");
+        CHECK(a.save(s_m, err), "A: saves at M " + err);
+        a.run_to(N);
+        CHECK(a.save(s_a, err), "A: saves at N " + err);
+        a.run_to_end();
+        a_end = apu_of(a);
+    }
+    {
+        Machine b(MemoryMode::fastmem, prog, opts);
+        CHECK(b.load(s_m, err), "B: loads the state saved at M " + err);
+        check(b.hw->apu.frame_in_flight, "B: the frame in flight at M is in flight after the load");
+        b.run_to(N);
+        CHECK(b.save(s_b, err), "B: saves at N " + err);
+        b.run_to_end();
+        b_end = apu_of(b);
+    }
+    {
+        Machine c(MemoryMode::fastmem, prog, opts);
+        apu_setup(c);
+        c.run_to(N);
+        CHECK(c.save(s_c, err), "C: saves at N straight from boot " + err);
+    }
+    check(!s_a.empty() && s_a == s_b, "B's state at N is byte-identical to A's (" + std::to_string(s_a.size()) + " bytes)");
+    check(!s_a.empty() && s_a == s_c, "C's state at N is byte-identical to A's");
+    check(a_end.frames == b_end.frames && a_end.gp_cycles == b_end.gp_cycles && a_end.gp_pc == b_end.gp_pc &&
+              same(a_end.r, b_end.r),
+          "B ends as A: " + std::to_string(a_end.frames) + " frames, GP at " + std::to_string(a_end.gp_cycles) +
+              " cycles, " + describe(a_end.r));
+}
+
+// ---------------------------------------------------------------------------
 // The file's parts, for building corrupt files with a valid checksum.
 void rehash(std::vector<uint8_t>& f, size_t hashed_len) {
     sha1_detail::SHA1_CTX c;
@@ -914,6 +987,7 @@ int main(int argc, char** argv) {
     refusal_tests(prog, opts, s_m);
     blocker_tests(prog, opts, s_m);
     key_tests(prog, opts);
+    apu_test(prog, opts);
     drain_tests(prog, opts);
     // The HLE kernel's clock starts at the host's time unless told (the key's boot_time).
 #ifdef _WIN32

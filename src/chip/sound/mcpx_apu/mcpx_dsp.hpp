@@ -142,6 +142,14 @@ inline void mcpx_dsp_init(McpxDsp& d, const char* name, uint32_t xsize, uint32_t
     dsp563xx::reset(d.core);
 }
 
+// Save states: the core and its MCPX peripherals.  Not saved: the host
+// links and the staging buffer (xfer: filled and used within one DMA or
+// bootstrap), run_end (0 between frames).
+template<class Ar> void state(Ar& ar, McpxDsp& d) {
+    ar(d.core, d.interrupts, d.periph, d.dma_config, d.dma_control, d.dma_start, d.dma_next, d.dma_eol,
+       d.dma_eol_due, d.dma_done, d.idle_credit, d.frames, d.frame_cycles);
+}
+
 inline void mcpx_dsp_reset(McpxDsp& d) {
     dsp563xx::reset(d.core);
     d.interrupts = 0;

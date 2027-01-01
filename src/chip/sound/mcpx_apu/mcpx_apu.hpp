@@ -391,6 +391,25 @@ struct ApuFrameJob {
     SurroundFrame surround;     // the GP's six output rings this frame (surround_frame.hpp)
 };
 
+// Save states (doc/design/save-states.md): a frame job, whole (its inputs,
+// the voice positions and the results), for a frame in flight when the
+// state is saved; its commit event (APUF) is in the event queue.
+template<class Ar> void state(Ar& ar, ApuGpDma& d) { ar(d.gpsaddr, d.gpsmaxsge, d.gpfaddr, d.gpfmaxsge, d.fifo); }
+template<class Ar> void state(Ar& ar, ApuEpDma& d) { ar(d.epsaddr, d.epsmaxsge, d.epfaddr, d.epfmaxsge, d.fifo); }
+template<class Ar> void state(Ar& ar, ApuVoicePos& p) { ar(p.ssl_base, p.ssl_count, p.ssl_index, p.ssl_seg, p.frac, p.gen); }
+template<class Ar> void state(Ar& ar, ApuVoicePlay& p) {
+    ar(p.v, p.gen, p.cbo, p.frac, p.ssl_index, p.ssl_seg, p.notify, p.off, p.env_state_in, p.ecnt_in, p.env_state,
+       p.ecnt, p.ealvl, p.eflvl);
+}
+template<class Ar> void state(Ar& ar, ApuDmaLog::Entry& e) { ar(e.kind, e.fifo, e.pa, e.off, e.len); }
+template<class Ar> void state(Ar& ar, ApuDmaLog& l) { ar(l.entries, l.data); }
+template<class Ar> void state(Ar& ar, ApuVpConfig& c) { ar(c.submix_headroom, c.hrtf_headroom, c.hrtf_submix); }
+template<class Ar> void state(Ar& ar, ApuFrameJob& j) {
+    ar(j.due, j.scan, j.gp, j.ep, j.vpvaddr, j.top, j.voice, j.fifo_cur_in, j.dma, j.ep_fifo_cur_in, j.ep_dma,
+       j.vpssladdr, j.vpsgeaddr, j.vp, j.hrtf_seq, j.hrtf_tar, j.dma_log, j.pos_in, j.played, j.play, j.list_seen,
+       j.cvl, j.nvl, j.idle_count, j.idle, j.surround);
+}
+
 struct McpxApu {
     // Flat register file covering MMIO offsets 0x0000..0x4FFF.
     // Indexed by offset / 4.  Most registers are plain read/write;
@@ -584,6 +603,26 @@ struct McpxApu {
     }
     bool irq_pending() const { return (reg(papu::ISTS) & papu::ISTS_GINTSTS) != 0; }
 };
+
+// Save states (doc/design/save-states.md): the APU's guest-visible state:
+// the register file and voice memory, the front end's and the setup
+// engine's state, the voice processor's history, both DSPs with their
+// control windows, frame pacing and the frame in flight (its job, whole).
+// Not saved: host links and hooks, the thread, the EP's data ROM (loaded by
+// the host: apu_ep_yrom_load), settings (tick_hz, commit_lag_ticks,
+// gp_cycles_per_frame), the XBE image range, the per-voice source scratch
+// (vp_src: filled per voice) and logs and statistics.  After a load the
+// DSPs' decode caches and JIT code are dropped (apu_after_load).
+template<class Ar> void state(Ar& ar, McpxApu& a) {
+    ar(a.regs, a.voices, a.frame_accum, a.frames_owed, a.idle_queue, a.voice_pos, a.vp_config, a.vp_hist,
+       a.vp_hrtf, a.vp_mix, a.ssl_base_page, a.inbuf_sge, a.voice_locked, a.global_2a0, a.outbuf_ba,
+       a.outbuf_len, a.outbuf_sge, a.outbuf_sge_page, a.hrtf_entries, a.hrtf_entry, a.hrtf_tar, a.hrtf_seq);
+    ar(a.gp, a.gp_ctl, a.ep_ctl, a.ep, a.ep_frame_div, a.ep_stuck_runs, a.ep_parked, a.frame_seq);
+    bool in_flight = a.frame_in_flight;
+    ar.local(in_flight);
+    if (ar.stores()) a.frame_in_flight = in_flight;
+    if (in_flight) ar(a.job);
+}
 
 // ========================== NV_PAVS Voice Offsets ==========================
 // Voice memory base is at BAR offset 0x20000.

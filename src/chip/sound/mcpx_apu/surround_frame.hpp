@@ -36,4 +36,7 @@ struct SurroundFrame {
     }
 };
 
+// Save states: a frame job's GP rings (ApuFrameJob).
+template<class Ar> void state(Ar& ar, SurroundFrame& f) { ar(f.bins, f.s); }
+
 } // namespace chip::sound

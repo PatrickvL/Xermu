@@ -627,5 +627,17 @@ struct VoiceHist {
     Biquad   peq[2];
 };
 
+// Save states (doc/design/save-states.md): the voice processor's history
+// and filters (McpxApu's APU section).
+template<class Ar> void state(Ar& ar, Lfo& l) { ar(l.frames, l.phase); }
+template<class Ar> void state(Ar& ar, Biquad& b) { ar(b.b0, b.b1, b.b2, b.a1, b.a2, b.z1, b.z2); }
+template<class Ar> void state(Ar& ar, Svf& f) { ar(f.b, f.l); }
+template<class Ar> void state(Ar& ar, HrtfEntry& e) { ar(e.hrir, e.itd); }
+template<class Ar> void state(Ar& ar, HrtfTarget& t) { ar(t.coeff, t.itd, t.seq); }
+template<class Ar> void state(Ar& ar, Hrtf& h) { ar(h.buf, h.pos, h.cur, h.tar, h.itd_cur, h.itd_tar, h.moving, h.seq); }
+template<class Ar> void state(Ar& ar, VoiceHist& v) {
+    ar(v.gen, v.valid, v.gain, v.svf, v.src_hist, v.lfo_multi, v.lfo_pitch, v.peq);
+}
+
 } // namespace apu_vp
 } // namespace chip::sound

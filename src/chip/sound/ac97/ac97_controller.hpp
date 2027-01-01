@@ -539,5 +539,17 @@ struct Ac97Controller {
     }
 };
 
+// Save states (doc/design/save-states.md): the ACI's registers, the codec's,
+// the channels' descriptors and FIFOs, the interrupt level, sample pacing and
+// the S/PDIF burst counts.  Not saved: host links (sink, tap, RAM), the host
+// output block being filled (out, out6 and their flags: host audio only) and
+// logs.
+template<class Ar> void state(Ar& ar, Ac97Channel& c) {
+    ar(c.bd_valid, c.bd_addr, c.bd_ctl, c.samples, c.buffers, c.fifo, c.fifo_rd, c.fifo_n);
+}
+template<class Ar, class Clock, class Host> void state(Ar& ar, Ac97Controller<Clock, Host>& a) {
+    ar(a.regs, a.codec.regs, a.irq_level, a.ch, a.sample_accum, a.spdif_bursts, a.spdif_frames, a.spdif_last_burst);
+}
+
 } // namespace sound
 } // namespace chip
