@@ -1183,7 +1183,7 @@ endif()
 
 add_executable(test_hle_xiso src/tests/test_hle_xiso.cpp)
 target_include_directories(test_hle_xiso PRIVATE src src/cpu)
-target_link_libraries(test_hle_xiso PRIVATE xermu_cpu)
+target_link_libraries(test_hle_xiso PRIVATE xermu_cpu xermu_libarchive)
 xermu_warnings(test_hle_xiso)
 if(NOT MSVC)
     find_package(Threads REQUIRED)

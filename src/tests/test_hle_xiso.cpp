@@ -14,6 +14,9 @@
 #include "systems/microsoft/xbox/hle/relaunch.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 
+#include <archive.h>
+#include <archive_entry.h>
+
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -57,6 +60,39 @@ std::vector<uint8_t> tiny_xbe() {
     const uint8_t code[] = {0xF3, 0x90, 0xEB, 0xFC};                        // spin: pause; jmp spin
     memcpy(&f[0x900], code, sizeof(code));
     return f;
+}
+
+// A relaunch request (XLaunchNewImage) from title `tid` into `path`.
+xbe::RelaunchRequest relaunch_request(const char* path, uint32_t tid) {
+    xbe::RelaunchRequest rq;
+    rq.pending = true;
+    rq.routine = 2;
+    std::memcpy(rq.page.data() + xbe::LDP_OFF_TITLE_ID, &tid, 4);
+    rq.set_launch_path(path);
+    return rq;
+}
+std::string launch_path(const systems::xbox::RelaunchPlan& plan) {
+    return plan.cfg.launch_data_page.size() > xbe::LDP_OFF_LAUNCH_PATH
+               ? std::string(reinterpret_cast<const char*>(plan.cfg.launch_data_page.data() + xbe::LDP_OFF_LAUNCH_PATH))
+               : std::string();
+}
+
+// A zip holding `name` with `bytes`.
+bool write_zip(const std::string& out, const std::string& name, const std::vector<uint8_t>& bytes) {
+    struct archive* a = archive_write_new();
+    archive_write_set_format_zip(a);
+    if (archive_write_open_filename(a, out.c_str()) != ARCHIVE_OK) { archive_write_free(a); return false; }
+    struct archive_entry* e = archive_entry_new();
+    archive_entry_set_pathname(e, name.c_str());
+    archive_entry_set_filetype(e, AE_IFREG);
+    archive_entry_set_perm(e, 0644);
+    archive_entry_set_size(e, la_int64_t(bytes.size()));
+    bool ok = archive_write_header(a, e) == ARCHIVE_OK &&
+              archive_write_data(a, bytes.data(), bytes.size()) == la_ssize_t(bytes.size());
+    archive_entry_free(e);
+    ok = archive_write_close(a) == ARCHIVE_OK && ok;
+    archive_write_free(a);
+    return ok;
 }
 
 // One directory entry at `off` of a table.
@@ -255,6 +291,20 @@ int main() {
             systems::xbox::XboxSystem sys3;
             check(systems::xbox::boot_hle(sys3, plan.cfg) && sys3.entry_eip == BASE + 0x900 && sys3.hle_heap.fs.dvd_image() != nullptr,
                   "the plan boots the disc's default.xbe, the disc in the drive");
+            // A disc in an archive named by an XBE of another name: its
+            // title ID and its name from that XBE.
+            const std::string zip = (dir / "game.zip").string();
+            const bool zipped = write_zip(zip, "Game/x.xbe", tiny_xbe());
+            systems::xbox::BootConfig zcfg = cfg;
+            zcfg.xiso_path = zip + "!/Game/x.xbe";
+            const systems::xbox::RelaunchPlan zplan = systems::xbox::plan_relaunch(
+                relaunch_request("\\Device\\Harddisk0\\Partition1\\games\\same.xbe", 0x58540001u), hfs, zcfg);
+            check(zipped && zplan.ok && zplan.blocked && zplan.cfg.xbe_path.empty() &&
+                      zplan.cfg.xiso_path == zcfg.xiso_path && launch_path(zplan) == "\\Device\\CdRom0;x.xbe",
+                  "a disc in an archive named by x.xbe: blocked by x.xbe's title ID, x.xbe booted");
+            systems::xbox::XboxSystem sys4;
+            check(zplan.ok && systems::xbox::boot_hle(sys4, zplan.cfg) && sys4.entry_eip == BASE + 0x900,
+                  "the plan boots x.xbe from the archive");
         }
         // A disc it cannot read: the dashboard runs, the drive empty.
         const std::string bad = (dir / "bad.iso").string();
@@ -269,6 +319,17 @@ int main() {
             auto r = sys2.hle_heap.fs.create("\\??\\C:\\xboxdash.xbe", 0, 0x80000000u, 1, 0, h);
             check(r.status == 0 && h, "C: is still the dashboard's folder");
             if (h) sys2.hle_heap.fs.close(h);
+            // A blocked relaunch (a title update) with that disc: the
+            // dashboard again, the drive empty, not a disc that fails.
+            const systems::xbox::RelaunchPlan bplan = systems::xbox::plan_relaunch(
+                relaunch_request("\\Device\\Harddisk0\\Partition1\\TDATA\\58540001\\$u\\default.xbe", 0x58540001u),
+                sys2.hle_heap.fs, cfg);
+            check(bplan.ok && bplan.blocked && bplan.cfg.xbe_path == cfg.xbe_path &&
+                      launch_path(bplan) == "\\Device\\CdRom0;xboxdash.xbe",
+                  "a blocked relaunch with a disc it cannot read: the dashboard again");
+            systems::xbox::XboxSystem sys5;
+            check(bplan.ok && systems::xbox::boot_hle(sys5, bplan.cfg) && !sys5.hle_heap.fs.dvd_medium(),
+                  "which boots, the drive empty");
         }
     }
     fs::remove_all(dir);
