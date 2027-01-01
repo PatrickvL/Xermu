@@ -46,8 +46,12 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         xiso = std::make_shared<xbe::XisoImage>();
         std::string err;
         if (!xiso->open(disc_path, err)) {
-            say(("[boot] cannot use the XISO " + cfg.xiso_path + ": " + err).c_str());
-            return false;
+            say(("[boot] cannot use the XISO " + cfg.xiso_path + ": " + err +
+                 (dashboard_hosts_disc ? "; the dashboard starts with the drive empty" : "")).c_str());
+            // (The dashboard runs all the same, as a console's does with a
+            // disc it cannot read.)
+            if (!dashboard_hosts_disc) return false;
+            xiso.reset();
         }
         if (xbe_path.empty()) xbe_path = std::string(xbe::HleFs::XISO_ROOT) + "/default.xbe";
     }
@@ -266,6 +270,8 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // empty.  A host dashboard given a disc has it in the drive.)
     if (xiso && (dashboard_hosts_disc || !(dashboard && !xbe::HleFs::in_image(sys.hle_heap.xbe_path))))
         sys.hle_heap.fs.set_dvd_image(xiso);
+    else if (dashboard_hosts_disc)
+        sys.hle_heap.fs.set_dvd_none();   // (a disc it cannot read)
     // The SMC's tray is the title media's drive: the HLE kernel reads its
     // disc from HleFs, not through the IDE drive (the frontend swaps discs
     // there while the tray is open).

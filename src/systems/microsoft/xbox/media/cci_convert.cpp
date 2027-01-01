@@ -254,6 +254,9 @@ class VolumeWalk {
 public:
     static constexpr uint64_t SECTOR = 2048;
 
+    // A volume of `sectors` sectors: an extent past them is damage.
+    explicit VolumeWalk(uint64_t sectors) : sectors_(sectors) {}
+
     // False once an extent lies behind the sectors passed (taken as filler
     // already) or a table is damaged: the walk cannot tell the volume's
     // sectors then.
@@ -301,12 +304,25 @@ private:
         return it != used_.begin() && s < std::prev(it)->second;
     }
     // The extent of `bytes` from sector `at`: a file's data, or a table.
+    // Extents that overlap or touch are kept merged, so is_used needs only
+    // the one starting at or before a sector.  One past the volume (a
+    // damaged size: a table would be buffered up to the end) stops the
+    // walk.
     void add(uint64_t at, uint64_t bytes, bool table) {
         if (bytes == 0) return;
-        if (at < passed_) { ok_ = false; return; }
         const uint64_t n = (bytes + SECTOR - 1) / SECTOR;
-        auto [it, fresh] = used_.emplace(at, at + n);
-        if (!fresh) it->second = (std::max)(it->second, at + n);
+        if (at < passed_ || at > sectors_ || n > sectors_ - at) { ok_ = false; return; }
+        uint64_t lo = at, hi = at + n;
+        auto it = used_.upper_bound(lo);
+        if (it != used_.begin() && std::prev(it)->second >= lo) {
+            --it;
+            lo = it->first;
+        }
+        while (it != used_.end() && it->first <= hi) {
+            hi = (std::max)(hi, it->second);
+            it = used_.erase(it);
+        }
+        used_.emplace(lo, hi);
         end_ = (std::max)(end_, at + n);
         if (table && !tables_.count(at)) tables_[at].size = bytes;
     }
@@ -330,7 +346,7 @@ private:
 
     std::map<uint64_t, uint64_t> used_;    // start -> end, in sectors
     std::map<uint64_t, Table> tables_;     // tables not read whole yet, by start
-    uint64_t passed_ = 0, end_ = 0;
+    uint64_t sectors_, passed_ = 0, end_ = 0;
     bool vd_seen_ = false, ok_ = true;
 };
 
@@ -347,11 +363,11 @@ bool write_xdvdfs_volume(const File& image, uint64_t base, uint64_t size, const 
         // (The writer takes no progress: it would count the bytes stored,
         // not those read.  The cancel is checked here.)
         if (!w.open(path, err, threads, nullptr, fmt, size)) return false;
-        VolumeWalk walk;
+        const uint64_t sectors = size / S;
+        VolumeWalk walk(sectors);
         std::vector<uint8_t> buf(4u << 20);
         uint64_t zeros = 0;   // filler not written yet: none written after the last sector used
         uint64_t s = 0;
-        const uint64_t sectors = size / S;
         while (s < sectors && !walk.done(s)) {
             if (cancelled()) { err = "cancelled"; return false; }
             const uint64_t n = (std::min<uint64_t>)(buf.size() / S, sectors - s);

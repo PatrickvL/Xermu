@@ -65,7 +65,8 @@ public:
     bool write(const void* data, size_t len);
     bool write_zeros(uint64_t len);
     // Pads the last block with zeros, writes the index and the header and
-    // renames the file to its name (the parts to theirs, when it was split).
+    // renames the file to its name (the parts to theirs, when it was split),
+    // removing an earlier image there in the other form or with more parts.
     // False with `err` on an error.
     bool finish(std::string& err);
     // After finish: the parts written (1: one file, under its name).

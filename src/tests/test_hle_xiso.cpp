@@ -229,6 +229,20 @@ int main() {
             check(r.status == 0 && h, "Y: too");
             if (h) hfs.close(h);
         }
+        // A disc it cannot read: the dashboard runs, the drive empty.
+        const std::string bad = (dir / "bad.iso").string();
+        std::ofstream(bad, std::ios::binary) << std::string(40 * SECTOR, '\0');
+        cfg.xiso_path = bad;
+        systems::xbox::XboxSystem sys2;
+        const bool ok2 = systems::xbox::boot_hle(sys2, cfg);
+        check(ok2 && sys2.hle_heap.fs.dvd_image() == nullptr && !sys2.hle_heap.fs.dvd_medium(),
+              "with a disc it cannot read: boots, the drive empty");
+        if (ok2) {
+            uint32_t h = 0;
+            auto r = sys2.hle_heap.fs.create("\\??\\C:\\xboxdash.xbe", 0, 0x80000000u, 1, 0, h);
+            check(r.status == 0 && h, "C: is still the dashboard's folder");
+            if (h) sys2.hle_heap.fs.close(h);
+        }
     }
     fs::remove_all(dir);
     std::printf("test_hle_xiso: %s\n", g_failures ? "FAIL" : "PASS");

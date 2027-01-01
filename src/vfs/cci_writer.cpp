@@ -314,7 +314,8 @@ bool CciWriter::finish(std::string& err) {
 #endif
         if (!ok) fail("cannot write " + current_tmp() + " (disk full?)");
     }
-    const bool closed = std::fclose(im.f) == 0;
+    // (No file after a part that could not be started: a failure.)
+    const bool closed = im.f && std::fclose(im.f) == 0;
     im.f = nullptr;
     ok = ok && closed;
     std::error_code ec;
@@ -330,7 +331,14 @@ bool CciWriter::finish(std::string& err) {
             for (size_t j = 0; j < k; ++j) fs::remove(u8path(part_path(int(j + 1))), ec);   // (no image, not half of one)
         }
     }
-    if (!ok) {
+    if (ok) {
+        // An earlier image under this name in the other form, or with more
+        // parts, would be read with this one (open_cci appends the parts
+        // that follow): gone.
+        const int n = int(tmps.size());
+        if (n > 1) fs::remove(u8path(part_path(0)), ec);
+        for (int k = n == 1 ? 1 : n + 1; fs::exists(u8path(part_path(k)), ec); ++k) fs::remove(u8path(part_path(k)), ec);
+    } else {
         for (const std::string& t : tmps) fs::remove(u8path(t), ec);
         err = err_.empty() ? "cannot write " + current_tmp() : err_;
     }

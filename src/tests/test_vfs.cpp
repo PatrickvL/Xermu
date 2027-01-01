@@ -1074,6 +1074,25 @@ int main() {
             check(systems::xbox::media::open_disc(str(cdir / "Parts.1.cci"), d, err) && same_all(d.image, padded) &&
                   reads_back(d.image, padded) && systems::xbox::media::open_disc(str(cdir / "Parts.2.cci"), d, err) &&
                   same_all(d.image, padded), "CciWriter: the parts read back as one image, from either part");
+            // Written again over an earlier image under its name: that
+            // image's extra parts and its unsplit form go, or open_cci
+            // would append them.
+            const auto part = [&](int k) { return cdir / ("Parts." + std::to_string(k) + ".cci"); };
+            d = {};   // (the parts open no more)
+            std::ofstream(part(n + 1), std::ios::binary) << "stale";
+            std::ofstream(part(n + 2), std::ios::binary) << "stale";
+            std::ofstream(sp, std::ios::binary) << "stale";
+            vfs::CciWriter w2;
+            check(w2.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit) && w2.write(mixed.data(), mixed.size()) &&
+                  w2.finish(err) && w2.parts() == n && !fs::exists(sp) && !fs::exists(part(n + 1)) && !fs::exists(part(n + 2)) &&
+                  systems::xbox::media::open_disc(str(part(1)), d, err) && same_all(d.image, padded),
+                  "CciWriter: split over an earlier image: its extra parts and unsplit file removed, the parts read back");
+            d = {};
+            vfs::CciWriter w3;
+            check(w3.open(str(sp), err, 3) && w3.write(mixed.data(), mixed.size()) && w3.finish(err) && w3.parts() == 1 &&
+                  fs::exists(sp) && !fs::exists(part(1)) && !fs::exists(part(2)) &&
+                  systems::xbox::media::open_disc(str(sp), d, err) && same_all(d.image, padded),
+                  "CciWriter: one file over earlier parts: the parts removed, the file reads back");
             vfs::CciWriter w1;
             check(w1.open(str(cdir / "One.cci"), err, 2, nullptr, vfs::ImageFormat::Cci, 0, 64u << 20) &&
                   w1.write(mixed.data(), mixed.size()) && w1.finish(err) && w1.parts() == 1 && fs::exists(cdir / "One.cci") &&
@@ -1142,6 +1161,40 @@ int main() {
             }
             check(media::write_xdvdfs_volume(dump, base, vsectors * 2048, str(tc), nullptr, err, 2, vfs::ImageFormat::Cso, &trimmed) &&
                   trimmed && media::open_disc(str(tc), d, err) && same_all(d.image, want), "trimmed as CSO: the volume's size, the filler zeros");
+            // Extents inside and across others (a file within a larger
+            // one, one overlapping its end): every sector of their union
+            // is kept.
+            const auto descriptor = [](DumpImage& img, uint32_t root, uint32_t root_size) {
+                std::vector<uint8_t> vd(2048, 0);
+                std::memcpy(vd.data(), "MICROSOFT*XBOX*MEDIA", 20);
+                std::memcpy(&vd[20], &root, 4);
+                std::memcpy(&vd[24], &root_size, 4);
+                std::memcpy(&vd[0x7EC], "MICROSOFT*XBOX*MEDIA", 20);
+                img.sectors[32] = vd;
+            };
+            DumpImage nest(base, vsectors);
+            descriptor(nest, 40, 2048);
+            nest.sectors[40] = xdvdfs_table({{"big.bin", 50, 100 * 2048, false}, {"in.bin", 60, 10 * 2048, false},
+                                             {"over.bin", 140, 20 * 2048, false}});
+            for (uint32_t sct = 50; sct < 160; ++sct) nest.sectors[sct] = data(2048, sct);
+            const fs::path nc = cdir / "Dump nested.cci";
+            bool nsame = media::write_xdvdfs_volume(nest, base, vsectors * 2048, str(nc), nullptr, err, 2, vfs::ImageFormat::Cci, &trimmed) &&
+                         trimmed && media::open_disc(str(nc), d, err) && d.image->size() == 160 * 2048;
+            for (uint64_t sct = 0; nsame && sct < 160; ++sct) {
+                std::vector<uint8_t> got(2048);
+                nsame = d.image->read_exact(sct * 2048, got.data(), 2048) && got == nest.volume_sector(sct);
+            }
+            check(nsame, "nested and overlapping extents: trimmed, every sector of their union kept");
+            // A damaged table size (past the volume's end): not buffered to
+            // the end; the volume is written whole.
+            DumpImage huge(base, vsectors);
+            dump_volume(huge, 40, 100);
+            descriptor(huge, 40, 0xFFFFF000u);
+            huge.read(base, all.data(), all.size());
+            const fs::path hc = cdir / "Dump huge table.cci";
+            check(media::write_xdvdfs_volume(huge, base, vsectors * 2048, str(hc), nullptr, err, 2, vfs::ImageFormat::Cci, &trimmed) &&
+                  !trimmed && media::open_disc(str(hc), d, err) && same_all(d.image, all),
+                  "a table size past the volume's end: the volume written whole, as it is");
         }
     }
 

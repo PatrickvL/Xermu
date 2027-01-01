@@ -10,7 +10,7 @@ the window, or named on the command line:
 | **A game folder** (its `default.xbe`) | The folder that holds the XBE is the title's DVD (D:). Use the complete, extracted folder, with all the game's files next to the XBE as on the disc. A lone `.xbe` copied elsewhere starts but cannot find its data. |
 | **An Xbox disc image** (`.iso`, `.xiso`: an XISO or a full disc dump) | Starts the `default.xbe` inside it, with the image as the DVD. Tested headless; opening one from the window is not yet tried. |
 | **A compressed disc image** (`.cci`, `.cso`, also split: `Game.1.cci`, `Game.2.cci`, …; `.chd`) | Read a block at a time. Titles boot from CCI images built by Xermu's test scripts to the format's layout (headless test runs since 2026-12-22). CSO and CHD are tested only with images built by the unit tests (CHD: uncompressed hunks only). **Not yet tried with images made by the usual tools** (Repackinator, `ciso.py`, `chdman`). |
-| **An archive** (`.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tar.xz`, `.cab`, or a lone `.gz` / `.xz` / `.lzma`) holding a disc image or a game folder | Also nested (an archive inside an archive). Tested headless: zip, 7z, tar.xz and lone .xz, nesting, and title boots from a zip and a solid 7z. From the window, a title in a 7z is converted and boots when started from the library list, the recent list, Open, and Open XISO (the dashboard starts with the disc in the drive and runs it). Not yet tried: `.rar` and `.cab`, dropping an archive on the window, and archives in the DVD drive of the guest-kernel and BIOS boots. |
+| **An archive** (`.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tar.xz`, `.cab`, or a lone `.gz` / `.xz` / `.lzma`) holding a disc image or a game folder | Also nested (an archive inside an archive). Tested headless: zip, 7z, tar.xz and lone .xz, nesting, and title boots from a zip and a solid 7z. From the window, a title in a 7z is converted and boots when started from the library list, the recent list, Open, and Open XISO (the dashboard starts with the disc in the drive and runs it; with a disc it cannot read, the drive is empty, tested with a unit test only). Not yet tried: `.rar` and `.cab`, dropping an archive on the window, and archives in the DVD drive of the guest-kernel and BIOS boots. |
 
 From the command line:
 
@@ -48,8 +48,9 @@ image of its files. Of a full disc dump (the video partition, then the game
 partition) only the game partition is kept, and of that only the sectors its
 files and folders use, each at its own place: the random filler between and
 after the files becomes zeros and the image ends after the last file, so the
-converted image is about as small as one built from the files (tested with
-synthetic dumps only). A plain disc image whose archive does not record its
+converted image is about as small as one built from the files; a volume
+whose folders cannot be followed in one pass, or that names sectors past its
+end, is kept whole (tested with synthetic dumps only). A plain disc image whose archive does not record its
 size (a lone `.xz` or `.gz`) starts as it is, not converted; such a stream
 is found as the disc image it holds even when the image starts with zero
 sectors, as an XISO does (tested with synthetic images only). A game folder
