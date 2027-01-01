@@ -20,6 +20,8 @@
 
 #ifndef _WIN32
 #  include <sys/socket.h>
+#endif
+#ifdef __linux__
 #  include <sys/stat.h>
 #endif
 
@@ -52,6 +54,10 @@ struct Inbox {
         std::lock_guard<std::mutex> g(lock);
         frames.emplace_back(f, f + n);
     }
+    std::vector<uint8_t> first() {
+        std::lock_guard<std::mutex> g(lock);
+        return frames.empty() ? std::vector<uint8_t>() : frames[0];
+    }
     bool wait_for(size_t count) {
         for (int i = 0; i < 200; ++i) {
             {
@@ -67,7 +73,9 @@ struct Inbox {
 static void test_link() {
     std::printf("A link over a datagram socket (a tap stand-in)\n");
     int sv[2];
-    check(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0, "socket pair");
+    const bool paired = ::socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0;
+    check(paired, "socket pair");
+    if (!paired) return;
     Inbox in;
     FdFrameLink link(sv[0]);
     link.deliver = [&in](const uint8_t* f, size_t n) { in.add(f, n); };
@@ -81,7 +89,7 @@ static void test_link() {
 
     const std::vector<uint8_t> back = broadcast_frame(2);
     ::send(sv[1], back.data(), back.size(), 0);
-    check(in.wait_for(1) && in.frames[0] == back, "a broadcast from the wire reaches deliver unchanged");
+    check(in.wait_for(1) && in.first() == back, "a broadcast from the wire reaches deliver unchanged");
     const NetBackend::Status st = link.status();
     check(st.frames_out == 1 && st.frames_in == 1 && st.last_error.empty(), "status counts one frame each way");
     ::close(sv[1]);
@@ -90,20 +98,25 @@ static void test_link() {
 static void test_two_instances() {
     std::printf("Two instances on one segment\n");
     int sv[2];
-    check(::socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sv) == 0, "socket pair (the segment)");
+    const bool paired = ::socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0;
+    check(paired, "socket pair (the segment)");
+    if (!paired) return;
     NvNetState nic_b;
     nic_b.reset();
+    Inbox seen_b;   // before the links: their poll threads end first
     FdFrameLink a(sv[0]), b(sv[1]);
-    Inbox seen_b;
-    b.deliver = [&](const uint8_t* f, size_t n) { seen_b.add(f, n); nic_b.deliver(f, n); };
+    b.deliver = [&](const uint8_t* f, size_t n) { nic_b.deliver(f, n); seen_b.add(f, n); };
     a.start();
     b.start();
     const std::vector<uint8_t> hello = broadcast_frame(7);
     a.send(hello.data(), hello.size());
-    check(seen_b.wait_for(1) && seen_b.frames[0] == hello, "a broadcast from one instance arrives at the other");
+    check(seen_b.wait_for(1) && seen_b.first() == hello, "a broadcast from one instance arrives at the other");
     check(nic_b.rx_queued.load() == 1, "and the other's NIC queues it");
 }
 
+#endif
+
+#ifdef __linux__
 static void test_open_refusals() {
     std::printf("open_tap\n");
     std::string err;

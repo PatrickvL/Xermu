@@ -281,6 +281,49 @@ static void test_receive() {
     CHECK(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_RX);
 }
 
+// The receiver stopped: a frame the NAT answered meanwhile waits for it;
+// frames from an external wire (the tap bridge) pass by, the one already
+// arriving too.
+static void test_receiver_off() {
+    printf("receiver off\n");
+    std::vector<uint8_t> f = frame(MAC, 100, 0x77);
+    auto next_desc = [] { rx_desc((reg(nvnet::RX_RING_NEXT) - RX_RING) / 8); };
+
+    // The NAT (default): queued while off, received after START.
+    set_reg(nvnet::RECEIVER_CONTROL, 0);
+    uint64_t frames = nic.stat_rx_frames, dropped = nic.stat_rx_dropped;
+    nic.deliver(f.data(), f.size());
+    ticks(NvNetState::POLL_TICKS);
+    CHECK(nic.rx_queued.load() == 1 && nic.stat_rx_dropped == dropped);
+    next_desc();
+    set_reg(nvnet::RECEIVER_CONTROL, nvnet::START);
+    ticks(NvNetState::POLL_TICKS);
+    CHECK(nic.stat_rx_frames == frames + 1);
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+
+    // An external wire: dropped while off.
+    nic.external_wire = true;
+    set_reg(nvnet::RECEIVER_CONTROL, 0);
+    frames = nic.stat_rx_frames, dropped = nic.stat_rx_dropped;
+    nic.deliver(f.data(), f.size());
+    nic.tick();
+    CHECK(nic.rx_queued.load() == 0 && nic.stat_rx_dropped == dropped + 1);
+    // One arriving when the receiver stops is lost too.
+    next_desc();
+    set_reg(nvnet::RECEIVER_CONTROL, nvnet::START);
+    nic.deliver(f.data(), f.size());
+    nic.tick();                                              // it starts arriving
+    CHECK(nic.rx_busy);
+    set_reg(nvnet::RECEIVER_CONTROL, 0);
+    nic.tick();
+    CHECK(!nic.rx_busy && nic.stat_rx_dropped == dropped + 2);
+    set_reg(nvnet::RECEIVER_CONTROL, nvnet::START);
+    ticks(NvNetState::POLL_TICKS);
+    CHECK(nic.stat_rx_frames == frames);                     // nothing stale arrives
+    nic.external_wire = false;
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+}
+
 static void test_cable_pulled() {
     printf("cable pulled\n");
     set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
@@ -341,6 +384,7 @@ int main() {
     test_transmit();
     test_receive();
     test_wire_time();
+    test_receiver_off();
     test_cable_pulled();
     test_timer();
 

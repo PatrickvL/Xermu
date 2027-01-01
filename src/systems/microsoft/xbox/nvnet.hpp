@@ -224,6 +224,11 @@ struct NvNetState {
     std::mutex rx_lock;
     std::deque<std::vector<uint8_t>> rx_queue;
     std::atomic<uint32_t> rx_queued{0};       // rx_queue.size(), read without the lock
+    // The backend is a real segment (the tap bridge): frames arriving while
+    // the receiver is off pass by, as on hardware, the one in flight too.
+    // The user-mode NAT's replies wait for the receiver instead (it answers
+    // at once, inside send(), what the guest may send just before it starts).
+    bool external_wire = false;
     uint64_t stat_tx_frames = 0, stat_rx_frames = 0, stat_rx_dropped = 0;
 
     uint32_t& reg(uint32_t off) { return regs[(off & (NVNET_SIZE - 1)) >> 2]; }
@@ -263,7 +268,9 @@ struct NvNetState {
                                                                 : XNET_LINK_HALF_DUPLEX);
     }
 
-    // A frame from the network; any thread.  Dropped when the queue is full.
+    // A frame from the network; any thread.  Dropped when the queue is full,
+    // and, from an external wire, at the next device tick while the receiver
+    // is off (receive_step).
     void deliver(const uint8_t* frame, size_t len) {
         if (len < 14 || len > nvnet::MAX_FRAME) return;
         std::lock_guard<std::mutex> g(rx_lock);
@@ -542,7 +549,10 @@ private:
     // into the receive ring (it waits there for a buffer), then the next
     // queued frame starts arriving.
     void receive_step() {
-        if (!(reg(nvnet::RECEIVER_CONTROL) & nvnet::START) || !dma_enabled() || !link_up()) return;
+        if (!(reg(nvnet::RECEIVER_CONTROL) & nvnet::START) || !dma_enabled() || !link_up()) {
+            if (external_wire) drop_arrivals();
+            return;
+        }
         if (rx_busy) {
             if (wire_now < rx_done_at) return;
             const int r = deposit(rx_frame);
@@ -569,6 +579,19 @@ private:
             rx_busy = true;
             break;
         }
+    }
+
+    void drop_arrivals() {
+        if (rx_busy) {
+            rx_busy = false;
+            rx_frame.clear();
+            ++stat_rx_dropped;
+        }
+        if (!rx_queued.load(std::memory_order_acquire)) return;
+        std::lock_guard<std::mutex> g(rx_lock);
+        stat_rx_dropped += rx_queue.size();
+        rx_queue.clear();
+        rx_queued = 0;
     }
 
     // A received frame into the next receive descriptor: 1 written, 0 no

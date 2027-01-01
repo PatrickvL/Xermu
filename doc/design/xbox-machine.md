@@ -427,6 +427,10 @@ readback) and the C++ USB unit tests.
   `IRQ_STATUS & IRQ_MASK` on IRQ 4, write one to clear.
 - A `NetBackend` takes transmitted frames; received frames are queued from
   any thread and moved into the ring every millisecond of device time.
+  From the tap bridge, frames arriving while the receiver is stopped, DMA
+  is off or the link is down are dropped at the next device tick, the one
+  in flight too, so none waits for the receiver to start; the NAT's
+  replies wait for it (it answers at once what the guest sent).
 
 `src/systems/microsoft/xbox/net_nat.hpp` is the backend (`XboxOptions::network`): a user-mode
 NAT with the guest at 10.0.2.15 (DHCP), the gateway 10.0.2.2 (the host's

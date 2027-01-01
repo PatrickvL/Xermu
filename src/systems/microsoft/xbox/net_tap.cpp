@@ -52,6 +52,7 @@ std::unique_ptr<NetBackend> make_tap_bridge(NvNetState& nic, const std::string& 
     if (fd < 0) return nullptr;
     auto link = std::make_unique<FdFrameLink>(fd);
     link->deliver = [&nic](const uint8_t* f, size_t n) { nic.deliver(f, n); };
+    nic.external_wire = true;
     link->start();
     return link;
 }
