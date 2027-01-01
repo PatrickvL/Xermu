@@ -65,6 +65,14 @@
 //                          white lt rt (analog, fully pressed), up down left
 //                          right start back lthumb rthumb, or a thumbstick
 //                          fully deflected: lx+ lx- ly+ ly- rx+ rx- ry+ ry-
+//     --record-input FILE  controller 1 as the frontend records it: T:B=V
+//                          lines at the device time of each change (the
+//                          steps' presses, a replayed script's sets at their
+//                          own ticks), which --input-script replays at the
+//                          same device tick
+//     --frame-advance T:N  from guest millisecond T, pause at each of the
+//                          next N vblanks (frame_advance.hpp) and log it;
+//                          the run is otherwise the same
 //     --press-ms T:B[:D]   the same from guest millisecond T (device time)
 //                          for D ms (default 150); repeatable.  Steps cover
 //                          very different guest times (a guest kernel's idle
@@ -108,12 +116,13 @@
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/hle/relaunch.hpp"
 #include "systems/microsoft/xbox/xkernel_boot.hpp"
+#include "systems/microsoft/xbox/frame_advance.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/vk_loader.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "tools/png_write.hpp"
-#include "frontend/input_script.hpp"
+#include "frontend/input_replay.hpp"
 #include "frontend/settings.hpp"
 #include "cpu/log.hpp"
 #include "systems/microsoft/xbox/media/cci_convert.hpp"
@@ -157,6 +166,8 @@ struct Options {
     bool ramfb = false;
     int gdb_port = -1;            // --gdb PORT (-1: off)
     frontend::InputScript input;  // scripted controller 1 input (--press, --press-ms, --input-script)
+    std::string record_input;     // --record-input FILE
+    uint32_t frame_advance_ms = 0, frame_advance_n = 0;   // --frame-advance T:N
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
     vfs::CacheFormat convert = vfs::CacheFormat::Cci;   // --convert (XERMU_CONVERT)
@@ -193,6 +204,13 @@ bool parse_args(int argc, char** argv, Options& o) {
         }
         else if (a == "--capture-every" && (v = next())) o.capture_every = uint32_t(atoi(v));
         else if (a == "--capture-every-ms" && (v = next())) o.capture_every_ms = uint32_t(atoi(v));
+        else if (a == "--record-input" && (v = next())) o.record_input = v;
+        else if (a == "--frame-advance" && (v = next())) {
+            if (sscanf(v, "%u:%u", &o.frame_advance_ms, &o.frame_advance_n) != 2 || !o.frame_advance_n) {
+                fprintf(stderr, "bad --frame-advance %s\n", v);
+                return false;
+            }
+        }
         else if (a == "--steps" && (v = next())) o.steps = uint32_t(atoi(v));
         else if (a == "--step-size" && (v = next())) o.step_size = uint32_t(atoi(v));
         else if (a == "--time-limit" && (v = next())) o.time_limit = atof(v);
@@ -839,12 +857,49 @@ int capture_main(int argc, char** argv) {
     };
 
     const char* end = "steps";
+    // Controller 1: the script's sets at their device ticks, its presses
+    // between steps (frontend/input_replay.hpp); --record-input writes
+    // each change at the tick it takes effect.
+    constexpr uint64_t TPS = systems::xbox::DEVICE_TICKS_PER_SECOND;
+    frontend::InputReplay replay;
+    frontend::InputRecorder recorder;
+    if (!opt.record_input.empty() &&
+        !recorder.open(opt.record_input, "# Xermu input recording (xermu_capture --record-input): controller 1, T:B=V from "
+                                         "guest ms T on (frontend/input_script.hpp)\n# replay: xermu_capture --input-script "
+                                         "<this file>, with the recording's other options\n")) {
+        printf("[capture] cannot record input to %s\n", opt.record_input.c_str());
+        return 2;
+    }
+    // --frame-advance: a pause at each of N vblanks, logged.
+    struct FrameStops {
+        systems::xbox::FrameAdvance fa;
+        uint32_t left = 0, done = 0;
+        uint64_t* base = nullptr;
+        systems::xbox::XboxHardware* hw = nullptr;
+    } stops;
+    auto frame_stop = [](void* u, uint64_t vblank) {
+        auto& f = *static_cast<FrameStops*>(u);
+        printf("[capture] frame advance %u: vblank %llu, guest tick %llu\n", ++f.done, (unsigned long long)vblank,
+               (unsigned long long)(*f.base + f.hw->device_time));
+        if (--f.left) f.fa.step(1);
+    };
     bool captured_last = false;
     // Guest time across relaunches: each machine's clock starts at zero, so
     // the time of those before is added (--press-ms, --capture-every-ms,
     // --guest-seconds and the RESULT count the whole run).
     uint64_t guest_base = 0;
     auto guest_ticks = [&]() { return guest_base + sys.hw->device_time; };
+    stops.base = &guest_base;
+    auto start_machine_input = [&]() {   // (again on a relaunched machine)
+        if (!opt.input.empty())
+            replay.start(opt.input, sys.hw->events, sys.hw->pads[0], TPS, guest_base, recorder.on() ? &recorder : nullptr);
+        stops.hw = sys.hw;
+        if (opt.frame_advance_n) {
+            stops.fa.watch(sys.hw->nv2a.vblank_count, frame_stop, &stops);
+            sys.hw->frame_advance = &stops.fa;
+        }
+    };
+    start_machine_input();
     uint32_t shown_start = 0;     // --progress: the CRTC start address last seen
     uint64_t shown_frames = 0;    // and how often it changed
     std::string relaunches;   // for the RESULT: the images relaunched into
@@ -923,7 +978,13 @@ int capture_main(int argc, char** argv) {
             printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.smc.tray_state());
         }
         if (!opt.input.empty())                 // controller 1 as the script says
-            opt.input.apply(guest_ticks() * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, step, sys.hw->pads[0]);
+            replay.presses(frontend::script_us_of_tick(guest_ticks(), TPS), step);
+        if (recorder.on()) recorder.record(frontend::script_us_of_tick(guest_ticks(), TPS), sys.hw->pads[0]);
+        if (opt.frame_advance_n && !stops.done && !stops.fa.armed() &&
+            guest_ticks() * 1000 / TPS >= opt.frame_advance_ms) {
+            stops.left = opt.frame_advance_n;
+            stops.fa.step(1);
+        }
         if (guest_debug.active()) guest_debug.poll();
         if (gdb) gdb->poll();
         if (gdb && gdb->killed()) { end = "gdb-kill"; break; }
@@ -992,6 +1053,7 @@ int capture_main(int argc, char** argv) {
                            plan.cfg.image_nt_path.empty() ? plan.cfg.xbe_path.c_str() : plan.cfg.image_nt_path.c_str());
                     if (!systems::xbox::boot_hle(sys, plan.cfg)) { end = "boot-failed"; break; }
                     if (!attach_machine()) { end = "vulkan-failed"; break; }
+                    start_machine_input();
                     end = "steps";
                     continue;
                 }

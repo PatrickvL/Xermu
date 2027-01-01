@@ -11,6 +11,10 @@
 //             T:B= of it); what a recording writes, one line per change
 // T may carry a fraction: 1234.567 (µs; recordings stamp the exact device
 // time of the change).  The pad reads the = values with the presses on top.
+// A device tick is longer than a µs, so a stamp names one tick: a change
+// recorded at device time D (the guest samples the pad from tick D + 1
+// on) is replayed as tick D + 1 begins (input_replay.hpp), whatever the run
+// slices; presses apply between slices.
 // B: a b x y black white lt rt (analog 0..255; a press: 255), up down left
 // right start back lthumb rthumb (0 / 1; a press: 1), lx ly rx ry (thumb
 // sticks, -32768..32767; = only), lx+ lx- ly+ ly- rx+ rx- ry+ ry- (a press
@@ -149,8 +153,15 @@ struct InputScript {
     // The pad at guest time `now_us` (step `step`): the sets up to now, the
     // presses held now on top.
     void apply(uint64_t now_us, uint64_t step, device::usb::XboxPadInput& pad) {
+        apply_sets(now_us);
+        compose(now_us, step, pad);
+    }
+    void apply_sets(uint64_t now_us) {
         for (; next < sets.size() && sets[next].at <= now_us; ++next)
             script_control_set(kScriptControls[sets[next].control], sets[next].value, held);
+    }
+    // The pad: the sets applied so far, the presses held now on top.
+    void compose(uint64_t now_us, uint64_t step, device::usb::XboxPadInput& pad) const {
         pad.buttons = held.buttons;
         memcpy(pad.analog, held.analog, sizeof pad.analog);
         memcpy(pad.thumb, held.thumb, sizeof pad.thumb);
@@ -160,6 +171,11 @@ struct InputScript {
         }
     }
 };
+
+// A recording's stamps and device ticks (`tps` ticks a second): µs of tick
+// `t` (rounded down), and the tick a stamp names.
+inline uint64_t script_us_of_tick(uint64_t t, uint64_t tps) { return t * 1'000'000 / tps; }
+inline uint64_t script_tick_of_us(uint64_t us, uint64_t tps) { return (us * tps + 999'999) / 1'000'000; }
 
 // The writer: each change of the pad as T:B=V lines, flushed at once (a
 // crash keeps what was played).

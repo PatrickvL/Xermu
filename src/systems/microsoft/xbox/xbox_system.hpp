@@ -17,6 +17,7 @@
 #include "chips.hpp"
 #include "misc_io.hpp"
 #include "io_timing.hpp"
+#include "frame_advance.hpp"
 #include "core/device_events.hpp"
 #include "online_session.hpp"
 #include "cpu/executor.hpp"
@@ -244,6 +245,9 @@ struct XboxHardware {
     // ahead of real time on a fast host.  Null (xermu_capture offline): the
     // device clock runs as fast as the host executes.
     RealtimePacer* realtime = nullptr;
+    // Frame advance (frame_advance.hpp): its pause at the end of a vblank's
+    // tick; null: none.  Set only while the guest does not run.
+    FrameAdvance* frame_advance = nullptr;
     // Controller ports 1-4: the frontend's input per port, and the
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
@@ -381,6 +385,8 @@ inline void hw_tick_callback(void* user) {
 
     // Results due at once (devices with no commit lag).
     hw->commit_device_events();
+
+    if (hw->frame_advance) hw->frame_advance->end_of_tick();   // after every device
 }
 
 // The IDE drives' bytes, for the frontend's activity overlay.

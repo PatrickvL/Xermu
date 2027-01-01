@@ -125,8 +125,8 @@ them cheaper here than elsewhere. All are offline-only.
 
 | Feature | Plan |
 |---|---|
-| Input recording and playback | **Written:** the frontend records controller 1 to an input script (**Record controller input**, `XERMU_INPUT_RECORD`) that `xermu_capture --input-script` replays headless. Planned: playback in the frontend, with the machine configuration |
-| Frame advance | Step one emulated frame at a time while paused |
+| Input recording and playback | **Written:** the frontend records controller 1 to an input script (**Record controller input**, `XERMU_INPUT_RECORD`) that `xermu_capture --input-script` replays headless, each change at the device tick it was recorded at (`frontend::InputReplay`: a device event as tick D + 1 begins, independent of the run slices); `xermu_capture --record-input` records what its own presses and a replayed script set. Planned: playback in the frontend, with the machine configuration |
+| Frame advance | **Core written:** `systems::xbox::FrameAdvance` pauses at the end of the next frame (or the n-th): the host's callback runs on the CPU thread at the end of that vblank's device tick, after every device has ticked, and returns when the guest may go on, so a run with pauses is the same run as one without; `xermu_capture --frame-advance T:N` logs N such pauses. Planned: the frontend's controls (step one frame while paused) |
 | Fast forward | Run unthrottled; refused while online |
 | Rewind | A ring of save states (needs 2.1 Save states) |
 

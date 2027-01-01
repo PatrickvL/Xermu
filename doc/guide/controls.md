@@ -139,6 +139,8 @@ menu or a scene:
   mode) and with a fixed boot clock; the window title and a notice say so.
 - Every change of the buttons, triggers and sticks is a line `T:B=V`: from
   guest millisecond `T` on, control `B` reads `V` (the exact analog value).
+  `T` carries the µs of the device tick the change took effect at, and a
+  replay applies it at that same tick.
   The header names the Xermu version and the settings, and ends with a
   `# replay:` line with the `xermu_capture` command that replays it with the
   same settings (`--input-script <file>`).
