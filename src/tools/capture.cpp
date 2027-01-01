@@ -148,6 +148,7 @@
 #include "core/stop_request.hpp"
 #include "gdb_stub.hpp"
 #include "guest_debug.hpp"
+#include "kernel_call_meter.hpp"
 
 namespace {
 
@@ -769,10 +770,13 @@ int capture_main(int argc, char** argv) {
     systems::xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
     GuestDebug guest_debug;   // XERMU_BREAK*, XERMU_WATCH* (see guest_debug.hpp)
     guest_debug.configure_from_env();
+    KernelCallMeter kcall_meter;   // XERMU_KCALL_METER (see kernel_call_meter.hpp)
+    if (xkernel && !guest_debug.active()) kcall_meter.configure_from_env();
     std::unique_ptr<GdbStub> gdb;   // --gdb
     auto attach_machine = [&]() {
         sys.hw->nv2a.gpu_pusher = true;
         guest_debug.attach(*sys.exec);
+        kcall_meter.attach(*sys.exec, &sys.hw->device_time);
         if (gdb) gdb->attach(*sys.exec);
 #ifdef _WIN32
         const int ram_fd = -1;
@@ -1007,6 +1011,7 @@ int capture_main(int argc, char** argv) {
         if (!opt.sbc.sets.empty())              // the Steel Battalion controller as --sbc says
             opt.sbc.apply(guest_ticks() * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, sys.hw->sbc);
         if (guest_debug.active()) guest_debug.poll();
+        kcall_meter.poll();
         if (gdb) gdb->poll();
         if (gdb && gdb->killed()) { end = "gdb-kill"; break; }
         bool alive;

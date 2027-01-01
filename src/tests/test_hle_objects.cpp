@@ -1831,6 +1831,59 @@ static void test_string_init_contiguous(Kernel& k) {
     k.exec.ctx.ram_size = ram;
 }
 
+// Kernel calls take guest time (hle_call_cost.hpp): a call that returns is
+// charged its table cycles as device time (Executor::io_steps_), sized ones
+// by their size argument; a call that waits is charged once, when it
+// returns; nothing with the setting off or under the step model.
+static void test_call_time(Kernel& k) {
+    printf("=== kernel call time: the table's cycles, once per call ===\n");
+    uint64_t clock = 1000;
+    k.heap.device_clock = &clock;
+    k.exec.ctx.cycle_time = true;
+    k.heap.call_time = true;
+    auto charged = [&](uint32_t ordinal, std::initializer_list<uint32_t> args) {
+        k.exec.io_steps_ = 0;
+        k.exec.ctx.eip = 0x1007;   // after the stub's INT (MOV EAX at 0x1000)
+        k.call(ordinal, args);
+        return k.exec.io_steps_;
+    };
+    CHECK(hle_call_cycles(ORD_KeQueryPerformanceFrequency, 0) > 0);   // the measured table
+    CHECK(charged(ORD_KeQueryPerformanceFrequency, {}) == hle_call_cycles(ORD_KeQueryPerformanceFrequency, 0));
+    const uint32_t buf = SCRATCH + 0x400;
+    CHECK(charged(ORD_RtlZeroMemory, {buf, 0x800}) == hle_call_cycles(ORD_RtlZeroMemory, 0x800));
+    CHECK(hle_call_cycles(ORD_RtlZeroMemory, 0x800) >= hle_call_cycles(ORD_RtlZeroMemory, 0));
+    // A wait on an event not yet set runs its stub again (EIP back to the
+    // MOV EAX) until the event is set: those runs are not charged, the one
+    // that returns is.
+    const uint32_t out = SCRATCH + 0x300;
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out);
+    k.exec.io_steps_ = 0;
+    k.exec.ctx.eip = 0x1007;
+    k.exec.ctx.gp[GP_ESP] = STACK;
+    k.wr32(STACK, RET_ADDR);
+    k.wr32(STACK + 4, ev); k.wr32(STACK + 8, 0); k.wr32(STACK + 12, 0);
+    default_hle_handler(k.exec, ORD_NtWaitForSingleObject, &k.heap);
+    CHECK(k.exec.ctx.eip == 0x1000 && k.exec.io_steps_ == 0);
+    k.exec.ctx.halted = false;
+    k.heap.wait_retry = false;
+    k.call(ORD_NtSetEvent, {ev, 0});
+    CHECK(charged(ORD_NtWaitForSingleObject, {ev, 0, 0}) == hle_call_cycles(ORD_NtWaitForSingleObject, 0));
+    CHECK(hle_call_cycles(ORD_NtWaitForSingleObject, 0) > 0);
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS);
+    // KeStallExecutionProcessor: its stall is device time HLE passes itself.
+    CHECK(hle_call_cycles(ORD_KeStallExecutionProcessor, 0) == 0);
+    k.heap.call_time = false;   // off: nothing
+    CHECK(charged(ORD_KeQueryPerformanceFrequency, {}) == 0);
+    k.heap.call_time = true;
+    k.exec.ctx.cycle_time = false;   // the step model: nothing
+    CHECK(charged(ORD_KeQueryPerformanceFrequency, {}) == 0);
+    k.heap.call_time = hle_call_time_from_env();
+    k.exec.io_steps_ = 0;
+    k.exec.ctx.eip = 0;
+    k.heap.device_clock = nullptr;
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1845,6 +1898,7 @@ int main() {
         Kernel& k = *kp;
         k.heap.fs.configure((root / "dvd").string(), (root / "hdd").string());
         test_close_and_duplicate_events(k);
+        test_call_time(k);
         test_file_handles(k);
         test_io_create_file(k);
         test_symbolic_links(k);

@@ -192,6 +192,8 @@ The headless tools always log to the console.
 | `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
 | `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
 | `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on, under guest kernels and HLE) |
+| `XERMU_HLE_CALL_TIME=0\|1` | HLE kernel calls take the retail kernel's measured cycles as guest time (default: off) |
+| `XERMU_KCALL_METER=FILE` | xermu_capture under a BIOS or guest kernel: write each kernel export call's cycles to FILE (`tools/gen_hle_call_costs.py`) |
 | `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
 | `XERMU_HLE_PAGED_VM=0\|1` | HLE: map user memory through page tables from boot (`1`) or never (`0`); by default page mapping starts when identity reservations run out |
 | `XERMU_PAGED_FASTMEM=0` | guest kernels: the soft-TLB lookup for paged JIT accesses instead of guest pages mapped at their virtual addresses in a second host window (the default on POSIX hosts with 4 KB pages; doc/design/cpu-jit.md) |

@@ -2,14 +2,49 @@
 // (hle_kernel.hpp needs the machine declared first, as bootstrap.hpp has it.)
 #include "systems/microsoft/xbox/xbox.hpp"
 #include "systems/microsoft/xbox/hle/hle_kernel.hpp"
+#include "systems/microsoft/xbox/online_session.hpp"
 
 namespace xbe {
+
+// Kernel calls take guest time (hle_call_cost.hpp): as the heap says, and
+// always when that is the default and the network is on (no free calls online).
+static bool call_time_on(const XbeHeap& heap) {
+    return heap.call_time || (HLE_CALL_TIME_DEFAULT && !systems::xbox::online_safe_allows("Free kernel calls"));
+}
+
+// The time queries a polling loop may be skipped on (Executor::hle_pure_call):
+// results that change only with device ticks, no arguments, no other effect.
+// (KeQueryPerformanceCounter counts within a tick and moves on each call;
+// KeQuerySystemTime stores through its argument, whose stack slot the call's
+// cleanup overwrites: neither repeats an iteration exactly.)
+bool hle_pure_time_query(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx) {
+    const auto& heap = *static_cast<const XbeHeap*>(user);
+    uint64_t v;
+    if (ordinal == ORD_KeQueryInterruptTime) v = heap.interrupt_time();
+    else if (ordinal == ORD_KeQueryPerformanceFrequency) v = XBOX_ACPI_FREQUENCY;
+    else return false;
+    eax = uint32_t(v);
+    edx = uint32_t(v >> 32);
+    return true;
+}
 
 bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
     heap->ram_view = exec.phys;
     heap->ram_view_size = exec.ram_size;
+    // The call's cycles, from its arguments as the caller left them, charged
+    // once it returns, not each time its stub runs again to wait (the
+    // handler moved EIP back to the stub's start, the MOV EAX 7 bytes before
+    // it): device time after the INT, as for port I/O (charge_io_steps).
+    // Cycle time only: the step model prices no instruction in cycles.
+    uint64_t cycles = 0;
+    const uint32_t eip = exec.ctx.eip;
+    if (ordinal < HLE_CALL_COST_ORDINALS && exec.ctx.cycle_time && call_time_on(*heap)) {
+        const int arg = hle_cost_size_arg(ordinal);
+        cycles = hle_call_cycles(ordinal, arg >= 0 ? stack_arg(exec, arg) : 0);
+    }
     const bool r = hle_handler_body(exec, ordinal, user);
+    if (cycles && r && exec.ctx.eip != eip - 7) exec.io_steps_ += cycles;
     const uint32_t count = (uint32_t)(heap->objects.size() + heap->fs.handle_count() + heap->symlinks.size());
     const uint32_t pa = KDATA_ObpObjectHandleTable();
     if (pa + 4 <= exec.ram_size) memcpy(exec.phys + pa, &count, 4);

@@ -1096,8 +1096,11 @@ void Executor::handle_privileged() {
             uint32_t ordinal = ctx.gp[GP_EAX];
             ctx.eip += insn.length; // advance past INT
             if (stats) stats->add(CpuStats::HLE_CALL);
+            uint32_t pure_eax, pure_edx;
+            const bool pure = hle_pure_call && hle_pure_call(hle_user, ordinal, pure_eax, pure_edx);
             if (hle_handler(*this, ordinal, hle_user)) {
                 hle_halted_ = ctx.halted;
+                if (pure) last_priv_ = PrivKind::pure_in;   // (the polling-loop skip's anchor)
                 return;
             }
             // Handler returned false — fall through to IDT delivery.

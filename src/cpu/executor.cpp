@@ -1372,10 +1372,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool     vif = false, valid = false;
         uint64_t per = 0, path = 0;
     } ram_skip;
-    // Anchors: an IN of a pure port (add_pure_io_read), or a CLI / STI,
-    // the latter only under a guest kernel (an HLE kernel has no idle loop
-    // of its own, and its titles keep the stops free of the check).
-    const bool poll_ff = spin_fast_forward && poll_fast_forward && (!pure_io_.empty() || !hle_handler);
+    // Anchors: an IN of a pure port (add_pure_io_read) or a pure HLE call
+    // (hle_pure_call), or a CLI / STI, the latter only under a guest kernel
+    // (an HLE kernel has no idle loop of its own, and its titles keep the
+    // stops free of the check).
+    const bool poll_ff = spin_fast_forward && poll_fast_forward &&
+                         (!pure_io_.empty() || !hle_handler || hle_pure_call);
     // The registers, flags, IF and the spin heuristics' state.
     auto same_poll_state = [](const PollState& a, const PollState& b) {
         return a.eflags == b.eflags && a.vif == b.vif && std::memcmp(a.gp, b.gp, sizeof a.gp) == 0 &&
@@ -1392,7 +1394,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // as run, up to the last one that ends before the next device tick and
     // the step limit; the rest run for real.
     auto poll_point = [&](uint32_t pe) {
-        if (last_priv_ == PrivKind::other) {
+        if (last_priv_ == PrivKind::other || (hle_handler && last_priv_ == PrivKind::if_flag)) {
             ++ff_epoch_;
             poll = PollWatch{};
             return;

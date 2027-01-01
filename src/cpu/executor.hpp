@@ -432,6 +432,7 @@ struct Executor {
     // The instructions (EIPs, hashed) of the last poll_iteration_repeats().
     uint64_t poll_path_ = 0;
     // What the last handle_privileged() ran (for the polling-loop skip).
+    // (pure_in: an IN of a pure port, or an HLE call hle_pure_call takes.)
     enum class PrivKind : uint8_t { other, if_flag, pure_in };
     PrivKind last_priv_ = PrivKind::other;
 
@@ -814,6 +815,12 @@ struct Executor {
     HleHandler  hle_handler = nullptr;
     uint8_t     hle_vector  = 0x20;   // INT vector used for HLE traps
     void*       hle_user    = nullptr;
+    // HLE calls that the polling-loop skip may anchor on as on a pure port
+    // read (add_pure_io_read): a query whose result changes only with device
+    // ticks and which changes nothing else (a time query).  Gives the call's
+    // EAX and EDX for `ordinal`, or false for any other call.  Null: none.
+    using HlePureCall = bool (*)(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx);
+    HlePureCall hle_pure_call = nullptr;
     // Whether a halt an HLE handler asks for (a kernel call that ends the
     // thread's turn, an ISR or DPC returning) fast-forwards device ticks
     // until an interrupt, as an HLT instruction does.  False: run() returns

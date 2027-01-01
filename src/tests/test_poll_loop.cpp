@@ -11,9 +11,11 @@
 // that wait through a call with pushes and shifts, several traces, under cycle
 // time (the loop skip, measured and then skipped after each tick).  Each with free
 // port reads and with reads that take device time (Executor::io_cost): the
-// skip counts their time too.
+// skip counts their time too.  And a wait through an HLE time query
+// (Executor::hle_pure_call), the call free or taking device time as HLE
+// kernel call time charges it.
 //
-// usage: test_poll_loop [case]  (case 0-6: that loop shape only; none: all).
+// usage: test_poll_loop [case]  (case 0-7: that loop shape only; none: all).
 // CI runs one test per case: under Rosetta 2 all of them together take
 // about 90 s, near its 120 s per test.
 
@@ -56,7 +58,23 @@ struct Result {
     std::vector<uint8_t> mem;
 };
 
-Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost, bool cycle) {
+uint32_t g_call_cost;   // the HLE time query's device time (kernel call time)
+constexpr uint32_t ORD_TIME = 125;
+bool hle_call(Executor& e, uint32_t ordinal, void*) {
+    if (ordinal != ORD_TIME) return false;
+    e.ctx.gp[GP_EAX] = uint32_t(g_ticks);
+    e.ctx.gp[GP_EDX] = 0;
+    e.io_steps_ += g_call_cost;
+    return true;
+}
+bool hle_pure(void*, uint32_t ordinal, uint32_t& eax, uint32_t& edx) {
+    if (ordinal != ORD_TIME) return false;
+    eax = uint32_t(g_ticks);
+    edx = 0;
+    return true;
+}
+
+Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost, bool cycle, bool hle) {
     auto e = make_test_executor();
     e->set_machine_options(true);
     e->cycle_time_default = cycle;
@@ -73,6 +91,11 @@ Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t i
     e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr, io_cost);
     e->add_pure_io_read(0x8008, 4);
     e->poll_fast_forward = ff;
+    if (hle) {
+        g_call_cost = io_cost;
+        e->hle_handler = hle_call;
+        e->hle_pure_call = hle_pure;
+    }
     e->ctx.gp[GP_ESP] = 0x8000;
     e->ctx.virtual_if = true;
     e->load_guest(0x1000, code.data(), code.size());
@@ -97,7 +120,7 @@ bool same(const Result& a, const Result& b) {
 } // namespace
 
 int main(int argc, char** argv) {
-    struct Case { const char* what; std::vector<uint8_t> code; bool skips; bool cycle = false; };
+    struct Case { const char* what; std::vector<uint8_t> code; bool skips; bool cycle = false; bool hle = false; };
     const Case cases[] = {
         // top: call rd ; mov esi, eax
         // l:   call rd ; sub eax, esi ; cmp eax, 20000 ; jb l ; inc ebx ; jmp top
@@ -154,6 +177,14 @@ int main(int argc, char** argv) {
             0x74, 0xF4, 0x43, 0xEB, 0xEB, 0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x15, 0x14, 0x30, 0x00, 0x00, 0xC1,
             0xE2, 0x04, 0xC1, 0xEA, 0x04, 0x31, 0xC0, 0x39, 0xCA, 0x0F, 0x95, 0xC0, 0xC2, 0x08, 0x00 },
           true, true },
+        // A wait through an HLE time query (a kernel call, INT 20h), cycle time:
+        // top: call q ; mov esi, eax ; add esi, 3
+        // l:   call q ; cmp eax, esi ; jb l ; inc ebx ; jmp top
+        // q:   mov eax, 125 ; int 0x20 ; ret
+        { "a wait through an HLE time query, cycle time",
+          { 0xE8, 0x11, 0x00, 0x00, 0x00, 0x89, 0xC6, 0x83, 0xC6, 0x03, 0xE8, 0x07, 0x00, 0x00, 0x00, 0x39,
+            0xF0, 0x72, 0xF7, 0x43, 0xEB, 0xEA, 0xB8, 0x7D, 0x00, 0x00, 0x00, 0xCD, 0x20, 0xC3 },
+          true, true, true },
     };
     const int n_cases = int(sizeof cases / sizeof cases[0]);
     const int only = argc > 1 ? std::atoi(argv[1]) : -1;
@@ -170,8 +201,8 @@ int main(int argc, char** argv) {
         bool all_same = true;
         uint64_t skipped = 0;
         for (uint64_t steps : budgets) {
-            const Result off = run(c.code, steps, false, io_cost, c.cycle);
-            const Result on = run(c.code, steps, true, io_cost, c.cycle);
+            const Result off = run(c.code, steps, false, io_cost, c.cycle, c.hle);
+            const Result on = run(c.code, steps, true, io_cost, c.cycle, c.hle);
             if (off.skipped) all_same = false;
             if (!same(on, off)) {
                 all_same = false;

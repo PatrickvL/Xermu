@@ -333,6 +333,14 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
         eip += length;
         return true;
     };
+    // An HLE call hle_pure_call takes: its EAX and EDX, nothing else.
+    auto pure_call = [&](uint8_t length, const ZydisDecodedOperand* ops) {
+        if (!hle_handler || !hle_pure_call || uint8_t(ops[0].imm.value.u) != hle_vector ||
+            !hle_pure_call(hle_user, gp[GP_EAX], gp[GP_EAX], gp[GP_EDX]))
+            return false;
+        eip += length;
+        return true;
+    };
 
     poll_path_ = 0;
     for (int n = 0; n < 256; ++n) {
@@ -391,7 +399,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
             if (m == ZYDIS_MNEMONIC_CLI || m == ZYDIS_MNEMONIC_STI) {
                 vif = m == ZYDIS_MNEMONIC_STI;
                 eip = next;
-            } else if (m != ZYDIS_MNEMONIC_IN || !pure_in(d.len, ops)) {
+            } else if (m == ZYDIS_MNEMONIC_INT ? !pure_call(d.len, ops) : m != ZYDIS_MNEMONIC_IN || !pure_in(d.len, ops)) {
                 return false;
             }
             return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&
@@ -482,6 +490,9 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
         case ZYDIS_MNEMONIC_STI: vif = true;  break;
         case ZYDIS_MNEMONIC_IN:   // (a port's value is no memory the loop skip can check)
             if (rec || !pure_in(d.len, ops)) return false;
+            continue;
+        case ZYDIS_MNEMONIC_INT:  // (as IN: a call's result is no memory the loop skip can check)
+            if (rec || !pure_call(d.len, ops)) return false;
             continue;
         case ZYDIS_MNEMONIC_JMP:
         case ZYDIS_MNEMONIC_CALL: {

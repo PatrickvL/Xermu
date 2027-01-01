@@ -21,6 +21,7 @@
 #include "systems/microsoft/xbox/chips.hpp"
 #include "systems/microsoft/xbox/xbox_constants.hpp"
 #include "systems/microsoft/xbox/device_clock.hpp"
+#include "hle_call_cost.hpp"
 #include "chip/storage/ata/drive_mechanics.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
 #include "systems/microsoft/xbox/eeprom.hpp"
@@ -818,6 +819,9 @@ struct XbeHeap {
     // KeSystemTime), moved along by NtSetSystemTime; null in unit tests.
     uint64_t* hw_boot_system_time = nullptr;
     uint64_t perf_last = 0;               // last KeQueryPerformanceCounter value
+    // Kernel calls take guest time (hle_call_cost.hpp, default_hle_handler):
+    // XERMU_HLE_CALL_TIME=1 or 0 in the environment, else HLE_CALL_TIME_DEFAULT.
+    bool call_time = hle_call_time_from_env();
 
     // Kernel timers set with KeSetTimer(Ex), by KTIMER address: when they
     // expire (interrupt time, 100 ns), their period (100 ns, 0 = one-shot)
@@ -5321,6 +5325,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user);
 // ObpObjectHandleTable.HandleCount brought up to date (every live handle:
 // objects, files, symbolic links).
 bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user);
+// With kernel call time on (XbeHeap::call_time): the time queries a polling
+// loop may be skipped on (Executor::hle_pure_call).
+bool hle_pure_time_query(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx);
 inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 

@@ -940,7 +940,7 @@ add_custom_target(xermu_version
 add_library(xermu_nv2a_vk STATIC src/gpu/nv2a_vk_renderer.cpp src/gpu/nv2a_vk_texcache.cpp
             src/tools/capture.cpp)
 add_dependencies(xermu_nv2a_vk shader_spirv)
-target_include_directories(xermu_nv2a_vk PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+target_include_directories(xermu_nv2a_vk PRIVATE src src/cpu oxkrnl/include ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 target_link_libraries(xermu_nv2a_vk PUBLIC xermu_nv2a_cpu xermu_cpu volk Vulkan::Headers
                                     PRIVATE xermu_xbox_media)
 xermu_warnings(xermu_nv2a_vk)
@@ -1514,7 +1514,7 @@ target_link_libraries(test_poll_loop PRIVATE xermu_cpu)
 xermu_warnings(test_poll_loop)
 # One test per loop shape: under Rosetta 2 the first five together take about 90 s,
 # near CI's 120 s per test.
-foreach(poll_case cromwell_wait ke_stall popcnt_refused count_in_memory ram_wait ram_wait_rare call_wait)
+foreach(poll_case cromwell_wait ke_stall popcnt_refused count_in_memory ram_wait ram_wait_rare call_wait hle_time_wait)
     list(LENGTH poll_cases_done poll_index)
     add_test(NAME poll_loop_${poll_case} COMMAND test_poll_loop ${poll_index})
     list(APPEND poll_cases_done ${poll_case})

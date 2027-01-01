@@ -328,6 +328,9 @@ bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_exception = xbe::hle_exception_handler;
     sys.exec->hle_user    = &sys.hle_heap;
+    // Kernel call time (hle_call_cost.hpp) also skips loops that poll only
+    // a time query, their iterations charged.
+    if (sys.hle_heap.call_time || xbe::HLE_CALL_TIME_DEFAULT) sys.exec->hle_pure_call = xbe::hle_pure_time_query;
     sys.exec->irq_check   = hle_irq_check;   // device interrupts: see run_step
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;
