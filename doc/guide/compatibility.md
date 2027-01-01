@@ -38,6 +38,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Cold War | in-game, third person † |
 | Crazy Taxi 3: High Roller | driving |
 | Doom 3 | the Mars City departure lounge |
+| Far Cry Instincts | swimming with the HUD, after the boat sequence ¶ |
 | Ford Mustang Racing | a race § |
 | Ford Racing 2 | a driving-skills race |
 | Full Spectrum Warrior: Ten Hammers | a squad in the field † |
@@ -69,6 +70,7 @@ mode (the default). In those runs the titles below reach gameplay:
 | Pure Pinball | the Excessive Speed table |
 | Rayman Arena | a race |
 | Smashing Drive | driving |
+| Spyro: A Hero's Tail | Spyro in the first hub ¶ |
 | Strike Force Bowling | the first ball rolled ¶ |
 | Super Bubble Pop | gameplay § |
 | Taz: Wanted | the first tutorial † |
@@ -97,10 +99,8 @@ the title (MotoGP 3: scripted Start/A presses).
 Further, but not yet in-game: Galleon plays its in-engine opening and
 shows its loading screen, Conker: Live & Reloaded reaches its loading
 screen, and Fable plays its intro and an in-engine cutscene (2026-12-30,
-62d950f9). In runs of 2027-01-01 on main 6578e574, Spyro: A Hero's Tail
-plays in-engine story scenes, Far Cry Instincts reaches the opening
-in-engine scene of a Story Mode level, and Steel Battalion: Line
-of Contact shows its title screen, then asks for the Steel Battalion
+62d950f9). In a run of 2027-01-01 on main 6578e574, Steel Battalion:
+Line of Contact shows its title screen, then asks for the Steel Battalion
 controller, which Xermu does not emulate yet.
 
 Results differ between hosts. On a Windows 11 laptop (Core i7-1370P, Iris
