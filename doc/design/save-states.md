@@ -1,7 +1,8 @@
-# Save states (step 1 built)
+# Save states (steps 1, 4 and 5 built)
 
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
-Step 1 is built (see "Step 1: what is built"); steps 2-7 are design.
+Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built").
+Steps 2, 3, 6 and 7 are design.
 
 ## How to add a device
 
@@ -30,8 +31,9 @@ with its 4cc in `save_section` (save_state.hpp).
 That is all a device writes. The rules:
 
 1. **Fields.** `ar(...)` takes any number of fields: integers, bool, enums, float and double, C arrays (also multi-dimensional),
-   std::array, std::vector, std::string, std::pair, `save_state::slice(arr, from, to)` (part of an array),
-   and nested structs. A nested struct needs its own `state()` in the struct's namespace (found by argument-dependent lookup),
+   std::array, std::vector, std::deque, std::string, std::pair, `save_state::slice(arr, from, to)` (part of an array),
+   std::map, std::set, std::unordered_map and std::unordered_set (written in key order, so an unordered container
+   gives the same bytes on every host; a load refuses keys out of order or repeated), and nested structs. A nested struct needs its own `state()` in the struct's namespace (found by argument-dependent lookup),
    as `I8254Channel` above does for `p.ch`.
    Integers are written little-endian at their own width, so the file does not depend on the host's layout or padding.
    Do not write a struct as one blob.
@@ -77,7 +79,8 @@ Both need an exact state. Loading a state and running on must give the same gues
   - NVNet;
   - NV2A: PMC, PBUS, PFIFO with CACHE1, PGRAPH, PTIMER, PCRTC and PRAMDAC, RAMIN, and the renderer's control state (vertex shader program and constants).
 - **Kernels:**
-  - HLE: XboxSystem (threads, DPCs, objects and handles, heap, scheduler) and HleFs open handles, saved by path and position.
+  - HLE: XboxSystem (threads, DPCs, objects and handles, heap, scheduler) and HleFs open handles, saved by path and position
+    (built: see "HLE kernel and hard disk: what is built").
   - oxkrnl and BIOS boots: NboxkrnlState and the I/O bridge only; everything else is guest RAM.
 - **Timing work:** no sections.
   - HLE call time keeps no guest state. `XbeHeap::call_time` is a setting and is in the key (`hle_call_time`).
@@ -131,7 +134,9 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
 
 - The EEPROM is in the state.
 - **HDD images:** a copy-on-write overlay snapshot (qcow2 snapshot or raw delta), recorded by generation.
-- **Host-folder HDDs:** these can't be snapshotted. The state records their generation and refuses to load on a mismatch. Memory units work the same way.
+  No such overlay exists yet: the LLE boots write their image in place (raw, qcow2 or in memory), and IDE is not serialised (step 3).
+- **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted. The state holds a digest of the folders and refuses to load on a mismatch
+  (built; see "HLE kernel and hard disk"). Memory units work the same way.
 
 ## Online play
 
@@ -166,8 +171,8 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The oxkrnl XDK sample check is still open: no boot path marks its boot yet.
 2. NV2A drain and rebuild.
 3. APU, USB, IDE, SMBus and EEPROM.
-4. HLE objects and HleFs.
-5. HDD overlays.
+4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.
+5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay and for IDE (step 3).
 6. xermu_capture and timing-script support.
 7. Frontend slots and shortcuts. Off during online play.
 
@@ -189,7 +194,8 @@ Code:
 - the thumbnail PNG, outside the checksum.
 
 **Sections:**
-- `CPU `: GuestContext's architectural state, and the run loop's state between runs: tick_counter, pending boundary work without a debugger's bits, step_after_, pending_irq, uncharged I/O steps, and shutdown.
+- `CPU ` (version 2): GuestContext's architectural state, and the run loop's state between runs: tick_counter, pending boundary work without a debugger's bits, step_after_, pending_irq, uncharged I/O steps, and shutdown.
+  Version 2 adds the code pages data was written next to: the count of such stores and whether the page's traces check themselves (see the findings under "HLE kernel and hard disk").
 - `RAM `: the size and the non-zero 4 KB pages.
 - `PIC `, `PIT `, `CMOS`.
 - `CLCK`: device_time, tsc_last, tick_accum.
@@ -199,10 +205,10 @@ Code:
 **Refusals (the save or load names the reason):**
 - the boot was not marked (`save_state_mark_boot`; no boot path calls it yet);
 - the network or an online session is on;
-- the HLE kernel is present (step 4);
-- host hooks on guest code, or HLE time cells in RAM;
+- host hooks on guest code, or HLE time cells in RAM, without an HLE kernel that boot_hle set up;
 - cycle time is off;
-- RAM write watches are set;
+- RAM write watches are set (the HLE kernel's kernel-image patch watches, which only report, are allowed);
+- the HLE kernel's own blockers (see "HLE kernel and hard disk");
 - a queued event with no registered kind, another machine's event, or an event still being worked on;
 - an unserialised device that is not as it was at the boot mark. The idle check is a hash of its guest-visible fields.
   It covers NV2A, APU, AC97, IDE, both USBs, NVNet, flash/MCPX ROM with the CPU's cached flash lines, PCI config, SMBus devices, legacy I/O, ACPI, and the I/O and MMIO handler tables.
@@ -234,3 +240,68 @@ A load also refuses:
 - An idle NV2A still changes guest-visible state. PTIMER_INTR bit 0 sets when TIME_0 passes ALARM_0, even while masked, and the vblank counters run. Hence `IDLE`.
 - CMOS `init()` takes the host's wall time; only the boot paths apply XERMU_BOOT_TIME. The key takes the RTC boot time as marked.
 - The test guest gives the same results in fastmem and handlers mode, so the memory mode is not in the key. This is not shown for all guests.
+
+## HLE kernel and hard disk: what is built
+
+Code:
+- `state()` functions next to the types: XboxSystem and ThreadSlot (hle/bootstrap.hpp), XbeHeap and its nested types (hle/hle_kernel.hpp),
+  HlePaging, PhysPages, SehFrames, XisoImage::Entry, and HleFs with its handles (hle/hle_fs.hpp).
+- The archive (src/core/save_state_format.hpp) gained std::deque and the ordered and unordered maps and sets, which the kernel's tables use.
+- Four sections in save_state.cpp, and the test's HLE part.
+
+**Sections** (all version 1; each holds a flag that says whether the machine runs the HLE kernel, and a load refuses a state from the other kind of machine):
+- `HLES` (HLE scheduler and threads): XboxSystem's threads (registers, EIP, EFLAGS, FS base, FPU area, quantum, blocked state) and the scheduler's fields,
+  the executor's HLE halt flag, the HLE IDT, and the KeTickCount / interrupt time / system time cells' addresses and the boot system time.
+  The thread indices are checked against the thread count.
+  Left out, as boot values: the XBE info, the EEPROM copy, the video-mode patch flag, and a log flag.
+- `HLEK` (HLE kernel): XbeHeap (objects and handles, threads waiting and their deadlines, APCs, timers, DPCs, ISRs, I/O completions,
+  pool and virtual memory with the physical page lists, image pages, SEH frames, the time and console state),
+  HlePaging, and the executor's system, user and image page tables (as sparse entries, each checked to be in RAM and present).
+  Left out: host pointers and callbacks, the inputs the key already covers (MAC, region, language, audio flags, call time, XBE path and digest),
+  logs and statistics. Its `post_load` points the context at the page tables, links the SEH frames to their park flag again,
+  and rebuilds the host fastmem mappings of the user and image ranges (host-only; they follow from the page tables).
+- `HLEF` (HLE file system): the open handles (device index, a path relative to that device's folder, position, access, sharing,
+  directory enumeration state), the symbolic links, the guest file times and creation order, the free handle slots, and the DVD tray.
+  A host path is never in the file: each is saved as (device, relative path), so a state moves between hosts and OSes.
+  A load checks that every open regular file still exists, and its `post_load` opens the files again (read-write where the handle is writable).
+- `HDD ` (hard disk, HLE): the sectors written to raw partition volumes (HleFs keeps them in memory; the only copy-on-write layer the HLE hard disk has),
+  and a SHA-1 digest of the hard disk's host folders: every file and folder of Partition1-5 by relative path, with its kind, size,
+  host modification time and contents, plus partition0.bin and the PartitionN.fatx boot sector files.
+  A load refuses when the folders' digest differs.
+
+**Why a digest, not the contents.** The HLE hard disk is host folders that the guest writes in place, so no overlay exists to snapshot,
+and its contents can be gigabytes (game data, saves, caches). The digest is what makes a load exact with the least code:
+a state loads only onto the folders it was saved with, byte for byte. The cost is that a save or load reads the whole hard disk folder once;
+a large one makes that slow. Reverting the folders to a save's contents (a snapshot of them) is for when the frontend needs
+several slots on one hard disk (step 7).
+
+**Key:** `hle_host_granule`, the host fastmem granule under the HLE kernel (empty without it).
+The HLE allocator lays pages out by it, so a state from a host with another granule (Windows 64 KB, Linux 4 KB) would place memory differently: it is refused.
+
+**Save refusals** with the HLE kernel:
+- an ISR or DPC is running (a save falls between two run_step calls);
+- a relaunch is pending (HalReturnToFirmware with a launch path);
+- a thread stopped on an exception nothing handled;
+- an open file or folder outside the emulated drives (it has no portable name);
+- another disc was put in since boot (the key names the boot's disc only);
+- HLE hooks or time cells in RAM without an XboxSystem that boot_hle set up.
+
+The kernel-image patch watches (xbe::watch_kernel_image) only report patches, so they no longer refuse a save; a load's own RAM writes are not reported to them.
+
+**Test** (`save_state`): a generated XBE under HLE with two threads: the main thread allocates and frees pool, reads the performance counter,
+sets a synchronization event every fourth round and sleeps 0.5 ms; a worker it creates waits on the event with a 3 ms timeout, hashes the counter and sleeps 2 ms.
+- A saves at M and at M + K; B boots, loads the state at M and saves at M + K; C runs M + K from boot. A, B and C are byte-identical, and the guest's results match.
+- A corrupt state is refused with the machine unchanged; a pending relaunch refuses the save.
+- The hard disk: a sector written to a raw volume reads back after a load, a file open for writing is open again at its position and writable,
+  and a load onto folders changed since the save is refused with the machine unchanged.
+
+**Findings while building it:**
+- Guest time depended on JIT state that a load did not restore. A code page that data is written next to becomes a self-check page
+  after 64 such stores (Executor::note_data_write_fault); its traces then end after every store, so the run loop's checks between dispatches
+  (the HLE scheduler's quantum end) fall at other instructions. A machine that loaded a state was one cycle behind within two scheduler steps.
+  The CPU section now carries the per-page store counts and self-check flags (version 2). That the run loop's timing depends on trace shapes at all is an executor matter;
+  the test's XBE keeps data on its code page so that this stays covered.
+- A load checks host files (the open files exist, the hard disk digest matches) that are outside the state. They stay the same between
+  the dry pass and the apply pass, so rule 4 still holds in effect, but a file removed between the two passes would fail the apply pass.
+- HleFs's file times come from guest_times_ where the guest set them; the digest takes the host's own modification time, so a guest's
+  SetFileTime does not change it.

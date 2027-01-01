@@ -4,7 +4,10 @@
 // Step 1 of the design: the file format, the reproducibility key, the
 // drain before a save, and the state of the CPU (GuestContext and the run
 // loop's boundary state), RAM (its non-zero pages), the PIC, the PIT, the
-// CMOS/RTC, the device clock and the device event queue.  Every other device
+// CMOS/RTC, the device clock and the device event queue; then the HLE
+// kernel (its scheduler and threads, kernel objects, memory and page
+// tables, open files) and the HLE hard disk's written sectors, with a
+// digest of its host folders that a load must match.  Every other device
 // is not serialised yet: a save refuses, naming it, unless it is still as it
 // was when the boot was marked (save_state_mark_boot) apart from the
 // free-running counters it keeps while idle, which are saved (section IDLE).
@@ -139,6 +142,13 @@ inline constexpr uint32_t CMOS = id('C', 'M', 'O', 'S');
 inline constexpr uint32_t CLCK = id('C', 'L', 'C', 'K');
 inline constexpr uint32_t EVNT = id('E', 'V', 'N', 'T');
 inline constexpr uint32_t IDLE = id('I', 'D', 'L', 'E');
+// The HLE kernel (a flag only on other machines): its scheduler and
+// threads, the kernel (objects, waits, memory, page tables), the file system
+// (open files, links), the hard disk (raw sectors written, the folders' digest).
+inline constexpr uint32_t HLES = id('H', 'L', 'E', 'S');
+inline constexpr uint32_t HLEK = id('H', 'L', 'E', 'K');
+inline constexpr uint32_t HLEF = id('H', 'L', 'E', 'F');
+inline constexpr uint32_t HDD  = id('H', 'D', 'D', ' ');
 }  // namespace save_section
 
 }  // namespace systems::xbox

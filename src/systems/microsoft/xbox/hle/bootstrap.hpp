@@ -407,6 +407,30 @@ struct XboxSystem {
     }
 };
 
+// Save states (doc/design/save-states.md, save_state.cpp): the scheduler and
+// its threads.  The kernel (hle_heap, hle_paging) and the file system have
+// sections of their own; xbe_info, eeprom, patch_video_modes and
+// callback_overrun_logged (a warning's) are the boot's.
+template<class Ar> void state(Ar& ar, ThreadSlot& t) {
+    ar(t.gp, t.eip, t.eflags, t.fs_base, t.handle, t.stack, t.alive, t.last_run, t.blocked_gen, t.alertable, t.quantum,
+       t.fpu);
+}
+template<class Ar> void state(Ar& ar, XboxSystem& s) {
+    std::vector<ThreadSlot> threads;
+    int current = s.current_thread, last = s.last_ran, preempted = s.preempted;
+    if constexpr (!Ar::loading) threads = s.threads;
+    ar.local(threads, current, last, preempted);
+    const int n = int(threads.size());
+    ar.check(current < n && last < n && preempted < n, "a thread index past the threads");
+    if (ar.stores()) {
+        s.threads = std::move(threads);
+        s.current_thread = current, s.last_ran = last, s.preempted = preempted;
+    }
+    ar(s.running, s.started, s.entry_eip, s.quiet_since, s.waiting, s.irq_lines_seen, s.irq_checked_at, s.in_isr_phase,
+       s.in_callback, s.timer_exit, s.gpu_wait_run_ticks, s.signal_gen, s.last_ran_keeps, s.last_ran_raised,
+       s.run_end_at);
+}
+
 // ---------------------------------------------------------------------------
 // read_file_to_vec — load a host file into a byte vector.
 // ---------------------------------------------------------------------------

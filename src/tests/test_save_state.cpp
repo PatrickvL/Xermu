@@ -1,5 +1,6 @@
-// Save states (systems/microsoft/xbox/save_state.hpp, doc/design/save-states.md),
-// step 1: the CPU, RAM, PIC, PIT, CMOS, the device clock and event queue.
+// Save states (systems/microsoft/xbox/save_state.hpp, doc/design/save-states.md):
+// step 1, the CPU, RAM, PIC, PIT, CMOS, the device clock and event queue;
+// step 2, the HLE kernel and its hard disk (namespace hle, at the end).
 //
 // The guest, assembled below (no NASM needed): paging on, the PIT at about
 // 11 kHz through the PIC into an ISR that hashes the interrupted EIP and
@@ -21,15 +22,21 @@
 // unserialised devices were used refuses to save, naming them.
 #include "systems/microsoft/xbox/save_state.hpp"
 #include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
+#include "core/save_state_format.hpp"
 #include "log.hpp"
 #include "test_executor.hpp"
 
 #include <zstd.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -365,6 +372,25 @@ std::vector<uint8_t> body_of(const std::vector<uint8_t>& s) {
     return body;
 }
 
+// The sections two states differ in ("" if none), for a failure's message.
+std::string differing_sections(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    if (a.empty() || b.empty()) return "a state is missing";
+    const std::vector<uint8_t> x = body_of(a), y = body_of(b);
+    std::string out;
+    for (size_t i = 0, j = 0; i + 16 <= x.size() && j + 16 <= y.size();) {
+        const uint64_t lx = get64(x, i + 8), ly = get64(y, j + 8);
+        if (get32(x, i) != get32(y, j) || lx != ly ||
+            std::memcmp(x.data() + i + 16, y.data() + j + 16, size_t(std::min(lx, ly))) != 0) {
+            size_t at = 0;
+            while (at < std::min(lx, ly) && x[i + 16 + at] == y[j + 16 + at]) ++at;
+            out += save_state::fourcc_name(get32(x, i)) + " (at " + std::to_string(at) + " of " + std::to_string(lx) + ") ";
+        }
+        i += 16 + size_t(lx);
+        j += 16 + size_t(ly);
+    }
+    return out;
+}
+
 void refusal_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts, const std::vector<uint8_t>& s_m) {
     std::printf("refusals\n");
     std::string err;
@@ -550,10 +576,264 @@ void key_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts) {
     differs("hle_call_time", xb::save_state_key(*base.exec, *base.hw, base.opts, id));
 }
 
+// ---------------------------------------------------------------------------
+// The HLE kernel (sections HLES, HLEK, HLEF, HDD): a generated XBE whose main
+// thread creates a worker (PsCreateSystemThreadEx), allocates and frees pool
+// (ExAllocatePool / ExFreePool), reads the performance counter, sets a
+// synchronization event every fourth round and sleeps (KeDelayExecutionThread);
+// the worker waits on the event with a timeout (KeWaitForSingleObject), hashes
+// the counter and sleeps.  Both mix what they see into guest RAM.
+namespace hle {
+
+constexpr uint32_t BASE = 0x10000, ENTRY = 0x200, WORKER = 0x500, THUNKS = 0x900;
+constexpr uint32_t EVENT = 0xC00, HANDLE = 0xC20, I_WORKER = 0xC28, I_MAIN = 0xC30, TIMEOUT = 0xC38, W_COUNT = 0xC40,
+                   W_HASH = 0xC44, M_COUNT = 0xC48, M_HASH = 0xC4C, WAITS = 0xC50;
+enum Thunk { PS_CREATE, DELAY, INIT_EVENT, SET_EVENT, WAIT, POOL_ALLOC, POOL_FREE, PERF, N_THUNKS };
+constexpr uint32_t ORDINALS[N_THUNKS] = {255, 99, 108, 145, 159, 14, 17, 126};
+constexpr int STEPS_M = 150, STEPS_K = 150;
+
+std::vector<uint8_t> xbe() {
+    std::vector<uint8_t> f(0x1000, 0);
+    auto put = [&](uint32_t off, uint32_t v) { std::memcpy(&f[off], &v, 4); };
+    auto put64 = [&](uint32_t off, int64_t v) { std::memcpy(&f[off], &v, 8); };
+    std::memcpy(f.data(), "XBEH", 4);
+    put(0x104, BASE);
+    put(0x108, 0x1000);                          // size of headers
+    put(0x10C, 0x10000);                         // size of image
+    put(0x110, 0x178);
+    put(0x120, BASE + 0x800);                    // section headers (none)
+    put(0x128, (BASE + ENTRY) ^ 0xA8FC57ABu);    // entry point (retail key)
+    put(0x130, 0x10000);                         // stack
+    put(0x158, (BASE + THUNKS) ^ 0x5B6D40B6u);   // kernel thunk table
+    for (int i = 0; i < N_THUNKS; ++i) put(THUNKS + 4 * i, 0x80000000u | ORDINALS[i]);
+    put64(I_WORKER, -20000);                     // 2 ms
+    put64(I_MAIN, -5000);                        // 0.5 ms
+    put64(TIMEOUT, -30000);                      // 3 ms
+    std::vector<uint8_t> c;
+    auto imm = [&](uint32_t v) { for (int i = 0; i < 4; ++i) c.push_back(uint8_t(v >> (8 * i))); };
+    auto push = [&](uint32_t v) { c.push_back(0x68); imm(v); };
+    auto call = [&](Thunk t) { c.insert(c.end(), {0xFF, 0x15}); imm(BASE + THUNKS + 4 * t); };
+    auto here = [&] { return uint32_t(c.size()); };
+    auto jmp = [&](uint32_t to) { c.push_back(0xE9); imm(uint32_t(int32_t(to) - int32_t(here() + 4))); };
+    // Main.
+    push(0); push(1); push(BASE + EVENT); call(INIT_EVENT);                     // a synchronization event, clear
+    for (uint32_t v : {0u, 0u, 0u, 0x1234u, BASE + WORKER, 0u, 0u, 0x4000u, 0u, BASE + HANDLE}) push(v);
+    call(PS_CREATE);
+    const uint32_t loop = here();
+    push(64); call(POOL_ALLOC);
+    c.insert(c.end(), {0x89, 0xC6});                                              // mov esi, eax
+    c.push_back(0xA1); imm(BASE + M_HASH);                                        // mov eax, [M_HASH]
+    c.insert(c.end(), {0x6B, 0xC0, 0x1F, 0x01, 0xF0});                            // imul eax, eax, 31; add eax, esi
+    c.push_back(0xA3); imm(BASE + M_HASH);                                        // mov [M_HASH], eax
+    c.push_back(0x56); call(POOL_FREE);                                           // push esi; ExFreePool
+    call(PERF);
+    c.insert(c.end(), {0x31, 0x05}); imm(BASE + M_HASH);                          // xor [M_HASH], eax
+    c.insert(c.end(), {0xFF, 0x05}); imm(BASE + M_COUNT);                         // inc dword [M_COUNT]
+    c.insert(c.end(), {0xF7, 0x05}); imm(BASE + M_COUNT); imm(3);                 // test dword [M_COUNT], 3
+    c.insert(c.end(), {0x75, 0x00});                                              // jnz skip
+    const uint32_t jnz = here();
+    push(0); push(1); push(BASE + EVENT); call(SET_EVENT);
+    c[jnz - 1] = uint8_t(here() - jnz);
+    push(BASE + I_MAIN); push(0); push(0); call(DELAY);
+    jmp(loop);
+    std::memcpy(&f[ENTRY], c.data(), c.size());
+    // The worker (stdcall, its context).
+    c.clear();
+    const uint32_t wloop = here();
+    push(BASE + TIMEOUT); push(0); push(0); push(0); push(BASE + EVENT); call(WAIT);
+    c.insert(c.end(), {0x85, 0xC0, 0x75, 0x06});                                  // test eax, eax; jnz +6
+    c.insert(c.end(), {0xFF, 0x05}); imm(BASE + WAITS);                           // inc dword [WAITS]
+    call(PERF);
+    c.insert(c.end(), {0x8B, 0x0D}); imm(BASE + W_HASH);                          // mov ecx, [W_HASH]
+    c.insert(c.end(), {0x6B, 0xC9, 0x1F, 0x31, 0xC1});                            // imul ecx, ecx, 31; xor ecx, eax
+    c.insert(c.end(), {0x89, 0x0D}); imm(BASE + W_HASH);                          // mov [W_HASH], ecx
+    c.insert(c.end(), {0xFF, 0x05}); imm(BASE + W_COUNT);                         // inc dword [W_COUNT]
+    push(BASE + I_WORKER); push(0); push(0); call(DELAY);
+    jmp(wloop);
+    std::memcpy(&f[WORKER], c.data(), c.size());
+    return f;
+}
+
+namespace fs = std::filesystem;
+
+// A machine booted from `dir` (default.xbe, hdd/), marked at boot.
+struct Hle {
+    std::unique_ptr<xb::XboxSystem> sys = std::make_unique<xb::XboxSystem>();
+    xb::BootConfig cfg;
+    xb::SaveStateIdentity id;
+    bool ok = false;
+    explicit Hle(const fs::path& dir, const std::vector<uint8_t>& image) {
+        cfg.xbe_path = (dir / "default.xbe").string();
+        cfg.hdd_dir = (dir / "hdd").string();
+        cfg.options.device_threads = false;
+        cfg.options.cycle_time = true;
+        ok = xb::boot_hle(*sys, cfg, [](const char*) {});
+        if (!ok) return;
+        id.program = sha1_of(image);
+        id.kernel = "hle";
+        id.hle_call_time = sys->hle_heap.call_time ? "on" : "off";
+        xb::save_state_mark_boot(*sys->exec, *sys->hw);
+        for (int i = 0; i < 100000 && sys->hw->device_time < sys->hle_heap.boot_ready_at; ++i) xb::run_step(*sys);
+    }
+    ~Hle() { sys->shutdown(); }
+    void steps(int n) { for (int i = 0; i < n; ++i) xb::run_step(*sys); }
+    bool save(std::vector<uint8_t>& out, std::string& err) {
+        xb::SaveStateOptions so;
+        so.timestamp = 0;
+        so.version = "test";
+        return xb::save_state_save(*sys->exec, *sys->hw, cfg.options, id, so, out, err);
+    }
+    bool load(const std::vector<uint8_t>& s, std::string& err) {
+        return xb::save_state_load(*sys->exec, *sys->hw, cfg.options, id, s.data(), s.size(), err);
+    }
+    uint32_t word(uint32_t off) const {
+        uint32_t v = 0;
+        std::memcpy(&v, sys->exec->phys + xbe::hle_ram_pa(sys->exec->ctx, BASE + off), 4);
+        return v;
+    }
+    std::string results() const {
+        char s[200];
+        std::snprintf(s, sizeof s, "main %u rounds (hash %08X), worker %u (hash %08X, %u waits), %zu threads, time %llu",
+                      word(M_COUNT), word(M_HASH), word(W_COUNT), word(W_HASH), word(WAITS), sys->threads.size(),
+                      (unsigned long long)sys->hw->device_time);
+        return s;
+    }
+    // What a refused load must leave alone.
+    std::string fingerprint() const {
+        std::vector<uint8_t> v(sys->exec->phys, sys->exec->phys + sys->exec->ram_size);
+        const xbe::XbeHeap& k = sys->hle_heap;
+        for (uint64_t x : {uint64_t(sys->exec->ctx.eip), sys->hw->device_time, uint64_t(sys->threads.size()),
+                           uint64_t(sys->current_thread), uint64_t(k.next_handle), uint64_t(k.objects.size()),
+                           uint64_t(k.timers.size()), uint64_t(k.fs.handle_count()), uint64_t(k.pages.free_count)})
+            for (int i = 0; i < 8; ++i) v.push_back(uint8_t(x >> (8 * i)));
+        return sha1_of(v);
+    }
+};
+
+fs::path temp_dir(const char* name) {
+    const fs::path dir = fs::temp_directory_path() /
+        (std::string("xermu_save_state_") + name + "_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    return dir;
+}
+void write_xbe(const fs::path& dir, const std::vector<uint8_t>& image) {
+    std::ofstream(dir / "default.xbe", std::ios::binary)
+        .write(reinterpret_cast<const char*>(image.data()), std::streamsize(image.size()));
+}
+
+// Save at M, run K more, save; a machine that loads the first state and runs
+// K gives the same state and the same guest results; so does one run to M + K
+// straight from boot.
+void round_trip(const std::vector<uint8_t>& image) {
+    std::printf("HLE kernel: save at M, resume, save at M + K\n");
+    const fs::path dir = temp_dir("hle");
+    write_xbe(dir, image);
+    std::vector<uint8_t> s_m, s_a, s_b, s_c;
+    std::string err, ra, rb;
+    {
+        Hle a(dir, image);
+        check(a.ok, "the generated XBE boots (HLE)");
+        if (!a.ok) return;
+        a.steps(STEPS_M);
+        // The data next to the code made its page a self-check page (the
+        // CPU section carries that: guest time depends on it).
+        check(a.sys->exec->self_check_pages_ > 0, "A: the XBE's page checks itself by M");
+        CHECK(a.save(s_m, err), "A: saves at M " + err);
+        a.steps(STEPS_K);
+        CHECK(a.save(s_a, err), "A: saves at M + K " + err);
+        ra = a.results();
+        check(a.sys->threads.size() == 2 && a.word(W_COUNT) > 10 && a.word(M_COUNT) > 10 && a.word(WAITS) > 0,
+              "both threads ran, waited and slept: " + ra);
+        // A refused load leaves the machine as it was.
+        std::vector<uint8_t> bad = s_m;
+        if (!bad.empty()) bad[bad.size() / 2] ^= 1;
+        const std::string before = a.fingerprint();
+        CHECK(!a.load(bad, err) && a.fingerprint() == before, "a corrupt state is refused, machine unchanged (" + err + ")");
+        a.sys->hle_heap.relaunch.pending = true;
+        std::vector<uint8_t> out;
+        CHECK(!a.save(out, err) && err.find("relaunch") != std::string::npos, "a pending relaunch refuses the save (" + err + ")");
+        a.sys->hle_heap.relaunch.pending = false;
+        err.clear();
+    }
+    {
+        Hle b(dir, image);
+        CHECK(b.ok && b.load(s_m, err), "B: loads the state saved at M " + err);
+        b.steps(STEPS_K);
+        CHECK(b.save(s_b, err), "B: saves at M + K " + err);
+        rb = b.results();
+    }
+    {
+        Hle c(dir, image);
+        c.steps(STEPS_M + STEPS_K);
+        CHECK(c.save(s_c, err), "C: saves at M + K straight from boot " + err);
+    }
+    check(!s_a.empty() && s_a == s_b, "B's state at M + K is byte-identical to A's (" + std::to_string(s_a.size()) +
+                                          " bytes) " + differing_sections(s_a, s_b));
+    check(!s_a.empty() && s_a == s_c, "C's state at M + K is byte-identical to A's " + differing_sections(s_a, s_c));
+    check(ra == rb, "B ends as A: " + rb);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// The hard disk: sectors written to a raw volume (kept in memory) and an
+// open file round-trip; a state does not load onto changed folders.
+void hdd(const std::vector<uint8_t>& image) {
+    std::printf("HLE hard disk: written sectors and open files\n");
+    const fs::path dir = temp_dir("hdd");
+    write_xbe(dir, image);
+    std::vector<uint8_t> s;
+    std::string err;
+    uint32_t vol = 0, file = 0;
+    uint8_t sector[512];
+    for (int i = 0; i < 512; ++i) sector[i] = uint8_t(i * 7 + 1);
+    {
+        Hle a(dir, image);
+        if (!a.ok) { check(false, "the generated XBE boots (HLE)"); return; }
+        a.steps(20);
+        xbe::HleFs& f = a.sys->hle_heap.fs;
+        uint32_t done = 0;
+        const auto v = f.create("\\Device\\Harddisk0\\Partition3", 0, 0xC0000000u, 1, 0, vol);
+        const auto w = f.create("\\Device\\Harddisk0\\Partition1\\UDATA\\save.bin", 0, 0xC0000000u, 5, 0x40, file);
+        const uint8_t text[] = "a saved game";
+        check(v.status == 0 && w.status == 0 && f.write(vol, sector, 512, 0x2000, done) == 0 &&
+                  f.write(file, text, sizeof text, -1, done) == 0,
+              "a raw sector and a file written (host side)");
+        a.steps(20);
+        CHECK(a.save(s, err), "saves with a written sector and two open files " + err);
+    }
+    {
+        Hle b(dir, image);
+        CHECK(b.ok && b.load(s, err), "loads it " + err);
+        xbe::HleFs& f = b.sys->hle_heap.fs;
+        uint8_t got[512] = {};
+        uint32_t done = 0;
+        const bool raw = f.read(vol, got, 512, 0x2000, done) == 0 && !std::memcmp(got, sector, 512);
+        const xbe::HleFs::Handle* h = f.get(file);
+        uint8_t more[4] = {};
+        const bool open = h && h->pos == 13 && f.write(file, more, 4, -1, done) == 0 && f.get(file)->pos == 17;
+        check(raw, "the written sector reads back after the load");
+        check(open, "the open file is open again at its position, and writable");
+        b.steps(20);
+    }
+    {
+        // The folder changed since the save (B wrote the file): refused.
+        Hle c(dir, image);
+        const std::string before = c.fingerprint();
+        CHECK(!c.load(s, err) && err.find("hard disk") != std::string::npos && c.fingerprint() == before,
+              "a state does not load onto changed hard disk folders, machine unchanged (" + err + ")");
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+}  // namespace hle
+
 }  // namespace
 
 int main() {
     xlog::set_level(xlog::Level::warning);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // (every line before a crash)
     const std::vector<uint8_t> prog = guest_program();
     xb::XboxOptions opts;
     opts.device_threads = false;
@@ -566,6 +846,15 @@ int main() {
     refusal_tests(prog, opts, s_m);
     blocker_tests(prog, opts, s_m);
     key_tests(prog, opts);
+    // The HLE kernel's clock starts at the host's time unless told (the key's boot_time).
+#ifdef _WIN32
+    _putenv_s("XERMU_BOOT_TIME", "1700000000");
+#else
+    setenv("XERMU_BOOT_TIME", "1700000000", 1);
+#endif
+    const std::vector<uint8_t> image = hle::xbe();
+    hle::round_trip(image);
+    hle::hdd(image);
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

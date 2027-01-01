@@ -1,12 +1,15 @@
 // Save states of the Xbox machine (save_state.hpp, doc/design/save-states.md).
 //
 // A device's state is its field list, state(ar, device), next to the
-// device (i8254.hpp, i8259.hpp, mc146818.hpp); SECTIONS below lists the
+// device (i8254.hpp, i8259.hpp, mc146818.hpp; the HLE kernel's in
+// bootstrap.hpp, hle_kernel.hpp, hle_fs.hpp and the headers of its
+// parts); SECTIONS below lists the
 // sections: 4cc, version, the field list, an optional post_load.  The file,
 // the framing, versions, zstd, the key and every error message are here;
 // a device adds none of them.
 #include "systems/microsoft/xbox/save_state.hpp"
 #include "systems/microsoft/xbox/xbox_system.hpp"
+#include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
 #include "core/save_state_format.hpp"
 
@@ -104,7 +107,14 @@ const SaveEventKind* kind_by_id(uint32_t id) {
 struct Machine {
     Executor& exec;
     XboxHardware& hw;
+    XboxSystem* hle;   // the HLE kernel's machine, or null
 };
+
+// The XboxSystem whose HLE kernel runs on `exec` (boot_hle: its interrupt
+// check is run_step's, its user the system), or null.
+XboxSystem* hle_of(const Executor& exec) {
+    return exec.irq_check == hle_irq_check ? static_cast<XboxSystem*>(exec.irq_user) : nullptr;
+}
 
 // The guest CPU: GuestContext's architectural state (not its host and
 // per-dispatch fields, which the run loop sets), and the run loop's state
@@ -129,6 +139,45 @@ template<class Ar> void state_cpu(Ar& ar, Machine& m) {
         x.boundary_flags_ = flags;
     }
     ar(x.step_after_, x.pending_irq, x.io_steps_, x.shutdown);
+    // The code pages that data is written next to (note_data_write_fault):
+    // the stores counted, and whether the page's traces check themselves.
+    // Guest time depends on it: such traces end after every store, and the
+    // run loop's checks between dispatches (the HLE scheduler's quantum)
+    // then fall at other instructions.  The pages, in order.
+    const uint32_t pages = uint32_t(x.data_write_faults_.size());
+    auto used = [&](uint32_t p) { return x.data_write_faults_[p] || x.self_check_page_[p]; };
+    uint32_t n = 0;
+    if constexpr (!Ar::loading)
+        for (uint32_t p = 0; p < pages; ++p) n += used(p);
+    ar.local(n);
+    ar.check(n <= pages, "more written code pages than RAM");
+    if (!ar.ok()) return;
+    if (ar.stores()) {
+        std::fill(x.data_write_faults_.begin(), x.data_write_faults_.end(), uint16_t(0));
+        std::fill(x.self_check_page_.begin(), x.self_check_page_.end(), uint8_t(0));
+        x.self_check_pages_ = 0;
+    }
+    for (uint32_t i = 0, p = 0, prev = 0; i < n && ar.ok(); ++i) {
+        uint32_t page = 0;
+        uint16_t faults = 0;
+        uint8_t self_check = 0;
+        if constexpr (!Ar::loading) {
+            while (!used(p)) ++p;
+            page = p++;
+            faults = x.data_write_faults_[page];
+            self_check = x.self_check_page_[page];
+        }
+        ar.local(page, faults, self_check);
+        ar.check(page < pages && (i == 0 || page > prev) && self_check <= 1,
+                 "a written code page is out of order or past the end of RAM");
+        if (!ar.ok()) break;
+        prev = page;
+        if (ar.stores()) {
+            x.data_write_faults_[page] = faults;
+            x.self_check_page_[page] = self_check;
+            x.self_check_pages_ += self_check;
+        }
+    }
 }
 
 // RAM: its size, then the pages that are not all zero, in order.
@@ -219,6 +268,53 @@ template<class Ar> void state_idle(Ar& ar, Machine& m) {
     ar(m.hw.nvnet.wire_now, m.hw.nvnet.timer_phase, m.hw.nvnet.autoneg_left);
 }
 
+// The HLE kernel's sections: a flag, then (with the kernel) its part.
+// Without the kernel a section holds the flag only.
+template<class Ar, class F> void if_hle(Ar& ar, Machine& m, F&& part) {
+    bool hle = m.hle != nullptr;
+    ar.local(hle);
+    ar.check(hle == (m.hle != nullptr), hle ? "the state has the HLE kernel, this machine does not"
+                                            : "this machine runs the HLE kernel, the state has none");
+    if (ar.ok() && m.hle) part(*m.hle);
+}
+
+// A page table of the executor's (system region, paged user range, XBE
+// image): its mapped entries, {index, RAM page | 1}, in order.
+template<class Ar> void page_table(Ar& ar, std::vector<uint32_t>& t, size_t size, uint32_t ram_size) {
+    std::vector<std::pair<uint32_t, uint32_t>> e;
+    if constexpr (!Ar::loading)
+        for (size_t i = 0; i < t.size(); ++i)
+            if (t[i]) e.emplace_back(uint32_t(i), t[i]);
+    ar.local(e);
+    for (size_t i = 0; i < e.size() && ar.ok(); ++i)
+        ar.check(e[i].first < size && (!i || e[i].first > e[i - 1].first) && (e[i].second & ~0xFFFu) < ram_size &&
+                 (e[i].second & 0xFFFu) == 1, "a page table entry is out of order or past RAM");
+    if (!ar.stores() || (e.empty() && t.empty())) return;
+    t.assign(size, 0);
+    for (const auto& [i, v] : e) t[i] = v;
+}
+
+// The kernel: its objects, threads' waits, memory (xbe::state(ar, XbeHeap&)),
+// the page tables a title keeps (HlePaging) and the executor's tables of the
+// pages the kernel maps.
+template<class Ar> void state_hle_kernel(Ar& ar, Machine& m) {
+    if_hle(ar, m, [&](XboxSystem& s) {
+        Executor& x = m.exec;
+        ar(s.hle_heap, s.hle_paging);
+        page_table(ar, x.system_map_, SYSTEM_VA_SIZE >> 12, x.ram_size);
+        page_table(ar, x.user_map_, USER_PAGED_SIZE >> 12, x.ram_size);
+        page_table(ar, x.image_map_, x.image_map_.size(), x.ram_size);
+    });
+}
+// What the host keeps of them: the fast path, the SEH frames' notes.
+void hle_kernel_post_load(Machine& m) {
+    if (!m.hle) return;
+    Executor& x = m.exec;
+    x.ctx.sysmap = x.system_map_.empty() ? nullptr : x.system_map_.data();
+    x.ctx.usermap = x.user_map_.empty() ? nullptr : x.user_map_.data();
+    xbe::hle_after_load(x, m.hle->hle_heap);
+}
+
 struct Section {
     uint32_t id;
     uint32_t version;   // up by one whenever the field list changes
@@ -234,7 +330,7 @@ template<class F> Section section(uint32_t id, uint32_t version, const char* wha
 
 // Every section, in file order.  A device: one line.
 const Section SECTIONS[] = {
-    section(save_section::CPU,  1, "CPU",        [](auto& ar, Machine& m) { state_cpu(ar, m); }),
+    section(save_section::CPU,  2, "CPU",        [](auto& ar, Machine& m) { state_cpu(ar, m); }),
     section(save_section::RAM,  1, "RAM",        [](auto& ar, Machine& m) { state_ram(ar, m); }),
     section(save_section::PIC,  1, "PIC (8259A pair)", [](auto& ar, Machine& m) { ar(m.hw.pic); }),
     section(save_section::PIT,  1, "PIT (8254)", [](auto& ar, Machine& m) { ar(m.hw.pit); }),
@@ -243,6 +339,19 @@ const Section SECTIONS[] = {
             [](auto& ar, Machine& m) { ar(m.hw.device_time, m.hw.tsc_last, m.hw.tick_accum); }),
     section(save_section::EVNT, 1, "device events", [](auto& ar, Machine& m) { state_events(ar, m); }),
     section(save_section::IDLE, 1, "idle devices' counters", [](auto& ar, Machine& m) { state_idle(ar, m); }),
+    section(save_section::HLES, 1, "HLE scheduler and threads", [](auto& ar, Machine& m) {
+        if_hle(ar, m, [&](XboxSystem& s) {
+            ar(s, m.exec.hle_halted_, m.exec.hle_idt_base, m.exec.hle_idt_gate, m.hw.ke_tick_addr,
+               m.hw.ke_interrupt_time_addr, m.hw.ke_system_time_addr, m.hw.ke_boot_system_time);
+        });
+    }),
+    section(save_section::HLEK, 1, "HLE kernel", [](auto& ar, Machine& m) { state_hle_kernel(ar, m); },
+            hle_kernel_post_load),
+    section(save_section::HLEF, 1, "HLE file system",
+            [](auto& ar, Machine& m) { if_hle(ar, m, [&](XboxSystem& s) { ar(s.hle_heap.fs); }); },
+            [](Machine& m) { if (m.hle) m.hle->hle_heap.fs.reopen_files(); }),
+    section(save_section::HDD, 1, "hard disk (HLE)",
+            [](auto& ar, Machine& m) { if_hle(ar, m, [&](XboxSystem& s) { state_hdd(ar, s.hle_heap.fs); }); }),
 };
 
 // ---------------------------------------------------------------------------
@@ -400,6 +509,7 @@ struct SaveStateBaseline {
     std::vector<Fingerprint> devices;
     std::string bios_sha1, mcpx_rom_sha1, eeprom_sha1, controllers;
     uint64_t boot_time = 0;
+    uint32_t hle_dvd_gen = 0;   // the discs the HLE file system had (HleFs::dvd_gen)
 };
 
 namespace {
@@ -412,15 +522,27 @@ void machine_blockers(const Executor& exec, const XboxHardware& hw, std::vector<
     }
     if (online_session_active() || hw.net)
         why.push_back("an online session is active (save states are off while the network is on)");
-    if (exec.hle_handler || exec.hle_paging || exec.hle_exception)
-        why.push_back("the HLE kernel (XboxSystem, HleFs) is not serialised yet (step 4)");
+    if (const XboxSystem* s = hle_of(exec)) {
+        // What the HLE kernel's sections cannot describe.
+        const xbe::XbeHeap& k = s->hle_heap;
+        if (s->in_isr_phase || s->in_callback)
+            why.push_back("the HLE kernel is running an ISR or a DPC (save between two run_step calls)");
+        if (k.relaunch.pending) why.push_back("a relaunch is pending (HalReturnToFirmware with a launch path)");
+        if (k.seh_parked.count.load(std::memory_order_acquire) || k.seh_parked.fatal.load(std::memory_order_acquire))
+            why.push_back("a thread stopped on an exception nothing handled");
+        if (const std::string b = k.fs.save_blocker(); !b.empty()) why.push_back("HLE file system: " + b);
+        if (k.fs.dvd_gen() != hw.save_baseline->hle_dvd_gen)
+            why.push_back("another disc was put in since boot (the state names the boot's disc only)");
+    } else if (exec.hle_handler || exec.hle_paging || exec.hle_exception || hw.ke_tick_addr ||
+               hw.ke_interrupt_time_addr || hw.ke_system_time_addr) {
+        why.push_back("an HLE kernel that boot_hle did not set up (no XboxSystem to save)");
+    }
     if (!exec.hooks_.empty()) why.push_back("host hooks on guest code are set (not serialised)");
-    if (hw.ke_tick_addr || hw.ke_interrupt_time_addr || hw.ke_system_time_addr)
-        why.push_back("HLE kernel time in guest RAM is set up (the HLE kernel is not serialised yet)");
     if (!exec.ctx.cycle_time)
         why.push_back("cycle time is off: guest time then counts trace dispatches, which depend on the JIT "
                       "state a load rebuilds");
-    if (exec.watch_count_.load(std::memory_order_acquire))
+    // (The HLE kernel image's watches only report a patch: xbe::watch_kernel_image.)
+    if (exec.watch_count_.load(std::memory_order_acquire) && exec.on_watched_write != xbe::on_kernel_patch)
         why.push_back("RAM write watches are set (their owners are not serialised)");
     const auto now = device_fingerprints(exec, hw);
     const auto& base = hw.save_baseline->devices;
@@ -560,6 +682,7 @@ void save_state_mark_boot(Executor& exec, XboxHardware& hw) {
         b->controllers += p + 1 < XBOX_PAD_PORTS ? "," : "";
     }
     b->boot_time = hw.cmos.boot_time;
+    if (const XboxSystem* s = hle_of(exec)) b->hle_dvd_gen = s->hle_heap.fs.dvd_gen();
     hw.save_baseline = std::move(b);
 }
 
@@ -599,6 +722,9 @@ SaveStateKey save_state_key(const Executor& exec, const XboxHardware& hw, const 
                          ", halt_sentinels " + u64s(exec.halt_sentinels) + ", tick_period " + u64s(exec.tick_period));
     put("gpu_model", id.gpu_model);
     put("hle_call_time", id.hle_call_time);
+    // The HLE kernel sizes and aligns its memory to the host's fastmem
+    // granule (XbeHeap::sys_alloc, vm_commit, the image's pages): guest-visible.
+    put("hle_host_granule", hle_of(exec) ? u64s(exec.user_host_granule()) : std::string());
     put("device_threads", "off");   // forced off while states are saved and loaded (save_state.hpp)
     put("network", u64s(unsigned(network)));
     put("hdd", id.hdd);
@@ -645,7 +771,7 @@ bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     }
     if (event_refusal(hw, /*before_drain=*/false, err)) { err = "save refused: " + err; return false; }
 
-    Machine m{exec, hw};
+    Machine m{exec, hw, hle_of(exec)};
     std::vector<uint8_t> body;
     Writer w(body);
     for (const Section& s : SECTIONS) w.section(s.id, s.version, [&](Writer& sw) { s.save(sw, m); });
@@ -749,7 +875,7 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     // Two passes over the same field lists: the first (dry) reads and checks
     // every section and changes nothing; the second applies.  A file the
     // first pass accepts cannot fail the second.
-    Machine m{exec, hw};
+    Machine m{exec, hw, hle_of(exec)};
     auto pass = [&](bool dry) {
         for (size_t i = 0; i < N; ++i) {
             Reader r(found[i]->data, found[i]->size,
@@ -767,7 +893,13 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     threads.keep();
     exec.flush_translations();
     exec.prepare_host_write(0, exec.ram_size);
-    if (!pass(false)) { err = "load failed after the check passed (a bug; the machine is not usable): " + err; return false; }
+    // The writes into RAM are the load's, not the guest's: the watches that
+    // report kernel patches (the only ones a load allows) hear nothing.
+    const auto on_watched = exec.on_watched_write;
+    exec.on_watched_write = nullptr;
+    const bool applied = pass(false);
+    exec.on_watched_write = on_watched;
+    if (!applied) { err = "load failed after the check passed (a bug; the machine is not usable): " + err; return false; }
     for (const Section& s : SECTIONS) if (s.post_load) s.post_load(m);
     // RAM and the CPU state were replaced: drop every translation, the
     // soft TLB and the paged window's mappings (built again as the guest

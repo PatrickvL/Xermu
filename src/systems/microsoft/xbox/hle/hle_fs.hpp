@@ -28,6 +28,7 @@
 #include "systems/microsoft/xbox/hle/title_updates.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/io_activity.hpp"
+#include "systems/microsoft/xbox/sha1.hpp"
 #include "cpu/log.hpp"
 
 #include <algorithm>
@@ -1106,6 +1107,196 @@ public:
         return cur;
     }
 
+    // ---- Save states (doc/design/save-states.md) ----------------------
+    // A state names a host file by its drive and the path below the drive's
+    // folder ('/'-separated), never by the host path: the drives' folders
+    // are the boot's (configure).  A file outside every drive cannot be
+    // named; the save is refused (save_blocker).
+    using SavedPath = std::pair<int32_t, std::string>;   // device index, path below its folder
+    SavedPath saved_path(const std::string& host, int device = -1) const {
+        for (size_t i = 0; i < devices_.size(); ++i) {
+            if (device >= 0 && size_t(device) != i) continue;
+            const std::string& d = devices_[i].host;
+            if (host == d) return {int32_t(i), std::string()};
+            if (!d.empty() && host.size() > d.size() + 1 && host.compare(0, d.size(), d) == 0 &&
+                (host[d.size()] == '/' || host[d.size()] == '\\'))
+                return {int32_t(i), host.substr(d.size() + 1)};
+        }
+        return {-1, host};
+    }
+    std::string host_path(const SavedPath& p) const {
+        const std::string& d = devices_[size_t(p.first)].host;
+        return p.second.empty() ? d : d + "/" + p.second;
+    }
+    // Why the file system's state cannot be saved, or "".
+    std::string save_blocker() const {
+        for (const auto& [id, h] : handles_)
+            if (saved_path(h->host, h->device).first < 0) return "a file open outside the emulated drives (" + h->host + ")";
+        for (const auto* m : {&guest_times_, &created_order_})
+            for (const auto& [host, v] : *m)
+                if (saved_path(host).first < 0) return "a file outside the emulated drives (" + host + ")";
+        for (const auto& [dir, slots] : free_slots_)
+            if (saved_path(dir).first < 0) return "a folder outside the emulated drives (" + dir + ")";
+        return {};
+    }
+    uint32_t dvd_gen() const { return dvd_gen_; }   // the discs put in so far
+
+    // The open files (handles: a file each, duplicates sharing it), the
+    // links, the tray, the volumes' cluster sizes, the times and directory
+    // slots of what this session wrote.  Not the host's FILE handles (opened
+    // again, reopen_files), the share counts (counted again from the files)
+    // or the host's caches and notes (dvd_layout_, the misses and failed
+    // opens).  The disc is the boot's (save_state.cpp refuses a save after
+    // another was put in).  A load checks that every open file is there.
+    template<class Ar> friend void state(Ar& ar, HleFs& fs) {
+        std::map<uint32_t, uint32_t> ids;   // handle -> its file, an index into `files`
+        std::vector<Handle> files;          // host: the path below its drive's folder
+        std::map<SavedPath, uint64_t> times, created;
+        std::map<SavedPath, std::vector<uint64_t>> free_slots;
+        if constexpr (!Ar::loading) {
+            std::map<const Handle*, uint32_t> index;
+            for (const auto& [id, h] : std::map<uint32_t, std::shared_ptr<Handle>>(fs.handles_.begin(), fs.handles_.end())) {
+                const auto [it, fresh] = index.emplace(h.get(), uint32_t(files.size()));
+                if (fresh) {
+                    files.push_back(*h);
+                    files.back().host = fs.saved_path(h->host, h->device).second;
+                }
+                ids[id] = it->second;
+            }
+            for (const auto& [host, t] : fs.guest_times_) times[fs.saved_path(host)] = t;
+            for (const auto& [host, n] : fs.created_order_) created[fs.saved_path(host)] = n;
+            for (const auto& [dir, s] : fs.free_slots_) free_slots[fs.saved_path(dir)] = s;
+        }
+        ar.local(ids, files, times, created, free_slots);
+        ar(fs.fallback_handle_, fs.links_, fs.dvd_tray_open_, fs.cluster_sectors_, fs.created_count_);
+        if constexpr (Ar::loading) {
+            const size_t nd = fs.devices_.size();
+            for (const auto& [id, f] : ids) ar.check(f < files.size(), "a handle names no open file");
+            for (const Handle& h : files) ar.check(h.device >= 0 && size_t(h.device) < nd, "an open file is on no drive");
+            for (const auto* m : {&times, &created})
+                for (const auto& [p, v] : *m) ar.check(p.first >= 0 && size_t(p.first) < nd, "a file time is on no drive");
+            for (const auto& [p, v] : free_slots) ar.check(p.first >= 0 && size_t(p.first) < nd, "a folder is on no drive");
+            if (!ar.ok()) return;
+            if (!ar.stores()) {   // the dry pass: the open files are on this host
+                for (const Handle& h : files) {
+                    std::error_code ec;
+                    const std::string host = fs.host_path({h.device, h.host});
+                    ar.check(h.dir || h.volume || h.image || std::filesystem::is_regular_file(host, ec),
+                             "the open file " + host + " is not there");
+                }
+                return;
+            }
+            fs.close_all();
+            fs.shares_.clear();
+            std::vector<std::shared_ptr<Handle>> made;
+            for (Handle& h : files) {
+                h.host = fs.host_path({h.device, h.host});
+                if (!h.share_key.empty()) h.share_key = lower(h.host);
+                h.fp = nullptr;
+                made.push_back(std::make_shared<Handle>(std::move(h)));
+            }
+            for (const auto& [id, f] : ids) fs.handles_[id] = made[f];
+            fs.guest_times_.clear();
+            fs.created_order_.clear();
+            fs.free_slots_.clear();
+            for (const auto& [p, t] : times) fs.guest_times_[fs.host_path(p)] = t;
+            for (const auto& [p, n] : created) fs.created_order_[fs.host_path(p)] = n;
+            for (const auto& [p, s] : free_slots) fs.free_slots_[fs.host_path(p)] = s;
+        }
+    }
+    // After a load: the open files' host handles and share counts.
+    void reopen_files() {
+        std::vector<Handle*> once;
+        for (auto& [id, h] : handles_)
+            if (std::find(once.begin(), once.end(), h.get()) == once.end()) once.push_back(h.get());
+        for (Handle* h : once) {
+            if (!h->dir && !h->volume && !h->image) {
+                h->fp = fopen(h->host.c_str(), h->writable ? "r+b" : "rb");
+                if (!h->fp && h->writable) {   // as create(): a read-only host file
+                    h->fp = fopen(h->host.c_str(), "rb");
+                    h->writable = false;
+                }
+            }
+            share_add(h->share_key, h->share_held, h->share_allows, +1);
+        }
+    }
+
+    // The hard disk: the sectors written to its raw volumes this session
+    // (raw_sectors_: kept in memory, the disk's only overlay), and a digest
+    // of its host folders as the guest sees them (hdd_digest), which a load
+    // compares: the folders are written in place and cannot be put back, so
+    // a state loads only onto the folders it was saved with.
+    template<class Ar> friend void state_hdd(Ar& ar, HleFs& fs) {
+        if constexpr (!Ar::loading) {
+            std::string digest = fs.hdd_digest();
+            ar(fs.raw_sectors_, digest);
+        } else {
+            decltype(fs.raw_sectors_) raw;
+            std::string digest;
+            ar.local(raw, digest);
+            for (const auto& [part, sectors] : raw)
+                for (const auto& [at, s] : sectors)
+                    ar.check(part >= 1 && part <= 5 && !(at & 511) && s.size() == 512, "a written sector is not one");
+            if (ar.ok() && !ar.stores())
+                ar.check(digest == fs.hdd_digest(), "the hard disk's folders (" + fs.hdd_dir_ +
+                                                        ") are not as they were when the state was saved");
+            if (ar.stores()) fs.raw_sectors_ = std::move(raw);
+        }
+    }
+    // SHA-1 (hex) over the hard disk's host folders: each partition's files
+    // and folders (path below the partition, kind, size, the host's time,
+    // contents), partition0.bin and the boot sectors.
+    std::string hdd_digest() const {
+        sha1_detail::SHA1_CTX c;
+        sha1_detail::sha1_init(&c);
+        auto mix = [&](const void* p, size_t n) { sha1_detail::sha1_update(&c, static_cast<const uint8_t*>(p), n); };
+        auto mix_u64 = [&](uint64_t v) {
+            uint8_t b[8];
+            for (int i = 0; i < 8; ++i) b[i] = uint8_t(v >> (8 * i));
+            mix(b, 8);
+        };
+        auto mix_file = [&](const std::string& rel, const std::filesystem::path& p) {
+            std::error_code ec;
+            const auto st = std::filesystem::status(p, ec);
+            if (!std::filesystem::exists(st)) return;
+            const bool dir = std::filesystem::is_directory(st);
+            mix(rel.c_str(), rel.size() + 1);
+            mix_u64(dir);
+            mix_u64(dir ? 0 : uint64_t(std::filesystem::file_size(p, ec)));
+            // The host's time (not the session's guest_times_), as a FILETIME
+            // as stat_host converts it: the same on every host's file clock.
+            const int64_t t_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::filesystem::last_write_time(p, ec).time_since_epoch()).count() / 100;
+            mix_u64(uint64_t(t_100ns - file_clock_offset_100ns() + FILETIME_UNIX_EPOCH));
+            if (dir) return;
+            if (FILE* f = fopen(p.string().c_str(), "rb")) {
+                std::vector<uint8_t> buf(65536);
+                for (size_t n; (n = fread(buf.data(), 1, buf.size(), f)) > 0;) mix(buf.data(), n);
+                fclose(f);
+            }
+        };
+        for (const Device& d : devices_) {
+            if (d.partition < 1 || d.host.empty()) continue;
+            const std::string tag = "Partition" + std::to_string(d.partition);
+            std::vector<std::pair<std::string, std::filesystem::path>> named;
+            std::error_code ec;
+            for (auto it = std::filesystem::recursive_directory_iterator(d.host, ec);
+                 !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+                named.emplace_back(tag + "/" + it->path().lexically_relative(d.host).generic_string(), it->path());
+            std::sort(named.begin(), named.end());
+            mix_file(tag, d.host);
+            for (const auto& [rel, p] : named) mix_file(rel, p);
+        }
+        mix_file("partition0.bin", hdd_dir_ + "/partition0.bin");
+        for (int p = 1; p <= 5; ++p) mix_file("Partition" + std::to_string(p) + ".fatx", boot_sector_path(p));
+        uint8_t d[20];
+        sha1_detail::sha1_final(&c, d);
+        static const char* hexd = "0123456789abcdef";
+        std::string s;
+        for (uint8_t b : d) { s += hexd[b >> 4]; s += hexd[b & 15]; }
+        return s;
+    }
+
 private:
     struct Device {
         std::string nt;        // lower-case NT device name
@@ -1396,5 +1587,20 @@ private:
     mutable std::mutex dvd_miss_m_;
     std::string first_dvd_miss_;
 };
+
+// Save states: an open file (HleFs's state: `host` holds the path below its
+// drive's folder there, share_key only whether the file counts in the
+// share checks).
+template<class Ar> void state(Ar& ar, HleFs::Handle& h) {
+    uint64_t next = h.next_entry;
+    bool shared = !h.share_key.empty();
+    ar(h.device, h.host, h.image, h.img, h.dir, h.volume, h.writable, h.delete_on_close, h.access, h.share_held,
+       h.share_allows, h.pos, h.entries, h.mask, h.enumerated, h.dvd_gen, h.unbuffered, h.synchronous);
+    ar.local(next, shared);
+    if (ar.stores()) {
+        h.next_entry = size_t(next);
+        h.share_key = shared ? "1" : "";
+    }
+}
 
 } // namespace xbe

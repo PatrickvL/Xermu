@@ -2246,6 +2246,103 @@ struct XbeHeap {
 };
 
 // ---------------------------------------------------------------------------
+// Save states (doc/design/save-states.md): the kernel's guest state, one
+// field list per type.  Left out: the host's pointers and callbacks (nv2a_ptr,
+// smbus_ptr, cmos_ptr, nvnet, eeprom, set_refresh, device_clock,
+// hw_boot_system_time, ram_view, ram_ctx, sys_exec, ram_exec, dvd_mech,
+// hdd_mech), what the boot sets from the key's inputs (mac, region_follow_title,
+// language, audio_flags, call_time, xbe_directory, xbe_path, xbe_digest_failure,
+// relaunch.dashboard_available), logging and statistics (hmac_long_key_title,
+// vm_cluster_pages, vm_scattered_pages, vm_host_bytes, vm_host_failed), and
+// the file system (HleFs: its own sections).  A pending relaunch and a
+// parked thread refuse the save (save_state.cpp, machine_blockers).
+template<class Ar> void state(Ar& ar, PendingThread& t) {
+    ar(t.start_routine, t.start_context, t.stack_size, t.tls_size, t.system_routine, t.handle, t.stack, t.stack_total, t.fs);
+}
+template<class Ar> void state(Ar& ar, PendingDpc& d) { ar(d.routine, d.context, d.dpc_va, d.timer_va, d.arg2); }
+template<class Ar> void state(Ar& ar, XbeHeap::Timer& t) { ar(t.due, t.period, t.dpc, t.apc, t.apc_context, t.apc_fs); }
+template<class Ar> void state(Ar& ar, XbeHeap::Apc& a) { ar(a.routine, a.context, a.arg2, a.arg3); }
+template<class Ar> void state(Ar& ar, XbeHeap::Isr& i) { ar(i.object, i.routine, i.context); }
+template<class Ar> void state(Ar& ar, XbeHeap::SysMapping& m) { ar(m.pa, m.size, m.guard, m.owns_ram); }
+template<class Ar> void state(Ar& ar, XbeHeap::PendingRead& r) {
+    ar(r.ready_at, r.offset, r.fs, r.handle, r.buf, r.length, r.iosb, r.event, r.apc, r.apc_context);
+}
+template<class Ar> void state(Ar& ar, XbeHeap::IoCompletionPacket& p) { ar(p.key, p.apc_context, p.status, p.information); }
+template<class Ar> void state(Ar& ar, XbeHeap::IoCompletion& c) { ar(c.irp, c.esp, c.set_eax, c.eax); }
+template<class Ar> void state(Ar& ar, XbeHeap::IoSync& s) { ar(s.irp, s.block, s.esp, s.nargs, s.returned_length, s.pending); }
+template<class Ar> void state(Ar& ar, XbeHeap::VmRegion& r) { ar(r.base, r.size, r.alloc_protect, r.page, r.pa); }
+template<class Ar> void state(Ar& ar, XbeHeap::VmCluster& c) { ar(c.pa, c.used); }
+template<class Ar> void state(Ar& ar, XbeHeap::ImagePages& i) { ar(i.va, i.granule, i.paged, i.chunk_pa); }
+template<class Ar> void state(Ar& ar, XbeHeap& h) {
+    // Memory: the allocators, the system region, the regions, the image.
+    ar(h.next_alloc, h.next_high, h.contiguous_limit, h.title_ram_limit, h.gpu_instance_size, h.pages, h.alloc_sizes,
+       h.block_sizes, h.page_protect, h.persisted_pages, h.sys_free, h.sys_maps, h.sys_pool_free, h.vm_regions,
+       h.vm_paged, h.vm_paged_mode, h.vm_va_free, h.vm_clusters, h.image_pa_lo, h.image_pa_hi, h.image);
+    // Objects, handles, threads, waits, APCs, timers, DPCs, interrupts.
+    ar(h.next_handle, h.objects, h.refs, h.permanent_objects, h.thread_objects, h.thread_aliases, h.named_objects,
+       h.symlinks, h.file_objects, h.file_object_of, h.pending_threads, h.thread_suspend, h.thread_fs,
+       h.thread_priority, h.thread_disable_boost, h.thread_abs_priority, h.thread_notify, h.exit_notified,
+       h.process_priority, h.alerted, h.linked_mutants);
+    ar(h.wait_deadline, h.signal_and_wait, h.waiting_on, h.pulsed, h.wait_order, h.wait_seq, h.waiting_all,
+       h.wait_objects, h.cs_waiting, h.cs_spin_count, h.readied, h.unwait_increment, h.wait_retry, h.waits_done,
+       h.wait_budget, h.boosted_key, h.yield_step, h.nt_yield_fs, h.sync_progress, h.wake_fs, h.resume_handle,
+       h.wait_alertable, h.in_dispatch, h.irql_exit, h.priority_exit);
+    ar(h.apcs, h.pending_apcs, h.kernel_apcs, h.timers, h.timers_min, h.stall_until, h.stall_ticks, h.pending_dpcs,
+       h.isrs, h.seh, h.io_completions, h.io_syncs, h.io_irps, h.io_must_complete, h.io_completion_packets);
+    // Time, drive timing, the console's settings and state.
+    ar(h.boot_system_time, h.perf_last, h.fsc_cache_pages, h.fsc_dvd_pages, h.io_ready_at, h.pending_reads,
+       h.boot_ready_at, h.video_flags, h.av_region, h.av_saved_data, h.tray_state, h.tray_changes,
+       h.shutdown_requested, h.shutdown_started, h.powered_off, h.saved_settings, h.eeprom_saved,
+       h.eeprom_user_saved, h.smc_scratch, h.crypto_override, h.relaunch.firmware_return);
+}
+
+// After a load, what the host keeps of the kernel's state: each thread's
+// SEH frames point at seh_parked again, and the host's fast path onto the
+// system region's and the paged user range's RAM (Executor::host_map_user)
+// is rebuilt from the page tables as the kernel maps it: the system region's
+// own memory (sys_maps with owns_ram; not MmMapIoSpace views, which sys_unmap
+// never unmaps there), every page of the paged user range, and the XBE
+// image's runs, each RAM page once.  The guest does not see the fast path
+// (the regions' MMIO path takes no guest time), only the speed.
+inline void hle_after_load(Executor& exec, XbeHeap& heap) {
+    for (auto& [fs, f] : heap.seh) f.parked = &heap.seh_parked;
+    std::vector<std::pair<uint32_t, uint32_t>> old;
+    for (const auto& [va, m] : exec.user_host_maps_) old.emplace_back(va, m.len);
+    for (const auto& [va, len] : old) exec.host_unmap_user(va, len);
+    const uint32_t g = uint32_t(exec.user_host_granule());
+    if (!g) return;
+    // Granule by granule, where its pages are one aligned run of RAM not
+    // mapped yet; adjacent ones as one mapping below 64 KB granules (as
+    // XbeHeap::vm_host_map).
+    auto map_range = [&](uint32_t lo, uint32_t hi, uint32_t (*pte)(const Executor&, uint32_t)) {
+        uint32_t run_va = 0, run_pa = 0, run_len = 0;
+        auto flush = [&] {
+            if (run_len) exec.host_map_user(run_va, run_pa, run_len);
+            run_len = 0;
+        };
+        for (uint32_t v = lo; v < hi && v >= lo; v += g) {
+            const uint32_t e = pte(exec, v), pa = e & ~0xFFFu;
+            bool whole = e && !(pa & (g - 1)) && !exec.user_host_view(pa);
+            for (uint32_t o = 0x1000; whole && o < g; o += 0x1000) whole = pte(exec, v + o) == e + o;
+            if (!whole) { flush(); continue; }
+            if (run_len && g < 0x10000u && v == run_va + run_len && pa == run_pa + run_len) { run_len += g; continue; }
+            flush();
+            run_va = v, run_pa = pa, run_len = g;
+        }
+        flush();
+    };
+    for (const auto& [va, m] : heap.sys_maps)
+        if (m.owns_ram)
+            map_range(va, va + m.size, [](const Executor& x, uint32_t v) {
+                return x.system_map_.empty() ? 0u : x.system_map_[(v - SYSTEM_VA_BASE) >> 12];
+            });
+    map_range(USER_PAGED_BASE, USER_PAGED_BASE + USER_PAGED_SIZE, [](const Executor& x, uint32_t v) {
+        return x.user_map_.empty() ? 0u : x.user_map_[(v - USER_PAGED_BASE) >> 12];
+    });
+    if (exec.image_paged()) exec.host_image_runs(exec.identity_remap_va, exec.identity_remap_va + exec.identity_remap_size);
+}
+
+// ---------------------------------------------------------------------------
 // File system ordinals (host-backed, see hle_fs.hpp).
 // Returns false for ordinals it does not handle.
 // ---------------------------------------------------------------------------

@@ -114,6 +114,12 @@ struct SehFrames : std::vector<SehFrame> {
     SehParked* parked = nullptr;
 };
 
+// Save states: a thread's frames (`parked` is set again on load, XbeHeap::seh_frames).
+template<class Ar> void state(Ar& ar, SehFrame& f) {
+    ar(f.unwind, f.area_top, f.call_esp, f.record, f.context, f.guard, f.dispatcher, f.reg, f.nested, f.target);
+}
+template<class Ar> void state(Ar& ar, SehFrames& f) { ar(static_cast<std::vector<SehFrame>&>(f)); }
+
 inline uint32_t seh_rd(Executor& exec, uint32_t va) {
     GuestMem mem = guest_mem(exec);
     return mem.rd32(va);

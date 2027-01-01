@@ -11,7 +11,10 @@
 // checks), so saving and loading cannot drift apart.  The archives handle
 // every field type in one place: integers, bool (one byte, 0 or 1 on
 // load), enums (their underlying type), float/double (their bits), C
-// arrays, std::array, std::vector and std::string (a u32 count first),
+// arrays, std::array, std::vector, std::deque and std::string (a u32 count
+// first), std::map, std::set and their unordered kinds (a u32 count, then
+// the entries in key order, also an unordered one's: a file does not
+// depend on the host's hashing; a load refuses keys out of order),
 // save_state::slice (part of an array) and nested structs, which need a
 // state() of their own (found by argument-dependent lookup, so it lives in
 // the struct's namespace).  Host-only members (pointers, caches, threads)
@@ -20,11 +23,17 @@
 //
 // Machine-independent: no Xbox types here.  The sections, the file and the
 // key are systems/microsoft/xbox/save_state.cpp.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <deque>
+#include <map>
+#include <set>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -53,6 +62,21 @@ template<class T> struct is_std_array : std::false_type {};
 template<class T, size_t N> struct is_std_array<std::array<T, N>> : std::true_type {};
 template<class T> struct is_vector : std::false_type {};
 template<class T, class A> struct is_vector<std::vector<T, A>> : std::true_type {};
+template<class T, class A> struct is_vector<std::deque<T, A>> : std::true_type {};
+// Keyed containers: `ordered` iterates in key order already.
+template<class T> struct keyed { static constexpr bool value = false, ordered = false, map = false; };
+template<class K, class V, class C, class A> struct keyed<std::map<K, V, C, A>> {
+    static constexpr bool value = true, ordered = true, map = true;
+};
+template<class K, class V, class H, class E, class A> struct keyed<std::unordered_map<K, V, H, E, A>> {
+    static constexpr bool value = true, ordered = false, map = true;
+};
+template<class K, class C, class A> struct keyed<std::set<K, C, A>> {
+    static constexpr bool value = true, ordered = true, map = false;
+};
+template<class K, class H, class E, class A> struct keyed<std::unordered_set<K, H, E, A>> {
+    static constexpr bool value = true, ordered = false, map = false;
+};
 template<class T> struct is_pair : std::false_type {};
 template<class A, class B> struct is_pair<std::pair<A, B>> : std::true_type {};
 template<class T> struct is_slice : std::false_type {};
@@ -132,8 +156,56 @@ template<class A> struct Archive {
             } else {
                 for (auto& e : v) field(e);
             }
+        } else if constexpr (detail::keyed<U>::value) {
+            keyed_field(const_cast<U&>(v));
         } else {
             state(a, const_cast<U&>(v));   // a nested struct: its own state(), by ADL
+        }
+    }
+
+private:
+    // A map or set: its entries in key order.  A load reads them into a new
+    // container (also in a dry pass, to check the order; an entry's state()
+    // must change nothing beyond its fields) and stores it whole.
+    template<class U> void keyed_field(U& v) {
+        using K = typename U::key_type;
+        A& a = static_cast<A&>(*this);
+        uint32_t n = uint32_t(v.size());
+        a.count(n);
+        if constexpr (A::loading) {
+            if (!a.ok()) return;
+            U tmp;
+            const bool dry = a.set_dry(false);
+            K prev{};
+            for (uint32_t i = 0; i < n && a.ok(); ++i) {
+                K k{};
+                field(k);
+                if (i && !(prev < k)) a.fail("keys out of order or repeated");
+                if constexpr (detail::keyed<U>::map) {
+                    typename U::mapped_type m{};
+                    field(m);
+                    if (a.ok()) tmp.emplace(k, std::move(m));
+                } else if (a.ok()) {
+                    tmp.insert(k);
+                }
+                prev = std::move(k);
+            }
+            a.set_dry(dry);
+            a.store(v, std::move(tmp));
+        } else {
+            std::vector<typename U::value_type*> es;
+            es.reserve(v.size());
+            for (auto& e : v) es.push_back(const_cast<typename U::value_type*>(&e));
+            auto key = [](const typename U::value_type* e) -> const K& {
+                if constexpr (detail::keyed<U>::map) return e->first;
+                else return *e;
+            };
+            if constexpr (!detail::keyed<U>::ordered)
+                std::sort(es.begin(), es.end(), [&](const auto* x, const auto* y) { return key(x) < key(y); });
+            for (auto* e : es) {
+                field(const_cast<K&>(key(e)));
+                if constexpr (detail::keyed<U>::map) field(e->second);
+            }
         }
     }
 };

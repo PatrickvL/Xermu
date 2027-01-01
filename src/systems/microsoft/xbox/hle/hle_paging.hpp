@@ -173,4 +173,25 @@ struct HlePaging {
     }
 };
 
+// Save states (doc/design/save-states.md): the directory and the tables as
+// applied (a present flag per PDE, then its 1024 PTEs).  The pages they map
+// are the executor's paged user range, saved with it.
+template<class Ar> void state(Ar& ar, HlePaging& p) {
+    ar(p.pd_pa, p.pd_applied, p.idt_pa, p.warned_outside);
+    for (auto& t : p.pt_applied) {
+        bool has = t != nullptr;
+        uint32_t ptes[1024] = {};
+        if constexpr (!Ar::loading)
+            if (has) std::memcpy(ptes, t.get(), sizeof ptes);
+        ar.local(has);
+        if (has) ar.local(ptes);
+        if (!ar.stores()) continue;
+        if (!has) t.reset();
+        else {
+            if (!t) t = std::make_unique<uint32_t[]>(1024);
+            std::memcpy(t.get(), ptes, sizeof ptes);
+        }
+    }
+}
+
 }  // namespace xbe

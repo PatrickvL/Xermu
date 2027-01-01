@@ -219,4 +219,7 @@ private:
     std::string path_;
 };
 
+// Save states: an entry an open file holds (HleFs::Handle::img).
+template<class Ar> void state(Ar& ar, XisoImage::Entry& e) { ar(e.sector, e.size, e.attributes, e.at, e.dir, e.name); }
+
 } // namespace xbe

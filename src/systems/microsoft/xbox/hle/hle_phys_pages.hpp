@@ -194,4 +194,10 @@ struct PhysPages {
     }
 };
 
+// Save states (doc/design/save-states.md): every field is the guest's.
+template<class Ar> void state(Ar& ar, PhysPages& p) {
+    ar(p.state, p.kind, p.busy, p.va, p.next, p.prev, p.locks, p.head, p.tail, p.cursor, p.free_count,
+       p.reserve_count, p.used_by_busy);
+}
+
 }  // namespace xbe
