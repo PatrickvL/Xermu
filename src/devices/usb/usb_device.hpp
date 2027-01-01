@@ -110,7 +110,7 @@ inline UsbStatus UsbDevice::in(uint8_t ep, uint8_t* buf, int max, int& len) {
     case CtlStage::data_in: {
         int n = ctl_len - ctl_pos;
         if (n > max) n = max;
-        memcpy(buf, ctl_buf + ctl_pos, n);
+        if (n > 0) memcpy(buf, ctl_buf + ctl_pos, n);   // (a zero-length packet may carry no buffer)
         ctl_pos += n;
         len = n;
         return UsbStatus::ack;
@@ -132,7 +132,7 @@ inline UsbStatus UsbDevice::out(uint8_t ep, const uint8_t* buf, int len) {
     case CtlStage::data_out: {
         int n = len;
         if (ctl_len + n > (int)sizeof(ctl_buf)) n = (int)sizeof(ctl_buf) - ctl_len;
-        memcpy(ctl_buf + ctl_len, buf, n);
+        if (n > 0) memcpy(ctl_buf + ctl_len, buf, n);
         ctl_len += n;
         return UsbStatus::ack;
     }
