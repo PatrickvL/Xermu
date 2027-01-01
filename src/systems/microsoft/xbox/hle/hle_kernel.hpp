@@ -791,6 +791,9 @@ struct XbeHeap {
     systems::xbox::CmosState* cmos_ptr = nullptr;     // NtSetSystemTime marks the CMOS valid
     systems::xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const systems::xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
+    // The console's MAC address without an imported EEPROM (BootConfig::mac;
+    // else the built-in EEPROM's, XboxEeprom::DEFAULT_MAC).
+    uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
     // Report a game region the title's certificate allows when the console's
     // is not among them (BootConfig::region_follow_title; off: as a console).
     bool region_follow_title = false;
@@ -5852,8 +5855,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else {
             memcpy(image + Ee::USER, user, sizeof(user));
             memcpy(image + Ee::SERIAL, "000000000000", 12);
-            const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-            memcpy(image + Ee::MAC, mac, 6);
+            memcpy(image + Ee::MAC, heap->mac, 6);
             memcpy(image + Ee::VIDEO_STANDARD, &heap->av_region, 4);
             memcpy(image + Ee::GAME_REGION, &game_region, 4);
             Ee::refresh_checksums(image);

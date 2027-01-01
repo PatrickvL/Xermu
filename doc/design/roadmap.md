@@ -87,7 +87,7 @@ far each got.
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| System link (XLink Kai, XBSlink) | xemu, Cxbx-Reloaded | **Written (Linux):** `XERMU_NET=tap:NAME` bridges NVNet to a tap device the user set up ([xbox-machine.md](xbox-machine.md)); tested with socket pairs standing in for the tap, not yet with a real tap, a title or a console. Still to do: Windows (TAP-Windows6 or Npcap), macOS (BPF on a feth pair, or vmnet), a MAC per instance without a second EEPROM, a frontend setting |
+| System link (XLink Kai, XBSlink) | xemu, Cxbx-Reloaded | **Written (Linux):** `XERMU_NET=tap:NAME` bridges NVNet to a tap device the user set up ([xbox-machine.md](xbox-machine.md)); tested with socket pairs standing in for the tap, not yet with a real tap, a title or a console. A MAC per instance: done, each install makes its own random, locally administered address at its first start and keeps it in its settings (Settings → Network, with **New random**; an imported EEPROM keeps its own; `xermu_capture` and the tests keep the fixed one unless `XERMU_MAC` gives one), so two instances on one segment no longer share the built-in EEPROM's MAC; `test_console_mac`, `test_eeprom`. Still to do: Windows (TAP-Windows6 or Npcap), macOS (BPF on a feth pair, or vmnet), a frontend setting for the bridge, two instances on one segment tried |
 | Built-in tunnel | none | Ethernet frames over UDP between Xermu instances |
 | Incoming connections | – | Optional port forwards for the NAT |
 

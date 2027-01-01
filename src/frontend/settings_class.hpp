@@ -96,6 +96,7 @@ inline const SettingInfo kSettingInfo[] = {
     {"title_updates", "Title updates", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(title_updates_allow)},
     {"eeprom", "EEPROM", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(eeprom_path)},
     {"eeprom_key", "EEPROM key", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(eeprom_key_path)},
+    {"mac", "MAC address", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(mac)},
     // Input (the mappers read them every frame)
     {"ports", "Controller ports", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(ports)},
     {"mouse_sensitivity", "Mouse sensitivity", SettingClass::Immediate, false,

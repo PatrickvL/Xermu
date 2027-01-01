@@ -6,6 +6,7 @@
 #include "frontend/host_env.hpp"
 #include "frontend/paths.hpp"
 #include "vfs/cci_cache.hpp"
+#include "systems/microsoft/xbox/eeprom.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -121,6 +122,8 @@ std::string settings_to_text(const Settings& s) {
     o << "title_updates = " << (s.title_updates_allow ? "allow" : "block") << "\n";
     o << "eeprom = " << s.eeprom_path << "\n";
     o << "eeprom_key = " << s.eeprom_key_path << "\n";
+    o << "# mac: the console's MAC address without an EEPROM file (made at the first start; unicast)\n";
+    o << "mac = " << s.mac << "\n";
     o << "\n[audio]\n";
     o << "device = " << s.audio_device << "\n";
     o << "volume = " << s.audio_volume << "\n";
@@ -319,6 +322,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "eeprom") s.eeprom_path = std::string(v);
             else if (key == "eeprom_key") s.eeprom_key_path = std::string(v);
+            else if (key == "mac") {
+                const std::string m = normalize_mac(v);
+                if (!m.empty() || v.empty()) s.mac = m;
+                else good = false;
+            }
         } else if (section == "audio") {
             if (key == "device") s.audio_device = std::string(v);
             else if (key == "volume") { good = parse_int(v, s.audio_volume); s.audio_volume = std::clamp(s.audio_volume, 0, 100); }
@@ -438,6 +446,17 @@ bool settings_from_text(std::string_view text, Settings& s) {
         }
     }
     return ok;
+}
+
+std::string normalize_mac(std::string_view text) {
+    uint8_t m[6];
+    return systems::xbox::XboxEeprom::parse_mac(text, m) ? systems::xbox::XboxEeprom::format_mac(m) : std::string();
+}
+
+bool ensure_console_mac(Settings& s) {
+    if (!s.mac.empty()) return false;
+    s.mac = systems::xbox::XboxEeprom::random_mac();
+    return true;
 }
 
 bool settings_load(const std::string& path, Settings& s) {

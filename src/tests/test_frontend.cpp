@@ -334,6 +334,23 @@ static void test_settings(const std::filesystem::path& dir) {
           kLanguages[language_index(lg2.language)].value == 3);
     CHECK(!settings_from_text("[system]\nlanguage = klingon\n", lg2) && lg2.language == "german");
 
+    // The console MAC address: none until made; made once (locally
+    // administered unicast), then kept; saved in the canonical form; a bad
+    // value in the file is rejected (the setting keeps what it had).
+    Settings mc;
+    CHECK(mc.mac.empty() && ensure_console_mac(mc) && !mc.mac.empty());
+    const std::string made = mc.mac;
+    CHECK(!ensure_console_mac(mc) && mc.mac == made);
+    CHECK(normalize_mac(made) == made && (std::stoi(made.substr(0, 2), nullptr, 16) & 3) == 2);
+    Settings mc2;
+    CHECK(settings_from_text(settings_to_text(mc), mc2) && mc2.mac == made);
+    CHECK(settings_from_text("[network]\nmac = 00-50-f2-12-34-56\n", mc2) && mc2.mac == "00:50:F2:12:34:56");
+    CHECK(!settings_from_text("[network]\nmac = 01:00:5E:00:00:01\n", mc2) && mc2.mac == "00:50:F2:12:34:56");
+    CHECK(!settings_from_text("[network]\nmac = junk\n", mc2) && mc2.mac == "00:50:F2:12:34:56");
+    CHECK(normalize_mac("00:00:00:00:00:00").empty() && normalize_mac("02:12:34:56:78").empty());
+    Settings mc3;
+    CHECK(ensure_console_mac(mc3) && mc3.mac != made);   // each install its own
+
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;
     CHECK(!settings_from_text("[system]\nrender_scale = 9\nram_mb = x\n[bindings]\nY = Key:U\njunk\n", u));
@@ -1378,7 +1395,7 @@ static void test_setting_classes() {
         CHECK(cls(id) == imm);
     for (const char* id : {"ram_mb", "pusher", "device_threads", "video_encoder", "dvd", "video_standard", "pal60",
                            "video_modes", "video_override", "fast_disc", "language", "region_follow_title",
-                           "audio_mode", "network_nat", "title_updates", "eeprom", "eeprom_key"})
+                           "audio_mode", "network_nat", "title_updates", "eeprom", "eeprom_key", "mac"})
         CHECK(cls(id) == rst);
     CHECK(cls("render_scale") == app && cls("no_such_setting") == -1);
     // Fairness: only fast disc loading (a speed-up) is locked; its fair value is off.
@@ -1422,7 +1439,7 @@ static void test_profiles(const std::filesystem::path& dir) {
     for (const char* id : {"library_dirs", "render_scale", "device_threads", "record_input", "dvd", "hdd", "hdd_format",
                            "hdd_dir", "use_found_bios_files", "audio_device", "audio_background", "ui_scale", "show_overlay",
                            "pause_in_background", "show_log", "log_level", "network_nat", "title_updates", "eeprom",
-                           "eeprom_key", "ports", "hotkeys"})
+                           "eeprom_key", "mac", "ports", "hotkeys"})
         CHECK(!setting_profilable(id) && setting_info(id));
     for (const char* id : {"display", "audio_volume", "audio_muted", "audio_output"}) CHECK(setting_presentation(id));
     for (const char* id : {"bindings", "fast_disc", "ram_mb", "audio_mode", "mouse_sensitivity"}) CHECK(!setting_presentation(id));

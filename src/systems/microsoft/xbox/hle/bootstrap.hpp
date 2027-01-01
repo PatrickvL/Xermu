@@ -96,6 +96,11 @@ struct BootConfig {
     // XERMU_EEPROM_KEY, else no EEPROM (built-in defaults).
     std::string eeprom_path;
     std::string eeprom_key_path;
+    // The console's MAC address ("00:50:F2:12:34:56") for the built-in
+    // EEPROM: the frontend's per-install one (Settings::mac).  Empty:
+    // XERMU_MAC, else the built-in XboxEeprom::DEFAULT_MAC (xermu_capture and
+    // the tests: the same in every run).  An imported EEPROM keeps its own.
+    std::string mac;
     // The user's own BIOS image to take the XBE signing public key from
     // (bios_pubkey.hpp) for kernels that boot without it (the open kernel;
     // the HLE).  Empty: XERMU_KEY_BIOS, else bios_path.  The RC4 keys tried
@@ -565,9 +570,35 @@ inline void apply_patch_video_modes(XboxSystem& sys, Say&& say) {
     say(msg);
 }
 
+// The console's MAC address (BootConfig::mac, else XERMU_MAC) into the
+// built-in EEPROM on the SMBus (a guest kernel reads it), with its factory
+// checksum, and into the HLE's; none given: XboxEeprom::DEFAULT_MAC.  Not
+// with the user's EEPROM imported (`imported`): a console keeps its own.
+template <typename Say>
+inline void apply_console_mac(XboxSystem& sys, const BootConfig& cfg, bool imported, Say&& say) {
+    memcpy(sys.hle_heap.mac, XboxEeprom::DEFAULT_MAC, 6);
+    if (imported || !sys.hw) return;
+    const char* e = getenv("XERMU_MAC");
+    const std::string text = !cfg.mac.empty() ? cfg.mac : e ? std::string(e) : std::string();
+    if (text.empty()) return;
+    uint8_t mac[6];
+    char msg[160];
+    if (!XboxEeprom::parse_mac(text, mac)) {
+        snprintf(msg, sizeof msg, "[boot] MAC address \"%.40s\" ignored (not a unicast address like 02:12:34:56:78:9A)",
+                 text.c_str());
+        say(msg);
+        return;
+    }
+    XboxEeprom::set_mac(sys.hw->smbus.eeprom.data, mac);
+    memcpy(sys.hle_heap.mac, mac, 6);
+    snprintf(msg, sizeof msg, "[boot] console MAC address: %s", XboxEeprom::format_mac(mac).c_str());
+    say(msg);
+}
+
 template <typename Say>
 inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     load_eeprom_file(sys, cfg, say);
+    apply_console_mac(sys, cfg, sys.eeprom.imported, say);
     // The video standard in effect (xbox_apply_video_standard, never Auto):
     // the factory AV region the HLE reports, and without an imported EEPROM
     // the PAL-60 bit of its default VideoFlags, only while PAL-60 is in

@@ -187,6 +187,11 @@ struct Settings {
     bool title_updates_allow = false;
     std::string eeprom_path;
     std::string eeprom_key_path;
+    // The console's MAC address ("02:12:34:56:78:9A") while no EEPROM is
+    // imported (BootConfig::mac): each install's own, made at its first start
+    // (ensure_console_mac) so that two Xermus on one network differ.  A
+    // console setting: applies when a title starts.
+    std::string mac;
     // Disc image in the DVD drive for BIOS / guest-kernel boots ("" = no
     // disc); --dvd overrides it.  HLE boots keep their folder D:.
     std::string dvd_path;
@@ -279,6 +284,14 @@ bool settings_from_text(std::string_view text, Settings& s);
 // (s unchanged).  save: writes a temporary file and renames it over.
 bool settings_load(const std::string& path, Settings& s);
 bool settings_save(const std::string& path, const Settings& s);
+
+// The console MAC address in its settings form ("02:12:34:56:78:9A"), from
+// "xx:xx:xx:xx:xx:xx" or with '-': "" when it is not a unicast address.
+std::string normalize_mac(std::string_view text);
+// Settings::mac when it has none yet: a new random one (locally
+// administered, unicast; XboxEeprom::random_mac).  True when it made one:
+// the settings are saved then, and the address stays from then on.
+bool ensure_console_mac(Settings& s);
 
 // Put `path` first in the recent list (deduplicated, capped).
 void settings_add_recent(Settings& s, const std::string& path);

@@ -1431,6 +1431,40 @@ void network_eeprom(UiState& ui) {
     }
 }
 
+// The console's MAC address (the built-in EEPROM's): this install's own,
+// typed (kept only when it is a unicast address) or made anew.
+void network_mac(UiState& ui) {
+    Settings& s = *ui.settings;
+    if (s.mac != ui.mac_edit_for) {   // changed elsewhere (New random, a reload): show it
+        snprintf(ui.mac_edit, sizeof ui.mac_edit, "%s", s.mac.c_str());
+        ui.mac_edit_for = s.mac;
+    }
+    row(ui, "mac", "MAC address", "The console's network address without an EEPROM file: each Xermu install has its own, "
+                   "made at its first start, so that two on one network do not collide.  Six hex pairs, a unicast "
+                   "address (the first byte even).  An EEPROM file keeps its console's own.  Applies when a title starts.");
+    const float rest = buttons_width({"New random"});
+    const bool wrap = field_width(rest) < 0;
+    const float fit = ImGui::CalcTextSize("00:00:00:00:00:00__").x + 2 * ImGui::GetStyle().FramePadding.x;
+    ImGui::SetNextItemWidth(wrap ? -FLT_MIN : std::min(field_width(rest), fit));
+    if (ImGui::InputTextWithHint("##mac", "02:12:34:56:78:9A", ui.mac_edit, sizeof ui.mac_edit)) {
+        const std::string m = normalize_mac(ui.mac_edit);
+        if (!m.empty() && m != s.mac) {
+            s.mac = m;
+            ui.mac_edit_for = m;   // keep the text as typed
+            ui.act.settings_changed = true;
+        }
+    }
+    if (!wrap) ImGui::SameLine();
+    if (ImGui::Button("New random") || scripted("settings:MAC address=New random")) {
+        s.mac.clear();
+        ensure_console_mac(s);
+        ui.act.settings_changed = true;
+    }
+    if (normalize_mac(ui.mac_edit).empty()) tag("not a unicast MAC address: not saved", kWarn);
+    else if (!s.eeprom_path.empty()) tag("not used: the EEPROM file's own", kDim);
+    row_end();
+}
+
 // Network: one toggle for the common case, then what going online needs
 // (pages: Connection, EEPROM).
 void section_network(UiState& ui) {
@@ -1449,6 +1483,7 @@ void section_network(UiState& ui) {
         ImGui::EndDisabled();
         if (ui.network_env) tag(("set by XERMU_NET=" + ui.network_env_value).c_str(), kDim);
         row_end();
+        network_mac(ui);
         if (ui.running) {   // the guest's network right now
             row("Now", "The running console's network: the link, the DHCP lease, DNS answers and the last error.");
             const bool bad = ui.net_status.nat && (!ui.net_status.link_up || !ui.net_status.last_error.empty());

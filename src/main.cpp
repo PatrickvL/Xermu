@@ -303,6 +303,9 @@ int main(int argc, char** argv) {
         if (home) app.home = home;
     }
     if (first_run) app.settings.library_dirs = frontend::suggested_library_dirs(app.home);
+    // The console's MAC address: this install's own, made once (also for
+    // settings from before there was one) and saved with the settings.
+    const bool mac_made = frontend::ensure_console_mac(app.settings);
 
     // The data/ folder (other boot modes): up from the executable, next to
     // an AppImage, or in the per-user data folder.
@@ -525,7 +528,7 @@ int main(int argc, char** argv) {
     if (!cli_xbe.empty() || !cli_xiso.empty() || explicit_mode) app.library_stale = true;
     else app.rescan_library(/*wait=*/!cli_ui_script.empty());
     if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
-    if (first_run) app.save_settings();
+    if (first_run || mac_made) app.save_settings();
     app.apply_convert_settings();
     if (!app.settings.dashboards.empty()) app.scan_dashboards();
 

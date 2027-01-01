@@ -236,6 +236,8 @@ struct UiState {
     int   settings_section_pick = -1;                  // a section to show once (SettingsSection), -1 none
     EepromSummary eeprom;                              // Network section: the EEPROM chosen
     std::string   eeprom_checked_for;                  // the paths it describes
+    char          mac_edit[24] = {};                   // Network section: the MAC address being typed
+    std::string   mac_edit_for;                        // the setting it was last synced from
     RebindRequest rebind;
     char  folder_input[512] = {};
     char  dashboard_input[512] = {};

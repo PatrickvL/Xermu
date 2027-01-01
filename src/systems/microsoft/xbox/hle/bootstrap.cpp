@@ -488,6 +488,8 @@ bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     if (!attach_dvd_image(sys, cfg, say)) return false;
     sys.hw->smbus.eeprom_before_read = lle_eeprom_before_read;
     sys.hw->smbus.eeprom_user        = &sys;
+    // No EEPROM import here: the built-in one, with the install's MAC.
+    apply_console_mac(sys, cfg, false, say);
 
     if (!sys.hw->flash.load_bios(cfg.bios_path.c_str())) {
         say("[boot] Failed to load BIOS image");
@@ -1143,6 +1145,7 @@ bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
     options.board = choose_board(cfg, 0, boot_xdk_build(cfg, disc), 0, say);
     options.board.kernel_build = 0;   // nboxkrnl reports its own version
     sys.hw = xbox_setup(*sys.exec, options);
+    apply_console_mac(sys, cfg, false, say);   // the built-in EEPROM nboxkrnl reads
 
     // ---- Keys ----
     nbox.keys = nboxkrnl::default_keys();

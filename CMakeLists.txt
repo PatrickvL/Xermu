@@ -909,6 +909,17 @@ if(NOT MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# Test: the console's MAC address at boot (built-in EEPROM, HLE, an import)
+# ---------------------------------------------------------------------------
+add_executable(test_console_mac src/tests/test_console_mac.cpp)
+target_include_directories(test_console_mac PRIVATE src src/cpu)
+target_link_libraries(test_console_mac PRIVATE xermu_cpu)
+xermu_warnings(test_console_mac)
+if(NOT MSVC)
+    target_link_libraries(test_console_mac PRIVATE Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
 # Test: nboxkrnl end-to-end integration
 # ---------------------------------------------------------------------------
 add_executable(test_nboxkrnl_e2e src/tests/test_nboxkrnl_e2e.cpp)
@@ -1357,7 +1368,7 @@ endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay guest_debug fpu_state spin smc_data smc_threads p6_isa xbox_clocks input_replay stall_timing gdb_stub api lib86cpu_compat lib86cpu_boot pe_loader
           nv2a_rdi_ptimer apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
-          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid usb_passthrough nvnet net_nat net_tap eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
+          nboxkrnl_keys cert_keys console_mac nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates game_patches online_session usb_xid usb_passthrough nvnet net_nat net_tap eeprom frontend hle_objects hle_paging hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs apu_gp_effects)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

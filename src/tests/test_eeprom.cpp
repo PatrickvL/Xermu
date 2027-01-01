@@ -123,6 +123,59 @@ int main() {
     CHECK(E::region_for_title(E::REGION_REST_OF_WORLD, E::REGION_REST_OF_WORLD) == E::REGION_REST_OF_WORLD);
     CHECK(E::region_for_title(E::REGION_JAPAN, 0x80000000) == E::REGION_JAPAN);    // none of the three: kept
 
+    printf("MAC address\n");
+    {
+        // The built-in EEPROM: the fixed default MAC, checksums valid.
+        uint8_t def[XboxEeprom::SIZE];
+        XboxEeprom::init_default(def);
+        XboxEeprom d;
+        memcpy(d.raw, def, sizeof def);
+        CHECK(memcmp(d.mac(), XboxEeprom::DEFAULT_MAC, 6) == 0 && d.factory_checksum_ok() && d.user_checksum_ok());
+        // set_mac: the address and the factory checksum; nothing else.
+        const uint8_t m[6] = {0x02, 0x12, 0x34, 0x56, 0x78, 0x9A};
+        uint8_t before[XboxEeprom::SIZE];
+        memcpy(before, d.raw, sizeof before);
+        XboxEeprom::set_mac(d.raw, m);
+        CHECK(memcmp(d.mac(), m, 6) == 0 && d.factory_checksum_ok() && d.user_checksum_ok());
+        for (size_t i = 0; i < XboxEeprom::SIZE; ++i)
+            if ((i < XboxEeprom::FACTORY_CHECKSUM || i >= XboxEeprom::FACTORY_CHECKSUM + 4) &&
+                (i < XboxEeprom::MAC || i >= XboxEeprom::MAC + 6))
+                CHECK(d.raw[i] == before[i]);
+        CHECK(XboxEeprom::get32(d.raw + XboxEeprom::FACTORY_CHECKSUM) ==
+              XboxEeprom::checksum(d.raw + XboxEeprom::SERIAL, 0x2C));
+        // Parse and format: ':' or '-', either case; round trip in the canonical form.
+        uint8_t p[6] = {};
+        CHECK(XboxEeprom::parse_mac("02:12:34:56:78:9a", p) && memcmp(p, m, 6) == 0);
+        CHECK(XboxEeprom::parse_mac("02-12-34-56-78-9A", p) && memcmp(p, m, 6) == 0);
+        CHECK(XboxEeprom::format_mac(p) == "02:12:34:56:78:9A");
+        CHECK(XboxEeprom::parse_mac("00:50:F2:00:00:01", p) && memcmp(p, XboxEeprom::DEFAULT_MAC, 6) == 0);
+        // Rejected, `out` unchanged: multicast or broadcast, all zero, malformed.
+        for (const char* t : {"01:00:5E:00:00:01", "FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "02:12:34:56:78",
+                              "02:12:34:56:78:9G", "02:12-34:56:78:9A", "0212:34:56:78:9A:", "", "02:12:34:56:78:9A0"}) {
+            uint8_t q[6] = {9, 9, 9, 9, 9, 9};
+            CHECK(!XboxEeprom::parse_mac(t, q) && q[0] == 9 && q[5] == 9);
+        }
+        // Generated: locally administered unicast, whatever the draws (all
+        // ones, all zeros, a counter), and different from draw to draw.
+        struct Fixed { uint32_t v; uint32_t operator()() { return v; } };
+        for (uint32_t v : {0u, ~0u, 0x01010101u, 0xFEFEFEFEu}) {
+            Fixed f{v};
+            uint8_t g[6];
+            XboxEeprom::random_mac(f, g);
+            CHECK((g[0] & 0x03) == 0x02 && XboxEeprom::mac_usable(g));
+            uint8_t back[6];
+            CHECK(XboxEeprom::parse_mac(XboxEeprom::format_mac(g), back) && memcmp(back, g, 6) == 0);
+        }
+        struct Counter { uint32_t n = 0x12345678; uint32_t operator()() { return n += 0x9E3779B9u; } } c;
+        uint8_t g1[6], g2[6];
+        XboxEeprom::random_mac(c, g1);
+        XboxEeprom::random_mac(c, g2);
+        CHECK(memcmp(g1, g2, 6) != 0);
+        const std::string r1 = XboxEeprom::random_mac(), r2 = XboxEeprom::random_mac();   // the host's source
+        uint8_t h[6];
+        CHECK(XboxEeprom::parse_mac(r1, h) && (h[0] & 0x03) == 0x02 && r1 != r2);
+    }
+
     for (const char* n : {"eeprom.bin", "key16.bin", "key32.bin", "key20.bin", "short.bin", "damaged.bin"})
         remove((std::string("test_eeprom_") + n).c_str());
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }

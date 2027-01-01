@@ -25,7 +25,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace systems::inline microsoft::xbox {
@@ -114,8 +116,7 @@ struct XboxEeprom {
         memset(image, 0, SIZE);
         image[GAME_REGION] = 0x01;                            // North America
         memcpy(image + SERIAL, "000000000000", 12);
-        static const uint8_t mac[6] = { 0x00, 0x50, 0xF2, 0x00, 0x00, 0x01 };
-        memcpy(image + MAC, mac, 6);
+        memcpy(image + MAC, DEFAULT_MAC, 6);
         put32(image + VIDEO_STANDARD, 0x00400100);            // NTSC-M
         put32(image + 0x90, 1);                               // language: English
         put32(image + 0xBC, 1);                               // DVD region 1
@@ -125,6 +126,79 @@ struct XboxEeprom {
     static void refresh_checksums(uint8_t image[SIZE]) {
         put32(image + FACTORY_CHECKSUM, checksum(image + SERIAL, 0x2C));
         put32(image + USER, checksum(image + USER + 4, 0x5C));
+    }
+
+    // --- The console's MAC address (the factory section's Ethernet address).
+    // The built-in EEPROM's is DEFAULT_MAC, the same in every copy of Xermu:
+    // two on one network segment then collide.  The frontend gives each
+    // install its own, made once (random_mac) and kept in its settings
+    // (BootConfig::mac); xermu_capture and the tests keep DEFAULT_MAC, so
+    // their runs stay the same.  A user's EEPROM keeps its own MAC.
+    static constexpr uint8_t DEFAULT_MAC[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+
+    // A unicast address (the first octet's bit 0 clear) that is not all
+    // zero: what a NIC can have as its own.
+    static bool mac_usable(const uint8_t mac[6]) {
+        if (mac[0] & 0x01) return false;
+        for (int i = 0; i < 6; ++i)
+            if (mac[i]) return true;
+        return false;
+    }
+    // "00:50:F2:12:34:56" (':' or '-' between the six hex pairs) into `out`;
+    // false, and `out` unchanged, when it is not a usable address.
+    static bool parse_mac(std::string_view text, uint8_t out[6]) {
+        if (text.size() != 17) return false;
+        uint8_t m[6];
+        auto hex = [](char c) {
+            return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        };
+        const char sep = text[2];
+        if (sep != ':' && sep != '-') return false;
+        for (size_t i = 0; i < 6; ++i) {
+            const int hi = hex(text[i * 3]), lo = hex(text[i * 3 + 1]);
+            if (hi < 0 || lo < 0 || (i < 5 && text[i * 3 + 2] != sep)) return false;
+            m[i] = uint8_t(hi << 4 | lo);
+        }
+        if (!mac_usable(m)) return false;
+        memcpy(out, m, 6);
+        return true;
+    }
+    static std::string format_mac(const uint8_t mac[6]) {
+        char s[18];
+        snprintf(s, sizeof s, "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        return s;
+    }
+    // A new address from `rng` (32-bit draws): locally administered (the
+    // first octet's bit 1 set) and unicast (bit 0 clear), the other 46 bits
+    // random.  Not under Microsoft's OUI 00:50:F2 (a made-up address in a
+    // maker's block could be a real device's): the kernel hands the EEPROM's
+    // bytes to ExQueryNonVolatileSetting(XC_FACTORY_ETHERNET_ADDR) as they
+    // are (retail kernel as the HLE models it, nboxkrnl, oxkrnl), and the
+    // title's network stack programs the NIC from that value; no check of
+    // the OUI is known (nxdk's nvnetdrv has none; XNet's is not documented).
+    // The setting takes any unicast address, 00:50:F2:... included.
+    template <typename Rng>
+    static void random_mac(Rng& rng, uint8_t out[6]) {
+        const uint32_t a = uint32_t(rng()), b = uint32_t(rng());
+        out[0] = uint8_t((a & 0xFC) | 0x02);
+        out[1] = uint8_t(a >> 8);
+        out[2] = uint8_t(a >> 16);
+        out[3] = uint8_t(a >> 24);
+        out[4] = uint8_t(b);
+        out[5] = uint8_t(b >> 8);
+    }
+    // From the host's random source (std::random_device: the OS's
+    // cryptographic generator on the supported hosts).
+    static std::string random_mac() {
+        std::random_device rd;
+        uint8_t m[6];
+        random_mac(rd, m);
+        return format_mac(m);
+    }
+    // The MAC of an EEPROM image, with its factory checksum.
+    static void set_mac(uint8_t image[SIZE], const uint8_t mac[6]) {
+        memcpy(image + MAC, mac, 6);
+        put32(image + FACTORY_CHECKSUM, checksum(image + SERIAL, 0x2C));
     }
 
     // Encrypt a plain security section in place (the inverse of
