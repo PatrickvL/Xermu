@@ -1122,6 +1122,8 @@ FilePtr Archive::open_member(const Member& m, std::string& err) {
     return std::make_shared<CachedMember>(shared_from_this(), std::move(s), m.size);
 }
 
+void log_warning(const std::string& line) { warn(line); }
+
 } // namespace vfs::detail
 
 // ===========================================================================

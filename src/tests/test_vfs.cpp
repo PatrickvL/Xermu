@@ -1103,22 +1103,71 @@ int main() {
                   fs::exists(sp) && !fs::exists(part(1)) && !fs::exists(part(2)) &&
                   systems::xbox::media::open_disc(str(sp), d, err) && same_all(d.image, padded),
                   "CciWriter: one file over earlier parts: the parts removed, the file reads back");
-#ifdef _WIN32
-            // A stale part that cannot be removed (open elsewhere, without
-            // delete sharing): finish fails, and the new image goes too.
+            // Stale parts past a gap go too.
             d = {};
-            std::ofstream(part(1), std::ios::binary) << "stale";
-            if (std::FILE* held = std::fopen(str(part(1)).c_str(), "rb")) {
+            vfs::CciWriter w5;
+            std::ofstream(part(n + 2), std::ios::binary) << "stale";
+            std::ofstream(part(n + 7), std::ios::binary) << "stale";
+            check(w5.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit) && w5.write(mixed.data(), mixed.size()) &&
+                  w5.finish(err) && w5.parts() == n && !fs::exists(sp) && !fs::exists(part(n + 2)) && !fs::exists(part(n + 7)) &&
+                  systems::xbox::media::open_disc(str(part(1)), d, err) && same_all(d.image, padded),
+                  "CciWriter: stale parts past a gap removed, the parts read back");
+#ifdef _WIN32
+            const auto leftovers = [&] {   // temporary and moved-aside files
+                size_t k = 0;
+                for (const auto& e : fs::directory_iterator(cdir))
+                    if (str(e.path().filename()).rfind("Parts.", 0) == 0 && e.path().extension() == ".tmp") ++k;
+                return k;
+            };
+            // Files held open without delete sharing cannot move.
+            const auto held_open = [&](const fs::path& p) { return std::fopen(str(p).c_str(), "rb"); };
+            // A part past the new count that cannot move: finish fails, and
+            // the earlier image, with more parts, stays as it was.
+            {
+                d = {};
+                vfs::CciWriter wm;
+                const bool more = wm.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit / 2) &&
+                                  wm.write(mixed.data(), mixed.size()) && wm.finish(err) && wm.parts() > n + 1;
+                const int m = wm.parts();
+                std::vector<std::vector<uint8_t>> before;
+                for (int k = 1; k <= m; ++k) before.push_back(slurp(part(k)));
+                std::FILE* held = held_open(part(n + 1));
                 vfs::CciWriter w4;
                 std::string e4;
-                const bool opened = w4.open(str(sp), err, 3) && w4.write(mixed.data(), mixed.size());
+                const bool opened = w4.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit) &&
+                                    w4.write(mixed.data(), mixed.size());
                 const bool done = opened && w4.finish(e4);
-                std::fclose(held);
-                check(opened && !done && e4.find("cannot remove") != std::string::npos && !fs::exists(sp) && fs::exists(part(1)),
-                      "CciWriter: a stale part that cannot be removed: finish fails, the new image removed");
+                if (held) std::fclose(held);
+                bool same = held != nullptr;
+                for (int k = 1; same && k <= m; ++k) same = slurp(part(k)) == before[size_t(k - 1)];
+                check(more && opened && !done && e4.find("cannot move") != std::string::npos && same && !fs::exists(part(m + 1)) &&
+                          leftovers() == 0 && systems::xbox::media::open_disc(str(part(1)), d, err) && same_all(d.image, padded),
+                      "CciWriter: a part past the new count that cannot move: finish fails, the earlier image intact and readable");
+            }
+            // The other form, held: harmless, the new image is kept.
+            {
+                d = {};
+                std::ofstream(sp, std::ios::binary) << "stale";
+                std::FILE* held = held_open(sp);
+                vfs::CciWriter ws;
+                const bool done = ws.open(str(sp), err, 3, nullptr, vfs::ImageFormat::Cci, 0, limit) &&
+                                  ws.write(mixed.data(), mixed.size()) && ws.finish(err) && ws.parts() == n;
+                if (held) std::fclose(held);
+                check(held && done && fs::exists(sp) && !fs::exists(part(n + 1)) && leftovers() == 0 &&
+                          systems::xbox::media::open_disc(str(part(1)), d, err) && same_all(d.image, padded),
+                      "CciWriter: split beside an unsplit file that cannot move: the parts kept and read back");
+                d = {};
+                fs::remove(sp);
+                held = held_open(part(1));
+                vfs::CciWriter w6;
+                const bool one = w6.open(str(sp), err, 3) && w6.write(mixed.data(), mixed.size()) && w6.finish(err) &&
+                                 w6.parts() == 1;
+                if (held) std::fclose(held);
+                check(held && one && fs::exists(part(1)) && !fs::exists(part(2)) && leftovers() == 0 &&
+                          systems::xbox::media::open_disc(str(sp), d, err) && same_all(d.image, padded),
+                      "CciWriter: one file beside a part that cannot move: the file kept and read back");
+                d = {};
                 fs::remove(part(1));
-            } else {
-                check(false, "CciWriter: a stale part held open");
             }
 #endif
             vfs::CciWriter w1;

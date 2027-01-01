@@ -79,6 +79,8 @@ inline uint64_t fsize64(std::FILE* f) {
 #endif
     return n > 0 ? (uint64_t)n : 0;
 }
+// A line to vfs::set_log's sink.
+void log_warning(const std::string& line);
 } // namespace detail
 
 // A file on the host, opened read only.

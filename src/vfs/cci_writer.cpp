@@ -29,6 +29,7 @@ constexpr uint32_t kHeader = 32;
 constexpr uint32_t kCsoMagic = 0x4F534943;   // "CISO"
 constexpr uint32_t kCsoHeader = 0x18;
 constexpr uint32_t kShift = 2;
+constexpr int kMaxParts = 999;   // the parts of an earlier image looked for, past gaps
 constexpr uint32_t kFlag = 0x80000000;
 constexpr size_t kBatchBlocks = 256;      // 512 KiB of image per job
 
@@ -322,32 +323,48 @@ bool CciWriter::finish(std::string& err) {
     // One file under its name, or the parts as name.1.cci, name.2.cci, ...
     std::vector<std::string> tmps = im.parts;
     tmps.push_back(current_tmp());
+    const int n = int(tmps.size());
+    // An earlier image under this name first goes aside (name.cci.old.<pid>.tmp):
+    // its parts past this image's count, which open_cci would append to
+    // this image's parts, and its other form (harmless: an image in one
+    // file reads no parts, parts no unsplit file), which may stay if it
+    // cannot move.  A needed move that fails moves the others back: the
+    // earlier image stays as it was, this one is not written.
+    std::vector<std::pair<std::string, std::string>> aside;   // its name, the name aside
+    const std::string aside_tail = ".old" + tmp_.substr(path_.size());
+    const auto move_aside = [&](int k, bool needed) {
+        const std::string from = part_path(k);
+        std::error_code rc;
+        if (!fs::exists(u8path(from), rc)) return !rc || !needed || fail("cannot check for " + from + ": " + rc.message());
+        const std::string to = from + aside_tail;
+        fs::rename(u8path(from), u8path(to), rc);
+        if (!rc) aside.emplace_back(from, to);
+        else if (needed) return fail("cannot move " + from + " aside (a part of an earlier image): " + rc.message());
+        else detail::log_warning("[vfs] " + from + " stays beside " + path_ + " (" + rc.message() + ")");
+        return true;
+    };
+    const auto move_back = [&] {
+        for (auto it = aside.rbegin(); it != aside.rend(); ++it) fs::rename(u8path(it->second), u8path(it->first), ec);
+        aside.clear();
+    };
+    if (ok) {   // (Parts past a gap too, up to name.999.cci.)
+        if (n > 1) move_aside(0, false);
+        for (int k = n == 1 ? 1 : n + 1; ok && k <= kMaxParts; ++k) ok = move_aside(k, n > 1);
+        if (!ok) move_back();
+    }
     for (size_t k = 0; ok && k < tmps.size(); ++k) {
-        const std::string to = part_path(tmps.size() == 1 ? 0 : int(k + 1));
+        const std::string to = part_path(n == 1 ? 0 : int(k + 1));
         fs::rename(u8path(tmps[k]), u8path(to), ec);
         if (ec) {
             ok = false;
             fail("cannot rename " + tmps[k] + ": " + ec.message());
             for (size_t j = 0; j < k; ++j) fs::remove(u8path(part_path(int(j + 1))), ec);   // (no image, not half of one)
+            move_back();
         }
     }
-    if (ok) {
-        // An earlier image under this name in the other form, or with more
-        // parts, would be read with this one (open_cci appends the parts
-        // that follow): gone.  If one stays, so does not this image, which
-        // would read wrong with it.
-        const int n = int(tmps.size());
-        const auto drop = [&](int k) {
-            std::error_code rc;
-            fs::remove(u8path(part_path(k)), rc);
-            if (rc) ok = fail("cannot remove " + part_path(k) + ", an earlier image under this name: " + rc.message());
-        };
-        if (n > 1) drop(0);
-        for (int k = n == 1 ? 1 : n + 1; ok && fs::exists(u8path(part_path(k)), ec); ++k) drop(k);
-        if (ok && ec) ok = fail("cannot check for " + part_path(n == 1 ? 1 : n + 1) + ": " + ec.message());
-        if (!ok)
-            for (int k = 0; k < n; ++k) fs::remove(u8path(part_path(n == 1 ? 0 : k + 1)), ec);
-    }
+    // (Named so that nothing reads them: a failure only logged.)
+    for (const auto& a : aside)
+        if (fs::remove(u8path(a.second), ec); ec) detail::log_warning("[vfs] cannot remove " + a.second + ": " + ec.message());
     if (!ok) {
         for (const std::string& t : tmps) fs::remove(u8path(t), ec);
         err = err_.empty() ? "cannot write " + current_tmp() : err_;
