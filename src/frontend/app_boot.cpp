@@ -197,27 +197,21 @@ bool App::boot(const Launch& l, bool relaunch) {
     // A restart starts from the launch's own configuration, so settings
     // changed since (DVD drive, fast disc loading, ...) take effect.
     const systems::xbox::BootConfig base = l.has_base ? l.base : l.cfg;
-    systems::xbox::BootConfig cfg = relaunch ? l.cfg : base;
-    // The per-game settings of the XBE that will run (profiles.hpp; none
-    // for an XBE without a title ID), before the machine is built from the
-    // settings: a relaunch into another title (dashboard to game,
-    // XLaunchNewImage) gets its own.  A relaunch into the same title keeps
-    // the configuration it started with.
-    bool settings_applied = !relaunch;
-    {
+    systems::xbox::BootConfig cfg = relaunch ? l.cfg : base;   // a relaunch: the running machine's
+    // A start by the user: the per-game settings of the XBE it runs
+    // (profiles.hpp), read from its certificate before the machine is
+    // built from the settings.  A relaunch (XLaunchNewImage, a dashboard
+    // starting a game, a quick reboot) is the same console: its hardware
+    // stays as built, and the title it starts is known once it is loaded.
+    bool title_known = relaunch;
+    if (!relaunch) {
+        uint32_t tid = 0;
         std::string name;
-        const uint32_t tid = launch_title_id(cfg, name);
-        if (relaunch && tid != profiles.title_id) settings_applied = true;
-        profile_begin(tid, name);
-    }
-    if (settings_applied) {
-        // A relaunch is a reboot of the same console: the RAM that holds
-        // persisted pages stays (the board is carried by the plan).
-        const uint32_t ram = cfg.options.ram_size;
+        title_known = launch_title_id(cfg, tid, name);
+        if (title_known) profile_begin(tid, name);
         apply_system_settings(cfg);
-        if (relaunch && !cfg.persisted_memory.empty()) cfg.options.ram_size = ram;
+        blocked_relaunches = 0;
     }
-    if (!relaunch) blocked_relaunches = 0;
     title_update_blocks_seen = 0;
     // Boot messages also go to the log file / console, when on.
     auto log_fn = [&](const char* msg) { log(msg); xlog::print(xlog::Level::info, "%s\n", msg); };
@@ -270,19 +264,19 @@ bool App::boot(const Launch& l, bool relaunch) {
         last.cfg = cfg;   // with the settings it started with (relaunches keep them)
         last.base = base;
         last.has_base = true;
-        restart_launch = last;
-    } else {
-        // Restart boots what runs now, the relaunched XBE, as a fresh start
-        // (nothing a quick reboot carried); `last` stays the session its
-        // next relaunches are planned from.
-        restart_launch = l;
-        restart_launch.base = l.cfg;
-        restart_launch.base.persisted_memory.clear();
-        restart_launch.base.av_saved_data = 0;
-        restart_launch.cfg = cfg;
-        restart_launch.has_base = true;
+        started_with = settings;   // Restart settings changed from these are pending
     }
-    if (settings_applied) started_with = settings;   // Restart settings changed from these are pending
+    // A relaunch into another title (or a start whose XBE could not be read
+    // before, as an archive not yet decoded): the loaded XBE's settings
+    // take over for what applies at once (presentation, volume, bindings);
+    // the machine keeps its hardware, and its other values show as
+    // pending a restart.  An XBE without a title ID has none.
+    if ((relaunch || !title_known) && sys.xbe_info.valid &&
+        (relaunch || sys.xbe_info.title_id) && sys.xbe_info.title_id != profiles.title_id) {
+        profile_relaunch = true;   // (no AV pack swap: the cable stays)
+        profile_begin(sys.xbe_info.title_id, sys.xbe_info.title);
+        profile_relaunch = false;
+    }
     // A modified XBE (patched code) goes online only with a warning:
     // other players run the original (online_session.hpp).
     ui.modified_xbe = false;

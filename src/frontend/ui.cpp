@@ -268,7 +268,7 @@ const char* setting_note_text(const UiState& ui, const char* id, ImVec4& col) {
         return "locked during network play";
     }
     const Settings& now = ui.effective ? *ui.effective : *ui.settings;
-    if (info->cls == SettingClass::Restart && ui.started_with && info->differs(*ui.started_with, now)) {
+    if (ui.started_with && setting_pending_restart(*info, *ui.started_with, now)) {
         col = kWarn;
         return "changed: applies after restart";
     }

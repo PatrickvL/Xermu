@@ -80,9 +80,11 @@ A setting with a value of its own for the game reads "this game" (or "set
 for this game") under its name, with **Use all games** to drop that value.
 The game's settings apply when it starts and are gone when it stops;
 the "after a title restart" ones need a restart, as always. When a title
-starts another XBE (a dashboard starting a game), the console starts with
-the settings of the XBE that runs, and **Restart** starts that XBE again,
-with them. An XBE without a title ID has no game settings.
+starts another XBE (a dashboard starting a game), the console stays as it
+is, as a real one does: the new XBE's presentation, volume, bindings and
+tuning apply at once, and its console settings (the AV pack too) show as
+pending a restart. **Restart** starts the title you started, as a power
+cycle does. An XBE without a title ID has no game settings.
 
 | Can differ per game | Cannot (and why) |
 |---|---|
@@ -107,8 +109,9 @@ A scripted UI run (2027-01-01, HLE, a homebrew XBE) tried the switch, a
 per-game AV pack (written to the game's file, not to `xermu.ini`, and in
 effect at the next start), network play taking it back to the all-games
 value, and **Use all games** (the file removed). Another (same date) had
-the homebrew XBE start the dashboard: the dashboard started with its own
-AV pack, and **Restart** started the dashboard again with it.
+the homebrew XBE start the dashboard, whose own settings held an AV pack
+and a volume: the volume applied, the AV pack stayed the console's and
+showed as pending a restart, and **Restart** started the homebrew XBE.
 
 ## Library
 

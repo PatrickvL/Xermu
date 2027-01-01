@@ -128,12 +128,20 @@ inline bool differs_from_fair(const SettingInfo& info, const Settings& s) {
     return info.fairness_locked && info.differs(s, fair_settings(s));
 }
 
-// The Restart settings `now` changes from those the running title started
-// with (labels, in table order).
+// The setting waits for a restart: a Restart one changed from what the
+// running title started with, or the AV pack when it differs from the
+// machine's (`started` follows each cable swap; a relaunch into a title
+// with its own AV pack keeps the console's cable: profiles.hpp).
+inline bool setting_pending_restart(const SettingInfo& s, const Settings& started, const Settings& now) {
+    if (s.cls == SettingClass::Restart) return s.differs(started, now);
+    return std::string_view(s.id) == "av_pack" && s.differs(started, now);
+}
+
+// The settings `now` has pending a restart (labels, in table order).
 inline std::vector<std::string> pending_restart_settings(const Settings& started, const Settings& now) {
     std::vector<std::string> out;
     for (const SettingInfo& s : kSettingInfo)
-        if (s.cls == SettingClass::Restart && s.differs(started, now)) out.push_back(s.label);
+        if (setting_pending_restart(s, started, now)) out.push_back(s.label);
     return out;
 }
 

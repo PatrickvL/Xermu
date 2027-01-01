@@ -12,25 +12,24 @@ bool App::profile_network_on() const {
     return network_env ? systems::xbox::network_mode_from_env() != systems::xbox::NetworkMode::Off : settings.network_nat;
 }
 
-uint32_t App::launch_title_id(const systems::xbox::BootConfig& cfg, std::string& name) const {
+bool App::launch_title_id(const systems::xbox::BootConfig& cfg, uint32_t& title_id, std::string& name) const {
     // The XBE the boot runs: cfg.xbe_path (a file of the disc when it names
-    // one in the image: a relaunch on an XISO's D:), else the disc's
-    // default.xbe.  None (a BIOS start): 0.
+    // one in the image), else the disc's default.xbe.  None (a BIOS start):
+    // known, 0.  False: not known before it loads (unreadable here).
+    title_id = 0;
     std::string path, member;
     if (!cfg.xbe_path.empty() && xbe::HleFs::in_image(cfg.xbe_path)) {
         path = cfg.xiso_path;
         member = cfg.xbe_path.size() > 7 ? cfg.xbe_path.substr(7) : std::string();
-        if (member.empty()) return 0;
+        if (member.empty()) return false;
     } else {
         path = !cfg.xbe_path.empty() ? cfg.xbe_path : cfg.xiso_path;
     }
-    if (path.empty()) return 0;
+    if (path.empty()) return true;
     if (member.empty())   // the library's entry names it as the user knows it
         for (const frontend::TitleEntry& e : library)
-            if (e.path == path && e.title_id) { name = e.title; return e.title_id; }
-    uint32_t id = 0;
-    frontend::peek_title_id(path, member, id, name);   // its certificate (an archive's XBE: decoded)
-    return id;
+            if (e.path == path && e.title_id) { name = e.title; title_id = e.title_id; return true; }
+    return frontend::peek_title_id(path, member, title_id, name);   // its certificate (an archive's XBE: decoded)
 }
 
 void App::profile_save() {
@@ -108,10 +107,14 @@ void App::sync_profile(bool force) {
     if (!profile_ready) return;
     if (frontend::setting_info("display")->differs(before, settings)) apply_display();
     // The AV pack in effect changed (an edit, a layer, the online state):
-    // a cable swap for the running machine (the title keeps its mode).
-    if (before.av_pack != settings.av_pack && state == AppState::Running && sys.hw) {
+    // a cable swap for the running machine (the title keeps its mode), and
+    // what the machine has now.  Not for a relaunch's switch of titles: the
+    // console keeps its cable, and the title's own AV pack is pending a
+    // restart (started_with keeps the machine's).
+    if (before.av_pack != settings.av_pack && state == AppState::Running && sys.hw && !profile_relaunch) {
         const int pack = std::max(frontend::av_pack_index(settings.av_pack), 0);
         const uint8_t smc = frontend::kAvPacks[pack].smc;
+        started_with.av_pack = settings.av_pack;
         post([smc](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.smc.set_av_pack(smc); });
         ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label +
                   " (the title keeps its video mode until it restarts)");

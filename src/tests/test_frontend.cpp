@@ -1401,6 +1401,11 @@ static void test_setting_classes() {
     CHECK(p.size() == 2 && p[0] == "RAM" && p[1] == "DVD drive");
     now.display_custom.gamma = 2.4f;
     CHECK(setting_info("display")->differs(started, now) && pending_restart_settings(started, now).size() == 2);
+    // The AV pack (immediate) differs from the machine's only when a
+    // relaunch kept the console's cable: pending then.
+    now.av_pack = started.av_pack == "composite" ? "hdtv" : "composite";
+    const std::vector<std::string> pa = pending_restart_settings(started, now);
+    CHECK(pa.size() == 3 && std::find(pa.begin(), pa.end(), std::string("AV pack")) != pa.end());
 }
 
 // Per-game settings (profiles.hpp): which settings a profile may hold, the

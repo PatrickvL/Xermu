@@ -228,7 +228,6 @@ struct App {
     // it, a launch replaces it.
     bool                   library_over_title = false;
     frontend::Settings     started_with;             // what the running title started with (boot)
-    Launch                 restart_launch;           // what Restart boots: the XBE that runs (a relaunch's too)
     // Per-game settings (frontend/profiles.hpp, app_profiles.cpp).
     // `settings` is what is in effect: the global settings with the running
     // (or chosen) title's layers on top.  The settings window edits it in
@@ -242,6 +241,7 @@ struct App {
     bool                   profile_online = false;      // composed for networked play (presentation only)
     bool                   profile_dirty = false;       // the user layer changed: write its file
     bool                   profile_from_library = false;   // chosen with Game settings... (no title running)
+    bool                   profile_relaunch = false;    // a relaunch's switch: the AV pack (hardware) stays
     bool                   profile_ready = false;       // profile_init() ran: changes are applied
     std::string            profile_shipped_dir;         // <data>/ (its profiles/ folder), "" none
     void profile_init();                                // after the settings are read
@@ -250,7 +250,7 @@ struct App {
     void sync_profile(bool force = false);
     void profile_save();
     bool profile_network_on() const;
-    uint32_t launch_title_id(const systems::xbox::BootConfig& cfg, std::string& name) const;
+    bool launch_title_id(const systems::xbox::BootConfig& cfg, uint32_t& title_id, std::string& name) const;
     void profile_actions();                             // the UI's requests (the switch, resets, Game settings...)
     void profile_to_ui();
     // Networked play (frontend/netplay.hpp): the NIC has a cable and moved
