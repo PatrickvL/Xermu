@@ -89,6 +89,33 @@ int main() {
         clear_env();
     }
 
+    printf("XERMU_MAC wins over the settings' MAC; a bad one falls back to it\n");
+    {
+        const uint8_t env_mac[6] = {0x06, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE};
+#ifdef _WIN32
+        _putenv("XERMU_MAC=06:aa:bb:cc:dd:ee");
+#else
+        setenv("XERMU_MAC", "06:aa:bb:cc:dd:ee", 1);
+#endif
+        Machine m;
+        BootConfig cfg;
+        cfg.mac = "02:12:34:56:78:9A";   // the settings'
+        m.boot(cfg);
+        CHECK(memcmp(m.smbus().mac(), env_mac, 6) == 0 && memcmp(m.sys.hle_heap.mac, env_mac, 6) == 0);
+        CHECK(m.log.find("console MAC address: 06:AA:BB:CC:DD:EE (XERMU_MAC)") != std::string::npos);
+#ifdef _WIN32
+        _putenv("XERMU_MAC=01:00:5E:00:00:01");
+#else
+        setenv("XERMU_MAC", "01:00:5E:00:00:01", 1);
+#endif
+        Machine m2;
+        m2.boot(cfg);
+        CHECK(memcmp(m2.smbus().mac(), mine, 6) == 0);
+        CHECK(m2.log.find("(XERMU_MAC) ignored") != std::string::npos &&
+              m2.log.find("console MAC address: 02:12:34:56:78:9A (settings)") != std::string::npos);
+        clear_env();
+    }
+
     printf("not a unicast address: ignored, said\n");
     {
         Machine m;

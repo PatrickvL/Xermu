@@ -297,6 +297,18 @@ std::string normalize_mac(std::string_view text);
 // administered, unicast; XboxEeprom::random_mac).  True when it made one:
 // the settings are saved then, and the address stays from then on.
 bool ensure_console_mac(Settings& s);
+// The MAC a title starts with: XERMU_MAC (`env`, when a unicast address)
+// wins over the settings' (as the boot does: apply_console_mac).
+std::string effective_console_mac(const std::string& settings_mac, const char* env);
+// What a recording's "# replay:" line needs for the console's MAC and the
+// certificate key, which xermu_capture does not take from settings: the
+// environment (" XERMU_MAC=..", " XERMU_KEY_BIOS='..'") and the options
+// (" --cert-key-from-bios", " --mcpx '..'", " --rc4-key '..'").  `mac`:
+// the MAC the title started with ("" none); the rest only with
+// `cert_key_from_bios`.
+struct ReplayConsole { std::string env, args; };
+ReplayConsole replay_console(const std::string& mac, bool cert_key_from_bios, const std::string& key_bios,
+                             const std::string& mcpx, const std::string& rc4_key);
 
 // Put `path` first in the recent list (deduplicated, capped).
 void settings_add_recent(Settings& s, const std::string& path);

@@ -1,6 +1,8 @@
 // app_boot.cpp — App (app.hpp): starting and stopping titles, unpacking, extra boots.
 #include "frontend/app.hpp"
 
+#include <cstring>
+
 void App::stop_title(bool relaunch) {
     if (!relaunch) {
         end_recording(rec_us(), "no picture");   // ended without its last picture
@@ -421,11 +423,23 @@ void App::start_recording(const systems::xbox::BootConfig& cfg) {
     h += std::string("# settings: device threads off, GPU model ") + (gpu_model ? gpu_model : "sync") +
          ", pusher " + pusher + ", IDE timing " + ide + ", RAM " + ram + " MB, AV pack " + av +
          ", video standard " + started_with.video_standard + ", boot time " + (boot_time ? boot_time : "host") + "\n";
+    // The console's MAC and certificate key, as this title started with them
+    // (xermu_capture keeps the fixed MAC and the zero key otherwise).
+    const char* mac_env = getenv("XERMU_MAC");
+    const char* cert_env = getenv("XERMU_CERT_KEY_BIOS");
+    const char* bios_env = getenv("XERMU_KEY_BIOS");
+    const bool cert_bios = started_with.cert_key_from_bios || (cert_env && !strcmp(cert_env, "1"));
+    const std::string key_bios = !cfg.key_bios_path.empty() ? cfg.key_bios_path
+                                 : bios_env && *bios_env    ? std::string(bios_env)
+                                                            : cfg.bios_path;
+    const frontend::ReplayConsole rc =
+        frontend::replay_console(cfg.eeprom_path.empty() ? frontend::effective_console_mac(started_with.mac, mac_env) : "",
+                                 cert_bios, key_bios, cfg.mcpx_path, cfg.rc4_key_path);
     h += std::string("# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=") + (boot_time ? boot_time : "") +
-         (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher +
+         (gpu_model ? std::string(" XERMU_GPU_MODEL=") + gpu_model : std::string()) + " XERMU_PUSHER=" + pusher + rc.env +
          " xermu_capture --step-size 4000000 --ide-timing " + ide + " --ram " + ram + " --board " + board + " --av-pack " + av +
-         " --video-standard " + started_with.video_standard + video_modes_args(started_with) + " --input-script <this file> '" +
-         launched + "'\n";
+         " --video-standard " + started_with.video_standard + video_modes_args(started_with) + rc.args +
+         " --input-script <this file> '" + launched + "'\n";
     if (!recorder.open(path, h)) {
         ui.notify("Cannot record input to " + path);
         log(("[ui] Cannot record input to " + path).c_str());

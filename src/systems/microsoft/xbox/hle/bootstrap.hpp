@@ -98,9 +98,10 @@ struct BootConfig {
     std::string eeprom_path;
     std::string eeprom_key_path;
     // The console's MAC address ("00:50:F2:12:34:56") for the built-in
-    // EEPROM: the frontend's per-install one (Settings::mac).  Empty:
-    // XERMU_MAC, else the built-in XboxEeprom::DEFAULT_MAC (xermu_capture and
-    // the tests: the same in every run).  An imported EEPROM keeps its own.
+    // EEPROM: the frontend's, from its settings file (Settings::mac).
+    // XERMU_MAC wins over it (as the other XERMU_ variables over settings);
+    // neither: the built-in XboxEeprom::DEFAULT_MAC (xermu_capture and the
+    // tests: the same in every run).  An imported EEPROM keeps its own.
     std::string mac;
     // The user's own BIOS image to take the XBE signing public key from
     // (bios_pubkey.hpp) for kernels that boot without it (the open kernel;
@@ -576,7 +577,7 @@ inline void apply_patch_video_modes(XboxSystem& sys, Say&& say) {
     say(msg);
 }
 
-// The console's MAC address (BootConfig::mac, else XERMU_MAC) into the
+// The console's MAC address (XERMU_MAC, else BootConfig::mac) into the
 // built-in EEPROM on the SMBus (a guest kernel reads it), with its factory
 // checksum, and into the HLE's; none given: XboxEeprom::DEFAULT_MAC.  Not
 // with the user's EEPROM imported (`imported`): a console keeps its own.
@@ -585,20 +586,24 @@ inline void apply_console_mac(XboxSystem& sys, const BootConfig& cfg, bool impor
     memcpy(sys.hle_heap.mac, XboxEeprom::DEFAULT_MAC, 6);
     if (imported || !sys.hw) return;
     const char* e = getenv("XERMU_MAC");
-    const std::string text = !cfg.mac.empty() ? cfg.mac : e ? std::string(e) : std::string();
-    if (text.empty()) return;
-    uint8_t mac[6];
+    const std::pair<std::string, const char*> sources[] = {{e ? std::string(e) : std::string(), "XERMU_MAC"},
+                                                           {cfg.mac, "settings"}};
     char msg[160];
-    if (!XboxEeprom::parse_mac(text, mac)) {
-        snprintf(msg, sizeof msg, "[boot] MAC address \"%.40s\" ignored (not a unicast address like 02:12:34:56:78:9A)",
-                 text.c_str());
+    for (const auto& [text, from] : sources) {
+        if (text.empty()) continue;
+        uint8_t mac[6];
+        if (!XboxEeprom::parse_mac(text, mac)) {
+            snprintf(msg, sizeof msg, "[boot] MAC address \"%.40s\" (%s) ignored (not a unicast address like 02:12:34:56:78:9A)",
+                     text.c_str(), from);
+            say(msg);
+            continue;
+        }
+        XboxEeprom::set_mac(sys.hw->smbus.eeprom.data, mac);
+        memcpy(sys.hle_heap.mac, mac, 6);
+        snprintf(msg, sizeof msg, "[boot] console MAC address: %s (%s)", XboxEeprom::format_mac(mac).c_str(), from);
         say(msg);
         return;
     }
-    XboxEeprom::set_mac(sys.hw->smbus.eeprom.data, mac);
-    memcpy(sys.hle_heap.mac, mac, 6);
-    snprintf(msg, sizeof msg, "[boot] console MAC address: %s", XboxEeprom::format_mac(mac).c_str());
-    say(msg);
 }
 
 template <typename Say>

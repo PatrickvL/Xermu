@@ -304,20 +304,28 @@ Connections into the console and system link to other consoles are not
 supported yet. While a title runs, the Network section's **Connection** page
 shows the link, the DHCP lease, DNS answers and the last network error.
 
-Each Xermu install has its own **MAC address** (Connection page), made at
-random when Xermu first starts and kept in its settings (`mac` under
-`[network]` in `xermu.ini`), so that two copies of Xermu on one network do
-not collide once they share a network segment. It is a locally
+The console's **MAC address** (Connection page) is made at random when
+Xermu first starts and kept in its settings file (`mac` under `[network]`
+in `xermu.ini`), so that Xermu on two computers on one network do not
+collide once they share a network segment. It belongs to the settings
+file, not to one running Xermu: the settings file is per user account
+(`%APPDATA%\Xermu\Xermu\xermu.ini` on Windows, the same for a portable
+copy), so two Xermus started on one computer by one user share the MAC.
+Give the second one its own: start it with `--config other.ini` (its own
+settings file, where it makes its own MAC), or set `XERMU_MAC` for it
+(`XERMU_MAC` wins over the settings; the log says which was used). It is a locally
 administered unicast address (the first byte is `x2`, `x6`, `xA` or `xE`)
 rather than one under Microsoft's prefix `00:50:F2`: the kernel hands the
 EEPROM's address to the title as it is, and the title's network code
 programs the network chip with it; no check of the maker's part is known.
-Should a title want Microsoft's prefix, type such an address. Type another one (six hex pairs; the first byte even: not a
-multicast address) or press **New random**; it applies when a title
-starts. An imported EEPROM keeps its console's own MAC.
-`xermu_capture` and the tests keep the fixed built-in address
-(`00:50:F2:00:00:01`), so their runs stay the same; `XERMU_MAC` sets one
-for them.
+Should a title want Microsoft's prefix, type such an address. Type another
+one (six hex pairs; the first byte even: not a multicast address) or press
+**New random**; it applies when a title starts. An imported EEPROM keeps
+its console's own MAC. `xermu_capture` and the tests keep the fixed
+built-in address (`00:50:F2:00:00:01`), so their runs stay the same;
+`XERMU_MAC` sets one for them. A controller recording's replay line
+carries the MAC the title started with (and the certificate-key switch,
+when on), so its `xermu_capture` replay starts the same console.
 
 Online services identify a console by the serial number, MAC address and
 online key in its EEPROM, set on the Network section's **EEPROM** page. To

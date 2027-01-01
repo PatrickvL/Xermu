@@ -462,6 +462,24 @@ bool ensure_console_mac(Settings& s) {
     return true;
 }
 
+std::string effective_console_mac(const std::string& settings_mac, const char* env) {
+    const std::string e = env ? normalize_mac(env) : std::string();
+    return !e.empty() ? e : settings_mac;
+}
+
+ReplayConsole replay_console(const std::string& mac, bool cert_key_from_bios, const std::string& key_bios,
+                             const std::string& mcpx, const std::string& rc4_key) {
+    ReplayConsole r;
+    if (!mac.empty()) r.env += " XERMU_MAC=" + mac;
+    if (cert_key_from_bios) {
+        if (!key_bios.empty()) r.env += " XERMU_KEY_BIOS='" + key_bios + "'";
+        r.args += " --cert-key-from-bios";
+        if (!mcpx.empty()) r.args += " --mcpx '" + mcpx + "'";
+        if (!rc4_key.empty()) r.args += " --rc4-key '" + rc4_key + "'";
+    }
+    return r;
+}
+
 bool settings_load(const std::string& path, Settings& s) {
     std::ifstream f(path_from_utf8(path), std::ios::binary);
     if (!f) return false;

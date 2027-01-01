@@ -1468,8 +1468,11 @@ void network_mac(UiState& ui) {
         ensure_console_mac(s);
         ui.act.settings_changed = true;
     }
+    const char* env = getenv("XERMU_MAC");
+    const std::string env_mac = env ? normalize_mac(env) : std::string();
     if (normalize_mac(ui.mac_edit).empty()) tag("not a unicast MAC address: not saved", kWarn);
     else if (!s.eeprom_path.empty()) tag("not used: the EEPROM file's own", kDim);
+    else if (!env_mac.empty()) tag(("not used: XERMU_MAC=" + env_mac).c_str(), kDim);
     row_end();
 }
 

@@ -353,6 +353,15 @@ static void test_settings(const std::filesystem::path& dir) {
     mc.cert_key_from_bios = true;
     Settings mc4;
     CHECK(settings_from_text(settings_to_text(mc), mc4) && mc4.cert_key_from_bios);
+    // XERMU_MAC over the settings' MAC (a bad one: the settings'); the
+    // replay line carries the MAC and the certificate-key switch.
+    CHECK(effective_console_mac("02:12:34:56:78:9A", nullptr) == "02:12:34:56:78:9A");
+    CHECK(effective_console_mac("02:12:34:56:78:9A", "06-aa-bb-cc-dd-ee") == "06:AA:BB:CC:DD:EE");
+    CHECK(effective_console_mac("02:12:34:56:78:9A", "junk") == "02:12:34:56:78:9A");
+    ReplayConsole rc = replay_console("06:AA:BB:CC:DD:EE", false, "/b/bios.bin", "/b/mcpx.bin", "");
+    CHECK(rc.env == " XERMU_MAC=06:AA:BB:CC:DD:EE" && rc.args.empty());
+    rc = replay_console("", true, "/b/bios.bin", "/b/mcpx.bin", "");
+    CHECK(rc.env == " XERMU_KEY_BIOS='/b/bios.bin'" && rc.args == " --cert-key-from-bios --mcpx '/b/mcpx.bin'");
     Settings mc3;
     CHECK(ensure_console_mac(mc3) && mc3.mac != made);   // each install its own
 
