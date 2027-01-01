@@ -499,7 +499,11 @@ struct Nv2aVkRenderer {
     // header (display mode, overlay registers, DAC palette; DISPLAY_HDR_*
     // in scanout.frag.glsl) and copies of the framebuffer and the overlay
     // image.  Host visible; the scanout's binding 1 (display_set).
-    static constexpr uint32_t DISPLAY_SLOTS        = 3;
+    // The latch may run on another thread than the scanout (the frontend's
+    // emulation thread latches, its window thread scans out): a latch writes
+    // a slot no scanout in flight reads (display_held) and publishes it
+    // when its copies are done; display_pub_m guards what is published.
+    static constexpr uint32_t DISPLAY_SLOTS        = 4;
     struct LatchCopy { uint32_t dst = 0, src = 0, bytes = 0; };   // display slot offset <- guest RAM
     LatchCopy        latch_copies[2];                  // the latch's framebuffer and overlay (copy_latched_ram)
     static constexpr uint32_t DISPLAY_HEADER_BYTES = 2048;
@@ -508,9 +512,14 @@ struct Nv2aVkRenderer {
     uint8_t*         display_ptr    = nullptr;
     VkDeviceSize     display_slot_bytes = 0;
     VkDescriptorSet  display_set    = VK_NULL_HANDLE;
-    uint32_t         display_slot   = 0;               // the latest latch
+    std::mutex       display_pub_m;                    // display_slot, latched_*, display_latched, display_held
+    uint32_t         display_slot   = 0;               // the latest latch, published
     bool             display_latched = false;
     uint32_t         latched_width = 640, latched_height = 480;
+    uint32_t         display_held[DISPLAY_SLOTS] = {}; // scanouts in flight per slot (scanout(hold), display_release)
+    uint32_t         latch_slot = 0;                   // the latch being copied (latch_display → copy_latched_ram)
+    uint32_t         latch_width = 640, latch_height = 480;
+    bool             latch_open = false;
     uint32_t         display_line_shift = 0;           // set_display
     bool             display_blank = false;            // set_display
     // Vertex pre-transform records (nv2a_vxf.glsl), device local: the
@@ -1358,25 +1367,44 @@ struct Nv2aVkRenderer {
 
     // Latch the picture the scanout shows: copy the framebuffer at
     // PCRTC_START and the overlay image out of guest RAM, with the display
-    // mode, overlay and palette set above, into the next display slot.
-    // scanout() shows the latest latch.  The scanout reads RAM only when the
-    // GPU runs it, later: by then the guest may have flipped and the pusher
-    // begun the next frame in the buffer it read (a frame with geometry
-    // missing, or an older one).  Call with the pusher idle (the frontend
-    // holds its queue lock), at most once per frame in flight: a slot is
-    // reused DISPLAY_SLOTS latches later.  `copy_ram` false: the RAM is
-    // copied by copy_latched_ram(), which the frontend calls after it lets
-    // go of the renderer lock (a guarded page there waits for the render
-    // thread, which takes that lock), before it records the scanout.
-    void latch_display(bool copy_ram = true);
+    // mode, overlay and palette set above, into a display slot.  scanout()
+    // shows the latest latch.  The scanout reads RAM only when the GPU runs
+    // it, later: by then the guest may have flipped and the pusher begun the
+    // next frame in the buffer it read (a frame with geometry missing, or an
+    // older one).  Call with the pusher idle (the renderer lock held).  The
+    // latch is written into a slot no scanout in flight holds (scanout(hold)).
+    // `copy_ram` false: the RAM is copied by copy_latched_ram(), called
+    // after the renderer lock is let go (a guarded page there waits for the
+    // render thread, which takes that lock).  The latch is published (the
+    // scanout shows it) once its RAM is copied.  Guest RAM is read here, so
+    // call it on the thread that runs the guest CPU (or with none running):
+    // a guarded page's fault runs that thread's flush of the GPU's work
+    // (Executor::gpu_guard_fault).  Returns false when no slot was free
+    // (the scanout keeps the last latch).
+    bool latch_display(bool copy_ram = true);
     void copy_latched_ram();
 
     // Record the scanout into `cmd`, inside the present pass given to
-    // init(): the latched framebuffer (latch_display) → the rectangle of
+    // init(): the latest published latch (latch_display) → the rectangle of
     // `extent` that present_rect() gives (black around it), with the
     // presentation's scaling filter.  PresentPreset::Raw fills `extent`,
-    // nearest (1:1 when `extent` is the display size: captures).
-    void scanout(VkCommandBuffer cmd, VkExtent2D extent);
+    // nearest (1:1 when `extent` is the display size: captures).  `hold`:
+    // the slot it reads stays unwritten until display_release(slot) (the
+    // caller's frame is done); returns the slot, or -1 when nothing was
+    // drawn.
+    int scanout(VkCommandBuffer cmd, VkExtent2D extent, bool hold = false);
+    void display_release(int slot);
+    // Held by a scanout's caller from scanout() until its command buffer is
+    // submitted, when the latch runs on another thread: a latch that grows
+    // the display buffer (a larger display mode) replaces it and rewrites
+    // display_set, which a command buffer being recorded must not see.
+    std::mutex display_use_m;
+
+    // The device queue, shared by the renderer's submissions and the
+    // frontend's presenter: held around each vkQueueSubmit / vkQueuePresentKHR
+    // / wait for the queue (Vulkan's external synchronisation of a VkQueue),
+    // never longer, so the presenter does not wait for a render.
+    std::mutex queue_m;
 
     // The state slot s becomes the current one: state_ptr, desc_set, the
     // texture cache's table.

@@ -33,6 +33,7 @@ struct EmuThread {
         boot_mode = mode;
         stop_flag.store(false, std::memory_order_relaxed);
         pusher_requested.store(false, std::memory_order_relaxed);
+        frame_requested.store(false, std::memory_order_relaxed);
         paused_flag.store(false, std::memory_order_relaxed);
         halted_flag.store(false, std::memory_order_relaxed);
         halt_eip_.store(0, std::memory_order_relaxed);   // (another machine's)
@@ -89,6 +90,27 @@ struct EmuThread {
         return true;
     }
 
+    /// The frontend's per-frame display latch (`frame_hook`: the picture
+    /// it scans out, read out of guest RAM), run on this thread between
+    /// time slices, and while paused (frame advance shows the frame it
+    /// stepped to).  Guest RAM is read on the thread that runs the guest
+    /// CPU, as a capture reads it: a page the GPU's pending work guards
+    /// faults into that thread's own flush of the work and its wait
+    /// (Executor::gpu_guard_fault), which no other thread may run (another
+    /// thread that is no device thread races this one; a device thread
+    /// reads such a page before the pending work's stores, a picture half
+    /// old).  So the window thread never waits for the GPU's work.  False
+    /// when the thread is not running (stopped, halted): the caller may
+    /// latch itself.  Requests made while one is pending are one latch.
+    bool request_frame_hook() {
+        if (!worker.joinable() || halted() || !frame_hook) return false;
+        frame_requested.store(true, std::memory_order_release);
+        if (paused_flag.load(std::memory_order_acquire)) wake();
+        return true;
+    }
+    void (*frame_hook)(void* user) = nullptr;   // set before start()
+    void* frame_hook_user = nullptr;
+
     /// True if the guest CPU halted (fatal or HLT with no more work).
     bool halted() const { return halted_flag.load(std::memory_order_acquire); }
 
@@ -116,11 +138,16 @@ private:
     std::atomic<bool>       paused_flag{false};
     std::atomic<bool>       halted_flag{false};
     std::atomic<bool>       pusher_requested{false};
+    std::atomic<bool>       frame_requested{false};
     std::atomic<uint32_t>   halt_eip_{0};
     std::atomic<uint32_t>   halt_eax_{0};
     RealtimePacer           pacer{DEVICE_TICKS_PER_SECOND};
     std::mutex              post_mtx;
     std::vector<std::function<void(XboxSystem&)>> posted;
+
+    void run_frame_hook() {
+        if (frame_hook && frame_requested.exchange(false, std::memory_order_acq_rel)) frame_hook(frame_hook_user);
+    }
 
     void run_posted() {
         std::vector<std::function<void(XboxSystem&)>> work;
@@ -160,13 +187,18 @@ private:
         } unpace{paced};
 
         while (!stop_flag.load(std::memory_order_acquire)) {
-            // Handle pause.
-            {
-                std::unique_lock<std::mutex> lock(mtx);
-                cv.wait(lock, [this] {
-                    return stop_flag.load(std::memory_order_acquire) ||
-                           !paused_flag.load(std::memory_order_acquire);
-                });
+            // Handle pause (the display latch still runs: request_frame_hook).
+            for (;;) {
+                {
+                    std::unique_lock<std::mutex> lock(mtx);
+                    cv.wait(lock, [this] {
+                        return stop_flag.load(std::memory_order_acquire) ||
+                               !paused_flag.load(std::memory_order_acquire) ||
+                               frame_requested.load(std::memory_order_acquire);
+                    });
+                }
+                if (stop_flag.load(std::memory_order_acquire) || !paused_flag.load(std::memory_order_acquire)) break;
+                run_frame_hook();
             }
             if (stop_flag.load(std::memory_order_acquire)) break;
             if (sys) run_posted();
@@ -183,6 +215,7 @@ private:
                     nv.pusher_syncing = false;
                 }
             }
+            run_frame_hook();   // (after the pusher: the picture it drew)
             if (!sys || !sys->running) {
                 // Nothing to do — sleep briefly and re-check.
                 std::unique_lock<std::mutex> lock(mtx);

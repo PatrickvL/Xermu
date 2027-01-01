@@ -448,6 +448,7 @@ struct App {
     // waits in AppState::Starting with a progress bar, and the main loop
     // calls this again once they are (or stops the title if one failed).
     void start_emu();
+    static void latch_display(void* app);   // the display latch (EmuThread::frame_hook)
 
     // Run `fn` on the emulation thread between time slices.  A guest
     // kernel's slice can last long while the guest idles (HLT fast-forward

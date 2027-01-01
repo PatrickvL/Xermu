@@ -225,11 +225,9 @@ bool create_frame_resources(VulkanContext& vk) {
     check_vk(vkAllocateCommandBuffers(vk.device, &cb, vk.cmd_buffers), "vkAllocateCommandBuffers");
 
     for (uint32_t i = 0; i < VulkanContext::FRAMES; i++) {
-        VkSemaphoreCreateInfo si = {};
-        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        vkCreateSemaphore(vk.device, &si, nullptr, &vk.image_available[i]);
         VkFenceCreateInfo fi = {};
         fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        vkCreateFence(vk.device, &fi, nullptr, &vk.image_acquired[i]);
         fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         vkCreateFence(vk.device, &fi, nullptr, &vk.in_flight[i]);
     }
@@ -257,7 +255,10 @@ static bool create_headless_images(VulkanContext& vk, SDL_Window* window) {
     SDL_GetWindowSizeInPixels(window, &w, &h);
     if (w <= 0 || h <= 0) { w = 1280; h = 720; }
     vk.swapchain_extent = { (uint32_t)w, (uint32_t)h };
-    vkDeviceWaitIdle(vk.device);
+    {
+        QueueLock q(vk);
+        vkDeviceWaitIdle(vk.device);
+    }
     destroy_swapchain_views(vk);
     vk.swapchain_readable = true;
     VkPhysicalDeviceMemoryProperties mp;
@@ -334,7 +335,10 @@ bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
     if (w <= 0 || h <= 0) return false;
     vk.swapchain_extent = { (uint32_t)w, (uint32_t)h };
 
-    vkDeviceWaitIdle(vk.device);
+    {
+        QueueLock q(vk);   // (the renderer submits on the same queue)
+        vkDeviceWaitIdle(vk.device);
+    }
     destroy_swapchain_views(vk);
 
     uint32_t image_count = std::max(caps.minImageCount + 1, 2u);
@@ -403,7 +407,7 @@ void cleanup_vulkan(VulkanContext& vk) {
     if (vk.device) vkDeviceWaitIdle(vk.device);
     for (uint32_t i = 0; i < VulkanContext::FRAMES; i++) {
         if (vk.in_flight[i])       vkDestroyFence(vk.device, vk.in_flight[i], nullptr);
-        if (vk.image_available[i]) vkDestroySemaphore(vk.device, vk.image_available[i], nullptr);
+        if (vk.image_acquired[i])  vkDestroyFence(vk.device, vk.image_acquired[i], nullptr);
     }
     if (vk.cmd_pool)        vkDestroyCommandPool(vk.device, vk.cmd_pool, nullptr);
     if (vk.device)          destroy_swapchain_views(vk);
@@ -464,7 +468,10 @@ bool record_screenshot(VulkanContext& vk, UiScreenshot& shot, VkCommandBuffer cm
 }
 
 bool write_screenshot(VulkanContext& vk, UiScreenshot& shot) {
-    vkQueueWaitIdle(vk.queue);
+    {
+        QueueLock q(vk);
+        vkQueueWaitIdle(vk.queue);
+    }
     const uint32_t w = vk.swapchain_extent.width, h = vk.swapchain_extent.height;
     void* p = nullptr;
     bool ok = false;

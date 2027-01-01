@@ -386,6 +386,55 @@ void test_gpu_pusher_on_emu_thread() {
     nv.pusher_sync = nullptr;
 }
 
+// The window's display latch (EmuThread::request_frame_hook) runs on the
+// emulation thread, the one that runs the guest CPU, also while paused: the
+// window thread never reads guest RAM, whose GPU-guarded pages fault into
+// that thread's flush of the GPU's work and a wait for it (a frozen window,
+// or a deadlock in the fault handler when another thread ran the flush).
+void test_frame_hook_on_emu_thread() {
+    std::printf("Display latch requests run on the emulation thread, also paused\n");
+    struct Hook {
+        std::atomic<int> runs{0};
+        std::atomic<bool> other_thread{false};
+        std::atomic<bool> device_thread{false};
+        std::thread::id caller;
+    } hook;
+    hook.caller = std::this_thread::get_id();
+    systems::xbox::XboxSystem sys;
+    systems::xbox::XboxOptions opts;
+    opts.device_threads = false;
+    sys.hw = systems::xbox::xbox_setup(*sys.exec, opts);
+    sys.running = false;   // no guest code: the thread only serves requests
+    systems::xbox::EmuThread t;
+    t.frame_hook_user = &hook;
+    t.frame_hook = [](void* u) {
+        auto* h = static_cast<Hook*>(u);
+        if (std::this_thread::get_id() != h->caller) h->other_thread = true;
+        if (Executor::tl_device_thread) h->device_thread = true;   // (it must not be one)
+        ++h->runs;
+    };
+    auto wait_runs = [&](int n) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (hook.runs < n && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    check(!t.request_frame_hook(), "not started: the caller latches itself");
+    t.start(&sys, nullptr, systems::xbox::BootMode::Hle);
+    check(t.request_frame_hook(), "started: the request is queued");
+    wait_runs(1);
+    check(hook.runs == 1, "the latch ran once for one request");
+    check(hook.other_thread, "on the emulation thread, not the caller's");
+    check(!hook.device_thread, "not a device thread (a device thread reads pages the GPU's posted work will write as they are)");
+    t.pause();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));   // (the thread waits paused)
+    check(t.request_frame_hook(), "paused: the request is queued");
+    wait_runs(2);
+    check(hook.runs == 2, "paused: the latch still runs (frame advance shows its frame)");
+    t.resume();
+    t.stop();
+    check(!t.request_frame_hook(), "stopped: the caller latches itself");
+}
+
 } // namespace
 
 int main() {
@@ -393,6 +442,7 @@ int main() {
     test_audio_sink_reset();
     test_quick_reboot_persistence();
     test_gpu_pusher_on_emu_thread();
+    test_frame_hook_on_emu_thread();
 #ifdef XERMU_TEST_RENDERER_RESET
     test_renderer_power_on_state();
 #endif

@@ -418,6 +418,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     app.device = vk.device;
+    vk.queue_lock = &app.nv2a_renderer.queue_m;   // (one queue: the renderer's submissions and ours)
 
     // Init ImGui
     IMGUI_CHECKVERSION();
@@ -598,6 +599,9 @@ int main(int argc, char** argv) {
     std::string last_window_title;
     uint64_t last_ticks = SDL_GetTicksNS();
     int frame_number = 0;
+    int frame_slot[VulkanContext::FRAMES] = {-1, -1};   // the display slot each frame's scanout holds
+    constexpr uint64_t FRAME_WAIT_NS = 16'000'000;       // a window frame's wait for the GPU, at most
+    uint64_t gpu_wait_since = 0;                         // the window's frames waiting for the GPU since (ns)
     uint64_t stats_start = 0, stats_dev = 0;   // overlay
     int stats_frames = 0;
     ActivityTotals stats_act;
@@ -875,11 +879,11 @@ int main(int argc, char** argv) {
 
         // The UI scale's inputs changed (settings, display, window size): the new
         // font texture (the backend's upload waits for the queue: under the
-        // GPU lock, as the emulation thread's submissions).
+        // queue lock, as the renderer's submissions).
         if (const float want = ui_scale_want();
             want != app.ui.ui_scale) {
             set_ui_scale(want);
-            systems::xbox::RendererLock g(&app.gpu_lock);
+            QueueLock g(vk);
             ImGui_ImplVulkan_CreateFontsTexture();
         }
 
@@ -1144,6 +1148,17 @@ int main(int argc, char** argv) {
 
         // Vulkan rendering
         if (swapchain_stale) {
+            // An acquire still pending belongs to the old swapchain: let its
+            // fence signal (bounded) and forget the image.
+            for (uint32_t f = 0; f < VulkanContext::FRAMES; ++f) {
+                if (vk.acquired_image[f] < 0) continue;
+                if (vkWaitForFences(vk.device, 1, &vk.image_acquired[f], VK_TRUE, FRAME_WAIT_NS) != VK_SUCCESS) break;
+                vkResetFences(vk.device, 1, &vk.image_acquired[f]);
+                vk.acquired_image[f] = -1;
+            }
+            bool pending = false;
+            for (uint32_t f = 0; f < VulkanContext::FRAMES; ++f) pending |= vk.acquired_image[f] >= 0;
+            if (pending) continue;
             if (!create_swapchain(vk, window)) { SDL_Delay(16); continue; }   // minimized
             swapchain_stale = false;
         }
@@ -1159,23 +1174,58 @@ int main(int argc, char** argv) {
         }
         if (systems::xbox::gpu_fault::device_lost()) { SDL_Delay(16); continue; }
         uint32_t fi = vk.current_frame;
-        // Bounded waits (2 s slices): a lost device ends them.
+        // The frame's last use done, and a swapchain image: each waited
+        // for one window frame at most.  The queue is the renderer's too:
+        // our frame's work runs after the guest's GPU work queued before it,
+        // which can take seconds.  Meanwhile the loop goes on (the window's
+        // messages, the UI), showing the last frame presented.  Past
+        // gpu_fault's limits the device counts as lost.
         {
-            VkResult wr;
-            for (uint32_t slice = 1; (wr = vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE,
-                                                           2'000'000'000ull)) == VK_TIMEOUT; ++slice) {
-                systems::xbox::gpu_fault::report_fence_timeout("presenter fence", 2.0 * slice);
-                if (systems::xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", 2.0 * slice)) break;
+            const VkResult wr = vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE, FRAME_WAIT_NS);
+            if (wr == VK_TIMEOUT) {
+                if (!gpu_wait_since) gpu_wait_since = SDL_GetTicksNS();
+                const double waited = double(SDL_GetTicksNS() - gpu_wait_since) * 1e-9;
+                if (waited >= 2.0) systems::xbox::gpu_fault::report_fence_timeout("presenter fence", waited);
+                systems::xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", waited);
+                continue;
             }
-            if (wr == VK_TIMEOUT) continue;   // (gave up: the device counts as lost)
             if (wr == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
         }
+        app.nv2a_renderer.display_release(frame_slot[fi]);   // (that frame's scanout is done)
+        frame_slot[fi] = -1;
 
-        uint32_t img_idx;
+        uint32_t img_idx = 0;
         VkResult acq = VK_SUCCESS;
         if (vk.headless) img_idx = fi % vk.image_count;
-        else acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
-                                         vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
+        else {
+            // (An image acquired in an earlier pass whose fence had not
+            // signalled yet is still this frame's.)
+            if (vk.acquired_image[fi] < 0) {
+                acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, FRAME_WAIT_NS,
+                                            VK_NULL_HANDLE, vk.image_acquired[fi], &img_idx);
+                if (acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR) vk.acquired_image[fi] = int(img_idx);
+            }
+            if (vk.acquired_image[fi] >= 0) {
+                const VkResult fr = vkWaitForFences(vk.device, 1, &vk.image_acquired[fi], VK_TRUE, FRAME_WAIT_NS);
+                if (fr == VK_TIMEOUT) acq = VK_TIMEOUT;
+                else if (fr == VK_ERROR_DEVICE_LOST) acq = fr;
+                else {
+                    vkResetFences(vk.device, 1, &vk.image_acquired[fi]);
+                    img_idx = uint32_t(vk.acquired_image[fi]);
+                    vk.acquired_image[fi] = -1;
+                }
+            }
+        }
+        if (acq == VK_TIMEOUT || acq == VK_NOT_READY) {   // (as the fence above)
+            if (!gpu_wait_since) gpu_wait_since = SDL_GetTicksNS();
+            continue;
+        }
+        if (gpu_wait_since) {   // the frames the GPU held up: said once they go on
+            const uint64_t ms = (SDL_GetTicksNS() - gpu_wait_since) / 1'000'000ull;
+            gpu_wait_since = 0;
+            if (ms >= 250) xlog::print(xlog::Level::warning, "[ui] the GPU's queue held the window's frames for %llu ms\n",
+                                       (unsigned long long)ms);
+        }
         if (acq == VK_ERROR_DEVICE_LOST) { systems::xbox::gpu_fault::report_device_lost("vkAcquireNextImageKHR"); continue; }
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
             swapchain_stale = true;
@@ -1193,26 +1243,26 @@ int main(int argc, char** argv) {
         icon_atlas.record(cmd, fi, app.title_icons);
 
         // NV2A: the GPU pusher consumes the pending push buffer (and draws
-        // what it finds); scanout below reads the framebuffer from RAM.
+        // what it finds); the display latch reads the framebuffer from RAM,
+        // and the scanout below shows the latest latch.
         const bool has_display = app.state != AppState::Menu && app.sys.hw && app.nv2a_renderer.guest_ram;
-        // The pusher runs on the emulation thread (EmuThread::request_gpu_pusher).
+        // Both run on the emulation thread (EmuThread::request_gpu_pusher,
+        // request_frame_hook: App::latch_display): this thread neither
+        // waits for the renderer lock nor reads guest RAM, whose guarded
+        // pages wait for the GPU's work.  Without that thread (halted,
+        // stopped) they run here.
         if (has_display && app.state == AppState::Running) {
             // (A guest kernel idling in a long slice does not wait for it:
             // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
-            {
-                systems::xbox::RendererLock g(&app.gpu_lock);
+            if (!app.emu_thread.request_frame_hook()) {
                 if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
+                    systems::xbox::RendererLock g(&app.gpu_lock);
                     app.sys.hw->nv2a.s0.runs_by_cause[systems::xbox::Nv2aS0Stats::UI_FRAME].add();
                     systems::xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
                 }
-                systems::xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a, /*copy_ram=*/false);
-                app.nv2a_renderer.sync_ram_to_gpu();
+                App::latch_display(&app);
             }
-            // The latched framebuffer and overlay out of guest RAM, without
-            // the lock: a page the GPU will write waits for the render
-            // thread's jobs there, and they take the lock.
-            app.nv2a_renderer.copy_latched_ram();
         }
 
         VkClearValue clear = {{{0.1f, 0.1f, 0.12f, 1.0f}}};
@@ -1226,8 +1276,13 @@ int main(int argc, char** argv) {
         vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 
         // NV2A: scanout Xbox framebuffer to swapchain (inside render pass).
-        if (has_display && !ui.no_av_pack)   // no cable: no picture
-            app.nv2a_renderer.scanout(cmd, vk.swapchain_extent);
+        // The display slot it reads stays unwritten until this frame's
+        // fence; the display buffer stays as it is until the submit.
+        std::unique_lock<std::mutex> display_use(app.nv2a_renderer.display_use_m, std::defer_lock);
+        if (has_display && !ui.no_av_pack) {   // no cable: no picture
+            display_use.lock();
+            frame_slot[fi] = app.nv2a_renderer.scanout(cmd, vk.swapchain_extent, /*hold=*/true);
+        }
 
         // The screenshot hotkey captures the title's picture alone: this
         // frame goes out without the UI.
@@ -1282,18 +1337,20 @@ int main(int argc, char** argv) {
         }
         vkEndCommandBuffer(cmd);
 
-        VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        // No wait semaphore: the image's acquire fence was waited for above.
+        // The queue is the renderer's too, and a GPU-side wait for the
+        // presentation engine would hold the guest's GPU work behind the
+        // compositor.
         VkSubmitInfo submit = {};
         submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submit.waitSemaphoreCount = vk.headless ? 0 : 1;
-        submit.pWaitSemaphores = &vk.image_available[fi];
-        submit.pWaitDstStageMask = &wait_stage;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &cmd;
         submit.signalSemaphoreCount = vk.headless ? 0 : 1;
         submit.pSignalSemaphores = vk.headless ? nullptr : &vk.render_finished[img_idx];
-        systems::xbox::RendererLock queue_lock(&app.gpu_lock);
-        if (vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]) == VK_ERROR_DEVICE_LOST) {
+        QueueLock queue_lock(vk);   // (the queue alone: not the renderer lock, which a render holds)
+        const VkResult sub = vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]);
+        if (display_use.owns_lock()) display_use.unlock();
+        if (sub == VK_ERROR_DEVICE_LOST) {
             queue_lock.unlock();
             systems::xbox::gpu_fault::report_device_lost("the presenter's vkQueueSubmit");
             continue;

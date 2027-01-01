@@ -7,6 +7,7 @@
 
 #include <volk.h>
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -42,10 +43,26 @@ struct VulkanContext {
     static constexpr uint32_t FRAMES = 2;
     VkCommandPool            cmd_pool       = VK_NULL_HANDLE;
     VkCommandBuffer          cmd_buffers[FRAMES] = {};
-    VkSemaphore              image_available[FRAMES] = {};
+    // A swapchain image acquired with a fence the window thread waits for,
+    // not a semaphore its submission waits for: the queue is the NV2A
+    // renderer's too, and a GPU-side wait for the presentation engine held
+    // the guest's GPU work behind it (until the window's focus changed).
+    VkFence                  image_acquired[FRAMES] = {};
+    int                      acquired_image[FRAMES] = {-1, -1};   // acquired, its fence not yet seen (-1: none)
     VkFence                  in_flight[FRAMES] = {};
     uint32_t                 current_frame  = 0;
     systems::xbox::Nv2aVkRenderer::Capabilities caps;           // NV2A renderer paths (prepare_device)
+    // The queue's lock, shared with the NV2A renderer (Nv2aVkRenderer::
+    // queue_m): held around each use of `queue` here (submit, present,
+    // waits for the device), never across a wait for the renderer's lock.
+    std::mutex*              queue_lock     = nullptr;
+};
+
+// `vk.queue_lock` held (when set) for the scope.
+struct QueueLock {
+    std::unique_lock<std::mutex> g;
+    explicit QueueLock(const VulkanContext& vk) { if (vk.queue_lock) g = std::unique_lock<std::mutex>(*vk.queue_lock); }
+    void unlock() { if (g.owns_lock()) g.unlock(); }
 };
 
 // --screenshot-ui: copy a swapchain image (after the frame's render pass)

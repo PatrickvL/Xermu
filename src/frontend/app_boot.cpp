@@ -166,7 +166,29 @@ void App::start_emu() {
     }
     // A read waiting for an archive member's decoding ends at a stop.
     vfs::set_wait_abort([this] { return emu_thread.stopping(); });
+    emu_thread.frame_hook = &App::latch_display;   // (the window's frame: EmuThread::request_frame_hook)
+    emu_thread.frame_hook_user = this;
     emu_thread.start(&sys, nbox.get(), boot_mode);
+}
+
+// The display latch (Nv2aVkRenderer::latch_display): the display state
+// under the renderer lock, then the framebuffer and overlay out of guest
+// RAM without it (a page the GPU will write waits for the render thread's
+// jobs there, and they take the lock).  On the emulation thread, asked for
+// once a window frame (request_frame_hook), or on the window thread with
+// the emulation thread not running.  One at a time: a latch asked for
+// while another runs is left out.
+void App::latch_display(void* user) {
+    App& a = *static_cast<App*>(user);
+    static std::mutex one;
+    std::unique_lock<std::mutex> only(one, std::try_to_lock);
+    if (!only.owns_lock() || !a.sys.hw || !a.nv2a_renderer.guest_ram) return;
+    {
+        systems::xbox::RendererLock g(&a.gpu_lock);
+        systems::xbox::update_display(a.nv2a_renderer, a.sys.hw->nv2a, /*copy_ram=*/false);
+        a.nv2a_renderer.sync_ram_to_gpu();
+    }
+    a.nv2a_renderer.copy_latched_ram();
 }
 
 void App::post(std::function<void(systems::xbox::XboxSystem&)> fn) {

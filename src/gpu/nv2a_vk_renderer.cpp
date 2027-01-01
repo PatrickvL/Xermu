@@ -724,7 +724,10 @@ bool Nv2aVkRenderer::arm_state_slots() {
     state_slots_tried = true;
     const uint32_t n = state_slots_max;
     if (n <= 1 || state_slots > 1 || !state_base || !desc_sets[0]) return false;
-    vkDeviceWaitIdle(device);
+    {
+        std::lock_guard<std::mutex> q(queue_m);   // (the queue's external synchronisation)
+        vkDeviceWaitIdle(device);
+    }
     auto fail = [&](const char* what) {
         xlog::print(xlog::Level::warning, "[nv2a_vk] no %s for %u state slots: one\n", what, n);
         if (desc_pool2) vkDestroyDescriptorPool(device, desc_pool2, nullptr);
@@ -1043,7 +1046,10 @@ void Nv2aVkRenderer::reset_state() {
 
 void Nv2aVkRenderer::destroy_ram_buffer() {
     if (!device) return;
-    vkDeviceWaitIdle(device);
+    {
+        std::lock_guard<std::mutex> q(queue_m);   // (the queue's external synchronisation)
+        vkDeviceWaitIdle(device);
+    }
     if (ram_mirror) vkUnmapMemory(device, ram_memory);
     if (ram_buffer) vkDestroyBuffer(device, ram_buffer, nullptr);
     if (ram_memory) vkFreeMemory(device, ram_memory, nullptr);
@@ -2950,6 +2956,8 @@ void Nv2aVkRenderer::destroy() {
     display_slot_bytes = 0;
     display_set = VK_NULL_HANDLE;   // (freed with the pool)
     display_latched = false;
+    latch_open = false;
+    for (uint32_t& h : display_held) h = 0;
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
     if (rt_color_view)    vkDestroyImageView(device, rt_color_view, nullptr);
@@ -3945,7 +3953,11 @@ bool Nv2aVkRenderer::submit_slot_(uint32_t s, uint32_t kind) {
     vkResetFences(device, 1, &slot_fences[s]);
     s0_submits.add();
     s0_submit_kind[kind].add();
-    const VkResult sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
+    VkResult sr;
+    {
+        std::lock_guard<std::mutex> q(queue_m);   // (shared with the frontend's presenter)
+        sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
+    }
     if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return false; }
     vk_check(sr, "submit");
     if (sr != VK_SUCCESS) return false;
@@ -5395,12 +5407,17 @@ void Nv2aVkRenderer::host_perf_window() {
 }
 
 // The display slots, at least `slot_bytes` each.  Growing waits for the
-// device: a scanout in flight may read the old buffer.
+// device: a scanout in flight may read the old buffer; and for a scanout
+// being recorded on another thread (display_use_m).
 bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
     if (display_buffer && slot_bytes <= display_slot_bytes) return true;
     if (!desc_pool) return false;
+    std::lock_guard<std::mutex> use(display_use_m);
     if (display_buffer) {
-        vkDeviceWaitIdle(device);
+        {
+            std::lock_guard<std::mutex> q(queue_m);   // (the queue's external synchronisation)
+            vkDeviceWaitIdle(device);
+        }
         vkUnmapMemory(device, display_memory);
         vkDestroyBuffer(device, display_buffer, nullptr);
         vkFreeMemory(device, display_memory, nullptr);
@@ -5518,8 +5535,8 @@ bool Nv2aVkRenderer::scanout_overlaps(uint32_t k) {
     return (!display_blank && hits(c->pcrtc_start, fb_bytes)) || (ov_bytes && hits(c->overlay[1], ov_bytes));
 }
 
-void Nv2aVkRenderer::latch_display(bool copy_ram) {
-    if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
+bool Nv2aVkRenderer::latch_display(bool copy_ram) {
+    if (!device || !state_ptr || !guest_ram || !ram_bytes) return false;
     host_perf.add_frame();
     s0_frames.add();
     // (The renderer lock held: the render thread is between jobs.  The
@@ -5535,9 +5552,17 @@ void Nv2aVkRenderer::latch_display(bool copy_ram) {
     const uint32_t shift = display_line_shift;
     uint32_t fb_bytes, ov_bytes;
     scanout_extent(fb_bytes, ov_bytes);
-    if (!ensure_display_buffer(VkDeviceSize(DISPLAY_HEADER_BYTES) + fb_bytes + ov_bytes)) return;
-    display_slot = (display_slot + 1) % DISPLAY_SLOTS;
-    const uint32_t base = uint32_t(display_slot * display_slot_bytes);
+    if (!ensure_display_buffer(VkDeviceSize(DISPLAY_HEADER_BYTES) + fb_bytes + ov_bytes)) return false;
+    {
+        // The slot after the published one that no scanout in flight reads
+        // (at most DISPLAY_SLOTS - 2 are held: one is always free then).
+        std::lock_guard<std::mutex> g(display_pub_m);
+        uint32_t s = display_slot, i = 0;
+        do s = (s + 1) % DISPLAY_SLOTS; while ((display_held[s] || (display_latched && s == display_slot)) && ++i < DISPLAY_SLOTS);
+        if (i == DISPLAY_SLOTS) return false;
+        latch_slot = s;
+    }
+    const uint32_t base = uint32_t(latch_slot * display_slot_bytes);
     uint8_t* slot = display_ptr + base;
     const uint32_t fb_at = base + DISPLAY_HEADER_BYTES, ov_at = fb_at + fb_bytes;
     if (display_blank) std::memset(display_ptr + fb_at, 0, fb_bytes);
@@ -5559,13 +5584,15 @@ void Nv2aVkRenderer::latch_display(bool copy_ram) {
     h[275] = shift;
     static_assert(sizeof h <= DISPLAY_HEADER_BYTES, "display header");
     std::memcpy(slot, h, sizeof h);
-    latched_width = width;
-    latched_height = height;
-    display_latched = true;
+    latch_width = width;
+    latch_height = height;
+    latch_open = true;
     if (copy_ram) copy_latched_ram();
+    return true;
 }
 
 void Nv2aVkRenderer::copy_latched_ram() {
+    if (!latch_open) return;
     for (LatchCopy& l : latch_copies) {
         if (!l.bytes) continue;
         uint8_t* const dst = display_ptr + l.dst;
@@ -5575,15 +5602,36 @@ void Nv2aVkRenderer::copy_latched_ram() {
         if (first < l.bytes) std::memcpy(dst + first, guest_ram, l.bytes - first);
         l.bytes = 0;
     }
+    latch_open = false;
+    std::lock_guard<std::mutex> g(display_pub_m);   // (the scanout shows it from now on)
+    display_slot = latch_slot;
+    latched_width = latch_width;
+    latched_height = latch_height;
+    display_latched = true;
 }
 
-void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
-    if (!pipelines_ready() || !scanout_pipeline || !display_latched || !display_set) return;
+void Nv2aVkRenderer::display_release(int slot) {
+    if (slot < 0 || slot >= int(DISPLAY_SLOTS)) return;
+    std::lock_guard<std::mutex> g(display_pub_m);
+    if (display_held[slot]) --display_held[slot];
+}
+
+int Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent, bool hold) {
+    if (!pipelines_ready() || !scanout_pipeline || !display_set) return -1;
+    uint32_t shown, width, height;
+    {
+        std::lock_guard<std::mutex> g(display_pub_m);
+        if (!display_latched) return -1;
+        shown = display_slot;
+        width = latched_width;
+        height = latched_height;
+        if (hold) ++display_held[shown];
+    }
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &display_set, 0, nullptr);
-    const PresentRect r = present_rect(present_params_, latched_width, latched_height,
+    const PresentRect r = present_rect(present_params_, width, height,
                                        extent.width, extent.height, present_widescreen_);
-    if (r.w == 0 || r.h == 0) return;
+    if (r.w == 0 || r.h == 0) return hold ? int(shown) : -1;
     if (r.w != extent.width || r.h != extent.height) {   // black around the picture
         VkClearAttachment att = {};
         att.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -5602,9 +5650,10 @@ void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
                           : present_params_.scaling == ScaleFilter::SharpBilinear ? 1u : 2u;
     uint32_t crop_bits;
     std::memcpy(&crop_bits, &r.crop, sizeof crop_bits);
-    PushConstants pc = { filter, crop_bits, uint32_t(display_slot * display_slot_bytes), 0 };
+    PushConstants pc = { filter, crop_bits, uint32_t(shown * display_slot_bytes), 0 };
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);   // fullscreen triangle
+    return int(shown);
 }
 
 } // namespace systems::xbox

@@ -244,6 +244,30 @@ planned.
 
 Scanout copies the frame buffer at `PCRTC_START` out of guest RAM when the
 display is latched, so a later write to that memory does not show early.
+In the frontend the latch runs once per window frame on the emulation
+thread, between time slices and while paused (`EmuThread::request_frame_hook`),
+as a capture latches on its CPU thread: a page the GPU's pending work
+guards faults into that thread's flush of the work and a wait for it
+(`Executor::gpu_guard_fault`). Another thread must not run that flush; a
+device thread reads such a page as it is, before the posted work's stores
+(a picture half old). The window thread scans out the latest finished
+latch and never reads guest RAM or takes the renderer lock, which a render
+holds for as long as it takes. It shares only the device queue with the
+renderer, under a lock of its own held for each submit, present or wait for
+the device, and waits for its own frame and swapchain image one window
+frame at a time (the window's messages go on meanwhile, over the last frame
+shown). It acquires the swapchain image with a fence it waits for itself,
+not a semaphore the submit waits for: on the shared in-order queue such a
+GPU-side wait for the compositor would hold the guest's GPU work behind it.
+A latch writes a display slot no frame in flight reads and is shown once
+its copies are done.
+
+When the window thread latched itself (until 2027-01), Jet Set Radio
+Future on an Iris Xe stalled it for up to 4.3 s at such pages and up to
+1.3 s behind renders (the window "did not update"), and it hung in the
+fault handler at the game's loading screen (it ran the guest CPU thread's
+flush beside that thread).
+
 The mode comes from the kernel's `AvSetDisplayMode` values or the CRTC and
 RAMDAC registers. Scanout also composites the PVIDEO overlay (YUY2/UYVY with
 colour key, used for video playback) and applies the DAC gamma palette. A
