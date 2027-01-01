@@ -19,6 +19,7 @@
 #include "insn_dispatch.hpp"
 
 #include <Zydis/Zydis.h>
+#include <array>
 #include <cstring>
 
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER)
@@ -193,7 +194,7 @@ RegRef reg_ref(ZydisRegister r) {
 
 // Interpret from the current state (just after the poll's IN at poll_eip)
 // until the next IN at poll_eip, run that too, and report whether the state
-// came back exactly: registers, flags, IF, EIP, and no store changed memory.
+// came back exactly: registers, flags, IF, EIP, and no store left memory changed.
 // With at_head the guest is at poll_eip, the start of a loop that need not
 // poll a port (one that waits on RAM): the iteration ends on coming back
 // there.  Loads and stores outside RAM (MMIO) end the proof (no skip).
@@ -232,18 +233,55 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
         }
         return in_ram(pa, size);
     };
+    // Stores the iteration undoes before it ends (a PUSH over the slot a
+    // call's stdcall cleanup rewrites): kept here instead of in memory;
+    // loads see them; at the end every one must hold what memory holds.
+    // (Not while recording: the loop skip checks its accesses against
+    // memory.)  An access that partly overlaps one: no proof.
+    struct Pending { uint32_t pa, v; uint8_t size; };
+    std::array<Pending, 16> pend;
+    unsigned n_pend = 0;
+    auto pending = [&](uint32_t pa, unsigned size, bool& partial) -> Pending* {
+        partial = false;
+        for (unsigned i = 0; i < n_pend; ++i) {
+            Pending& s = pend[i];
+            if (pa == s.pa && size == s.size) return &s;
+            if (pa < s.pa + s.size && s.pa < pa + size) partial = true;
+        }
+        return nullptr;
+    };
     auto load = [&](uint32_t va, unsigned size, uint32_t& v) {
         uint32_t pa;
         if (!map(va, size, false, pa)) return false;
+        bool partial;
+        if (const Pending* s = pending(pa, size, partial)) {
+            v = s->v;
+            return true;
+        }
+        if (partial) return false;
         v = 0;
         std::memcpy(&v, phys + pa, size);
         return note(pa, size, v);
     };
-    // A store must leave memory as it is.
+    // A store must leave memory as it is, by the end of the iteration.
     auto store = [&](uint32_t va, unsigned size, uint32_t v) {
         uint32_t pa;
         if (!map(va, size, true, pa)) return false;
-        return std::memcmp(phys + pa, &v, size) == 0 && note(pa, size, v);
+        bool partial;
+        if (Pending* s = pending(pa, size, partial)) {
+            s->v = v;
+            return true;
+        }
+        if (partial) return false;
+        if (std::memcmp(phys + pa, &v, size) == 0) return note(pa, size, v);
+        if (rec || n_pend == pend.size()) return false;
+        pend[n_pend++] = { pa, v, uint8_t(size) };
+        return true;
+    };
+    auto undone = [&] {
+        for (unsigned i = 0; i < n_pend; ++i)
+            if (std::memcmp(phys + pend[i].pa, &pend[i].v, pend[i].size) != 0) return false;
+        return true;
     };
     auto get_reg = [&](const RegRef& r) -> uint32_t {
         const uint32_t v = gp[r.idx];
@@ -333,11 +371,28 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
         eip += length;
         return true;
     };
-    // An HLE call hle_pure_call takes: its EAX and EDX, nothing else.
+    // An HLE call hle_pure_call takes: its result in EDX:EAX or through
+    // its first stack argument, and its stdcall cleanup (the return address
+    // moved up over the arguments), nothing else.
     auto pure_call = [&](uint8_t length, const ZydisDecodedOperand* ops) {
+        HlePureResult r;
         if (!hle_handler || !hle_pure_call || uint8_t(ops[0].imm.value.u) != hle_vector ||
-            !hle_pure_call(hle_user, gp[GP_EAX], gp[GP_EAX], gp[GP_EDX]))
+            !hle_pure_call(hle_user, gp[GP_EAX], r))
             return false;
+        if (r.to_arg) {
+            uint32_t p;
+            if (!load(gp[GP_ESP] + 4, 4, p) || !store(p, 4, uint32_t(r.value)) || !store(p + 4, 4, uint32_t(r.value >> 32)))
+                return false;
+        } else {
+            gp[GP_EAX] = uint32_t(r.value);
+            gp[GP_EDX] = uint32_t(r.value >> 32);
+        }
+        if (r.pops) {
+            uint32_t ret;
+            if (!load(gp[GP_ESP], 4, ret)) return false;
+            gp[GP_ESP] += 4u * r.pops;
+            if (!store(gp[GP_ESP], 4, ret)) return false;
+        }
         eip += length;
         return true;
     };
@@ -384,7 +439,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
 
         if (at_head && eip == poll_eip && n) {
             // Back at the loop's start.
-            return fl == ctx.eflags && vif == ctx.virtual_if && std::memcmp(gp, ctx.gp, sizeof gp) == 0;
+            return fl == ctx.eflags && vif == ctx.virtual_if && std::memcmp(gp, ctx.gp, sizeof gp) == 0 && undone();
         }
         if (rec) {
             if (rec->n_point == rec->point.size()) return false;
@@ -403,7 +458,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head, LoopRecor
                 return false;
             }
             return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&
-                   std::memcmp(gp, ctx.gp, sizeof gp) == 0;
+                   std::memcmp(gp, ctx.gp, sizeof gp) == 0 && undone();
         }
 
         uint32_t a = 0, b = 0;

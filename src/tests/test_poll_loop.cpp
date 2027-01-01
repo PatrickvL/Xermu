@@ -13,9 +13,12 @@
 // port reads and with reads that take device time (Executor::io_cost): the
 // skip counts their time too.  And a wait through an HLE time query
 // (Executor::hle_pure_call), the call free or taking device time as HLE
-// kernel call time charges it.
+// kernel call time charges it, and one through a query that stores its
+// result through its argument and pops it (KeQuerySystemTime: the stack slot
+// it overwrites is rewritten by the next iteration's push), and that wait
+// with a store the iteration leaves changed (runs as written).
 //
-// usage: test_poll_loop [case]  (case 0-7: that loop shape only; none: all).
+// usage: test_poll_loop [case]  (case 0-9: that loop shape only; none: all).
 // CI runs one test per case: under Rosetta 2 all of them together take
 // about 90 s, near its 120 s per test.
 
@@ -59,18 +62,30 @@ struct Result {
 };
 
 uint32_t g_call_cost;   // the HLE time query's device time (kernel call time)
-constexpr uint32_t ORD_TIME = 125;
+constexpr uint32_t ORD_TIME = 125;       // result in EDX:EAX
+constexpr uint32_t ORD_TIME_ARG = 128;   // stdcall, result through its pointer argument
 bool hle_call(Executor& e, uint32_t ordinal, void*) {
-    if (ordinal != ORD_TIME) return false;
-    e.ctx.gp[GP_EAX] = uint32_t(g_ticks);
-    e.ctx.gp[GP_EDX] = 0;
+    if (ordinal == ORD_TIME) {
+        e.ctx.gp[GP_EAX] = uint32_t(g_ticks);
+        e.ctx.gp[GP_EDX] = 0;
+    } else if (ordinal == ORD_TIME_ARG) {
+        uint32_t& esp = e.ctx.gp[GP_ESP];
+        uint32_t ptr, ret;
+        std::memcpy(&ptr, e.ram + esp + 4, 4);
+        std::memcpy(e.ram + ptr, &g_ticks, 8);
+        std::memcpy(&ret, e.ram + esp, 4);
+        esp += 4;
+        std::memcpy(e.ram + esp, &ret, 4);
+    } else {
+        return false;
+    }
     e.io_steps_ += g_call_cost;
     return true;
 }
-bool hle_pure(void*, uint32_t ordinal, uint32_t& eax, uint32_t& edx) {
-    if (ordinal != ORD_TIME) return false;
-    eax = uint32_t(g_ticks);
-    edx = 0;
+bool hle_pure(void*, uint32_t ordinal, Executor::HlePureResult& out) {
+    if (ordinal == ORD_TIME) out = { g_ticks, false, 0 };
+    else if (ordinal == ORD_TIME_ARG) out = { g_ticks, true, 1 };
+    else return false;
     return true;
 }
 
@@ -185,6 +200,25 @@ int main(int argc, char** argv) {
           { 0xE8, 0x11, 0x00, 0x00, 0x00, 0x89, 0xC6, 0x83, 0xC6, 0x03, 0xE8, 0x07, 0x00, 0x00, 0x00, 0x39,
             0xF0, 0x72, 0xF7, 0x43, 0xEB, 0xEA, 0xB8, 0x7D, 0x00, 0x00, 0x00, 0xCD, 0x20, 0xC3 },
           true, true, true },
+        // A wait through a query that stores through its argument, cycle time:
+        // top: call t ; mov esi, [0x3020] ; add esi, 3
+        // l:   call t ; mov eax, [0x3020] ; cmp eax, esi ; jb l ; inc ebx ; jmp top
+        // t:   push 0x3020 ; call q ; ret
+        // q:   mov eax, 128 ; int 0x20 ; ret
+        { "a wait through an HLE query that stores through its argument",
+          { 0xE8, 0x1A, 0x00, 0x00, 0x00, 0x8B, 0x35, 0x20, 0x30, 0x00, 0x00, 0x83, 0xC6, 0x03, 0xE8, 0x0C,
+            0x00, 0x00, 0x00, 0xA1, 0x20, 0x30, 0x00, 0x00, 0x39, 0xF0, 0x72, 0xF2, 0x43, 0xEB, 0xE1, 0x68,
+            0x20, 0x30, 0x00, 0x00, 0xE8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0xB8, 0x80, 0x00, 0x00, 0x00, 0xCD,
+            0x20, 0xC3 },
+          true, true, true },
+        // That wait with xor dword [0x3028], 1 after the call (a store the
+        // iteration leaves changed): runs as written.
+        { "that wait with a store the iteration leaves changed: runs as written",
+          { 0xE8, 0x21, 0x00, 0x00, 0x00, 0x8B, 0x35, 0x20, 0x30, 0x00, 0x00, 0x83, 0xC6, 0x03, 0xE8, 0x13,
+            0x00, 0x00, 0x00, 0x83, 0x35, 0x28, 0x30, 0x00, 0x00, 0x01, 0xA1, 0x20, 0x30, 0x00, 0x00, 0x39,
+            0xF0, 0x72, 0xEB, 0x43, 0xEB, 0xDA, 0x68, 0x20, 0x30, 0x00, 0x00, 0xE8, 0x01, 0x00, 0x00, 0x00,
+            0xC3, 0xB8, 0x80, 0x00, 0x00, 0x00, 0xCD, 0x20, 0xC3 },
+          false, true, true },
     };
     const int n_cases = int(sizeof cases / sizeof cases[0]);
     const int only = argc > 1 ? std::atoi(argv[1]) : -1;

@@ -13,18 +13,16 @@ static bool call_time_on(const XbeHeap& heap) {
 }
 
 // The time queries a polling loop may be skipped on (Executor::hle_pure_call):
-// results that change only with device ticks, no arguments, no other effect.
-// (KeQueryPerformanceCounter counts within a tick and moves on each call;
-// KeQuerySystemTime stores through its argument, whose stack slot the call's
-// cleanup overwrites: neither repeats an iteration exactly.)
-bool hle_pure_time_query(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx) {
+// results that change only with device ticks and no other effect.
+// KeQueryPerformanceCounter is not one: it counts within a tick and moves on
+// with each call.  (With call time on it costs most of a device tick, so a
+// loop on it has no iterations to skip anyway.)
+bool hle_pure_time_query(void* user, uint32_t ordinal, Executor::HlePureResult& out) {
     const auto& heap = *static_cast<const XbeHeap*>(user);
-    uint64_t v;
-    if (ordinal == ORD_KeQueryInterruptTime) v = heap.interrupt_time();
-    else if (ordinal == ORD_KeQueryPerformanceFrequency) v = XBOX_ACPI_FREQUENCY;
+    if (ordinal == ORD_KeQueryInterruptTime) out = { heap.interrupt_time(), false, 0 };
+    else if (ordinal == ORD_KeQueryPerformanceFrequency) out = { XBOX_ACPI_FREQUENCY, false, 0 };
+    else if (ordinal == ORD_KeQuerySystemTime) out = { heap.system_time(), true, 1 };   // through its argument
     else return false;
-    eax = uint32_t(v);
-    edx = uint32_t(v >> 32);
     return true;
 }
 

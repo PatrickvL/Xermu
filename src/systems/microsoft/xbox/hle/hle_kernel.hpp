@@ -857,6 +857,8 @@ struct XbeHeap {
     }
     // Interrupt time (100 ns since boot) from the device clock.
     uint64_t interrupt_time() const;
+    // KeQuerySystemTime: the boot time plus the device clock, 100 ns units.
+    uint64_t system_time() const;
 
     // Pending threads created by PsCreateSystemThread(Ex)
     std::vector<PendingThread> pending_threads;
@@ -4296,6 +4298,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 }
 
+inline uint64_t XbeHeap::system_time() const {
+    return boot_system_time + interrupt_time();
+}
+
 inline uint64_t XbeHeap::interrupt_time() const {
     if (!device_clock) return 0;
     const uint64_t t = *device_clock, hz = systems::xbox::DEVICE_TICKS_PER_SECOND;
@@ -5327,7 +5333,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user);
 bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user);
 // With kernel call time on (XbeHeap::call_time): the time queries a polling
 // loop may be skipped on (Executor::hle_pure_call).
-bool hle_pure_time_query(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx);
+bool hle_pure_time_query(void* user, uint32_t ordinal, Executor::HlePureResult& out);
 inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 
@@ -6149,12 +6155,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // (Titles reach the kernel image's x86 copy of KeSystemTime: write_hle_stubs.)
         uint32_t ptr = stack_arg(exec, 0);
         if (gok(exec, ptr, 8)) {
-            uint64_t t100 = heap->boot_system_time;
-            if (heap->device_clock) {
-                const uint64_t t = *heap->device_clock;
-                t100 += (t / systems::xbox::DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
-                        (t % systems::xbox::DEVICE_TICKS_PER_SECOND) * 10'000'000ull / systems::xbox::DEVICE_TICKS_PER_SECOND;
-            }
+            const uint64_t t100 = heap->system_time();
             gwrite(exec, ptr, &t100, 8);
         }
         stdcall_cleanup(exec, 1);

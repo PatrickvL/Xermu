@@ -85,8 +85,12 @@ user-supplied BIOS with `XERMU_KCALL_METER=FILE`
 (`src/tools/kernel_call_meter.hpp`). Exports the runs never called carry
 their family's median. The costs are as accurate as the uncalibrated P6
 cycle table. With it on, loops that poll only a time query that changes
-with device ticks (KeQueryInterruptTime, KeQueryPerformanceFrequency) skip to
-the next tick like the timer-port polls, their iterations charged.
+with device ticks (KeQueryInterruptTime, KeQueryPerformanceFrequency,
+KeQuerySystemTime) skip to the next tick like the timer-port polls, their
+iterations charged. KeQuerySystemTime stores through its argument and pops
+it, overwriting that stack slot until the next iteration's push: the skip's
+check holds such stores aside and accepts the iteration only if every one is
+back to what memory holds at its end (at most 16 per iteration).
 KeQueryPerformanceCounter moves within a tick, so its loops run as written.
 
 ## oxkrnl

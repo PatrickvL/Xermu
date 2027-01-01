@@ -817,9 +817,15 @@ struct Executor {
     void*       hle_user    = nullptr;
     // HLE calls that the polling-loop skip may anchor on as on a pure port
     // read (add_pure_io_read): a query whose result changes only with device
-    // ticks and which changes nothing else (a time query).  Gives the call's
-    // EAX and EDX for `ordinal`, or false for any other call.  Null: none.
-    using HlePureCall = bool (*)(void* user, uint32_t ordinal, uint32_t& eax, uint32_t& edx);
+    // ticks and which changes nothing else (a time query).  Gives what the
+    // call does for `ordinal` (HlePureResult), or false for any other call.
+    // Null: none.
+    struct HlePureResult {
+        uint64_t value = 0;      // the result
+        bool     to_arg = false; // false: in EDX:EAX; true: 8 bytes through stack argument 0
+        uint8_t  pops = 0;       // stack arguments the call removes (stdcall: the return address moves up)
+    };
+    using HlePureCall = bool (*)(void* user, uint32_t ordinal, HlePureResult& out);
     HlePureCall hle_pure_call = nullptr;
     // Whether a halt an HLE handler asks for (a kernel call that ends the
     // thread's turn, an ISR or DPC returning) fast-forwards device ticks
