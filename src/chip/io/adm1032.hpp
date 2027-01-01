@@ -76,5 +76,7 @@ struct Adm1032 {
     }
 };
 
+template<class Ar> void state(Ar& ar, Adm1032& t) { ar(t.regs, t.ptr); }
+
 } // namespace io
 } // namespace chip

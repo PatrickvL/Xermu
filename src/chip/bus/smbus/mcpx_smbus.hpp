@@ -136,6 +136,12 @@ struct McpxSmbus : Bus {
     }
 };
 
+// Save states: the host controller, then its devices (Bus's state()).
+template<class Ar, class Bus> void state(Ar& ar, McpxSmbus<Bus>& s) {
+    ar(s.regs, s.fifo, s.fifo_pos, s.fifo_len, s.fifo_in);
+    state(ar, static_cast<Bus&>(s));
+}
+
 } // namespace smbus
 } // namespace bus
 } // namespace chip

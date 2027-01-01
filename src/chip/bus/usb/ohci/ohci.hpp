@@ -712,6 +712,13 @@ struct Ohci {
     }
 };
 
+// Save states: the registers, the frame timer and the schedule's position
+// (the devices on the root ports are the machine's topology).
+template<class Ar, class Clock> void state(Ar& ar, Ohci<Clock>& u) {
+    ar(u.regs, u.num_ports, u.frame_counter, u.frame_pos, u.frame_fi, u.frame_frt, u.periodic_done, u.fno_pending,
+       u.done_head, u.done_count, u.port_status, u.bus_bits, u.cb_left, u.so_pending);
+}
+
 } // namespace usb
 } // namespace bus
 } // namespace chip

@@ -617,7 +617,7 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
         chip::apu_start_thread(m.hw->apu, &m.hw->events, /*threaded=*/true);
         m.hw->device_threads = true;
         m.run_to(200'000);
-        m.exec->io_write(0x1F6, 0xA0, 1);   // IDE: select the master (not serialised yet)
+        m.exec->io_write(0x61, 0x01, 1);    // port 61 (legacy I/O, not serialised yet)
         CHECK(!m.save(out, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
               "a refused save with device threads on leaves them on (" + err + ")");
         CHECK(!m.load(s_any, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
@@ -627,10 +627,20 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
     }
     {
         Machine m(MemoryMode::fastmem, prog, opts);
-        m.exec->io_write(0x1F6, 0xA0, 1);   // IDE: select the master
         m.exec->io_write(0x61, 0x01, 1);    // port 61: PIT gate 2
-        CHECK(!m.save(out, err) && err.find("IDE") != std::string::npos && err.find("legacy I/O") != std::string::npos,
-              "used IDE and port 61 refuse the save, both named (" + err + ")");
+        CHECK(!m.save(out, err) && err.find("legacy I/O") != std::string::npos,
+              "a used port 61 refuses the save, named (" + err + ")");
+    }
+    {
+        std::vector<uint8_t> s;
+        {
+            Machine m(MemoryMode::fastmem, prog, opts);
+            m.run_to(200'000);
+            m.exec->io_write(0x1F6, 0xB0, 1);   // IDE: select the slave (the DVD drive)
+            CHECK(m.save(s, err), "a used IDE saves " + err);
+        }
+        Machine b(MemoryMode::fastmem, prog, opts);
+        CHECK(b.load(s, err) && b.hw->ide.primary.bus.sel == 1, "its selection is loaded " + err);
     }
     {
         Machine m(MemoryMode::fastmem, prog, opts);

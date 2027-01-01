@@ -171,6 +171,11 @@ struct McpxAcpi {
     }
 };
 
+// Save states: the registers (the PM timer is the machine's clock).
+template<class Ar, class Clock> void state(Ar& ar, McpxAcpi<Clock>& a) {
+    ar(a.pm1a_sts, a.pm1a_en, a.pm1a_cnt, a.gpe0_sts, a.gpe0_en, a.sci_level, a.gpio, a.other, a.tmr_msb_seen);
+}
+
 } // namespace mcpx
 } // namespace chipset
 } // namespace chip

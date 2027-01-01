@@ -1240,6 +1240,22 @@ struct AtaDevice {
     }
 };
 
+// Save states: the task file, the command in flight (its data phase, the
+// chunk in the buffer, the bus master's part), the tray, the drive's
+// mechanics.  The disk image is the machine's (the key names it): a load
+// checks that the device is the same kind.
+template<class Ar> void state(Ar& ar, AtaDevice& d) {
+    bool present = d.present, atapi = d.is_atapi;
+    uint64_t size = d.image_size;
+    ar.local(present, atapi, size);
+    ar.check(present == d.present && atapi == d.is_atapi && size == d.image_size,
+             "an IDE device differs from the state's (present, ATAPI, image size)");
+    ar(d.regs, d.features, d.irq_pending, d.xfer, d.dma, d.buf, d.buf_pos, d.buf_len, d.total_left, d.drq_left,
+       d.cur_lba, d.sectors_left, d.block_sectors, d.multi_count, d.xfer_mode, d.packet, d.byte_limit, d.packet_dma,
+       d.disc_lba, d.disc_sectors_left, d.sense_key, d.sense_asc, d.sense_ascq, d.tray_open, d.medium_changed,
+       d.mech_ready_at, d.hdd_mech, d.dvd_mech, d.pio_pending, d.pio_due, d.dma_busy, d.dma_due, d.dma_clear_active);
+}
+
 inline bool AtaBus::any_present() const {
     return (dev[0] && dev[0]->present) || (dev[1] && dev[1]->present);
 }

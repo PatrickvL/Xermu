@@ -259,5 +259,17 @@ struct DvdMechanics {
     }
 };
 
+// Save states: where the heads are, what the drive is doing and what its
+// buffer holds (the clock and the sizes are the machine's).
+template<class Ar, uint32_t N> void state(Ar& ar, ExtentCache<N>& c) {
+    for (auto& e : c.ext) ar(e.lba, e.count);
+    ar(c.n, c.sectors);
+    ar.check(c.n <= N, "a drive cache with more extents than it holds");
+}
+template<class Ar> void state(Ar& ar, HddMechanics& m) { ar(m.head_lba, m.next_lba, m.cache); }
+template<class Ar> void state(Ar& ar, DvdMechanics& m) {
+    ar(m.xbox_disc, m.spinning, m.head_lba, m.busy_until, m.ahead_lba, m.ahead_at, m.buffer);
+}
+
 } // namespace storage
 } // namespace chip

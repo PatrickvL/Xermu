@@ -228,5 +228,14 @@ struct Pic16lcSmc {
     }
 };
 
+// Save states (the board's version string and AV pack are the machine's).
+template<class Ar> void state(Ar& ar, Pic16lcSmc& m) {
+    ar(m.fan_mode, m.fan_speed, m.led_mode, m.led_states, m.scratch, m.kernel_scratch, m.ver_index, m.reset_eject,
+       m.irq_enabled, m.irq_reason, m.tray_open);
+    uint8_t power = m.power_request.load(std::memory_order_acquire);
+    ar(power);
+    if (ar.stores()) m.power_request.store(power, std::memory_order_release);
+}
+
 } // namespace mcu
 } // namespace chip

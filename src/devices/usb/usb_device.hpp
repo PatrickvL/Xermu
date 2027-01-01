@@ -43,6 +43,16 @@ struct UsbDevice {
     virtual UsbDevice* find(uint8_t addr) { return addr == address ? this : nullptr; }
     // Frame start (1 ms): hubs pass it on.
     virtual void frame() {}
+    // A host device behind it (passthrough): what to name in a save's
+    // refusal (its host handles are not guest state), else null.
+    virtual const char* host_device() const { return nullptr; }
+
+    // Save states (doc/design/save-states.md): the address, configuration
+    // and the control pipe's stage.
+    template<class Ar> friend void state(Ar& ar, UsbDevice& d) {
+        ar(d.address, d.configuration, d.low_speed, d.ctl_stage, d.ctl_setup, d.ctl_buf, d.ctl_len, d.ctl_pos,
+           d.pending_address);
+    }
 
     // Tokens.  Endpoint 0 is the control pipe; `len` in/out = bytes.
     UsbStatus setup(const uint8_t pkt[8]);

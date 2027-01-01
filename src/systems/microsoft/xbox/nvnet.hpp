@@ -611,6 +611,17 @@ private:
     }
 };
 
+// Save states: the registers, the PHY, the wire and the frames on it, the
+// timer.  (No backend while a state is saved: the network is off.)
+template<class Ar> void state(Ar& ar, NvNetState::TxDesc& d) { ar(d.addr, d.len, d.flags); }
+template<class Ar> void state(Ar& ar, NvNetState& n) {
+    ar(n.regs, n.phy, n.autoneg_left, n.wire_now, n.tx_done_descs, n.tx_busy, n.tx_done_at, n.tx_free_at, n.tx_kicks,
+       n.rx_frame, n.rx_busy, n.rx_done_at, n.rx_free_at, n.timer_phase, n.tx_frame);
+    std::lock_guard<std::mutex> g(n.rx_lock);
+    ar(n.rx_queue);
+    if (ar.stores()) n.rx_queued.store(uint32_t(n.rx_queue.size()), std::memory_order_release);
+}
+
 // Host networking for the NIC.
 enum class NetworkMode : uint8_t { Off, Nat, Tap };
 

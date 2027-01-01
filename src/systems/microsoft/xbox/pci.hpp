@@ -361,6 +361,10 @@ struct PciState {
     }
 };
 
+// Save states: the configuration spaces (the BAR masks are the machine's).
+// A load maps the BARs again (the section's post_load).
+template<class Ar> void state(Ar& ar, PciState& p) { ar(p.config_address, p.reset_control, p.config); }
+
 // 0xCF8-0xCFB: configuration mechanism #1 takes only dword accesses at
 // 0xCF8 as CONFIG_ADDRESS (bit 31 enable, bits 30:24 reserved, bits 1:0
 // read 0); other sizes pass to the bus: 0xCF9 is the reset control byte,

@@ -258,13 +258,43 @@ template<class Ar> void state_events(Ar& ar, Machine& m) {
     }
 }
 
-// What the devices without a section change while idle, on their own: the
-// NIC's wire clock and polling timer.  Left out of the idle check
-// (device_fingerprints) and saved here.  A device's own section replaces its
-// part of this one (version 2: the NV2A's vblank and PTIMER counters went to
-// its section, the APU's and ACI's pacing to theirs).
-template<class Ar> void state_idle(Ar& ar, Machine& m) {
-    ar(m.hw.nvnet.wire_now, m.hw.nvnet.timer_phase, m.hw.nvnet.autoneg_left);
+// USB0: which controller ports hold a controller (plugged in or pulled
+// since boot: a load plugs or pulls to match; the port devices and the
+// internal hub are the key's), the OHCI, the hub, each controller and port
+// device, and what the title wrote to them (rumble, the Steel Battalion's
+// LEDs).
+template<class Ar> void state_usb0(Ar& ar, Machine& m) {
+    XboxHardware& hw = m.hw;
+    bool hub = hw.internal_hub != nullptr;
+    ar.local(hub);
+    ar.check(hub == (hw.internal_hub != nullptr), "the state's board has another USB hub layout");
+    bool ctl[XBOX_PAD_PORTS], dev[XBOX_PAD_PORTS];
+    for (int p = 0; p < XBOX_PAD_PORTS; ++p) {
+        ctl[p] = hw.controllers[p] != nullptr;
+        dev[p] = hw.port_devices[p] != nullptr;
+        ar.local(ctl[p], dev[p]);
+        ar.check(dev[p] == (hw.port_devices[p] != nullptr), "controller port " + u64s(p + 1) + " holds another device");
+    }
+    if (ar.stores()) {
+        // (Not the guest's interrupt: the PIC is loaded, and the OHCI's
+        // registers follow.)
+        const IrqLine irq = hw.usb0.irq;
+        hw.usb0.irq = {};
+        for (int p = 0; p < XBOX_PAD_PORTS; ++p)
+            if (!dev[p] && ctl[p] != (hw.controllers[p] != nullptr)) xbox_pad_set_connected(&hw, p, ctl[p]);
+        hw.usb0.irq = irq;
+    }
+    ar(hw.usb0);
+    if (hub) ar(*hw.internal_hub);
+    for (int p = 0; p < XBOX_PAD_PORTS; ++p) {
+        if (ctl[p] && !dev[p]) {
+            device::usb::XboxController none(nullptr);   // (a dry pass before the plug)
+            ar(hw.controllers[p] ? *hw.controllers[p] : none);
+        }
+        ar(hw.pads[p].rumble_left, hw.pads[p].rumble_right);
+        if (dev[p]) ar(static_cast<device::usb::UsbDevice&>(*hw.port_devices[p]));
+    }
+    ar(hw.sbc.leds);
 }
 
 // The renderer's part of the NV2A (nv2a_pgrs.hpp), through the machine's
@@ -359,7 +389,6 @@ const Section SECTIONS[] = {
     section(save_section::CLCK, 1, "device clock",
             [](auto& ar, Machine& m) { ar(m.hw.device_time, m.hw.tsc_last, m.hw.tick_accum); }),
     section(save_section::EVNT, 1, "device events", [](auto& ar, Machine& m) { state_events(ar, m); }),
-    section(save_section::IDLE, 2, "idle devices' counters", [](auto& ar, Machine& m) { state_idle(ar, m); }),
     section(save_section::HLES, 1, "HLE scheduler and threads", [](auto& ar, Machine& m) {
         if_hle(ar, m, [&](XboxSystem& s) {
             ar(s, m.exec.hle_halted_, m.exec.hle_idt_base, m.exec.hle_idt_gate, m.hw.ke_tick_addr,
@@ -383,36 +412,30 @@ const Section SECTIONS[] = {
             [](Machine& m) { nv2a_after_load(m.hw.nv2a); }),
     section(save_section::PGRS, 2, "NV2A PGRAPH and pusher state (renderer)",
             [](auto& ar, Machine& m) { state_pgrs(ar, m); }, pgrs_post_load),
+    section(save_section::USB0, 1, "USB0 (OHCI, hub, controllers)", [](auto& ar, Machine& m) { state_usb0(ar, m); }),
+    section(save_section::USB1, 1, "USB1 (OHCI)", [](auto& ar, Machine& m) { ar(m.hw.usb1); }),
+    section(save_section::NVNT, 1, "NVNet (Ethernet)", [](auto& ar, Machine& m) { ar(m.hw.nvnet); }),
+    section(save_section::PCI, 1, "PCI configuration", [](auto& ar, Machine& m) { ar(m.hw.pci); },
+            [](Machine& m) {   // the BARs decode where the loaded configuration puts them
+                PciState& p = m.hw.pci;
+                if (!p.bars_changed) return;
+                for (int bus = 0; bus < 2; ++bus)
+                    for (int dev = 0; dev < PciState::MAX_DEVS; ++dev)
+                        for (int fn = 0; fn < 8; ++fn) p.bars_changed(p.bars_user, bus, dev, fn);
+            }),
+    section(save_section::SMBS, 1, "SMBus (SMC, EEPROM, ADM1032, video encoder)",
+            [](auto& ar, Machine& m) { ar(m.hw.smbus, m.hw.smbus2); },
+            [](Machine& m) { m.hw.smbus.encoder.notify(); }),   // (the host's video mode follows the encoder)
+    section(save_section::ACPI, 1, "ACPI", [](auto& ar, Machine& m) { ar(m.hw.acpi); }),
+    section(save_section::IDE, 1, "IDE (ATA, DVD)", [](auto& ar, Machine& m) { ar(m.hw.ide); }),
 };
 
 // ---------------------------------------------------------------------------
 // The idle check: each device step 1 does not serialise, as the fields that
-// a guest or the host can change (registers, memories, transfer state),
-// less the free-running ones state_idle saves.  Equal to the values at the
-// boot mark: the device was not used since, or was left as it was.  These
-// lists go when the device gets a section of its own.
-
-void idle_fields(Hasher& h, const device::usb::UsbDevice& d) {
-    // (Its control-transfer state is private to UsbDevice and not covered.)
-    h(d.address, d.configuration, d.low_speed);
-}
-void idle_fields(Hasher& h, const device::usb::Hub& d) {
-    idle_fields(h, static_cast<const device::usb::UsbDevice&>(d));
-    for (const auto& p : d.ports) h(ptr(p.dev), p.status, p.change);
-    h(d.nports);
-}
-void idle_fields(Hasher& h, const AtaDevice& d) {
-    h(d.regs, d.features, d.present, d.is_atapi, d.identify, ptr(d.disk), d.image_size, d.capacity, d.irq_pending,
-      d.xfer, d.dma, d.buf, d.buf_pos, d.buf_len, d.total_left, d.drq_left, d.cur_lba, d.sectors_left,
-      d.block_sectors, d.multi_count, d.xfer_mode, d.packet, d.byte_limit, d.packet_dma, d.disc_lba,
-      d.disc_sectors_left, d.sense_key, d.sense_asc, d.sense_ascq, d.tray_open, d.medium_changed, d.mech_ready_at,
-      d.pio_pending, d.pio_due, d.dma_busy, d.dma_due, d.dma_clear_active);
-}
-void idle_fields(Hasher& h, const OhciState& u) {
-    h(u.regs, u.num_ports, u.frame_counter, u.frame_pos, u.frame_fi, u.frame_frt, u.periodic_done, u.fno_pending,
-      u.done_head, u.done_count, u.port_status, u.bus_bits, u.cb_left, u.so_pending);
-    for (const auto* d : u.port_dev) h(ptr(d));
-}
+// a guest or the host can change (registers, memories, transfer state).
+// Equal to the values at the boot mark: the device was not used since, or
+// was left as it was.  These lists go when the device gets a section of its
+// own.
 
 using Fingerprint = std::pair<const char*, uint64_t>;
 
@@ -423,35 +446,6 @@ std::vector<Fingerprint> device_fingerprints(const Executor& exec, const XboxHar
         body(h);
         out.emplace_back(name, h.hash());
     };
-    add("IDE (ATA, DVD)", [&](Hasher& h) {
-        for (const AtaChannel* ch : {&hw.ide.primary, &hw.ide.secondary}) {
-            const AtaBus& b = ch->bus;
-            h(b.sel, b.irq_level, b.bm_cmd, b.bm_status, b.bm_prdt);
-            idle_fields(h, ch->dev[0]);
-            idle_fields(h, ch->dev[1]);
-        }
-    });
-    add("USB0 (OHCI, hub, controllers)", [&](Hasher& h) {
-        idle_fields(h, hw.usb0);
-        if (hw.internal_hub) idle_fields(h, *hw.internal_hub);
-        for (int p = 0; p < XBOX_PAD_PORTS; ++p) {
-            const XboxPadInput& in = hw.pads[p];
-            h(in.connected, in.buttons, in.analog, in.thumb, in.rumble_left, in.rumble_right);
-            if (hw.controllers[p]) {
-                idle_fields(h, hw.controllers[p]->hub);
-                idle_fields(h, hw.controllers[p]->pad);
-            }
-            h(hw.port_devices[p] != nullptr);
-            if (hw.port_devices[p]) idle_fields(h, *hw.port_devices[p]);
-        }
-    });
-    add("USB1 (OHCI)", [&](Hasher& h) { idle_fields(h, hw.usb1); });
-    add("NVNet (Ethernet)", [&](Hasher& h) {
-        const NvNetState& n = hw.nvnet;
-        h(n.regs, n.phy, uint64_t(n.tx_done_descs.size()), n.tx_busy, n.tx_done_at, n.tx_free_at, n.tx_kicks,
-          uint64_t(n.rx_frame.size()), n.rx_busy, n.rx_done_at, n.rx_free_at, uint64_t(n.tx_frame.size()),
-          n.rx_queued.load(std::memory_order_acquire), n.backend != nullptr);
-    });
     add("flash and MCPX ROM", [&](Hasher& h) {
         h(hw.flash.data, hw.flash.mode, hw.flash.status_reg, hw.mcpx_rom.loaded, hw.mcpx_rom.data);
         // The CPU's cached stores into the flash's window: guest stores the
@@ -459,28 +453,12 @@ std::vector<Fingerprint> device_fingerprints(const Executor& exec, const XboxHar
         h(uint64_t(hw.flash_cache.lines.size()));
         for (const auto& l : hw.flash_cache.lines) h(l.base, l.data);
     });
-    add("PCI configuration", [&](Hasher& h) { h(hw.pci.config_address, hw.pci.reset_control, hw.pci.config); });
-    add("SMBus (SMC, EEPROM, ADM1032, video encoder)", [&](Hasher& h) {
-        for (const SmbusState* s : {&hw.smbus, &hw.smbus2}) {
-            h(s->regs, s->fifo, s->fifo_pos, s->fifo_len, s->fifo_in);
-            const auto& m = s->smc;
-            h(m.fan_mode, m.fan_speed, m.led_mode, m.led_states, m.scratch, m.kernel_scratch, m.ver_index,
-              m.reset_eject, m.irq_enabled, m.irq_reason, m.tray_open, m.av_pack,
-              m.power_request.load(std::memory_order_acquire));
-            h(s->eeprom.data, s->eeprom.busy_until, s->temp.regs, s->temp.ptr, s->encoder.part, s->encoder.regs,
-              s->encoder.ptr);
-        }
-    });
     add("legacy I/O (DMA, port 61, port 92, UART)", [&](Hasher& h) {
         for (const Dma8237* d : {&hw.dma.dma1, &hw.dma.dma2})
             h(d->base, d->count, d->mode, d->command, d->mask, d->request, d->flipflop);
         h(hw.dma.page, hw.misc.sysctl, hw.misc.post_code, hw.port92);
         const Ns16550& u = hw.uart;
         h(u.ier, u.fcr, u.lcr, u.mcr, u.scr, u.dll, u.dlm, u.line);
-    });
-    add("ACPI", [&](Hasher& h) {
-        const AcpiState& a = hw.acpi;
-        h(a.pm1a_sts, a.pm1a_en, a.pm1a_cnt, a.gpe0_sts, a.gpe0_en, a.sci_level, a.gpio, a.other, a.tmr_msb_seen);
     });
     // Host hooks into the machine that the state does not describe: an I/O
     // bridge (nboxkrnl's), BARs moved, a device added.
@@ -531,6 +509,9 @@ void machine_blockers(const Executor& exec, const XboxHardware& hw, std::vector<
         why.push_back("an HLE kernel that boot_hle did not set up (no XboxSystem to save)");
     }
     if (!exec.hooks_.empty()) why.push_back("host hooks on guest code are set (not serialised)");
+    for (int p = 0; p < XBOX_PAD_PORTS; ++p)
+        if (const char* host = hw.port_devices[p] ? hw.port_devices[p]->host_device() : nullptr)
+            why.push_back("controller port " + u64s(p + 1) + " holds " + host + " (its host handles are not serialised)");
     if (!exec.ctx.cycle_time)
         why.push_back("cycle time is off: guest time then counts trace dispatches, which depend on the JIT "
                       "state a load rebuilds");

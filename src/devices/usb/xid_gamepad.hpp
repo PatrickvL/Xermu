@@ -138,4 +138,6 @@ struct XboxController {
     explicit XboxController(XboxPadInput* in) { pad.pad = in; hub.attach(0, &pad); }
 };
 
+template<class Ar> void state(Ar& ar, XboxController& c) { ar(c.hub, static_cast<UsbDevice&>(c.pad)); }
+
 } // namespace device::usb

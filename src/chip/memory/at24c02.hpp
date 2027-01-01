@@ -43,5 +43,7 @@ struct At24c02 {
     }
 };
 
+template<class Ar> void state(Ar& ar, At24c02& e) { ar(e.data, e.busy_until); }
+
 } // namespace memory
 } // namespace chip

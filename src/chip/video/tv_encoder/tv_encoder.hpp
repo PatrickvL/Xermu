@@ -82,6 +82,9 @@ struct TvEncoder {
     }
 };
 
+// Save states (the part is the machine's; a load tells the host: notify()).
+template<class Ar> void state(Ar& ar, TvEncoder& e) { ar(e.regs, e.ptr); }
+
 } // namespace tv_encoder
 } // namespace video
 } // namespace chip

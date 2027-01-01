@@ -60,6 +60,8 @@ public:
     }
     ~UsbPassthrough() override { stop(); }
 
+    const char* host_device() const override { return "a host USB device passed through"; }
+
     void reset() override {
         stop();
         UsbDevice::reset();

@@ -97,6 +97,11 @@ struct AtaChannel {
     }
 };
 
+// Save states: the bus (selection, interrupt, bus master) and its devices.
+template<class Ar> void state(Ar& ar, AtaChannel& c) {
+    ar(c.bus.sel, c.bus.irq_level, c.bus.bm_cmd, c.bus.bm_status, c.bus.bm_prdt, c.dev[0], c.dev[1]);
+}
+
 // =========================== IDE State =====================================
 
 struct AtaController {
@@ -215,6 +220,8 @@ struct AtaController {
             dst[i / 2] = (uint16_t)((uint8_t)buf[i] << 8 | (uint8_t)buf[i + 1]);
     }
 };
+
+template<class Ar> void state(Ar& ar, AtaController& c) { ar(c.primary, c.secondary); }
 
 // ========================== I/O Handlers ===================================
 

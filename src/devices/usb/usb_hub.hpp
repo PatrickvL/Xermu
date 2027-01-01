@@ -160,6 +160,13 @@ protected:
     }
 };
 
+// Save states: the hub's own pipe and its ports' status (which device is on
+// a port is the machine's topology, set up before a load).
+template<class Ar> void state(Ar& ar, Hub& h) {
+    state(ar, static_cast<UsbDevice&>(h));
+    for (Hub::Port& p : h.ports) ar(p.status, p.change);
+}
+
 // The 1.0 board's internal hub (its USB daughterboard, part U2: a TI
 // TUSB2046B, xboxdevwiki "Motherboard"), on USB0 root port 1 (xboxdevwiki
 // "USB").  4 ports; without its optional EEPROM it enumerates as TI's

@@ -9,8 +9,7 @@
 // tables, open files) and the HLE hard disk's written sectors, with a
 // digest of its host folders that a load must match.  Every other device
 // is not serialised yet: a save refuses, naming it, unless it is still as it
-// was when the boot was marked (save_state_mark_boot) apart from the
-// free-running counters it keeps while idle, which are saved (section IDLE).
+// was when the boot was marked (save_state_mark_boot).
 //
 // Device threads are off while a state is saved or loaded, and stay off
 // after a save or load that went through (one that is refused starts them
@@ -163,7 +162,6 @@ inline constexpr uint32_t PIT  = id('P', 'I', 'T', ' ');
 inline constexpr uint32_t CMOS = id('C', 'M', 'O', 'S');
 inline constexpr uint32_t CLCK = id('C', 'L', 'C', 'K');
 inline constexpr uint32_t EVNT = id('E', 'V', 'N', 'T');
-inline constexpr uint32_t IDLE = id('I', 'D', 'L', 'E');
 // The HLE kernel (a flag only on other machines): its scheduler and
 // threads, the kernel (objects, waits, memory, page tables), the file system
 // (open files, links), the hard disk (raw sectors written, the folders' digest).
@@ -179,6 +177,18 @@ inline constexpr uint32_t ACI  = id('A', 'C', 'I', ' ');
 // pusher's state the renderer keeps (nv2a_pgrs.hpp).
 inline constexpr uint32_t NV2A = id('N', 'V', '2', 'A');
 inline constexpr uint32_t PGRS = id('P', 'G', 'R', 'S');
+// The other MCPX devices: USB0 (the OHCI, the internal hub, the controllers
+// and port devices), USB1, NVNet, the PCI configuration, both SMBus host
+// controllers with their devices (SMC, EEPROM, ADM1032, video encoder), ACPI.
+inline constexpr uint32_t USB0 = id('U', 'S', 'B', '0');
+inline constexpr uint32_t USB1 = id('U', 'S', 'B', '1');
+inline constexpr uint32_t NVNT = id('N', 'V', 'N', 'T');
+inline constexpr uint32_t PCI  = id('P', 'C', 'I', ' ');
+inline constexpr uint32_t SMBS = id('S', 'M', 'B', 'S');
+inline constexpr uint32_t ACPI = id('A', 'C', 'P', 'I');
+// The IDE controller: both channels' buses and devices, the hard disk's and
+// the DVD drive's mechanics (their images are the key's).
+inline constexpr uint32_t IDE  = id('I', 'D', 'E', ' ');
 }  // namespace save_section
 
 }  // namespace systems::xbox

@@ -96,6 +96,8 @@ struct XboxSmbusDevices {
     }
 };
 
+template<class Ar> void state(Ar& ar, XboxSmbusDevices& d) { ar(d.smc, d.eeprom, d.temp, d.encoder); }
+
 using SmbusState = McpxSmbus<XboxSmbusDevices>;
 
 } // namespace systems::xbox
