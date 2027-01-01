@@ -17,6 +17,7 @@ code; for using Xermu, see the [user guide](../guide/README.md).
 | [memory-manager.md](memory-manager.md) | how the stock kernel hands out physical pages: PFN database, free lists, contiguous claims, relocation |
 | [chip-catalog.md](chip-catalog.md) | plan: chips as a reusable catalog (cermu), decoupled without slowdown; NV2A as an NV-family chip |
 | [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
+| [gdb-stub.md](gdb-stub.md) | plan: a GDB remote stub for the JIT'd guest |
 | [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
 | [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
 | [compat-reports.md](compat-reports.md) | the Report compatibility dialog: the service-neutral report, its targets (EmuReady, web forms), privacy rules |
