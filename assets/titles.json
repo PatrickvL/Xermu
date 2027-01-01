@@ -493,6 +493,30 @@
    ]
   },
   {
+   "title": "Fable",
+   "title_id": "4D53000D",
+   "state": "in-game",
+   "hle": "the young hero in Oakvale",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-fable.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-99c6b5e3",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The young hero in Oakvale with the HUD, under control from about 216 guest s, after the intro and tutorial, with an input route."
+    }
+   ]
+  },
+  {
    "title": "Far Cry Instincts",
    "title_id": "55530008",
    "state": "in-game",
@@ -702,6 +726,43 @@
    ]
   },
   {
+   "title": "Galleon",
+   "title_id": "41540004",
+   "state": "in-game",
+   "hle": "the Rhama tutorial",
+   "oxkrnl": null,
+   "note": "",
+   "image": "assets/g-galleon.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-99c6b5e3",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "The Rhama tutorial with the HUD, under control from about 198 guest s, past the loading scene where earlier runs stopped, with an input route (from a CCI)."
+    },
+    {
+     "state": "further",
+     "date": "2026-12-30",
+     "xermu": "git-ef406dea",
+     "kernel": "hle",
+     "host": {
+      "os": "Windows 11",
+      "cpu": "Intel Core i7-1370P",
+      "gpu": "Intel Iris Xe",
+      "driver": "Intel 101.7092"
+     },
+     "note": "3D scene with a loading bar (same point as the Thinkpad)."
+    }
+   ]
+  },
+  {
    "title": "Gauntlet: Dark Legacy",
    "title_id": "4D57000E",
    "state": "in-game",
@@ -896,6 +957,19 @@
    "image": "assets/g-half-life-2.jpg",
    "results": [
     {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-99c6b5e3",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "Point Insertion: the train level from about 204 guest s, after the G-Man intro; the view follows the stick, with an input route."
+    },
+    {
      "state": "further",
      "date": "2026-12-30",
      "xermu": "git-ef406dea",
@@ -907,19 +981,6 @@
       "driver": "Intel 101.7092"
      },
      "note": "3D scene with a loading bar (same point as the Thinkpad)."
-    },
-    {
-     "state": "in-game",
-     "date": "2026-12-05",
-     "xermu": null,
-     "kernel": "hle",
-     "host": {
-      "os": "Debian 12 (Linux 6.1)",
-      "cpu": "Intel Core i5-1135G7",
-      "gpu": "Intel Iris Xe (TGL GT2)",
-      "driver": "Mesa 22.3.6 (ANV)"
-     },
-     "note": "Point Insertion, the G-Man intro after the loader relaunches the game; build was main 0ef9b60 plus an uncommitted fix."
     }
    ]
   },
@@ -1377,6 +1438,30 @@
       "driver": "Mesa 22.3.6 (ANV)"
      },
      "note": "In-game after the menu, as tested for the fix that got it there."
+    }
+   ]
+  },
+  {
+   "title": "Phantasy Star Online Episode I & II",
+   "title_id": "4D53004A",
+   "state": "in-game",
+   "hle": "on Pioneer 2",
+   "oxkrnl": null,
+   "note": "this image's XBE is patched to offer a default gamertag; an unpatched image may need an account on the HDD (untested)",
+   "image": "assets/g-phantasy-star-online.jpg",
+   "results": [
+    {
+     "state": "in-game",
+     "date": "2027-01-01",
+     "xermu": "git-99c6b5e3",
+     "kernel": "hle",
+     "host": {
+      "os": "Debian 12 (Linux 6.1)",
+      "cpu": "Intel Core i5-1135G7",
+      "gpu": "Intel Iris Xe (TGL GT2)",
+      "driver": "Mesa 22.3.6 (ANV)"
+     },
+     "note": "On Pioneer 2 with the HUD from about 166 guest s (offline, single mode, new character), with an input route; this image's XBE is patched to offer a default gamertag; an unpatched image may need an account on the HDD (untested)."
     }
    ]
   },
@@ -1899,43 +1984,6 @@
    ]
   },
   {
-   "title": "Galleon",
-   "title_id": "41540004",
-   "state": "further",
-   "hle": "in-engine opening and loading screen",
-   "oxkrnl": null,
-   "note": "not yet in-game",
-   "image": null,
-   "results": [
-    {
-     "state": "further",
-     "date": "2026-12-30",
-     "xermu": "git-ef406dea",
-     "kernel": "hle",
-     "host": {
-      "os": "Windows 11",
-      "cpu": "Intel Core i7-1370P",
-      "gpu": "Intel Iris Xe",
-      "driver": "Intel 101.7092"
-     },
-     "note": "3D scene with a loading bar (same point as the Thinkpad)."
-    },
-    {
-     "state": "further",
-     "date": null,
-     "xermu": null,
-     "kernel": "hle",
-     "host": {
-      "os": "Debian 12 (Linux 6.1)",
-      "cpu": "Intel Core i5-1135G7",
-      "gpu": "Intel Iris Xe (TGL GT2)",
-      "driver": "Mesa 22.3.6 (ANV)"
-     },
-     "note": "In-engine opening and its loading screen; date and build not recorded."
-    }
-   ]
-  },
-  {
    "title": "Splinter Cell: Double Agent",
    "title_id": "5553005E",
    "state": "further",
@@ -1956,30 +2004,6 @@
       "driver": "Intel 101.7092"
      },
      "note": "Gets through the menus and starts a new game; at 180 guest s still on the first mission's loading screen."
-    }
-   ]
-  },
-  {
-   "title": "Fable",
-   "title_id": "4D53000D",
-   "state": "intro",
-   "hle": "the intro and an in-engine cutscene",
-   "oxkrnl": null,
-   "note": "",
-   "image": null,
-   "results": [
-    {
-     "state": "intro",
-     "date": "2026-12-30",
-     "xermu": "git-62d950f9",
-     "kernel": "hle",
-     "host": {
-      "os": "Debian 12 (Linux 6.1)",
-      "cpu": "Intel Core i5-1135G7",
-      "gpu": "Intel Iris Xe (TGL GT2)",
-      "driver": "Mesa 22.3.6 (ANV)"
-     },
-     "note": "The intro and an in-engine cutscene, at 180 guest s (the fix that got it there)."
     }
    ]
   },
