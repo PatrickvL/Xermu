@@ -117,6 +117,11 @@ struct BootConfig {
     // zero key's title keys, and saves signed under one key do not verify
     // under the other.  XERMU_CERT_KEY_BIOS=1 turns it on.
     bool cert_key_from_bios = false;
+    // With it on, the BIOS files the key is read from when not those above
+    // (the frontend's title boots: the BIOS, MCPX ROM and RC4 key file it
+    // found for BIOS boots, App::cert_key_files).  Empty: key_bios_path /
+    // XERMU_KEY_BIOS / bios_path, mcpx_path, rc4_key_path.
+    std::string cert_bios_path, cert_mcpx_path, cert_rc4_key_path;
     // The console's audio setting the title reads (the EEPROM's AudioFlags):
     // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
     // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
@@ -838,13 +843,13 @@ inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
 // (cert_keys::load_user_cert_key: cert_key_path, else the second half of a
 // 32-byte `eeprom_key_path`) first, else, only when the user opted in
 // (cert_key_from_bios, XERMU_CERT_KEY_BIOS=1), the one in the user's own BIOS
-// (bios_cert_key.hpp; the BIOS the public key is taken from: key_bios_path,
-// else XERMU_KEY_BIOS, else bios_path; its 2BL decrypted with their MCPX
-// ROM's or RC4 key file's key, the EEPROM key beside it checked against
-// their EEPROM when one is given), else zero.  Says only where it came
-// from, "[boot] certificate key: from file|from BIOS|zero", and why a given
-// file or BIOS was not used; never the key.  Not opted in, a BIOS that
-// holds a usable key only adds "zero (BIOS key not enabled)".
+// (bios_cert_key.hpp; cert_bios_path, else the BIOS the public key is taken
+// from: key_bios_path, else XERMU_KEY_BIOS, else bios_path; its 2BL
+// decrypted with their MCPX ROM's or RC4 key file's key, the EEPROM key
+// beside it checked against their EEPROM when one is given), else zero.
+// Not opted in, no BIOS is read for it.  Says only where it came from,
+// "[boot] certificate key: from file|from BIOS|zero", and why a given file
+// or BIOS was not used; never the key.
 template <typename Say>
 inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_path, uint8_t key[cert_keys::KEY_SIZE],
                           const char* tag, Say&& say) {
@@ -856,12 +861,15 @@ inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_p
     } else {
         if (how != "no certificate key given") say((std::string(tag) + " certificate key file not used: " + how).c_str());
         memset(key, 0, cert_keys::KEY_SIZE);
-        const char* env = getenv("XERMU_KEY_BIOS");
-        const std::string bios = !cfg.key_bios_path.empty() ? cfg.key_bios_path
-                                 : env && *env           ? std::string(env)
-                                                         : cfg.bios_path;
         const char* optenv = getenv("XERMU_CERT_KEY_BIOS");
         const bool opted_in = cfg.cert_key_from_bios || (optenv && !strcmp(optenv, "1"));
+        const char* env = getenv("XERMU_KEY_BIOS");
+        const std::string bios = !opted_in                    ? std::string()
+                                 : !cfg.cert_bios_path.empty() ? cfg.cert_bios_path
+                                 : !cfg.key_bios_path.empty()  ? cfg.key_bios_path
+                                 : env && *env                 ? std::string(env)
+                                                               : cfg.bios_path;
+        if (opted_in && bios.empty()) say((std::string(tag) + " certificate key not taken from a BIOS: none given").c_str());
         if (!bios.empty()) {
             // The user's EEPROM, when given: the EEPROM key beside the
             // certificate key must verify it.
@@ -871,14 +879,13 @@ inline void load_cert_key(const BootConfig& cfg, const std::string& eeprom_key_p
             std::string err;
             const bool have_ee = !ee_path.empty() && ee.load(ee_path, err);
             std::string why;
-            const bool found = bios_cert_key::load(bios, cfg.mcpx_path, cfg.rc4_key_path, have_ee ? &ee : nullptr, key,
-                                                   why) == bios_cert_key::Result::Found;
-            if (found && opted_in) {
+            const std::string& mcpx = !cfg.cert_mcpx_path.empty() ? cfg.cert_mcpx_path : cfg.mcpx_path;
+            const std::string& rc4 = !cfg.cert_rc4_key_path.empty() ? cfg.cert_rc4_key_path : cfg.rc4_key_path;
+            if (bios_cert_key::load(bios, mcpx, rc4, have_ee ? &ee : nullptr, key, why) == bios_cert_key::Result::Found) {
                 from = "from BIOS";
             } else {
-                memset(key, 0, cert_keys::KEY_SIZE);
-                if (found) from = "zero (BIOS key not enabled)";
-                else if (opted_in) say((std::string(tag) + " certificate key not taken from the BIOS: " + why).c_str());
+                bios_cert_key::secure_wipe(key, cert_keys::KEY_SIZE);
+                say((std::string(tag) + " certificate key not taken from the BIOS: " + why).c_str());
             }
         }
     }
@@ -906,7 +913,8 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
         memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxSignatureKey()), k.signature, sizeof k.signature);
         memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxAltSigKeys()), k.alternate, sizeof k.alternate);
     }
-    memset(key, 0, sizeof key);
+    bios_cert_key::secure_wipe(&k, sizeof k);
+    bios_cert_key::secure_wipe(key, sizeof key);
     // XboxEEPROMKey: zero for a title whose certificate game region (+0xA0)
     // lacks the manufacturing bit (measured on the retail kernel under LLE),
     // else the user's EEPROM key if one is given.
@@ -920,7 +928,7 @@ inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::v
     std::string err;
     if ((region & GAME_REGION_MANUFACTURING) && !key_path.empty() && XboxEeprom::load_key(key_path, key, err))
         memcpy(eeprom_key, key, XboxEeprom::KEY_SIZE);
-    memset(key, 0, sizeof key);
+    bios_cert_key::secure_wipe(key, sizeof key);
 }
 
 // The board this boot shows (resolve_board), logged with where it came

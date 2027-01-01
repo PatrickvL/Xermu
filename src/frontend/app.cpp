@@ -345,6 +345,16 @@ frontend::BootNeeds App::bios_needs(const systems::xbox::BootConfig& c) const {
     return frontend::boot_needs(c.bios_path, c.mcpx_path, c.rc4_key_path, KNOWN_IMAGES, std::size(KNOWN_IMAGES));
 }
 
+void App::cert_key_files(systems::xbox::BootConfig& c, bool bios_boot) {
+    systems::xbox::BootConfig found;
+    if (c.cert_key_from_bios && !bios_boot) bios_fill(found);   // the files a BIOS boot would use
+    const frontend::BiosFiles f = frontend::cert_key_bios_files(c.cert_key_from_bios, bios_boot,
+                                                                {found.bios_path, found.mcpx_path, found.rc4_key_path});
+    c.cert_bios_path = f.bios;
+    c.cert_mcpx_path = f.mcpx;
+    c.cert_rc4_key_path = f.rc4_key;
+}
+
 void App::bios_fill(systems::xbox::BootConfig& c) {
     std::error_code ec;
     for (int r = 0; r < frontend::kBootRoles; ++r) {

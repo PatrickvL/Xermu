@@ -357,8 +357,27 @@ static void test_guest_bios_key() {
     log.clear();
     check(guest::run(dir, "", 0xA0, out, with_bios(true, false), &log) && !std::memcmp(out, under_zero.lan, 16) &&
               !std::memcmp(out + 16, under_zero.signature, 16), "not opted in: the zero key, BIOS or not");
-    check(log.find("[boot] certificate key: zero (BIOS key not enabled)") != std::string::npos &&
-              log.find("from BIOS") == std::string::npos, "logged: zero (BIOS key not enabled)");
+    check(log.find("[boot] certificate key: zero\n") != std::string::npos && log.find("from BIOS") == std::string::npos &&
+              log.find("not taken from") == std::string::npos, "logged: zero, and nothing of the BIOS");
+    // Not opted in, the BIOS is not read for the key: an unreadable one says nothing.
+    log.clear();
+    check(guest::run(dir, "", 0xA0, out, [&](BootConfig& c) { c.bios_path = (dir / "missing.bin").string(); }, &log) &&
+              log.find("certificate key not taken") == std::string::npos &&
+              log.find("[boot] certificate key: zero\n") != std::string::npos,
+          "not opted in: no BIOS read for the key");
+    // As the frontend boots a title with the switch on: the BIOS files it
+    // found for BIOS boots in cert_bios_path / cert_mcpx_path (no
+    // bios_path: not a BIOS boot).
+    log.clear();
+    check(guest::run(dir, "", 0xA0, out,
+                     [&](BootConfig& c) {
+                         c.cert_key_from_bios = true;
+                         c.cert_bios_path = (dir / "bios.bin").string();
+                         c.cert_mcpx_path = (dir / "mcpx.bin").string();
+                     },
+                     &log) &&
+              !std::memcmp(out, under_bios.lan, 16) && log.find("[boot] certificate key: from BIOS") != std::string::npos,
+          "the frontend's found BIOS files (cert_bios_path, cert_mcpx_path): from the BIOS");
     // XERMU_CERT_KEY_BIOS=1 opts in too.
 #ifdef _WIN32
     _putenv_s("XERMU_CERT_KEY_BIOS", "1");

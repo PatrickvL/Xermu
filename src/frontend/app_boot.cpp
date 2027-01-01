@@ -223,6 +223,7 @@ bool App::boot(const Launch& l, bool relaunch) {
         }
         if (title_known) profile_begin(tid, name);
         apply_system_settings(cfg);
+        cert_key_files(cfg, l.kind == Launch::Kind::Lle);
         blocked_relaunches = 0;
     }
     title_update_blocks_seen = 0;

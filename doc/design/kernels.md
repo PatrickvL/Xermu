@@ -60,14 +60,17 @@ fast mode and needs no files from a console.
   setting **Certificate key from BIOS**, `xermu_capture
   --cert-key-from-bios`, `XERMU_CERT_KEY_BIOS=1`; off by default), the one
   in the user's own BIOS (`--bios`, a BIOS in data/, or `XERMU_KEY_BIOS`, as
-  for the XBE public key); without one under a zero key, which matches no
+  for the XBE public key; in the frontend, for a title's boot, the BIOS,
+  MCPX ROM and RC4 key file it found for BIOS boots); without one under a zero key, which matches no
   console. Opt-in because it changes every title's keys: saves signed under
   the zero key (a title's save signatures use XboxSignatureKey) do not
   verify under the BIOS's key, and the other way round; a title may then
   call such a save damaged.
   oxkrnl gets the key from the loader the same way. The boot log says only
-  `certificate key: from file`, `from BIOS` or `zero`; not opted in, with a
-  BIOS that holds a usable key, `zero (BIOS key not enabled)`.
+  `certificate key: from file`, `from BIOS` or `zero`. Not opted in, no
+  BIOS is read for the key at all. The buffers that held the BIOS, the MCPX
+  ROM, an RC4 key or the key itself are zeroed (volatile stores) before
+  they are reused or freed.
 - The certificate key in a BIOS (`bios_cert_key.hpp`): the 2BL keeps the
   EEPROM key at +0x6C and the certificate key at +0x7C of the decrypted 2BL
   (public: xbox-scene's "Understanding the Xbox boot process / flash

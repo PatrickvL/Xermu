@@ -307,6 +307,12 @@ std::string effective_console_mac(const std::string& settings_mac, const char* e
 // the MAC the title started with ("" none); the rest only with
 // `cert_key_from_bios`.
 struct ReplayConsole { std::string env, args; };
+// The BIOS files the certificate key is read from for a boot: with the
+// switch on (Settings::cert_key_from_bios) and a title's boot (HLE, a guest
+// kernel: not a BIOS boot, which runs its own 2BL), the ones Xermu found
+// for BIOS boots (`found`: App::bios_fill's); else none.
+struct BiosFiles { std::string bios, mcpx, rc4_key; };
+BiosFiles cert_key_bios_files(bool on, bool bios_boot, const BiosFiles& found);
 ReplayConsole replay_console(const std::string& mac, bool cert_key_from_bios, const std::string& key_bios,
                              const std::string& mcpx, const std::string& rc4_key);
 

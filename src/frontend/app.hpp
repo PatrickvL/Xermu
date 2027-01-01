@@ -368,6 +368,9 @@ struct App {
     // The files a start has: its own, else the per-user BIOS folder's, else
     // the search's cached finds (each only while it exists).
     void bios_fill(systems::xbox::BootConfig& c);
+    // The certificate key's BIOS files for a title's boot, when the switch is
+    // on (BootConfig::cert_bios_path ...; frontend::cert_key_bios_files).
+    void cert_key_files(systems::xbox::BootConfig& c, bool bios_boot);
     bool bios_files_ready(const Launch& l);
     // Settings' "Set up BIOS files...": the same search and dialog, no start.
     void bios_setup();

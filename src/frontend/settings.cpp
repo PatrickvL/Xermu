@@ -480,6 +480,10 @@ ReplayConsole replay_console(const std::string& mac, bool cert_key_from_bios, co
     return r;
 }
 
+BiosFiles cert_key_bios_files(bool on, bool bios_boot, const BiosFiles& found) {
+    return on && !bios_boot ? found : BiosFiles{};
+}
+
 bool settings_load(const std::string& path, Settings& s) {
     std::ifstream f(path_from_utf8(path), std::ios::binary);
     if (!f) return false;

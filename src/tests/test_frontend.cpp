@@ -362,6 +362,12 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(rc.env == " XERMU_MAC=06:AA:BB:CC:DD:EE" && rc.args.empty());
     rc = replay_console("", true, "/b/bios.bin", "/b/mcpx.bin", "");
     CHECK(rc.env == " XERMU_KEY_BIOS='/b/bios.bin'" && rc.args == " --cert-key-from-bios --mcpx '/b/mcpx.bin'");
+    // The certificate key's BIOS files for a title's boot: the found ones
+    // only with the switch on and not for a BIOS boot.
+    const BiosFiles found{"/b/bios.bin", "/b/mcpx.bin", ""};
+    CHECK(cert_key_bios_files(true, false, found).bios == "/b/bios.bin" &&
+          cert_key_bios_files(true, false, found).mcpx == "/b/mcpx.bin");
+    CHECK(cert_key_bios_files(false, false, found).bios.empty() && cert_key_bios_files(true, true, found).bios.empty());
     Settings mc3;
     CHECK(ensure_console_mac(mc3) && mc3.mac != made);   // each install its own
 

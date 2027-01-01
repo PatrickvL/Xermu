@@ -53,6 +53,20 @@ using Rc4Key = std::array<uint8_t, KEY_SIZE>;
 
 enum class Result { Found, NoBios, No2bl, Erased, EepromMismatch };
 
+// Zero `n` bytes at `p` in a way the compiler keeps (volatile stores): key
+// material, before its buffer is reused or freed.
+inline void secure_wipe(void* p, size_t n) {
+    volatile uint8_t* v = static_cast<volatile uint8_t*>(p);
+    while (n--) *v++ = 0;
+}
+// A vector over its whole capacity (what a shrink left behind too), then
+// emptied; its storage stays allocated until it goes.
+inline void secure_wipe(std::vector<uint8_t>& v) {
+    v.resize(v.capacity());   // no reallocation: within the capacity
+    if (!v.empty()) secure_wipe(v.data(), v.size());
+    v.clear();
+}
+
 namespace detail {
 inline void rc4(const uint8_t* key, size_t key_len, uint8_t* data, size_t len) {
     uint8_t s[256];
@@ -67,20 +81,29 @@ inline void rc4(const uint8_t* key, size_t key_len, uint8_t* data, size_t len) {
         const uint8_t t = s[i]; s[i] = s[j]; s[j] = t;
         data[n] ^= s[(s[i] + s[j]) & 0xFF];
     }
+    secure_wipe(s, sizeof s);   // the key's state
 }
 inline bool is_2bl(const uint8_t* bl2) {
     uint32_t m;
     memcpy(&m, bl2 + BL2_MAGIC_OFF, 4);
     return m == BL2_MAGIC;
 }
-inline bool read_file(const std::string& path, std::vector<uint8_t>& out, size_t limit) {
+enum class Read { Ok, Fail, TooBig };
+// The whole file into `out`, sized once up front (no regrowth leaves
+// copies behind) and read straight into it (no staging buffer).
+inline Read read_file(const std::string& path, std::vector<uint8_t>& out, size_t limit) {
+    out.clear();
     FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    uint8_t buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && out.size() <= limit) out.insert(out.end(), buf, buf + n);
+    if (!f) return Read::Fail;
+    long size = -1;
+    if (fseek(f, 0, SEEK_END) == 0) size = ftell(f);
+    if (size < 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return Read::Fail; }
+    if (size_t(size) > limit) { fclose(f); return Read::TooBig; }
+    out.resize(size_t(size));
+    const size_t got = size ? fread(out.data(), 1, out.size(), f) : 0;
     fclose(f);
-    return true;
+    if (got != out.size()) { secure_wipe(out); return Read::Fail; }
+    return Read::Ok;
 }
 }  // namespace detail
 
@@ -97,7 +120,7 @@ inline bool find_2bl(const uint8_t* image, size_t size, const std::vector<Rc4Key
         detail::rc4(k.data(), k.size(), bl2, BL2_SIZE);
         if (detail::is_2bl(bl2)) return true;
     }
-    memset(bl2, 0, BL2_SIZE);
+    secure_wipe(bl2, BL2_SIZE);
     return false;
 }
 
@@ -115,10 +138,10 @@ inline Result find(const uint8_t* image, size_t size, const std::vector<Rc4Key>&
     if (r == Result::Found && eeprom && eeprom->imported) {
         XboxEeprom check = *eeprom;   // a copy: the caller's stays as it is
         if (!check.decrypt_security(bl2.data() + EEPROM_KEY_OFF)) r = Result::EepromMismatch;
-        memset(check.hdd_key, 0, sizeof check.hdd_key);
+        secure_wipe(check.hdd_key, sizeof check.hdd_key);
     }
     if (r == Result::Found) memcpy(out, cert, KEY_SIZE);
-    std::fill(bl2.begin(), bl2.end(), uint8_t(0));
+    secure_wipe(bl2);
     return r;
 }
 
@@ -129,31 +152,29 @@ inline Result load(const std::string& bios_path, const std::string& mcpx_path, c
                    const XboxEeprom* eeprom, uint8_t out[KEY_SIZE], std::string& why) {
     if (bios_path.empty()) { why = "no BIOS image given"; return Result::NoBios; }
     std::vector<uint8_t> image;
-    if (!detail::read_file(bios_path, image, 16u << 20) || image.empty()) {
-        why = "cannot read " + bios_path;
-        return Result::NoBios;
-    }
-    if (image.size() > (16u << 20)) { why = bios_path + " is larger than 16 MB, not a BIOS image"; return Result::NoBios; }
+    const detail::Read got = detail::read_file(bios_path, image, 16u << 20);
+    if (got == detail::Read::TooBig) { why = bios_path + " is larger than 16 MB, not a BIOS image"; return Result::NoBios; }
+    if (got != detail::Read::Ok || image.empty()) { why = "cannot read " + bios_path; return Result::NoBios; }
     std::vector<Rc4Key> keys;
+    keys.reserve(2);   // no regrowth: no unwiped copy of a key
     std::vector<uint8_t> d;
-    if (!mcpx_path.empty() && detail::read_file(mcpx_path, d, 4096) && d.size() >= MCPX_KEY_OFF + KEY_SIZE) {
-        Rc4Key k;
-        memcpy(k.data(), d.data() + MCPX_KEY_OFF, KEY_SIZE);
-        keys.push_back(k);
+    if (!mcpx_path.empty() && detail::read_file(mcpx_path, d, 4096) == detail::Read::Ok && d.size() >= MCPX_KEY_OFF + KEY_SIZE) {
+        keys.emplace_back();
+        memcpy(keys.back().data(), d.data() + MCPX_KEY_OFF, KEY_SIZE);
     }
-    d.clear();
-    if (!rc4_key_path.empty() && detail::read_file(rc4_key_path, d, 64) && d.size() == KEY_SIZE) {
-        Rc4Key k;
-        memcpy(k.data(), d.data(), KEY_SIZE);
-        keys.push_back(k);
+    secure_wipe(d);   // the whole ROM, its key with it
+    if (!rc4_key_path.empty() && detail::read_file(rc4_key_path, d, 64) == detail::Read::Ok && d.size() == KEY_SIZE) {
+        keys.emplace_back();
+        memcpy(keys.back().data(), d.data(), KEY_SIZE);
     }
-    std::fill(d.begin(), d.end(), uint8_t(0));
+    secure_wipe(d);
     const Result r = find(image.data(), image.size(), keys, eeprom, out);
-    for (Rc4Key& k : keys) k.fill(0);
-    std::fill(image.begin(), image.end(), uint8_t(0));
+    const bool had_keys = !keys.empty();
+    for (Rc4Key& k : keys) secure_wipe(k.data(), k.size());
+    secure_wipe(image);
     switch (r) {
     case Result::No2bl:
-        why = keys.empty() ? "no 2BL in plain view in the BIOS (give its MCPX 1.0 ROM to decrypt it)"
+        why = !had_keys ? "no 2BL in plain view in the BIOS (give its MCPX 1.0 ROM to decrypt it)"
                            : "the BIOS's 2BL does not decrypt with the MCPX ROM's or the RC4 key file's key "
                              "(an MCPX 1.1 BIOS is not read)";
         break;

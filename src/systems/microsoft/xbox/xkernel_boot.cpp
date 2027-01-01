@@ -120,7 +120,7 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             memcpy(info.cert_key, cert, sizeof info.cert_key);
             info.flags |= XK_BOOT_HAVE_KEYS;   // (an EEPROM key not given stays zero, as without keys)
         }
-        memset(cert, 0, sizeof cert);
+        bios_cert_key::secure_wipe(cert, sizeof cert);
     }
     // The XBE signing public key, from the user's own BIOS when one is
     // given (the 2BL would hand over a kernel that has it built in); the
