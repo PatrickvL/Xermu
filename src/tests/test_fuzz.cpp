@@ -18,8 +18,8 @@
 // Both runs must execute on the same kind of host core: the JIT runs most
 // instructions as themselves, and the flags x86 leaves undefined (OF after
 // a multi-bit SHLD/SHRD/ROR, ZF after IMUL, ...) differ between the
-// performance and efficiency cores of a hybrid CPU.  The test pins itself
-// to the core it starts on.
+// performance and efficiency cores of a hybrid CPU.  On such a CPU the test
+// keeps itself on the cores of the type it starts on.
 //
 // Memory operands address the data area through ESI, which stays fixed
 // (string instructions save and restore it), or the stack through ESP.
@@ -711,25 +711,68 @@ private:
     bool no_stack_ = false;
 };
 
-// Keep this thread on the logical CPU it runs on now (see the top): false if
-// the host cannot pin it.
-bool pin_to_current_cpu() {
+// On a hybrid CPU, keep this thread on the CPUs of the core type it runs on
+// now (see the top).  Returns how many CPUs it may run on, 0 if all of them
+// (the CPU is not hybrid, or the host has no way to tell), -1 on failure.
+int pin_to_core_type() {
 #if defined(_WIN32)
+    ULONG len = 0;
+    GetSystemCpuSetInformation(nullptr, 0, &len, GetCurrentProcess(), 0);
+    if (!len) return -1;
+    std::vector<uint8_t> buf(len);
+    auto* const first = reinterpret_cast<SYSTEM_CPU_SET_INFORMATION*>(buf.data());
+    if (!GetSystemCpuSetInformation(first, len, &len, GetCurrentProcess(), 0)) return -1;
     PROCESSOR_NUMBER pn;
     GetCurrentProcessorNumberEx(&pn);
-    GROUP_AFFINITY ga{};
-    ga.Group = pn.Group;
-    ga.Mask  = KAFFINITY(1) << pn.Number;
-    return SetThreadGroupAffinity(GetCurrentThread(), &ga, nullptr) != 0;
+    // Each entry's EfficiencyClass; the current CPU's.
+    struct Cpu { ULONG id; BYTE cls; };
+    std::vector<Cpu> cpus;
+    int cls = -1;
+    for (ULONG off = 0; off < len;) {
+        const auto* e = reinterpret_cast<const SYSTEM_CPU_SET_INFORMATION*>(buf.data() + off);
+        if (!e->Size) break;
+        if (e->Type == CpuSetInformation) {
+            cpus.push_back({ e->CpuSet.Id, e->CpuSet.EfficiencyClass });
+            if (e->CpuSet.Group == pn.Group && e->CpuSet.LogicalProcessorIndex == pn.Number)
+                cls = e->CpuSet.EfficiencyClass;
+        }
+        off += e->Size;
+    }
+    if (cls < 0) return -1;
+    std::vector<ULONG> ids;
+    for (const Cpu& c : cpus)
+        if (c.cls == cls) ids.push_back(c.id);
+    if (ids.size() == cpus.size()) return 0;   // one core type
+    if (!SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), ULONG(ids.size()))) return -1;
+    return int(ids.size());
 #elif defined(__linux__)
-    const int cpu = sched_getcpu();
-    if (cpu < 0 || cpu >= CPU_SETSIZE) return false;
-    cpu_set_t set;
+    // A hybrid CPU's core types differ in cpu_capacity (no file: not hybrid).
+    auto capacity = [](int cpu) {
+        const std::string path = "/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpu_capacity";
+        long v = -1;
+        if (FILE* f = std::fopen(path.c_str(), "r")) {
+            if (std::fscanf(f, "%ld", &v) != 1) v = -1;
+            std::fclose(f);
+        }
+        return v;
+    };
+    const int cur = sched_getcpu();
+    if (cur < 0) return -1;
+    const long cap = capacity(cur);
+    if (cap < 0) return 0;
+    cpu_set_t allowed, set;
+    if (sched_getaffinity(0, sizeof allowed, &allowed) != 0) return -1;
     CPU_ZERO(&set);
-    CPU_SET(cpu, &set);
-    return sched_setaffinity(0, sizeof set, &set) == 0;
+    int n = 0, total = 0;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &allowed)) continue;
+        ++total;
+        if (capacity(cpu) == cap) { CPU_SET(cpu, &set); ++n; }
+    }
+    if (n == total) return 0;                  // one core type
+    return sched_setaffinity(0, sizeof set, &set) == 0 ? n : -1;
 #else
-    return false;
+    return 0;
 #endif
 }
 
@@ -1169,8 +1212,9 @@ int main(int argc, char** argv) {
         return SKIP;
     }
     std::printf("test_fuzz: native runs as %s code\n", FUZZ_COMPAT32 ? "32-bit" : "64-bit");
-    if (!pin_to_current_cpu())
-        std::printf("test_fuzz: cannot pin the thread to one CPU; on a hybrid CPU, undefined flags may differ\n");
+    const int pinned = pin_to_core_type();
+    if (pinned > 0) std::printf("test_fuzz: hybrid CPU; runs on the %d CPUs of one core type\n", pinned);
+    if (pinned < 0) std::printf("test_fuzz: cannot keep to one core type; on a hybrid CPU, undefined flags may differ\n");
 
     const char* first_env = std::getenv("XERMU_FUZZ_FIRST");  // skip the cases before this one
     const int first = first_env ? std::atoi(first_env) : 0;
@@ -1202,15 +1246,17 @@ int main(int argc, char** argv) {
             ++failures;
             if (++mode_failures > 5) continue;
             const Case m = minimise(native, guest, c);
-            std::printf("FAIL %s, case %d (seed 0x%" PRIx64 "):\n", mode_name(mode), n, seed);
+            std::printf("FAIL %s, case %d (seed 0x%" PRIx64 "), minimised:\n", mode_name(mode), n, seed);
             disassemble(m.code());
             std::printf("  initial: eax=%08X ecx=%08X edx=%08X ebx=%08X esp=%08X ebp=%08X edi=%08X eflags=%08X\n",
                         m.init.gp[0], m.init.gp[1], m.init.gp[2], m.init.gp[3], m.init.gp[4], m.init.gp[5],
                         m.init.gp[7], m.init.eflags);
             Report again;
             if (check(native, guest, m, &again)) {
-                std::printf("  (passes when run again; the first run of the %zu instructions differed in:)\n%s",
-                            c.insns.size(), first_diff.text.c_str());
+                // The differences are the original case's: show it too.
+                std::printf("  the minimised case passes when run again; the original case (same initial state):\n");
+                disassemble(c.code());
+                std::printf("  its first run differed in:\n%s", first_diff.text.c_str());
             } else {
                 std::printf("%s", again.text.c_str());
             }
