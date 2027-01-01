@@ -195,8 +195,15 @@ off when the title stops, restarts or is replaced.
 
 ## Other devices in a controller port
 
-`XERMU_PORT_DEVICES` puts another device in a controller port instead of
-the Xbox controller, as a comma-separated list of `PORT:KIND` (port 1-4):
+Settings > Input > Ports, **Devices in the ports**, puts another device in a
+controller port instead of the Xbox controller: the Steel Battalion
+controller. Every port holds the Xbox controller by default. The choice is
+saved in `xermu.ini` (`[input]`, `port1_device` to `port4_device`:
+`controller`, `sbc` or `usb:VID:PID`) and applies when the title starts.
+
+`XERMU_PORT_DEVICES`, when set, decides instead (the settings window shows
+its devices, greyed out), as a comma-separated list of `PORT:KIND`
+(port 1-4):
 
 - `sbc`: the Steel Battalion controller, emulated. Its sticks, pedals and
   main buttons come from that port's controller bindings: left stick aims,
@@ -209,11 +216,15 @@ the Xbox controller, as a comma-separated list of `PORT:KIND` (port 1-4):
   monitor, Page Up / Page Down main monitor zoom, keypad 1-6 chaff,
   extinguisher, washing, tank detach, override, night scope, T FSS,
   Y manipulator, P line colour, keypad 0 . / * - the five toggles (filter,
-  oxygen, fuel flow, buffer material, VT location). These keys cannot be
-  rebound yet.
+  oxygen, fuel flow, buffer material, VT location). Settings > Input >
+  **Steel Battalion** rebinds them (a key, a mouse button or the wheel for
+  each panel button; right-click a cell to clear it), and can give keys to
+  the buttons the controller bindings drive as well. They are saved in
+  `xermu.ini` under `[steel_battalion]`, and can differ per game.
 - `usb:VID:PID`: a USB device of the host, passed through (Linux; see
   below), for example `2:usb:045e:0202` for an original controller on a
-  USB adapter.
+  USB adapter. The settings window has no choice for it: set it in
+  `xermu.ini` or with the variable.
 
 A port with such a device stays with it while Xermu runs: connecting the
 port in the settings does not put a controller there.

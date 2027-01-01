@@ -37,9 +37,10 @@ namespace {
 //  * device threads and input recording: emulator internals and a
 //    debugging tool; a title's behaviour must not depend on a profile
 //    there;
-//  * which host device is in which controller port: it follows the devices
-//    plugged in, not the game (and a port switched when networked play
-//    starts would unplug a player);
+//  * which host device is in which controller port, and which device a
+//    port holds (a controller or a Steel Battalion controller): it follows
+//    the devices plugged in, not the game (and a port switched when
+//    networked play starts would unplug a player);
 //  * the host audio device, background volume, the interface, hotkeys,
 //    logging, the library and history, compatibility report sign-ins:
 //    Xermu's, not the game's.
@@ -65,6 +66,7 @@ constexpr ProfileField kFields[] = {
     {"input", "stick_smoothing", "stick_smoothing", false},
     {"input", "pad_deadzone", "pad_deadzone", false},
     {"bindings", "", "bindings", false},
+    {"steel_battalion", "", "sbc_keys", false},
     {"display", "", "display", true},
 };
 
@@ -143,6 +145,8 @@ const ProfileField* profile_field(std::string_view section, std::string_view key
                 PadTarget t;
                 return target_from_id(key, t) ? &f : nullptr;
             }
+            if (section == "steel_battalion")   // a panel button's key
+                return sbc_button_of(key) >= 0 ? &f : nullptr;
             return &f;
         }
         if (key == f.key) return &f;

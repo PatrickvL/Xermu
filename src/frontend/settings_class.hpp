@@ -101,6 +101,8 @@ inline const SettingInfo kSettingInfo[] = {
      XERMU_SETTING_DIFFERS(cert_key_from_bios)},
     // Input (the mappers read them every frame)
     {"ports", "Controller ports", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(ports)},
+    // The device a port holds is plugged in when the title starts.
+    {"port_devices", "Controller port devices", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(port_devices)},
     {"mouse_sensitivity", "Mouse sensitivity", SettingClass::Immediate, false,
      XERMU_SETTING_DIFFERS(tuning.mouse_sensitivity)},
     {"mouse_invert_y", "Invert mouse Y", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(tuning.mouse_invert_y)},
@@ -108,6 +110,8 @@ inline const SettingInfo kSettingInfo[] = {
     {"pad_deadzone", "Pad deadzone", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(tuning.pad_deadzone)},
     {"bindings", "Bindings", SettingClass::Immediate, false,
      [](const Settings& a, const Settings& b) { return !(a.bindings.map == b.bindings.map); }},
+    {"sbc_keys", "Steel Battalion keys", SettingClass::Immediate, false,
+     [](const Settings& a, const Settings& b) { return !(a.sbc_keys == b.sbc_keys); }},
     {"hotkeys", "Hotkeys", SettingClass::Immediate, false,
      [](const Settings& a, const Settings& b) { return !(a.hotkeys == b.hotkeys); }},
 };

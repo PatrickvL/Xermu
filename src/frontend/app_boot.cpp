@@ -67,6 +67,7 @@ void App::apply_system_settings(systems::xbox::BootConfig& cfg) const {
     if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
     // Deterministic: a replay reaches the same point.
     if (record_wanted() || !replay_armed.empty()) cfg.options.device_threads = false;
+    if (!port_devices_env) cfg.options.port_devices = frontend::port_devices_spec(settings.port_devices);
     if (!network_env)
         cfg.options.network = settings.network_nat ? systems::xbox::NetworkMode::Nat : systems::xbox::NetworkMode::Off;
     if (!title_updates_env)

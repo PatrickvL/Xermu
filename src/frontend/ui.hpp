@@ -30,6 +30,7 @@ struct RebindRequest {
     int  target = 0;     // PadTarget, or the HotkeyAction
     int  slot = 0;       // the binding's slot (hotkeys: 0 primary, 1 alternative)
     uint8_t mods_peak = 0;   // hotkeys: the modifiers held so far (a modifiers-only chord on release)
+    bool sbc = false;        // a Steel Battalion panel button's key (target: its SBC_* bit)
 };
 
 // The scripted UI test's next click (frontend/ui_script.hpp): the widget
@@ -179,6 +180,8 @@ struct UiState {
     bool        port_connected[device::usb::XBOX_PAD_PORTS] = {};
     bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
     bool        record_input_env = false;              // XERMU_INPUT_RECORD overrides
+    bool        port_devices_env = false;              // XERMU_PORT_DEVICES overrides
+    std::string port_devices_env_value;                // its value (the devices shown)
     bool        pusher_env = false;                    // XERMU_PUSHER overrides
     int         board_running = -1;                    // the running machine's board (systems::xbox::Board), -1: none
     bool        network_env = false;                   // XERMU_NET overrides

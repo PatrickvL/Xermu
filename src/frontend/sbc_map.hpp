@@ -157,6 +157,7 @@ inline void sbc_from_pad(const device::usb::XboxPadInput& p, const device::usb::
 // P line colour, keypad 0 . / * - the five toggles.
 struct SbcKeys {
     InputSource key[device::usb::SBC_BUTTON_COUNT];
+    bool operator==(const SbcKeys&) const = default;
     static SbcKeys defaults() {
         using namespace device::usb;
         SbcKeys k;
@@ -175,6 +176,64 @@ struct SbcKeys {
         return k;
     }
 };
+
+// A button's name in the settings (its kSbcControls entry's), nullptr if none.
+inline const char* sbc_button_id(int bit) {
+    for (const SbcControl& c : kSbcControls)
+        if (c.button == bit) return c.name;
+    return nullptr;
+}
+// The button of a settings name, -1 if it names none (an axis, a typo).
+inline int sbc_button_of(std::string_view id) {
+    const int i = sbc_control_index(id);
+    return i < 0 ? -1 : kSbcControls[i].button;
+}
+// A button's name in the settings window, as the controller's panel says it.
+inline const char* sbc_button_label(int bit) {
+    using namespace device::usb;
+    switch (bit) {
+    case SBC_MAIN_WEAPON: return "Main weapon (stick; A)";
+    case SBC_FIRE: return "Fire (stick; B)";
+    case SBC_LOCK_ON: return "Lock-on (stick; X)";
+    case SBC_EJECT: return "Eject";
+    case SBC_COCKPIT_HATCH: return "Cockpit hatch";
+    case SBC_IGNITION: return "Ignition (Back)";
+    case SBC_START: return "Start (Start)";
+    case SBC_MULTIMON_OPEN_CLOSE: return "Multi-monitor: open / close";
+    case SBC_MULTIMON_MAP_ZOOM: return "Multi-monitor: map zoom in / out";
+    case SBC_MULTIMON_MODE_SELECT: return "Multi-monitor: mode select";
+    case SBC_MULTIMON_SUB_MONITOR: return "Multi-monitor: sub monitor";
+    case SBC_MAIN_ZOOM_IN: return "Main monitor: zoom in";
+    case SBC_MAIN_ZOOM_OUT: return "Main monitor: zoom out";
+    case SBC_FSS: return "FSS";
+    case SBC_MANIPULATOR: return "Manipulator";
+    case SBC_LINE_COLOR: return "Line colour change";
+    case SBC_WASHING: return "Washing";
+    case SBC_EXTINGUISHER: return "Extinguisher";
+    case SBC_CHAFF: return "Chaff";
+    case SBC_TANK_DETACH: return "Tank detach";
+    case SBC_OVERRIDE: return "Override";
+    case SBC_NIGHT_SCOPE: return "Night scope";
+    case SBC_F1: return "F1";
+    case SBC_F2: return "F2";
+    case SBC_F3: return "F3";
+    case SBC_WEAPON_MAIN: return "Weapon control: main";
+    case SBC_WEAPON_SUB: return "Weapon control: sub (Black)";
+    case SBC_WEAPON_MAGAZINE: return "Weapon control: magazine change (White)";
+    case SBC_COMM1: return "Comm 1";
+    case SBC_COMM2: return "Comm 2";
+    case SBC_COMM3: return "Comm 3";
+    case SBC_COMM4: return "Comm 4";
+    case SBC_COMM5: return "Comm 5";
+    case SBC_SIGHT_CHANGE: return "Sight change (stick; Y)";
+    case SBC_TOGGLE_FILTER: return "Toggle: filter control";
+    case SBC_TOGGLE_OXYGEN: return "Toggle: oxygen supply";
+    case SBC_TOGGLE_FUEL_FLOW: return "Toggle: fuel flow rate";
+    case SBC_TOGGLE_BUFFER_MATERIAL: return "Toggle: buffer material";
+    case SBC_TOGGLE_VT_LOCATION: return "Toggle: VT location measurement";
+    default: return "?";
+    }
+}
 
 // One update of the controller from the port's pad state and the keys.
 class SbcMapper {

@@ -70,6 +70,8 @@
 //                             next start, bar:Don't replay at the next start, bar:Frame advance, bar:Next frame
 //                             (the running bar's Input menu, open or not), settings:Record input to...,
 //                             settings:Replay input... (Settings > Emulation)
+//   click widgets also: settings:port<N>_device=controller|sbc (Input > Ports), sbc:<button id> (Input >
+//                             Steel Battalion: rebind, then key), settings:sbc_defaults (its Reset to defaults)
 //   expect also: input <text>|none (the badge of recording, replay and frame advance has it; none shown),
 //                             frameadv off|running|paused (frame advance; paused: at the end of a frame),
 //                             net <text> (the overlay's network line has it; the overlay on)

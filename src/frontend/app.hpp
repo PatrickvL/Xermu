@@ -232,6 +232,7 @@ struct App {
     static void frame_paused(void* user, uint64_t vblank);
     void input_tools_to_ui();                  // ui.input_tools, each frame
     bool                   network_env = false;       // XERMU_NET set: it decides
+    bool                   port_devices_env = false;  // XERMU_PORT_DEVICES set: it decides
     std::string            hdd_format_cli, hdd_dir_cli;   // --hdd-format, --hdd-dir: they decide
     bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
     uint32_t               title_update_blocks_seen = 0;   // HleFs refusals told about
@@ -269,10 +270,9 @@ struct App {
     bool                   mouse_captured = false;
     std::vector<SDL_Gamepad*> gamepads;      // connection order
     frontend::PadMapper    mappers[device::usb::XBOX_PAD_PORTS];
-    // The Steel Battalion controller (XERMU_PORT_DEVICES=N:sbc): fed from
-    // its port's mapped pad and the panel keys (sbc_map.hpp defaults).
+    // The Steel Battalion controller (a port's device): fed from its
+    // port's mapped pad and the panel keys (settings.sbc_keys).
     frontend::SbcMapper    sbc_mapper;
-    frontend::SbcKeys      sbc_keys = frontend::SbcKeys::defaults();
     device::usb::XboxPadInput     pad_out[device::usb::XBOX_PAD_PORTS];
     bool                   port_connected[device::usb::XBOX_PAD_PORTS] = {};
     int                    port_pad[device::usb::XBOX_PAD_PORTS] = {-1, -1, -1, -1};

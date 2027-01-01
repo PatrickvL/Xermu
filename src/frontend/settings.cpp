@@ -9,6 +9,7 @@
 #include "systems/microsoft/xbox/eeprom.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -136,6 +137,8 @@ std::string settings_to_text(const Settings& s) {
     o << "mode = " << (s.audio_mode == 2 ? "dolby_digital" : s.audio_mode == 1 ? "surround" : "stereo") << "\n";
     o << "\n[input]\n";
     for (size_t p = 0; p < s.ports.size(); ++p) o << "port" << (p + 1) << " = " << s.ports[p] << "\n";
+    o << "# portN_device: controller, sbc (the Steel Battalion controller) or usb:VID:PID (a host USB device)\n";
+    for (size_t p = 0; p < s.port_devices.size(); ++p) o << "port" << (p + 1) << "_device = " << s.port_devices[p] << "\n";
     o << "mouse_sensitivity = " << fmt_float(s.tuning.mouse_sensitivity) << "\n";
     o << "mouse_invert_y = " << fmt_bool(s.tuning.mouse_invert_y) << "\n";
     o << "stick_smoothing = " << fmt_float(s.tuning.stick_smoothing) << "\n";
@@ -151,6 +154,13 @@ std::string settings_to_text(const Settings& s) {
             o << (i ? "," : "") << (src.empty() ? "" : " ") << src;
         }
         o << "\n";
+    }
+    o << "\n[steel_battalion]\n";
+    o << "# <button> = <key>: the Steel Battalion controller's buttons from keys (Key:<name>, Mouse:<button>; empty: none)\n";
+    for (int b = 0; b < device::usb::SBC_BUTTON_COUNT; ++b) {
+        if (!sbc_button_id(b)) continue;
+        const std::string src = format_source(s.sbc_keys.key[b]);
+        o << sbc_button_id(b) << " =" << (src.empty() ? "" : " ") << src << "\n";
     }
     o << "\n[hotkeys]\n";
     o << "# <action> = <chord>, <action>_alt = <chord>: [Ctrl+][Alt+][Shift+][Super+]<key> (Super: Cmd on macOS)\n";
@@ -346,6 +356,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
         } else if (section == "input") {
             if (key.size() == 5 && key.substr(0, 4) == "port" && key[4] >= '1' && key[4] <= '4')
                 s.ports[size_t(key[4] - '1')] = v.empty() ? "auto" : std::string(v);
+            else if (key.size() == 12 && key.substr(0, 4) == "port" && key[4] >= '1' && key[4] <= '4' &&
+                     key.substr(5) == "_device") {
+                good = v.empty() || port_device_valid(v);
+                if (good) s.port_devices[size_t(key[4] - '1')] = v.empty() ? "controller" : std::string(v);
+            }
             else if (key == "mouse_sensitivity") good = parse_float(v, s.tuning.mouse_sensitivity);
             else if (key == "mouse_invert_y") good = parse_bool(v, s.tuning.mouse_invert_y);
             else if (key == "stick_smoothing") good = parse_float(v, s.tuning.stick_smoothing);
@@ -358,6 +373,15 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 for (size_t i = 0; i < parts.size() && i < size_t(kSlots); ++i)
                     if (!parse_source(parts[i], slots[i])) good = false;
                 s.bindings[t] = slots;
+            }
+        } else if (section == "steel_battalion") {
+            // A button's key: keys and mouse buttons (the panel reads no
+            // gamepad: its pad is the port's bindings).
+            const int b = sbc_button_of(key);
+            InputSource src;
+            if (b >= 0) {
+                good = parse_source(v, src) && !src.is_pad() && src.kind != SourceKind::MouseAxis;
+                if (good) s.sbc_keys.key[b] = src;
             }
         } else if (section == "hotkeys") {
             // "<id> = <chord>" (the primary; the single-key form of old) and "<id>_alt".
@@ -449,6 +473,35 @@ bool settings_from_text(std::string_view text, Settings& s) {
         }
     }
     return ok;
+}
+
+bool port_device_valid(std::string_view v) {
+    if (v == "controller" || v == "sbc") return true;
+    if (v.size() != 13 || v.substr(0, 4) != "usb:" || v[8] != ':') return false;
+    for (size_t i : {4, 5, 6, 7, 9, 10, 11, 12})
+        if (!std::isxdigit(static_cast<unsigned char>(v[i]))) return false;
+    return true;
+}
+
+std::string port_devices_spec(const std::array<std::string, device::usb::XBOX_PAD_PORTS>& devices) {
+    std::string spec;
+    for (size_t p = 0; p < devices.size(); ++p)
+        if (devices[p] != "controller" && port_device_valid(devices[p]))
+            spec += (spec.empty() ? "" : ",") + std::to_string(p + 1) + ":" + devices[p];
+    return spec;
+}
+
+std::array<std::string, device::usb::XBOX_PAD_PORTS> port_devices_from_spec(std::string_view spec) {
+    std::array<std::string, device::usb::XBOX_PAD_PORTS> out;
+    out.fill("controller");
+    while (!spec.empty()) {
+        const size_t comma = spec.find(',');
+        const std::string_view item = spec.substr(0, comma);
+        spec = comma == std::string_view::npos ? std::string_view() : spec.substr(comma + 1);
+        if (item.size() > 2 && item[0] >= '1' && item[0] <= '4' && item[1] == ':' && port_device_valid(item.substr(2)))
+            out[size_t(item[0] - '1')] = std::string(item.substr(2));
+    }
+    return out;
 }
 
 std::string normalize_mac(std::string_view text) {

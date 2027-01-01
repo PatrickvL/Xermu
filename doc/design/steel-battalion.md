@@ -1,9 +1,12 @@
 # Steel Battalion controller
 
 The emulated controller is `device::usb::SteelBattalion`
-(`src/devices/usb/steel_battalion.hpp`); `XERMU_PORT_DEVICES=N:sbc` plugs it
-into controller port N, and `frontend/sbc_map.hpp` feeds it from host input
-(doc/guide/controls.md, "Other devices in a controller port").
+(`src/devices/usb/steel_battalion.hpp`); the frontend's port setting
+(`[input] portN_device = sbc`) or `XERMU_PORT_DEVICES=N:sbc` plugs it
+into controller port N, and `frontend/sbc_map.hpp` feeds it from host input,
+with the panel keys of `[steel_battalion]` (`SbcKeys`, rebindable in
+Settings > Input; doc/guide/controls.md, "Other devices in a controller
+port").
 
 Sources: the public description in xboxdevwiki, "Xbox Input Devices",
 section "Steel Battalion Controller" (page revision 7426), and what Steel

@@ -11,6 +11,7 @@
 
 #include "frontend/hotkeys.hpp"
 #include "frontend/input_map.hpp"
+#include "frontend/sbc_map.hpp"
 #include "gpu/present_params.hpp"
 
 #include <array>
@@ -238,6 +239,15 @@ struct Settings {
 
     // Input
     std::array<std::string, device::usb::XBOX_PAD_PORTS> ports = {"auto", "auto", "auto", "auto"};
+    // The device in each controller port (applies when a title starts):
+    // "controller" (the Xbox controller the routing above feeds), "sbc" (the
+    // Steel Battalion controller, fed from that port's bindings and
+    // sbc_keys) or "usb:VID:PID" (a host USB device passed through; only in
+    // the file).  XERMU_PORT_DEVICES overrides (port_devices_spec).
+    std::array<std::string, device::usb::XBOX_PAD_PORTS> port_devices = {"controller", "controller", "controller", "controller"};
+    // The Steel Battalion controller's buttons from host keys (sbc_map.hpp;
+    // the panel's, on top of what the port's bindings give).
+    SbcKeys     sbc_keys = SbcKeys::defaults();
     Bindings    bindings = Bindings::defaults();
     InputTuning tuning;
     Hotkeys     hotkeys;
@@ -273,6 +283,16 @@ inline float background_gain(const std::string& mode, bool in_background) {
     if (!in_background) return 1.0f;
     return mode == "mute" ? 0.0f : mode == "lower" ? 0.25f : 1.0f;
 }
+
+// A controller port's device setting: "controller", "sbc" or "usb:VID:PID"
+// (four hex digits each).
+bool port_device_valid(std::string_view v);
+// XboxOptions::port_devices ("PORT:KIND[,...]") for the ports' devices:
+// "" when every port has the controller.
+std::string port_devices_spec(const std::array<std::string, device::usb::XBOX_PAD_PORTS>& devices);
+// The ports' devices of such a spec (XERMU_PORT_DEVICES, shown in the
+// settings window): "controller" for a port it leaves out or names wrongly.
+std::array<std::string, device::usb::XBOX_PAD_PORTS> port_devices_from_spec(std::string_view spec);
 
 // RAM sizes offered: 64 MB (retail), 128 MB (development kit), 256 MB
 // (upgraded units).

@@ -318,7 +318,7 @@ void App::update_input(float dt, bool focused) {
                                                                systems::xbox::DEVICE_TICKS_PER_SECOND), 0);
             });
         if (dynamic_cast<device::usb::SteelBattalion*>(sys.hw->port_devices[p].get()))
-            sbc_mapper.update(pad_out[p], sbc_keys, settings.tuning, k, sys.hw->sbc);
+            sbc_mapper.update(pad_out[p], settings.sbc_keys, settings.tuning, k, sys.hw->sbc);
         const device::usb::XboxPadInput& dst = sys.hw->pads[p];
         // Rumble back to the host gamepad (re-sent while on: SDL's is timed).
         if (r.pad >= 0) {
@@ -339,7 +339,13 @@ void App::update_input(float dt, bool focused) {
 bool App::bind(const frontend::InputSource& src) {
     frontend::RebindRequest& rb = ui.rebind;
     if (rb.hotkey) return false;   // keys with their modifiers: rebind_event
-    {
+    if (rb.sbc) {
+        // A panel button: keys, mouse buttons and the wheel (its sticks and
+        // pedals are the port's controller bindings); others: keep waiting.
+        if (src.is_pad() || src.kind == frontend::SourceKind::MouseAxis) return true;
+        if (rb.target >= 0 && rb.target < device::usb::SBC_BUTTON_COUNT)
+            ui.settings->sbc_keys.key[size_t(rb.target)] = src;
+    } else {
         // The window's settings: this game's, or all games' (per-game settings).
         ui.settings->bindings.map[size_t(rb.target)][size_t(rb.slot)] = src;
     }

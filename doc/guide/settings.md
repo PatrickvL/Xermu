@@ -18,7 +18,7 @@ a time:
 | | **Patches** | title updates, community game patches |
 | Play | **Display** | how the picture is shown on your screen |
 | | **Audio** | output device, volume, background sound, speakers, console audio mode |
-| | **Input** | controller ports, mouse and stick tuning, bindings |
+| | **Input** | controller ports and the devices in them, mouse and stick tuning, bindings, Steel Battalion keys |
 | | **Hotkeys** | Xermu's keyboard shortcuts |
 | Console | **Console** | what the emulated console tells games: AV pack, video standard and modes, language, game region |
 | | **Drives** | DVD drive, fast disc loading, hard disk, hard disk folder |
@@ -102,7 +102,7 @@ restart.
 | Push buffer parser | Network and title updates: whether the network is on is one choice, not a game's |
 | Display (presentation) | Render scale: read when Xermu starts |
 | Volume, mute, speakers | Device threads, input recording: emulator internals and a test tool |
-| Input bindings, mouse and stick tuning | Controller ports: they follow the devices plugged in; hotkeys, the interface, logging, the audio output device |
+| Input bindings, mouse and stick tuning, Steel Battalion keys | Controller ports and the devices in them: they follow the devices plugged in; hotkeys, the interface, logging, the audio output device |
 
 While the network is on, or during network play, only a game's
 presentation and volume settings apply; the rest come from the settings for
@@ -181,9 +181,12 @@ its XBE's name.
 
 ## Input and Hotkeys
 
-Input has two pages: **Ports** (what feeds each controller port, and the
-mouse and stick tuning) and **Bindings** (with what controller 1 sends
-right now). See [Controls](controls.md).
+Input has three pages: **Ports** (what feeds each controller port, the
+device in each port, and the mouse and stick tuning), **Bindings** (with
+what controller 1 sends right now) and **Steel Battalion** (the keys of
+that controller's panel buttons). A port's device applies when the title
+starts; `XERMU_PORT_DEVICES` overrides it. See
+[Controls](controls.md#other-devices-in-a-controller-port).
 
 ## Interface
 

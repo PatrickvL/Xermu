@@ -337,6 +337,9 @@ int main(int argc, char** argv) {
     }
     app.ui.record_input_env = app.record_env;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
+    app.port_devices_env = SDL_getenv("XERMU_PORT_DEVICES") != nullptr;
+    app.ui.port_devices_env = app.port_devices_env;
+    if (app.port_devices_env) app.ui.port_devices_env_value = SDL_getenv("XERMU_PORT_DEVICES");
     app.hdd_format_cli = cli_hdd_format;
     app.ui.hdd_dir_default = xbe::HleFs::default_hdd_dir();
     app.hdd_dir_cli = cli_hdd_dir;

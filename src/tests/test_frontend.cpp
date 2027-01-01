@@ -257,6 +257,41 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(t.hotkeys.shown(HotkeyAction::Screenshot) == "P" && t.hotkeys.shown(HotkeyAction::Pause) == "F6" && t.show_overlay);
     CHECK(t.network_nat && t.eeprom_path == "/xbox/my eeprom.bin" && t.eeprom_key_path == "/xbox/eeprom_key.bin");
     CHECK(t.dvd_path == "/xbox/My Game.iso" && Settings{}.dvd_path.empty());
+    // Controller port devices and the Steel Battalion keys: controllers
+    // and the built-in keys by default (no devices spec: nothing plugged).
+    CHECK(Settings{}.port_devices[0] == "controller" && Settings{}.port_devices[3] == "controller");
+    CHECK(Settings{}.sbc_keys == SbcKeys::defaults() && port_devices_spec(Settings{}.port_devices).empty());
+    CHECK(Settings{}.sbc_keys.key[device::usb::SBC_F1] == InputSource::make_key("Keypad 7"));
+    CHECK(port_device_valid("controller") && port_device_valid("sbc") && port_device_valid("usb:045e:0202"));
+    CHECK(!port_device_valid("usb:45e:202") && !port_device_valid("usb:045e-0202") && !port_device_valid("usb:045g:0202") &&
+          !port_device_valid("SBC") && !port_device_valid(""));
+    Settings pd;
+    pd.port_devices[0] = "sbc";
+    pd.port_devices[2] = "usb:045e:0202";
+    CHECK(port_devices_spec(pd.port_devices) == "1:sbc,3:usb:045e:0202");
+    CHECK(port_devices_from_spec("1:sbc,3:usb:045e:0202") == pd.port_devices);
+    CHECK(port_devices_from_spec("") == Settings{}.port_devices);
+    const auto odd = port_devices_from_spec("2:wheel,5:sbc,4:sbc,x");
+    CHECK(odd[1] == "controller" && odd[3] == "sbc" && odd[0] == "controller");
+    pd.sbc_keys.key[device::usb::SBC_F1] = InputSource::make_key("F");
+    pd.sbc_keys.key[device::usb::SBC_EJECT] = InputSource{};
+    pd.sbc_keys.key[device::usb::SBC_IGNITION] = InputSource::mouse_button(2);
+    Settings pd2;
+    CHECK(settings_from_text(settings_to_text(pd), pd2) && pd2.port_devices == pd.port_devices && pd2.sbc_keys == pd.sbc_keys);
+    CHECK(settings_to_text(pd).find("port1_device = sbc") != std::string::npos);
+    CHECK(settings_to_text(pd).find("\n[steel_battalion]\n") != std::string::npos);
+    CHECK(settings_to_text(pd).find("\nf1 = Key:F\n") != std::string::npos);
+    CHECK(settings_to_text(pd).find("\neject =\n") != std::string::npos);
+    Settings pd3;
+    CHECK(!settings_from_text("[input]\nport2_device = wheel\n", pd3) && pd3.port_devices[1] == "controller");
+    CHECK(!settings_from_text("[steel_battalion]\nf2 = Pad:A\n", pd3) && pd3.sbc_keys == SbcKeys::defaults());
+    CHECK(!settings_from_text("[steel_battalion]\nf2 = Mouse:X+\n", pd3) && pd3.sbc_keys == SbcKeys::defaults());
+    CHECK(settings_from_text("[steel_battalion]\naimx = Key:A\nnosuch = Key:B\n", pd3) && pd3.sbc_keys == SbcKeys::defaults());
+    CHECK(settings_from_text("[steel_battalion]\nf2 = Mouse:Wheel+\n", pd3) &&
+          pd3.sbc_keys.key[device::usb::SBC_F2] == InputSource::mouse_wheel(+1));
+    for (int b = 0; b < device::usb::SBC_BUTTON_COUNT; ++b)
+        CHECK(sbc_button_id(b) && sbc_button_of(sbc_button_id(b)) == b && std::string(sbc_button_label(b)) != "?");
+    CHECK(sbc_button_of("aimx") == -1 && sbc_button_of("nosuch") == -1);
     Settings off;
     CHECK(settings_from_text("[network]\nmode = off\n", off) && !off.network_nat && off.eeprom_path.empty());
     CHECK(!settings_from_text("[network]\nmode = bridge\n", off));
@@ -1446,11 +1481,13 @@ static void test_setting_classes() {
     const int imm = int(SettingClass::Immediate), rst = int(SettingClass::Restart), app = int(SettingClass::XermuRestart);
     for (const char* id : {"library_dirs", "av_pack", "display", "audio_device", "audio_volume", "audio_muted",
                            "audio_output", "audio_background", "pause_in_background", "ui_scale", "show_overlay", "show_log", "log_level", "ports",
-                           "mouse_sensitivity", "mouse_invert_y", "stick_smoothing", "pad_deadzone", "bindings", "hotkeys"})
+                           "mouse_sensitivity", "mouse_invert_y", "stick_smoothing", "pad_deadzone", "bindings", "hotkeys",
+                           "sbc_keys"})
         CHECK(cls(id) == imm);
     for (const char* id : {"ram_mb", "pusher", "device_threads", "video_encoder", "dvd", "video_standard", "pal60",
                            "video_modes", "video_override", "fast_disc", "language", "region_follow_title",
-                           "audio_mode", "network_nat", "title_updates", "eeprom", "eeprom_key", "mac", "cert_key_from_bios"})
+                           "audio_mode", "network_nat", "title_updates", "eeprom", "eeprom_key", "mac", "cert_key_from_bios",
+                           "port_devices"})
         CHECK(cls(id) == rst);
     CHECK(cls("render_scale") == app && cls("no_such_setting") == -1);
     // Fairness: only fast disc loading (a speed-up) is locked; its fair value is off.
@@ -1489,17 +1526,19 @@ static void test_profiles(const std::filesystem::path& dir) {
     for (const char* id : {"ram_mb", "pusher", "board", "video_encoder", "av_pack", "video_standard", "pal60", "video_modes",
                            "video_override", "fast_disc", "language", "region_follow_title", "audio_volume", "audio_muted",
                            "audio_output", "audio_mode", "mouse_sensitivity", "mouse_invert_y", "stick_smoothing",
-                           "pad_deadzone", "bindings", "display"})
+                           "pad_deadzone", "bindings", "sbc_keys", "display"})
         CHECK(setting_profilable(id) && setting_info(id));
     for (const char* id : {"library_dirs", "render_scale", "device_threads", "record_input", "dvd", "hdd", "hdd_format",
                            "hdd_dir", "use_found_bios_files", "audio_device", "audio_background", "ui_scale", "show_overlay",
                            "pause_in_background", "show_log", "log_level", "network_nat", "title_updates", "eeprom",
-                           "eeprom_key", "mac", "cert_key_from_bios", "ports", "hotkeys"})
+                           "eeprom_key", "mac", "cert_key_from_bios", "ports", "port_devices", "hotkeys"})
         CHECK(!setting_profilable(id) && setting_info(id));
     for (const char* id : {"display", "audio_volume", "audio_muted", "audio_output"}) CHECK(setting_presentation(id));
     for (const char* id : {"bindings", "fast_disc", "ram_mb", "audio_mode", "mouse_sensitivity"}) CHECK(!setting_presentation(id));
     CHECK(profile_field("bindings", target_id(PadTarget(0))) && !profile_field("bindings", "NoSuchControl"));
     CHECK(profile_field("display/gamma") && !profile_field("system/hdd_dir") && !profile_field("input/port1"));
+    CHECK(profile_field("steel_battalion", "f1") && !profile_field("steel_battalion", "aimx") &&
+          !profile_field("input/port1_device"));
 
     // The settings as keys and back: nothing lost.
     Settings g;

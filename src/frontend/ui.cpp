@@ -498,20 +498,27 @@ bool check(const char* id, const char* script_id, bool& v, bool enabled = true) 
     return ImGui::Checkbox(id, &v);
 }
 
-// A binding cell: click to rebind, right-click for more.
-bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int slot, float width) {
+// A binding cell: click to rebind, right-click for more.  `sbc`: a Steel
+// Battalion panel button's key (keys, mouse buttons and the wheel only);
+// `script_id`: the scripted test's click that starts the rebind.
+bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int slot, float width, bool sbc = false,
+                    const char* script_id = nullptr) {
     bool changed = false;
-    const bool waiting = ui.rebind.active && ui.rebind.hotkey == hotkey && ui.rebind.target == target &&
-                         ui.rebind.slot == slot;
+    const bool waiting = ui.rebind.active && ui.rebind.hotkey == hotkey && ui.rebind.sbc == sbc &&
+                         ui.rebind.target == target && ui.rebind.slot == slot;
     std::string label = waiting ? "press..." : (src.empty() ? "-" : source_label(src));
     label += "##b";
     if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    if (ImGui::Button(label.c_str(), ImVec2(width, 0))) {
-        ui.rebind = {true, hotkey, target, slot};
+    if (ImGui::Button(label.c_str(), ImVec2(width, 0)) || (script_id && scripted(script_id))) {
+        ui.rebind = {true, hotkey, target, slot, 0, sbc};
     }
     if (waiting) ImGui::PopStyleColor();
-    ImGui::SetItemTooltip(waiting ? "Press a key, mouse button or gamepad control (Esc cancels)"
-                                  : "Click to rebind; right-click (a controller's Y) for mouse axes or to clear");
+    if (sbc)
+        ImGui::SetItemTooltip(waiting ? "Press a key or mouse button (Esc cancels)"
+                                      : "Click to rebind; right-click (a controller's Y) for the wheel or to clear");
+    else
+        ImGui::SetItemTooltip(waiting ? "Press a key, mouse button or gamepad control (Esc cancels)"
+                                      : "Click to rebind; right-click (a controller's Y) for mouse axes or to clear");
     if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) ImGui::OpenPopup("ctx");
     if (ImGui::BeginPopupContextItem("ctx")) {
         if (ImGui::MenuItem("Clear")) { src = InputSource{}; changed = true; }
@@ -527,7 +534,7 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
                 {"Wheel down", InputSource::mouse_wheel(-1)},
             };
             for (const Opt& o : opts)
-                if (ImGui::MenuItem(o.name)) { src = o.s; changed = true; }
+                if ((!sbc || o.s.kind == SourceKind::MouseWheel) && ImGui::MenuItem(o.name)) { src = o.s; changed = true; }
         }
         ImGui::EndPopup();
     }
@@ -1598,6 +1605,53 @@ void input_ports(UiState& ui) {
         ImGui::Text("Gamepad %d: %s", int(i) + 1, ui.gamepads[i].c_str());
     row_end();
 
+    // The device each port holds (XboxOptions::port_devices): plugged in
+    // when the title starts.
+    ImGui::SeparatorText("Devices in the ports");
+    if (begin_rows("port_devices")) {
+        struct Dev { const char* label; const char* value; };
+        static const Dev kDevs[] = {{"Xbox controller", "controller"}, {"Steel Battalion controller", "sbc"}};
+        // XERMU_PORT_DEVICES: its devices, shown (not saved).
+        std::array<std::string, device::usb::XBOX_PAD_PORTS> env_devs;
+        if (ui.port_devices_env) env_devs = port_devices_from_spec(ui.port_devices_env_value);
+        for (int p = 0; p < device::usb::XBOX_PAD_PORTS; ++p) {
+            std::string& cur = ui.port_devices_env ? env_devs[size_t(p)] : s.port_devices[size_t(p)];
+            char label[32];
+            snprintf(label, sizeof label, "Port %d", p + 1);
+            ImGui::PushID(p);
+            row(ui, "port_devices", label,
+                "The device in this port: an Xbox controller, or the Steel Battalion controller (its sticks, pedals "
+                "and main buttons from the port's bindings, its panel buttons from the Steel Battalion page).  "
+                "Applies when the title starts.");
+            ImGui::BeginDisabled(ui.port_devices_env);
+            const std::string script = "settings:port" + std::to_string(p + 1) + "_device=";
+            for (const Dev& d : kDevs)
+                if (scripted(script + d.value, !ui.port_devices_env) && cur != d.value) {
+                    cur = d.value;
+                    ui.act.settings_changed = true;
+                }
+            const bool usb = cur.rfind("usb:", 0) == 0;   // a host USB device (the settings file)
+            std::string preview = usb ? "USB device " + cur.substr(4) : "Xbox controller";
+            for (const Dev& d : kDevs)
+                if (cur == d.value) preview = d.label;
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##dev", preview.c_str())) {
+                for (const Dev& d : kDevs)
+                    if (ImGui::Selectable(d.label, cur == d.value) && cur != d.value) {
+                        cur = d.value;
+                        ui.act.settings_changed = true;
+                    }
+                if (usb) ImGui::Selectable(preview.c_str(), true);
+                ImGui::EndCombo();
+            }
+            ImGui::EndDisabled();
+            env_note(ui.port_devices_env, "XERMU_PORT_DEVICES");
+            row_end();
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+
     ImGui::SeparatorText("Tuning");
     if (begin_rows("tuning")) {
         row(ui, "mouse_sensitivity", "Mouse sensitivity", "How far the stick moves for a mouse movement.");
@@ -1618,10 +1672,74 @@ void input_ports(UiState& ui) {
     }
 }
 
+// Input's Steel Battalion page: the keys of the controller's panel buttons.
+void input_sbc(UiState& ui) {
+    Settings& s = *ui.settings;
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "For a port holding the Steel Battalion controller (Ports page).  The port's controller "
+                             "bindings drive its sticks, pedals and main buttons: left stick aim, right stick sight, "
+                             "d-pad left / right the rotation lever, d-pad up / down the gears, the triggers the "
+                             "left and right pedals, A main weapon, B fire, X lock-on, Y sight change, Black weapon "
+                             "sub, White magazine change, Start, Back ignition.  The keys below press the panel's "
+                             "buttons as well.");
+    ImGui::PopTextWrapPos();
+    // Per-game keys (profiles.hpp), as the bindings.
+    ImVec4 note_col = kDim;
+    const char* note = profile_note(ui, "sbc_keys", nullptr, note_col);
+    const char* reset = g_row_reset;
+    const bool held = g_row_disable;
+    g_row_reset = nullptr;
+    g_row_disable = false;
+    if (note) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(note_col, "Keys: %s", note);
+        if (reset) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Use all games##sbc_keys") || scripted("settings:reset=sbc_keys"))
+                s_ui_reset_request() = "sbc_keys";
+        }
+    }
+    ImGui::BeginDisabled(held);
+    if (ImGui::Button("Reset to defaults##sbc") || scripted("settings:sbc_defaults", !held)) {
+        s.sbc_keys = SbcKeys::defaults();
+        ui.act.settings_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(kDim, "Click a cell (or press A on it), then press the key.");
+    ImGui::PopTextWrapPos();
+    if (ImGui::BeginTable("sbc_keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                          ImVec2(0, std::max(ImGui::GetContentRegionAvail().y, ImGui::GetFrameHeightWithSpacing() * 4)))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Button", ImGuiTableColumnFlags_WidthStretch, 1.6f);
+        ImGui::TableSetupColumn("Key", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        for (int b = 0; b < device::usb::SBC_BUTTON_COUNT; ++b) {
+            const char* id = sbc_button_id(b);
+            if (!id) continue;
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(sbc_button_label(b));
+            ImGui::TableSetColumnIndex(1);
+            ImGui::PushID(b);
+            const std::string script = std::string("sbc:") + id;
+            if (binding_button(ui, s.sbc_keys.key[b], false, b, 0, -1, true, script.c_str()))
+                ui.act.settings_changed = true;
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::EndDisabled();
+    if (held && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kProfileOnlineTip);
+}
+
 void section_input(UiState& ui) {
     Settings& s = *ui.settings;
-    const int page = section_pages("input", {"Ports", "Bindings"});
+    const int page = section_pages("input", {"Ports", "Bindings", "Steel Battalion"});
     if (page == 0) input_ports(ui);
+    if (page == 2) input_sbc(ui);
     if (page != 1) return;
     if (begin_rows("preview")) {
         row("Port 1 now", "What controller 1 sends right now: to check the bindings.");
