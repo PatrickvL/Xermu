@@ -69,7 +69,9 @@ reads **Settings for: All games / This game: <title>**:
 - **This game**: a change applies to this game only. Xermu writes it to
   `profiles/<title ID>.ini` next to `xermu.ini` (the same format), which
   holds only what differs from the settings for all games; setting a value
-  back to the all-games one removes it from the file. Settings that cannot
+  back to the all-games one removes it from the file. Lines Xermu does not
+  use there (your own edits, keys of a newer Xermu) are kept when it
+  writes the file. Settings that cannot
   differ per game read "all games", and a change to them applies to every
   game.
 - **All games**: the panel shows and changes the settings for all games.
@@ -77,7 +79,9 @@ reads **Settings for: All games / This game: <title>**:
 A setting with a value of its own for the game reads "this game" (or "set
 for this game") under its name, with **Use all games** to drop that value.
 The game's settings apply when it starts and are gone when it stops;
-the "after a title restart" ones need a restart, as always.
+the "after a title restart" ones need a restart, as always. When a title
+starts another XBE (a dashboard starting a game), the settings of the XBE
+that runs take over.
 
 | Can differ per game | Cannot (and why) |
 |---|---|
@@ -97,8 +101,12 @@ Xermu also reads a `profiles` folder in its `data` folder (same file names)
 below your own game settings, for settings shipped with Xermu. Xermu ships
 none yet.
 
-The layering, the files and the online rule are covered by `test_frontend`;
-the panel's switch and buttons have not been tried in a UI run yet.
+The layering, the files and the online rule are covered by `test_frontend`.
+A scripted UI run (2027-01-01, HLE, a homebrew XBE) tried the switch, a
+per-game AV pack (written to the game's file, not to `xermu.ini`, and in
+effect at the next start), network play taking it back to the all-games
+value, and **Use all games** (the file removed). A relaunch into another
+XBE has not been tried.
 
 ## Library
 
