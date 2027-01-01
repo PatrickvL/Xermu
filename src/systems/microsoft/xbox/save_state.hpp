@@ -193,6 +193,12 @@ inline constexpr uint32_t ACPI = id('A', 'C', 'P', 'I');
 // The IDE controller: both channels' buses and devices, the hard disk's and
 // the DVD drive's mechanics (their images are the key's).
 inline constexpr uint32_t IDE  = id('I', 'D', 'E', ' ');
+// Legacy I/O and the flash: the 8237s, ports 61 and 92 with the POST code,
+// the UART, the flash (its array once written) with the CPU's cached stores.
+inline constexpr uint32_t DMA  = id('D', 'M', 'A', ' ');
+inline constexpr uint32_t MISC = id('M', 'I', 'S', 'C');
+inline constexpr uint32_t UART = id('U', 'A', 'R', 'T');
+inline constexpr uint32_t FLSH = id('F', 'L', 'S', 'H');
 }  // namespace save_section
 
 }  // namespace systems::xbox

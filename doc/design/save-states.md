@@ -3,9 +3,9 @@
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
 Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built"),
 then xermu_capture's and the frontend's use of them (steps 6 and 7; see "xermu_capture and the frontend: what is built").
-Step 2 (NV2A) and step 3 (APU, AC97, USB, NVNet, PCI configuration, SMBus, ACPI, IDE) are built (see "NV2A, APU and AC97: what is built"
+Step 2 (NV2A) and step 3 (APU, AC97, USB, NVNet, PCI configuration, SMBus, ACPI, IDE, legacy I/O, the flash) are built (see "NV2A, APU and AC97: what is built"
 and "The other MCPX devices: what is built"). Ford Racing 2 and The Simpsons Road Rage save, load and run on as an unbroken run (tested to 6 s).
-Still unserialised: legacy I/O (DMA, port 61, port 92, UART) and the flash; a title that used them since boot is refused (the idle check).
+The idle check is left for the I/O port and MMIO handler tables only.
 
 ## How to add a device
 
@@ -175,7 +175,7 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 
 1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The oxkrnl XDK sample check is still open: no boot path marks its boot yet.
 2. NV2A drain and rebuild: **done** (see "NV2A, APU and AC97").
-3. APU, AC97, USB, IDE, SMBus with the EEPROM, NVNet, PCI configuration and ACPI: **done**. Legacy I/O and the flash: open.
+3. APU, AC97, USB, IDE, SMBus with the EEPROM, NVNet, PCI configuration, ACPI, legacy I/O and the flash: **done**.
 4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.
 5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay.
 6. xermu_capture: **done** (see "xermu_capture and the frontend"). Timing scripts: a replayed input script's events have no registered kind yet, so a save refuses while one is queued.
@@ -217,7 +217,7 @@ Code:
 - the HLE kernel's own blockers (see "HLE kernel and hard disk");
 - a queued event with no registered kind, another machine's event, or an event still being worked on;
 - an unserialised device that is not as it was at the boot mark. The idle check is a hash of its guest-visible fields.
-  It covers NV2A, APU, AC97, IDE, both USBs, NVNet, flash/MCPX ROM with the CPU's cached flash lines, PCI config, SMBus devices, legacy I/O, ACPI, and the I/O and MMIO handler tables.
+  It now covers the I/O and MMIO handler tables only (every device has its section).
   UsbDevice's control-transfer fields are private and not in the hash.
 
 A load also refuses:
@@ -234,7 +234,7 @@ A load also refuses:
 - Runs A, B and C as in "Test" above give byte-identical states at N. B's and A's end results equal those of a run that was never stopped.
 - Corrupt files are refused with the machine unchanged: a flipped byte, a cut file, and bad sections behind a valid checksum.
 - Key mismatches are refused (boot time, program, AV pack, RAM size).
-- Blockers: a used port 61, an unregistered event, cycle time off (a used NV2A and a used IDE now save and load).
+- Blockers: an unregistered event, cycle time off (a used NV2A, IDE, port 61 and flash now save and load).
 - Every guest-visible option changes the key.
 
 **Findings while building it:**
@@ -242,7 +242,7 @@ A load also refuses:
   To stop at a guest time, runs shrink as the target nears (the test's `run_to`).
 - Without cycle time, guest time counts trace dispatches. Those depend on the JIT state a load rebuilds, so states need cycle time.
 - Drain step 5 ("flush cached CPU stores") does not fit the CachedStores model. The cached flash lines are guest stores the chip never saw, dropped at WBINVD, so they must be saved, not flushed.
-  Step 1 covers them in the flash idle check; the flash's own section must save them.
+  The flash's section (`FLSH`) saves them.
 - An idle NV2A still changes guest-visible state. PTIMER_INTR bit 0 sets when TIME_0 passes ALARM_0, even while masked, and the vblank counters run. Hence `IDLE`.
 - CMOS `init()` takes the host's wall time; only the boot paths apply XERMU_BOOT_TIME. The key takes the RTC boot time as marked.
 - The test guest gives the same results in fastmem and handlers mode, so the memory mode is not in the key. This is not shown for all guests.
@@ -348,7 +348,7 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
   (a game save, a cache), older slots are refused with the core's message, which says why. Nothing snapshots the folders.
 - A title that relaunched (XLaunchNewImage, a dashboard): its states name the image it relaunched into, and a load starts the session's first title, so they are refused (key field `program`).
 
-**What is refused today**, in practice: legacy I/O or the flash used since boot (the idle check names it), a host USB device passed through
+**What is refused today**, in practice: a host USB device passed through
 (named with its port: its host handles are not serialised), the network, a queued input replay, the guest kernels and BIOS boots (not marked).
 
 **Test** (`save_state_runs`, tools/save_state_test.py; uses the GPU, skipped without Vulkan): the HLE test XBE (test_save_state --write-xbe).
@@ -406,6 +406,12 @@ One `state()` next to each device, one SECTIONS line each, version 1, after `PGR
   (data phase, buffer, bus master), the tray, and the hard disk's and DVD drive's mechanics (head, read-ahead, buffer). The images are the key's;
   a load checks each device is the same kind and size. The HLE kernel's title-media reads take their time from the DVD drive's model, so it is
   needed for HLE titles too.
+- `DMA ` (misc_io.hpp): both 8237 controllers' address and count registers, mode, command, mask, request and flip-flop, and the page registers.
+- `MISC` (misc_io.hpp): port 61 (PIT gate 2, speaker) and the POST code port, and port 92.
+- `UART` (ns16550.hpp): the 16550's registers.
+- `FLSH` (lpc_flash.hpp, cached_stores.hpp): the flash chip's command state, its contents only when written since boot (the key holds the boot
+  image's SHA-1, so an unwritten flash costs nothing), and the CPU's cached flash stores. A state without contents is refused on a flash written
+  since boot (restart the title, then load). The MCPX ROM is read-only: the key holds its SHA-1.
 
 Findings from the title runs (each a difference between a saving run, or a loaded one, and an unbroken run):
 - The host FXSAVE stores the host code address of the last x87 instruction (bytes 8-15): states hold zero there (`state_fxsave_image`), for

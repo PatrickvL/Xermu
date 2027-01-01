@@ -144,5 +144,9 @@ struct LpcFlash {
     }
 };
 
+// Save states: the command state machine (the array is the section's: the
+// machine's image, or the whole array once written).
+template<class Ar, class Part> void state(Ar& ar, LpcFlash<Part>& f) { ar(f.mode, f.status_reg); }
+
 } // namespace memory
 } // namespace chip

@@ -63,6 +63,9 @@ struct Ns16550 {
     }
 };
 
+// Save states: the registers (a line of output not yet sent is the host's).
+template<class Ar> void state(Ar& ar, Ns16550& u) { ar(u.ier, u.fcr, u.lcr, u.mcr, u.scr, u.dll, u.dlm); }
+
 inline uint32_t uart_io_read(uint16_t port, unsigned, void* user) {
     return static_cast<Ns16550*>(user)->read((uint8_t)(port & 7));
 }

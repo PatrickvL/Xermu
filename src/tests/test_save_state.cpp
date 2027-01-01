@@ -613,24 +613,52 @@ void blocker_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
         CHECK(b.load(s, err) && b.hw->nv2a.pcrtc_regs[0x140 / 4] == 1, "its register is loaded " + err);
     }
     {
-        // A refused save or load leaves the device threads as they were.
-        Machine m(MemoryMode::fastmem, prog, opts);
+        // A refused save or load leaves the device threads as they were.  The
+        // load is refused by the key (another RAM size), after the threads stop.
+        xb::XboxOptions o = opts;
+        o.ram_size = 64u << 20;   // (the test executor has 128 MB)
+        Machine m(MemoryMode::fastmem, prog, o);
         chip::apu_start_thread(m.hw->apu, &m.hw->events, /*threaded=*/true);
         m.hw->device_threads = true;
         m.run_to(200'000);
-        m.exec->io_write(0x61, 0x01, 1);    // port 61 (legacy I/O, not serialised yet)
+        m.hw->events.post(1'000'000, [](void*, uint64_t) {}, nullptr, 0);   // no registered kind
         CHECK(!m.save(out, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
               "a refused save with device threads on leaves them on (" + err + ")");
         CHECK(!m.load(s_any, err) && m.hw->apu.worker.threaded() && m.hw->device_threads,
               "a refused load with device threads on leaves them on (" + err + ")");
+        CHECK(err.find("ram_size") != std::string::npos, "the load was refused by the key (" + err + ")");
         m.run_to(400'000);
         check(m.hw->apu.worker.threaded() && !m.exec->ctx.halted, "the machine runs on with its threads");
     }
     {
-        Machine m(MemoryMode::fastmem, prog, opts);
-        m.exec->io_write(0x61, 0x01, 1);    // port 61: PIT gate 2
-        CHECK(!m.save(out, err) && err.find("legacy I/O") != std::string::npos,
-              "a used port 61 refuses the save, named (" + err + ")");
+        std::vector<uint8_t> s;
+        {
+            Machine m(MemoryMode::fastmem, prog, opts);
+            m.run_to(200'000);
+            m.exec->io_write(0x61, 0x01, 1);    // port 61: PIT gate 2
+            CHECK(m.save(s, err), "a used port 61 saves " + err);
+        }
+        Machine b(MemoryMode::fastmem, prog, opts);
+        CHECK(b.load(s, err) && (b.exec->io_read(0x61, 1) & 0x01), "its gate is loaded " + err);
+    }
+    {
+        // A flash the guest wrote is saved whole; an unwritten one is not (the
+        // key holds the boot image's sha1).
+        std::vector<uint8_t> s, s0;
+        {
+            Machine m(MemoryMode::fastmem, prog, opts);
+            m.run_to(200'000);
+            CHECK(m.save(s0, err), "an unwritten flash saves " + err);
+            m.hw->flash.data[0x1234] ^= 0x5A;
+            CHECK(m.save(s, err), "a written flash saves " + err);
+        }
+        CHECK(s.size() > s0.size(), "the written flash's contents are in the state");
+        Machine b(MemoryMode::fastmem, prog, opts);
+        const uint8_t was = b.hw->flash.data[0x1234];
+        CHECK(b.load(s, err) && b.hw->flash.data[0x1234] == uint8_t(was ^ 0x5A), "its contents are loaded " + err);
+        CHECK(!b.load(s0, err) && err.find("flash was written") != std::string::npos &&
+                  b.hw->flash.data[0x1234] == uint8_t(was ^ 0x5A),
+              "an unwritten flash's state on a written flash is refused, nothing changed (" + err + ")");
     }
     {
         std::vector<uint8_t> s;

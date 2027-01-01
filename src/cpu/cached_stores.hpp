@@ -97,4 +97,9 @@ private:
     }
 };
 
+// Save states: the cached lines (guest stores the device never saw) and the
+// cache generation they belong to.
+template<class Ar> void state(Ar& ar, CachedStores::Line& l) { ar(l.base, l.data); }
+template<class Ar> void state(Ar& ar, CachedStores& c) { ar(c.lines, c.flushes); }
+
 } // namespace cpu_cache

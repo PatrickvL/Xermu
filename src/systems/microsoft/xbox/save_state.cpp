@@ -297,6 +297,23 @@ template<class Ar> void state_usb0(Ar& ar, Machine& m) {
     ar(hw.sbc.leds);
 }
 
+// The flash: its command state, its array when written since boot (else
+// the machine's image, which the key's BIOS digest names), and the CPU's
+// cached stores into its window.
+bool flash_written(const XboxHardware& hw);   // (after SaveStateBaseline)
+template<class Ar> void state_flash(Ar& ar, Machine& m) {
+    XboxHardware& hw = m.hw;
+    bool written = false;
+    if constexpr (!Ar::loading) written = flash_written(hw);
+    ar.local(written);
+    if constexpr (Ar::loading)
+        ar.check(written || !flash_written(hw),
+                 "the flash was written since boot and the state holds the boot image's contents: restart the title, then load");
+    ar(hw.flash);
+    if (written) ar(hw.flash.data);
+    ar(hw.flash_cache);
+}
+
 // The renderer's part of the NV2A (nv2a_pgrs.hpp), through the machine's
 // link to it: a flag (the machine has a renderer), then its state.  A load
 // keeps it for the post_load, which hands it to the renderer.
@@ -428,6 +445,11 @@ const Section SECTIONS[] = {
             [](Machine& m) { m.hw.smbus.encoder.notify(); }),   // (the host's video mode follows the encoder)
     section(save_section::ACPI, 1, "ACPI", [](auto& ar, Machine& m) { ar(m.hw.acpi); }),
     section(save_section::IDE, 1, "IDE (ATA, DVD)", [](auto& ar, Machine& m) { ar(m.hw.ide); }),
+    section(save_section::DMA, 1, "8237 DMA", [](auto& ar, Machine& m) { ar(m.hw.dma); }),
+    section(save_section::MISC, 1, "ports 61 and 92, POST code",
+            [](auto& ar, Machine& m) { ar(m.hw.misc, m.hw.port92); }),
+    section(save_section::UART, 1, "UART (16550)", [](auto& ar, Machine& m) { ar(m.hw.uart); }),
+    section(save_section::FLSH, 1, "flash", [](auto& ar, Machine& m) { state_flash(ar, m); }),
 };
 
 // ---------------------------------------------------------------------------
@@ -446,20 +468,6 @@ std::vector<Fingerprint> device_fingerprints(const Executor& exec, const XboxHar
         body(h);
         out.emplace_back(name, h.hash());
     };
-    add("flash and MCPX ROM", [&](Hasher& h) {
-        h(hw.flash.data, hw.flash.mode, hw.flash.status_reg, hw.mcpx_rom.loaded, hw.mcpx_rom.data);
-        // The CPU's cached stores into the flash's window: guest stores the
-        // chip never saw (they are dropped at WBINVD, never written back).
-        h(uint64_t(hw.flash_cache.lines.size()));
-        for (const auto& l : hw.flash_cache.lines) h(l.base, l.data);
-    });
-    add("legacy I/O (DMA, port 61, port 92, UART)", [&](Hasher& h) {
-        for (const Dma8237* d : {&hw.dma.dma1, &hw.dma.dma2})
-            h(d->base, d->count, d->mode, d->command, d->mask, d->request, d->flipflop);
-        h(hw.dma.page, hw.misc.sysctl, hw.misc.post_code, hw.port92);
-        const Ns16550& u = hw.uart;
-        h(u.ier, u.fcr, u.lcr, u.mcr, u.scr, u.dll, u.dlm, u.line);
-    });
     // Host hooks into the machine that the state does not describe: an I/O
     // bridge (nboxkrnl's), BARs moved, a device added.
     add("I/O port and MMIO handlers", [&](Hasher& h) {
@@ -484,6 +492,10 @@ struct SaveStateBaseline {
 };
 
 namespace {
+
+bool flash_written(const XboxHardware& hw) {
+    return !hw.save_baseline || sha1_hex(hw.flash.data, sizeof hw.flash.data) != hw.save_baseline->bios_sha1;
+}
 
 // Reasons a save or load cannot proceed on this machine, whatever the file.
 void machine_blockers(const Executor& exec, const XboxHardware& hw, std::vector<std::string>& why) {

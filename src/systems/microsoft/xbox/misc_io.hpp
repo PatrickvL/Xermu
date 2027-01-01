@@ -29,6 +29,10 @@ struct MiscIoState {
     PitState* pit         = nullptr;  // channel 2: gate (bit 0) and OUT (bit 5); the time base
 };
 
+// Save states: port 61's written bits and the last POST code (the refresh
+// toggle and the PIT's OUT follow guest time and the PIT).
+template<class Ar> void state(Ar& ar, MiscIoState& m) { ar(m.sysctl, m.post_code); }
+
 inline uint32_t sysctl_read(uint16_t, unsigned, void* user) {
     auto* s = static_cast<MiscIoState*>(user);
     if (!s->pit) return s->sysctl & 0x03u;
@@ -132,6 +136,10 @@ struct DmaState {
     Dma8237 dma1, dma2;
     uint8_t page[16] = {};          // page registers 0x80-0x8F (0x80 is the POST port)
 };
+
+// Save states: the two 8237s' registers and the page registers.
+template<class Ar> void state(Ar& ar, Dma8237& d) { ar(d.base, d.count, d.mode, d.command, d.mask, d.request, d.flipflop); }
+template<class Ar> void state(Ar& ar, DmaState& d) { ar(d.dma1, d.dma2, d.page); }
 
 inline uint32_t dma1_read(uint16_t port, unsigned, void* user) {
     return static_cast<DmaState*>(user)->dma1.read(port & 0x0F);
