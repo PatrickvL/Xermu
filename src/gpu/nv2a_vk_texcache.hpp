@@ -284,6 +284,7 @@ struct Nv2aTexCache {
     void fill_host_bindings(VkDescriptorSet set) const { write_host_bindings(set, false); }
     bool host_images = false;     // on (set by the renderer: capable and filter_exact)
     bool host_capable = false;    // init_host_images() could set them up
+    bool host_vol = false;        // 3D host images too (the device's 3D RGBA8 images: init_host_images())
     uint32_t image_slots = 0;
     // Stage t's texture has a host image this batch in draw slot `draw`:
     // bit t (prepare_batch()).
@@ -298,6 +299,9 @@ struct Nv2aTexCache {
     VkImageView slot_view(uint32_t slot) const {
         return slot < images.size() && images[slot].view ? images[slot].view : dummy_view;
     }
+    // Whether a slot's image is a 3D texture's (a 3D view), and the 3D placeholder.
+    bool slot_vol(uint32_t slot) const { return slot < images.size() && images[slot].view && images[slot].vol; }
+    VkImageView vol_placeholder() const { return dummy_vol_view; }
     uint32_t slot_gen(uint32_t slot) const { return slot < slot_gens.size() ? slot_gens[slot] : 0u; }
     VkSampler host_sampler(uint32_t i) const { return samplers[i]; }
 
@@ -434,6 +438,7 @@ private:
         uint32_t img = NONE;                    // its host image slot
         uint64_t copy_batch = 0;                // batch of its last image fill
         uint32_t sx = 0, sy = 0, levels = 0;    // (host_ok: the image's size)
+        uint32_t sz = 1;                        // (a 3D texture's depth: a 3D image)
         uint32_t faces = 1;                     // 6: a cube map (its image's layers)
         bool rgba_spare = false;                // RGBA8 only because the arena had room (rgba_spare below)
         bool in_reserve = false;                // arena room from the copies' reserve: this batch only
@@ -444,6 +449,7 @@ private:
         VkImageView view = VK_NULL_HANDLE;
         VkDeviceSize bytes = 0;
         uint32_t owner = NONE;                  // entry id
+        bool vol = false;                       // a 3D image (view type 3D)
     };
     uint32_t* table = nullptr;     // mapped (written only)
     uint32_t arena_dwords = 0;
@@ -481,6 +487,9 @@ private:
     VkImage dummy_image = VK_NULL_HANDLE;
     VkDeviceMemory dummy_mem = VK_NULL_HANDLE;
     VkImageView dummy_view = VK_NULL_HANDLE;
+    VkImage dummy_vol_image = VK_NULL_HANDLE;      // (the 3D placeholder, 1 x 1 x 1)
+    VkDeviceMemory dummy_vol_mem = VK_NULL_HANDLE;
+    VkImageView dummy_vol_view = VK_NULL_HANDLE;
     VkSampler samplers[9] = {};
     std::vector<uint32_t> copies;               // entry ids whose image is (re)filled this batch
     uint8_t host_masks[MAX_DRAWS] = {};

@@ -55,6 +55,12 @@ layout(set = 1, binding = 0) uniform sampler2DArray tc_stage0;
 layout(set = 1, binding = 1) uniform sampler2DArray tc_stage1;
 layout(set = 1, binding = 2) uniform sampler2DArray tc_stage2;
 layout(set = 1, binding = 3) uniform sampler2DArray tc_stage3;
+// Bindings 4-7: stage t's host image of a 3D texture (class bit 30), read
+// by texelFetch() only (sample_host_vol()).
+layout(set = 1, binding = 4) uniform sampler3D tc_vol0;
+layout(set = 1, binding = 5) uniform sampler3D tc_vol1;
+layout(set = 1, binding = 6) uniform sampler3D tc_vol2;
+layout(set = 1, binding = 7) uniform sampler3D tc_vol3;
 #endif
 #endif
 
@@ -128,6 +134,8 @@ void tk_set(uint w[4]) {
         // (A host image stage needs none of the texel decode's format
         // parts: its filter class stays, sample_stage() reads it.)
         if (h) w[t] = (w[t] & ~(15u << TK_FMT_SHIFT)) | (TK_FMT_NONE << TK_FMT_SHIFT);
+        // (A 3D host image stage: sample_host_vol(), not the generic filter.)
+        if (h && (w[t] & TK_VOL) != 0u) w[t] = (w[t] & ~(3u << TK_FILT_SHIFT)) | (TK_FILT_LEVELS2 << TK_FILT_SHIFT);
         // A generic class stage with its mode in the word (texture_stage()
         // takes that mode): one that samples nothing needs no sample path, one
         // that samples a 2D texture at computed (s, t) the projective one's.

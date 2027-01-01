@@ -94,8 +94,8 @@ void cases() {
     expect("convolution mag, linear format", key(1, fmt_word(LU_A8R8G8B8, 2, 1, false), EN, filt_word(2, 4)),
            word(2, 1, 0) | 0x14000u);
     expect("convolution both, 3D", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(7, 4)), word(2, 1, 0));
-    expect("3D bilinear", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(2, 2)), word(2, 1, 0));
-    expect("3D point", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(1, 1)), word(2, 1, 1));
+    expect("3D bilinear", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(2, 2)), word(2, 1, 0) | 0x40000000u);
+    expect("3D point", key(2, fmt_word(A8R8G8B8, 3, 1, false), EN, filt_word(1, 1)), word(2, 1, 1) | 0x40000000u);
     expect("cube map", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2) | L);
     expect("PROJECT2D of a cube map", key(1, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2)), word(3, 1, 2) | L);
     expect("cube mode of a 2D texture", key(3, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 1, 2) | L);
@@ -227,7 +227,10 @@ void model() {
         // The modes past 5 (and any unknown one) run code only the generic class keeps.
         if (mode > 5 && mc != 0) fail("mode past 5 not generic");
         if (mode > 5 && ((k >> 18) & 0x1Fu) != mode) fail("generic word without its mode");
-        if (mode <= 5 && (k >> 18) != 0) fail("mode bits on a mode up to 5");
+        if (mode <= 5 && ((k >> 18) & 0xFFFu) != 0) fail("mode bits on a mode up to 5");
+        // Bit 30: a 3D texture through the point or linear filters, nothing else.
+        const bool vol = dims == 3 && !cube && magf >= 1 && magf <= 2 && minf >= 1 && minf <= 6;
+        if (((k & 0x40000000u) != 0) != (samples && vol)) fail("3D texture bit");
         if (samples && (mc == 1 || mc == 4 || mc == 5 || fc == 7)) fail("sampled stage classed as no sample");
         if (!samples && (mc == 1 || mc == 4 || mc == 5) && fc != 7) fail("unsampled stage with a format class");
         // texture_stage(): class 4 is mode NONE, class 5 a disabled texture in mode 1-3 (constant results);

@@ -935,9 +935,13 @@ void Nv2aTexCache::destroy(VkDevice dev) {
     if (dummy_view) vkDestroyImageView(dev, dummy_view, nullptr);
     if (dummy_image) vkDestroyImage(dev, dummy_image, nullptr);
     if (dummy_mem) vkFreeMemory(dev, dummy_mem, nullptr);
-    dummy_view = VK_NULL_HANDLE;
-    dummy_image = VK_NULL_HANDLE;
-    dummy_mem = VK_NULL_HANDLE;
+    if (dummy_vol_view) vkDestroyImageView(dev, dummy_vol_view, nullptr);
+    if (dummy_vol_image) vkDestroyImage(dev, dummy_vol_image, nullptr);
+    if (dummy_vol_mem) vkFreeMemory(dev, dummy_vol_mem, nullptr);
+    dummy_view = dummy_vol_view = VK_NULL_HANDLE;
+    dummy_image = dummy_vol_image = VK_NULL_HANDLE;
+    dummy_mem = dummy_vol_mem = VK_NULL_HANDLE;
+    host_vol = false;
     img_sets.clear();
     host_images = host_capable = false;
     if (table_mem) vkUnmapMemory(dev, table_mem);
@@ -1209,9 +1213,11 @@ uint32_t Nv2aTexCache::lookup(const Key& k, uint32_t ram_bytes, bool reserve) {
     // bytes the image is copied from.
     const bool wide16 = t.cf == 0x32 || t.cf == 0x33 || t.cf == 0x35 || t.cf == 0x36;
     auto pow2 = [](uint32_t v) { return v != 0 && (v & (v - 1)) == 0; };
+    // (A 3D texture: a 3D image, power-of-two sizes up to 512, host_vol.)
+    const bool vol = t.dims == 3 && !t.lin && host_vol && pow2(t.sz) && t.sz <= 512;
     uint32_t full_chain = 1;
-    while ((std::max(t.sx, t.sy) >> full_chain) != 0) ++full_chain;
-    const bool host_ok = host_images && t.dims == 2 && !t.border && g_layout.nv_fmt_depth(t.cf) == 0 &&
+    while ((std::max({ t.sx, t.sy, vol ? t.sz : 1u }) >> full_chain) != 0) ++full_chain;
+    const bool host_ok = host_images && (t.dims == 2 || vol) && !t.border && g_layout.nv_fmt_depth(t.cf) == 0 &&
                          !wide16 && (t.lin || (pow2(t.sx) && pow2(t.sy))) && t.sx <= 4096 && t.sy <= 4096 &&
                          t.levels <= full_chain && t.levels <= 16;
     const uint32_t kind = t.dxt || yuv || host_ok ? 1 : 3;
@@ -1287,6 +1293,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, uint32_t ram_bytes, bool reserve) {
     e.rgba_spare = spare;
     e.sx = t.sx;
     e.sy = t.sy;
+    e.sz = t.dims == 3 ? std::max(t.sz, 1u) : 1u;
     e.levels = t.levels;
     e.faces = faces;
     e.total = uint32_t(total);
@@ -1718,6 +1725,19 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
     vc.format = VK_FORMAT_R8G8B8A8_UNORM;
     vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
     if (vkCreateImageView(dev, &vc, nullptr, &dummy_view) != VK_SUCCESS) { dummy_view = VK_NULL_HANDLE; return false; }
+    // The 3D placeholder (set 1 bindings 4-7), 1 x 1 x 1.
+    ic.imageType = VK_IMAGE_TYPE_3D;
+    if (vkCreateImage(dev, &ic, nullptr, &dummy_vol_image) != VK_SUCCESS) { dummy_vol_image = VK_NULL_HANDLE; return false; }
+    vkGetImageMemoryRequirements(dev, dummy_vol_image, &req);
+    ai.allocationSize = req.size;
+    if (!(req.memoryTypeBits & (1u << img_type)) || vkAllocateMemory(dev, &ai, nullptr, &dummy_vol_mem) != VK_SUCCESS) {
+        dummy_vol_mem = VK_NULL_HANDLE;
+        return false;
+    }
+    vkBindImageMemory(dev, dummy_vol_image, dummy_vol_mem, 0);
+    vc.image = dummy_vol_image;
+    vc.viewType = VK_IMAGE_VIEW_TYPE_3D;
+    if (vkCreateImageView(dev, &vc, nullptr, &dummy_vol_view) != VK_SUCCESS) { dummy_vol_view = VK_NULL_HANDLE; return false; }
     VkCommandPool cpool = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkCommandPoolCreateInfo cpi = {};
@@ -1748,8 +1768,11 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
             b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             b.image = dummy_image;
             b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VkImageMemoryBarrier bv = b;
+            bv.image = dummy_vol_image;
+            const VkImageMemoryBarrier bb[2] = { b, bv };
             vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0,
-                                 nullptr, 0, nullptr, 1, &b);
+                                 nullptr, 0, nullptr, 2, bb);
             vkEndCommandBuffer(cmd);
             VkSubmitInfo si = {};
             si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
@@ -1770,6 +1793,16 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
     for (uint32_t i = image_slots; i-- > 0;) free_slots.push_back(i);
     const char* e = getenv("XERMU_TEXCACHE_HOSTIMG");
     host_capable = enabled && max_images > 0 && !(e && e[0] == '0');
+    // 3D images (the stages read them by texelFetch() only, no filter: the
+    // bytes as the arena's): RGBA8, sampled, of 512 texels a side and the
+    // levels down to one.
+    VkImageFormatProperties ifp = {};
+    host_vol = host_capable &&
+               vkGetPhysicalDeviceImageFormatProperties(phys, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_3D, VK_IMAGE_TILING_OPTIMAL,
+                                                        VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, 0,
+                                                        &ifp) == VK_SUCCESS &&
+               ifp.maxExtent.width >= 512 && ifp.maxExtent.height >= 512 && ifp.maxExtent.depth >= 512 && ifp.maxMipLevels >= 10;
+    xlog::print(xlog::Level::info, "[texcache] 3D host images: %s\n", host_vol ? "on" : "off (no 3D RGBA8 images of 512 texels)");
     return true;
 }
 
@@ -1784,7 +1817,7 @@ void Nv2aTexCache::write_host_bindings(VkDescriptorSet set, bool with_images) co
     std::vector<VkDescriptorImageInfo> ii(image_slots);
     for (uint32_t i = 0; i < image_slots; ++i)
         ii[i] = { VK_NULL_HANDLE,
-                  with_images && images.size() > i && images[i].view ? images[i].view : dummy_view,
+                  with_images && images.size() > i && images[i].view && !images[i].vol ? images[i].view : dummy_view,
                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkDescriptorImageInfo si[9];
     for (uint32_t i = 0; i < 9; ++i) si[i] = { samplers[i], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED };
@@ -1808,7 +1841,8 @@ void Nv2aTexCache::write_image_descriptor(uint32_t slot) {
     if (slot_gens.size() <= slot) slot_gens.resize(slot + 1);
     ++slot_gens[slot];
     if (img_sets.empty()) return;
-    VkDescriptorImageInfo ii = { VK_NULL_HANDLE, images[slot].view ? images[slot].view : dummy_view,
+    // (Binding 10 holds 2D array views: a 3D image's slot the placeholder.)
+    VkDescriptorImageInfo ii = { VK_NULL_HANDLE, images[slot].view && !images[slot].vol ? images[slot].view : dummy_view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkWriteDescriptorSet w = {};
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1829,9 +1863,10 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     if (hooks.images) hooks.images(hooks.user);   // (no batch on the GPU may use the images)
     VkImageCreateInfo ic = {};
     ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ic.imageType = VK_IMAGE_TYPE_2D;
+    const bool vol = e.sz > 1;
+    ic.imageType = vol ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
     ic.format = VK_FORMAT_R8G8B8A8_UNORM;
-    ic.extent = { e.sx, e.sy, 1 };
+    ic.extent = { e.sx, e.sy, e.sz };
     ic.mipLevels = e.levels;
     ic.arrayLayers = e.faces;
     ic.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -1863,7 +1898,8 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     VkImageViewCreateInfo vc = {};
     vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
     vc.image = h.image;
-    vc.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;   // (a cube map's faces as layers: the shader picks the face)
+    // (A cube map's faces as layers: the shader picks the face.  A 3D texture: a 3D view.)
+    vc.viewType = vol ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D_ARRAY;
     vc.format = VK_FORMAT_R8G8B8A8_UNORM;
     vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, e.levels, 0, e.faces };
     if (vkCreateImageView(dev_, &vc, nullptr, &h.view) != VK_SUCCESS) {
@@ -1872,6 +1908,7 @@ bool Nv2aTexCache::make_image(uint32_t id) {
         return false;
     }
     h.owner = id;
+    h.vol = vol;
     const uint32_t slot = free_slots.back();
     free_slots.pop_back();
     images[slot] = h;
@@ -1964,7 +2001,7 @@ bool Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) 
                     r[n] = {};
                     r[n].bufferOffset = (VkDeviceSize(e.arena_dw) + rec[4 + l] + VkDeviceSize(f) * rec[2]) * 4;
                     r[n].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, f, 1 };
-                    r[n].imageExtent = { std::max(e.sx >> l, 1u), std::max(e.sy >> l, 1u), 1 };
+                    r[n].imageExtent = { std::max(e.sx >> l, 1u), std::max(e.sy >> l, 1u), std::max(e.sz >> l, 1u) };
                 }
             vkCmdCopyBufferToImage(cmd, arena_buf, images[e.img].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, n, r);
         }

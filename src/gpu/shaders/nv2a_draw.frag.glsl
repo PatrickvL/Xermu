@@ -471,6 +471,47 @@ vec4 sample_host_level(uint t, uint face, uint level, vec3 p, bool linear, uvec3
     vec4 v = host_filter(t, uv, face, float(level));
     return vec4(uvec4(nv_unorm_sum(v.x), nv_unorm_sum(v.y), nv_unorm_sum(v.z), nv_unorm_sum(v.w)));
 }
+// Stage t's 3D host image (class bit 30): one texel of a level, as the
+// cached texel's bytes.
+vec4 host_vol_texel(uint t, ivec3 a, int level) {
+    vec4 v = t == 0u ? texelFetch(tc_vol0, a, level) : t == 1u ? texelFetch(tc_vol1, a, level)
+           : t == 2u ? texelFetch(tc_vol2, a, level) : texelFetch(tc_vol3, a, level);
+    uvec4 b = uvec4(round(v * 255.0));
+    return nv_rgba8(b.x, b.y, b.z, b.w);
+}
+// One level of a 3D texture from its host image: sample_level()'s volume
+// path (point; 4 texels of a one-deep level; else the three rounded steps,
+// g_tex_vseq) with its texels read from the image, no decode.  (Modes wrap,
+// mirror and clamp to edge only: nv_tex_host_ok(), no border texel.)
+vec4 sample_host_vol(uint t, uint level, vec3 p, bool linear, uvec3 modes) {
+    uvec3 s = max(g_tex.size >> level, uvec3(1u));
+    ivec3 is = ivec3(s);
+    vec3 q = linear ? p - 0.5 : p;
+    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 32768.0;
+    q = clamp(q, vec3(-1073741824.0), vec3(1073741824.0));
+    ivec3 i0 = ivec3(floor(q));
+    vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
+    uint corners = !linear ? 1u : s.z > 1u ? 8u : 4u;
+    bool seq = g_tex_vseq && corners == 8u;
+    vec4 ax = vec4(0.0), ay = vec4(0.0), r = vec4(0.0);
+    [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
+        ivec3 o = ivec3(c & 1u, (c >> 1) & 1u, c >> 2);
+        vec3 w3 = mix(1.0 - f, f, vec3(o));
+        float w = linear ? w3.x * w3.y * (corners == 8u ? w3.z : 1.0) : 1.0;
+        if (w == 0.0 && !seq) continue;
+        ivec3 i = i0 + o;
+        ivec3 a = ivec3(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y), address(i.z, is.z, modes.z));
+        vec4 tx = w != 0.0 ? host_vol_texel(t, a, int(level)) : vec4(0.0);
+        if (seq) {
+            vec4 b = round(tx * 255.0);
+            if (o.x == 0) { ax = b * w3.x; continue; }
+            vec4 vx = floor(ax + b * w3.x + 0.5);
+            if (o.y == 0) { ay = vx * w3.y; continue; }
+            r += floor(ay + vx * w3.y + 0.5) * w3.z;
+        } else r += w * tx;
+    }
+    return seq ? nv_unorm8(r) : r;
+}
 #endif
 
 // Cube map face (+X, -X, +Y, -Y, +Z, -Z) and its [0, 1] coordinates for a
@@ -525,6 +566,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
 #ifdef NV2A_HOST_IMAGES
     host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
 #endif
+    // (A 3D host image stage, class bit 30: sample_host_vol(), the generic volume filter's arithmetic.)
+    bool host_vol = host && (TK_WORD[t] & TK_VOL) != 0u;
     bool no_alpha, dfloat;
     if (OPT_TEXREC) {
         uint rec = TEXREC_DW + (g_draw * 4u + t) * TEXREC_DWORDS;
@@ -701,7 +744,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     vec3 p0 = uvw * vec3(g_tex.size);
     vec3 dx = dFdx(p0), dy = dFdy(p0);
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
-    if (host || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
+    if ((host && !host_vol) || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     // Wrap (address mode 1) takes the coordinate's fraction before it is
     // scaled to texels, so a coordinate far from 0 keeps the fraction bits
     // it has (Emusyne hardware research, raddad772: probe tx_coords, u =
@@ -778,8 +821,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (!TK_HAS_LEVELS2) { nlev = 1u; l1 = l0; lf = 0.0; }
     if (g_tex_conv2d) { nlev = 1u; l0 = 0u; l1 = 0u; lf = 0.0; }   // (level 0, as found above)
     g_tex_isum = linear && conv == 0u &&
-                 (host || (dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u && g_tex.d.dims != 3u));
-    g_tex_vseq = linear && conv == 0u && !host && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
+                 ((host && !host_vol) || (dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u && g_tex.d.dims != 3u));
+    g_tex_vseq = linear && conv == 0u && (!host || host_vol) && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
                  g_tex.d.dims == 3u;
     // (A host image stage: the same arithmetic as the integer filter below,
     // g_tex_isum = linear for its states.)
@@ -800,6 +843,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
             float wl = nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf;
             r += wl / float(ntap) * s;
         }
+    } else if (host_vol) {
+        r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_vol(t, l0, pw / float(1u << l0), linear, modes);
+        if (nlev == 2u) r += lf * sample_host_vol(t, l1, pw / float(1u << l1), linear, modes);
     } else if (host) {
         r += (nlev == 1u ? 1.0 : 1.0 - lf) * sample_host_level(t, face, l0, pw / float(1u << l0), linear, modes);
         if (nlev == 2u) r += lf * sample_host_level(t, face, l1, pw / float(1u << l1), linear, modes);

@@ -1303,9 +1303,10 @@ bool Nv2aVkRenderer::create_descriptors() {
     }
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
-    // Set 1: a combined image sampler per texture stage.
-    VkDescriptorSetLayoutBinding sb[NV097_TEXTURE_STAGES] = {};
-    for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
+    // Set 1: a combined image sampler per texture stage, for its 2D / cube
+    // host image (bindings 0-3) and its 3D one (4-7).
+    VkDescriptorSetLayoutBinding sb[2 * NV097_TEXTURE_STAGES] = {};
+    for (uint32_t t = 0; t < 2 * NV097_TEXTURE_STAGES; ++t) {
         sb[t].binding = t;
         sb[t].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         sb[t].descriptorCount = 1;
@@ -1313,7 +1314,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     }
     VkDescriptorSetLayoutCreateInfo sci = {};
     sci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    sci.bindingCount = 4;
+    sci.bindingCount = 2 * NV097_TEXTURE_STAGES;
     sci.pBindings = sb;
     vk_check(vkCreateDescriptorSetLayout(device, &sci, nullptr, &stage_dsl), "stage set layout");
 
@@ -1396,7 +1397,7 @@ bool Nv2aVkRenderer::create_descriptors() {
 // ---- The texture stages' host image sets (set 1) ----
 
 bool Nv2aVkRenderer::create_stage_sets() {
-    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * (STAGE_SETS_MAX + 1) };
+    VkDescriptorPoolSize size = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8 * (STAGE_SETS_MAX + 1) };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets = STAGE_SETS_MAX + 1;
@@ -1417,19 +1418,24 @@ VkDescriptorSet Nv2aVkRenderer::write_stage_set(const uint32_t slot[4], const ui
     ai.pSetLayouts = &stage_dsl;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
-    VkDescriptorImageInfo ii[NV097_TEXTURE_STAGES];
+    // (A 3D image in its stage's binding 4 + t, the placeholders in the other.)
+    VkDescriptorImageInfo ii[2 * NV097_TEXTURE_STAGES];
     for (uint32_t t = 0; t < NV097_TEXTURE_STAGES; ++t) {
         const uint32_t e = slot[t] - Nv2aTexCache::POOL_SLOT;   // (a resident target: GENERAL for its whole life)
+        const bool vol = texcache.slot_vol(slot[t]);
+        const VkSampler sm = texcache.host_sampler(smp[t]);
         ii[t] = e < Nv2aSurfacePool::MAX_ENTRIES
-                    ? VkDescriptorImageInfo{ texcache.host_sampler(smp[t]), pool_rt[e].sampled, VK_IMAGE_LAYOUT_GENERAL }
-                    : VkDescriptorImageInfo{ texcache.host_sampler(smp[t]), texcache.slot_view(slot[t]),
+                    ? VkDescriptorImageInfo{ sm, pool_rt[e].sampled, VK_IMAGE_LAYOUT_GENERAL }
+                    : VkDescriptorImageInfo{ sm, vol ? texcache.slot_view(Nv2aTexCache::NONE) : texcache.slot_view(slot[t]),
                                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+        ii[NV097_TEXTURE_STAGES + t] = { sm, vol ? texcache.slot_view(slot[t]) : texcache.vol_placeholder(),
+                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     }
     VkWriteDescriptorSet w = {};
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     w.dstSet = set;
     w.dstBinding = 0;
-    w.descriptorCount = 4;   // (bindings 0-3: consecutive, one descriptor each)
+    w.descriptorCount = 2 * NV097_TEXTURE_STAGES;   // (bindings 0-7: consecutive, one descriptor each)
     w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w.pImageInfo = ii;
     vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
