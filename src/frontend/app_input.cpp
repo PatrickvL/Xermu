@@ -86,11 +86,158 @@ void App::set_guest_pad(int p, const device::usb::XboxPadInput& in) {
         !memcmp(in.thumb, rec_posted.thumb, sizeof in.thumb))
         return;
     copy_pad(in, rec_posted);
-    post([this, in](systems::xbox::XboxSystem& s) {
-        if (!s.hw) return;
-        copy_pad(in, s.hw->pads[0]);
-        recorder.record((rec_base_ticks + s.hw->device_time) * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, in);
-    });
+    {
+        std::lock_guard<std::mutex> lock(rec_mtx);
+        copy_pad(in, rec_pad);
+        rec_dirty = true;
+    }
+    // Between slices; a frame advance pause takes it at once (frame_paused).
+    post([this](systems::xbox::XboxSystem& s) { rec_commit(s); });
+}
+
+void App::rec_commit(systems::xbox::XboxSystem& s) {
+    if (!s.hw) return;
+    device::usb::XboxPadInput in;
+    {
+        std::lock_guard<std::mutex> lock(rec_mtx);
+        if (!rec_dirty) return;
+        copy_pad(rec_pad, in);
+        rec_dirty = false;
+    }
+    copy_pad(in, s.hw->pads[0]);
+    recorder.record((rec_base_ticks + s.hw->device_time) * 1'000'000 / systems::xbox::DEVICE_TICKS_PER_SECOND, in);
+}
+
+// ----- Input recording, replay and frame advance -----
+
+void App::arm_replay(const std::string& path) {
+    frontend::InputScript check;
+    std::string err;
+    if (!check.load(path.c_str(), err)) { ui.notify(err); return; }
+    if (check.empty()) { ui.notify("No controller input in " + frontend::input_tools_file_name(path)); return; }
+    replay_armed = path;
+    if (!record_armed.empty()) record_armed.clear();   // one or the other
+    log(("[ui] Replay armed: " + path).c_str());
+    if (state == AppState::Menu) {
+        ui.notify("Replays " + frontend::input_tools_file_name(path) + " when a title starts");
+    } else {
+        ui.notify("Replays " + frontend::input_tools_file_name(path) + " from the next start: restart the title to replay it now");
+        ask_restart();
+    }
+}
+
+void App::arm_record(const std::string& path) {
+    record_armed = path;
+    if (!replay_armed.empty()) replay_armed.clear();   // one or the other
+    log(("[ui] Recording armed: " + path).c_str());
+    if (state == AppState::Menu) {
+        ui.notify("Records controller 1 to " + frontend::input_tools_file_name(path) + " when a title starts");
+    } else {
+        ui.notify("Records controller 1 to " + frontend::input_tools_file_name(path) +
+                  " from the next start: restart the title to record it now");
+        ask_restart();
+    }
+}
+
+void App::update_replay() {
+    if (!replaying) return;
+    if (!sys.hw) return;
+    const size_t done = std::atomic_ref<size_t>(replay_script.next).load(std::memory_order_relaxed);
+    if (done < replay_script.sets.size() || rec_us() < replay_script.end_us()) return;
+    replaying = false;
+    log(("[ui] Replay of " + replay_path + " done").c_str());
+    ui.notify("Replay of " + frontend::input_tools_file_name(replay_path) + " done: controller 1 is yours again");
+    replay_path.clear();
+}
+
+void App::frame_paused(void* user, uint64_t /*vblank*/) {
+    App& a = *static_cast<App*>(user);
+    {
+        std::lock_guard<std::mutex> lock(a.fa_mtx);
+        if (!a.fa_want) return;   // turned off before it got here
+    }
+    a.fa_frames.fetch_add(1, std::memory_order_relaxed);
+    a.fa_waiting.store(true, std::memory_order_release);
+    // Input set meanwhile goes in now, at this tick (seen from the next
+    // one on), also while recording (rec_commit: the posted work waits
+    // for the next slice).
+    for (bool go = false; !go;) {
+        a.rec_commit(a.sys);
+        std::unique_lock<std::mutex> lock(a.fa_mtx);
+        if (!a.fa_go && !a.emu_thread.stopping()) a.fa_cv.wait_for(lock, std::chrono::milliseconds(10));
+        go = a.fa_go || a.emu_thread.stopping();
+        if (go) a.fa_go = false;
+    }
+    a.rec_commit(a.sys);
+    a.fa_waiting.store(false, std::memory_order_release);
+}
+
+void App::set_frame_advance(bool on) {
+    if (on == frame_advance_on) return;
+    if (on) {
+        if (state != AppState::Running || !sys.hw || emu_thread.halted()) return;
+        if (networked_play()) {
+            ui.notify("Frame advance is off during network play: the other players' games keep running");
+            return;
+        }
+        frame_advance_on = true;
+        fa_frames.store(0, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(fa_mtx);
+            fa_want = true;
+        }
+        // Between slices (the CPU thread out of the guest): pause at the
+        // end of the next frame.
+        post([this](systems::xbox::XboxSystem& s) {
+            std::lock_guard<std::mutex> lock(fa_mtx);
+            if (!fa_want || !s.hw) return;   // off again already
+            fa_go = false;
+            frame_adv.watch(s.hw->nv2a.vblank_count, frame_paused, this);
+            frame_adv.step(1);
+            s.hw->frame_advance = &frame_adv;
+        });
+        log("[ui] Frame advance on");
+        return;
+    }
+    frame_advance_on = false;
+    {
+        std::lock_guard<std::mutex> lock(fa_mtx);
+        fa_want = false;
+        frame_adv.off();
+        fa_go = true;   // a pause now ends
+    }
+    fa_cv.notify_all();
+    if (sys.hw) post([](systems::xbox::XboxSystem& s) { if (s.hw) s.hw->frame_advance = nullptr; });
+    log("[ui] Frame advance off");
+}
+
+void App::next_frame() {
+    {
+        std::lock_guard<std::mutex> lock(fa_mtx);
+        if (!fa_want || !fa_waiting.load(std::memory_order_acquire)) return;
+        frame_adv.step(1);   // the next pause: the end of the next frame
+        fa_go = true;
+    }
+    fa_cv.notify_all();
+}
+
+void App::input_tools_to_ui() {
+    frontend::InputToolsView& v = ui.input_tools;
+    v = {};
+    v.recording = recorder.on() ? recorder.path() : std::string();
+    v.record_armed = record_armed;
+    v.replay_armed = replay_armed;
+    if (replaying) {
+        v.replay = replay_path;
+        v.replaying = true;
+        v.replay_done = std::atomic_ref<size_t>(replay_script.next).load(std::memory_order_relaxed);
+        v.replay_total = replay_script.sets.size();
+        v.replay_us = sys.hw ? rec_us() : 0;
+        v.replay_end_us = replay_script.end_us();
+    }
+    v.frame_advance = frame_advance_on;
+    v.frame_waiting = fa_waiting.load(std::memory_order_acquire);
+    v.frames = fa_frames.load(std::memory_order_relaxed);
 }
 
 void App::update_input(float dt, bool focused) {
@@ -146,10 +293,13 @@ void App::update_input(float dt, bool focused) {
         mappers[p].update(settings.bindings, settings.tuning, k, g, dt, pad_out[p]);
         ui.pad_preview[p] = pad_out[p];
         if (!live) continue;
+        // A replay drives controller 1 (frontend/input_replay.hpp) until its
+        // last change: the host's stays out.
+        const bool replayed = p == 0 && replaying;
         if (ui_has_pad) {
             // The title runs on behind the UI during networked play: its
             // pads rest (nothing held down from before the UI came up).
-            if (!paused) set_guest_pad(p, device::usb::XboxPadInput{});
+            if (!paused && !replayed) set_guest_pad(p, device::usb::XboxPadInput{});
             continue;
         }
         if (r.connected != port_connected[p]) {
@@ -157,7 +307,16 @@ void App::update_input(float dt, bool focused) {
             const bool c = r.connected;
             post([p, c](systems::xbox::XboxSystem& s) { systems::xbox::xbox_pad_set_connected(s.hw, p, c); });
         }
-        set_guest_pad(p, pad_out[p]);
+        if (!replayed) set_guest_pad(p, pad_out[p]);
+        else if (!replay_script.presses.empty() && !replay_posted.exchange(true))
+            // Its timed presses, between slices (its sets: device events);
+            // one queued at a time (none pile up while frame advance waits).
+            post([this](systems::xbox::XboxSystem& s) {
+                replay_posted = false;
+                if (s.hw && replaying)
+                    replay.presses(frontend::script_us_of_tick(rec_base_ticks + s.hw->device_time,
+                                                               systems::xbox::DEVICE_TICKS_PER_SECOND), 0);
+            });
         if (dynamic_cast<device::usb::SteelBattalion*>(sys.hw->port_devices[p].get()))
             sbc_mapper.update(pad_out[p], sbc_keys, settings.tuning, k, sys.hw->sbc);
         const device::usb::XboxPadInput& dst = sys.hw->pads[p];
@@ -277,6 +436,8 @@ bool App::hotkey(const std::string& key, uint8_t mods, bool& fullscreen) {
         ui.show_shortcuts = !ui.show_shortcuts;
         if (ui.show_shortcuts) capture_mouse(false);
         return true;
+    case A::FrameAdvance: set_frame_advance(!frame_advance_on); return true;
+    case A::NextFrame: next_frame(); return true;
     case A::ReleaseMouse:
     case A::Count: break;
     }
@@ -449,6 +610,8 @@ void App::request_pick(int kind) {
     case int(DIALOG_BOOT_FILE) + frontend::kBootKey:
         sp = {frontend::boot_role_name(kind - DIALOG_BOOT_FILE), "Binary files", "bin;rom", {"bin", "rom"}};
         break;
+    case DIALOG_REPLAY: sp = {"Replay input from a recording", "Input recordings", "txt", {"txt"}}; break;
+    case DIALOG_RECORD: sp = {"Record controller input to", "Input recordings", "txt", {"txt"}}; break;
     default: return;
     }
     if (!script_picks.empty()) {   // the scripted test answers the dialog
@@ -458,19 +621,35 @@ void App::request_pick(int kind) {
         return;
     }
     void* tag = reinterpret_cast<void*>(intptr_t(kind));
+    // Recordings: where Xermu writes them (perf/input in its data folder).
+    std::string rec_dir;
+    if (kind == DIALOG_REPLAY || kind == DIALOG_RECORD) {
+        std::error_code ec;
+        std::filesystem::create_directories(frontend::path_from_utf8(frontend::input_record_dir()), ec);
+        rec_dir = frontend::input_record_dir() + (frontend::host_os() == frontend::HostOs::Windows ? "\\" : "/");
+    }
     if (!ui.gamepad_mode && !ui.gaming_mode) {
-        if (folder_dialog(kind)) {
+        SDL_DialogFileFilter filters[] = {{sp.filter_name, sp.pattern}, {"All files", "*"}};
+        if (folder_dialog(kind))
             SDL_ShowOpenFolderDialog(dialog_callback, tag, window, nullptr, false);
-        } else {
-            SDL_DialogFileFilter filters[] = {{sp.filter_name, sp.pattern}, {"All files", "*"}};
-            SDL_ShowOpenFileDialog(dialog_callback, tag, window, filters, 2, nullptr, false);
-        }
+        else if (kind == DIALOG_RECORD)
+            SDL_ShowSaveFileDialog(dialog_callback, tag, window, filters, 2, rec_dir.c_str());
+        else
+            SDL_ShowOpenFileDialog(dialog_callback, tag, window, filters, 2, rec_dir.empty() ? nullptr : rec_dir.c_str(), false);
         return;
     }
-    // Start next to the last title, else in the first library folder.
-    std::string start;
-    if (!settings.recent.empty()) start = frontend::path_to_utf8(frontend::path_from_utf8(settings.recent[0]).parent_path().parent_path());
-    else if (!settings.library_dirs.empty()) start = settings.library_dirs[0];
+    // Xermu's own browser picks existing files only: a new file's name needs
+    // the desktop's dialog.
+    if (kind == DIALOG_RECORD) {
+        ui.notify("Record input to... needs the desktop's file dialog; Settings > Emulation > Record controller "
+                  "input records into Xermu's data folder");
+        return;
+    }
+    // Start next to the last title, else in the first library folder
+    // (recordings: in their folder).
+    std::string start = rec_dir;
+    if (start.empty() && !settings.recent.empty()) start = frontend::path_to_utf8(frontend::path_from_utf8(settings.recent[0]).parent_path().parent_path());
+    else if (start.empty() && !settings.library_dirs.empty()) start = settings.library_dirs[0];
     ui.open_browser(kind, sp.title, sp.exts, folder_dialog(kind), start, home);
 }
 
@@ -531,6 +710,12 @@ void App::picked(int kind, const std::string& path) {
         break;
     case DIALOG_INSERT:
         insert_disc(path);
+        break;
+    case DIALOG_REPLAY:
+        arm_replay(path);
+        break;
+    case DIALOG_RECORD:
+        arm_record(path);
         break;
     case DIALOG_PATCH_ARCHIVE:
     case DIALOG_PATCH_FOLDER: {

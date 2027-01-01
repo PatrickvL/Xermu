@@ -37,6 +37,8 @@ alternative key; on a Mac keyboard the function keys may need Fn.
 | F3 | F3 | FPS / emulation speed / activity overlay |
 | Ctrl+R, F5 | Cmd+R, F5 | restart the title, after a confirmation (unsaved progress is lost) |
 | F6, Pause | F6, Cmd+Shift+P | pause / resume (off during network play) |
+| Shift+F6 | Shift+F6 | frame advance on / off (off during network play; see [Frame advance](#frame-advance)) |
+| F10 | F10 | frame advance: the next frame |
 | F7 | F7 | the console's eject button: open / close the DVD tray |
 | F8 | F8 | next disc of a multi-disc set |
 | F9 | F9 | the console's power button |
@@ -130,6 +132,11 @@ menu or a scene:
 - Turn on **Settings > Emulation > Record controller input**, or start Xermu
   with `XERMU_INPUT_RECORD=1` (or `XERMU_INPUT_RECORD=<file>` for a file of
   your choice; `0` turns it off).
+- Or, for one start, **Input > Record input to...** in the menu bar over a
+  running title (or the same button in Settings > Emulation) asks for a
+  file; the next start records there (with a title running, Xermu offers to
+  restart it), whatever the setting says. Xermu's own file browser (with a
+  controller, in Gaming Mode) cannot name a new file: use the setting there.
 - Each title start writes a new file,
   `~/.local/share/xermu/perf/input/<Title>.txt` on Linux (the `perf/input`
   folder of Xermu's data folder elsewhere). `<Title>` is the archive's,
@@ -155,6 +162,33 @@ Limits: only controller 1 is recorded. A replay was checked to reach the
 same screen as the session it came from with the same Xermu build, under
 HLE; another build, other settings (language, EEPROM, a hard disk with
 other saves) or a guest kernel may take the title elsewhere.
+
+### Replaying a recording
+
+**Input > Replay input...** (or the button in Settings > Emulation) picks a
+recording; the next title start replays it into controller 1 (with a title
+running, Xermu offers to restart it). Each change goes in at the device tick
+it was recorded at, with device threads off and the recording's boot clock
+(`XERMU_BOOT_TIME` from its `# replay:` line, unless the environment sets
+one). A badge at the top left says "Replaying <file>: N of M changes" with
+the guest time; your controller 1 does not reach the title until the
+replay's last change is in, then a notice says it is yours again. A title
+that switches to another XBE goes on replaying. The title starts with the
+settings of now, not those in the recording's header: set them as the
+header says for the replay to reach the same point. A replay is not
+recorded again (one or the other per start), and a replay or recording
+chosen this way applies once.
+
+## Frame advance
+
+**Input > Frame advance** (Shift+F6) pauses the running title at the end of
+each frame: **Input > Next frame** (F10) runs it to the end of the next one.
+The badge at the top left says "Frame advance: paused at frame N". The
+guest never sees the pauses (its clocks count device time, which stands
+still), so a run with frame advance is the same run as without; input you
+give while it is paused is seen from the next frame on, and a recording
+stamps it there too. Frame advance is off during network play, and goes
+off when the title stops, restarts or is replaced.
 
 ## Other devices in a controller port
 

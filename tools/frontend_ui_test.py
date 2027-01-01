@@ -16,7 +16,8 @@ patches window (mouse and gamepad), checked in its summary line, in
 patches.ini and in the boot log; a trainer turned on in the library's
 Patches cell, loaded at the launch (boot log).  Under HLE also input recording's end pictures: a title recorded,
 another launched over it, powered off, launched again, then Xermu quit;
-each recording gets a "# end:" line, and its <stem>.png unless powered off.
+each recording gets a "# end:" line, and its <stem>.png unless powered off; and
+the Input menu: frame advance, a recording replayed, Record input to....
 
 usage: frontend_ui_test.py --xermu XERMU --sample DIR --work DIR [--xkernel KERNEL]
   DIR: a compiled sample folder (<Name>.xbe and media/).
@@ -296,6 +297,47 @@ def check_record_ends(xermu, work, d1, other):
     return True
 
 
+def check_input_tools(xermu, work, disc):
+    """The running bar's Input menu: frame advance (on, the next frame by
+    the menu and its hotkey, off), a recording replayed from a restart
+    until controller 1 is the user's again, and Record input to... (a
+    file of the user's) from the next restart."""
+    rec = os.path.join(work, 'replay_me.txt')
+    with open(rec, 'w') as f:
+        f.write('# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=1767225600 xermu_capture\n'
+                '500:a=255\n1500:a=0\n2000:start=1\n2100:start=0\n')
+    mine = os.path.join(work, 'mine.txt')
+    lines = ['expect state running within 90', 'wait 2',
+             'click bar:Frame advance', 'expect frameadv paused within 10', 'expect input Frame advance: paused at frame 1',
+             'click bar:Next frame', 'expect input paused at frame 2 within 10',
+             'key F10', 'expect input paused at frame 3 within 10',
+             'key Shift+F6', 'expect frameadv off', 'expect input none',
+             f'pick {rec}', 'click bar:Replay input...', 'expect notice Replays replay_me.txt', 'expect confirm open',
+             'click restart:Restart', 'expect state running within 90', 'expect input Replaying replay_me.txt',
+             'expect notice done: controller 1 is yours again within 60', 'expect input none',
+             f'pick {mine}', 'click bar:Record input to...', 'expect confirm open', 'click restart:Restart',
+             'expect input Recording mine.txt within 90', 'wait 1', 'quit']
+    with open(os.path.join(work, 'input_tools.txt'), 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    data = os.path.join(work, 'data')   # perf/input (the dialogs' folder) goes here
+    env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(work, 'hdd'), XERMU_AUDIO='0',
+               XDG_DATA_HOME=data, LOCALAPPDATA=data)
+    cmd = [xermu, '--config', os.path.join(work, 'xermu_i.ini'), '--log-level', 'info', '--log-console',
+           '--windowed', '--ui-script', os.path.join(work, 'input_tools.txt'), disc]
+    r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
+    if r.returncode != 0:
+        print('\n'.join(r.stdout.splitlines()[-40:]))
+        print(f'input tools run: xermu exited with {r.returncode}')
+        return False
+    with open(mine) as f:
+        head = [l for l in f if l.startswith('# replay:')]
+    if len(head) != 1:
+        print(f'{mine}: no "# replay:" line')
+        return False
+    print('input tools: frame advance, a replay and Record input to... ok')
+    return True
+
+
 def xbe_ids(xbe):
     """(title id, certificate title name) of an XBE."""
     with open(xbe, 'rb') as f:
@@ -472,6 +514,8 @@ def main():
         print('the settings panel over the title is not the right 65 %, translucent')
         return 1
     if not a.xkernel and not check_record_ends(a.xermu, a.work, d1, other):
+        return 1
+    if not a.xkernel and not check_input_tools(a.xermu, a.work, d1):
         return 1
     if not a.xkernel and not check_patches(a.xermu, a.work, xbe, other):
         return 1

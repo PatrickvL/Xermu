@@ -17,6 +17,11 @@ void App::stop_title(bool relaunch) {
     capture_mouse(false);
     menu_paused = false;
     pads_wait_release = true;   // the press that got here stays out of the next title
+    set_frame_advance(false);   // (a pause ends: the thread stops)
+    if (!relaunch) {            // a relaunch goes on replaying (boot: start_replay)
+        replaying = false;
+        replay_path.clear();
+    }
     emu_thread.stop();
     pusher_sync.lag_stop();   // (the render thread, before the RAM goes)
     if (sys.hw || sys.exec->ram) {
@@ -60,7 +65,8 @@ void App::apply_system_settings(systems::xbox::BootConfig& cfg) const {
     // fair values (settings_class.hpp).
     const frontend::Settings settings = networked_play() ? frontend::fair_settings(this->settings) : this->settings;
     if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
-    if (record_wanted()) cfg.options.device_threads = false;   // deterministic: a replay reaches the same point
+    // Deterministic: a replay reaches the same point.
+    if (record_wanted() || !replay_armed.empty()) cfg.options.device_threads = false;
     if (!network_env)
         cfg.options.network = settings.network_nat ? systems::xbox::NetworkMode::Nat : systems::xbox::NetworkMode::Off;
     if (!title_updates_env)
@@ -194,11 +200,19 @@ bool App::boot(const Launch& l, bool relaunch) {
     stop_title(relaunch);
     rec_base_ticks = rec_ticks;
     rec_posted = device::usb::XboxPadInput{};
+    {
+        std::lock_guard<std::mutex> lock(rec_mtx);
+        rec_dirty = false;
+    }
     if (!relaunch) {
-        // A recording's boot time is fixed (XERMU_BOOT_TIME) and in its header.
-        if (rec_set_boot_time || (record_wanted() && !getenv("XERMU_BOOT_TIME"))) {
-            rec_set_boot_time = record_wanted();
-            set_env("XERMU_BOOT_TIME", rec_set_boot_time ? std::to_string(time(nullptr)).c_str() : nullptr);
+        // A recording's boot time is fixed (XERMU_BOOT_TIME) and in its
+        // header; a replay starts with the recording's.
+        const bool replay = !replay_armed.empty() && load_replay();
+        const bool fixed = replay ? !replay_script.boot_time.empty() : record_wanted();
+        if (rec_set_boot_time || (fixed && !getenv("XERMU_BOOT_TIME"))) {
+            rec_set_boot_time = fixed;
+            const std::string t = replay ? replay_script.boot_time : std::to_string(time(nullptr));
+            set_env("XERMU_BOOT_TIME", fixed ? t.c_str() : nullptr);
         }
     }
     const size_t first_line = log_lines.size();
@@ -342,6 +356,7 @@ bool App::boot(const Launch& l, bool relaunch) {
         else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom.data + systems::xbox::XboxEeprom::USER + 0x34, 4);
         console_widescreen = ((vf >> 16) & uint32_t(frontend::kVideoFlagWidescreen)) != 0;
     }
+    start_replay(relaunch);   // (before the machine runs: its first change may be due at once)
     start_emu();
     apply_display();   // Authentic's NTSC / PAL look follows the standard in effect
     title.clear();
@@ -396,10 +411,41 @@ std::string App::video_modes_args(const frontend::Settings& s) {
     return s.video_override ? a + " --video-override" : a;
 }
 
+bool App::load_replay() {
+    replay_script = frontend::InputScript{};
+    std::string err;
+    if (replay_script.load(replay_armed.c_str(), err)) return true;
+    ui.notify("Not replayed: " + err);
+    log(("[ui] Not replayed: " + err).c_str());
+    replay_armed.clear();
+    return false;
+}
+
+void App::start_replay(bool relaunch) {
+    if (!relaunch) {
+        if (replay_armed.empty()) return;
+        replay_path = replay_armed;
+        replay_armed.clear();   // once: Replay input... again for another start
+        replaying = true;
+        ui.notify("Replaying " + frontend::input_tools_file_name(replay_path) + " into controller 1 (device threads off)");
+        log(("[ui] Replaying " + replay_path + " into controller 1 (device threads off, deterministic)").c_str());
+    }
+    if (!replaying || !sys.hw) return;
+    replay_posted = false;   // work queued on the machine before is gone
+    // The script's sets at their device ticks (device events), on this
+    // machine from its time 0 on: after a relaunch, the time of the machines
+    // before counts on (as xermu_capture replays).
+    replay.start(replay_script, sys.hw->events, sys.hw->pads[0], systems::xbox::DEVICE_TICKS_PER_SECOND, rec_base_ticks);
+}
+
 void App::start_recording(const systems::xbox::BootConfig& cfg) {
     const std::string launched = !cfg.xiso_path.empty() ? cfg.xiso_path : cfg.xbe_path;
     std::string stem;
-    if (record_env && record_env_value != "1") {
+    if (!record_armed.empty()) {   // Record input to...: this start's file
+        stem = record_armed;
+        record_armed.clear();
+        if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".txt") == 0) stem.resize(stem.size() - 4);
+    } else if (record_env && record_env_value != "1") {
         stem = record_env_value;
         if (stem.size() > 4 && stem.compare(stem.size() - 4, 4, ".txt") == 0) stem.resize(stem.size() - 4);
     } else {

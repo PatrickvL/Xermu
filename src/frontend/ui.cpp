@@ -803,6 +803,34 @@ void section_emulation(UiState& ui) {
     ImGui::EndDisabled();
     env_note(ui.record_input_env, "XERMU_INPUT_RECORD");
     row_end();
+
+    // One start recorded to a file of the user's, or a recording replayed
+    // (as the running bar's Input menu does).
+    const InputToolsView& v = ui.input_tools;
+    row("Record to a file", "Record controller 1 from the next title start to a file you choose (a number is added "
+                            "rather than a file overwritten), whatever the setting above says.  Once.");
+    if (ImGui::Button("Record input to...") || scripted("settings:Record input to...")) ui.act.record_to = true;
+    if (!v.record_armed.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Don't##record")) ui.act.record_disarm = true;
+        tag(("the next start records to " + input_tools_file_name(v.record_armed)).c_str(), kAccent);
+    } else if (!v.recording.empty()) {
+        tag(("recording to " + input_tools_file_name(v.recording)).c_str(), kAccent);
+    }
+    row_end();
+    row("Replay a recording", "Replay a recording into controller 1 from the next title start, each change at the device "
+                              "tick it was recorded at, with device threads off and the recording's boot clock; your "
+                              "controller 1 takes over after its last change.  The title starts with the settings of "
+                              "now: the recording's header names those it had.  Once.");
+    if (ImGui::Button("Replay input...") || scripted("settings:Replay input...")) ui.act.replay_pick = true;
+    if (!v.replay_armed.empty()) {
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Don't##replay")) ui.act.replay_disarm = true;
+        tag(("the next start replays " + input_tools_file_name(v.replay_armed)).c_str(), kAccent);
+    } else if (v.replaying) {
+        tag(("replaying " + input_tools_file_name(v.replay)).c_str(), kAccent);
+    }
+    row_end();
     ImGui::EndTable();
 }
 
@@ -2072,6 +2100,43 @@ void draw_library(UiState& ui) {
     ImGui::End();
 }
 
+// The running bar's Input menu: record to a file or replay one from the
+// next start (frontend/input_tools.hpp), frame advance.  The scripted test
+// clicks its items closed or open (bar:<label>).
+static void input_menu(UiState& ui) {
+    const Hotkeys& h = ui.settings->hotkeys;
+    const InputToolsView& v = ui.input_tools;
+    const bool open = ImGui::BeginMenu("Input");
+    auto item = [&](const char* label, const std::string& keys, bool selected, bool enabled) {
+        const bool clicked = scripted(std::string("bar:") + label, enabled);
+        return (open && ImGui::MenuItem(label, keys.empty() ? nullptr : keys.c_str(), selected, enabled)) || clicked;
+    };
+    if (item("Record input to...", "", !v.record_armed.empty(), true)) ui.act.record_to = true;
+    if (open) ImGui::SetItemTooltip("Record controller 1 from the next start (Restart) to a file that Replay input... "
+                                    "and xermu_capture replay");
+    if (!v.record_armed.empty() && item("Don't record at the next start", "", false, true)) ui.act.record_disarm = true;
+    if (item("Replay input...", "", !v.replay_armed.empty(), true)) ui.act.replay_pick = true;
+    if (open) ImGui::SetItemTooltip("Replay a recording into controller 1 from the next start (Restart)");
+    if (!v.replay_armed.empty() && item("Don't replay at the next start", "", false, true)) ui.act.replay_disarm = true;
+    if (open) ImGui::Separator();
+    // Networked play: no frame advance (as no pause).
+    const bool can_advance = !ui.halted && (!ui.networked_play || v.frame_advance);
+    if (item("Frame advance", h.shown(HotkeyAction::FrameAdvance), v.frame_advance, can_advance)) ui.act.frame_advance = true;
+    if (open && !can_advance && ui.networked_play && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", kPauseOffTip);
+    if (item("Next frame", h.shown(HotkeyAction::NextFrame), false, v.frame_advance && v.frame_waiting))
+        ui.act.next_frame = true;
+    if (open) {
+        if (!v.record_armed.empty() || !v.replay_armed.empty()) {
+            ImGui::Separator();
+            const std::string& f = v.record_armed.empty() ? v.replay_armed : v.record_armed;
+            ImGui::TextColored(kDim, "The next start %s %s", v.record_armed.empty() ? "replays" : "records to",
+                               input_tools_file_name(f).c_str());
+        }
+        ImGui::EndMenu();
+    }
+}
+
 // The Report dialog for the running title: its library entry, else one
 // from its file (already read when it started).
 static void open_running_report(UiState& ui) {
@@ -2178,6 +2243,7 @@ void draw_running_bar(UiState& ui) {
         ui.settings->show_log = !ui.settings->show_log;
         ui.act.settings_changed = true;
     }
+    input_menu(ui);
     if (ImGui::MenuItem("?", key(HotkeyAction::Shortcuts).c_str(), ui.show_shortcuts)) ui.show_shortcuts = !ui.show_shortcuts;
     ImGui::SetItemTooltip("The shortcuts");
     ImGui::Separator();
@@ -3127,13 +3193,22 @@ void draw_overlay(UiState& ui) {
     // Networked play: a badge in the top-left corner (below the menu bar),
     // over the title and over the library alike; it explains why Pause is
     // off and some settings are locked.
+    float below = 0;   // the badges' height so far (top left)
     if (ui.networked_play) {
         if (begin_corner("##netplay", 0)) {
             ImGui::TextColored(kAccent, "Network play");
             ImGui::TextColored(kDim, "No pause; fairness settings locked");
+            below += ImGui::GetWindowHeight() + 4;
         }
         ImGui::End();
         ui.netplay_badge_shown = true;
+    }
+    // Recording, replaying, frame advance (frontend/input_tools.hpp): over
+    // the title, as the bar hides while playing.
+    if (const std::string st = input_tools_status(ui.input_tools, ui.settings->hotkeys.shown(HotkeyAction::NextFrame));
+        !st.empty()) {
+        if (begin_corner("##inputtools", 0, below)) ImGui::TextColored(kWarn, "%s", st.c_str());
+        ImGui::End();
     }
     if (ui.settings->show_overlay) {
         if (begin_corner("##overlay", 1)) {

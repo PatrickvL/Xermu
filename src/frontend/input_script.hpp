@@ -2,8 +2,9 @@
 // ---------------------------------------------------------------------------
 // input_script.hpp — controller 1 input scripts: what xermu_capture replays
 // (--input-script, --press, --press-ms) and what the frontend records
-// (XERMU_INPUT_RECORD, Settings > Emulation > Record controller input).  One parser and
-// one writer for both.
+// (XERMU_INPUT_RECORD, Settings > Emulation > Record controller input, Input >
+// Record input to...) and replays (Input > Replay input...).  One parser and
+// one writer for all.
 //
 // One event per line; blank lines and '#' comments are skipped:
 //   T:B[:D]   hold control B from guest millisecond T for D ms (default 150)
@@ -99,8 +100,19 @@ struct InputScript {
     std::vector<Set>   sets;      // in time order
     size_t             next = 0;  // the first set not applied yet
     device::usb::XboxPadInput held;      // the sets applied so far
+    // A recording's boot clock: XERMU_BOOT_TIME=N on its "# replay:" line
+    // (load; "" none), which a replay starts the console with.
+    std::string        boot_time;
 
     bool empty() const { return presses.empty() && sets.empty(); }
+    // Guest µs by which the script has done everything: its last set, the
+    // end of its last timed press (presses in scheduler steps: not counted).
+    uint64_t end_us() const {
+        uint64_t end = sets.empty() ? 0 : sets.back().at;
+        for (const Press& p : presses)
+            if (p.ms) end = std::max(end, p.at + p.len);
+        return end;
+    }
 
     // One event: "T:B[:D]" or "T:B=V" (`steps`: --press, T and D in
     // scheduler steps, D defaulting to 10; no = there).
@@ -142,6 +154,14 @@ struct InputScript {
         if (!f) { err = std::string("cannot read input script ") + path; return false; }
         for (std::string v; std::getline(f, v);) {
             while (!v.empty() && isspace((unsigned char)v.back())) v.pop_back();
+            if (v.rfind("# replay:", 0) == 0) {
+                const size_t b = v.find(" XERMU_BOOT_TIME=");
+                if (b != std::string::npos) {
+                    const size_t from = b + 17, to = v.find(' ', from);
+                    boot_time = v.substr(from, to == std::string::npos ? std::string::npos : to - from);
+                    if (boot_time.find_first_not_of("0123456789") != std::string::npos) boot_time.clear();
+                }
+            }
             if (!v.empty() && v[0] != '#' && !add(v)) {
                 err = "bad input script line: " + v;
                 return false;

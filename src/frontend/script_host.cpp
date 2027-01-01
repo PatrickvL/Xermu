@@ -291,6 +291,16 @@ bool ScriptHost::run(const frontend::UiScriptLine& l, bool first, std::string& d
                  std::to_string(c->display_width) + "x" + std::to_string(c->display_height);
         return arg == std::to_string(r.w) + " " + std::to_string(r.h);
     }
+    if (what == "input") {   // TEXT: the input tools' badge (recording, replay, frame advance) has TEXT; none: no badge
+        const std::string st = frontend::input_tools_status(app.ui.input_tools);
+        detail = st.empty() ? "no input badge" : "input \"" + st + "\"";
+        return arg == "none" ? st.empty() : st.find(arg) != std::string::npos;
+    }
+    if (what == "frameadv") {   // off | running | paused: frame advance, and whether it waits at a frame's end
+        const char* now = !app.frame_advance_on ? "off" : app.fa_waiting.load() ? "paused" : "running";
+        detail = std::string("frame advance ") + now + ", " + std::to_string(app.fa_frames.load()) + " frames";
+        return arg == now;
+    }
     if (what == "noav") { detail = app.ui.no_av_pack ? "no AV pack" : "an AV pack"; return app.ui.no_av_pack == (arg == "yes"); }
     detail = "unknown check " + what;
     return false;

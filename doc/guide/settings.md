@@ -25,7 +25,7 @@ a time:
 | | **Dashboard & BIOS** | the dashboard a hard disk gets, your dashboard sources, the BIOS files |
 | | **Network** | online play, your console's EEPROM, Insignia |
 | Xermu | **Interface** | UI scale, text size, pausing in the background, FPS overlay, log window, logging |
-| | **Emulation** | RAM, render scale, push buffer parser, device threads, input recording |
+| | **Emulation** | RAM, render scale, push buffer parser, device threads, input recording and replay |
 
 Each setting is a row: its name on the left, its control on the right; a
 list (library folders, dashboard sources) spans the width under its
@@ -261,6 +261,10 @@ What the emulated console reports to games.
 - **Record controller input**: write controller 1's input to a script the
   headless capture tool replays (device threads are then off); see
   [Recording controller input](controls.md#recording-controller-input).
+- **Record to a file**, **Replay a recording**: the next title start records
+  to a file you choose, or replays a recording into controller 1 (once; as
+  the running bar's Input menu does); see
+  [Replaying a recording](controls.md#replaying-a-recording).
 
 ## Game patches
 

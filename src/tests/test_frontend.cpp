@@ -34,6 +34,7 @@
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/input_script.hpp"
+#include "frontend/input_tools.hpp"
 #include "systems/microsoft/xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "gpu/present_params.hpp"
@@ -1331,6 +1332,12 @@ static void test_hotkeys() {
                     }
     }
     CHECK(lin.shown_both(HotkeyAction::Shortcuts, HostOs::Linux) == "? / Help" && mac.shown(HotkeyAction::Shortcuts) == "?");
+    // Frame advance: on / off beside Pause, the next frame on F10 (all hosts).
+    for (Hotkeys* k : {&lin, &win, &mac}) {
+        CHECK(k->shown_both(HotkeyAction::FrameAdvance, HostOs::Linux) == "Shift+F6");
+        CHECK(k->shown_both(HotkeyAction::NextFrame, HostOs::Linux) == "F10");
+        CHECK(k->match("F6", kModShift) == HotkeyAction::FrameAdvance && k->match("F6", 0) == HotkeyAction::Pause);
+    }
     CHECK(!chord_works_while_typing(KeyChord{kModShift, "/"}) && chord_works_while_typing(KeyChord{0, "Help"}));
     Hotkeys h(HostOs::Linux);
     CHECK(h.match("F7", 0) == HotkeyAction::Eject && h.match("F7", kModCtrl) == HotkeyAction::Count);
@@ -2016,6 +2023,47 @@ static void test_input_script(const std::filesystem::path& dir) {
     CHECK(input_record_name("/x/Gauntlet Dark Legacy [!].7z!/Gauntlet/default.xbe") == "Gauntlet_Dark_Legacy");
     CHECK(input_record_name("/x/Halo 2/default.xbe") == "Halo_2");
     CHECK(input_record_name("/x/Crazy Taxi 3.iso") == "Crazy_Taxi_3");
+
+    // A replay in the frontend: the recording's boot clock from its header,
+    // and when the script has done everything (its last set, its last timed press).
+    CHECK(sc.boot_time.empty() && sc.end_us() == 5'000'001);
+    CHECK(p.end_us() == 1'250'000);   // the lx- press ends last (1100 + 150 ms); "3:a" counts steps
+    const std::filesystem::path rec = dir / "replay.txt";
+    std::ofstream(rec) << "# Xermu input recording\n"
+                          "# replay: XERMU_DEVICE_THREADS=0 XERMU_BOOT_TIME=1767225600 XERMU_PUSHER=gpu xermu_capture\n"
+                          "1000:a=255\n1500.5:a=0\n";
+    InputScript r;
+    CHECK(r.load(path_to_utf8(rec).c_str(), err) && r.boot_time == "1767225600" && r.sets.size() == 2);
+    CHECK(r.end_us() == 1'500'500 && !r.empty());
+    std::ofstream(rec) << "# replay: XERMU_BOOT_TIME= xermu_capture\n1:b=1\n";   // no clock: none taken
+    InputScript r2;
+    CHECK(r2.load(path_to_utf8(rec).c_str(), err) && r2.boot_time.empty());
+    CHECK(InputScript{}.end_us() == 0 && InputScript{}.empty());
+
+    // The badge over the title (input_tools.hpp).
+    InputToolsView v;
+    CHECK(input_tools_status(v).empty());
+    v.record_armed = "/x/next.txt";   // armed: the menus say so, not the badge
+    v.replay_armed = "/x/other.txt";
+    CHECK(input_tools_status(v).empty());
+    v.recording = "/x/perf/input/Halo_2.txt";
+    CHECK(input_tools_status(v) == "Recording Halo_2.txt");
+    v.recording.clear();
+    v.replaying = true;
+    v.replay = "C:\\rec\\Halo_2.txt";
+    v.replay_done = 12;
+    v.replay_total = 40;
+    v.replay_us = 3'200'000;
+    v.replay_end_us = 9'500'000;
+    CHECK(input_tools_status(v) == "Replaying Halo_2.txt: 12 of 40 changes, 3.2 of 9.5 s");
+    v.replaying = false;
+    v.frame_advance = true;
+    CHECK(input_tools_status(v, "F10") == "Frame advance: running to the end of the frame");
+    v.frame_waiting = true;
+    v.frames = 3;
+    CHECK(input_tools_status(v, "F10") == "Frame advance: paused at frame 3 (F10: next frame)");
+    v.recording = "rec.txt";
+    CHECK(input_tools_status(v) == "Recording rec.txt\nFrame advance: paused at frame 3");
 }
 
 // The BIOS-start file finder (boot_files.hpp) on a synthetic tree, with

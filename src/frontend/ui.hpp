@@ -8,6 +8,7 @@
 
 #include "frontend/compat_report.hpp"
 #include "frontend/file_browser.hpp"
+#include "frontend/input_tools.hpp"
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
 #include "frontend/settings.hpp"
@@ -184,6 +185,7 @@ struct UiState {
     bool        title_updates_env = false;             // XERMU_TITLE_UPDATES overrides
     std::string network_env_value, title_updates_env_value;   // their values
     NetStatusView net_status;                          // the running machine's network
+    InputToolsView input_tools;                        // recording, replay, frame advance (App::input_tools_to_ui)
     bool        modified_xbe = false;                  // the running title's XBE fails its digests
     std::string modified_xbe_detail;
     std::vector<std::string> extra_boots;              // other boot options (labels)
@@ -346,6 +348,12 @@ struct UiState {
         std::string profile_reset;    // a setting (settings_class.hpp id): back to the all-games value
         uint32_t game_settings = 0;   // the library's Game settings...: this title's (title ID)
         std::string game_settings_title;
+        bool record_to = false;       // Record input to...: a file for the next start's recording
+        bool replay_pick = false;     // Replay input...: a recording for the next start
+        bool record_disarm = false;   // the next start does not record / replay after all
+        bool replay_disarm = false;
+        bool frame_advance = false;   // frame advance on / off
+        bool next_frame = false;      // frame advance: the next frame
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;

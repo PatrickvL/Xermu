@@ -916,6 +916,8 @@ int main(int argc, char** argv) {
         app.poll_library_scan();
         app.poll_unpack();
         app.poll_convert();
+        app.update_replay();
+        app.input_tools_to_ui();
         // The conversion cache's use, for the settings (a folder listing).
         static uint64_t convert_usage_ms = 0;
         if (ui.show_settings && SDL_GetTicks() - convert_usage_ms > 2000) {
@@ -1095,6 +1097,12 @@ int main(int argc, char** argv) {
         if (act.eject) app.eject();
         if (act.next_disc) app.next_disc();
         if (act.insert_disc) app.request_pick(DIALOG_INSERT);
+        if (act.record_to) app.request_pick(DIALOG_RECORD);
+        if (act.replay_pick) app.request_pick(DIALOG_REPLAY);
+        if (act.record_disarm) app.record_armed.clear();
+        if (act.replay_disarm) app.replay_armed.clear();
+        if (act.frame_advance) app.set_frame_advance(!app.frame_advance_on);
+        if (act.next_frame) app.next_frame();
         if (act.power) app.press_power();
         if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
         if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());

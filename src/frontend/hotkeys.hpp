@@ -174,7 +174,7 @@ inline bool chord_works_while_typing(const KeyChord& c) {
 // ---- The actions ----
 enum class HotkeyAction : uint8_t {
     ReleaseMouse, Library, Settings, Restart, Fullscreen, Pause, Screenshot, Overlay, Eject, NextDisc, Power, Quit,
-    Shortcuts, Count
+    Shortcuts, FrameAdvance, NextFrame, Count
 };
 inline constexpr int kHotkeyCount = int(HotkeyAction::Count);
 
@@ -203,6 +203,9 @@ inline constexpr HotkeyInfo kHotkeyInfo[kHotkeyCount] = {
     {"quit", "Quit Xermu", {"Ctrl+Q", ""}, {"Alt+F4", ""}, {"Super+Q", ""}, nullptr},
     // "?" (Shift+/ on most layouts) and the Help key.
     {"shortcuts", "Shortcuts (this list)", {"Shift+/", "Help"}, {"Shift+/", "Help"}, {"Shift+/", "Help"}, nullptr},
+    // Frame advance (frame_advance.hpp): on / off beside Pause, and the next frame.
+    {"frame_advance", "Frame advance on / off", {"Shift+F6", ""}, {"Shift+F6", ""}, {"Shift+F6", ""}, nullptr},
+    {"next_frame", "Next frame (frame advance)", {"F10", ""}, {"F10", ""}, {"F10", ""}, nullptr},
 };
 
 struct HotkeyBinding {

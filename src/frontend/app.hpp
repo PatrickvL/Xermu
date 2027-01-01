@@ -24,6 +24,8 @@
 #include "frontend/input_map.hpp"
 #include "frontend/sbc_map.hpp"
 #include "frontend/input_script.hpp"
+#include "frontend/input_replay.hpp"
+#include "frontend/input_tools.hpp"
 #include "frontend/hdd_convert.hpp"
 #include "frontend/library.hpp"
 #include "frontend/title_db.hpp"
@@ -51,6 +53,7 @@
 #include <algorithm>
 #include <chrono>
 #include <atomic>
+#include <condition_variable>
 #include <future>
 #include <cctype>
 #include <cmath>
@@ -73,7 +76,8 @@
 // SDL file dialogs answer through a callback, possibly on another thread.
 enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT,
                   DIALOG_PATCH_ARCHIVE, DIALOG_PATCH_FOLDER, DIALOG_DASHBOARD_FOLDER, DIALOG_DASHBOARD_ARCHIVE,
-                  DIALOG_HDD, DIALOG_HDD_DIR, DIALOG_BOOT_FILE };   // + a frontend::BootFileRole: a BIOS start's file
+                  DIALOG_HDD, DIALOG_HDD_DIR, DIALOG_BOOT_FILE,   // + a frontend::BootFileRole: a BIOS start's file
+                  DIALOG_REPLAY = DIALOG_BOOT_FILE + 16, DIALOG_RECORD };   // input recordings (the Input menu)
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -177,8 +181,56 @@ struct App {
     frontend::InputRecorder recorder;        // written on the emulation thread
     device::usb::XboxPadInput     rec_posted;       // controller 1 as last posted to it
     uint64_t               rec_base_ticks = 0;   // device time of the machines before a relaunch
-    bool                   rec_set_boot_time = false;   // XERMU_BOOT_TIME is ours (a recording's)
-    bool record_wanted() const { return record_env ? record_env_value != "0" : settings.record_input; }
+    bool                   rec_set_boot_time = false;   // XERMU_BOOT_TIME is ours (a recording's or a replay's)
+    // Controller 1 while recording, for the emulation thread (rec_commit):
+    // the latest pad, taken once.
+    std::mutex             rec_mtx;
+    device::usb::XboxPadInput     rec_pad;
+    bool                   rec_dirty = false;
+    // Record input to... (the running bar's Input menu, Settings >
+    // Emulation): the next title start records to this file, whatever the
+    // setting says ("" none).  A replay armed instead wins: no recording
+    // while one replays.
+    std::string            record_armed;
+    bool record_wanted() const {
+        if (!replay_armed.empty() || replaying) return false;
+        return !record_armed.empty() || (record_env ? record_env_value != "0" : settings.record_input);
+    }
+    // Input replay (frontend/input_replay.hpp): Replay input... arms a
+    // recording for the next title start, which replays it into controller 1
+    // from the boot on (device threads off, the recording's boot clock), each
+    // change at its device tick; the host's controller 1 reaches the guest
+    // again once its last change is in.  A relaunch goes on replaying.
+    std::string            replay_armed;      // for the next start ("" none)
+    std::string            replay_path;       // the running title's ("" none)
+    frontend::InputScript  replay_script;
+    frontend::InputReplay  replay;
+    std::atomic<bool>      replaying{false};  // read by the posted presses (CPU thread)
+    std::atomic<bool>      replay_posted{false};   // its presses' work queued (one at a time)
+    void arm_replay(const std::string& path);
+    void arm_record(const std::string& path);
+    bool load_replay();                        // replay_armed into replay_script (false: disarmed, told)
+    void start_replay(bool relaunch);          // the machine built, not running yet
+    void update_replay();                      // each frame: its end gives controller 1 back
+    // The emulation thread: the pad set_guest_pad left for it, in and recorded.
+    void rec_commit(systems::xbox::XboxSystem& s);
+    // Frame advance (systems/microsoft/xbox/frame_advance.hpp): on, the title
+    // pauses at the end of each frame until Next frame.  Installed and
+    // removed as work the emulation thread runs between slices (never while
+    // the guest runs); the pause (frame_paused, on the CPU thread) waits for
+    // fa_go, or the machine stopping.  Off again when the title stops.
+    systems::xbox::FrameAdvance frame_adv;
+    bool                   frame_advance_on = false;
+    std::mutex             fa_mtx;
+    std::condition_variable fa_cv;
+    bool                   fa_want = false;   // under fa_mtx: frame advance is to be on
+    bool                   fa_go = false;     // under fa_mtx: the pause may end
+    std::atomic<bool>      fa_waiting{false}; // paused at the end of a frame
+    std::atomic<uint64_t>  fa_frames{0};      // pauses since it was turned on
+    void set_frame_advance(bool on);
+    void next_frame();
+    static void frame_paused(void* user, uint64_t vblank);
+    void input_tools_to_ui();                  // ui.input_tools, each frame
     bool                   network_env = false;       // XERMU_NET set: it decides
     std::string            hdd_format_cli, hdd_dir_cli;   // --hdd-format, --hdd-dir: they decide
     bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
@@ -525,8 +577,9 @@ struct App {
     void gamepad_removed(SDL_JoystickID id);
 
     // Controller `p`'s state to the guest.  While recording, controller 1's
-    // goes in on the emulation thread between time slices, stamped there
-    // with the device time: the time a replay applies it at.
+    // goes in on the emulation thread between time slices (or during a
+    // frame advance pause), stamped there with the device time: the time a
+    // replay applies it at.
     static void copy_pad(const device::usb::XboxPadInput& in, device::usb::XboxPadInput& d);
     void set_guest_pad(int p, const device::usb::XboxPadInput& in);
 

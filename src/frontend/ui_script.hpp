@@ -66,6 +66,12 @@
 //   click widgets also: settings:Disc conversion=cci|cso|xiso|off, settings:Conversion cache=<GB>,
 //                             settings:Clear conversion cache, convert:Cancel (the Converting window)
 //   click widgets also: library:<label of an "Other:" boot> (library:Open XISO..., then a pick)
+//   click widgets also: bar:Record input to..., bar:Replay input... (then a pick), bar:Don't record at the
+//                             next start, bar:Don't replay at the next start, bar:Frame advance, bar:Next frame
+//                             (the running bar's Input menu, open or not), settings:Record input to...,
+//                             settings:Replay input... (Settings > Emulation)
+//   expect also: input <text>|none (the badge of recording, replay and frame advance has it; none shown),
+//                             frameadv off|running|paused (frame advance; paused: at the end of a frame)
 //   quit                     end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
