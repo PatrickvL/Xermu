@@ -175,7 +175,7 @@ void program_conexant(Machine& m, uint32_t htotal, uint32_t vtotal, uint64_t lin
 
 void test_video_standard() {
     std::printf("video standard\n");
-    char what[96];
+    char what[192];
     {
         Machine m;   // Auto, built-in EEPROM: NTSC-M, unchanged
         check(m.hw->video_standard == systems::xbox::VideoStandard::NtscM && !m.hw->pal60, "default (auto): NTSC-M in effect");
