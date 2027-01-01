@@ -965,6 +965,18 @@ struct Executor {
     // return true if the page has just become a self-check page (it is then
     // writable and its traces are gone).
     bool note_data_write_fault(uint32_t pa);
+    // Where guest code is, as stores see it: per page with code (traces, or
+    // those a code-cache reset dropped), its code bytes [lo, hi) merged and
+    // whether the page is write-protected.  A store's fault, and so the
+    // self-check counts, depend on it; a save state carries it, since a load
+    // drops every translation (set_code_footprint after the load's flush).
+    struct CodePage {
+        uint32_t page = 0;   // page number
+        bool protect = false;
+        std::vector<std::pair<uint32_t, uint32_t>> code;
+    };
+    std::vector<CodePage> code_footprint() const;
+    void set_code_footprint(const std::vector<CodePage>& pages);
     // Whether a self-check trace's code bytes are still what it was built from.
     bool self_check_ok(const Trace* t) const;
     std::vector<uint16_t> data_write_faults_;  // per RAM page

@@ -22,6 +22,9 @@
 #include <ctime>
 #include <mutex>
 
+// (Executor is in the global namespace: its CodePage's state() is found there.)
+template<class Ar> void state(Ar& ar, Executor::CodePage& p) { ar(p.page, p.protect, p.code); }
+
 namespace systems::inline microsoft::xbox {
 
 using save_state::Hasher;
@@ -111,6 +114,7 @@ struct Machine {
     XboxHardware& hw;
     XboxSystem* hle;   // the HLE kernel's machine, or null
     Nv2aPgrs pgrs = {};   // (a load: the PGRS section's, for its post_load)
+    std::vector<Executor::CodePage> code = {};   // (a load: the CPU section's, set after the load's flush)
 };
 
 // The XboxSystem whose HLE kernel runs on `exec` (boot_hle: its interrupt
@@ -183,6 +187,21 @@ template<class Ar> void state_cpu(Ar& ar, Machine& m) {
             x.self_check_pages_ += self_check;
         }
     }
+    // Where the code is (Executor::code_footprint): which stores fault, so
+    // the counts above go on as in the saving run.  A load sets it after its
+    // last flush (save_state_load).
+    std::vector<Executor::CodePage> code;
+    if constexpr (!Ar::loading) code = x.code_footprint();
+    ar.local(code);
+    for (size_t i = 0; i < code.size() && ar.ok(); ++i) {
+        const Executor::CodePage& c = code[i];
+        bool ranges_ok = c.page < pages && (i == 0 || c.page > code[i - 1].page);
+        for (size_t k = 0; k < c.code.size() && ranges_ok; ++k)
+            ranges_ok = c.code[k].first < c.code[k].second && (c.code[k].first >> 12) == c.page &&
+                        c.code[k].second - c.code[k].first <= 0x10000 && (k == 0 || c.code[k].first > c.code[k - 1].second);
+        ar.check(ranges_ok, "a code page is out of order, past the end of RAM or has bad code ranges");
+    }
+    if (ar.stores()) m.code = std::move(code);
 }
 
 // RAM: its size, then the pages that are not all zero, in order.
@@ -398,7 +417,7 @@ template<class F> Section section(uint32_t id, uint32_t version, const char* wha
 
 // Every section, in file order.  A device: one line.
 const Section SECTIONS[] = {
-    section(save_section::CPU,  2, "CPU",        [](auto& ar, Machine& m) { state_cpu(ar, m); }),
+    section(save_section::CPU,  3, "CPU",        [](auto& ar, Machine& m) { state_cpu(ar, m); }),
     section(save_section::RAM,  1, "RAM",        [](auto& ar, Machine& m) { state_ram(ar, m); }),
     section(save_section::PIC,  1, "PIC (8259A pair)", [](auto& ar, Machine& m) { ar(m.hw.pic); }),
     section(save_section::PIT,  1, "PIT (8254)", [](auto& ar, Machine& m) { ar(m.hw.pit); }),
@@ -963,6 +982,7 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
     // soft TLB and the paged window's mappings (built again as the guest
     // runs), and count every watched page as written.
     exec.flush_translations();
+    exec.set_code_footprint(m.code);   // (the CPU section's: which stores fault, as when saved)
     exec.sync_nm();
     return true;
 }

@@ -236,6 +236,41 @@ void Executor::vwin_resolve_in_line(Trace* t, uint32_t eip) {
     ibtc_clear();
 }
 
+std::vector<Executor::CodePage> Executor::code_footprint() const {
+    std::vector<CodePage> out;
+    for (uint32_t n = 0; n < page_traces_.size() && n < page_dropped_code_.size(); ++n) {
+        if (page_traces_[n].empty() && page_dropped_code_[n].empty()) continue;
+        CodePage p;
+        p.page = n;
+        p.protect = is_code_page(n << 12);
+        p.code = page_dropped_code_[n];
+        for (const Trace* t : page_traces_[n]) {
+            uint32_t lo, hi;
+            trace_code_on_page(t, n << 12, lo, hi);
+            p.code.emplace_back(lo, hi);
+        }
+        std::sort(p.code.begin(), p.code.end());
+        size_t k = 0;
+        for (size_t i = 0; i < p.code.size(); ++i) {
+            if (k && p.code[i].first <= p.code[k - 1].second)
+                p.code[k - 1].second = std::max(p.code[k - 1].second, p.code[i].second);
+            else
+                p.code[k++] = p.code[i];
+        }
+        p.code.resize(k);
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+void Executor::set_code_footprint(const std::vector<CodePage>& pages) {
+    for (const CodePage& p : pages) {
+        if (p.page >= page_dropped_code_.size()) continue;
+        page_dropped_code_[p.page] = p.code;
+        if (p.protect) protect_code_page(p.page << 12);
+    }
+}
+
 bool Executor::note_data_write_fault(uint32_t pa) {
     const uint32_t n = pa >> 12;
     if (n >= data_write_faults_.size() || ++data_write_faults_[n] < SELF_CHECK_THRESHOLD)
