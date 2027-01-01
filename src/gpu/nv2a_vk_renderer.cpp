@@ -4338,23 +4338,27 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // swizzled surface: an upper bound of what surface.comp.glsl writes (and its
     // load reads).  And the RAM its draws read (textures, palettes, vertex
     // arrays: Nv2aTexCache::watch_sources, collected in hz_reads).  The
-    // colour surface only when the batch's store may write it
+    // colour surface as written only when the batch's store may write it
     // (batch_may_write_color, as watch_draw_reads watches it): a depth-only
     // pass with its colour offset at 0 otherwise guards low RAM, which the
-    // CPU then waits on for the whole render.
-    auto hz_mark_batch = [&](const uint32_t* host_state, uint32_t draws) {
+    // CPU then waits on for the whole render.  Or when the batch continued
+    // a postponed store (PendingStore): its store then writes that batch's
+    // pixels, up to extent (x1, y1), whose marks a completion in between
+    // may have cleared.  As read when its load reads the colour from RAM.
+    auto hz_mark_batch = [&](const uint32_t* host_state, uint32_t draws, bool color_read, uint32_t x1, uint32_t y1) {
         for (size_t i = 0; i + 1 < hz_reads.size(); i += 2) hz_mark(hz_reads[i], hz_reads[i + 1], false);
         hz_reads.clear();
         const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
         // (Not 4 bytes per pixel for all: a 16-bit surface's bound ran into
         // the page after it, which every access then waited for.)
-        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t bpp, uint32_t x1, uint32_t y1) {
+        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t bpp, uint32_t x1, uint32_t y1,
+                           bool write = true) {
             uint64_t bytes;
             if (((format >> 8) & 0xFu) == 2u)
                 bytes = uint64_t(bpp) << std::min(((format >> 16) & 0xFFu) + ((format >> 24) & 0xFFu), 40u);
             else
                 bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * bpp;
-            hz_mark(base, bytes);
+            hz_mark(base, bytes, write);
         };
         const uint32_t clears = std::min(hc->clear[0], PfifoControlBlock::CLEAR_SLOTS);
         for (uint32_t n = 0; n < clears; ++n) {
@@ -4364,10 +4368,14 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         if (hc->dispatch[0] && hc->dispatch[1]) {
             const uint32_t* bs = hc->batch_surface;
-            if (batch_may_write_color(hc, host_state, draws, bs[2] & 0xFu))
-                surface(bs[0], bs[1], bs[2], nv2a_color_bpp(bs[2]), bs[3] + bs[5], bs[4] + bs[6]);
+            const bool chained = x1 != 0;
+            x1 = std::max(x1, bs[3] + bs[5]);
+            y1 = std::max(y1, bs[4] + bs[6]);
+            const auto use = Nv2aHazardPages::color_use(batch_may_write_color(hc, host_state, draws, bs[2] & 0xFu), chained, color_read);
+            if (use != Nv2aHazardPages::COLOR_NONE)
+                surface(bs[0], bs[1], bs[2], nv2a_color_bpp(bs[2]), x1, y1, use == Nv2aHazardPages::COLOR_WRITE);
             if (hc->batch_zeta[3])
-                surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], nv2a_zeta_bpp(hc->batch_zeta[2]), bs[3] + bs[5], bs[4] + bs[6]);
+                surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], nv2a_zeta_bpp(hc->batch_zeta[2]), x1, y1);
         }
     };
     // Whether a draw of the batch just parsed counts ZPASS pixels (the draw
@@ -4779,6 +4787,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             return false;
         };
         color_untouched = batch_color_untouched(c, host_state, draws);
+        bool color_read = false;              // (the load reads the colour from RAM)
+        uint32_t chain_x1 = 0, chain_y1 = 0;  // (a continued store's extent)
         do {
             DrawRange r;
             r.first = d;
@@ -4803,6 +4813,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
             load_resident = load && surface_resident(c);
+            color_read = color_read || (load && !load_resident && !(load_skip & 1u));
             if (load && !load_resident) texcache.surface_reloaded(surf_cur);
             // A postponed store (PendingStore): this batch continues it on
             // its resident entry when it clears nothing and reads none of
@@ -4819,7 +4830,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                                pend.zeta == c->batch_zeta[3] && clip && !reads_entry(pend.entry);
             if (!chain) clip = c->batch_surface + 3;
             const bool flush = load && pend.active && !chain;
-            if (chain) pend_store.active = false;
+            if (chain) {
+                pend_store.active = false;
+                chain_x1 = std::max(chain_x1, clip[0] + clip[2]);
+                chain_y1 = std::max(chain_y1, clip[1] + clip[3]);
+            }
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
@@ -4851,7 +4866,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             drain();   // (a lost device ends the loop early)
         } else if (any_busy() || pend_store.active) {
             // Queued: what later parses and texture hashes must wait for.
-            hz_mark_batch(host_state, draws);
+            hz_mark_batch(host_state, draws, color_read, chain_x1, chain_y1);
             if (batch_counts_zpass(draws)) zpass_pending = true;
             cpu_parser.hazard.active = true;
         }

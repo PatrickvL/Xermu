@@ -76,6 +76,15 @@ struct Nv2aHazardPages {
         return guarded;
     }
 
+    // How a queued batch touches its colour surface: written when its store
+    // may write it (a colour write or clear of its own, or a postponed store
+    // it continues, whose pixels it then stores), else read when its load
+    // reads the colour from RAM (a CPU write there waits), else not at all.
+    enum ColorUse { COLOR_NONE, COLOR_READ, COLOR_WRITE };
+    static ColorUse color_use(bool store_writes, bool continues_store, bool loads) {
+        return store_writes || continues_store ? COLOR_WRITE : loads ? COLOR_READ : COLOR_NONE;
+    }
+
 private:
     void clear_bytes(std::vector<uint8_t>& v) const {
         std::fill(v.begin() + lo / 8, v.begin() + (hi + 7) / 8, uint8_t(0));

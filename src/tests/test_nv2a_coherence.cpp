@@ -748,7 +748,44 @@ void test_gpu_fresh_guards() {
     check(!hz.marked && !hz.overlaps(A, D + 0x1000u, ram) && end(10) && serial_of(C) == 8, "cleared: nothing marked or guarded");
 }
 
+// A queued batch's colour marks (Nv2aHazardPages::color_use, the
+// renderer's hz_mark_batch).  A depth-only batch on a resident colour marks
+// nothing.  One that continues a postponed store marks the colour written
+// even though it writes none itself: a completion in between may have
+// cleared the earlier batch's marks, and its store carries those pixels.
+// One that loads the colour from RAM marks it read: a CPU pusher write
+// there waits for the load, reads and the deferred end's guards do not.
+void test_color_use() {
+    std::printf("Nv2aHazardPages: a queued batch's colour marks\n");
+    using H = Nv2aHazardPages;
+    const uint32_t ram = 64u << 20, color = 0x0u, bytes = 0x2000u;
+    H hz;
+    hz.reset(ram);
+    auto mark = [&](H::ColorUse u) { if (u != H::COLOR_NONE) hz.mark(color, bytes, ram, u == H::COLOR_WRITE); };
+    auto read_marked = [&] { return (hz.read_pages[0] & 3u) == 3u; };
+    auto guarded = [&] {
+        bool any = false;
+        hz.guard_fresh(nullptr, 0, 0, [&](const uint8_t* bits, uint32_t, uint32_t) { any = (bits[0] & 3u) != 0; return true; });
+        return any;
+    };
+    check(H::color_use(true, false, false) == H::COLOR_WRITE && H::color_use(true, false, true) == H::COLOR_WRITE,
+          "a batch whose store may write the colour marks it written");
+    mark(H::color_use(false, false, false));
+    check(!hz.marked, "a depth-only batch on a resident colour marks nothing");
+    mark(H::color_use(true, false, false));   // (the batch whose store is postponed)
+    hz.clear();                               // (a completion with the store taken off pend_store)
+    check(!hz.overlaps(color, color + bytes, ram), "a completion in between clears the earlier batch's marks");
+    mark(H::color_use(false, true, false));   // (the depth-only batch continuing that store)
+    check(hz.overlaps(color, color + bytes, ram) && read_marked() && guarded(),
+          "a depth-only batch continuing a postponed store marks the colour written, and guards it");
+    hz.clear();
+    mark(H::color_use(false, false, true));
+    check(!hz.overlaps(color, color + bytes, ram) && read_marked() && !guarded(),
+          "a depth-only batch loading the colour from RAM marks it read only: no write mark, no guard");
+}
+
 int main() {
+    test_color_use();
     test_raster_cost();
     test_watch_sources();
     test_executor_flush();
