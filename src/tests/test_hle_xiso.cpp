@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/xbox_system.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
+#include "systems/microsoft/xbox/hle/relaunch.hpp"
 #include "systems/microsoft/xbox/hle/xiso.hpp"
 
 #include <chrono>
@@ -228,6 +229,32 @@ int main() {
             r = hfs.create("\\??\\Y:\\xboxdash.xbe", 0, 0x80000000u, 1, 0, h);
             check(r.status == 0 && h, "Y: too");
             if (h) hfs.close(h);
+            // The disc's title relaunches into a copy of itself on the hard
+            // disk (a title update, blocked by default): the plan boots the
+            // disc's default.xbe, whose title ID is the disc's, not the
+            // dashboard's.
+            fs::create_directories(dir / "hdd" / "Partition1" / "games");
+            const std::vector<uint8_t> copy = tiny_xbe();
+            std::ofstream((dir / "hdd" / "Partition1" / "games" / "same.xbe"), std::ios::binary)
+                .write(reinterpret_cast<const char*>(copy.data()), std::streamsize(copy.size()));
+            std::vector<uint8_t> dash = tiny_xbe();   // (the dashboard: a title ID of its own)
+            dash[0x408] = 0x02;
+            std::ofstream((dir / "dash" / "xboxdash.xbe"), std::ios::binary)
+                .write(reinterpret_cast<const char*>(dash.data()), std::streamsize(dash.size()));
+            xbe::RelaunchRequest rq;
+            rq.pending = true;
+            rq.routine = 2;
+            const uint32_t tid = 0x58540001u;
+            std::memcpy(rq.page.data() + xbe::LDP_OFF_TITLE_ID, &tid, 4);
+            rq.set_launch_path("\\Device\\Harddisk0\\Partition1\\games\\same.xbe");
+            const systems::xbox::RelaunchPlan plan = systems::xbox::plan_relaunch(rq, hfs, cfg);
+            const std::string lp(reinterpret_cast<const char*>(plan.cfg.launch_data_page.data() + xbe::LDP_OFF_LAUNCH_PATH));
+            check(plan.ok && plan.blocked && plan.cfg.xbe_path.empty() && plan.cfg.xiso_path == path &&
+                      lp == "\\Device\\CdRom0;default.xbe",
+                  "a blocked relaunch from the disc: its default.xbe from the image, not the dashboard");
+            systems::xbox::XboxSystem sys3;
+            check(systems::xbox::boot_hle(sys3, plan.cfg) && sys3.entry_eip == BASE + 0x900 && sys3.hle_heap.fs.dvd_image() != nullptr,
+                  "the plan boots the disc's default.xbe, the disc in the drive");
         }
         // A disc it cannot read: the dashboard runs, the drive empty.
         const std::string bad = (dir / "bad.iso").string();

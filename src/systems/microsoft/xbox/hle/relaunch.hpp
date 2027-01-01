@@ -8,8 +8,10 @@
 // ---------------------------------------------------------------------------
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/hle/title_updates.hpp"
+#include "systems/microsoft/xbox/hle/xiso.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
 
+#include <cstring>
 #include <filesystem>
 #include <set>
 #include <string>
@@ -27,6 +29,24 @@ struct RelaunchPlan {
 inline std::string session_media_dir(const BootConfig& session) {
     if (!session.media_dir.empty()) return session.media_dir;
     return std::filesystem::path(session.xbe_path).parent_path().string();
+}
+
+// The title ID of the disc `path`'s default.xbe (an image, or one in an
+// archive, as boot_hle opens it).
+inline bool disc_default_xbe_title_id(const std::string& path, uint32_t& title_id) {
+    std::string disc = path;
+    if (const std::string dir = archive_xbe_folder(disc); !dir.empty()) disc = dir;
+    xbe::XisoImage img;
+    std::string err;
+    xbe::XisoImage::Entry e;
+    uint8_t hdr[0x120];
+    if (!img.open(disc, err) || !img.lookup("default.xbe", e) || e.dir ||
+        img.read(e, 0, hdr, sizeof hdr) != sizeof hdr || std::memcmp(hdr, "XBEH", 4) != 0)
+        return false;
+    uint32_t base = 0, cert = 0;
+    std::memcpy(&base, hdr + 0x104, 4);
+    std::memcpy(&cert, hdr + 0x118, 4);
+    return cert > base && img.read(e, uint64_t(cert - base) + 8, &title_id, 4) == 4;
 }
 
 // `session`: how the user started the title (the disc image).  `fs`: the
@@ -51,8 +71,13 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     t.host_path = r.host;
     t.on_hard_disk = fs.device_partition(r.device) >= 1;
     if (found) t.title_id_known = xbe::xbe_file_title_id(r.host, t.title_id);
+    // The disc: the session's XBE, or with a host dashboard given a disc
+    // (the frontend's Open XISO) the disc's default.xbe, which a blocked
+    // relaunch boots instead of the dashboard.
+    const bool dashboard_disc = !session.xiso_path.empty() && is_host_dashboard(session.xbe_path);
     uint32_t disc_title_id = 0;
-    const bool disc_known = xbe::xbe_file_title_id(session.xbe_path, disc_title_id);
+    const bool disc_known = dashboard_disc ? disc_default_xbe_title_id(session.xiso_path, disc_title_id)
+                                           : xbe::xbe_file_title_id(session.xbe_path, disc_title_id);
     const xbe::RelaunchDecision d =
         xbe::decide_relaunch(session.title_updates, t, disc_known ? disc_title_id : ~t.title_id);
 
@@ -61,8 +86,10 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     plan.cfg.media_dir = session.xiso_path.empty() ? session_media_dir(session) : std::string();
     if (d.blocked) {
         // The disc image instead, its own path in the page.
-        const std::string name = session.xbe_path.empty() ? std::string("default.xbe")   // a direct XISO boot
-                                                          : std::filesystem::path(session.xbe_path).filename().string();
+        const std::string name = session.xbe_path.empty() || dashboard_disc
+                                     ? std::string("default.xbe")   // a direct XISO boot
+                                     : std::filesystem::path(session.xbe_path).filename().string();
+        if (dashboard_disc) plan.cfg.xbe_path.clear();   // the disc's default.xbe, not the dashboard
         xbe::RelaunchRequest page = rq;
         page.set_launch_path("\\Device\\CdRom0;" + name);
         plan.cfg.launch_data_page.assign(page.page.begin(), page.page.end());
