@@ -79,6 +79,13 @@ uint64_t cache_capacity();
 uint64_t member_opens();
 // The read handles opened for decoded members so far (tests).
 uint64_t read_handle_opens();
+// How many members an unpack opens for reading at once (held open, so
+// another process cannot remove their cache files): the open file limit in
+// effect, raised first, less a margin.  Those past it stay held and open
+// on their first read.
+size_t unpack_open_budget();
+// Tests: force the budget to `n` (0 too); SIZE_MAX: back to the limit's.
+void set_unpack_open_budget(size_t n);
 
 // The host file's identity part: absolute path, size, modification time.
 std::string host_identity(const std::string& host_path);

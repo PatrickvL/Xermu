@@ -1343,6 +1343,40 @@ int main() {
             const uint64_t opened = vfs::detail::read_handle_opens() - before;
             const std::string msg = "  700 members read in rotation, twice: no open (" + std::to_string(opened) + ")";
             check(rot && opened == 0, msg.c_str());
+            // Past the open budget (forced small): the rest held, opened on
+            // their first read, all read right.
+            const fs::path bf = dir / "Budget Files.7z";
+            Members bm;
+            for (int i = 0; i < 300; ++i) bm.add("Budget Files/g" + std::to_string(i) + ".bin", data(50 + i, uint8_t(i + 3)));
+            bm.add("Budget Files/default.xbe", titled_xbe(0x4142000B, "Budget Files"));
+            check(write_archive(bf, Kind::SevenZip, bm.v), "a 7z game folder of 301 files");
+            vfs::detail::set_unpack_open_budget(100);
+            vfs::UnpackStatus ub;
+            const uint64_t b0 = vfs::detail::read_handle_opens();
+            const bool bok = vfs::unpack(str(bf) + "!/Budget Files", ub, ce);
+            const uint64_t b1 = vfs::detail::read_handle_opens();
+            vfs::detail::set_unpack_open_budget(SIZE_MAX);
+            bool ball = bok && ub.keep.size() == 301;
+            for (int i = 0; i < 300 && ball; ++i) {
+                std::vector<uint8_t> g(size_t(50 + i));
+                ball = ub.keep[size_t(i)]->read_exact(0, g.data(), g.size()) && g == data(50 + i, uint8_t(i + 3));
+            }
+            check(ball && b1 - b0 == 100 && vfs::detail::read_handle_opens() - b1 == 200,
+                  "unpack with an open budget of 100: 100 opened at once, the other 200 on their first read, all right");
+            // An empty lone stream (its size known only once decoded).
+            const fs::path ez = dir / "empty.iso.xz";
+            vfs::UnpackStatus ue;
+            check(write_archive(ez, Kind::RawXz, Members().add("empty.iso", {}).v) &&
+                      vfs::unpack(str(ez) + "!/empty.iso", ue, ce) && ue.keep.size() == 1 && ue.keep[0]->size() == 0,
+                  "unpack: an empty lone stream");
+            {   // The archive's end is no member (it listed as an empty-named one).
+                std::string le;
+                const auto la = vfs::detail::Archive::get(vfs::HostFile::open(str(bf)), "listing-bf", "Budget Files.7z",
+                                                          vfs::Access::Scan, le);
+                check(la && la->members().size() == 302 && std::none_of(la->members().begin(), la->members().end(),
+                                                                         [](const vfs::detail::Member& m) { return m.name.empty(); }),
+                      "a listing: the 301 files and their folder, nothing after");
+            }
         }
         {
             // A later copy of a path is not checked (only the first is used).

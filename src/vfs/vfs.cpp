@@ -426,6 +426,8 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
         if (!f) return false;
         open.push_back(std::move(f));
     }
+    const size_t budget = detail::unpack_open_budget();
+    size_t opened = 0;
     for (size_t i = 0; i <= last; ++i) {
         if (status.cancel.load()) { err = "cancelled"; return false; }
         std::string e;
@@ -436,8 +438,12 @@ bool unpack(const std::string& title, UnpackStatus& status, std::string& err) {
         // Its read handle opened now, and kept while held: an open file
         // cannot be removed (on Windows) by another Xermu on the same cache
         // folder, and an open that fails fails the unpack, not the game.
+        // Within the open file limit (less a margin): past it a member
+        // stays held and opens on its first read.  (An empty one has none.)
         uint8_t b;
-        if (members[i]->size != 0 && !open[i]->read_exact(0, &b, 1)) {
+        if (opened >= budget || open[i]->size() == 0) continue;
+        ++opened;
+        if (!open[i]->read_exact(0, &b, 1)) {
             err = read_cancelled() ? std::string("cancelled") : "cannot unpack " + path + ": cannot read " + members[i]->name;
             return false;
         }

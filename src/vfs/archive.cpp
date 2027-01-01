@@ -229,13 +229,13 @@ void raise_open_file_limit() {
     static std::once_flag once;
     std::call_once(once, [] {
 #ifdef _WIN32
-        // (An msvcrt-based C runtime, MinGW's or zig's, takes at most 2048.)
-        int got = -1;
+        // Only up, never lower.  (An msvcrt-based C runtime, MinGW's or
+        // zig's, takes at most 2048.)
+        const int had = _getmaxstdio();
+        int got = had;
         for (const int n : {8192, 4096, 2048})
-            if ((got = _setmaxstdio(n)) != -1) break;
-        if (got != 8192)
-            warn(got == -1 ? "[vfs] cannot raise the open file limit (it stays " + std::to_string(_getmaxstdio()) + ")"
-                           : "[vfs] the open file limit is " + std::to_string(got) + " (8192 refused)");
+            if (n > had && _setmaxstdio(n) != -1) { got = n; break; }
+        if (got < 8192) warn("[vfs] the open file limit is " + std::to_string(got) + " (8192 refused)");
 #else
         struct rlimit rl;
         if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur >= rl.rlim_max) return;
@@ -256,6 +256,9 @@ void raise_open_file_limit() {
 
 // Read handles opened for decoded members (tests).
 std::atomic<uint64_t> g_read_opens{0};
+
+// unpack_open_budget's test override (0: none).
+std::atomic<size_t> g_budget_override{0};
 
 // vfs::set_wait_abort's test.
 std::mutex g_abort_m;
@@ -552,7 +555,7 @@ private:
             int idx = 0;
             int hr;
             bool restart = false;
-            while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
+            while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN && hr != ARCHIVE_EOF) {
                 if (stopping()) return;
                 note_progress(a_.ident_, uint64_t(archive_filter_bytes(r.a, -1)), a_.file_->size());
                 std::shared_ptr<Slot> s;
@@ -882,7 +885,8 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
     int hr;
     std::set<std::string> names;
     bool raw_fmt = false;
-    while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
+    // (ARCHIVE_EOF is above ARCHIVE_WARN: the end is no header.)
+    while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN && hr != ARCHIVE_EOF) {
         if (a->members_.empty()) {
             // The format is known once the first header is read.
             raw_fmt = a->raw_ && archive_format(r.a) == ARCHIVE_FORMAT_RAW;
@@ -902,9 +906,18 @@ std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, co
         m.index = (int)a->members_.size();
         m.repeat = !names.insert(m.name).second;
         a->members_.push_back(std::move(m));
-        // A lone stream is one member (libarchive's raw format lists an
-        // empty second one, after decoding the whole stream to reach it).
+        // A lone stream is one member (reaching the end would decode the
+        // whole stream).
         if (raw_fmt) { hr = ARCHIVE_EOF; break; }
+    }
+    // An empty lone stream has no header at all (libarchive's "empty"
+    // format): its member is empty.
+    if (hr == ARCHIVE_EOF && a->members_.empty() && a->raw_ && archive_format(r.a) == ARCHIVE_FORMAT_EMPTY &&
+        archive_filter_count(r.a) > 1) {
+        Member m;
+        m.name = raw_member;
+        m.index = 0;
+        a->members_.push_back(std::move(m));
     }
     // A listing a cancel cut short is not the archive's.  (Other errors
     // keep what was listed: libarchive ends some readable formats, a PC
@@ -1000,6 +1013,22 @@ std::atomic<uint64_t> g_member_opens{0};
 
 uint64_t member_opens() { return g_member_opens.load(); }
 uint64_t read_handle_opens() { return g_read_opens.load(); }
+
+size_t unpack_open_budget() {
+    if (const size_t o = g_budget_override.load()) return o == SIZE_MAX ? 0 : o;
+    raise_open_file_limit();
+#ifdef _WIN32
+    const size_t limit = size_t(_getmaxstdio());
+#else
+    struct rlimit rl;
+    const size_t limit = getrlimit(RLIMIT_NOFILE, &rl) != 0 ? 1024
+                         : rl.rlim_cur == RLIM_INFINITY ? 8192 : size_t(rl.rlim_cur);
+#endif
+    constexpr size_t MARGIN = 256;   // for everything else the process opens
+    return limit > MARGIN ? limit - MARGIN : 0;
+}
+
+void set_unpack_open_budget(size_t n) { g_budget_override = n == 0 ? SIZE_MAX : n == SIZE_MAX ? 0 : n; }
 
 bool Archive::wait_decoded(const Member& m, std::string& err) {
     if (access_ != Access::Random || m.dir || m.size == 0) return true;
