@@ -526,6 +526,13 @@ void refusal_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
         Machine m(MemoryMode::fastmem, prog, opts);
         CHECK(m.load(s_m, err), "the intact state loads " + err);
     }
+    {
+        // A state from a host with another granule says why, from the values.
+        const xb::SaveStateKey win = {{"hle_host_granule", "65536"}}, lin = {{"hle_host_granule", "4096"}};
+        const std::string d = xb::save_state_key_difference(win, lin);
+        check(d.find("a 64 KB memory allocation granule, this host uses 4 KB") != std::string::npos,
+              "another host granule is refused, explained (" + d + ")");
+    }
     std::vector<uint8_t> f = s_m;
     f[f.size() / 2] ^= 0x40;
     refused("a flipped byte in the body", f, "checksum");
@@ -562,7 +569,8 @@ void refusal_tests(const std::vector<uint8_t>& prog, const xb::XboxOptions& opts
     refused("every section twice (valid checksum)", with_body(s_m, b2), "appears twice");
     b2 = body;
     b2[4] = 99;   // the CPU section's version
-    refused("a section version this build does not read (valid checksum)", with_body(s_m, b2), "version 99");
+    refused("a section version this build does not read, with the writer named (valid checksum)", with_body(s_m, b2),
+            "state written by test; section CPU  (CPU) v99, this build needs v");
     b2 = body;
     b2.resize(body.size() - 1);
     refused("a body one byte short (valid checksum)", with_body(s_m, b2), "past the end of the body");
@@ -1000,6 +1008,19 @@ void hdd(const std::vector<uint8_t>& image) {
               "a listing of the partition root (" + std::to_string(names) + " names) does not show them");
     }
     {
+        // A backup, copy or sync touches the files' host times only: the
+        // digest holds none, so the state still loads.
+        std::error_code ec;
+        const auto past = fs::file_time_type::clock::now() - std::chrono::hours(24 * 400);
+        int touched = 0;
+        for (auto it = fs::recursive_directory_iterator(dir / "hdd", ec); !ec && it != fs::recursive_directory_iterator();
+             it.increment(ec)) {
+            fs::last_write_time(it->path(), past, ec);
+            touched += !ec;
+        }
+        check(touched > 0, "the hard disk's files get other host times (" + std::to_string(touched) + ")");
+    }
+    {
         Hle b(dir, image);
         CHECK(b.ok && b.load(s, err), "loads it " + err);
         xbe::HleFs& f = b.sys->hle_heap.fs;
@@ -1012,19 +1033,6 @@ void hdd(const std::vector<uint8_t>& image) {
         check(raw, "the written sector reads back after the load");
         check(open, "the open file is open again at its position, and writable");
         b.steps(20);
-    }
-    {
-        // A backup, copy or sync touches the files' host times only: the
-        // digest holds none, so the state still loads.
-        std::error_code ec;
-        const auto past = fs::file_time_type::clock::now() - std::chrono::hours(24 * 400);
-        int touched = 0;
-        for (auto it = fs::recursive_directory_iterator(dir / "hdd", ec); !ec && it != fs::recursive_directory_iterator();
-             it.increment(ec)) {
-            fs::last_write_time(it->path(), past, ec);
-            touched += !ec;
-        }
-        check(touched > 0, "the hard disk's files get other host times (" + std::to_string(touched) + ")");
     }
     {
         // The folder changed since the save (B wrote the file): refused.

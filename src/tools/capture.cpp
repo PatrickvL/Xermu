@@ -641,8 +641,9 @@ bool write_rgb_png(const std::string& path, uint32_t w, uint32_t h, const std::v
 
 } // namespace
 
-// Shared by xermu_capture and `xermu --headless`.
-int capture_main(int argc, char** argv) {
+// Shared by xermu_capture and `xermu --headless`.  `version`: Xermu's
+// (XERMU_VERSION), recorded in the states it saves.
+int capture_main(int argc, char** argv, const char* version) {
     // SIGTERM, SIGINT, SIGHUP, console close: the run ends through its normal end
     // (end=stop), which closes the hard disk; the guard releases a waiting
     // console handler once everything here is gone.
@@ -1152,6 +1153,7 @@ int capture_main(int argc, char** argv) {
             if (sa.done || guest_ticks() * 1000 / TPS < sa.ms) continue;
             systems::xbox::SaveStateOptions so;
             so.timestamp = 0;   // no wall time: the same run gives the same file
+            so.version = version;
             so.drain.push_back({&systems::xbox::PusherSync::drain_for_save, &systems::xbox::PusherSync::save_busy,
                                 &pusher_sync});
             std::vector<uint8_t> out;

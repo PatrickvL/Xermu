@@ -846,8 +846,15 @@ std::string save_state_key_difference(const SaveStateKey& state, const SaveState
         if (skipped(name)) continue;
         auto it = std::find_if(state.begin(), state.end(), [&](const auto& kv) { return kv.first == name; });
         if (it == state.end()) return "key field " + name + " is missing from the state";
-        if (it->second != value)
-            return "key field " + name + " differs (state: \"" + it->second + "\", this machine: \"" + value + "\")";
+        if (it->second != value) {
+            std::string d = "key field " + name + " differs (state: \"" + it->second + "\", this machine: \"" + value + "\")";
+            if (name == "hle_host_granule" && !it->second.empty() && !value.empty()) {   // (HLE lays guest pages out by it)
+                auto kb = [](const std::string& bytes) { return u64s(std::strtoull(bytes.c_str(), nullptr, 10) / 1024); };
+                d += ": the state was made on a host with a " + kb(it->second) + " KB memory allocation granule, this host uses " +
+                     kb(value) + " KB; HLE states do not move between such hosts yet";
+            }
+            return d;
+        }
     }
     for (const auto& kv : state)
         if (!skipped(kv.first) &&
@@ -903,22 +910,24 @@ bool save_state_load(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
 
     // Each section of the file to its entry: every entry once, each at the
     // version this build reads.
+    // (Refusals by layout name the build that wrote the state.)
+    const std::string writer = "state written by " + (h.version.empty() ? std::string("an unnamed build") : h.version);
     constexpr size_t N = std::size(SECTIONS);
     const SectionView* found[N] = {};
     for (const SectionView& s : sections) {
         size_t i = 0;
         while (i < N && SECTIONS[i].id != s.id) ++i;
-        if (i == N) { err = "load refused: unknown section " + fourcc_name(s.id); return false; }
+        if (i == N) { err = "load refused: " + writer + "; unknown section " + fourcc_name(s.id); return false; }
         if (s.version != SECTIONS[i].version) {
-            err = "load refused: section " + fourcc_name(s.id) + " (" + SECTIONS[i].what + ") is version " +
-                  u64s(s.version) + ", this build reads " + u64s(SECTIONS[i].version);
+            err = "load refused: " + writer + "; section " + fourcc_name(s.id) + " (" + SECTIONS[i].what + ") v" +
+                  u64s(s.version) + ", this build needs v" + u64s(SECTIONS[i].version);
             return false;
         }
         if (found[i]) { err = "load refused: section " + fourcc_name(s.id) + " appears twice"; return false; }
         found[i] = &s;
     }
     for (size_t i = 0; i < N; ++i)
-        if (!found[i]) { err = std::string("load refused: the state has no ") + SECTIONS[i].what + " section"; return false; }
+        if (!found[i]) { err = "load refused: " + writer + "; it has no " + SECTIONS[i].what + " section"; return false; }
 
     // Two passes over the same field lists: the first (dry) reads and checks
     // every section and changes nothing; the second applies.  A file the

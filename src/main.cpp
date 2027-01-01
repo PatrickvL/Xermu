@@ -163,7 +163,7 @@ static std::string find_data_root(const char* argv0, const std::vector<std::stri
 // Main loop
 // ---------------------------------------------------------------------------
 
-int capture_main(int argc, char** argv);      // src/tools/capture.cpp
+int capture_main(int argc, char** argv, const char* version);   // src/tools/capture.cpp
 int input_test_main(int argc, char** argv);   // src/frontend/input_test.cpp
 
 int main(int argc, char** argv) {
@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
             return input_test_main(argc, argv);
         if (!strcmp(a, "--headless") || !strcmp(a, "--capture-at") || !strcmp(a, "--capture-every") ||
             !strcmp(a, "--out") || !strcmp(a, "--ramfb"))
-            return capture_main(argc, argv);
+            return capture_main(argc, argv, XERMU_VERSION);
     }
 
     // Command line:

@@ -1057,6 +1057,8 @@ endif()
 # off-screen and writes the scanout to PNG at given scheduler steps.
 # ---------------------------------------------------------------------------
 add_executable(xermu_capture src/tools/capture_main.cpp)
+add_dependencies(xermu_capture xermu_version)
+target_include_directories(xermu_capture PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(xermu_capture PRIVATE xermu_nv2a_vk)
 xermu_warnings(xermu_capture)
 if(UNIX)

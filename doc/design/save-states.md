@@ -222,8 +222,11 @@ Code:
 
 A load also refuses:
 - a bad checksum, magic or format version, or a file cut short;
-- any key field that differs, is missing or is unknown (named, with both values);
-- an unknown, duplicate or missing section, or a section at another version;
+- any key field that differs, is missing or is unknown (named, with both values; `hle_host_granule` also says the state comes from a
+  host with an X KB allocation granule and this host uses Y KB, from the values);
+- an unknown, duplicate or missing section, or a section at another version. These name the build that wrote the state (the header's
+  version: git describe, from the frontend and xermu_capture), e.g. "state written by v0.1.0-preview.2-14-gabc; section NV2A (…) v1,
+  this build needs v2";
 - a section that is short, too long or has bad values. The whole file is checked before the machine changes.
 
 **Device threads** are stopped before a save's or load's checks (they read device state), and stay off after one that goes through (see Determinism). A refused save or load starts them again as they were, so the machine runs on as before. A save runs every check that does not need the drain before it.
