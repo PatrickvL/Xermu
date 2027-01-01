@@ -885,6 +885,9 @@ add_executable(test_cert_keys src/tests/test_cert_keys.cpp)
 target_include_directories(test_cert_keys PRIVATE src src/cpu)
 target_link_libraries(test_cert_keys PRIVATE xermu_cpu)
 xermu_warnings(test_cert_keys)
+if(NOT MSVC)
+    target_link_libraries(test_cert_keys PRIVATE Threads::Threads)
+endif()
 
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl end-to-end integration

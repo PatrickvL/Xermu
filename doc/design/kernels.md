@@ -58,6 +58,12 @@ fast mode and needs no files from a console.
   under the user's own certificate key (`XERMU_CERT_KEY`, or the second half
   of a 32-byte EEPROM key file); without one under a zero key, which
   matches no console. oxkrnl gets the key from the loader the same way.
+  Titles read them through their imports (ordinals 353, 325, 354);
+  system link depends on XboxLANKey (an HLE kernel that leaves it empty
+  reaches only copies of itself, xbased issue 642). Two instances of the same
+  title on one system link need the same certificate key (or both none)
+  and a network that carries LAN broadcasts between them: the NAT does
+  not, the bridged backend (roadmap 2.3) is to. Not yet tried.
 - XBE integrity checks for the online warning, EEPROM import, the console
   language and video settings.
 - `XERMU_HLE_TRACE=1` traces every kernel call (by default the first 16 per
