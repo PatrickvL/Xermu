@@ -337,6 +337,19 @@ bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& tota
     return true;
 }
 
+struct Slot;
+
+namespace {
+// The read handles open (Slot::rd), least recently used first: at most
+// MAX_READ_HANDLES, as a game of thousands of files, all held for an unpack,
+// would otherwise run out of them (the C runtime's 512 streams on Windows).
+// Lock order: a slot's io, then g_rd_m; under g_rd_m another slot's io is
+// only tried.
+constexpr size_t MAX_READ_HANDLES = 128;
+std::mutex g_rd_m;
+std::list<Slot*> g_rd_open;
+} // namespace
+
 // One member's decoded bytes in the cache.
 struct Slot {
     std::string key;
@@ -355,9 +368,38 @@ struct Slot {
     std::mutex io;
     std::FILE* rd = nullptr;
     fs::path rd_path;
+    std::list<Slot*>::iterator rd_at;   // in g_rd_open while rd is open
+
+    // rd, open (io held): opened if closed, made the most recently used.
+    std::FILE* reader() {
+        std::lock_guard<std::mutex> lock(g_rd_m);
+        if (rd) {
+            g_rd_open.splice(g_rd_open.end(), g_rd_open, rd_at);
+            return rd;
+        }
+        for (auto it = g_rd_open.begin(); g_rd_open.size() >= MAX_READ_HANDLES && it != g_rd_open.end();) {
+            Slot* v = *it;
+            if (!v->io.try_lock()) { ++it; continue; }   // (reading: the next one)
+            std::fclose(v->rd);
+            v->rd = nullptr;
+            it = g_rd_open.erase(it);
+            v->io.unlock();
+        }
+        rd = detail::fopen_utf8(u8str(rd_path), "rb");
+        if (rd) rd_at = g_rd_open.insert(g_rd_open.end(), this);
+        return rd;
+    }
+    // Close rd (io held, or the last owner).
+    void close_reader() {
+        std::lock_guard<std::mutex> lock(g_rd_m);
+        if (!rd) return;
+        g_rd_open.erase(rd_at);
+        std::fclose(rd);
+        rd = nullptr;
+    }
 
     ~Slot() {
-        if (rd) std::fclose(rd);
+        close_reader();
         std::error_code ec;
         if (!complete) fs::remove(part, ec);   // a kept head
         std::lock_guard<std::mutex> lock(g_cache_m);
@@ -607,7 +649,7 @@ private:
         // handle is reopened on the new name (Windows can't rename an open file).
         {
             std::lock_guard<std::mutex> io(s.io);
-            if (s.rd) { std::fclose(s.rd); s.rd = nullptr; }
+            s.close_reader();
             fs::remove(s.bin, ec);
             fs::rename(s.part, s.bin, ec);
             s.rd_path = ec ? s.part : s.bin;
@@ -656,9 +698,9 @@ public:
         if (avail <= off) return 0;
         len = (size_t)((std::min)(end, avail) - off);
         std::lock_guard<std::mutex> io(s_->io);
-        if (!s_->rd) s_->rd = detail::fopen_utf8(u8str(s_->rd_path), "rb");
-        if (!s_->rd || !detail::fseek64(s_->rd, off)) return 0;
-        return std::fread(buf, 1, len, s_->rd);
+        std::FILE* rd = s_->reader();
+        if (!rd || !detail::fseek64(rd, off)) return 0;
+        return std::fread(buf, 1, len, rd);
     }
 
 private:

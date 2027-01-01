@@ -1313,6 +1313,21 @@ int main() {
                   "unpack: of the archive file (its first title), a cancel in its listing is no success");
             ux.cancel = false;
             check(vfs::unpack(str(cg) + "!/Cancel Game", ux, ce) && asked, "unpack: the same archive after, listed and checked");
+            // More files than the C runtime has streams (512 on Windows):
+            // the boot file last, every one waited for and held.
+            const fs::path many = dir / "Many Files.7z";
+            Members mm;
+            for (int i = 0; i < 700; ++i) mm.add("Many Files/f" + std::to_string(i) + ".bin", data(100 + i, uint8_t(i)));
+            mm.add("Many Files/default.xbe", titled_xbe(0x4142000A, "Many Files"));
+            check(write_archive(many, Kind::SevenZip, mm.v), "a 7z game folder of 701 files, default.xbe last");
+            vfs::UnpackStatus um;
+            check(vfs::unpack(str(many) + "!/Many Files", um, ce) && um.keep.size() == 701, "unpack: all 701 decoded and held");
+            bool same = true;
+            for (int i = 0; i < 700 && same; i += 7) {
+                std::vector<uint8_t> g(100 + i);
+                same = um.keep[size_t(i)]->read_exact(0, g.data(), g.size()) && g == data(100 + i, uint8_t(i));
+            }
+            check(same, "  and read back right, more than the read handles kept open");
         }
         {
             // A later copy of a path is not checked (only the first is used).
