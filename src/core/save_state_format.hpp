@@ -286,7 +286,7 @@ public:
         for (size_t i = 0; i < n; ++i) x |= uint64_t(p_[pos_ - n + i]) << (8 * i);
     }
     void bytes(void* dst, size_t n) {
-        if (take(n) && !dry_) std::memcpy(dst, p_ + pos_ - n, n);
+        if (take(n) && !dry_ && n) std::memcpy(dst, p_ + pos_ - n, n);
     }
     void count(uint32_t& n) {
         uint64_t x = 0;
