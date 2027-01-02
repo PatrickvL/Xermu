@@ -395,8 +395,11 @@ inline uint8_t* emit_note_exit_slot(Emitter& e, uint8_t* slot) {
 
 inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
     const bool budgeted = e.link_back_edges && (target <= e.trace_eip || e.cycle_time);
-    emit_charge_cycles(e, e.cyc_exit);
-    if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + e.cyc_exit;
+    // A jump back to the trace's own start charges one pass of a run of
+    // passes (TraceCycles::loop_cycles), other exits what the trace ran.
+    const uint32_t cycles = target == e.trace_eip ? e.cyc_sum.loop_cycles() : e.cyc_exit;
+    emit_charge_cycles(e, cycles);
+    if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + cycles;
     uint8_t* out = budgeted ? emit_link_check(e) : nullptr;
     x64::jmp32(e);  // rel32 = 0 -> falls through to the fallback exit
     uint8_t* patch_site = e.cur() - 4;

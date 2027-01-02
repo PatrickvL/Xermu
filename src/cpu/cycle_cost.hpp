@@ -43,13 +43,18 @@
 // at least the µops its busier SSE port (0 or 1) takes.  Memory µops: one
 // load per cycle (port 2) and one store per cycle (ports 3 and 4), [Agner]
 // ch. 6.6, so a trace costs at least its loads and at least its stores
-// (mem_uops), and at least the cycles the 4-1-1 decoder takes (Decoder).
-// The trace builder charges
-// the cycles of the instructions an exit ran.  Not modelled:
-// dependency latencies (e.g. the 3-cycle load, Table 1-1), 16-byte fetch
-// block boundaries, cache and TLB misses, mispredicted branches (10-15
-// cycles on average, p.1-6), partial register stalls.  So the sum is a lower
-// bound of the time a Pentium III takes, not a prediction of it.
+// (mem_uops), at least the cycles the 4-1-1 decoder takes (Decoder), and
+// at least its dependency chains take (DepChains: [245127] Table 1-1 and
+// [Agner] latencies, up to the last result's start; a trace that jumps
+// back to its own start charges one pass of a run of passes, the latency
+// a register carries from pass to pass if more than the throughput).  The
+// trace builder charges the cycles of the instructions an exit ran.  Not
+// modelled: dependencies through memory (store forwarding), the reorder
+// buffer's 40-µop window, 16-byte fetch-block boundaries, cache and TLB
+// misses, mispredicted branches (10-15 cycles on average, p.1-6; which
+// branches mispredict is not known when a trace is built), partial
+// register and flags stalls.  So the sum is still a lower bound of the
+// time a Pentium III takes, not a prediction of it.
 
 #include <Zydis/Zydis.h>
 #include <algorithm>
@@ -1066,16 +1071,20 @@ inline uint32_t prefix_cycles(const ZydisDecodedInstruction& insn, const ZydisDe
 struct Decoder {
     uint32_t cycles = 0;
     uint32_t free = 0;   // D1 / D2 still free in the current cycle
-    void add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops, const InsnCost& c, bool taken) {
+    // Adds the instruction; returns the cycle its decoding starts in.
+    uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops, const InsnCost& c, bool taken) {
         const uint32_t pre = prefix_cycles(insn, ops);
         const bool simple = !c.msrom && c.uops <= 1 && insn.length <= 7;
+        uint32_t at = cycles - 1;
         if (simple && free && !pre) {
             --free;
         } else {
-            cycles += pre + (c.msrom && c.uops > 4 ? 1 + (c.uops - 4 + 2) / 3 : 1);
+            at = cycles + pre;
+            cycles = at + (c.msrom && c.uops > 4 ? 1 + (c.uops - 4 + 2) / 3 : 1);
             free = c.msrom || insn.length > 7 ? 0 : 2;
         }
         if (taken) free = 0;
+        return at;
     }
 };
 
@@ -1100,19 +1109,221 @@ inline MemUops mem_uops(const ZydisDecodedInstruction& insn, const ZydisDecodedO
     return m;
 }
 
+// Dependency latency ([245127] Table 1-1, [Agner]): the cycles from an
+// instruction's start until its result can be used.  Loads add LOAD_LATENCY
+// from the address registers (TraceCycles); a move from memory adds nothing
+// after the load.  Integer operations not listed take one cycle.
+inline constexpr uint32_t LOAD_LATENCY = 3;   // [245127] Table 1-1: load 3
+inline uint32_t latency(const ZydisDecodedInstruction& insn) {
+    switch (insn.mnemonic) {
+    case ZYDIS_MNEMONIC_IMUL: case ZYDIS_MNEMONIC_MUL: return 4;                    // Table 1-1
+    case ZYDIS_MNEMONIC_DIV:  case ZYDIS_MNEMONIC_IDIV:                              // [Agner]
+        return insn.operand_width == 8 ? 19 : insn.operand_width == 16 ? 23 : 39;
+    case ZYDIS_MNEMONIC_ADC:  case ZYDIS_MNEMONIC_SBB:                               // [estimate] two
+    case ZYDIS_MNEMONIC_CMOVB: case ZYDIS_MNEMONIC_CMOVBE: case ZYDIS_MNEMONIC_CMOVL:  // dependent µops
+    case ZYDIS_MNEMONIC_CMOVLE: case ZYDIS_MNEMONIC_CMOVNB: case ZYDIS_MNEMONIC_CMOVNBE:
+    case ZYDIS_MNEMONIC_CMOVNL: case ZYDIS_MNEMONIC_CMOVNLE: case ZYDIS_MNEMONIC_CMOVNO:
+    case ZYDIS_MNEMONIC_CMOVNP: case ZYDIS_MNEMONIC_CMOVNS: case ZYDIS_MNEMONIC_CMOVNZ:
+    case ZYDIS_MNEMONIC_CMOVO: case ZYDIS_MNEMONIC_CMOVP: case ZYDIS_MNEMONIC_CMOVS:
+    case ZYDIS_MNEMONIC_CMOVZ: return 2;
+    case ZYDIS_MNEMONIC_AAD:  return 4;                                              // [Agner]
+    case ZYDIS_MNEMONIC_AAM:  return 15;                                             // [Agner]
+    case ZYDIS_MNEMONIC_FADD: case ZYDIS_MNEMONIC_FADDP: case ZYDIS_MNEMONIC_FSUB:   // Table 1-1
+    case ZYDIS_MNEMONIC_FSUBP: case ZYDIS_MNEMONIC_FSUBR: case ZYDIS_MNEMONIC_FSUBRP: return 3;
+    case ZYDIS_MNEMONIC_FMUL: case ZYDIS_MNEMONIC_FMULP: return 5;                   // Table 1-1
+    case ZYDIS_MNEMONIC_FDIV: case ZYDIS_MNEMONIC_FDIVP: case ZYDIS_MNEMONIC_FDIVR:
+    case ZYDIS_MNEMONIC_FDIVRP: return FDIV_CYCLES;                                  // Table 1-1
+    case ZYDIS_MNEMONIC_FSQRT: return FSQRT_CYCLES;
+    case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FIST: case ZYDIS_MNEMONIC_FISTP: return 5;   // [Agner]
+    case ZYDIS_MNEMONIC_FCHS: case ZYDIS_MNEMONIC_FXAM: return 2;                    // [Agner]
+    case ZYDIS_MNEMONIC_FCMOVB: case ZYDIS_MNEMONIC_FCMOVBE: case ZYDIS_MNEMONIC_FCMOVE:
+    case ZYDIS_MNEMONIC_FCMOVNB: case ZYDIS_MNEMONIC_FCMOVNBE: case ZYDIS_MNEMONIC_FCMOVNE:
+    case ZYDIS_MNEMONIC_FCMOVNU: case ZYDIS_MNEMONIC_FCMOVU: return 2;               // [Agner]
+    case ZYDIS_MNEMONIC_FNSTSW: return 7;                                            // [Agner]
+    case ZYDIS_MNEMONIC_FLDCW:  return 10;                                           // [Agner]
+    case ZYDIS_MNEMONIC_PMULLW: case ZYDIS_MNEMONIC_PMULHW: case ZYDIS_MNEMONIC_PMADDWD:
+    case ZYDIS_MNEMONIC_PMULHUW: return 3;                                           // [Agner]
+    case ZYDIS_MNEMONIC_PSADBW: return 5;                                            // [Agner]
+    case ZYDIS_MNEMONIC_ADDPS: case ZYDIS_MNEMONIC_SUBPS: case ZYDIS_MNEMONIC_ADDSS:  // [Agner]
+    case ZYDIS_MNEMONIC_SUBSS: case ZYDIS_MNEMONIC_MAXPS: case ZYDIS_MNEMONIC_MINPS:
+    case ZYDIS_MNEMONIC_MAXSS: case ZYDIS_MNEMONIC_MINSS: case ZYDIS_MNEMONIC_CMPPS:
+    case ZYDIS_MNEMONIC_CMPSS: case ZYDIS_MNEMONIC_UNPCKHPS: case ZYDIS_MNEMONIC_UNPCKLPS:
+    case ZYDIS_MNEMONIC_CVTPI2PS: case ZYDIS_MNEMONIC_CVTPS2PI: case ZYDIS_MNEMONIC_CVTTPS2PI:
+    case ZYDIS_MNEMONIC_CVTSS2SI: case ZYDIS_MNEMONIC_CVTTSS2SI: return 3;
+    case ZYDIS_MNEMONIC_MULPS: case ZYDIS_MNEMONIC_MULSS: case ZYDIS_MNEMONIC_CVTSI2SS: return 4;
+    case ZYDIS_MNEMONIC_ANDPS: case ZYDIS_MNEMONIC_ANDNPS: case ZYDIS_MNEMONIC_ORPS:
+    case ZYDIS_MNEMONIC_XORPS: case ZYDIS_MNEMONIC_RCPPS: case ZYDIS_MNEMONIC_RSQRTPS:
+    case ZYDIS_MNEMONIC_SHUFPS: return 2;
+    case ZYDIS_MNEMONIC_DIVSS: return 18;  case ZYDIS_MNEMONIC_DIVPS: return 48;      // [Agner]
+    case ZYDIS_MNEMONIC_SQRTSS: return 30; case ZYDIS_MNEMONIC_SQRTPS: return 56;
+    default: return 1;
+    }
+}
+inline bool is_move(ZydisMnemonic mn) {
+    switch (mn) {
+    case ZYDIS_MNEMONIC_MOV: case ZYDIS_MNEMONIC_MOVZX: case ZYDIS_MNEMONIC_MOVSX:
+    case ZYDIS_MNEMONIC_POP: case ZYDIS_MNEMONIC_FLD: case ZYDIS_MNEMONIC_MOVD:
+    case ZYDIS_MNEMONIC_MOVQ: case ZYDIS_MNEMONIC_MOVSS: case ZYDIS_MNEMONIC_MOVAPS:
+    case ZYDIS_MNEMONIC_MOVUPS: case ZYDIS_MNEMONIC_MOVHPS: case ZYDIS_MNEMONIC_MOVLPS:
+    case ZYDIS_MNEMONIC_LODSB: case ZYDIS_MNEMONIC_LODSW: case ZYDIS_MNEMONIC_LODSD: return true;
+    default: return false;
+    }
+}
+// x87 stack moves: +1 the instruction pushes (its ST0 result is the new
+// top), -1 / -2 it pops (after its operands are read and written).
+inline int x87_stack_move(ZydisMnemonic mn) {
+    switch (mn) {
+    case ZYDIS_MNEMONIC_FLD: case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FBLD:
+    case ZYDIS_MNEMONIC_FLDZ: case ZYDIS_MNEMONIC_FLD1: case ZYDIS_MNEMONIC_FLDPI:
+    case ZYDIS_MNEMONIC_FLDL2E: case ZYDIS_MNEMONIC_FLDL2T: case ZYDIS_MNEMONIC_FLDLG2:
+    case ZYDIS_MNEMONIC_FLDLN2: case ZYDIS_MNEMONIC_FPTAN: case ZYDIS_MNEMONIC_FXTRACT:
+    case ZYDIS_MNEMONIC_FSINCOS: return 1;
+    case ZYDIS_MNEMONIC_FSTP: case ZYDIS_MNEMONIC_FISTP: case ZYDIS_MNEMONIC_FBSTP:
+    case ZYDIS_MNEMONIC_FADDP: case ZYDIS_MNEMONIC_FSUBP: case ZYDIS_MNEMONIC_FSUBRP:
+    case ZYDIS_MNEMONIC_FMULP: case ZYDIS_MNEMONIC_FDIVP: case ZYDIS_MNEMONIC_FDIVRP:
+    case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FICOMP:
+    case ZYDIS_MNEMONIC_FCOMIP: case ZYDIS_MNEMONIC_FUCOMIP: case ZYDIS_MNEMONIC_FFREEP:
+    case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FYL2X: case ZYDIS_MNEMONIC_FYL2XP1: return -1;
+    case ZYDIS_MNEMONIC_FCOMPP: case ZYDIS_MNEMONIC_FUCOMPP: return -2;
+    default: return 0;
+    }
+}
+
+// Registers a trace's dependency chains go through: 8 GPRs, the flags, the
+// 8 physical x87 registers (ST(i) renamed through the stack top), 8 MMX, 8
+// XMM, the x87 status and control words and MXCSR.
+enum : uint8_t { DEP_GPR = 0, DEP_FLAGS = 8, DEP_X87 = 9, DEP_MMX = 17, DEP_XMM = 25, DEP_X87SW = 33,
+                 DEP_X87CW = 34, DEP_MXCSR = 35, DEP_REGS = 36, DEP_NONE = 0xFF };
+inline uint8_t dep_reg(ZydisRegister r, uint32_t top) {
+    switch (ZydisRegisterGetClass(r)) {
+    case ZYDIS_REGCLASS_GPR8: case ZYDIS_REGCLASS_GPR16: case ZYDIS_REGCLASS_GPR32: {
+        const ZydisRegister e = ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LEGACY_32, r);
+        return e >= ZYDIS_REGISTER_EAX && e <= ZYDIS_REGISTER_EDI ? uint8_t(DEP_GPR + (e - ZYDIS_REGISTER_EAX)) : uint8_t(DEP_NONE);
+    }
+    case ZYDIS_REGCLASS_FLAGS: return DEP_FLAGS;
+    case ZYDIS_REGCLASS_X87:   return uint8_t(DEP_X87 + ((top + (r - ZYDIS_REGISTER_ST0)) & 7));
+    case ZYDIS_REGCLASS_MMX:   return uint8_t(DEP_MMX + (r - ZYDIS_REGISTER_MM0));
+    case ZYDIS_REGCLASS_XMM:   return uint8_t(DEP_XMM + ((r - ZYDIS_REGISTER_XMM0) & 7));
+    default:
+        return uint8_t(r == ZYDIS_REGISTER_X87STATUS ? DEP_X87SW : r == ZYDIS_REGISTER_X87CONTROL ? DEP_X87CW
+                     : r == ZYDIS_REGISTER_MXCSR ? DEP_MXCSR : DEP_NONE);
+    }
+}
+
+// Dependency chains within a trace.  Each instruction starts when the
+// in-order front end has issued it (its slots before it, in cycles, or the
+// decoder's cycles) and its inputs are ready, and its results are ready
+// `latency` later; a trace costs at least until the last instruction with a
+// register result has started (the results of the last ones overlap with
+// what follows, as the out-of-order core lets them; nothing waits for a
+// store or for a predicted branch to execute).  ready[]: the cycle each register is ready,
+// with the trace's inputs ready at its start.  For loops, path[r][j]: the
+// longest latency from register j at the trace's start to r (+1; 0: r does
+// not depend on j), so path[r][r] - 1 is the latency r carries from one
+// iteration to the next (the recurrence, recurrence()).  The stack pointer
+// updates of PUSH, POP, CALL and RET are a chain of their own (one cycle
+// each), not waiting for the data they move.  Not modelled: dependencies
+// through memory (store forwarding), partial register and flags stalls, the
+// 40-entry reorder buffer's limit on how far the front end runs ahead.
+struct DepChains {
+    uint32_t ready[DEP_REGS] = {};
+    uint16_t path[DEP_REGS][DEP_REGS] = {};
+    uint32_t started = 0;    // the cycle after the last instruction started (0: none)
+    uint32_t top = 0;        // x87 stack top, relative to the trace's start
+    bool     live = false;   // path[] holds the trace's inputs
+    void add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops, uint32_t issue) {
+        if (!live) {
+            for (uint8_t j = 0; j < DEP_REGS; ++j) path[j][j] = 1;
+            live = true;
+        }
+        const ZydisMnemonic mn = insn.mnemonic;
+        if (mn == ZYDIS_MNEMONIC_FXCH) {   // renaming: no µop waits ([Agner] latency 0)
+            const uint8_t a = dep_reg(ZYDIS_REGISTER_ST0, top);
+            const uint8_t b = insn.operand_count_visible > 1 && ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER
+                            ? dep_reg(ops[1].reg.value, top) : dep_reg(ZYDIS_REGISTER_ST1, top);
+            std::swap(ready[a], ready[b]);
+            for (uint8_t j = 0; j < DEP_REGS; ++j) std::swap(path[a][j], path[b][j]);
+            return;
+        }
+        const bool stack_op = mn == ZYDIS_MNEMONIC_PUSH || mn == ZYDIS_MNEMONIC_POP ||
+                              mn == ZYDIS_MNEMONIC_CALL || mn == ZYDIS_MNEMONIC_RET;
+        uint32_t in = 0, addr = 0;   // register inputs ready; a load's address ready
+        uint16_t pin[DEP_REGS] = {};
+        bool load = false;
+        auto use = [&](uint8_t r, uint32_t extra) {
+            if (r == DEP_NONE) return;
+            if (extra) addr = std::max(addr, ready[r]); else in = std::max(in, ready[r]);
+            for (uint8_t j = 0; j < DEP_REGS; ++j)   // branch-free: the compiler vectorises it
+                pin[j] = std::max<uint16_t>(pin[j], path[r][j] ? uint16_t(path[r][j] + extra) : 0);
+        };
+        for (int i = 0; i < (int)insn.operand_count; ++i) {
+            const ZydisDecodedOperand& op = ops[i];
+            if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+                if (!(op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)) continue;
+                if (stack_op && op.reg.value == ZYDIS_REGISTER_ESP) continue;
+                use(dep_reg(op.reg.value, top), 0);
+            } else if (op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+                const bool agen = op.mem.type == ZYDIS_MEMOP_TYPE_AGEN;
+                const bool rd = op.actions & ZYDIS_OPERAND_ACTION_MASK_READ;
+                if (!agen && !rd) continue;   // a store: its address feeds no result
+                load |= !agen;
+                const uint32_t extra = agen ? 0 : LOAD_LATENCY;
+                if (op.mem.base != ZYDIS_REGISTER_NONE)  use(dep_reg(op.mem.base, top), extra);
+                if (op.mem.index != ZYDIS_REGISTER_NONE) use(dep_reg(op.mem.index, top), extra);
+            }
+        }
+        // The first µop starts: the load (when its address is ready), or the
+        // operation (when its inputs are); the operation after a load waits
+        // for its data too.
+        const uint32_t lat = load && is_move(mn) ? 0 : latency(insn);
+        const uint32_t start = std::max(issue, load ? addr : in);
+        const uint32_t done = load ? std::max(start + LOAD_LATENCY, in) + lat : start + lat;
+        bool result = false;   // writes a register later instructions may wait for
+        const int move = x87_stack_move(mn);
+        const uint32_t wtop = move > 0 ? top - 1 : top;
+        for (int i = 0; i < (int)insn.operand_count; ++i) {
+            const ZydisDecodedOperand& op = ops[i];
+            if (op.type != ZYDIS_OPERAND_TYPE_REGISTER || !(op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE)) continue;
+            const uint8_t r = dep_reg(op.reg.value, wtop);
+            if (r == DEP_NONE) continue;
+            if (stack_op && r == DEP_GPR + 4) {   // ESP: its own one-cycle chain
+                ready[r] += 1;
+                for (uint8_t j = 0; j < DEP_REGS; ++j) path[r][j] = path[r][j] ? uint16_t(path[r][j] + 1) : 0;
+                continue;
+            }
+            ready[r] = done;
+            result = true;
+            for (uint8_t j = 0; j < DEP_REGS; ++j) path[r][j] = pin[j] ? uint16_t(pin[j] + lat) : 0;
+        }
+        top = uint32_t(int(wtop) + (move < 0 ? -move : 0)) & 7;
+        if (result) started = std::max(started, start + 1);
+    }
+    // The latency a register carries from one pass of a loop trace to the
+    // next (x87 registers only when the loop leaves the stack top in place).
+    uint32_t recurrence() const {
+        uint32_t r = 0;
+        for (uint8_t j = 0; j < DEP_REGS; ++j)
+            if (path[j][j] && (top == 0 || j < DEP_X87 || j >= DEP_X87 + 8)) r = std::max<uint32_t>(r, path[j][j] - 1u);
+        return r;
+    }
+};
+
 // The cycles of a trace's instructions so far: their slots in whole cycles,
 // rounded up, or the busy cycles of the busiest unit (trace_unit_busy,
-// mem_uops) or the decoder's cycles (Decoder) if more.  Monotonic, so an exit after any instruction
+// mem_uops), the decoder's cycles (Decoder) or the dependency chains'
+// (DepChains) if more.  Monotonic, so an exit after any instruction
 // charges the prefix it ran (the trace builder keeps one per trace).
 struct TraceCycles {
     uint32_t slots = 0;
     uint32_t busy[UNIT_COUNT] = {};
     uint32_t busy_max = 0;
     Decoder  dec;
+    DepChains deps;
     uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
         const InsnCost c = p6_insn_cost(insn, ops);
+        const uint32_t decoded = dec.add(insn, ops, c, counted_taken(insn, ops));
+        deps.add(insn, ops, std::max(slots / SLOTS_PER_CYCLE, decoded));
         slots += c.slots;
-        dec.add(insn, ops, c, counted_taken(insn, ops));
         charge(trace_unit_busy(insn, ops));
         if (const SseForm* f = sse_form(insn.mnemonic)) {
             charge({UNIT_PORT0, f->p0});
@@ -1126,9 +1337,14 @@ struct TraceCycles {
     void charge(UnitBusy u) {
         if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
     }
-    uint32_t cycles() const {
+    uint32_t throughput() const {
         return std::max({(slots + SLOTS_PER_CYCLE - 1) / SLOTS_PER_CYCLE, busy_max, dec.cycles});
     }
+    uint32_t cycles() const { return std::max(throughput(), deps.started); }
+    // One pass of a trace that jumps back to its own start, in a run of
+    // them: its throughput, or the latency a register carries from pass to
+    // pass if more; the chains within a pass overlap with the next pass.
+    uint32_t loop_cycles() const { return std::max(throughput(), deps.recurrence()); }
 };
 
 } // namespace p6_cost
