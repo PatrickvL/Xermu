@@ -91,7 +91,7 @@ Program received signal SIGTRAP
   state's time.
 - **Files.** A name resolves inside the snapshot folder only (`--snapshot-dir`,
   default `<--out>/snapshots`): a relative name, or an absolute path inside it;
-  it must end in `.xsav`, and `..` or a link that leads out is refused
+  it must end in `.xsav`, and `..` or a link or junction below the folder is refused
   (`resolve_state_path`). The stub listens on 127.0.0.1 with no
   authentication, so it must not write or read files elsewhere.
 - Save states themselves: HLE boots only; the guest kernel and BIOS boots

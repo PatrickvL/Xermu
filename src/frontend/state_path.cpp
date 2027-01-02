@@ -8,7 +8,8 @@
 // the longest part of the path that exists is opened and its final path
 // read (Windows: GetFinalPathNameByHandleW, links and junctions followed
 // at every level; elsewhere realpath), and the rest, not there yet, is
-// appended.
+// appended.  host_shows_link: what resolve_state_path refuses below the
+// states folder.
 #include "frontend/snapshots.hpp"
 
 #ifdef _WIN32
@@ -66,6 +67,25 @@ bool host_final_path(const std::filesystem::path& p, std::filesystem::path& out,
 }
 
 }  // namespace
+
+bool host_shows_link(const std::filesystem::path& p) {
+#ifdef _WIN32
+    // Two views, as hosts differ in which one shows a link: the entry's
+    // attributes, and the folder's listing of it.
+    const DWORD a = GetFileAttributesW(p.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return true;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(p.c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;   // not there
+    FindClose(h);
+    if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return true;
+    // Listed, yet its attributes cannot be read: a link that leads nowhere.
+    return a == INVALID_FILE_ATTRIBUTES;
+#else
+    std::error_code ec;
+    return std::filesystem::is_symlink(std::filesystem::symlink_status(p, ec));
+#endif
+}
 
 bool real_path(const std::filesystem::path& p, std::filesystem::path& out, std::string& err) {
     namespace fs = std::filesystem;

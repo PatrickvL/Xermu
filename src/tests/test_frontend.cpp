@@ -2402,41 +2402,54 @@ static void test_snapshots(const std::filesystem::path& base) {
 #ifdef _WIN32
     CHECK(!resolve_state_path({r0}, "C:x.xsav", out, err) && !resolve_state_path({r0}, "\\x.xsav", out, err));
 #endif
-    // Links out of the root, in any component, are followed and refused;
-    // the file itself need not be there yet (a save).
+    // Below the root no link or junction is followed, out or back inside;
+    // the file itself need not be there yet (a save).  A link the host
+    // does not show as one (Wine: links to files) is not refused: that
+    // check says so and is skipped.
     fs::create_directories(base / "outside" / "deep");
+    auto refused_link = [&](const std::string& n) {
+        return !resolve_state_path({r0}, n, out, err) && err.find("link or junction") != std::string::npos;
+    };
     {   // symbolic links (where they can be made: Windows needs the privilege)
         std::error_code ec;
         fs::create_directory_symlink(base / "outside", base / "states" / "link", ec);
         if (!ec) {
-            CHECK(!resolve_state_path({r0}, "link/x.xsav", out, err) && err.find("outside") != std::string::npos);
-            CHECK(!resolve_state_path({r0}, "link/deep/x.xsav", out, err) && err.find("outside") != std::string::npos);
-            CHECK(!resolve_state_path({r0}, path_to_utf8(base / "states" / "link" / "x.xsav"), out, err));
+            CHECK(host_shows_link(base / "states" / "link"));
+            CHECK(refused_link("link/x.xsav") && refused_link("link/deep/x.xsav"));
+            CHECK(refused_link(path_to_utf8(base / "states" / "link" / "x.xsav")));
+            fs::create_directory_symlink(base / "states" / "auto", base / "states" / "in", ec);   // one that stays inside
+            CHECK(!ec && refused_link("in/x.xsav"));
             { std::ofstream(base / "outside" / "y.xsav") << "y"; }
             fs::create_symlink(base / "outside" / "y.xsav", base / "states" / "f.xsav", ec);
-            CHECK(!ec && !resolve_state_path({r0}, "f.xsav", out, err) && err.find("outside") != std::string::npos);
             fs::create_symlink(base / "outside" / "none.xsav", base / "states" / "dangling.xsav", ec);
-            CHECK(!ec && !resolve_state_path({r0}, "dangling.xsav", out, err) && err.find("nowhere") != std::string::npos);
-            fs::create_directory_symlink(base / "states" / "auto", base / "states" / "in", ec);   // a link that stays inside
-            fs::path real_r0;
-            std::string why;
-            CHECK(!ec && resolve_state_path({r0}, "in/x.xsav", out, err) && real_path(path_from_utf8(r0), real_r0, why) &&
-                  path_within(path_from_utf8(out), real_r0));
+            for (const char* n : {"f.xsav", "dangling.xsav"}) {
+                if (host_shows_link(base / "states" / n)) CHECK(refused_link(n));
+                else printf("  (the host does not show the link %s as one; that check skipped)\n", n);
+            }
         } else {
             printf("  (no symbolic link: %s; those checks skipped)\n", ec.message().c_str());
         }
     }
 #ifdef _WIN32
-    {   // a junction (no privilege needed)
-        const fs::path j = base / "states" / "junction";
-        const std::string cmd = "mklink /J \"" + path_to_utf8(j) + "\" \"" + path_to_utf8(base / "outside") + "\" >NUL 2>&1";
-        if (std::system(cmd.c_str()) == 0 && fs::exists(j)) {
-            CHECK(!resolve_state_path({r0}, "junction/x.xsav", out, err) && err.find("outside") != std::string::npos);
-            CHECK(!resolve_state_path({r0}, "junction/deep/x.xsav", out, err) && err.find("outside") != std::string::npos);
+    {   // junctions (no privilege needed)
+        auto junction = [&](const fs::path& j, const fs::path& to) {
+            const std::string cmd = "mklink /J \"" + path_to_utf8(j) + "\" \"" + path_to_utf8(to) + "\" >NUL 2>&1";
+            return std::system(cmd.c_str()) == 0 && fs::exists(j);
+        };
+        const fs::path j = base / "states" / "junction", rj = base / "rootj";
+        if (junction(j, base / "outside")) {
+            CHECK(host_shows_link(j));
+            CHECK(refused_link("junction/x.xsav") && refused_link("junction/deep/x.xsav"));
             std::error_code ec;
             fs::remove(j, ec);   // the junction, not what it leads to
         } else {
             printf("  (no junction: mklink /J failed; that check skipped)\n");
+        }
+        if (junction(rj, base / "states")) {   // the root itself may be one (a redirected folder)
+            CHECK(resolve_state_path({path_to_utf8(rj)}, "a.xsav", out, err));
+            CHECK(resolve_state_path({path_to_utf8(rj)}, path_to_utf8(rj / "b.xsav"), out, err));
+            std::error_code ec;
+            fs::remove(rj, ec);
         }
     }
 #endif

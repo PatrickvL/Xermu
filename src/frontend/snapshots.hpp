@@ -189,22 +189,34 @@ inline bool path_within(const std::filesystem::path& p, const std::filesystem::p
 // follows no links in libc++ on Windows.)
 bool real_path(const std::filesystem::path& p, std::filesystem::path& out, std::string& err);
 
+// Whether the host shows `p` as a link: a symbolic link, a junction or
+// another reparse point, or (Windows) a name its folder lists that cannot
+// be opened (a link that leads nowhere).  False when `p` is not there.
+// A host may not show every link (Wine keeps them as host links).
+bool host_shows_link(const std::filesystem::path& p);
+
 // A state file a tool names (xermu_capture's monitor commands, the
 // frontend's control pipe): a path ending in .xsav, relative to roots[0],
-// or absolute, that resolves (symbolic links followed) inside one of
-// `roots`.  ".." anywhere is refused, as is a path that leads out through
-// a link.  `out`: the resolved path.
+// or absolute and inside one of `roots`.  Below the root nothing may be a
+// link or a junction, even one that leads back inside (a debug channel:
+// the plain rule, which does not depend on how far the host resolves
+// links); the roots themselves may be (a redirected profile folder): they
+// are resolved first.  ".." anywhere is refused.  The result must still
+// resolve inside the root.  `out`: the resolved path.
 inline bool resolve_state_path(const std::vector<std::string>& roots, const std::string& name, std::string& out,
                                std::string& err) {
     namespace fs = std::filesystem;
-    std::vector<fs::path> real_roots;
+    struct Root { fs::path named, real; };
+    std::vector<Root> rs;
     for (const std::string& r : roots) {
         if (r.empty()) continue;
-        fs::path c;
+        std::error_code ec;
+        Root x;
+        x.named = fs::absolute(path_from_utf8(r), ec).lexically_normal();
         std::string why;
-        if (real_path(path_from_utf8(r), c, why)) real_roots.push_back(c);
+        if (!ec && real_path(x.named, x.real, why)) rs.push_back(x);
     }
-    if (real_roots.empty()) { err = "no states folder to resolve it in"; return false; }
+    if (rs.empty()) { err = "no states folder to resolve it in"; return false; }
     if (name.empty()) { err = "no file named"; return false; }
     const fs::path p = path_from_utf8(name);
     for (const fs::path& part : p)
@@ -214,17 +226,45 @@ inline bool resolve_state_path(const std::vector<std::string>& roots, const std:
         err = "a path is either relative to the states folder or absolute";
         return false;
     }
-    const fs::path cand = p.is_absolute() ? p : real_roots[0] / p;
-    fs::path real;
-    std::string why;
-    if (!real_path(cand, real, why)) { err = "cannot resolve " + name + ": " + why; return false; }
-    for (const fs::path& r : real_roots)
-        if (path_within(real, r) && real != r) {
+    // Which root, and the part below it.
+    const Root* root = &rs[0];
+    fs::path rel;
+    if (!p.is_absolute()) {
+        rel = p.lexically_normal();
+    } else {
+        const fs::path a = p.lexically_normal();
+        root = nullptr;
+        for (const Root& r : rs)
+            for (const fs::path* form : {&r.real, &r.named})
+                if (!root && path_within(a, *form)) {
+                    root = &r;
+                    auto ai = a.begin();
+                    for (auto fi = form->begin(); fi != form->end(); ++fi)
+                        if (!fi->empty()) ++ai;
+                    for (; ai != a.end(); ++ai) rel /= *ai;
+                }
+    }
+    if (root) {
+        fs::path below;
+        for (const fs::path& part : rel) {
+            if (part.empty() || part == ".") continue;
+            below /= part;
+            if (host_shows_link(root->real / below)) {
+                err = name + ": " + path_to_utf8(below) + " is a link or junction (none are followed below the states folder)";
+                return false;
+            }
+        }
+        fs::path real;
+        std::string why;
+        if (below.empty()) { err = "no file named"; return false; }
+        if (!real_path(root->real / below, real, why)) { err = "cannot resolve " + name + ": " + why; return false; }
+        if (path_within(real, root->real) && real != root->real) {
             out = path_to_utf8(real);
             return true;
         }
-    err = name + " is outside the states folder" + std::string(real_roots.size() > 1 ? "s" : "") + " (" +
-          path_to_utf8(real_roots[0]) + (real_roots.size() > 1 ? ", " + path_to_utf8(real_roots[1]) : std::string()) + ")";
+    }
+    err = name + " is outside the states folder" + std::string(rs.size() > 1 ? "s" : "") + " (" +
+          path_to_utf8(rs[0].real) + (rs.size() > 1 ? ", " + path_to_utf8(rs[1].real) : std::string()) + ")";
     return false;
 }
 
