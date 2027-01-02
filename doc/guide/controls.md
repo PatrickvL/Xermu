@@ -206,21 +206,32 @@ works while paused, and replaces what the slot held. A load starts the
 title again and puts it where the state was; whatever was not saved is
 lost.
 
-Save states are early work, and most titles refuse them for now: a save
-or load that cannot be exact is refused, and the notice gives the reason.
-Today that is any title that has used a chip not saved yet since it
-started, the graphics and audio chips above all (so any title that has drawn
-a picture or played sound; the notice names the chip); a controller in a
-port (USB is not saved yet, and port 1 holds one by default: set the ports
-to Unplugged under Settings > Input > Ports to try it); the network; a title
-started through a guest kernel or the BIOS; and a replayed recording.
-Loading is also off while input is recorded or replayed.
+Save states are early work. A save or load that cannot be exact is
+refused, and the notice gives the reason. Every emulated chip is saved, so
+a title that draws, plays sound and has a controller in its port saves and
+loads: Ford Racing 2 and The Simpsons: Road Rage were saved, loaded and ran
+on exactly as an unbroken run would, and Turok: Evolution was saved in
+gameplay, Xermu closed and started again, and the state loaded into the same
+scene. Titles run by the built-in HLE kernel or by Xermu's own guest kernel
+(oxkrnl) can be saved. What is refused today: the network or an online
+session; a USB device passed through from the host (Linux); a title started
+through nboxkrnl; a replayed recording; and a save while the emulated
+graphics chip still has work queued that cannot be stopped yet (the save
+tries again for a moment, then says so). Loading is also off while input is
+recorded or replayed.
+
+A state loads only into a Xermu that runs the title the same way: the same
+build's state layout (a newer build that changed it refuses older states,
+naming both versions) and the same settings that decide the title's timing,
+such as HLE kernel call time (`XERMU_HLE_CALL_TIME`). A load was tested only
+on the computer that saved the state.
 
 States live in the `states` folder next to `xermu.ini`, one folder per
-title (its title ID), `slot1.xsav` to `slot4.xsav`. The title's hard disk is
-not in them: a state loads only onto the hard disk as it was when saved. Once
-the title has written to its hard disk (a game save, a cache), older states
-are refused, and the message says so. A state from a title another one
+title (its title ID), `slot1.xsav` to `slot4.xsav`. The title's saves on its
+hard disk are not in them: a state holds the disk's scratch partitions, but
+loads only onto the save partitions as they were when it was saved. Once the
+title has written a game save there, older states are refused, and the
+message says so. A state from a title another one
 started (a dashboard's launch, a disc's second program) is refused too, as
 the load starts the first one again.
 
