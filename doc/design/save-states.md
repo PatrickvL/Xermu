@@ -159,8 +159,10 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
     original's states.
   - The unit tests (test_save_state, "guest kernel hard disk") cover these cases. Title round trips under oxkrnl are not
     run yet.
-- **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted. The state holds a digest of the folders and refuses to load on a mismatch
-  (built; see "HLE kernel and hard disk"). Memory units work the same way.
+- **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted.
+  - The state holds a digest of the persistent partitions (1, 2) and refuses to load on a mismatch.
+  - The scratch partitions (3-5) and the boot sectors are state content, which a load puts back.
+  Built; see "HLE kernel and hard disk". Memory units work the same way.
 
 ## Online play
 
@@ -293,10 +295,21 @@ Code:
   A host path is never in the file: each is saved as (device, relative path), so a state moves between hosts and OSes.
   A load checks that every open regular file still exists, and its `post_load` opens the files again (read-write where the handle is writable).
 - `HDD ` (hard disk, HLE): the sectors written to raw partition volumes (HleFs keeps them in memory; the only copy-on-write layer the HLE hard disk has),
-  and a SHA-1 digest of the hard disk's host folders: every file and folder of Partition1-5 by relative path, with its kind, size
-  and contents hash, plus partition0.bin and the PartitionN.fatx boot sector files (version 2; version 1 also held the host times).
-  No host times: a backup, copy, sync or virus scan that leaves names and contents alone keeps the states loadable.
-  A load refuses when the folders' digest differs, saying the state predates the disk's contents (load a newer state, or restore the disk).
+  and a SHA-1 digest of the persistent partitions' host folders. It covers every file and folder of Partition1-2 by relative
+  path, with its kind, size and contents hash, plus partition0.bin. It holds no host times, so a backup, copy, sync or virus
+  scan that leaves names and contents alone keeps the states loadable. A load refuses when the digest differs, saying the
+  state predates the disk's contents (load a newer state, or restore the disk).
+  - Version 3: the scratch partitions (Partition3-5: the utility and cache drives X:, Y:, Z:) and all five PartitionN.fatx
+    boot sectors are state content, not digest input.
+    - A title may format them at each boot. Turok mounts its utility drive with XMountUtilityDrive at every boot, and XAPI
+      writes a new FATX boot sector whose bytes 4-7 are a clock-derived volume ID (found on the Windows machine).
+    - In version 2 that made the digest differ after any later session, so a frontend load (a restart into the state)
+      was refused.
+    - The files this process wrote (`HleFs::written_`, moved and dropped with the guest times) are held whole. The other
+      files are held by their SHA-1 and must be on the disk as they were. Folders are listed.
+    - A load removes what the state does not list, writes the held files and the boot sectors, and sets the host times
+      from the guest times.
+  - Version 2 also held the scratch partitions and boot sectors in the digest. Version 1 also held the host times.
 
 **Why a digest, not the contents.** The HLE hard disk is host folders that the guest writes in place, so no overlay exists to snapshot,
 and its contents can be gigabytes (game data, saves, caches). The digest is what makes a load exact with the least code:
@@ -526,6 +539,10 @@ Findings from the title runs (each a difference between a saving run, or a loade
   the CPU and each HLE thread.
 - The lag model's last due time, the stalled-fetcher and idle-poll keys, and the DVD drive's mechanics are guest-timing state (see above).
 - A run's hard disk folder had to be new or a copy with the files' times kept, while the digest held them (HDD version 1).
+- Turok (Windows machine): slot loads in the frontend were refused after a later session, because its utility drive's new
+  boot sector changed the digest (HDD version 3; see above). The capture round trips passed because no session ran in
+  between to format the drive again. The earlier fix to the digest (the bytes hashed, not the listed size, c69d9e32)
+  did not address this cause. A listing that lags behind a written file (Windows) remains a possible separate risk.
 - A load drops every translation, so the code pages lost their write protection and stores next to code stopped faulting: the self-check
   counts went on differently (Galleon: 320 against 20 faults on one page by 17.8 s). The CPU section (version 3) carries the code footprint
   (Executor::code_footprint: per page, its code bytes and whether it is write-protected), set again after the load's last flush.

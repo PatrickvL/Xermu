@@ -1117,6 +1117,71 @@ void hdd(const std::vector<uint8_t>& image) {
     fs::remove_all(dir, ec);
 }
 
+
+// The scratch partitions (3-5) and the boot sectors are state content: a
+// title that formats its utility drive at each boot (a new FATX boot sector
+// with a clock-derived volume ID) and writes scratch files does not block a
+// load of a state from an earlier session; the load puts them back.
+void scratch(const std::vector<uint8_t>& image) {
+    std::printf("HLE hard disk: scratch partitions and boot sectors\n");
+    const fs::path dir = temp_dir("scratch");
+    write_xbe(dir, image);
+    const fs::path kept = dir / "hdd" / "Partition5" / "kept.bin";   // there before the session: by hash only
+    fs::create_directories(kept.parent_path());
+    { std::ofstream(kept, std::ios::binary) << "from an earlier session"; }
+    auto format = [](xbe::HleFs& f, uint8_t volume_id) {
+        uint32_t vol = 0, done = 0;
+        uint8_t boot[512] = {'F', 'A', 'T', 'X', volume_id, 2, 3, 4, 32};   // 32 sectors a cluster
+        return f.create("\\Device\\Harddisk0\\Partition4", 0, 0xC0000000u, 1, 0, vol).status == 0 &&
+               f.write(vol, boot, 512, 0, done) == 0;
+    };
+    auto put = [](xbe::HleFs& f, const char* path, const std::string& text) {
+        uint32_t h = 0, done = 0;
+        return f.create(path, 0, 0xC0000000u, 5, 0x40, h).status == 0 &&
+               f.write(h, reinterpret_cast<const uint8_t*>(text.data()), uint32_t(text.size()), -1, done) == 0;
+    };
+    auto slurp = [](const fs::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+    std::vector<uint8_t> s;
+    std::string err, boot_a;
+    {
+        Hle a(dir, image);
+        if (!a.ok) { check(false, "the generated XBE boots (HLE)"); return; }
+        xbe::HleFs& f = a.sys->hle_heap.fs;
+        check(format(f, 0x11) && put(f, "\\Device\\Harddisk0\\Partition4\\scratch.bin", "session A"),
+              "session A formats its utility drive and writes a scratch file");
+        a.steps(20);
+        CHECK(a.save(s, err), "saves " + err);
+        boot_a = slurp(dir / "hdd" / "Partition4.fatx");
+    }
+    {
+        Hle b(dir, image);
+        xbe::HleFs& f = b.sys->hle_heap.fs;
+        check(b.ok && format(f, 0x22) && put(f, "\\Device\\Harddisk0\\Partition4\\other.bin", "session B"),
+              "session B formats it again (another volume ID) and writes another file");
+        b.steps(20);
+    }
+    {
+        Hle c(dir, image);
+        CHECK(c.ok && c.load(s, err), "a new session loads the state of session A " + err);
+        const fs::path z = dir / "hdd" / "Partition4";
+        check(slurp(dir / "hdd" / "Partition4.fatx") == boot_a, "the utility drive's boot sector is session A's again");
+        check(slurp(z / "scratch.bin") == "session A" && !fs::exists(z / "other.bin"),
+              "its files are session A's again (" + slurp(z / "scratch.bin") + ")");
+        check(slurp(kept) == "from an earlier session", "the earlier session's file is kept");
+        c.steps(20);
+    }
+    {
+        { std::ofstream(kept, std::ios::binary) << "changed by another program"; }
+        Hle d(dir, image);
+        CHECK(d.ok && !d.load(s, err) && err.find("scratch file Partition5/kept.bin") != std::string::npos,
+              "a scratch file the state has by hash only, changed, is refused (" + err + ")");
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
 }  // namespace hle
 
 // ---------------------------------------------------------------------------
@@ -1404,6 +1469,7 @@ int main(int argc, char** argv) {
     hle::round_trip(image);
     hle::chain(image);
     hle::hdd(image);
+    hle::scratch(image);
     disk::tests();
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;

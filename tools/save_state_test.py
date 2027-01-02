@@ -127,6 +127,38 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
     g_n = os.path.join(work, 'g_n.xsav')
     rc, lines, rg, _ = capture(exe, xbe, work, 'g', ['--load-state', a0_m] + wn + ['--save-state-at', str(N_MS), g_n],
                                env_b, times, hdd_in=os.path.join(work, 'hdd_a0'))
+    # H (the test XBE only: a title may write its saves in between): the
+    # next session boots with another boot time and formats its utility
+    # drive, as Turok's XMountUtilityDrive does at every boot (a new FATX boot
+    # sector with a clock-derived volume ID, new scratch files). The test XBE
+    # formats nothing, so the format is written host-side after that run.
+    # A0's state must still load onto the folder, and put Partition4 back.
+    h_n = os.path.join(work, 'h_n.xsav')
+    hdd_a0 = os.path.join(work, 'hdd_a0')
+    boot4 = os.path.join(hdd_a0, 'Partition4.fatx')
+    scratch = os.path.join(hdd_a0, 'Partition4', 'scratch.bin')
+    rh = None
+    if times is TEST_TIMES:
+        before = open(boot4, 'rb').read() if os.path.isfile(boot4) else None
+        capture(exe, xbe, work, 'r', [], dict(env, XERMU_BOOT_TIME='1800000000'), times, hdd_in=hdd_a0)
+        with open(boot4, 'wb') as f:
+            f.write(b'FATX' + os.urandom(4) + (32).to_bytes(4, 'little') + bytes(500))
+        os.makedirs(os.path.dirname(scratch), exist_ok=True)
+        with open(scratch, 'wb') as f:
+            f.write(b'written by the next session')
+        rc, hl, rh, _ = capture(exe, xbe, work, 'h', ['--load-state', a0_m] + wn + ['--save-state-at', str(N_MS), h_n],
+                                env_b, times, hdd_in=hdd_a0)
+        after = open(boot4, 'rb').read() if os.path.isfile(boot4) else None
+        if not os.path.isfile(h_n):
+            print('\n'.join(hl[-30:]))
+            print('FAIL: H (after a session that formatted the utility drive) did not load or save')
+            rh = False
+        elif open(a_n, 'rb').read() != open(h_n, 'rb').read():
+            print('FAIL: H\'s state at N differs from A\'s')
+            rh = False
+        elif after != before or os.path.exists(scratch):
+            print('FAIL: H: the utility drive\'s boot sector or files were not put back')
+            rh = False
     print('A: ' + ra)
     print('B: ' + rb)
     print('C: ' + rc_)
@@ -139,6 +171,8 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
         if f1.read() != f2.read():
             print('FAIL: B\'s state at N differs from A\'s')
             ok = False
+    if rh is False:
+        ok = False
     if not os.path.isfile(g_n):
         print('\n'.join(lines[-30:]))
         print('FAIL: G (a new process, the saving run\'s own hard disk folder) did not load or save')
@@ -166,7 +200,8 @@ def check_capture(exe, tss, xbe, work, times=TEST_TIMES, cross_parser=False, whe
         ok = False
     if ok:
         print(f'capture: save at {M_MS} ms, load in a new process (on a copy of the hard disk, and on the saving run\'s '
-              f'own folder), save at {N_MS} ms: byte-identical; '
+              f'own folder{", and after a session that formatted the utility drive" if rh is not None else ""}), '
+              f'save at {N_MS} ms: byte-identical; '
               f'ends as a straight run ({field(ra, "steps")} steps, md5 {md5[0]})')
     return 0 if ok else 1
 
@@ -412,6 +447,20 @@ def check_frontend(exe, xbe, work):
         r = subprocess.run(cmd[:-2] + [script2, xbe], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, errors='replace', timeout=600)
         out += r.stdout.splitlines()
+    # Then the utility drive formatted by the session in between (as
+    # Turok's XMountUtilityDrive at every boot: a new boot sector with a
+    # clock-derived volume ID, new scratch files; written host-side, as the
+    # test XBE formats nothing): slot 1 still loads in a third process.
+    if r.returncode == 0:
+        hdd = os.path.join(work, 'hdd_ui')
+        with open(os.path.join(hdd, 'Partition4.fatx'), 'wb') as f:
+            f.write(b'FATX' + os.urandom(4) + (32).to_bytes(4, 'little') + bytes(500))
+        os.makedirs(os.path.join(hdd, 'Partition4'), exist_ok=True)
+        with open(os.path.join(hdd, 'Partition4', 'scratch.bin'), 'wb') as f:
+            f.write(b'written by the session in between')
+        r = subprocess.run(cmd[:-2] + [script2, xbe], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, errors='replace', timeout=600)
+        out += r.stdout.splitlines()
     for l in out:
         if '[ui-script]' in l or 'slot' in l.lower():
             print(l)
@@ -434,7 +483,7 @@ def check_frontend(exe, xbe, work):
         print(f'frontend: no slot1.xsav in a states/{name} folder')
         return 1
     print('frontend: saved to slot 1, loaded it (a restart into the state), an empty slot named; '
-          'loaded slot 1 in a new process')
+          'loaded slot 1 in a new process, and again after the utility drive was formatted in between')
     return 0
 
 

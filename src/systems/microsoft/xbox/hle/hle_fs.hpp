@@ -33,6 +33,7 @@
 #include "cpu/log.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
@@ -42,11 +43,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <chrono>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -218,6 +222,7 @@ public:
             failed_open_count_ = o.failed_open_count_;
             guest_now = std::move(o.guest_now);
             guest_times_ = std::move(o.guest_times_);
+            written_ = std::move(o.written_);
             std::swap(content_hashes_, o.content_hashes_);
             o.handles_.clear();
         }
@@ -904,6 +909,10 @@ public:
     // buffered handle reaches the file, and sets its time, only when the
     // buffer is flushed).  The host time is set as well, for later sessions.
     std::unordered_map<std::string, uint64_t> guest_times_;
+    // The files written in this process (the value is not used), moved and
+    // dropped with the guest times: state_hdd holds the scratch partitions'
+    // ones whole.  A load's files count as written.
+    std::unordered_map<std::string, uint64_t> written_;
     // A file or directory went (`to` empty) or moved: so do the guest times
     // of it and of everything under it.
     // The directory slots of the entries created in this session: a FATX
@@ -925,6 +934,7 @@ public:
     }
     void move_guest_times(const std::string& from, const std::string& to) {
         move_keys(guest_times_, from, to);
+        move_keys(written_, from, to);
         if (to.empty()) {
             if (auto it = created_order_.find(from); it != created_order_.end()) free_slot(from, it->second);
             for (auto it = free_slots_.begin(); it != free_slots_.end(); )   // a removed directory's own
@@ -949,6 +959,7 @@ public:
     }
     void stamp(const std::string& host) {
         content_hashes_->dirty(host);
+        written_[host] = 1;
         if (guest_now) set_time(host, guest_now());
     }
     // The file's time (FILETIME) for the guest, and the host's for later
@@ -956,6 +967,10 @@ public:
     void set_time(const std::string& host, uint64_t filetime) {
         if (host.empty()) return;
         guest_times_[host] = filetime;
+        set_host_time(host, filetime);
+    }
+    // The host's time of the file, from a guest time.
+    static void set_host_time(const std::string& host, uint64_t filetime) {
         const int64_t unix_100ns = (int64_t)filetime - FILETIME_UNIX_EPOCH;
         const auto ft = std::filesystem::file_time_type(std::chrono::duration_cast<std::filesystem::file_time_type::duration>(
             std::chrono::nanoseconds((unix_100ns + file_clock_offset_100ns()) * 100)));
@@ -1185,7 +1200,9 @@ public:
                 for (const Handle& h : files) {
                     std::error_code ec;
                     const std::string host = fs.host_path({h.device, h.host});
-                    ar.check(h.dir || h.volume || h.image || std::filesystem::is_regular_file(host, ec),
+                    // (A scratch partition's file: the HDD section puts it back.)
+                    ar.check(h.dir || h.volume || h.image || is_scratch(fs.devices_[size_t(h.device)].partition) ||
+                                 std::filesystem::is_regular_file(host, ec),
                              "the open file " + host + " is not there");
                 }
                 return;
@@ -1225,34 +1242,186 @@ public:
         }
     }
 
-    // The hard disk: the sectors written to its raw volumes this session
-    // (raw_sectors_: kept in memory, the disk's only overlay), and a digest
-    // of its host folders as the guest sees them (hdd_digest), which a load
-    // compares: the folders are written in place and cannot be put back, so
-    // a state loads only onto the folders it was saved with.
+    // The hard disk, in three parts:
+    //  - the sectors written to its raw volumes this session (raw_sectors_:
+    //    kept in memory, the disk's only overlay);
+    //  - the scratch partitions (3-5, the utility and cache drives X:, Y:,
+    //    Z:) and every partition's boot sector, as state content: a title
+    //    formats or fills them at each boot (a utility drive's new FATX boot
+    //    sector holds a clock-derived volume ID), so they must not decide
+    //    whether a state loads.  A load puts them back as they were.  The
+    //    files this process wrote (their guest times are the HLEF section's)
+    //    are in the state whole; the others by their SHA-1, and must be on
+    //    the disk as they were;
+    //  - a digest of the persistent partitions as the guest sees them
+    //    (hdd_digest), which a load compares: they are written in place and
+    //    cannot be put back, so a state loads only onto the ones it was
+    //    saved with.
+    struct ScratchFile {
+        bool dir = false;
+        bool held = false;                  // its contents are in the state
+        std::array<uint8_t, 20> sha1 = {};  // (not held)
+        std::vector<uint8_t> data;          // (held)
+        template<class Ar> friend void state(Ar& ar, ScratchFile& f) {
+            ar(f.dir, f.held, f.sha1);
+            uint32_t n = uint32_t(f.data.size());
+            ar.count(n);
+            if constexpr (Ar::loading) {
+                if (!ar.ok()) return;
+                std::vector<uint8_t> d(n);
+                const bool dry = ar.set_dry(false);
+                ar.bytes(d.data(), n);
+                ar.set_dry(dry);
+                if (ar.ok()) f.data = std::move(d);   // (the load reads it into a new entry)
+            } else {
+                ar.bytes(f.data.data(), n);
+            }
+        }
+    };
+    static bool is_scratch(int part) { return part >= 3 && part <= 5; }
+    // The scratch partitions' files and folders, by "Partition<N>/<path>":
+    // with_contents, the files this process wrote with their contents and
+    // the others' hashes; without, every file's hash.
+    std::map<std::string, ScratchFile> scratch_files(bool with_contents) const {
+        // The files this process wrote, by host path ('/' separators: a
+        // host path may name the same file with either).
+        auto slashed = [](std::string h) {
+            for (char& ch : h) if (ch == '\\') ch = '/';
+            return h;
+        };
+        std::set<std::string> written;
+        for (const auto& [host, t] : written_) written.insert(slashed(host));
+        std::map<std::string, ScratchFile> out;
+        for (size_t i = 0; i < devices_.size(); ++i) {
+            const Device& d = devices_[i];
+            if (!is_scratch(d.partition) || d.host.empty()) continue;
+            std::error_code ec;
+            for (auto it = std::filesystem::recursive_directory_iterator(d.host, ec);
+                 !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                const std::string rel = it->path().lexically_relative(d.host).generic_string();
+                ScratchFile f;
+                std::error_code e2;
+                f.dir = it->is_directory(e2);
+                if (!f.dir) {
+                    f.held = written.count(slashed(d.host + "/" + rel)) != 0;
+                    if (f.held && with_contents) f.data = read_whole(it->path());
+                    else {
+                        const uint64_t size = uint64_t(std::filesystem::file_size(it->path(), e2));
+                        content_hashes_->get(it->path(), size,
+                                             std::filesystem::last_write_time(it->path(), e2).time_since_epoch().count(),
+                                             f.sha1.data());
+                    }
+                }
+                out.emplace("Partition" + std::to_string(d.partition) + "/" + rel, std::move(f));
+            }
+        }
+        return out;
+    }
+    static std::vector<uint8_t> read_whole(const std::filesystem::path& p) {
+        std::ifstream f(p, std::ios::binary);
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    // The scratch partition `part`'s host folder, or "".
+    std::string scratch_dir(int part) const {
+        for (const Device& d : devices_)
+            if (d.partition == part && is_scratch(part)) return d.host;
+        return {};
+    }
     template<class Ar> friend void state_hdd(Ar& ar, HleFs& fs) {
+        std::map<std::string, ScratchFile> scratch;
+        std::map<int32_t, std::vector<uint8_t>> boot;   // partition -> its boot sector file (none: not listed)
         if constexpr (!Ar::loading) {
+            scratch = fs.scratch_files(true);
+            for (int p = 1; p <= 5; ++p) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(fs.boot_sector_path(p), ec)) boot[p] = read_whole(fs.boot_sector_path(p));
+            }
             std::string digest = fs.hdd_digest();
-            ar(fs.raw_sectors_, digest);
+            ar(fs.raw_sectors_, scratch, boot, digest);
         } else {
             decltype(fs.raw_sectors_) raw;
             std::string digest;
-            ar.local(raw, digest);
+            ar.local(raw, scratch, boot, digest);
             for (const auto& [part, sectors] : raw)
                 for (const auto& [at, s] : sectors)
                     ar.check(part >= 1 && part <= 5 && !(at & 511) && s.size() == 512, "a written sector is not one");
-            if (ar.ok() && !ar.stores())
+            for (const auto& [p, b] : boot) ar.check(p >= 1 && p <= 5 && b.size() <= 512, "a boot sector is not one");
+            for (const auto& [rel, f] : scratch) {
+                const bool scratch_part = rel.size() > 11 && rel.compare(0, 9, "Partition") == 0 && is_scratch(rel[9] - '0') &&
+                                          rel[10] == '/';
+                ar.check(scratch_part && rel.find("..") == std::string::npos && rel.find('\\') == std::string::npos &&
+                             !fs.scratch_dir(rel[9] - '0').empty(),
+                         "a scratch partition entry is not one: " + rel);
+            }
+            if (ar.ok() && !ar.stores()) {
                 ar.check(digest == fs.hdd_digest(),
                          "the hard disk's files (" + fs.hdd_dir_ +
                              ") changed since the state was saved: the state predates the disk's current contents, "
                              "so load a newer state or restore the disk from when the state was made (a state holds "
-                             "no copy of the disk's files)");
-            if (ar.stores()) fs.raw_sectors_ = std::move(raw);
+                             "no copy of the disk's persistent files)");
+                // The scratch files the state has by their hash only must be there as they were.
+                const std::map<std::string, ScratchFile> now = fs.scratch_files(false);
+                for (const auto& [rel, f] : scratch) {
+                    if (f.dir || f.held) continue;
+                    const auto n = now.find(rel);
+                    ar.check(n != now.end() && !n->second.dir && n->second.sha1 == f.sha1,
+                             "the hard disk's scratch file " + rel + " (" + fs.hdd_dir_ +
+                                 ") changed since the state was saved, and the state holds only its hash: load a "
+                                 "newer state");
+                }
+            }
+            if (ar.stores()) {
+                fs.raw_sectors_ = std::move(raw);
+                fs.restore_scratch(scratch, boot);
+            }
         }
     }
-    // SHA-1 (hex) over the hard disk's host folders: each partition's files
-    // and folders (path below the partition, kind, size, contents),
-    // partition0.bin and the boot sectors.  No host times: a copy, backup or
+    // A load: the scratch partitions and the boot sectors as the state has
+    // them (the open files were closed by the HLEF section's load).
+    void restore_scratch(const std::map<std::string, ScratchFile>& scratch, const std::map<int32_t, std::vector<uint8_t>>& boot) {
+        std::error_code ec;
+        for (int p = 3; p <= 5; ++p) {   // what the state does not list goes
+            const std::string dir = scratch_dir(p);
+            if (dir.empty()) continue;
+            std::vector<std::filesystem::path> gone;
+            for (auto it = std::filesystem::recursive_directory_iterator(dir, ec);
+                 !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                const std::string rel = "Partition" + std::to_string(p) + "/" + it->path().lexically_relative(dir).generic_string();
+                const auto s = scratch.find(rel);
+                std::error_code e2;
+                if (s == scratch.end() || s->second.dir != it->is_directory(e2)) gone.push_back(it->path());
+            }
+            for (const auto& g : gone) std::filesystem::remove_all(g, ec);
+        }
+        for (const auto& [rel, f] : scratch) {
+            const std::string host = scratch_dir(rel[9] - '0') + rel.substr(10);
+            if (f.dir) { std::filesystem::create_directories(host, ec); continue; }
+            if (!f.held) continue;
+            std::filesystem::create_directories(std::filesystem::path(host).parent_path(), ec);
+            if (FILE* fp = fopen(host.c_str(), "wb")) {
+                if (!f.data.empty()) fwrite(f.data.data(), 1, f.data.size(), fp);
+                fclose(fp);
+            }
+            content_hashes_->dirty(host);
+            written_[host] = 1;
+            if (auto g = guest_times_.find(host); g != guest_times_.end()) set_host_time(host, g->second);
+        }
+        for (int p = 1; p <= 5; ++p) {
+            const std::string bp = boot_sector_path(p);
+            const auto b = boot.find(p);
+            if (b == boot.end()) {
+                std::filesystem::remove(bp, ec);
+            } else if (FILE* fp = fopen(bp.c_str(), "wb")) {
+                fwrite(b->second.data(), 1, b->second.size(), fp);
+                fclose(fp);
+            }
+            content_hashes_->dirty(bp);
+        }
+    }
+    // SHA-1 (hex) over the hard disk's persistent host folders: each
+    // persistent partition's (1, 2) files and folders (path below the
+    // partition, kind, size, contents) and partition0.bin.  Not the scratch
+    // partitions or the boot sectors (state_hdd holds them).  No host times: a copy, backup or
     // sync of the folders that leaves names and contents alone keeps the
     // states made on them loadable.  Each file's contents hash is kept by its
     // size and host time (HddContentHashes, persisted next to the folders),
@@ -1282,7 +1451,7 @@ public:
             mix(h, sizeof h);
         };
         for (const Device& d : devices_) {
-            if (d.partition < 1 || d.host.empty()) continue;
+            if (d.partition < 1 || is_scratch(d.partition) || d.host.empty()) continue;
             const std::string tag = "Partition" + std::to_string(d.partition);
             std::vector<std::pair<std::string, std::filesystem::path>> named;
             std::error_code ec;
@@ -1294,7 +1463,6 @@ public:
             for (const auto& [rel, p] : named) mix_file(rel, p);
         }
         mix_file("partition0.bin", hdd_dir_ + "/partition0.bin");
-        for (int p = 1; p <= 5; ++p) mix_file("Partition" + std::to_string(p) + ".fatx", boot_sector_path(p));
         uint8_t d[20];
         content_hashes_->persist();
         sha1_detail::sha1_final(&c, d);
