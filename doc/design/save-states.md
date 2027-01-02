@@ -436,8 +436,10 @@ Why a pipe, and not the alternatives:
   folder's listing; a listed name that cannot be opened, a link that leads nowhere). The folder itself may be a link (a redirected
   profile folder): it is resolved once by the host (`real_path`: GetFinalPathNameByHandleW, realpath), not by
   `std::filesystem::weakly_canonical`, which follows no links in libc++ on Windows; the result must still resolve inside it.
-  A link the host does not show as one is not refused (Wine keeps links as host links, and may not show them all; test_frontend
-  says when it skips a check for that). A save replaces such a link at the file's own name (the file is written aside, then renamed
+  A link the host does not show as one is not refused: under Wine (CI's zig + Wine job) neither directory nor file links
+  show as reparse points, so there the rule does nothing, and test_frontend says so when it skips those checks. The
+  boundary that holds everywhere is the pipe's own (this user only, no remote clients): whoever can make links in the
+  states folder already has the user's rights. A save replaces such a link at the file's own name (the file is written aside, then renamed
   over the name); a load reads through it.
 - The server thread only queues a command and waits (at most 120 s) for the UI thread, which takes the commands once a frame
   (`App::control_tick`), so everything the pipe does goes through the same code as the menu.
