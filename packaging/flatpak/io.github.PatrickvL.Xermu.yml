@@ -51,6 +51,7 @@ modules:
         -DFETCHCONTENT_SOURCE_DIR_XZ=$PWD/deps/xz
         -DFETCHCONTENT_SOURCE_DIR_LIBARCHIVE=$PWD/deps/libarchive
         -DFETCHCONTENT_SOURCE_DIR_LIBCHDR=$PWD/deps/libchdr
+        -DFETCHCONTENT_SOURCE_DIR_ZSTD=$PWD/deps/zstd
       - cmake --build build --target xermu --parallel $FLATPAK_BUILDER_N_JOBS
       - install -Dm755 build/xermu $FLATPAK_DEST/bin/xermu
       - >
@@ -127,3 +128,8 @@ modules:
         url: https://github.com/rtissera/libchdr.git
         commit: 72db197125ab29f1ef3bec4066884ec0e10851c8
         dest: deps/libchdr
+      - type: git
+        url: https://github.com/facebook/zstd.git
+        tag: v1.5.7
+        commit: f8745da6ff1ad1e7bab384bd1f9d742439278e99
+        dest: deps/zstd
