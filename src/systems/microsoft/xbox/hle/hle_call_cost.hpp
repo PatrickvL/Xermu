@@ -20,11 +20,12 @@
 
 namespace xbe {
 
-// On by default?  (Off until a before/after census of the in-game titles is
-// clean.)  Once on, turning it off while online goes through
-// online_safe_allows (default_hle_handler): free kernel calls run loading and
-// frame loops faster than a console.
-inline constexpr bool HLE_CALL_TIME_DEFAULT = false;
+// On by default (since 2027-01-02, after a census of 17 in-game titles and an
+// A/B/B/A recheck of its outliers); XERMU_HLE_CALL_TIME=0 turns it off.
+// Turning it off while online goes through online_safe_allows
+// (default_hle_handler): free kernel calls run loading and frame loops faster
+// than a console.
+inline constexpr bool HLE_CALL_TIME_DEFAULT = true;
 
 // XERMU_HLE_CALL_TIME=1 or 0 in the environment, else the default.
 inline bool hle_call_time_from_env() {

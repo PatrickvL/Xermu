@@ -99,8 +99,8 @@ HLE uses cycle time, as the guest kernels do
 ([cpu-jit.md](cpu-jit.md#214-guest-time)); `XERMU_CYCLE_TIME=0` brings back
 the step timing model.
 
-Kernel call time (`XERMU_HLE_CALL_TIME=1`; off by default until a census
-of the in-game titles is clean): each kernel call that returns to its caller
+Kernel call time (on by default since 2027-01-02; `XERMU_HLE_CALL_TIME=0`
+turns it off): each kernel call that returns to its caller
 is charged, as device time, the cycles the retail kernel's export took under
 cycle time (`hle/hle_call_cost.hpp`). Exports whose work follows a size
 argument (copies, fills, file reads and writes) get a per-KiB term. A wait is
@@ -118,6 +118,17 @@ it, overwriting that stack slot until the next iteration's push: the skip's
 check holds such stores aside and accepts the iteration only if every one is
 back to what memory holds at its end (at most 16 per iteration).
 KeQueryPerformanceCounter moves within a tick, so its loops run as written.
+
+The default was chosen after two speed measurements. The first was a census of 16 in-game titles, one 45 s window per
+setting. The second was an A/B/B/A recheck of four outliers:
+- AMF Extreme Bowling: about 2% faster with it on.
+- Jurassic Park Operation Genesis: 12-13% slower. The title submits more draws per guest second with it on, a different
+  workload rather than overhead.
+- Spyro: inconclusive.
+- Unreal Championship: not comparable, because the two settings reach different spots.
+
+States saved with it off are refused with it on, and the reverse, because the setting is the save-state key field
+`hle_call_time`.
 
 ## oxkrnl
 
