@@ -1464,6 +1464,7 @@ struct Nv2aVkRenderer {
         return reinterpret_cast<const uint32_t*>(read_state())[VSH_CONST_DWORD + dword];
     }
     void vsh_const_write(uint32_t dword, uint32_t value);
+    void ctl_update(uint32_t& field, uint32_t v);
     PfifoControlBlock* ctl() {
         return reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state_ptr) +
                                                    GpuBufferLayout::CTL_OFFSET);

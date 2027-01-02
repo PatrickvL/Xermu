@@ -3133,35 +3133,42 @@ void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height
     display_line_shift = line_shift;
     display_blank = blank;
     PfifoControlBlock* c = ctl();
-    c->pcrtc_start    = ram_bytes ? (start & (ram_bytes - 1)) : start;
-    c->display_width  = width;
-    c->display_height = height;
-    c->display_pitch  = pitch;
-    c->display_bpp    = format == DisplayFormat::X8R8G8B8 ? 4 : 2;
-    c->display_format = uint32_t(format);
-    ctl_written(&c->pcrtc_start, sizeof c->pcrtc_start);
-    ctl_written(&c->display_width, sizeof c->display_width);
-    ctl_written(&c->display_height, sizeof c->display_height);
-    ctl_written(&c->display_pitch, sizeof c->display_pitch);
-    ctl_written(&c->display_bpp, sizeof c->display_bpp);
-    ctl_written(&c->display_format, sizeof c->display_format);
+    ctl_update(c->pcrtc_start, ram_bytes ? (start & (ram_bytes - 1)) : start);
+    ctl_update(c->display_width, width);
+    ctl_update(c->display_height, height);
+    ctl_update(c->display_pitch, pitch);
+    ctl_update(c->display_bpp, format == DisplayFormat::X8R8G8B8 ? 4u : 2u);
+    ctl_update(c->display_format, uint32_t(format));
+}
+
+// A control block field set to `v`: written to every slot (ctl_written, which
+// waits for the GPU to go idle) only when it changes.  Every slot holds the
+// same value (each change goes to all of them), so an unchanged one needs
+// nothing: the display state latched each frame mostly stays the same, and a
+// wait for an idle GPU at every latch held the emulation thread (and the
+// pipelining of the guest's GPU work) up once per host frame.
+void Nv2aVkRenderer::ctl_update(uint32_t& field, uint32_t v) {
+    if (field == v) return;
+    field = v;
+    ctl_written(&field, sizeof field);
 }
 
 void Nv2aVkRenderer::set_gamma(const uint8_t* palette, bool enabled) {
     if (!state_ptr) return;
     PfifoControlBlock* c = ctl();
-    c->gamma_enable = enabled ? 1u : 0u;
-    ctl_written(&c->gamma_enable, sizeof c->gamma_enable);
+    ctl_update(c->gamma_enable, enabled ? 1u : 0u);
     if (!enabled) return;
+    uint32_t g[256];
     for (int i = 0; i < 256; ++i)
-        c->gamma[i] = (uint32_t(palette[i * 3]) << 16) | (uint32_t(palette[i * 3 + 1]) << 8) |
-                      uint32_t(palette[i * 3 + 2]);
+        g[i] = (uint32_t(palette[i * 3]) << 16) | (uint32_t(palette[i * 3 + 1]) << 8) | uint32_t(palette[i * 3 + 2]);
+    if (std::memcmp(c->gamma, g, sizeof g) == 0) return;   // (as ctl_update)
+    std::memcpy(c->gamma, g, sizeof g);
     ctl_written(c->gamma, sizeof c->gamma);
 }
 
 void Nv2aVkRenderer::set_overlay(const Overlay& o) {
     if (!state_ptr) return;
-    uint32_t* v = ctl()->overlay;
+    uint32_t v[std::size(PfifoControlBlock{}.overlay)];
     const uint32_t mask = ram_bytes ? ram_bytes - 1 : 0xFFFFFFFFu;
     v[0] = (o.enabled ? 1u : 0u) | (o.color_key ? 2u : 0u) | (o.yuy2 ? 4u : 0u);
     v[1] = o.address & mask;
@@ -3175,7 +3182,10 @@ void Nv2aVkRenderer::set_overlay(const Overlay& o) {
     v[9] = o.key & 0xFFFFFFu;
     v[10] = o.limit & mask;
     v[11] = 0;
-    ctl_written(v, sizeof ctl()->overlay);
+    uint32_t* c = ctl()->overlay;
+    if (std::memcmp(c, v, sizeof v) == 0) return;   // (as ctl_update)
+    std::memcpy(c, v, sizeof v);
+    ctl_written(c, sizeof v);
 }
 
 // Copy mode: the pages written since the last sync (Executor::ram_copy_changed),
