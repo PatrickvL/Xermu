@@ -59,8 +59,6 @@ int main() {
     CHECK(slots({0x0F, 0xA3, 0x03}) == 8, "BT m,r: 8 (Agner)");
     CHECK(slots({0xDF, 0x33}) == 169, "FBSTP m80: 169 (Agner)");
     CHECK(slots({0xCD, 0x2D}) == 90, "INT imm8: 30 cycles, a gate transfer (estimate)");
-    CHECK(slots({0x0F, 0x10, 0x03}) == 12, "MOVUPS xmm,m128: 4 cycles (Agner)");
-    CHECK(slots({0x0F, 0x11, 0x03}) == 12, "MOVUPS m128,xmm: 4 cycles (Agner)");
     CHECK(slots({0xFF, 0xD0}) == 8, "CALL r: 5 µops (Agner) + 1 cycle");
     CHECK(slots({0xFF, 0x10}) == 11, "CALL m32 (near): 8 µops (Agner) + 1 cycle");
     CHECK(slots({0xFF, 0x18}) == 37, "CALL m16:32 (far): 34 µops (Agner) + 1 cycle");
@@ -98,6 +96,15 @@ int main() {
     CHECK(trace_cycles({{0x75, 0xFE}}) == 2, "JNZ to itself: 2 cycles per iteration");
     const std::vector<uint8_t> jmp = {0xEB, 0x00};             // jmp short (followed)
     CHECK(trace_cycles({jmp, jmp, jmp}) == 6, "3 taken JMPs: one per 2 cycles, 6 (slots 4)");
+    std::printf("Memory ports (Agner ch. 6.6: one load, one store per cycle):\n");
+    const std::vector<uint8_t> load = {0x8B, 0x03}, store = {0x89, 0x01};   // mov eax,[ebx] / mov [ecx],eax
+    CHECK(trace_cycles({load, load, load}) == 3, "3 loads: port 2, 3 cycles (slots 1)");
+    CHECK(trace_cycles({store, store, store}) == 3, "3 stores: ports 3 and 4, 3 cycles (slots 2)");
+    CHECK(trace_cycles({load, store, add_rr}) == 2, "load + store + ALU op: slots 4, 2 cycles");
+    CHECK(trace_cycles({{0x50}, {0x53}, {0x58}, {0x5B}}) == 4, "2 PUSH + 2 POP: 10 slots, 4 cycles");
+    CHECK(trace_cycles({{0x0F, 0x28, 0x03}}) == 2, "MOVAPS xmm,m128: two loads, 2 cycles");
+    CHECK(trace_cycles({{0x0F, 0x10, 0x03}}) == 4, "MOVUPS xmm,m128: four loads, 4 cycles (Agner)");
+    CHECK(trace_cycles({{0x0F, 0x11, 0x03}}) == 4, "MOVUPS m128,xmm: 9 µops, four stores, 4 cycles (Agner)");
     std::printf("SSE (Agner µops, ports 0 and 1):\n");
     const std::vector<uint8_t> addps = {0x0F, 0x58, 0xC1};     // addps xmm0, xmm1 (port 1)
     const std::vector<uint8_t> mulps = {0x0F, 0x59, 0xD3};     // mulps xmm2, xmm3 (port 0)

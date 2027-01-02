@@ -40,7 +40,10 @@
 // most one every two cycles, [Agner]): the out-of-order core (p.1-3, "The
 // Out-of-order Core") runs other µops meanwhile.  SSE instructions, which
 // Table D-1 gives no µop count for, cost their [Agner] µops, and the trace
-// at least the µops its busier SSE port (0 or 1) takes.  The trace builder charges
+// at least the µops its busier SSE port (0 or 1) takes.  Memory µops: one
+// load per cycle (port 2) and one store per cycle (ports 3 and 4), [Agner]
+// ch. 6.6, so a trace costs at least its loads and at least its stores
+// (mem_uops).  The trace builder charges
 // the cycles of the instructions an exit ran.  Not modelled:
 // dependency latencies (e.g. the 3-cycle load, Table 1-1), the 4-1-1
 // decoder template, cache and TLB misses, mispredicted branches (10-15
@@ -751,7 +754,7 @@ inline constexpr Form FORMS[] = {
 // their µops in slots, and the trace at least the busy cycles of its busiest
 // unit, so the out-of-order core overlaps other µops with them.
 enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_SSE_DIV, UNIT_BRANCH,
-                     UNIT_PORT0, UNIT_PORT1, UNIT_COUNT };
+                     UNIT_PORT0, UNIT_PORT1, UNIT_LOAD, UNIT_STORE, UNIT_COUNT };
 struct UnitBusy { Unit unit; uint32_t cycles; };
 
 // The x87 divider's time depends on the precision control (FCW.PC), which
@@ -858,6 +861,8 @@ inline constexpr SseForm SSE_FORMS[] = {
     {ZYDIS_MNEMONIC_SQRTPS,         2, 0, 2, 4, 0},
     {ZYDIS_MNEMONIC_SQRTSS,         2, 0, 2, 3, 0},
     {ZYDIS_MNEMONIC_MOVMSKPS,       1, 0, 1, 0, 0},
+    {ZYDIS_MNEMONIC_MOVAPS,         0, 0, 2, 2, 4},
+    {ZYDIS_MNEMONIC_MOVUPS,         0, 0, 2, 4, 9},   // four loads / stores (mem_uops)
     {ZYDIS_MNEMONIC_MOVSS,          0, 0, 1, 2, 2},
     {ZYDIS_MNEMONIC_MOVHPS,         0, 0, 1, 1, 2},
     {ZYDIS_MNEMONIC_MOVLPS,         0, 0, 1, 1, 2},
@@ -890,18 +895,6 @@ inline const SseForm* sse_form(ZydisMnemonic mn) {
 }
 inline uint32_t sse_uops(const SseForm& f, bool load, bool store) {
     return store ? f.store : load ? f.load : f.reg;
-}
-
-// MOVAPS / MOVUPS: throughput per form (load, register, store).  MOVAPS:
-// Table D-1.  MOVUPS memory forms: [Agner] reciprocal throughput 4 for both
-// (load: 4 µops on the one load port; store: 4 each on the store-address
-// and store-data ports, plus 1); Table D-1's 2 / 3 are less than those
-// single ports allow.
-inline constexpr uint32_t MOVUPS_MEM_CYCLES = 4;
-inline uint32_t sse_move_cycles(ZydisMnemonic mn, bool load, bool store) {
-    if (mn == ZYDIS_MNEMONIC_MOVAPS) return load || store ? 2 : 1;
-    if (mn == ZYDIS_MNEMONIC_MOVUPS) return load || store ? MOVUPS_MEM_CYCLES : 1;  // register form as MOVAPS
-    return 0;
 }
 
 // Whole cycles for what no µop row above covers: the "complex" rows of
@@ -1016,8 +1009,6 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
     uint32_t slots;
     if (rep) {
         slots = REP_START * SLOTS_PER_CYCLE;   // elements in the helpers
-    } else if (const uint32_t c = sse_move_cycles(mn, load, store)) {
-        slots = c * SLOTS_PER_CYCLE;
     } else if (const SseForm* sf = sse_form(mn)) {
         slots = sse_uops(*sf, load, store);
     } else {
@@ -1033,10 +1024,31 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
     return slots;
 }
 
+// Load and store µops of an instruction: [Agner] ch. 6.6, a memory read is
+// one µop on port 2, a memory write one on port 3 (address) and one on port
+// 4 (data), and each port takes one µop per cycle.  Every memory operand
+// counts, the implicit stack ones of PUSH, POP, CALL and RET included (not
+// LEA's address); an operand wider than 64 bits (m80, m128) moves in two
+// µops ([Agner]: FLD m80 and MOVAPS xmm,m128 two loads, FSTP m80 and MOVAPS
+// m128,xmm two stores; MOVUPS four of either).  [estimate] PUSHA / POPA and the microcoded
+// FNSAVE-class forms count as one operand.
+struct MemUops { uint32_t loads = 0, stores = 0; };
+inline MemUops mem_uops(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    MemUops m;
+    for (int i = 0; i < (int)insn.operand_count; ++i) {
+        const ZydisDecodedOperand& op = ops[i];
+        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.type == ZYDIS_MEMOP_TYPE_AGEN) continue;
+        const uint32_t n = insn.mnemonic == ZYDIS_MNEMONIC_MOVUPS ? 4 : op.size > 64 ? 2 : 1;
+        if (op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)  m.loads  += n;
+        if (op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) m.stores += n;
+    }
+    return m;
+}
+
 // The cycles of a trace's instructions so far: their slots in whole cycles,
-// rounded up, or the busy cycles of the busiest unit (trace_unit_busy) if
-// that is more.  Monotonic, so an exit after any instruction charges the
-// prefix it ran (the trace builder keeps one per trace).
+// rounded up, or the busy cycles of the busiest unit (trace_unit_busy,
+// mem_uops) if that is more.  Monotonic, so an exit after any instruction
+// charges the prefix it ran (the trace builder keeps one per trace).
 struct TraceCycles {
     uint32_t slots = 0;
     uint32_t busy[UNIT_COUNT] = {};
@@ -1048,6 +1060,9 @@ struct TraceCycles {
             charge({UNIT_PORT0, f->p0});
             charge({UNIT_PORT1, f->p1});
         }
+        const MemUops m = mem_uops(insn, ops);
+        if (m.loads)  charge({UNIT_LOAD, m.loads});
+        if (m.stores) charge({UNIT_STORE, m.stores});
         return cycles();
     }
     void charge(UnitBusy u) {
