@@ -61,6 +61,18 @@ int main() {
     CHECK(slots({0xCD, 0x2D}) == 90, "INT imm8: 30 cycles, a gate transfer (estimate)");
     CHECK(slots({0x0F, 0x10, 0x03}) == 12, "MOVUPS xmm,m128: 4 cycles (Agner)");
     CHECK(slots({0x0F, 0x11, 0x03}) == 12, "MOVUPS m128,xmm: 4 cycles (Agner)");
+    CHECK(slots({0xFF, 0xD0}) == 8, "CALL r: 5 µops (Agner) + 1 cycle");
+    CHECK(slots({0xFF, 0x10}) == 11, "CALL m32 (near): 8 µops (Agner) + 1 cycle");
+    CHECK(slots({0xFF, 0x18}) == 37, "CALL m16:32 (far): 34 µops (Agner) + 1 cycle");
+    CHECK(slots({0xC2, 0x08, 0x00}) == 8, "RET imm16: 5 µops (Agner) + 1 cycle");
+    CHECK(slots({0x0F, 0xB1, 0xD8}) == 5, "CMPXCHG r,r: 5 (nand2mario)");
+    CHECK(slots({0xA5}) == 6, "MOVSD: 6 (Agner)");
+    CHECK(slots({0xAD}) == 2, "LODSD: 2 (Agner)");
+    CHECK(slots({0x61}) == 10, "POPAD: 10 (Agner)");
+    CHECK(slots({0x0F, 0x31}) == 31, "RDTSC: 31 (Agner)");
+    CHECK(slots({0xDA, 0x03}) == 7, "FIADD m32: 7 (Agner)");
+    CHECK(slots({0x0F, 0xAE, 0x03}) == 116, "FXSAVE: 116 (Agner)");
+    CHECK(slots({0x0F, 0xAE, 0x13}) == 45, "LDMXCSR: 15 cycles (Agner reciprocal throughput)");
     CHECK(slots({0xF3, 0xAE}) == 36, "REP SCASB: the 12-cycle start (elements in the helper)");
     std::printf("Taken branches (p.1-6):\n");
     CHECK(slots({0x75, 0xFB}) == 4, "JNZ backward: 1 µop + 1 cycle");
