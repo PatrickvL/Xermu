@@ -1905,7 +1905,13 @@ struct Nv2aLagModelT {
     // final results: a job is done once they are final or the RAM its GPU
     // work writes and reads is guarded (the renderer's ready_hook).  (HL2
     // pauses the pusher, DMA_PUSH, about 90 times a second; each pause
-    // waited for the GPU.)
+    // waited for the GPU.)  Nor is the owned render target written back
+    // then: its pages stay guarded GPU_OWNED, so an access asks for the
+    // write-back first (owned_writeback), and its store stays pending for
+    // the next batches to continue.  (Turok - Evolution writes
+    // DMA_SUBROUTINE at each of its traps, one draw apart: each write-back
+    // was a render and a submission of its own, and kept the batches from
+    // sharing a submission.)
     // A save's drain (PusherSync::drain_for_save), with nothing pending (a
     // save waits for that: busy): the render thread's jobs done, the owned
     // surfaces written back, the GPU idle, the occlusion reports and the GPU
@@ -1927,7 +1933,7 @@ struct Nv2aLagModelT {
         nv->s0.lag_barriers.add();
         while (!pending.empty()) commit_front(true);
         sync(Nv2aS0Stats::RT_BARRIER);   // (committed jobs still running)
-        write_back_owned();
+        if (gpu) write_back_owned();
         reap();
         if (gpu) wait_gpu(Nv2aS0Stats::RT_GPU);   // (deferred render ends: their GPU work too)
         valid = false;
