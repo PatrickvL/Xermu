@@ -1475,6 +1475,7 @@ struct Executor {
     // last inline CLI/STI).  Linked or not, a trace then reads the same
     // time: guest timing depends on the guest instructions only.
     uint64_t   read_tsc_in_trace(uint32_t pre);
+    uint64_t   trace_time_steps(uint32_t pre) const;
     void       trace_time_enter(uint32_t pre);
     void       trace_time_leave() { tick_counter = trace_time_saved_; }
     uint32_t   trace_time_saved_ = 0;

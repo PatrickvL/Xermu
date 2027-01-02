@@ -356,7 +356,29 @@ void test_tsc_frequency() {
 #endif
 }
 
+// The TSC follows the CPU's steps into the tick: a read that moved on by
+// some cycles sees those cycles, not at least TSC_STEP (which ran the
+// counter ahead of the device clock in RDTSC-heavy code, and then held it);
+// steps past the next tick (a dispatch that overshoots it, cycle time) keep
+// counting; a read with no step passed still sees time move.
+void test_tsc_reads() {
+    std::printf("TSC reads\n");
+    Machine m;
+    m.exec->tick_counter = 100;
+    const uint64_t a = m.exec->read_tsc();
+    m.exec->tick_counter = 110;
+    const uint64_t b = m.exec->read_tsc();
+    check(b - a >= 9 && b - a <= 11, "10 steps later: about 10 cycles on");
+    const uint64_t c = m.exec->read_tsc();
+    check(c > b, "no step later: still on");
+    m.exec->tick_counter = 100 + 3 * systems::xbox::DEVICE_STEPS_PER_TICK;
+    const uint64_t d = m.exec->read_tsc();
+    check(d - a >= 3 * 1024 - 2 && d - a <= 3 * 1024 + 2, "3 ticks of steps past the tick: about 3072 cycles on");
+    m.exec->tick_counter = 0;
+}
+
 int main() {
+    test_tsc_reads();
     test_tsc_frequency();
     test_pm_timer_rate();
     test_pit_rate();

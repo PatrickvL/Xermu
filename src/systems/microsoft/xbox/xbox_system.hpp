@@ -568,16 +568,24 @@ inline uint64_t hw_ide_dma_ticks(void* user, int device, uint8_t xfer_mode, uint
 
 // The Xbox CPU's time-stamp counter: a Pentium III at 733 MHz counting
 // device time (deterministic, like PTIMER), to the step: the device ticks
-// and the CPU's steps into the next one (about a cycle each).  Within a
-// trace the steps do not move, so each read also moves the counter at
-// least TSC_STEP cycles past the last value read: back-to-back RDTSCs see
-// time pass, as on hardware (an RDTSC takes about that long).
+// and the CPU's steps into the next one (about a cycle each).  Under cycle
+// time a read inside a trace sees the cycles of the instructions before it
+// (read_tsc_in_trace), RDTSC's own included.  Without cycle time the steps
+// do not move within a trace, so a read that finds the counter where the
+// last one left it moves it TSC_STEP cycles on: back-to-back RDTSCs see
+// time pass.  Only then: moving every read at least TSC_STEP past the last
+// ran the counter ahead of the device clock in RDTSC-heavy code (reads
+// charged less than TSC_STEP), and it then stood still until the clock
+// caught up.
 static constexpr uint64_t XBOX_CPU_HZ = 733'333'333;
 inline uint64_t xbox_guest_tsc(void* user) {
     constexpr uint64_t TSC_STEP = 32;
     auto* hw = static_cast<XboxHardware*>(user);
-    uint64_t tsc = device_step_cycles(hw->device_time, hw->sub_tick ? *hw->sub_tick : 0, XBOX_CPU_HZ);
-    if (tsc < hw->tsc_last + TSC_STEP) tsc = hw->tsc_last + TSC_STEP;
+    // Inside a trace the steps may run past the next tick (read_tsc_in_trace).
+    const uint32_t sub = hw->sub_tick ? *hw->sub_tick : 0;
+    uint64_t tsc = device_step_cycles(hw->device_time + sub / DEVICE_STEPS_PER_TICK, sub % DEVICE_STEPS_PER_TICK,
+                                      XBOX_CPU_HZ);
+    if (tsc <= hw->tsc_last) tsc = hw->tsc_last + TSC_STEP;
     hw->tsc_last = tsc;
     return tsc;
 }

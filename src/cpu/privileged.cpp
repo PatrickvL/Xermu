@@ -339,18 +339,29 @@ void Executor::near_branch16(const ZydisDecodedInstruction& insn, const ZydisDec
 
 // The guest's time-stamp counter: the machine's clock when it provides one
 // (guest_tsc: deterministic, e.g. the Xbox device clock), else the host's.
+// Device steps since the dispatch's start tick: the cycles its traces
+// charged (the MMIO costs and the interrupt exit pushed into cycles_left
+// are in io_steps_, or no time at all) and `pre`.
+uint64_t Executor::trace_time_steps(uint32_t pre) const {
+    const int64_t ran = ctx.cycles_start - (ctx.cycles_left + dispatch_bias_);
+    return uint64_t(tick_counter) + uint64_t(ran > 0 ? ran : 0) + io_steps_ + pre;
+}
+
 void Executor::trace_time_enter(uint32_t pre) {
     trace_time_saved_ = tick_counter;
     if (!ctx.cycle_time || !tick_period) return;
-    // Cycles the dispatch's traces charged (the MMIO costs and the interrupt
-    // exit pushed into cycles_left are in io_steps_, or no time at all).
-    const int64_t ran = ctx.cycles_start - (ctx.cycles_left + dispatch_bias_);
-    const uint64_t now = uint64_t(tick_counter) + uint64_t(ran > 0 ? ran : 0) + io_steps_ + pre;
-    tick_counter = uint32_t(std::min<uint64_t>(now, tick_period - 1));
+    tick_counter = uint32_t(std::min<uint64_t>(trace_time_steps(pre), tick_period - 1));
 }
 
+// The device timers stop at the next device tick until the dispatch ends
+// (trace_time_enter); the time-stamp counter, the CPU's own count, runs on
+// past it when a dispatch overshoots the tick (a long trace, a REP string
+// helper, code with interrupts off), so code timed with RDTSC sees the
+// cycles it ran.
 uint64_t Executor::read_tsc_in_trace(uint32_t pre) {
-    trace_time_enter(pre);
+    trace_time_saved_ = tick_counter;
+    if (ctx.cycle_time && tick_period)
+        tick_counter = uint32_t(std::min<uint64_t>(trace_time_steps(pre), UINT32_MAX));
     const uint64_t tsc = read_tsc();
     trace_time_leave();
     return tsc;
