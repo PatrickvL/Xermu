@@ -43,10 +43,11 @@
 // at least the µops its busier SSE port (0 or 1) takes.  Memory µops: one
 // load per cycle (port 2) and one store per cycle (ports 3 and 4), [Agner]
 // ch. 6.6, so a trace costs at least its loads and at least its stores
-// (mem_uops).  The trace builder charges
+// (mem_uops), and at least the cycles the 4-1-1 decoder takes (Decoder).
+// The trace builder charges
 // the cycles of the instructions an exit ran.  Not modelled:
-// dependency latencies (e.g. the 3-cycle load, Table 1-1), the 4-1-1
-// decoder template, cache and TLB misses, mispredicted branches (10-15
+// dependency latencies (e.g. the 3-cycle load, Table 1-1), 16-byte fetch
+// block boundaries, cache and TLB misses, mispredicted branches (10-15
 // cycles on average, p.1-6), partial register stalls.  So the sum is a lower
 // bound of the time a Pentium III takes, not a prediction of it.
 
@@ -995,8 +996,12 @@ inline const Form* find_form(const ZydisDecodedInstruction& insn, const ZydisDec
     return best;
 }
 
-// Retire slots (1/3 cycle) the instruction costs; see the model above.
-inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+// What an instruction costs: retire slots (1/3 cycle; see the model
+// above), its µops, and whether the microcode sequencer (MSROM) issues
+// them: Table C-1's "complex" forms, REP and LOCK forms, and any form of
+// more than four µops ([Agner] ch. 6.2, [n2m]: D0 issues up to four).
+struct InsnCost { uint32_t slots, uops; bool msrom; };
+inline InsnCost p6_insn_cost(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
     const ZydisMnemonic mn = insn.mnemonic;
     const bool rep = (insn.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
                                          ZYDIS_ATTRIB_HAS_REPNE)) != 0;
@@ -1006,23 +1011,73 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
         if (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_READ)  load = true;
         if (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) store = true;
     }
-    uint32_t slots;
+    InsnCost c{0, 0, rep};
     if (rep) {
-        slots = REP_START * SLOTS_PER_CYCLE;   // elements in the helpers
+        c.uops = REP_START * SLOTS_PER_CYCLE;   // elements in the helpers
     } else if (const SseForm* sf = sse_form(mn)) {
-        slots = sse_uops(*sf, load, store);
+        c.uops = sse_uops(*sf, load, store);
     } else {
         const Form* f = find_form(insn, ops);
-        slots = f && f->uops ? f->uops : estimate_cycles(mn) * SLOTS_PER_CYCLE;
+        c.msrom = !f || !f->uops;
+        c.uops = f && f->uops ? f->uops : estimate_cycles(mn) * SLOTS_PER_CYCLE;
     }
+    c.msrom |= c.uops > 4;
+    c.slots = c.uops;
     // LOCK (and XCHG with memory, which always locks): Table C-1 lists the
     // locked forms as "complex"; [estimate] LOCKED extra cycles.
-    if (load && store && ((insn.attributes & ZYDIS_ATTRIB_HAS_LOCK) || mn == ZYDIS_MNEMONIC_XCHG))
-        slots += LOCKED * SLOTS_PER_CYCLE;
+    if (load && store && ((insn.attributes & ZYDIS_ATTRIB_HAS_LOCK) || mn == ZYDIS_MNEMONIC_XCHG)) {
+        c.slots += LOCKED * SLOTS_PER_CYCLE;
+        c.msrom = true;
+    }
     // [245127] p.1-6: a taken branch, predicted, loses one fetch cycle.
-    if (counted_taken(insn, ops)) slots += SLOTS_PER_CYCLE;
-    return slots;
+    if (counted_taken(insn, ops)) c.slots += SLOTS_PER_CYCLE;
+    return c;
 }
+inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    return p6_insn_cost(insn, ops).slots;
+}
+
+// Decoder cycles an instruction's prefixes add ([Agner] ch. 6.3): one per
+// prefix beyond the first, and, for an operand-size prefix that changes
+// the length of an immediate or an address-size prefix on an explicit
+// memory operand, "a few clocks": [estimate] LCP_CYCLES.  Segment, REP and
+// LOCK prefixes alone cost nothing; SSE's mandatory prefixes are opcode.
+inline constexpr uint32_t LCP_CYCLES = 3;
+inline uint32_t prefix_cycles(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    uint32_t n = 0;
+    for (int i = 0; i < (int)insn.raw.prefix_count; ++i)
+        if (insn.raw.prefixes[i].type != ZYDIS_PREFIX_TYPE_MANDATORY) ++n;
+    uint32_t c = n > 1 ? n - 1 : 0;
+    if ((insn.attributes & ZYDIS_ATTRIB_HAS_OPERANDSIZE) && insn.raw.imm[0].size == 16) c += LCP_CYCLES;
+    if (insn.attributes & ZYDIS_ATTRIB_HAS_ADDRESSSIZE)
+        for (int i = 0; i < (int)insn.operand_count_visible; ++i)
+            if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY) { c += LCP_CYCLES; break; }
+    return c;
+}
+
+// The 4-1-1 decoder ([Agner] ch. 6.2, [n2m]): per cycle D0 decodes any
+// instruction of up to four µops, D1 and D2 one single-µop instruction each
+// of at most seven bytes ([245127] p.2-16: "Pentium II and Pentium III
+// processors can only decode one instruction at a time when an instruction
+// is longer than seven bytes").  A microcode-sequencer flow takes D0's four
+// µops and then three per cycle ([n2m]: triads of three µops per MSROM row)
+// with no other instruction decoding meanwhile.  The instruction after a
+// taken branch starts a new decode cycle (a new fetch block, [Agner]).
+struct Decoder {
+    uint32_t cycles = 0;
+    uint32_t free = 0;   // D1 / D2 still free in the current cycle
+    void add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops, const InsnCost& c, bool taken) {
+        const uint32_t pre = prefix_cycles(insn, ops);
+        const bool simple = !c.msrom && c.uops <= 1 && insn.length <= 7;
+        if (simple && free && !pre) {
+            --free;
+        } else {
+            cycles += pre + (c.msrom && c.uops > 4 ? 1 + (c.uops - 4 + 2) / 3 : 1);
+            free = c.msrom || insn.length > 7 ? 0 : 2;
+        }
+        if (taken) free = 0;
+    }
+};
 
 // Load and store µops of an instruction: [Agner] ch. 6.6, a memory read is
 // one µop on port 2, a memory write one on port 3 (address) and one on port
@@ -1047,14 +1102,17 @@ inline MemUops mem_uops(const ZydisDecodedInstruction& insn, const ZydisDecodedO
 
 // The cycles of a trace's instructions so far: their slots in whole cycles,
 // rounded up, or the busy cycles of the busiest unit (trace_unit_busy,
-// mem_uops) if that is more.  Monotonic, so an exit after any instruction
+// mem_uops) or the decoder's cycles (Decoder) if more.  Monotonic, so an exit after any instruction
 // charges the prefix it ran (the trace builder keeps one per trace).
 struct TraceCycles {
     uint32_t slots = 0;
     uint32_t busy[UNIT_COUNT] = {};
     uint32_t busy_max = 0;
+    Decoder  dec;
     uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
-        slots += p6_slots(insn, ops);
+        const InsnCost c = p6_insn_cost(insn, ops);
+        slots += c.slots;
+        dec.add(insn, ops, c, counted_taken(insn, ops));
         charge(trace_unit_busy(insn, ops));
         if (const SseForm* f = sse_form(insn.mnemonic)) {
             charge({UNIT_PORT0, f->p0});
@@ -1069,7 +1127,7 @@ struct TraceCycles {
         if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
     }
     uint32_t cycles() const {
-        return std::max((slots + SLOTS_PER_CYCLE - 1) / SLOTS_PER_CYCLE, busy_max);
+        return std::max({(slots + SLOTS_PER_CYCLE - 1) / SLOTS_PER_CYCLE, busy_max, dec.cycles});
     }
 };
 

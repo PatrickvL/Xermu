@@ -105,6 +105,15 @@ int main() {
     CHECK(trace_cycles({{0x0F, 0x28, 0x03}}) == 2, "MOVAPS xmm,m128: two loads, 2 cycles");
     CHECK(trace_cycles({{0x0F, 0x10, 0x03}}) == 4, "MOVUPS xmm,m128: four loads, 4 cycles (Agner)");
     CHECK(trace_cycles({{0x0F, 0x11, 0x03}}) == 4, "MOVUPS m128,xmm: 9 µops, four stores, 4 cycles (Agner)");
+    std::printf("4-1-1 decoder (Agner ch. 6.2, 245127 p.2-16):\n");
+    const std::vector<uint8_t> adc_rr = {0x11, 0xD8};          // adc eax, ebx: 2 µops
+    CHECK(trace_cycles({adc_rr, adc_rr, adc_rr, adc_rr, adc_rr, adc_rr}) == 6, "6 ADC r,r: D0 each, 6 cycles (slots 4)");
+    CHECK(trace_cycles({adc_rr, add_rr, add_rr, adc_rr, add_rr, add_rr}) == 3, "(ADC + 2 ADD) x2: 2 decode cycles, slots 8 = 3");
+    const std::vector<uint8_t> lea8 = {0x3E, 0x8D, 0x84, 0x8B, 0x00, 0x01, 0x00, 0x00};   // 8 bytes, 1 µop
+    CHECK(trace_cycles({lea8, lea8, lea8}) == 3, "3 single-µop 8-byte LEAs: one per cycle (slots 1)");
+    CHECK(trace_cycles({{0x66, 0x05, 0x34, 0x12}}) == 4, "ADD AX,imm16: 1 + 3 length-changing prefix (estimate)");
+    CHECK(trace_cycles({{0x66, 0x83, 0xC0, 0x12}}) == 1, "ADD AX,imm8: no penalty");
+    CHECK(trace_cycles({{0x0F, 0x31}}) == 11, "RDTSC: 31 µops from the MSROM, 1 + 9 decode cycles (slots 11)");
     std::printf("SSE (Agner µops, ports 0 and 1):\n");
     const std::vector<uint8_t> addps = {0x0F, 0x58, 0xC1};     // addps xmm0, xmm1 (port 1)
     const std::vector<uint8_t> mulps = {0x0F, 0x59, 0xD3};     // mulps xmm2, xmm3 (port 0)
