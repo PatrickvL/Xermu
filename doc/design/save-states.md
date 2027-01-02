@@ -1,4 +1,4 @@
-# Save states (steps 1 to 7 built; guest-kernel hard disk built, title round trips open)
+# Save states (steps 1 to 7 built; guest-kernel hard disk built, BIOS round trip open)
 
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
 Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built"),
@@ -157,8 +157,9 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
     disk after the save (a game save, a cache) blocks the older states, as on the HLE hard disk.
   - Writes by other programs are caught only in chunks the file lists. An image copied without its file refuses the
     original's states.
-  - The unit tests (test_save_state, "guest kernel hard disk") cover these cases. Title round trips under oxkrnl are not
-    run yet.
+  - The unit tests (test_save_state, "guest kernel hard disk") cover these cases.
+  - Ford Racing 2 under oxkrnl, with the disk in RAM and on a new qcow2 image written in place: a new process loads the
+    state at 3.3 s, and its save at 8 s is byte-identical to the saving run's. No BIOS boot was run.
 - **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted.
   - The state holds a digest of the persistent partitions (1, 2) and refuses to load on a mismatch.
   - The scratch partitions (3-5) and the boot sectors are state content, which a load puts back.
@@ -194,7 +195,7 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 
 ## Steps
 
-1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The guest kernels' boots are marked (capture, the frontend); their title round trips are not run yet.
+1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The guest kernels' boots are marked (capture, the frontend). An oxkrnl title round trip passes; no BIOS boot was run.
 2. NV2A drain and rebuild: **done** (see "NV2A, APU and AC97").
 3. APU, AC97, USB, IDE, SMBus with the EEPROM, NVNet, PCI configuration, ACPI, legacy I/O and the flash: **done**.
 4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.

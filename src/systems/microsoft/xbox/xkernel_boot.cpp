@@ -34,6 +34,9 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     // memory is (MmClaimGpuInstanceMemory's padding from the RAM top).
     sys.hw->nv2a.pramin_reversed = true;
     sys.hw->nv2a.pramin_top = exec.ram_size;
+    // The RTC at the host's time, or at XERMU_BOOT_TIME for reproducible
+    // runs and save-state loads (as HLE and BIOS boots).
+    sys.hw->cmos.set_boot_time(xbe::xbox_boot_system_time_from_host());
     load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
     vfs::FilePtr served_disc;
     if (!attach_dvd_image(sys, cfg, say, &served_disc)) return false;
