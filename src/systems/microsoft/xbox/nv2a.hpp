@@ -2000,11 +2000,16 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             return;
         }
         // The lag model: a write of the pusher's own state commits what is
-        // pending first.
+        // pending first.  DMA_PUSH and DMA_SUBROUTINE writes do not wait for
+        // the GPU then (Nv2aLagModelT::barrier: what the guest reads after
+        // the barrier is final without it); titles write them at a high rate
+        // (Half-Life 2 pauses the pusher, DMA_PUSH, about 90 times a second;
+        // Turok - Evolution's interrupt handler writes DMA_SUBROUTINE at each
+        // of its push buffer's traps, about 100 times a frame).
         if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
                                    r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE ||
                                    r == pfifo::CACHE1_DMA_STATE || r == pfifo::CACHE1_PULL0))
-            nv->pusher_barrier(nv->lag_user, r != pfifo::CACHE1_DMA_PUSH);
+            nv->pusher_barrier(nv->lag_user, r != pfifo::CACHE1_DMA_PUSH && r != pfifo::CACHE1_DMA_SUBROUTINE);
         // (The lag model: bit 4 of DMA_PUSH, busy, is status the read adds;
         // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
         // store it, or the register reads busy for good.)
