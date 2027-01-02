@@ -747,7 +747,9 @@ struct Nv2aLagModelT {
                 worker.set_service([](void* u) {
                     auto* m = static_cast<Nv2aLagModelT*>(u);
                     RendererLock g(m->lock);
-                    m->r->write_back_owned();
+                    const bool close = m->r->close_wanted.exchange(false, std::memory_order_acq_rel);
+                    if (close) m->r->submit_open_group();
+                    if (!close || m->r->wb_wanted.load(std::memory_order_acquire)) m->r->write_back_owned();
                 });
                 rr.wb_user = this;
                 rr.wb_served = [](void* u) {
@@ -783,6 +785,16 @@ struct Nv2aLagModelT {
                     auto* m = static_cast<Nv2aLagModelT*>(u);
                     return m->worker.on_worker_thread() && m->worker.posted() > m->worker.done() + 1;
                 };
+            // (A wait for the open group's serial: its submission.  The render
+            // thread, or the renderer lock held (between its jobs), closes it
+            // at once; else the render thread does, between jobs.)
+            if constexpr (requires { rr.close_hook; })
+                rr.close_hook = [](void* u) {
+                    auto* m = static_cast<Nv2aLagModelT*>(u);
+                    if (m->worker.on_worker_thread() || RendererLock::held()) { m->r->submit_open_group(); return; }
+                    m->r->close_wanted.store(true, std::memory_order_release);
+                    m->worker.wake_service();
+                };
         }
     }
     // Finish the queued jobs and end the render thread (before the renderer
@@ -794,6 +806,11 @@ struct Nv2aLagModelT {
         if (r) {
             r->parsed_hook = nullptr; r->ready_hook = nullptr; r->parsed_user = nullptr;
             if constexpr (requires { r->more_hook; }) r->more_hook = nullptr;
+            if constexpr (requires { r->close_hook; }) {
+                r->close_hook = nullptr;
+                RendererLock g(RendererLock::held() ? nullptr : lock);
+                r->submit_open_group();   // (a group left open: no thread left to close it)
+            }
             r->wait_gpu_idle_mt();   // (deferred render ends: their GPU work)
             r->defer_drain = false;
         }

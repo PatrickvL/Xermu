@@ -828,9 +828,11 @@ struct Nv2aVkRenderer {
     // while a group is open is the one its submission will get; waits on it
     // through the timeline semaphore return once that is done.  The
     // submission goes (close_group) at the end of the last waiting job's
-    // render, before a batch that cannot join, before this thread waits for
-    // an earlier submission, when another thread starts a GPU wait
-    // (mt_waits), and before anything but a deferring parse.
+    // render (at a trap, while the GPU still runs earlier submissions: at
+    // the next job's, see close_hook), before a batch that cannot join,
+    // before this thread waits for an earlier submission, when another
+    // thread starts a GPU wait (mt_waits), and before anything but a
+    // deferring parse.
     VkCommandBuffer  cmd_pre[SUBMIT_SLOTS]    = {};
     VkCommandBuffer  cmd_vxf        = VK_NULL_HANDLE;   // where record_iteration puts the pre-transform (none: its own)
     uint32_t         group_n        = 0;                // batches in the open submission (0: none open)
@@ -1567,6 +1569,15 @@ public:
     Nv2aSurfacePool surf_pool;
     uint32_t surf_dirty_seen = 0;   // GPU parser: the dirty[] entries surface_resident_writes() took
     std::atomic<uint64_t> mt_waits{0};   // wait_gpu_mt calls that waited
+    // A group left open between jobs (a deferred end at a trap, see
+    // render()): other threads wait on serials up to submitted_mt's once
+    // submitted; for a later one, wait_gpu_mt asks close_hook(parsed_user)
+    // for the open group's submission (the render thread's, or under the
+    // renderer lock between its jobs: close_group()).
+    std::atomic<uint64_t> submitted_mt{0};
+    void (*close_hook)(void* user) = nullptr;
+    std::atomic<bool> close_wanted{false};   // (close_hook's request to the render thread)
+    void submit_open_group() { close_group(); }
     // The report list (Nv2aCpuPusher::ZpassList): each counting draw's count,
     // copied after its batch's passes into the report ring (after the state
     // slots in state_buffer2, ZpassList::RING dwords) at its EXT_ZPASS_SEQ.

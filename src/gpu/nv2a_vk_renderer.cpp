@@ -898,6 +898,8 @@ bool Nv2aVkRenderer::gpu_done_now_mt(uint64_t serial) {
 
 void Nv2aVkRenderer::wait_gpu_mt(uint64_t serial) {
     if (!serial || gpu_done_mt.load(std::memory_order_acquire) >= serial || !timeline.sem) return;
+    // (The open group's serial, not submitted yet: its submission first.)
+    if (serial > submitted_mt.load(std::memory_order_acquire) && close_hook) close_hook(parsed_user);
     uint64_t v = 0;
     if (vkGetSemaphoreCounterValue(device, timeline.sem, &v) != VK_SUCCESS || v < serial) {
         mt_waits.fetch_add(1, std::memory_order_relaxed);
@@ -2905,6 +2907,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
     timeline = GpuTimeline{};
+    submitted_mt.store(0, std::memory_order_relaxed);
     if (caps.timeline) {
         VkSemaphoreTypeCreateInfo tci = {};
         tci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
@@ -4108,6 +4111,7 @@ bool Nv2aVkRenderer::submit_slot_(uint32_t s, uint32_t kind) {
     vk_check(sr, "submit");
     if (sr != VK_SUCCESS) return false;
     timeline.submitted = serial;
+    submitted_mt.store(serial, std::memory_order_release);
     sub_serial_[s] = serial;
     if (zq_rec_end != zq_pub_end) {   // (the report list draws it copies)
         {
@@ -4862,6 +4866,16 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                mt_waits.load(std::memory_order_relaxed) == group_waits;
     };
     auto cur_serial = [&] { return timeline.submitted + (group_n ? 1u : 0u); };
+    // (And a run that stopped at a trap (`status` 2), which resumes once the
+    // CPU takes it: while the GPU still runs earlier submissions, its last
+    // batches stay open for the next job's, if its end defers.  The RAM it
+    // guards waits on the group's serial, and a wait from another thread
+    // has the group submitted first: close_hook.)
+    auto trap_hold = [&](uint32_t status) {
+        if (!defer || status != 2 || !close_hook || mt_waits.load(std::memory_order_relaxed) != group_waits) return false;
+        uint64_t v = 0;
+        return vkGetSemaphoreCounterValue(device, timeline.sem, &v) == VK_SUCCESS && v < timeline.submitted;
+    };
     auto drain = [&] {
         if (pend_store.active) flush_store();
         group_close();
@@ -4912,7 +4926,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint32_t s = next_slot;
         const bool append = group_n != 0;
         if (!append) group_waits = mt_waits.load(std::memory_order_relaxed);
-        const bool stay = member && !wait && group_n + 1 < group_max && group_more();
+        const bool stay = member && !wait && group_n + 1 < group_max && (group_more() || trap_hold(c->status));
         if (!append) {
             s0_cause = NW_CMD_SLOT;
             complete(s);   // the slot's previous submission (the oldest)
@@ -5361,6 +5375,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (slotted) slot_serial[state_slot] = cur_serial();
             trace_submit(parses - 1);
         }
+        const uint32_t end_status = c->status;   // (the run's end: 2 a trap)
         // (The render thread: the run's batches are parsed and their vertex
         // arrays copied; what follows waits for the GPU.)
         if (parsed_hook && c->status != 1 && !wb_only)
@@ -5427,8 +5442,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             texcache.hooks = {};
             texcache.slots_active = false;
             if (!deferred) hz_clear();
-            // (No batch follows the open group's: its submission goes now.)
-            if (group_n && (!group_more() || zq_rec_end != zq_pub_end)) group_close();
+            // (No batch follows the open group's: its submission goes now,
+            // but at a deferred end at a trap, see trap_hold.)
+            if (group_n && (zq_rec_end != zq_pub_end || (!group_more() && !(deferred && trap_hold(end_status))))) group_close();
         }
     } else if (pipelined_raster && raster) {
         // Every iteration with the CPU-known draw count (see
