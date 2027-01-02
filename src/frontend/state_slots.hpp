@@ -28,10 +28,16 @@ namespace frontend {
 inline constexpr int kStateSlots = 4;
 
 // The title's folder of slots ("" without a user data dir or a title).
-inline std::string state_slot_dir(const std::string& pref_dir, uint32_t title_id, const std::string& xbe_sha1) {
-    if (pref_dir.empty() || (!title_id && xbe_sha1.size() < 16)) return {};
-    char id[32];
+// Without a title ID or XBE (a BIOS boot before its dashboard runs):
+// `boot_kind` ("bios", "kernel") and the first 16 digits of `boot_sha1`,
+// the BIOS's or kernel image's hash.
+inline std::string state_slot_dir(const std::string& pref_dir, uint32_t title_id, const std::string& xbe_sha1,
+                                  const char* boot_kind = "", const std::string& boot_sha1 = {}) {
+    const bool boot = !title_id && xbe_sha1.size() < 16 && *boot_kind && boot_sha1.size() >= 16;
+    if (pref_dir.empty() || (!title_id && xbe_sha1.size() < 16 && !boot)) return {};
+    char id[48];
     if (title_id) std::snprintf(id, sizeof id, "%08X", title_id);
+    else if (boot) std::snprintf(id, sizeof id, "%s-%.16s", boot_kind, boot_sha1.c_str());
     else std::snprintf(id, sizeof id, "xbe-%.16s", xbe_sha1.c_str());
     return path_to_utf8(path_from_utf8(pref_dir) / "states" / id);
 }

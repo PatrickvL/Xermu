@@ -462,6 +462,10 @@ bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log)
 {
     sys.patch_video_modes = 0;
+    // For the save-state key: the flash's and MCPX ROM's hashes are the
+    // boot mark's (save_state_mark_boot).
+    sys.state_id = SaveStateIdentity{};
+    sys.state_id.kernel = "bios";
     if (!apply_ram_size(*sys.exec, cfg.options)) {
         xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
         return false;

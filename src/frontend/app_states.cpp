@@ -3,6 +3,7 @@
 // save_state.hpp) writes, checks and refuses; this file picks the file,
 // the moment and the words around the core's reason.
 #include "frontend/app.hpp"
+#include "systems/microsoft/xbox/sha1.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -19,7 +20,7 @@ std::string slot_name(int slot) { return "slot " + std::to_string(slot); }
 }  // namespace
 
 systems::xbox::SaveStateIdentity App::state_identity() const {
-    systems::xbox::SaveStateIdentity id = sys.state_id;   // the boot's (boot_hle)
+    systems::xbox::SaveStateIdentity id = sys.state_id;   // the boot's (boot_hle, boot_xkernel, boot_lle)
     id.gpu_model = pusher_sync.state_key();
     id.input_script = replaying ? replay_script.digest() : std::string();
     return id;
@@ -40,14 +41,23 @@ void App::mark_state() {
     }
     frontend::ControlRequestPtr req = std::move(state_pending_req);
     state_pending_req.reset();
-    if (boot_mode != systems::xbox::BootMode::Hle || !sys.hw) {
+    // Not nboxkrnl: its host bridge holds state no section describes.
+    using systems::xbox::BootMode;
+    if (boot_mode == BootMode::None || boot_mode == BootMode::Nboxkrnl || !sys.hw) {
         state_pending.clear();
-        if (req) req->answer("error save states need an HLE start");
+        if (req) req->answer("error save states need an HLE, guest kernel or BIOS start");
         return;
     }
     systems::xbox::save_state_mark_boot(*sys.exec, *sys.hw);
     state_key = systems::xbox::save_state_key(*sys.exec, *sys.hw, state_opts, state_identity());
-    state_dir = frontend::state_slot_dir(pref_dir, sys.xbe_info.title_id, sys.state_id.program);
+    // A BIOS boot has no XBE yet: its folder is the BIOS's; a guest kernel
+    // without one, the kernel image's.
+    const bool bios = boot_mode == BootMode::Lle;
+    const std::string& k = sys.state_id.kernel;
+    const std::string boot_sha1 = bios ? sha1_detail::sha1_hex(sys.hw->flash.data, sizeof sys.hw->flash.data)
+                                  : k.rfind("xkernel ", 0) == 0 ? k.substr(8) : std::string();
+    state_dir = frontend::state_slot_dir(pref_dir, sys.xbe_info.title_id, sys.state_id.program, bios ? "bios" : "kernel",
+                                         boot_sha1);
     snap_dir = snapshot_dir_cli.empty() ? frontend::snapshot_auto_dir(state_dir) : snapshot_dir_cli;
     if (!state_pending.empty()) {
         const std::vector<uint8_t> bytes = std::move(state_pending);

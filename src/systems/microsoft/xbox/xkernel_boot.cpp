@@ -9,6 +9,12 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
     char msg[320];
     sys.patch_video_modes = 0;
+    // The kernel image, for the save-state key (save_state.hpp): its hash.
+    sys.state_id = SaveStateIdentity{};
+    {
+        const std::vector<uint8_t> k = read_file_to_vec(cfg.kernel_path);
+        sys.state_id.kernel = "xkernel " + sha1_detail::sha1_hex(k.data(), k.size());
+    }
     // A retail console's 64 MB unless the configuration asks for more (a
     // development kit's 128 MB).
     XboxOptions options = cfg.options;
@@ -50,6 +56,7 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             say(msg);
             return false;
         }
+        sys.state_id.program = sha1_detail::sha1_hex(xbe.data(), xbe.size());
         // The enabled game patches for it (game_patch_boot.hpp); the disc's
         // own XBEs are patched in the DVD drive (attach_dvd_image).
         apply_game_patches(planner, xbe, std::filesystem::path(cfg.xbe_path).filename().string(), say, &sys.patch_video_modes);
@@ -58,6 +65,9 @@ bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     // default.xbe (as served, patched).
     const std::vector<uint8_t> launch_xbe = xbe.empty() ? disc_default_xbe(served_disc) : std::vector<uint8_t>();
     const std::vector<uint8_t>& lx = xbe.empty() ? launch_xbe : xbe;
+    if (!xbe.empty() && sha1_detail::sha1_hex(xbe.data(), xbe.size()) != sys.state_id.program)
+        sys.state_id.patches = "patched XBE " + sha1_detail::sha1_hex(xbe.data(), xbe.size());
+    if (xbe.empty() && !launch_xbe.empty()) sys.state_id.program = sha1_detail::sha1_hex(launch_xbe.data(), launch_xbe.size());
     const uint32_t launch_entry = xbe::xbe_entry_point(lx.data(), lx.size());
     if (launch_entry) trainer = game_trainer(planner, lx, launch_entry, say);
     // The video modes the applied patches need (the disc's, from

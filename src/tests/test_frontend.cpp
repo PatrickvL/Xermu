@@ -2325,6 +2325,10 @@ static void test_state_slots(const std::filesystem::path& base) {
     CHECK(path_from_utf8(dir) == base / "pref" / "states" / "4D530004");
     CHECK(path_from_utf8(state_slot_dir(pref, 0, "0123456789abcdef0123")).filename() == "xbe-0123456789abcdef");
     CHECK(state_slot_dir("", 1, "").empty() && state_slot_dir(pref, 0, "").empty());
+    CHECK(path_from_utf8(state_slot_dir(pref, 0, "", "bios", "fedcba9876543210fedc")).filename() == "bios-fedcba9876543210");
+    CHECK(path_from_utf8(state_slot_dir(pref, 0, "0123456789abcdef0123", "bios", "fedcba9876543210fedc")).filename() ==
+          "xbe-0123456789abcdef");
+    CHECK(state_slot_dir(pref, 0, "", "bios", "short").empty());
     CHECK(path_from_utf8(state_slot_path(dir, 3)).filename() == "slot3.xsav");
     CHECK(state_slot_label(dir, 2) == "Slot 2: empty");
     fs::create_directories(path_from_utf8(dir));

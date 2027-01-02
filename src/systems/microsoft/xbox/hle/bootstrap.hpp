@@ -1222,7 +1222,14 @@ inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say, 
     // (game_patch_boot.hpp): a guest kernel reads them through ATAPI.
     vfs::FilePtr image = patch_disc_image(disc.image, say, &sys.patch_video_modes);
     if (served) *served = image;
+    const vfs::FilePtr inserted = image;
     dvd.insert_disc(std::move(image));
+    {   // The disc, for the save-state key: its size and volume descriptor.
+        uint8_t vd[2048] = {};
+        inserted->read(dvd.image_offset + 32ull * sizeof vd, vd, sizeof vd);
+        sys.state_id.disc = std::to_string(dvd.disc_sectors()) + " sectors, volume descriptor " +
+                            sha1_detail::sha1_hex(vd, sizeof vd);
+    }
     snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", path.c_str(),
              disc.source != path ? " -> " : "", disc.source != path ? disc.source.c_str() : "",
              disc.built ? "Xbox disc built from the folder"

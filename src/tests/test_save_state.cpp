@@ -24,6 +24,7 @@
 #include "systems/microsoft/xbox/xbox_system.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
+#include "systems/microsoft/xbox/tracked_disk.hpp"
 #include "core/save_state_format.hpp"
 #include "log.hpp"
 #include "test_executor.hpp"
@@ -1118,6 +1119,167 @@ void hdd(const std::vector<uint8_t>& image) {
 
 }  // namespace hle
 
+// ---------------------------------------------------------------------------
+// A guest kernel's hard disk (tracked_disk.hpp, the HDDB section).  The
+// disk is bytes in memory; an "image written in place" is the same bytes
+// with a session file in a temporary folder, and a new process is a new
+// TrackedDisk over the bytes as the last one left them.
+namespace disk {
+
+namespace fs = std::filesystem;
+using xb::TrackedDisk;
+constexpr uint32_t C = TrackedDisk::CHUNK;
+
+struct Image {
+    std::vector<uint8_t> bytes = std::vector<uint8_t>(16 * C + 512);   // (a short last chunk)
+    std::string sidecar;
+    std::unique_ptr<TrackedDisk> attach(bool in_place = true) {
+        return std::make_unique<TrackedDisk>(std::make_shared<vfs::MemDisk>(bytes.data(), bytes.size()),
+                                             in_place ? sidecar : std::string(), "test disk");
+    }
+};
+
+void fill(TrackedDisk& d, uint64_t off, uint8_t v, size_t n = 512) {
+    const std::vector<uint8_t> b(n, v);
+    d.write(off, b.data(), b.size());
+}
+std::vector<uint8_t> save(TrackedDisk& d) {
+    std::string err;
+    if (!d.prepare_save(err)) std::printf("  (prepare_save: %s)\n", err.c_str());
+    std::vector<uint8_t> out;
+    save_state::Writer w(out);
+    state(w, d);
+    return out;
+}
+// A dry pass, then the load; "" or the refusal.
+std::string load(TrackedDisk& d, const std::vector<uint8_t>& s) {
+    save_state::Reader dry(s.data(), s.size(), "HDDB", true);
+    state(dry, d);
+    if (!dry.ok()) return dry.error();
+    save_state::Reader r(s.data(), s.size(), "HDDB");
+    state(r, d);
+    return r.ok() ? std::string() : "(apply) " + r.error();
+}
+
+void tests() {
+    std::printf("guest kernel hard disk\n");
+    const fs::path dir = hle::temp_dir("tracked_disk");
+    {   // In RAM: in process, and onto a new disk generated the same.
+        Image img;
+        const std::vector<uint8_t> fresh = img.bytes;
+        auto d = img.attach(false);
+        fill(*d, 5, 1);
+        fill(*d, C - 100, 2, 300);   // two chunks
+        const std::vector<uint8_t> s = save(*d), at_save = img.bytes;
+        fill(*d, 3 * C, 3);
+        fill(*d, 5, 4);
+        CHECK(load(*d, s).empty() && img.bytes == at_save, "a disk in RAM loads back to the save, in process");
+        CHECK(d->changed_chunks() == 2, "the chunks written after the save have their undo copies back");
+        Image other;
+        other.bytes = fresh;
+        auto d2 = other.attach(false);
+        CHECK(load(*d2, s).empty() && other.bytes == at_save, "and onto a new disk in RAM");
+        img.sidecar = (dir / "ram.img.xermu-gen").string();
+        auto d3 = img.attach(true);
+        CHECK(!load(*d3, s).empty(), "a state of a disk in RAM is refused on an image file");
+    }
+    {   // In place: a session file beside the image.
+        Image img;
+        img.sidecar = (dir / "disk.img.xermu-gen").string();
+        std::vector<uint8_t> s1, at_s1;
+        {
+            auto d = img.attach();
+            fill(*d, 0, 1);
+            CHECK(fs::exists(img.sidecar) && d->session(), "the first write starts a session, in the file before the image changes");
+            fill(*d, 2 * C, 2);
+            s1 = save(*d);
+            at_s1 = img.bytes;
+            fill(*d, 2 * C, 3);   // a chunk the state holds
+        }
+        uint64_t session;
+        TrackedDisk::Hashes h;
+        CHECK(TrackedDisk::read_sidecar(img.sidecar, session, h) && h.size() == 2 && !(h.begin()->second == TrackedDisk::Hash{}),
+              "the file lists the session's chunks with their hashes at the end");
+        {
+            auto d = img.attach();
+            CHECK(load(*d, s1).empty() && img.bytes == at_s1,
+                  "a new process loads a state whose later writes are all in chunks it holds");
+            fill(*d, 5 * C, 4);   // a chunk the state does not hold, in the same session
+        }
+        {
+            auto d = img.attach();
+            const std::string why = load(*d, s1);
+            CHECK(why.find("written after this state was saved") != std::string::npos, "and refuses it once another chunk was written: " + why);
+            const std::vector<uint8_t> s2 = save(*d), at_s2 = img.bytes;
+            fill(*d, 7 * C, 5);
+            CHECK(load(*d, s2).empty() && img.bytes == at_s2, "a state made without writing loads in process");
+        }
+        {
+            auto d = img.attach();
+            fill(*d, 9 * C, 6);   // a new session
+            const std::vector<uint8_t> s3 = save(*d), at_s3 = img.bytes;
+            fill(*d, 11 * C, 7);
+            CHECK(!load(*d, s1).empty(), "a state of an earlier session is refused");
+            CHECK(load(*d, s3).empty() && img.bytes == at_s3, "a state of this process's session loads, writes after it undone");
+        }
+        {
+            Image copy = img;   // the image copied without its file
+            copy.sidecar = (dir / "copy.img.xermu-gen").string();
+            auto d = copy.attach();
+            std::vector<uint8_t> s;
+            {
+                auto d0 = img.attach();
+                s = save(*d0);
+            }
+            CHECK(load(*d, s).find("no record") != std::string::npos, "an image without its session file refuses states of the original");
+        }
+        {
+            std::vector<uint8_t> s;
+            {
+                auto d = img.attach();
+                s = save(*d);
+            }
+            img.bytes[9 * C + 7] ^= 0x55;   // another program changes a chunk the file lists
+            auto d = img.attach();
+            CHECK(!load(*d, s).empty(), "a listed chunk another program changed is refused");
+            img.bytes[9 * C + 7] ^= 0x55;
+        }
+        {   // A write whose hash was never taken (a process that stopped): the file says not known.
+            std::vector<uint8_t> s;
+            {
+                auto d = img.attach();
+                s = save(*d);
+            }
+            {
+                uint64_t ses;
+                TrackedDisk::Hashes hs;
+                TrackedDisk::read_sidecar(img.sidecar, ses, hs);
+                hs[9] = TrackedDisk::Hash{};
+                std::vector<uint8_t> b = {'X', 'G', 'E', 'N', 1, 0, 0, 0};
+                for (int i = 0; i < 8; ++i) b.push_back(uint8_t(ses >> (8 * i)));
+                for (int i = 0; i < 4; ++i) b.push_back(uint8_t(hs.size() >> (8 * i)));
+                for (const auto& [c, hh] : hs) {
+                    for (int i = 0; i < 4; ++i) b.push_back(uint8_t(c >> (8 * i)));
+                    b.insert(b.end(), hh.begin(), hh.end());
+                }
+                std::ofstream(img.sidecar, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
+            }
+            auto d = img.attach();
+            CHECK(!load(*d, s).empty(), "a chunk written in the session with no hash taken is refused");
+        }
+        {
+            Image big = img;
+            big.bytes.resize(img.bytes.size() + C);
+            auto d = big.attach();
+            CHECK(load(*d, save(*img.attach())).find("bytes") != std::string::npos, "another disk size is refused");
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+}  // namespace disk
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1242,6 +1404,7 @@ int main(int argc, char** argv) {
     hle::round_trip(image);
     hle::chain(image);
     hle::hdd(image);
+    disk::tests();
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

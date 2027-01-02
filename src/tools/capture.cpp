@@ -1079,7 +1079,7 @@ int capture_main(int argc, char** argv, const char* version) {
         id.input_script = opt.input.digest();
         return id;
     };
-    if (states && !xkernel) systems::xbox::save_state_mark_boot(*sys.exec, *sys.hw);
+    if (states) systems::xbox::save_state_mark_boot(*sys.exec, *sys.hw);
     if (!load_bytes.empty()) {
         std::string err;
         if (!systems::xbox::save_state_load(*sys.exec, *sys.hw, state_opts, state_id(), load_bytes.data(), load_bytes.size(),

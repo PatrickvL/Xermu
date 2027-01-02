@@ -20,6 +20,7 @@
 #include "systems/microsoft/xbox/hdd_layout.hpp"
 #include "systems/microsoft/xbox/fatx_volume.hpp"
 #include "systems/microsoft/xbox/media/dashboard.hpp"
+#include "systems/microsoft/xbox/tracked_disk.hpp"
 #include "vfs/qcow2_image.hpp"
 #include "vfs/vfs.hpp"
 #include "../../../../oxkrnl/include/xboxkrnl/bootinfo.h"
@@ -261,6 +262,14 @@ inline bool attach_hdd(XboxSystem& sys, MachineHdd& d, const BootConfig& cfg, bo
         d.generated = retail ? retail_title_disk() : xkernel_title_disk(xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         d.disk = std::make_shared<vfs::MemDisk>(d.generated.data(), d.generated.size());
     }
+    // What save states need of it (tracked_disk.hpp): the chunks written,
+    // and for an image written in place its session file beside it.
+    auto tracked = std::make_shared<TrackedDisk>(
+        d.disk, path.empty() ? std::string() : path + ".xermu-gen",
+        !path.empty() ? std::string("image") : retail ? std::string("generated retail disk")
+                                             : "generated title disk, cache " + std::to_string(xkernel_cache_mb_from_env()) + " MB");
+    sys.state_id.hdd = tracked->identity();
+    d.disk = std::move(tracked);
     // A disk larger than the default reports its own size (LBA28 limit).
     const uint64_t sectors = std::min<uint64_t>(d.disk->size() / 512, 0x0FFFFFFFu);
     if (!path.empty() && sectors > sys.hw->ide.hdd.capacity) sys.hw->ide.hdd.capacity = uint32_t(sectors);

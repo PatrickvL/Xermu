@@ -199,6 +199,9 @@ inline constexpr uint32_t DMA  = id('D', 'M', 'A', ' ');
 inline constexpr uint32_t MISC = id('M', 'I', 'S', 'C');
 inline constexpr uint32_t UART = id('U', 'A', 'R', 'T');
 inline constexpr uint32_t FLSH = id('F', 'L', 'S', 'H');
+// A guest kernel's hard disk (tracked_disk.hpp): the chunks written since it
+// was attached, and for an image written in place the session they are of.
+inline constexpr uint32_t HDDB = id('H', 'D', 'D', 'B');
 }  // namespace save_section
 
 }  // namespace systems::xbox

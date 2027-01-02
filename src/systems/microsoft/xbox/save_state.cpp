@@ -11,6 +11,7 @@
 #include "systems/microsoft/xbox/xbox_system.hpp"
 #include "systems/microsoft/xbox/hle/bootstrap.hpp"
 #include "systems/microsoft/xbox/sha1.hpp"
+#include "systems/microsoft/xbox/tracked_disk.hpp"
 #include "core/save_state_format.hpp"
 
 #include <zstd.h>
@@ -402,6 +403,17 @@ void hle_kernel_post_load(Machine& m) {
     xbe::hle_after_load(x, m.hle->hle_heap);
 }
 
+// A guest kernel's hard disk (attach_hdd's TrackedDisk), or null.
+TrackedDisk* tracked_disk(const XboxHardware& hw) { return dynamic_cast<TrackedDisk*>(hw.ide.hdd.disk); }
+template<class Ar> void state_tracked_disk(Ar& ar, Machine& m) {
+    TrackedDisk* d = tracked_disk(m.hw);
+    bool has = d != nullptr;
+    ar.local(has);
+    ar.check(has == (d != nullptr), has ? "the state has a guest kernel's hard disk, this machine does not"
+                                        : "this machine has a guest kernel's hard disk, the state has none");
+    if (ar.ok() && d) state(ar, *d);
+}
+
 struct Section {
     uint32_t id;
     uint32_t version;   // up by one whenever the field list changes
@@ -469,6 +481,7 @@ const Section SECTIONS[] = {
             [](auto& ar, Machine& m) { ar(m.hw.misc, m.hw.port92); }),
     section(save_section::UART, 1, "UART (16550)", [](auto& ar, Machine& m) { ar(m.hw.uart); }),
     section(save_section::FLSH, 1, "flash", [](auto& ar, Machine& m) { state_flash(ar, m); }),
+    section(save_section::HDDB, 1, "hard disk (guest kernels)", [](auto& ar, Machine& m) { state_tracked_disk(ar, m); }),
 };
 
 // ---------------------------------------------------------------------------
@@ -800,6 +813,7 @@ bool save_state_save(Executor& exec, XboxHardware& hw, const XboxOptions& opts, 
         if (!why.empty()) { err = "save refused: " + join(why); return false; }
     }
     if (event_refusal(hw, /*before_drain=*/false, err)) { err = "save refused: " + err; return false; }
+    if (TrackedDisk* d = tracked_disk(hw); d && !d->prepare_save(err)) { err = "save refused: hard disk: " + err; return false; }
 
     Machine m{exec, hw, hle_of(exec)};
     std::vector<uint8_t> body;

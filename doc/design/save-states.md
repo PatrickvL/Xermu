@@ -1,4 +1,4 @@
-# Save states (steps 1 to 7 built; LLE hard disk overlays open)
+# Save states (steps 1 to 7 built; guest-kernel hard disk built, title round trips open)
 
 Status: written 2026-12-22, put on hold, taken off hold on 2027-01-01.
 Step 1 is built (see "Step 1: what is built"), then the HLE kernel and its hard disk (steps 4 and 5; see "HLE kernel and hard disk: what is built"),
@@ -84,7 +84,8 @@ Both need an exact state. Loading a state and running on must give the same gues
 - **Kernels:**
   - HLE: XboxSystem (threads, DPCs, objects and handles, heap, scheduler) and HleFs open handles, saved by path and position
     (built: see "HLE kernel and hard disk: what is built").
-  - oxkrnl and BIOS boots: NboxkrnlState and the I/O bridge only; everything else is guest RAM.
+  - oxkrnl and BIOS boots: everything is guest RAM, the devices and the hard disk (HDDB). nboxkrnl's boots are not marked
+    (its host I/O bridge holds state no section describes).
 - **Timing work:** no sections.
   - HLE call time keeps no guest state. `XbeHeap::call_time` is a setting and is in the key (`hle_call_time`).
   - The GPU cost model's in-flight work (`Nv2aVkRenderer::cost_batches`) is empty once the drain has run, with its prices final.
@@ -138,8 +139,26 @@ A test enumerates XboxOptions, so a new guest-affecting option can't be left out
 ## Disks
 
 - The EEPROM is in the state.
-- **HDD images:** a copy-on-write overlay snapshot (qcow2 snapshot or raw delta), recorded by generation.
-  No such overlay exists yet: the LLE boots write their image in place (raw, qcow2 or in memory). The IDE section holds the drives' state, not the image.
+- **Guest-kernel hard disks** (oxkrnl, BIOS boots; `tracked_disk.hpp`, section HDDB): attach_hdd wraps the disk in a
+  TrackedDisk. At the first write to a 64 KB chunk it keeps the chunk's old bytes (an undo copy). A state holds the chunks
+  that differ from the disk as attached. A load writes them, and puts the undo copies back for the other chunks written
+  since. That is exact in process. It is also exact in a new process for a disk generated in RAM: the same generated disk
+  is the base, named in the key's `hdd`.
+  - An image written in place (raw, qcow2) keeps `<image>.xermu-gen` beside it, never inside it:
+    - a write session id (random, new at the first write after each attach);
+    - the SHA-1 of each chunk that session wrote.
+    A write marks its chunk's hash unknown in the file before the image changes, and the hashes are taken at a flush, a
+    save and detach.
+  - In a new process a state loads only under three conditions:
+    - its session is the image's;
+    - each chunk the session wrote is in the state, or hashes now as it did at the save;
+    - no chunk's hash is unknown.
+    Otherwise it is refused with "the hard disk image was written after this state was saved". So a title that wrote its
+    disk after the save (a game save, a cache) blocks the older states, as on the HLE hard disk.
+  - Writes by other programs are caught only in chunks the file lists. An image copied without its file refuses the
+    original's states.
+  - The unit tests (test_save_state, "guest kernel hard disk") cover these cases. Title round trips under oxkrnl are not
+    run yet.
 - **Host-folder HDDs** (the HLE kernel's): these can't be snapshotted. The state holds a digest of the folders and refuses to load on a mismatch
   (built; see "HLE kernel and hard disk"). Memory units work the same way.
 
@@ -173,11 +192,11 @@ Save at step N from boot. Then resume from a state saved at step M < N and save 
 
 ## Steps
 
-1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The oxkrnl XDK sample check is still open: no boot path marks its boot yet.
+1. **Done** (see below): the format, CPU, RAM, PIC, PIT, CMOS, the clock and the event queue. The guest kernels' boots are marked (capture, the frontend); their title round trips are not run yet.
 2. NV2A drain and rebuild: **done** (see "NV2A, APU and AC97").
 3. APU, AC97, USB, IDE, SMBus with the EEPROM, NVNet, PCI configuration, ACPI, legacy I/O and the flash: **done**.
 4. **Done** (see "HLE kernel and hard disk"): HLE objects and HleFs.
-5. HDD overlays: **done** for the HLE hard disk; the LLE images wait for an overlay.
+5. HDD overlays: **done** for the HLE hard disk and the guest kernels' disks (HDDB, see "Disks").
 6. xermu_capture: **done** (see "xermu_capture and the frontend"). Timing scripts: a replayed input script's events have no registered kind yet, so a save refuses while one is queued.
 7. Frontend slots and shortcuts: **done**. Off during online play (the core refuses while the network is on).
 
@@ -361,7 +380,7 @@ Slots are `<user data dir>/states/<title id>/slot<N>.xsav` (an XBE without a tit
 - A title that relaunched (XLaunchNewImage, a dashboard): its states name the image it relaunched into, and a load starts the session's first title, so they are refused (key field `program`).
 
 **What is refused today**, in practice: a host USB device passed through
-(named with its port: its host handles are not serialised), the network, a queued input replay, the guest kernels and BIOS boots (not marked).
+(named with its port: its host handles are not serialised), the network, a queued input replay, nboxkrnl boots (not marked).
 
 **Test** (`save_state_runs`, tools/save_state_test.py; uses the GPU, skipped without Vulkan): the HLE test XBE (test_save_state --write-xbe).
 - xermu_capture: A saves at 150 and 400 ms and runs to 0.6 s; B loads A's first state in a new process (no `XERMU_BOOT_TIME` of its own), saves at 400 ms and runs to 0.6 s;
