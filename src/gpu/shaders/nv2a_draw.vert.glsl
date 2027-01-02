@@ -38,10 +38,6 @@ layout(location = 7) flat out uint v_draw_idx;
 layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
-// A triangle's second vertex: the colour channels of it that are 255
-// (bits 0-3 D0, 4-7 D1, 8-11 B0, 12-15 B1, rgba) times its weight, and its
-// weight (1 at that vertex, 0 at the others); the fragment shader divides.
-layout(location = 10, component = 2) out vec2 v_org;
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
 layout(location = 12) flat out float v_wslope;   // polygon offset slope of the triangle (w_offset_slope, zslope), -1: none
 // Exact depth (see main): the triangle's reference z, floored, in zeta
@@ -51,6 +47,10 @@ layout(location = 11, component = 1) noperspective out float v_zlo;
 layout(location = 11, component = 2) noperspective out float v_wneg;   // > 0: a triangle with a vertex of w < 0 (TEXTURE_PERSPECTIVE_ENABLE off)
 layout(location = 12, component = 1) flat out float v_zhi;
 layout(location = 12, component = 2) flat out float v_zok;
+// A triangle's second vertex: the colour channels of it that are 255
+// (bits 0-3 D0, 4-7 D1, 8-11 B0, 12-15 B1, rgba; see main).  Flat: the
+// triangle's first vertex, Vulkan's provoking vertex, gives it.
+layout(location = 12, component = 3) flat out float v_orgf;
 layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE_PERSPECTIVE_ENABLE off)
 // Smoothed lines: the distance from the line's centre and the half width
 // plus a half, both in samples across the line ((0, 0) for everything
@@ -361,6 +361,21 @@ vec4[9] ps_pack(bool program) {
                    o_regs[5], o_regs[9], o_regs[10], o_regs[11], o_regs[12]);
 }
 
+// The colour origin's channels of 255 (v_orgf) of the vertex just
+// transformed: its colours as the rasteriser receives them (vertex_colour()
+// after specular_outputs()).  o_regs stay as they were.
+uint colour_org_bits(bool program) {
+    vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
+    SPECULAR_OUTPUTS(program);
+    vec4 c[4] = vec4[4](vertex_colour(o_regs[3], program), vertex_colour(o_regs[4], program),
+                        vertex_colour(o_regs[7], program), vertex_colour(o_regs[8], program));
+    o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
+    uint bits = 0u;
+    [[unroll]] for (int r = 0; r < 4; r++)
+        [[unroll]] for (int ch = 0; ch < 4; ch++) bits |= (c[r][ch] >= 254.5 / 255.0 ? 1u : 0u) << (r * 4 + ch);
+    return bits;
+}
+
 void main() {
     g_vw = SC_VERT;
     g_ms = SC_MSAA;
@@ -505,6 +520,14 @@ void main() {
         tri0 = stream_vertex(prim, lt);
         extra = 1u;
     }
+    // The colour origin (v_orgf): the triangle's first vertex reads the
+    // second's colours, transformed first (tri0 above, when it is there).
+    bool org_first = tri && !flat_shade && k == 0u;
+    if (org_first && extra == 0u) {
+        tri0 = stream_vertex(prim, lt + 1u);
+        extra = 1u;
+    }
+    uint org_bits = 0u;
     vec2 tri_z = vec2(0.0);
     vec4 tri_s0 = vec4(0.0), tri_s1 = vec4(0.0);
     vec4 other = vec4(0.0), screen = vec4(0.0), corner2 = vec4(0.0);
@@ -528,6 +551,7 @@ void main() {
             vec4 u = vec4(o_regs[9].x, o_regs[10].x, o_regs[11].x, o_regs[12].x);
             if (ii == 0u) cyl_u0 = u; else cyl_u1 = u;
         }
+        if (org_first && ii == 0u) org_bits = colour_org_bits(program);
         if (psmooth && ii < 2u) {   // tri0's, tri1's attributes (see the polygon smoothing below)
             vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
             SPECULAR_OUTPUTS(program);
@@ -900,14 +924,11 @@ void main() {
     // whole triangle is one step high in it (AlphaRampOrder_X*), while 129
     // adds nothing visible (AlphaFunc*_Enabled's 0.495 - 0.505 rectangle).
     // Triangles in Xermu's list order; flat shading interpolates nothing.
-    v_org = vec2(0.0, line || point ? 1.0 : 0.0);
-    if (tri && !flat_shade && k == 1u) {
-        vec4 c[4] = vec4[4](v_color0, v_color1, v_bcolor0, v_bcolor1);
-        uint bits = 0u;
-        [[unroll]] for (int r = 0; r < 4; r++)
-            [[unroll]] for (int ch = 0; ch < 4; ch++) bits |= (c[r][ch] >= 254.5 / 255.0 ? 1u : 0u) << (r * 4 + ch);
-        v_org = vec2(float(bits), 1.0);
-    }
+    // A constant of the triangle, so a flat output of its first vertex (the
+    // second's colours, transformed first): no division of interpolated
+    // values, whose rounding differs between host GPUs near the edge
+    // opposite the second vertex (there the weight goes to 0).
+    v_orgf = float(org_bits);
     // Vertex programs: oFog.x, except that the RADIAL fog generator gives
     // a huge distance (FogGen_VS-*-radial: fully fogged in every mode).
     bool radial_program = program && vs_read(NV097_SET_FOG_GEN_MODE) == 1u;

@@ -61,13 +61,13 @@ layout(location = 7) flat in uint v_draw_idx;
 layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
-layout(location = 10, component = 2) in vec2 v_org;   // the colour origin's full channels (vertex shader)
 layout(location = 11) noperspective in float v_zn;
 layout(location = 12) flat in float v_wslope;   // polygon offset slope of the triangle (vertex shader), -1: none
 layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
 layout(location = 11, component = 2) noperspective in float v_wneg;   // > 0: a triangle with a vertex of w < 0 (vertex shader)
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
+layout(location = 12, component = 3) flat in float v_orgf;   // the colour origin's full channels (vertex shader)
 layout(location = 13, component = 1) noperspective in vec2 v_lsmooth;   // smoothed lines (vertex shader)
 layout(location = 13, component = 3) noperspective in float v_lalong;
 layout(location = 14) flat in vec4 v_psa;   // smoothed polygons (vertex shader)
@@ -2032,9 +2032,8 @@ vec4 fragment_color(out bool uncovered) {
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (g_d0[DS_PRIMITIVE] <= 4u) front_facing = true;   // points and lines
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
-    // The second vertex's channels of 255: one step high (v_org).
-    vec2 orgv = at_colour(v_org);
-    uint org = orgv.y > 0.0 ? uint(round(orgv.x / orgv.y)) >> (back_colors ? 8u : 0u) : 0u;
+    // The second vertex's channels of 255: one step high (v_orgf).
+    uint org = uint(v_orgf) >> (back_colors ? 8u : 0u);
     vec4 org0 = nv_unorm8(vec4(uvec4(org, org >> 1u, org >> 2u, org >> 3u) & 1u));
     vec4 org1 = nv_unorm8(vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u));
     regs[4] = q8c(at_colour(back_colors ? v_bcolor0 : v_color0) + org0);
