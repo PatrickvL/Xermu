@@ -313,6 +313,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         !(regs[pfifo::CACHE1_PUSH0 / 4] & 1) || nv.pusher_error())
         return false;
     if (regs[pfifo::CACHE1_DMA_PUT / 4] == regs[pfifo::CACHE1_DMA_GET / 4] && r.ctl()->cache1_count == 0) return false;
+    if (nv.ctx_switch_holds()) return false;   // PGRAPH does not hold the channel: CONTEXT_SWITCH
     apply_dma_state_write(nv, r.ctl());
     Nv2aVkRenderer::PusherRegs p = pusher_regs(nv);
     // XERMU_GPU_PUSHER_TRACE=1: one line per render (and the first dwords
@@ -1368,15 +1369,18 @@ struct Nv2aLagModelT {
         Nv2aS0Stats::Cause cause = Nv2aS0Stats::KICK;
         if (kind == Nv2aState::INPUT_REL_INTR || kind == Nv2aState::INPUT_REL_FIFO) {
             // A release counts once the trap is committed, its interrupt
-            // acknowledged and FIFO access given back (run_gpu_pusher's gate).
-            if (!n.pgraph_trap_pending || n.trap_holds()) {
+            // acknowledged and FIFO access given back (run_gpu_pusher's gate),
+            // or while the pusher waits for a context switch (asked again below).
+            if (n.pgraph_trap_pending ? n.trap_holds() : !n.ctx_switch_wait) {
                 update_busy();
                 return;
             }
-            n.pgraph_trap_pending = false;
-            if (n.s0.stall_open == Nv2aS0Stats::STALL_TRAP) n.s0.stall_close(now());
-            trapped = false;
-            stall = 0;
+            if (n.pgraph_trap_pending) {
+                n.pgraph_trap_pending = false;
+                if (n.s0.stall_open == Nv2aS0Stats::STALL_TRAP) n.s0.stall_close(now());
+                trapped = false;
+                stall = 0;
+            }
             cause = kind == Nv2aState::INPUT_REL_INTR ? Nv2aS0Stats::REL_INTR_ACK : Nv2aS0Stats::REL_FIFO_ENABLE;
         } else if (kind == Nv2aState::INPUT_INCREMENT) {
             cause = Nv2aS0Stats::REL_INCREMENT;
@@ -1401,7 +1405,8 @@ struct Nv2aLagModelT {
         if (trapped)
             can_run = trap_fill && enabled && !fault && can_fill;
         else
-            can_run = enabled && !fault && !(at_flip && !(scan.flip_fill && can_fill)) && !(put == get && held == 0);
+            can_run = enabled && !fault && !(at_flip && !(scan.flip_fill && can_fill)) && !(put == get && held == 0) &&
+                      !n.ctx_switch_holds();   // (PGRAPH does not hold the channel: CONTEXT_SWITCH)
         if (can_run) {
             if (threaded) {
                 // (A release starts draws as a kick does: the pages draws

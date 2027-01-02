@@ -341,9 +341,39 @@ static void test_fifo_drain() {
     nv.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] = 1;
     nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = start;
     nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = put;
+    wr(nv, 0x400000 + pgraph_ctl::FIFO, 1);
+    // PGRAPH holds no channel: CONTEXT_SWITCH, channel 0 trapped, nothing taken.
     for (int i = 0; i < 10; i++) nv.tick_fifo(ram.data(), uint32_t(ram.size()));
+    check(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == start, "tick_fifo: waits while PGRAPH holds no channel");
+    check(NV_TEST(rd(nv, 0x400000 + pgraph_ctl::INTR), NV_PGRAPH_INTR_CONTEXT_SWITCH), "tick_fifo: CONTEXT_SWITCH raised");
+    check(NV_GET(rd(nv, 0x400000 + pgraph_ctl::TRAPPED_ADDR), NV_PGRAPH_TRAPPED_ADDR_CHID) == 0, "CONTEXT_SWITCH: channel 0 trapped");
+    check(rd(nv, 0x400000 + pgraph_ctl::STATUS) == 0, "CONTEXT_SWITCH: PGRAPH idle while it waits");
+    // pbkit's handler: FIFO access off, the interrupt acknowledged, the channel made PGRAPH's, FIFO access on.
+    wr(nv, 0x400000 + pgraph_ctl::FIFO, 0);
+    wr(nv, 0x400000 + pgraph_ctl::INTR, NV_PLACE(NV_PGRAPH_INTR_CONTEXT_SWITCH));
+    check(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == start && rd(nv, 0x400000 + pgraph_ctl::INTR) == 0,
+          "CONTEXT_SWITCH: no run and no new interrupt while FIFO access is off");
+    wr(nv, 0x400000 + pgraph_ctl::CTX_USER, 0);
+    wr(nv, 0x400000 + pgraph_ctl::CTX_CONTROL, NV_PLACE(NV_PGRAPH_CTX_CONTROL_DEVICE_ENABLED) | NV_PLACE(NV_PGRAPH_CTX_CONTROL_CHID_VALID));
+    check(rd(nv, 0x400000 + pgraph_ctl::CTX_CONTROL) == 0x10110000u, "CTX_CONTROL: CHANGE_AVAILABLE with the slice expired");
+    wr(nv, 0x400000 + pgraph_ctl::FIFO, 1);   // (the release runs the pusher)
     check(nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "tick_fifo: DMA_GET reaches PUT");
     check(nv.diag_methods == 6, "tick_fifo: counts the method dwords");
+}
+
+// A context save writes CTX_USER into the image's word 0; a load takes CTX_USER from it.
+static void test_ctx_word0() {
+    auto owner = std::make_unique<Nv2aState>();
+    Nv2aState& nv = *owner;
+    const uint32_t inst = 0x100, word0 = 0x700000 + (inst << 4);
+    wr(nv, 0x400000 + pgraph_ctl::CTX_POINTER, inst);
+    wr(nv, word0, 1);
+    wr(nv, 0x400000 + pgraph_ctl::CTX_USER, 0x06000000);
+    wr(nv, 0x400000 + pgraph_ctl::CTX_TRIGGER, NV_PLACE(NV_PGRAPH_CHANNEL_CTX_TRIGGER_WRITE_OUT));
+    check(rd(nv, word0) == 0x06000000, "context save: CTX_USER into word 0");
+    wr(nv, word0, 0x05000000);
+    wr(nv, 0x400000 + pgraph_ctl::CTX_TRIGGER, NV_PLACE(NV_PGRAPH_CHANNEL_CTX_TRIGGER_READ_IN));
+    check(rd(nv, 0x400000 + pgraph_ctl::CTX_USER) == 0x05000000, "context load: CTX_USER from word 0");
 }
 
 // CACHE1 pointers written by the guest survive enabling PUSH0, zero ones
@@ -409,6 +439,7 @@ int main() {
     test_unmapped_read();
     test_cache0_registers();
     test_fifo_drain();
+    test_ctx_word0();
     test_cache1_pointers();
     if (g_bad) { std::printf("%d check(s) failed\n", g_bad); return 1; }
     std::printf("test_nv2a_rdi_ptimer: ok\n");

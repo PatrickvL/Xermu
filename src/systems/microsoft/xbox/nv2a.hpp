@@ -211,11 +211,15 @@ static constexpr uint32_t CFG0_64MB = 0x03070103;  // 64 MB RAM configuration
 } // namespace pfb
 
 namespace pgraph_ctl {
+static constexpr uint32_t DEBUG_3    = 0x08C;
 static constexpr uint32_t INTR       = 0x100;
 static constexpr uint32_t NSOURCE    = 0x108;
 static constexpr uint32_t INTR_EN    = 0x140;
+static constexpr uint32_t CTX_CONTROL = 0x144;  // the channel PGRAPH holds (CHID_VALID) and its time slice
+static constexpr uint32_t CTX_USER    = 0x148;  // that channel: CHID [28:24], CHANNEL_3D [0]
 static constexpr uint32_t CTX_SWITCH1 = 0x14C;  // the current object: GRCLASS [7:0]
 static constexpr uint32_t CTX_STATUS = 0x170;
+static constexpr uint32_t STATUS     = 0x700;   // 0: idle, each bit a busy unit
 static constexpr uint32_t TRAPPED_ADDR     = 0x704;
 static constexpr uint32_t TRAPPED_DATA_LOW = 0x708;
 static constexpr uint32_t SURFACE    = 0x710;   // flip counters: READ_3D [26:24], WRITE_3D [22:20], MODULO_3D [30:28]
@@ -224,7 +228,7 @@ static constexpr uint32_t FIFO       = 0x720;
 static constexpr uint32_t RDI_INDEX  = 0x750;   // select [24:16], dword address [12:2]
 static constexpr uint32_t RDI_DATA   = 0x754;   // data port; every access advances the address by one dword
 static constexpr uint32_t CTX_POINTER = 0x784;  // context instance (PRAMIN offset / 16) [15:0]
-static constexpr uint32_t CTX_TRIGGER = 0x788;  // bit 0: read the context in (nxdk: CTX_STATUS LOADED)
+static constexpr uint32_t CTX_TRIGGER = 0x788;  // READ_IN / WRITE_OUT the context (nxdk: CTX_STATUS LOADED / UNLOADED)
 static constexpr uint32_t DEBUG_7    = 0x880;   // WRITE_CHECK [11] (nv2a_regs.h)
 // RDI selects the vertex constant memory answers (both are 192 vec4s, read and written as
 // w, z, y, x per constant, i.e. address bits [1:0] = 3 - component).
@@ -677,6 +681,61 @@ struct Nv2aState {
         return (pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) || !(pgraph_regs[pgraph_ctl::FIFO / 4] & 1) ||
                pgraph_hung;
     }
+    // PGRAPH takes methods only from the channel it holds: CTX_CONTROL's
+    // CHID_VALID and CTX_USER's CHID (envytools: while CHID is not valid,
+    // activating an object always raises the context switch interrupt; xemu,
+    // nouveau nv10).  With DEBUG_3's HW_CONTEXT_SWITCH the hardware switches
+    // itself: not modelled, methods go on as before.
+    bool pgraph_holds_channel() const {
+        const uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & pfifo::PUSH1_CHID;
+        return NV_TEST(pgraph_regs[pgraph_ctl::DEBUG_3 / 4], NV_PGRAPH_DEBUG_3_HW_CONTEXT_SWITCH) ||
+               (NV_TEST(pgraph_regs[pgraph_ctl::CTX_CONTROL / 4], NV_PGRAPH_CTX_CONTROL_CHID_VALID) &&
+                NV_GET(pgraph_regs[pgraph_ctl::CTX_USER / 4], NV_PGRAPH_CTX_USER_CHID) == channel);
+    }
+    // The pusher waits for a context switch (ctx_switch_holds).
+    bool ctx_switch_wait = false;
+    // Asked where a pusher run would hand PGRAPH methods: must it wait?
+    // While PGRAPH does not hold the pusher's channel it raises
+    // CONTEXT_SWITCH, the channel in TRAPPED_ADDR (pbkit's handler loads that
+    // channel's context, pb_load_gr_ctx), and the pusher waits until the
+    // interrupt is acknowledged and FIFO access given back; then it asks
+    // again.  Checked before a run's first method, not per method (the
+    // channel changes by CPU writes only); which method it was (TRAPPED_ADDR's
+    // method and subchannel) is not modelled.  PGRAPH stays idle (STATUS 0):
+    // pbkit's handler waits for that before it loads the context.
+    bool ctx_switch_holds() {
+        if (pgraph_holds_channel()) { ctx_switch_wait = false; return false; }
+        ctx_switch_wait = true;
+        uint32_t& intr = pgraph_regs[pgraph_ctl::INTR / 4];
+        if (NV_TEST(intr, NV_PGRAPH_INTR_CONTEXT_SWITCH) || !(pgraph_regs[pgraph_ctl::FIFO / 4] & 1)) return true;
+        uint32_t& addr = pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4];
+        addr = NV_SET(addr, NV_PGRAPH_TRAPPED_ADDR_CHID, pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & pfifo::PUSH1_CHID);
+        intr |= NV_PLACE(NV_PGRAPH_INTR_CONTEXT_SWITCH);
+        update_irq();
+        return true;
+    }
+    // CTX_CONTROL as read: TIME expires once PTIMER bit 14 + 3 * MINIMUM_TIME
+    // has changed 3 times since it was set (ctx_time_ns), and
+    // CHANGE_AVAILABLE is 0 with the device off, else 1 with no valid
+    // channel, else 0 while SWITCHING_BUSY or TIME is set (envytools,
+    // NV1 PGRAPH; the development kit read 10110000 after pbkit wrote
+    // 10010100, Emusyne hardware research, raddad772: ctx_load).
+    uint64_t ctx_time_ns = 0;
+    uint32_t ctx_control_read() {
+        uint32_t& v = pgraph_regs[pgraph_ctl::CTX_CONTROL / 4];
+        if (NV_TEST(v, NV_PGRAPH_CTX_CONTROL_TIME)) {
+            const uint32_t bit = 14u + 3u * NV_GET(v, NV_PGRAPH_CTX_CONTROL_MINIMUM_TIME);
+            if ((ptimer_seen_ns() >> bit) - (ctx_time_ns >> bit) >= 3u) v = NV_SET(v, NV_PGRAPH_CTX_CONTROL_TIME, 0u);
+        }
+        const bool avail = NV_TEST(v, NV_PGRAPH_CTX_CONTROL_DEVICE_ENABLED) &&
+                           (!NV_TEST(v, NV_PGRAPH_CTX_CONTROL_CHID_VALID) ||
+                            !(v & (NV_PLACE(NV_PGRAPH_CTX_CONTROL_SWITCHING_BUSY) | NV_PLACE(NV_PGRAPH_CTX_CONTROL_TIME))));
+        return NV_SET(v, NV_PGRAPH_CTX_CONTROL_CHANGE_AVAILABLE, avail ? 1u : 0u);
+    }
+    void ctx_control_write(uint32_t v) {
+        pgraph_regs[pgraph_ctl::CTX_CONTROL / 4] = NV_SET(v, NV_PGRAPH_CTX_CONTROL_CHANGE_AVAILABLE, 0u);
+        if (NV_TEST(v, NV_PGRAPH_CTX_CONTROL_TIME)) ctx_time_ns = ptimer_seen_ns();
+    }
     // The methods PGRAPH took out of CACHE1 and holds (the lag model: a
     // waiting FLIP_STALL and the one behind it): busy, CACHE1's GET past them.
     uint32_t pgraph_held = 0;
@@ -884,12 +943,24 @@ struct Nv2aState {
         rdi_bank_write(select, rdi_address(index), v);
         index = rdi_advance(index);
     }
-    // CTX_TRIGGER READ_IN: the vertex constants of the context at CTX_POINTER, into both banks,
-    // for a 3D context only (its image's word 0 bit 0 set); a load of any other takes no row
-    // (Emusyne hardware research, raddad772: ctx_load).
+    // CHANNEL_CTX_TRIGGER, on the context image at CHANNEL_CTX_POINTER.
+    // Word 0 holds the channel's CTX_USER: a load takes it (xemu; pbkit
+    // writes CTX_USER's CHID again after its load), a save writes it.  That
+    // save is what leaves word 0 at 0 where the development kit read it: the
+    // pbkit of its day (before nxdk 090d7c3) saved PGRAPH, CTX_USER 0, into
+    // the incoming channel's image before the first load.  A load of a 3D
+    // context (word 0's CHANNEL_3D) takes the vertex constants into both
+    // banks, of any other none; a save with CTX_USER 0 writes nothing else
+    // (Emusyne hardware research, raddad772: ctx_load).  The save of a 3D
+    // channel writes the live constants back (untested on hardware); the rest
+    // of the image is not modelled.
+    uint32_t ctx_image() const {
+        return NV_GET(pgraph_regs[pgraph_ctl::CTX_POINTER / 4], NV_PGRAPH_CHANNEL_CTX_POINTER_INST) << 4;
+    }
     void pgraph_context_read_in() {
-        const uint32_t image = (pgraph_regs[pgraph_ctl::CTX_POINTER / 4] & 0xFFFFu) << 4;
-        if ((pramin_read32(image) & 1u) == 0) return;
+        const uint32_t image = ctx_image(), word0 = pramin_read32(image);
+        pgraph_regs[pgraph_ctl::CTX_USER / 4] = word0;
+        if (!NV_TEST(word0, NV_PGRAPH_CTX_USER_CHANNEL_3D)) return;
         sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
         const uint32_t base = image + pgraph_ctl::CTX_VSH_CONSTANTS;
         for (uint32_t i = 0; i < pgraph_ctl::RDI_CONSTANT_DWORDS; ++i) {
@@ -897,6 +968,15 @@ struct Nv2aState {
             rdi_set_live(d, pramin_read32(base + i * 4));
             rdi_apart[d] = false;
         }
+    }
+    void pgraph_context_write_out() {
+        const uint32_t image = ctx_image(), user = pgraph_regs[pgraph_ctl::CTX_USER / 4];
+        pramin_write32(image, user);
+        if (!NV_TEST(user, NV_PGRAPH_CTX_USER_CHANNEL_3D)) return;
+        sync_for_idle_poll(Nv2aS0Stats::POLL_RDI);
+        const uint32_t base = image + pgraph_ctl::CTX_VSH_CONSTANTS;
+        for (uint32_t i = 0; i < pgraph_ctl::RDI_CONSTANT_DWORDS; ++i)
+            pramin_write32(base + i * 4, rdi_live(rdi_state_dword(i)));
     }
 
     void tick_timer() {
@@ -978,6 +1058,11 @@ struct Nv2aState {
         if (v == 0 && !pramin_reversed && off + 4 <= PRAMIN_SIZE)
             memcpy(&v, pramin + off, 4);
         return v;
+    }
+    // A dword written to instance memory (as a PRAMIN window write).
+    void pramin_write32(uint32_t off, uint32_t v) {
+        if (uint8_t* p = pramin_ptr(off)) memcpy(p, &v, 4);
+        else if (off + 4 <= PRAMIN_SIZE) memcpy(pramin + off, &v, 4);
     }
 
     // Look up an object handle in RAMHT (the hash table PFIFO_RAMHT points
@@ -1219,6 +1304,7 @@ struct Nv2aState {
         if (!fifo_get_valid) return;
         if (fifo_get == dma_put) { status = pfifo::STATUS_IDLE; return; }
         status = 0;
+        if (ctx_switch_holds()) return;
 
         uint32_t dma_base = resolve_dma_base();
         uint32_t get = fifo_get;
@@ -1637,7 +1723,7 @@ template<class Ar> void state(Ar& ar, Nv2aState& n) {
     ar(n.fifo_get, n.fifo_get_valid, n.cache1_pointers_written, n.gpu_pusher, n.pgraph_trap_pending, n.pgraph_hung,
        n.pgraph_held, n.dma_state_written, n.ctx_switch1_written, n.kelvin_disabled, n.cache1_methods, n.fifo_run,
        n.lag_busy, n.lag_get, n.lag_next_due, n.notifier_ctx, n.subchan_class, n.semaphore_ctx, n.report_ctx,
-       n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped);
+       n.semaphore_offset, n.rdi_bank0, n.rdi_bank1, n.rdi_apart, n.pull0_stopped, n.ctx_switch_wait, n.ctx_time_ns);
     ar(n.idle_sync_put, n.idle_sync_get, n.stall_key_get, n.stall_key_put, n.stall_get, n.stall_dma_state);
 }
 // After a load: the PTIMER clock cache recomputed from the loaded fields.
@@ -1762,11 +1848,12 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PGRAPH control (0x400000) ---
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
-        if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
+        if (r == pgraph_ctl::STATUS) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);
         if (r == pgraph_ctl::RDI_DATA) return nv->rdi_read_data();
-        if (r == 0x700 && (nv->lag_busy || nv->pgraph_trap_pending || nv->pgraph_held)) return nv->pgraph_regs[r / 4] | 1u;
+        if (r == pgraph_ctl::STATUS && (nv->lag_busy || nv->pgraph_trap_pending || nv->pgraph_held)) return nv->pgraph_regs[r / 4] | 1u;
         if (r == pgraph_ctl::CTX_SWITCH1 && !nv->kelvin_disabled && (nv->pgraph_regs[r / 4] & 0xFFu) == 0)
             return nv->pgraph_regs[r / 4] | 0x97u;
+        if (r == pgraph_ctl::CTX_CONTROL) return nv->ctx_control_read();
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
@@ -2087,16 +2174,18 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             // handler has taken the error).
             if (val & pgraph_ctl::INTR_ERROR) nv->pgraph_regs[pgraph_ctl::NSOURCE / 4] = 0;
             nv->update_irq();
-            if (nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
+            if (nv->pgraph_trap_pending || nv->ctx_switch_wait) nv->resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
             return;
         }
         if (r == pgraph_ctl::RDI_DATA) { nv->rdi_write_data(val); return; }
-        // CTX_TRIGGER: READ_IN loads the context's vertex constants.
+        // CTX_TRIGGER: load or save the context (pgraph_context_read_in).
         if (r == pgraph_ctl::CTX_TRIGGER) {
             nv->pgraph_regs[r / 4] = val;
-            if (val & 1) nv->pgraph_context_read_in();
+            if (NV_TEST(val, NV_PGRAPH_CHANNEL_CTX_TRIGGER_WRITE_OUT)) nv->pgraph_context_write_out();
+            if (NV_TEST(val, NV_PGRAPH_CHANNEL_CTX_TRIGGER_READ_IN)) nv->pgraph_context_read_in();
             return;
         }
+        if (r == pgraph_ctl::CTX_CONTROL) { nv->ctx_control_write(val); return; }
         // REF_CNT (0xB10) is read-only — only written via NV097_SET_REFERENCE method
         if (r == 0xB10) return;
         // INCREMENT: the vblank handler advances the flip read counter.
@@ -2114,7 +2203,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (r == pgraph_ctl::CTX_SWITCH1) nv->ctx_switch1_written = true;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
-        if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_FIFO_ENABLE);
+        if (r == pgraph_ctl::FIFO && (val & 1) && (nv->pgraph_trap_pending || nv->ctx_switch_wait))
+            nv->resume_fifo(Nv2aS0Stats::REL_FIFO_ENABLE);
         return;
     }
     // --- PCRTC (0x600000) ---
@@ -2167,12 +2257,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
     // --- PRAMIN (0x700000) ---
     if (off >= 0x700000 && off < 0x800000) {
         uint32_t r = off - 0x700000;
-        if (uint8_t* p = nv->pramin_ptr(r)) {
-            memcpy(p, &val, 4);
-            return;
-        }
-        if (r + 3 < Nv2aState::PRAMIN_SIZE)
-            memcpy(nv->pramin + r, &val, 4);
+        nv->pramin_write32(r, val);
         return;
     }
     // --- USER (0x800000): GPU channel control area ---

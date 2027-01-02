@@ -41,6 +41,8 @@ PMC_INTR_0        equ NV2A + 0x000100
 PGRAPH_INTR       equ NV2A + 0x400100
 PGRAPH_NSOURCE    equ NV2A + 0x400108
 PGRAPH_INTR_EN    equ NV2A + 0x400140
+PGRAPH_CTX_CONTROL equ NV2A + 0x400144
+PGRAPH_CTX_USER   equ NV2A + 0x400148
 PGRAPH_TRAP_ADDR  equ NV2A + 0x400704
 PGRAPH_TRAP_DATA  equ NV2A + 0x400708
 PGRAPH_SURFACE    equ NV2A + 0x400710
@@ -100,6 +102,11 @@ PB_BASE equ 0x00060000
     ; Program the DMA pusher.
     ; -----------------------------------------------------------------------
     ; PUT = PB_BASE + 40 (10 dwords * 4 bytes = 40)
+    ; PGRAPH holds channel 0, as a driver's context load leaves it
+    ; (CTX_USER CHID 0; CTX_CONTROL DEVICE_ENABLED | CHID_VALID): else
+    ; the first method raises CONTEXT_SWITCH.
+    mov dword [PGRAPH_CTX_USER], 0
+    mov dword [PGRAPH_CTX_CONTROL], 0x10010000
     mov dword [CACHE1_DMA_PUT], PB_BASE + 40
     mov dword [CACHE1_DMA_GET], PB_BASE
     mov dword [CACHE1_DMA_PUSH], 1      ; enable DMA pusher

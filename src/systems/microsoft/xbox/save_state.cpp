@@ -456,7 +456,7 @@ const Section SECTIONS[] = {
                 chip::dsp563xx::invalidate_decoded(m.hw.apu.ep.core);
             }),
     section(save_section::ACI,  1, "ACI (AC'97)", [](auto& ar, Machine& m) { ar(m.hw.ac97); }),
-    section(save_section::NV2A, 2, "NV2A (registers, PTIMER, vblank, pusher)", [](auto& ar, Machine& m) { ar(m.hw.nv2a); },
+    section(save_section::NV2A, 3, "NV2A (registers, PTIMER, vblank, pusher)", [](auto& ar, Machine& m) { ar(m.hw.nv2a); },
             [](Machine& m) { nv2a_after_load(m.hw.nv2a); }),
     section(save_section::PGRS, 2, "NV2A PGRAPH and pusher state (renderer)",
             [](auto& ar, Machine& m) { state_pgrs(ar, m); }, pgrs_post_load),

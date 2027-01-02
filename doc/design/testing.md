@@ -408,9 +408,13 @@ timing) go here, not to nxdk_pgraph_tests.
 - **PMC reset of PGRAPH and PFIFO.** Which registers take which values
   when the engine's enable bit drops (some PFIFO values are seen in the
   probe; the full set is unknown).
-- **Context load at start.** CHANNEL_CTX_POINTER/CTX_CONTROL differ at the
-  probe's ctx_load start; presumably a context-switch interrupt Xermu does
-  not raise.
+- **Context switch.** Xermu raises CONTEXT_SWITCH before a pusher run
+  whenever PGRAPH does not hold the channel, and a context save writes
+  CTX_USER into image word 0 (which reproduces the development kit's
+  CTX_CONTROL 10110000, pointer 111D and word 0 = 0 after the pbkit of its
+  day loaded its context). Open: whether any method raises it or only an
+  object switch, which method TRAPPED_ADDR names, what a save writes besides
+  word 0, and FFINTFC_ST2 during the wait (PR #35's forced case).
 - **Vblank against CPU time.** Xermu's vblank period is a whole number of
   device ticks (11945 at 59.94 Hz, 36 ppm short of 60000/1001 s); the
   console's video and CPU clocks come from separate crystals, so the real

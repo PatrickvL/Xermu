@@ -83,6 +83,23 @@
 #define NV_PFIFO_CACHE1_DMA_SUBROUTINE_WRITABLE      0xFFFFFFFDu
 
 // --- PGRAPH registers' fields ------------------------------------------------
+// NV_PGRAPH_DEBUG_3 (0x40008C): the hardware loads and saves channel contexts
+// itself (nouveau nv20: "auto ctx switch"); pbkit leaves it clear.
+#define NV_PGRAPH_DEBUG_3_HW_CONTEXT_SWITCH          2:2
+// NV_PGRAPH_INTR (0x400100): a method of a channel PGRAPH does not hold.
+#define NV_PGRAPH_INTR_CONTEXT_SWITCH                12:12
+// NV_PGRAPH_CTX_CONTROL (0x400144), as envytools describes NV1's: TIME set
+// (NOT_EXPIRED) clears itself once PTIMER bit 14 + 3 * MINIMUM_TIME has
+// changed 3 times; CHANGE_AVAILABLE is read-only.
+#define NV_PGRAPH_CTX_CONTROL_MINIMUM_TIME           1:0
+#define NV_PGRAPH_CTX_CONTROL_TIME                   8:8
+#define NV_PGRAPH_CTX_CONTROL_CHID_VALID             16:16
+#define NV_PGRAPH_CTX_CONTROL_CHANGE_AVAILABLE       20:20
+#define NV_PGRAPH_CTX_CONTROL_SWITCHING_BUSY         24:24
+#define NV_PGRAPH_CTX_CONTROL_DEVICE_ENABLED         28:28
+// NV_PGRAPH_CTX_USER (0x400148); a context image's word 0 has its layout.
+#define NV_PGRAPH_CTX_USER_CHANNEL_3D                0:0
+#define NV_PGRAPH_CTX_USER_CHID                      28:24
 #define NV_PGRAPH_TRAPPED_ADDR_MTHD                  12:2
 #define NV_PGRAPH_TRAPPED_ADDR_SUBCH                 18:16
 #define NV_PGRAPH_TRAPPED_ADDR_CHID                  24:20
@@ -92,6 +109,12 @@
 #define NV_PGRAPH_SURFACE_READ_3D                   26:24
 #define NV_PGRAPH_SURFACE_WRITE_3D                  22:20
 #define NV_PGRAPH_SURFACE_MODULO_3D                 30:28
+// NV_PGRAPH_CHANNEL_CTX_POINTER (0x400784): the context image, PRAMIN / 16;
+// NV_PGRAPH_CHANNEL_CTX_TRIGGER (0x400788; pbkit: CTX_STATUS LOADED = 1,
+// UNLOADED = 2).
+#define NV_PGRAPH_CHANNEL_CTX_POINTER_INST          15:0
+#define NV_PGRAPH_CHANNEL_CTX_TRIGGER_READ_IN       0:0
+#define NV_PGRAPH_CHANNEL_CTX_TRIGGER_WRITE_OUT     1:1
 // NV_PGRAPH_DEBUG_7 (0x400880; also Xermu's copy CTL_PGRAPH_DEBUG_7): set, a
 // draw that writes nothing raises an error (nv2a_method_error.glsl).  The
 // name is Xermu's (pbkit sets the bit, in NV_PGRAPH_DEBUG_7_UNKNOWN_OPTIONS).

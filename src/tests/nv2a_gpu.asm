@@ -44,6 +44,8 @@ CACHE1_STATUS     equ NV2A + 0x003214
 ; PGRAPH
 PGRAPH_INTR       equ NV2A + 0x400100
 PGRAPH_INTR_EN    equ NV2A + 0x400140
+PGRAPH_CTX_CONTROL equ NV2A + 0x400144
+PGRAPH_CTX_USER   equ NV2A + 0x400148
 PGRAPH_FIFO       equ NV2A + 0x400720
 
 ; PRAMIN
@@ -135,6 +137,11 @@ CACHE1_DMA_STATE  equ NV2A + 0x003228
 ; === 15. DMA pusher: GET advances toward PUT after ticks ===
     ; Set DMA_PUT to 64 bytes ahead (16 dwords of "commands").
     ; Use address 0x60000 as the push buffer (safe RAM area).
+    ; PGRAPH holds channel 0, as a driver's context load leaves it
+    ; (CTX_USER CHID 0; CTX_CONTROL DEVICE_ENABLED | CHID_VALID): else
+    ; the first method raises CONTEXT_SWITCH.
+    mov dword [PGRAPH_CTX_USER], 0
+    mov dword [PGRAPH_CTX_CONTROL], 0x10010000
     mov dword [CACHE1_DMA_PUT], 64
     mov dword [CACHE1_DMA_GET], 0
     ; Enable DMA pusher.

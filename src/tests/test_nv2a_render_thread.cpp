@@ -368,6 +368,8 @@ struct Machine {
         nv.pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4] = 0x2060 >> 4;
         nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = 0x30000000;   // modulo 3
         nv.pgraph_regs[pgraph_ctl::FIFO / 4] = 1;
+        // PGRAPH holds channel 0 (else the first method raises CONTEXT_SWITCH).
+        nv.pgraph_regs[pgraph_ctl::CTX_CONTROL / 4] = NV_PLACE(NV_PGRAPH_CTX_CONTROL_DEVICE_ENABLED) | NV_PLACE(NV_PGRAPH_CTX_CONTROL_CHID_VALID);
         lag.install(r, nv, events, &time, nullptr, threaded);
         lag.gpu_cost = cost_ns != 0;
         // (With the model: every GET_REPORT writes its report with its timestamp, into the logged words.)
