@@ -208,6 +208,12 @@ CONST uint DMA_ERROR_RET_SUBR_INACTIVE = 3u;
 CONST uint DMA_ERROR_INVALID_CMD       = 4u;
 CONST uint DMA_ERROR_MEM_FAULT         = 6u;
 CONST uint CXT_LIST_MAX       = 128u;
+// The batch's raster mode (msaa_raster_mode(); see PfifoControlBlock::msaa_modes):
+// the modes the renderer draws on the pixel grid (CPU -> GPU), the batch's
+// mode and its draw count per mode (the indirect draws' counts).
+CONST uint CTL_MSAA_MODES     = CTL_DW + 4056;
+CONST uint CTL_RASTER_MODE    = CTL_DW + 4057;
+CONST uint CTL_DRAW_COUNT_MODE = CTL_DW + 4058; // [3]
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
@@ -295,6 +301,61 @@ bool surface_drawn_flag(uint fmt) {
 uvec2 aa_factor(uint surface_format) {
     uint aa = NV_GET(surface_format, NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
     return aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2 ? uvec2(2u, 1u) : aa == NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4 ? uvec2(2u, 2u) : uvec2(1u);
+}
+
+// Anti-aliased surfaces drawn on the pixel grid: one fragment per pixel at
+// its centre, with Vulkan multisampling for the coverage of the NV2A
+// samples, as the hardware shades (Emusyne hardware research, raddad772:
+// probe px_aa2, every sample of a pixel stores the pixel centre's colour
+// and its own depth).  The raster modes (CTL_RASTER_MODE, and the draw
+// shaders' SC_MSAA): MSAA_OFF the surface's samples as pixels (points,
+// lines, polygon fill modes, and the modes the device cannot draw);
+// MSAA_CC2 / MSAA_SO4 the pixel grid with the samples at the NV2A
+// positions (VK_EXT_sample_locations); MSAA_CC2_STD (shaders only)
+// CENTER_CORNER_2 at Vulkan's standard 2x positions (3/4, 3/4) and
+// (1/4, 1/4), the geometry shifted by +1/4 pixel onto them.
+// (The NV2A modes keep their SET_SURFACE_FORMAT ANTI_ALIASING values.)
+CONST uint MSAA_OFF = NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_1, MSAA_CC2 = NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2,
+           MSAA_SO4 = NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4, MSAA_CC2_STD = 3u;
+
+// A primitive's raster mode: its surface's anti-aliasing mode where the
+// renderer draws that on the pixel grid (bit `mode` of `modes`), for filled
+// polygons (SET_FRONT_POLYGON_MODE FILL); else MSAA_OFF.
+uint msaa_raster_mode(uint surface_format, uint prim, uint front_polygon_mode, uint modes) {
+    uint aa = NV_GET(surface_format, NV097_SET_SURFACE_FORMAT_ANTI_ALIASING);
+    bool fill = prim >= NV097_SET_BEGIN_END_OP_TRIANGLES && front_polygon_mode == NV097_SET_FRONT_POLYGON_MODE_V_FILL;
+    return fill && (aa == MSAA_CC2 || aa == MSAA_SO4) && ((modes >> aa) & 1u) != 0u ? aa : MSAA_OFF;
+}
+// Samples per pixel.
+uint msaa_samples(uint mode) { return mode == MSAA_SO4 ? 4u : mode != MSAA_OFF ? 2u : 1u; }
+// NV2A sample i (CENTER_CORNER_2: 0 left, 1 right; SQUARE_OFFSET_4: top
+// left, top right, bottom left, bottom right; smoothing_control()'s
+// sample bits): its place in the pixel, from the pixel's corner (fitted to
+// Smoothing_control MultisampleEdges, 9ce961c8; px_aa2's depths).
+vec2 msaa_position(uint mode, uint i) {
+    return mode == MSAA_SO4 ? vec2(float(i & 1u) * 0.5f, float(i >> 1) * 0.5f) : vec2(float(i) * 0.5f, float(i) * 0.5f);
+}
+// The sample at the pixel's centre (the multisample-off coverage).
+uint msaa_centre(uint mode) { return mode == MSAA_SO4 ? 3u : 1u; }
+// A point of the pixel (from its corner) as an offset from the fragment's
+// centre, in render target pixels (at render scale 1).
+vec2 msaa_offset(uint mode, vec2 q) {
+    float c = mode == MSAA_CC2_STD ? 0.25f : 0.5f;
+    return vec2(q.x - c, q.y - c);
+}
+// Vulkan's sample mask as NV2A samples (the standard 2x positions hold the
+// centre sample in sample 0).
+uint msaa_nv2a_mask(uint mode, uint vk_mask) {
+    return mode == MSAA_CC2_STD ? ((vk_mask & 1u) << 1) | ((vk_mask >> 1) & 1u) : vk_mask & ((1u << msaa_samples(mode)) - 1u);
+}
+// The render target texel of NV2A sample i of grid pixel g (render target
+// pixels of the grid at render scale s): the surface sample of pixel
+// g / s, at g's place in its s x s block (the targets keep the samples'
+// layout, s x s texels per sample).
+uvec2 msaa_texel(uvec2 g, uint i, uvec2 aaf, uint s) {
+    s = max(s, 1u);
+    uvec2 k = uvec2(g.x / s, g.y / s);
+    return uvec2((k.x * aaf.x + (i & 1u)) * s + (g.x - k.x * s), (k.y * aaf.y + (i >> 1)) * s + (g.y - k.y * s));
 }
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }

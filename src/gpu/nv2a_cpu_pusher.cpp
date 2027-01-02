@@ -594,4 +594,32 @@ float Nv2aCpuPusher::unorm_to_float(uint32_t v, uint32_t n) {
     return p.nv_unorm_to_float(v, n);
 }
 
+static_assert(Nv2aCpuPusher::MSAA_CC2 == Parser::MSAA_CC2 && Nv2aCpuPusher::MSAA_SO4 == Parser::MSAA_SO4 &&
+              Nv2aCpuPusher::MSAA_CC2_STD == Parser::MSAA_CC2_STD);
+// (These read no buffer.)
+void Nv2aCpuPusher::msaa_position(uint32_t mode, uint32_t i, float& x, float& y) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);
+    const vec2 v = p.msaa_position(mode, i);
+    x = v.x; y = v.y;
+}
+uint32_t Nv2aCpuPusher::msaa_raster_mode(uint32_t surface_format, uint32_t prim, uint32_t front_polygon_mode, uint32_t modes) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);
+    return p.msaa_raster_mode(surface_format, prim, front_polygon_mode, modes);
+}
+uint32_t Nv2aCpuPusher::msaa_nv2a_mask(uint32_t mode, uint32_t vk_mask) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);
+    return p.msaa_nv2a_mask(mode, vk_mask);
+}
+void Nv2aCpuPusher::msaa_offset(uint32_t mode, float qx, float qy, float& x, float& y) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);
+    const vec2 v = p.msaa_offset(mode, vec2(qx, qy));
+    x = v.x; y = v.y;
+}
+void Nv2aCpuPusher::msaa_texel(uint32_t gx, uint32_t gy, uint32_t i, uint32_t ax, uint32_t ay, uint32_t scale,
+                               uint32_t& tx, uint32_t& ty) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);
+    const uvec2 t = p.msaa_texel(uvec2(gx, gy), i, uvec2(ax, ay), scale);
+    tx = t.x; ty = t.y;
+}
+
 } // namespace systems::xbox

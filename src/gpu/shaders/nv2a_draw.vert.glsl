@@ -81,6 +81,14 @@ const uint VW_PSMOOTH = 0x20u;   // polygon smoothing, or multisample off on an 
 const uint VW_CYL = 0x40u;       // a stage's cylinder wrap
 uint g_vw = 0u;
 bool vw(uint bit) { return g_vw == 0u || (g_vw & bit) != 0u; }
+// Specialization constant 10 (Nv2aFsKey::MSAA, the fragment shader's too):
+// the batch's raster mode (nv2a_common.glsl MSAA_*).  MSAA_OFF draws an
+// anti-aliased surface's samples as pixels; the others its pixels, the
+// render target's top left 1 / 2 x 1 or 2 x 2, with Vulkan's samples on the
+// NV2A sample points (MSAA_CC2_STD: the geometry shifted onto the standard
+// 2x positions).  (Read through g_ms, a run-time copy.)
+layout(constant_id = 10) const uint SC_MSAA = 0u;
+uint g_ms = 0u;
 
 uint stream_vertex(uint prim, uint lv) {
     uint t = lv / 3u, k = lv % 3u;
@@ -355,6 +363,7 @@ vec4[9] ps_pack(bool program) {
 
 void main() {
     g_vw = SC_VERT;
+    g_ms = SC_MSAA;
     xf_setup();
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
@@ -477,7 +486,9 @@ void main() {
     // takes the coverage of its pixel's centre): the triangle's coverage in
     // the fragment shader needs all three vertices (see where v_psa is set).
     bool tri = prim >= 5u && !fill_line && !fill_point;
-    bool psmooth = vw(VW_PSMOOTH) && tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || aa.x > 1.0);
+    // (On the pixel grid the fragment shader takes the multisample-off
+    // coverage from the centre sample: polygon smoothing only.)
+    bool psmooth = vw(VW_PSMOOTH) && tri && ms_off && (vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u || (aa.x > 1.0 && g_ms == MSAA_OFF));
     // Cylinder wrap of u (SET_TEXTURE_ADDRESS bit 4; stage t's in bit t
     // here): a triangle's u takes the short way around, so every vertex
     // needs the other two (see where the texture outputs are written).
@@ -787,8 +798,9 @@ void main() {
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN));
     float zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
-    // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit.
-    vec2 sc = aa * float(max(scale, 1u));
+    // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit
+    // (drawn per sample; on the pixel grid one render target pixel).
+    vec2 sc = (g_ms == MSAA_OFF ? aa : vec2(1.0)) * float(max(scale, 1u));
     // (Scale first: 2 · 2^127 overflows.)
     // Their sample points sit on the pixel's corner and centre (fitted
     // exactly to Smoothing_control MultisampleEdges, vertices on the 1/16
@@ -802,7 +814,11 @@ void main() {
     // see v_psc.)  Lines and points keep their own fitted rules (Line_width
     // AntiAliasedSurface and Smoothed_line_coverage AA2x1 / AA2x2 move away
     // from hardware with the shift).
-    vec2 ss = tri ? (aa - 1.0) * 0.5 * float(max(scale, 1u)) : vec2(0.0);
+    // On the pixel grid the samples are at these points (MSAA_CC2_STD: the
+    // standard (1/4, 1/4) and (3/4, 3/4) of a pixel, the geometry 1/4 pixel
+    // after them).
+    vec2 ss = !tri ? vec2(0.0) : g_ms == MSAA_OFF ? (aa - 1.0) * 0.5 * float(max(scale, 1u))
+            : vec2(g_ms == MSAA_CC2_STD ? 0.25 : 0.0);
     precise vec3 ndc = vec3((screen.x * sc.x + ss.x) * (2.0 / float(rt_width)) - 1.0,
                     (screen.y * sc.y + ss.y) * (2.0 / float(rt_height)) - 1.0,
                     zn);

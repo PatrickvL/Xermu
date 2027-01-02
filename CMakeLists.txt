@@ -1407,6 +1407,13 @@ target_link_libraries(test_nv2a_unorm PRIVATE xermu_nv2a_cpu xermu_cpu)
 xermu_warnings(test_nv2a_unorm)
 xermu_shader_cpp(test_nv2a_unorm)
 add_test(NAME nv2a_unorm COMMAND test_nv2a_unorm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# The anti-aliased surfaces' pixel grid arithmetic (nv2a_common.glsl msaa_*).
+add_executable(test_nv2a_msaa src/tests/test_nv2a_msaa.cpp)
+target_include_directories(test_nv2a_msaa PRIVATE src src/cpu)
+target_link_libraries(test_nv2a_msaa PRIVATE xermu_nv2a_cpu xermu_cpu)
+xermu_warnings(test_nv2a_msaa)
+xermu_shader_cpp(test_nv2a_msaa)
+add_test(NAME nv2a_msaa COMMAND test_nv2a_msaa WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # The exact fast-forward of counting loops (counter_loop.hpp) against brute force.
 add_executable(test_counter_loop src/tests/test_counter_loop.cpp)
 target_include_directories(test_counter_loop PRIVATE src src/cpu)

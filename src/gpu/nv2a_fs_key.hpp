@@ -14,7 +14,10 @@
 //   1        CULL, 2 VERT (no fragment shader constants)
 //   6 - 9    the colour write's state (nv2a_draw.frag.glsl SC_SURFACE_ON ..
 //            SC_MASK): the surface's colour format and the colour mask
-//   3 - 5, 10 - 14  reserved (render-perf)
+//   10       MSAA: the raster mode of an anti-aliased surface (nv2a_common.glsl
+//            MSAA_*; the vertex shader's constant 10 too): set by the
+//            renderer per batch, also in the uber pipelines' constants
+//   3 - 5, 11 - 14  reserved (render-perf)
 //   15       OPT_COST: the GPU time model counts the draws' pixels (a
 //            renderer switch, as 21)
 //   16       TC_ON: the texture cache's paths compiled in (texcache)
@@ -59,6 +62,7 @@ struct Nv2aFsKey {
     static constexpr uint32_t VERT = 2;                // (the vertex shader's constant 5)
     static constexpr uint32_t SURFACE_ON = 6, SURFACE_COLOR = 7;     // SET_SURFACE_FORMAT COLOR
     static constexpr uint32_t MASK_ON = 8, MASK = 9;                 // SET_COLOR_MASK's four enables
+    static constexpr uint32_t MSAA = 10;               // the batch's raster mode (renderer)
     static constexpr uint32_t OPT_COST = 15;
     static constexpr uint32_t TC_ON = 16;
     static constexpr uint32_t TEX_STAGE = 17;          // + stage
@@ -73,10 +77,10 @@ struct Nv2aFsKey {
 
     bool operator==(const Nv2aFsKey& o) const { return std::memcmp(sc, o.sc, sizeof sc) == 0; }
     bool operator!=(const Nv2aFsKey& o) const { return !(*this == o); }
-    // The uber pipeline's key (TC_ON aside, every value generic).
+    // The uber pipeline's key (TC_ON and the raster mode aside, every value generic).
     bool generic() const {
         for (uint32_t i = 0; i < COUNT; ++i)
-            if (i != TC_ON && sc[i] != 0) return false;
+            if (i != TC_ON && i != MSAA && sc[i] != 0) return false;
         return true;
     }
     // (Four independent multiply chains over dword pairs, then mixed: a

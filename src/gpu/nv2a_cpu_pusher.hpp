@@ -95,6 +95,16 @@ struct Nv2aCpuPusher {
     // The shared source's nv_unorm_to_float (nv2a_common.glsl), as this
     // C++ build of it computes it (test_nv2a_unorm).
     static float unorm_to_float(uint32_t v, uint32_t n);
+    // The shared source's raster modes of anti-aliased surfaces
+    // (nv2a_common.glsl MSAA_*, msaa_*): the renderer's sample locations
+    // and pipeline choice, test_nv2a_msaa.
+    static constexpr uint32_t MSAA_CC2 = 1, MSAA_SO4 = 2, MSAA_CC2_STD = 3;
+    static void msaa_position(uint32_t mode, uint32_t i, float& x, float& y);
+    static uint32_t msaa_raster_mode(uint32_t surface_format, uint32_t prim, uint32_t front_polygon_mode, uint32_t modes);
+    static uint32_t msaa_nv2a_mask(uint32_t mode, uint32_t vk_mask);
+    static void msaa_offset(uint32_t mode, float qx, float qy, float& x, float& y);
+    static void msaa_texel(uint32_t gx, uint32_t gy, uint32_t i, uint32_t ax, uint32_t ay, uint32_t scale,
+                           uint32_t& tx, uint32_t& ty);
     // The shared source's mark_dirty (pushbuf_parse.glsl) on a state
     // buffer (its control block's dirty list; test_nv2a_texcache_dirty).
     static void mark_dirty(uint32_t* state, uint32_t start, uint32_t size);

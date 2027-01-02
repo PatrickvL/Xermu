@@ -139,6 +139,30 @@ layout(constant_id = 9) const uint SC_MASK = 0u;
 // textured, not written) and those past all tests (EXT_COST_PASSED).
 layout(constant_id = 15) const bool OPT_COST = false;
 
+// Specialization constant 10 (Nv2aFsKey::MSAA, the vertex shader's too):
+// the batch's raster mode (nv2a_common.glsl MSAA_*).  MSAA_OFF: a fragment
+// per render target texel (an anti-aliased surface's samples as pixels).
+// Else a fragment per pixel of an anti-aliased surface, at its centre, as
+// the hardware shades (probe px_aa2: every sample stores the centre's
+// colour), which tests and writes each sample its coverage
+// (gl_SampleMaskIn) names, at the sample's own depth, into the sample's
+// texel (msaa_texel()).  (Read through g_ms, a run-time copy.)
+layout(constant_id = 10) const uint SC_MSAA = 0u;
+uint g_ms = 0u;
+// Its samples per fragment: the per-sample loops' bound, a specialisation
+// constant (the loops unroll; one iteration off the pixel grid).
+const uint MSAA_NS = SC_MSAA == 2u ? 4u : SC_MSAA == 0u ? 1u : 2u;
+uvec2 g_aaf = uvec2(1u);          // the surface's samples per pixel (aa_factor())
+// The texture and polygon offset derivatives per surface sample, as drawn
+// per sample: 1 / g_aaf on the pixel grid.
+vec2 g_dscale = vec2(1.0);
+// The colour's inputs at the pixel's centre (MSAA_CC2_STD: 1/4 pixel after
+// the fragment's, nv2a_common.glsl msaa_offset(); else the fragment's).
+// In uniform control flow (derivatives; linear over the quad).
+vec4 at_colour(vec4 v) { return g_ms == MSAA_CC2_STD ? v + (dFdxFine(v) + dFdyFine(v)) * 0.25 : v; }
+vec2 at_colour(vec2 v) { return g_ms == MSAA_CC2_STD ? v + (dFdxFine(v) + dFdyFine(v)) * 0.25 : v; }
+float at_colour(float v) { return g_ms == MSAA_CC2_STD ? v + (dFdxFine(v) + dFdyFine(v)) * 0.25 : v; }
+
 #include "nv2a_texel.glsl"
 #include "nv2a_filter.glsl"
 #include "nv2a_surface_a7.glsl"
@@ -760,7 +784,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (g_tex.d.lin) uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
 
     vec3 p0 = uvw * vec3(g_tex.size);
-    vec3 dx = dFdx(p0), dy = dFdy(p0);
+    vec3 dx = dFdx(p0) * g_dscale.x, dy = dFdy(p0) * g_dscale.y;
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
     if ((host && !host_vol) || g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     // Wrap (address mode 1) takes the coordinate's fraction before it is
@@ -1517,8 +1541,25 @@ vec2 g_zrange = vec2(0.0);
 // The fragment's 1 / w: gl_FragCoord.w, unless CONTROL0
 // TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
 // w = 1 and passes 1 / w linearly).
+// The depth inputs at the sample being tested (depth_at()): gl_FragCoord.z,
+// gl_FragCoord.w, v_rw, v_zlo, and v_zn; each is linear in screen space.
+vec4 g_za = vec4(0.0);
+float g_zna = 0.0;
+// On the pixel grid: their gradients (depth_inputs(), uniform control
+// flow; taken there, not at the top of main(), so that they are not live
+// across the colour's registers).
+vec4 g_zdx = vec4(0.0), g_zdy = vec4(0.0);
+vec2 g_zndx = vec2(0.0);   // v_zn's d/dx, d/dy
+// The inputs at offset o from the fragment's centre (render target pixels;
+// 0: the fragment's own).
+void depth_at(vec2 o) {
+    bool centre = g_ms == MSAA_OFF || (o.x == 0.0 && o.y == 0.0);
+    vec4 za = vec4(gl_FragCoord.z, gl_FragCoord.w, v_rw, v_zlo);
+    g_za = centre ? za : za + g_zdx * o.x + g_zdy * o.y;
+    g_zna = centre ? v_zn : v_zn + g_zndx.x * o.x + g_zndx.y * o.y;
+}
 float frag_rw(uint control0) {
-    return NV_TEST(control0, NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? gl_FragCoord.w : v_rw;
+    return NV_TEST(control0, NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE) ? g_za.y : g_za.z;
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
@@ -1529,8 +1570,8 @@ const int F32_FRACTION_BITS = 23;
 uint fragment_depth(uint kind, uint control0) {
     float zmin = g_zrange.x, zmax = g_zrange.y;
     float z = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw(control0)
-                                          : zmin + gl_FragCoord.z * (zmax - zmin);
-    if (v_zok == 2.0 && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
+                                          : zmin + g_za.x * (zmax - zmin);
+    if (v_zok == 2.0 && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) z = g_za.w;   // float zeta: screen z (vertex shader)
     z = g_zclamped ? g_zclamp_value : z + g_zoffset;
     if (NV_TEST(control0, NV097_SET_CONTROL0_Z_FORMAT))
         return zeta_float_encode(min(z, kind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), kind);
@@ -1550,8 +1591,8 @@ uint fragment_depth(uint kind, uint control0) {
     // (With w-buffering the offset is not one whole number per triangle:
     // there it stays as it was.)
     if (v_zok != 0.0 && !g_zclamped && (control0 & NV_PLACE(NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE)) == 0u) {
-        float q = exp2(float(F32_FRACTION_BITS - findMSB(uint(clamp(v_zhi + v_zlo, 1.0, limit)))));
-        int zi = int(v_zhi) + int(floor(v_zlo + floor(g_zoffset * q) / q));
+        float q = exp2(float(F32_FRACTION_BITS - findMSB(uint(clamp(v_zhi + g_za.w, 1.0, limit)))));
+        int zi = int(v_zhi) + int(floor(g_za.w + floor(g_zoffset * q) / q));
         return uint(clamp(zi, 0, int(limit)));
     }
     return uint(clamp(z, 0.0, limit));
@@ -1672,8 +1713,8 @@ float polygon_offset(uint prim, uint control0) {
     uint en = pmode == NV097_SET_FRONT_POLYGON_MODE_V_POINT ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == NV097_SET_FRONT_POLYGON_MODE_V_LINE ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
     bool wbuf = NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE);
     float zmin = g_zrange.x, zmax = g_zrange.y;
-    float v = wbuf ? frag_rw(control0) : gl_FragCoord.z * (zmax - zmin);
-    float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
+    float v = wbuf ? frag_rw(control0) : g_za.x * (zmax - zmin);
+    float slope = max(abs(dFdx(v)) * g_dscale.x, abs(dFdy(v)) * g_dscale.y) * float(max(scale, 1u));
     if (wbuf) slope /= frag_rw(control0) * frag_rw(control0);
     if (prim <= 4u || en == 0u) return 0.0;
     if (pmode == NV097_SET_FRONT_POLYGON_MODE_V_FILL && (wbuf || v_wslope >= 0.0)) slope = max(v_wslope, 0.0);   // (the triangle's, vertex shader)
@@ -1691,7 +1732,7 @@ float polygon_offset(uint prim, uint control0) {
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
     float zmin = g_zrange.x, zmax = g_zrange.y;
-    float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw(control0) : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    float z = (NV_TEST(control0, NV097_SET_CONTROL0_Z_PERSPECTIVE_ENABLE) ? 1.0 / frag_rw(control0) : zmin + g_zna * (zmax - zmin)) + g_zoffset;
     uint zmm = g_d0[DS_ZMIN_MAX_CONTROL];
     if (z >= zmin && z <= zmax) return true;
     if (!NV_IS(zmm, NV097_SET_ZMIN_MAX_CONTROL_ZCLAMP_EN, CLAMP) && !NV_IS(g_d0[DS_SURFACE_FORMAT], NV097_SET_SURFACE_FORMAT_COLOR, LE_B8)) return false;   // ZCLAMP_EN CULL, not B8
@@ -1867,9 +1908,16 @@ bool point_sprite() {
 
 // The depth test's inputs (main(): before the colour with an early depth
 // test, else after it, as the texture stages may replace the depth).
-uint g_zkind = 0u, g_control0 = 0u, g_z = 0u;   // (CONTROL0, ZETA_KIND; test_depth())
+uint g_zkind = 0u, g_control0 = 0u;   // (CONTROL0, ZETA_KIND)
 uvec4 g_d16 = uvec4(0u);   // the snapshot's dwords 16-19: SET_DEPTH_TEST_ENABLE, _DEPTH_FUNC, _DEPTH_MASK, _COLOR_MASK
-bool g_depth_test = false, g_zlive = true;   // (g_zlive: depth_range_test())
+bool g_depth_test = false;
+// Per sample (index: the NV2A sample; one on the samples' grid): its depth
+// (test_depth()) and whether it passes the clip range (depth_range_test(),
+// bit per sample).
+uint g_zs[4] = uint[4](0u, 0u, 0u, 0u);
+uint g_zlive = 0u;
+// The pixel's: everything but the depth itself (in uniform control flow:
+// the polygon offset's derivatives).
 void depth_inputs(uint prim) {
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
     uvec4 e28 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CULL_FACE) >> 2];
@@ -1879,19 +1927,51 @@ void depth_inputs(uint prim) {
     g_d16 = ds4(DS_DEPTH_TEST);
     g_depth_test = rk(RK_DEPTH_TEST) && g_d16.x != 0u && g_zkind != 0u;
     g_zrange = vec2(uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX)));
+    if (g_ms != MSAA_OFF) {
+        vec4 za = vec4(gl_FragCoord.z, gl_FragCoord.w, v_rw, v_zlo);
+        g_zdx = dFdxFine(za); g_zdy = dFdyFine(za);
+        g_zndx = vec2(dFdxFine(v_zn), dFdyFine(v_zn));
+    }
+    depth_at(vec2(0.0));
     if (rk(RK_POLY_OFFSET)) g_zoffset = polygon_offset(prim, g_control0);   // (a constant condition: uniform control flow)
-    g_zlive = depth_range_test(g_control0);
-    g_z = g_depth_test ? test_depth(g_zkind, g_control0) : 0u;
+}
+// Each covered sample's (cover: bit per sample), at its position.
+void depth_samples(uint cover) {
+    [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+        if (((cover >> s) & 1u) != 0u) {
+            depth_at(msaa_offset(g_ms, msaa_position(g_ms, s)));
+            g_zclamped = false;
+            if (depth_range_test(g_control0)) g_zlive |= 1u << s;
+            g_zs[s] = g_depth_test ? test_depth(g_zkind, g_control0) : 0u;
+        }
+    }
+}
+
+// The render target texel of sample s (the fragment's own on the samples'
+// grid), and that in surface samples (divided by the render scale once, not
+// at all at scale 1).
+ivec2 sample_texel(uint s) {
+    return g_ms == MSAA_OFF ? ivec2(gl_FragCoord.xy) : ivec2(msaa_texel(uvec2(gl_FragCoord.xy), s, g_aaf, scale));
+}
+uvec2 surface_sample(ivec2 p) {
+    uvec2 sp = uvec2(p);
+    if (scale > 1u) sp /= scale;
+    return sp;
 }
 
 #ifndef NV2A_PORTABLE
-// Early depth: whether the fragment may pass the depth test, against the
-// zeta target read outside the interlock (a value no lower than the one it
-// meets there, nv2a_depth_never_rises()).
-bool early_depth_pass() {
-    if (!g_zlive) return false;
-    uint word = imageLoad(zt, ivec2(gl_FragCoord.xy)).r;
-    return !g_depth_test || compare(g_d16.y, g_z, g_zkind == 1u ? word & 0xFFFFu : word >> 8);
+// Early depth: whether some covered sample may pass the depth test, against
+// the zeta target read outside the interlock (a value no lower than the one
+// it meets there, nv2a_depth_never_rises()).
+bool early_depth_pass(uint cover) {
+    bool pass = false;
+    [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+        if (((cover & g_zlive) >> s & 1u) != 0u) {
+            uint word = imageLoad(zt, sample_texel(s)).r;
+            pass = pass || !g_depth_test || compare(g_d16.y, g_zs[s], g_zkind == 1u ? word & 0xFFFFu : word >> 8);
+        }
+    }
+    return pass;
 }
 
 // Whether b holds for all four fragments of the pixel quad: the fine
@@ -1928,7 +2008,8 @@ vec4 fragment_color(out bool uncovered) {
     // probe px_r15 by raddad772: coordinates (.25, .75) passed through read
     // r = .25 with sprites on, 0 with them off; NV30's POINT_SPRITE R_MODE_S
     // in nouveau's nv30-40_3d.xml.h), not xemu's 1.
-    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, point_sprite() ? vec4(v_point, v_tex3.x, 1.0) : v_tex3);
+    vec4 tc[4] = vec4[4](at_colour(v_tex0), at_colour(v_tex1), at_colour(v_tex2),
+                         point_sprite() ? vec4(v_point, v_tex3.x, 1.0) : at_colour(v_tex3));
     vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     texture_stages(tc, tex);
     // (After the texture stages: nothing of the colours and the fog is live
@@ -1937,7 +2018,8 @@ vec4 fragment_color(out bool uncovered) {
     // Fog: the factor of the interpolated distance (see fog_output() in the
     // vertex shader); a triangle with a vertex of weight 1 takes that
     // vertex's constant throughout.
-    float fog = v_fog.y > 0.0 ? v_fog.z * 255.0 : float(fog_factor8(v_fog.x));
+    vec4 fogv = at_colour(v_fog);
+    float fog = fogv.y > 0.0 ? fogv.z * 255.0 : float(fog_factor8(fogv.x));
     // (Its bytes as q8() of the unpacked colour gave them.)
     uint fogb = ds(g_draw, DS_FOG_COLOR);
     precise vec4 fogc = nv_unorm8(vec4(fogb & 0xFFu, (fogb >> 8) & 0xFFu, (fogb >> 16) & 0xFFu, 0u));
@@ -1951,11 +2033,12 @@ vec4 fragment_color(out bool uncovered) {
     if (g_d0[DS_PRIMITIVE] <= 4u) front_facing = true;   // points and lines
     bool back_colors = rk(RK_TWO_SIDE) && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     // The second vertex's channels of 255: one step high (v_org).
-    uint org = v_org.y > 0.0 ? uint(round(v_org.x / v_org.y)) >> (back_colors ? 8u : 0u) : 0u;
+    vec2 orgv = at_colour(v_org);
+    uint org = orgv.y > 0.0 ? uint(round(orgv.x / orgv.y)) >> (back_colors ? 8u : 0u) : 0u;
     vec4 org0 = nv_unorm8(vec4(uvec4(org, org >> 1u, org >> 2u, org >> 3u) & 1u));
     vec4 org1 = nv_unorm8(vec4(uvec4(org >> 4u, org >> 5u, org >> 6u, org >> 7u) & 1u));
-    regs[4] = q8c((back_colors ? v_bcolor0 : v_color0) + org0);
-    regs[5] = q8c((back_colors ? v_bcolor1 : v_color1) + org1);
+    regs[4] = q8c(at_colour(back_colors ? v_bcolor0 : v_color0) + org0);
+    regs[5] = q8c(at_colour(back_colors ? v_bcolor1 : v_color1) + org1);
     for (uint t = 0u; t < NV097_TEXTURE_STAGES; t++)
         if (!tex_is_unorm8(t)) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
@@ -2057,29 +2140,63 @@ vec4 fragment_color(out bool uncovered) {
     return color;
 }
 
+// The samples the fragment covers (bit per NV2A sample; one fragment per
+// sample on the samples' grid).  On the pixel grid with
+// SET_SMOOTHING_CONTROL's multisample enable [3:0] clear, every sample
+// takes the coverage of the pixel's centre (Smoothing_control
+// MultisampleEdges NoMS rows; msaa_centre()), and a smoothed polygon's
+// grown triangle (nv2a_draw.vert.glsl v_psc) covers the whole pixel.
+// (main(): at its first use, not held across the colour.)
+// The surface's samples per pixel: on the pixel grid a constant of the
+// raster mode, else read where used (not held across the colour).
+uvec2 surface_aa_factor() {
+    return g_ms != MSAA_OFF ? g_aaf : aa_factor(g_d0[DS_SURFACE_FORMAT]);
+}
+
+uint fragment_cover() {
+    if (g_ms == MSAA_OFF) return 1u;
+    uint cover = msaa_nv2a_mask(g_ms, uint(gl_SampleMaskIn[0]));
+    uint all_samples = (1u << msaa_samples(g_ms)) - 1u;
+    if (v_psc.z > 0.0) return all_samples;
+    if (!NV_TEST(vs_read(NV097_SET_SMOOTHING_CONTROL), NV097_SET_SMOOTHING_CONTROL_MULTISAMPLE_ENABLE))
+        cover = ((cover >> msaa_centre(g_ms)) & 1u) != 0u ? all_samples : 0u;
+    return cover;
+}
+
 void main() {
     tk_setup();
     g_draw = v_draw_idx;
     g_rk = SC_RASTER;
+    g_ms = SC_MSAA;
     g_d0 = ds4(DS_SURFACE_FORMAT);
     g_e0 = gpu4.v[(DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS) >> 2];
     select_vstate_versions(g_e0[EXT_VSTATE]);
     uint prim = g_d0[DS_PRIMITIVE];
+    // On the pixel grid, the raster mode fixes the factor (a constant: no
+    // registers held across the colour).
+    if (g_ms != MSAA_OFF) {
+        g_aaf = uvec2(2u, g_ms == MSAA_SO4 ? 2u : 1u);
+        g_dscale = vec2(1.0) / vec2(g_aaf);
+    }
     // Early depth (RK_EARLY_DEPTH, nv2a_fs_key.hpp nv2a_early_depth_ok()):
     // the depth first; a pixel quad whose fragments all fail the depth test
     // against the zeta target as read now (or are helpers) leaves its colour
     // uncomputed (the quad: its derivatives stay whole).
     bool early = !OPT_COST && (g_rk & RK_EARLY_DEPTH) != 0u;
     bool skip = false;
+    uint cover = 0u;
 #ifndef NV2A_PORTABLE
     if (early) {
+        cover = fragment_cover();
         depth_inputs(prim);
-        skip = quad_all(gl_HelperInvocation || !early_depth_pass());
+        depth_samples(cover);
+        skip = quad_all(gl_HelperInvocation || !early_depth_pass(cover));
     }
 #endif
     vec4 color = vec4(0.0);
     bool uncovered = false;
     if (!skip) color = fragment_color(uncovered);
+    if (!early) cover = fragment_cover();
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
     // (The extension record's dwords 28-31: CULL_FACE, FRONT_FACE, CONTROL0, ZETA_KIND.)
@@ -2088,7 +2205,7 @@ void main() {
     // vertex shader culls them and picks their colours by their facing.)
     uint fill = prim >= 5u ? g_e0[EXT_POLYGON_MODE] : NV097_SET_FRONT_POLYGON_MODE_V_FILL;
     bool fill_mode = fill == NV097_SET_FRONT_POLYGON_MODE_V_POINT || fill == NV097_SET_FRONT_POLYGON_MODE_V_LINE;
-    bool live = !skip && !g_clip_kill && !uncovered && !(v_wneg > 0.0);
+    bool live = !skip && !g_clip_kill && !uncovered && !(at_colour(v_wneg) > 0.0);
     // (A keyed variant's pipeline culls these faces in the rasteriser:
     // Nv2aFsKey::CULL, nv2a_cull_key().)
     if (g_rk == 0u && g_e0[EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
@@ -2107,28 +2224,43 @@ void main() {
     if (rk(RK_ALPHA_TEST) && e12.x != 0u && !compare(e12.y, uint(round(color.a * 255.0)), e12.z & 0xFFu))
         live = false;
 
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    // The pixel in surface samples: divided by the render scale once (not
-    // at all at scale 1).
-    uvec2 sp = uvec2(p);
-    if (scale > 1u) sp /= scale;
-    if (OPT_COST && alpha_live && !live && all(equal(sp * max(scale, 1u), uvec2(p))))
-        atomicAdd(gpu_rw.data[x + EXT_COST_KILLED], 1u);
+    // The pixel (sample 0's texel) in surface samples: its pixel tests.
+    ivec2 p = sample_texel(0u);
+    uvec2 sp = surface_sample(p);
+    if (OPT_COST && alpha_live && !live)
+        [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+            ivec2 ps = sample_texel(s);
+            if (((cover >> s) & 1u) != 0u && all(equal(surface_sample(ps) * max(scale, 1u), uvec2(ps))))
+                atomicAdd(gpu_rw.data[x + EXT_COST_KILLED], 1u);
+        }
     if (rk(RK_WINDOW_CLIP) && !window_clip_pass(sp)) live = false;
     if (rk(RK_STIPPLE) && prim > 4u && !fill_mode && !stipple_pass(sp)) live = false;
-    if (rk(RK_SMOOTHING)) smoothing_control(sp, color, live);
+    if (rk(RK_SMOOTHING)) {
+        // The sample masks and alpha to coverage per sample; alpha opaque
+        // then makes the colour's alpha 1 (the same for every sample).
+        vec4 cs = color;
+        [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+            if (((cover >> s) & 1u) != 0u) {
+                bool ls = true;
+                cs = color;
+                smoothing_control(surface_sample(sample_texel(s)), cs, ls);
+                if (!ls) cover &= ~(1u << s);
+            }
+        }
+        color = cs;
+    }
     if (rk(RK_LINE) && v_psc.z < 0.0) {
         // An aliased line (nv2a_draw.vert.glsl): its pixels, in pixels as
         // polygon smoothing's below (3D_primitive *-ps: a 1-pixel line
         // covers both samples of a CENTER_CORNER_2 pixel).
-        ivec2 pc = ivec2(sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u));
+        ivec2 pc = ivec2(sp >> (surface_aa_factor() - 1u));
         ivec4 e = ivec4(v_psa);
         if (!nv_line_covers(e.x, e.y, e.z, e.w, int(v_psc.x), pc.x, pc.y)) live = false;
     }
     if (rk(RK_POLY_SMOOTH) && v_psc.z > 0.0) {
         // In pixels: every sample of an anti-aliased surface's pixel alike
         // (Smoothing_control MultisampleEdges NoMS, NoMS PS rows).
-        ivec2 pc = ivec2(sp >> (aa_factor(g_d0[DS_SURFACE_FORMAT]) - 1u));
+        ivec2 pc = ivec2(sp >> (surface_aa_factor() - 1u));
         if (v_psc.w == 0.0) {
             uint cnt = poly_smooth_count(pc);
             // n / 8 stores 32 n - 1, as smoothed lines (Emusyne hardware
@@ -2139,39 +2271,62 @@ void main() {
             live = false;   // multisample off: the pixel's centre
         }
     }
-    if (!early) depth_inputs(prim);
+    if (!early) {
+        depth_inputs(prim);
+        depth_samples(cover);
+    }
     uint zkind = g_zkind, control0 = g_control0;
     uvec4 d16 = g_d16;
     bool depth_test = g_depth_test;
     bool stencil_test = rk(RK_STENCIL) && e12.w != 0u && zkind == 2u;
-    if (!g_zlive) live = false;
+    // The samples written: covered, past the pixel's tests and the clip range.
+    uint lives = live ? cover & g_zlive : 0u;
 
-    // Its surface row is drawn (the store pass writes back only those):
+    // Their surface rows are drawn (the store pass writes back only those):
     // read first, so that only the row's first fragment writes the dword.
-    if (live && gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] == 0u) gpu_rw.data[ROWS_DRAWN_DW + sp.y % MAX_ROWS] = 1u;
-    uint z = g_z;
+    [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+        uint row = surface_sample(sample_texel(s)).y % MAX_ROWS;
+        if (((lives >> s) & 1u) != 0u && gpu_rw.data[ROWS_DRAWN_DW + row] == 0u) gpu_rw.data[ROWS_DRAWN_DW + row] = 1u;
+    }
     uint sfmt = SC_SURFACE_ON ? SC_SURFACE_COLOR : g_d0[DS_SURFACE_FORMAT] & 0xFu;
     // (SET_BLEND_ENABLE: the snapshot's dword 12.)
     vec4 bsrc = sfmt > 3u || !rk(RK_BLEND) || ds(g_draw, DS_BLEND_ENABLE) == 0u ? color
               : blend_source(color, sfmt);
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
-    raster_ops(p, sp, color, bsrc, z, live, x, zkind, depth_test, stencil_test, control0, d16);
+    if (MSAA_NS == 1u) {
+        // (One sample: liveness as an argument, not a branch around the
+        // raster operations.)
+        raster_ops(p, sp, color, bsrc, g_zs[0], lives != 0u, x, zkind, depth_test, stencil_test, control0, d16);
+    } else {
+        [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+            if (((lives >> s) & 1u) != 0u) {
+                ivec2 ps = sample_texel(s);
+                raster_ops(ps, surface_sample(ps), color, bsrc, g_zs[s], true, x, zkind, depth_test, stencil_test, control0, d16);
+            }
+        }
+    }
     endInvocationInterlockARB();
 #else
     // Only fragments still alive touch the targets, and no helper
     // invocations (their atomics are not performed and return undefined
     // values: they could spin).  The holder does its work inside the
     // iteration that took the lock (no lane waits on a lane parked at a
-    // reconvergence point).
-    if (live && !gl_HelperInvocation) {
+    // reconvergence point).  (The pixel grid: sample 0's texel locks the
+    // pixel.)
+    if (lives != 0u && !gl_HelperInvocation) {
         ivec2 lp = ivec2(p.x >> 5, p.y);
         uint bit = 1u << (uint(p.x) & 31u);
         for (uint spin = 0u; ; ++spin) {
             bool got = (imageAtomicOr(lk, lp, bit) & bit) == 0u;
             if (got || spin >= SPIN_LIMIT) {
                 memoryBarrierImage();
-                raster_ops(p, sp, color, bsrc, z, live, x, zkind, depth_test, stencil_test, control0, d16);
+                [[unroll]] for (uint s = 0u; s < MSAA_NS; s++) {
+                    if (((lives >> s) & 1u) != 0u) {
+                        ivec2 ps = sample_texel(s);
+                        raster_ops(ps, surface_sample(ps), color, bsrc, g_zs[s], true, x, zkind, depth_test, stencil_test, control0, d16);
+                    }
+                }
                 memoryBarrierImage();
                 if (got) imageAtomicAnd(lk, lp, ~bit);
                 break;

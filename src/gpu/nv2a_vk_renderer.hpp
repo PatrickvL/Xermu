@@ -369,7 +369,14 @@ struct PfifoControlBlock {
     uint32_t zq_count;                        // 3926
     uint32_t zq_resolve;                      // 3927
     uint32_t zq_events[ZQ_EVENTS][2];         // 3928..4055
-    uint32_t reserved_list[40];               // 4056..4095
+    // The raster mode of anti-aliased surfaces (nv2a_common.glsl
+    // msaa_raster_mode()): bit m, the renderer draws mode m on the pixel grid
+    // (CPU -> GPU); the batch's mode; its draw count in the slot of that
+    // mode, 0 in the others (the per-mode indirect draws).
+    uint32_t msaa_modes;                      // 4056
+    uint32_t raster_mode;                     // 4057
+    uint32_t draw_count_mode[3];              // 4058..4060
+    uint32_t reserved_list[35];               // 4061..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -404,6 +411,8 @@ static_assert(offsetof(PfifoControlBlock, ptimer_lo) == 3665 * 4 && offsetof(Pfi
 static_assert(offsetof(PfifoControlBlock, dma_error) == 3924 * 4 && offsetof(PfifoControlBlock, gpu_cost) == 3925 * 4,
               "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, cxt_list) == 3668 * 4 && offsetof(PfifoControlBlock, clear_list) == 4096 * 4,
+              "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, msaa_modes) == 4056 * 4 && offsetof(PfifoControlBlock, draw_count_mode) == 4058 * 4,
               "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
@@ -648,7 +657,14 @@ struct Nv2aVkRenderer {
     // vertex shader's lean pipelines are per class).
     VkPipeline uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_class = 3);
     // The same for draw slot `draw` (its snapshot's stage words).
-    VkPipeline uber_pipeline_for(uint32_t draw, bool vxf);
+    VkPipeline uber_pipeline_for(uint32_t draw, bool vxf, uint32_t msaa = 0);
+    // The uber pipelines of the pixel grid's raster modes ([shader mode - 1]
+    // [flavour], nv2a_common.glsl MSAA_CC2 .. MSAA_CC2_STD), built on first
+    // use (the render thread waits: a draw never changes its raster mode).
+    VkPipeline msaa_uber[3][2] = {};
+    VkPipeline msaa_uber_pipeline(uint32_t msaa, bool vxf);
+    // A batch's raster mode (CTL_RASTER_MODE) as the draw shaders' SC_MSAA.
+    uint32_t msaa_shader_mode(uint32_t raster_mode) const;
     VkPipeline       vxf_pipeline     = VK_NULL_HANDLE;   // vertex pre-transform pass
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
@@ -716,7 +732,7 @@ struct Nv2aVkRenderer {
     // The pipeline for CPU-known draw slot `draw` (its snapshot's key): the
     // variant if ready, else the uber pipeline.  zmono: no draw before it in
     // the render pass raised a depth (its key may take RK_EARLY_DEPTH).
-    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono);
+    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono, uint32_t msaa = 0);
     std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
     std::vector<VkDescriptorSet> fs_draw_sets;
     std::vector<VkPipeline> vxf_draw_pipes;  // (record_vxf scratch)
@@ -885,6 +901,7 @@ struct Nv2aVkRenderer {
 
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
     static constexpr const char* DEVICE_EXTENSION_INTERLOCK   = "VK_EXT_fragment_shader_interlock";
+    static constexpr const char* DEVICE_EXTENSION_SAMPLE_LOCATIONS = "VK_EXT_sample_locations";
 
     // The optional device features the renderer adapts to, chosen at device
     // creation by prepare_device() and handed to init().  Each has a
@@ -933,6 +950,21 @@ struct Nv2aVkRenderer {
         // submissions' completion (GpuTimeline).  Else fences.
         // XERMU_VK_DISABLE=timeline turns it off.
         bool timeline = false;
+        // Anti-aliased surfaces drawn on the pixel grid (nv2a_common.glsl
+        // MSAA_*; the fragment shader runs once per pixel, Vulkan's sample
+        // mask gives the NV2A samples' coverage): bit m set, raster mode m
+        // is drawn so (the parsers' CTL_MSAA_MODES).  CENTER_CORNER_2 needs
+        // 2 samples in attachment-less framebuffers and either
+        // VK_EXT_sample_locations (at the NV2A positions) or the standard
+        // positions (the geometry shifted onto them, MSAA_CC2_STD);
+        // SQUARE_OFFSET_4 needs 4 samples and the extension.  Both the
+        // interlock and drawIndirectCount (the GPU parser's per-mode
+        // counts).  XERMU_VK_DISABLE=msaa turns it off (every anti-aliased
+        // surface at sample resolution, as before), =samplelocations
+        // forces the standard positions (the fallback's test).
+        uint32_t msaa_modes = 0;
+        bool sample_locations = false;   // VK_EXT_sample_locations used
+        bool variable_ms_rate = false;   // variableMultisampleRate: every mode in one render pass
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
@@ -944,7 +976,7 @@ struct Nv2aVkRenderer {
     // `features` into VkDeviceCreateInfo::pNext.  Not copyable (the chain
     // points into it).
     struct DeviceSetup {
-        static constexpr uint32_t MAX_EXTENSIONS = 8;
+        static constexpr uint32_t MAX_EXTENSIONS = 10;
         const char* extensions[MAX_EXTENSIONS] = {};
         uint32_t extension_count = 0;
         Capabilities caps;                   // what the renderer will use
@@ -1462,10 +1494,13 @@ private:
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments,
-                                        const Nv2aFsKey* key = nullptr, bool lean = false, uint32_t xf_parts = 3);
+                                        const Nv2aFsKey* key = nullptr, bool lean = false, uint32_t xf_parts = 3,
+                                        uint32_t msaa = 0);
     // A draw pipeline (full or NV2A_VXF vertex shader) for a key; lean: the
-    // uber key with OPT_LEAN (draw_lean_pipeline).
-    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean = false, uint32_t xf_parts = 3);
+    // uber key with OPT_LEAN (draw_lean_pipeline); msaa: the uber shader's
+    // raster mode (a key's is its Nv2aFsKey::MSAA).
+    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean = false, uint32_t xf_parts = 3,
+                                    uint32_t msaa = 0);
     // One pusher iteration: the parse pass and/or the raster passes (clear,
     // load, draw, store).
     // A part of a batch's draws (CPU-known): `count` draws from `first`,

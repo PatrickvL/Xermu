@@ -1252,6 +1252,13 @@ void cost_draw(uint prim, uint stream_count, uint list_count) {
     cost_add(nv_cost_ns(stream_count, NV_COST_VERTEX_Q10) + nv_cost_ns(pixels, rop + tex));
 }
 
+// The batch's draw counts per raster mode (CTL_DRAW_COUNT_MODE), and its
+// mode (set by its first draw).
+void draw_counts_clear() {
+    for (uint m = 0u; m < 3u; m++) gpu.data[CTL_DRAW_COUNT_MODE + m] = 0u;
+    gpu.data[CTL_RASTER_MODE] = MSAA_OFF;
+}
+
 void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_ZONE(PC_SNAPSHOT); PROF_COUNT(draws++);
     uint prim = loop_part ? NV097_SET_BEGIN_END_OP_LINE_STRIP : pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
@@ -1264,6 +1271,8 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
     gpu.data[CTL_STAT_DRAWS] += 1u;
     if (!batch_has_draws) {
         g_samples_known = false;
+        gpu.data[CTL_RASTER_MODE] = msaa_raster_mode(pg_read(NV097_SET_SURFACE_FORMAT), prim, pg_read(NV097_SET_FRONT_POLYGON_MODE),
+                                                     gpu.data[CTL_MSAA_MODES]);
         uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
         uvec4 r = surface_rect(fmt);
         uint pitch = pg_read(NV097_SET_SURFACE_PITCH);
@@ -1272,6 +1281,7 @@ void emit_draw(uint kind, uint first, uint stream_count, bool loop_part) { PROF_
         batch_zeta_range = uvec2(z, z + surface_bytes(fmt, r, NV_GET(pitch, NV097_SET_SURFACE_PITCH_ZETA), 4u));
     }
     batch_has_draws = true;
+    gpu.data[CTL_DRAW_COUNT_MODE + gpu.data[CTL_RASTER_MODE]] = draw_idx + 1u;
 
     uint cmd = DRAW_CMD_DW + draw_idx * 4u;
     gpu.data[cmd + 0u] = list_count;
@@ -2192,7 +2202,7 @@ bool samples_batch_surface() {
 // parser writes the reason it stopped there, and nothing reads it back.
 CONST uint BE_2D = 5u, BE_CLEAR_SLOTS = 6u, BE_VERTEX_ARRAY = 7u, BE_SURFACE = 8u, BE_CLEAR = 9u,
            BE_REPORT = 10u, BE_PROGRAM = 11u, BE_VSTATE = 12u, BE_CARRY = 13u, BE_SAMPLES = 14u,
-           BE_LIMITS = 15u, BE_PROGRAM_SAME = 16u;
+           BE_LIMITS = 15u, BE_PROGRAM_SAME = 16u, BE_RASTER_MODE = 17u;
 uint batch_end_reason(uint subch, uint method, uint d) {
     uint cls = g_cls[subch];
     // A 2D operation works on RAM: the batch's surfaces (and a clear, and a
@@ -2270,6 +2280,13 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     if (pg_read(NV097_SET_BEGIN_END) != 0u && gpu.data[CTL_PENDING_KIND] == KIND_NONE &&
         gpu.data[CTL_IMM_COUNT] + 4u > MAX_IMMEDIATE) return BE_LIMITS;
     if ((method == NV097_SET_BEGIN_END && d != 0u) || method == NV097_SET_BEGIN_PATCH0) {
+        // A primitive of another raster mode than the batch's (an
+        // anti-aliased surface's polygons on the pixel grid, its points and
+        // lines on its samples): a batch draws in one mode, the same on both
+        // parsers (the evaluator's patches are triangles).
+        uint prim = method == NV097_SET_BEGIN_PATCH0 ? NV097_SET_BEGIN_END_OP_TRIANGLES : d;
+        if (msaa_raster_mode(pg_read(NV097_SET_SURFACE_FORMAT), prim, pg_read(NV097_SET_FRONT_POLYGON_MODE),
+                             gpu.data[CTL_MSAA_MODES]) != gpu.data[CTL_RASTER_MODE]) return BE_RASTER_MODE;
         if (!g_samples_known) {
             if (samples_batch_surface()) return BE_SAMPLES;
             g_samples_known = true;
@@ -2358,6 +2375,7 @@ void parse_begin() {
     batch_color_range = uvec2(0u);
     batch_zeta_range = uvec2(0u);
     gpu.data[CTL_DRAW_COUNT] = 0u;
+    draw_counts_clear();
     gpu.data[CTL_S0_BATCH_END] = 0u;
     // A primitive left open by the previous dispatch keeps its vertices
     // (scratch / immediate records) where they are, and goes on there.
@@ -2797,6 +2815,7 @@ void parse_end() {
         mark_surface_dirty(color, surface_bytes(format, sr, pitch, bpp));
     } else {
         gpu.data[CTL_DRAW_COUNT] = 0u;   // nothing to render onto
+        draw_counts_clear();
     }
 }
 

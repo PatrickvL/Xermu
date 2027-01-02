@@ -450,7 +450,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
     VkExtensionProperties* exts = new VkExtensionProperties[n ? n : 1];
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, exts);
-    bool interlock_ext = false, host_memory_ext = false, portability_subset = false, exec_props_ext = false;
+    bool interlock_ext = false, host_memory_ext = false, portability_subset = false, exec_props_ext = false, locations_ext = false;
     for (uint32_t i = 0; i < n; ++i) {
         if (strcmp(exts[i].extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0) exec_props_ext = true;
         // MoltenVK (macOS): a portability implementation, which must be
@@ -458,6 +458,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
         if (strcmp(exts[i].extensionName, "VK_KHR_portability_subset") == 0) portability_subset = true;
         if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_HOST_MEMORY) == 0) host_memory_ext = true;
         if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_INTERLOCK) == 0) interlock_ext = true;
+        if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_SAMPLE_LOCATIONS) == 0) locations_ext = true;
     }
     delete[] exts;
 
@@ -511,10 +512,35 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
                             plain < 1024u + 16u && uab >= 1024u + 64u && !vk_feature_disabled("uab");
     }
     c.timeline = v12.timelineSemaphore && !vk_feature_disabled("timeline");
+    {
+        // Anti-aliased surfaces on the pixel grid (Capabilities::msaa_modes).
+        VkPhysicalDeviceSampleLocationsPropertiesEXT sl = {};
+        sl.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLE_LOCATIONS_PROPERTIES_EXT;
+        VkPhysicalDeviceProperties2 pp2 = {};
+        pp2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        pp2.pNext = locations_ext ? &sl : nullptr;
+        vkGetPhysicalDeviceProperties2(phys, &pp2);
+        const VkSampleCountFlags fb = props.limits.framebufferNoAttachmentsSampleCounts;
+        // (Positions 0 and 1/2 of the pixel: a range from 0, one sub-pixel bit.)
+        const bool locations = locations_ext && sl.sampleLocationCoordinateRange[0] == 0.0f &&
+                               sl.sampleLocationCoordinateRange[1] >= 0.5f && sl.sampleLocationSubPixelBits >= 1 &&
+                               sl.maxSampleLocationGridSize.width >= 1 && sl.maxSampleLocationGridSize.height >= 1 &&
+                               !vk_feature_disabled("samplelocations");
+        const bool loc = locations && (sl.sampleLocationSampleCounts & VK_SAMPLE_COUNT_2_BIT) &&
+                         (sl.sampleLocationSampleCounts & VK_SAMPLE_COUNT_4_BIT);
+        const bool grid = c.interlock && c.draw_indirect_count && !vk_feature_disabled("msaa");
+        if (grid && (fb & VK_SAMPLE_COUNT_2_BIT) && (loc || props.limits.standardSampleLocations))
+            c.msaa_modes |= 1u << NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_CENTER_CORNER_2;
+        if (grid && (fb & VK_SAMPLE_COUNT_4_BIT) && loc)
+            c.msaa_modes |= 1u << NV097_SET_SURFACE_FORMAT_ANTI_ALIASING_SQUARE_OFFSET_4;
+        c.sample_locations = c.msaa_modes && loc;
+        c.variable_ms_rate = f2.features.variableMultisampleRate;
+    }
 
     if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
     if (c.interlock) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
+    if (c.sample_locations) setup.add_extension(DEVICE_EXTENSION_SAMPLE_LOCATIONS);
     setup.interlock = {};
     setup.interlock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
     setup.interlock.fragmentShaderPixelInterlock = c.interlock;
@@ -532,6 +558,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
     setup.features.features.multiDrawIndirect = c.multi_draw_indirect;
     setup.features.features.depthClamp = c.depth_clamp;
+    setup.features.features.variableMultisampleRate = c.variable_ms_rate && c.msaa_modes;
     const char* ps = std::getenv("XERMU_VK_PIPELINE_STATS");
     c.pipeline_stats = exec_props_ext && ps && *ps == '1';
     if (c.pipeline_stats) {
@@ -547,6 +574,9 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     xlog::print(xlog::Level::info, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
                 VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
+    xlog::print(xlog::Level::info, "[nv2a_vk] anti-aliased surfaces: CENTER_CORNER_2 %s, SQUARE_OFFSET_4 %s\n",
+                !(c.msaa_modes & 2u) ? "per sample" : c.sample_locations ? "on the pixel grid" : "on the pixel grid (standard positions)",
+                (c.msaa_modes & 4u) ? "on the pixel grid" : "per sample");
     xlog::print(xlog::Level::info, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s; host images %s\n",
                 c.interlock ? "in an ordered pixel interlock"
                             : "under a per-pixel spinlock (portable shader)",
@@ -1035,9 +1065,10 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
         add(dw(offsetof(PfifoControlBlock, pgraph_debug7)), 1);
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
-        add(dw(offsetof(PfifoControlBlock, opt_off)), 1);
-        add(dw(offsetof(PfifoControlBlock, ptimer_lo)), 2);
+        static_assert(offsetof(PfifoControlBlock, ptimer_lo) == offsetof(PfifoControlBlock, opt_off) + 4);
+        add(dw(offsetof(PfifoControlBlock, opt_off)), 3);   // (opt_off, ptimer_lo / hi)
         add(dw(offsetof(PfifoControlBlock, gpu_cost)), 1);
+        add(dw(offsetof(PfifoControlBlock, msaa_modes)), 1);
     }
     cpu_parser.track_writes(state_slots > 1);
     cpu_parser.invalidate();
@@ -1793,7 +1824,8 @@ void Nv2aVkRenderer::log_pipeline_stats(VkPipeline p) {
 VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                                     const uint32_t* fs, size_t fs_words,
                                                     VkRenderPass pass, uint32_t color_attachments,
-                                                    const Nv2aFsKey* key, bool lean, uint32_t xf_parts) {
+                                                    const Nv2aFsKey* key, bool lean, uint32_t xf_parts,
+                                                    uint32_t msaa) {
     VkShaderModule vm = create_shader(device, vs, vs_words);
     VkShaderModule fm = create_shader(device, fs, fs_words);
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -1816,6 +1848,8 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     fk.sc[Nv2aFsKey::OPT_TEXREC] = opt_texrec ? 1u : 0u;
     fk.sc[Nv2aFsKey::OPT_LEAN] = lean ? 1u : 0u;   // (the lean pipeline: the uber key but for this)
     fk.sc[Nv2aFsKey::OPT_COST] = gpu_cost ? 1u : 0u;
+    if (!key) fk.sc[Nv2aFsKey::MSAA] = msaa;
+    msaa = fk.sc[Nv2aFsKey::MSAA];
     // (The key's cull word is the rasteriser's: the same shader for every cull mode.)
     const VkCullModeFlags cull = fk.sc[Nv2aFsKey::CULL] & 3u;
     fk.sc[Nv2aFsKey::CULL] = 0;
@@ -1845,11 +1879,13 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     }
     // The vertex shader's: constants 3 / 4, the transform parts compiled in
     // (nv2a_xform.glsl XF_PROGRAM / XF_FIXED; other shaders declare none).
-    // and constant 5, the draw's vertex word (nv2a_draw.vert.glsl SC_VERT; 0 = every path).
-    const VkSpecializationMapEntry xf_entries[3] = { { 3, 0, sizeof(uint32_t) }, { 4, sizeof(uint32_t), sizeof(uint32_t) },
-                                                     { 5, 2 * sizeof(uint32_t), sizeof(uint32_t) } };
-    const uint32_t xf_data[3] = { (xf_parts & 1u) ? VK_TRUE : VK_FALSE, (xf_parts & 2u) ? VK_TRUE : VK_FALSE, vert_word };
-    const VkSpecializationInfo vert_spec = { 3, xf_entries, sizeof xf_data, xf_data };
+    // and constant 5, the draw's vertex word (nv2a_draw.vert.glsl SC_VERT; 0 = every path);
+    // constant 10, the raster mode (SC_MSAA, as the fragment shader's).
+    const VkSpecializationMapEntry xf_entries[4] = { { 3, 0, sizeof(uint32_t) }, { 4, sizeof(uint32_t), sizeof(uint32_t) },
+                                                     { 5, 2 * sizeof(uint32_t), sizeof(uint32_t) },
+                                                     { Nv2aFsKey::MSAA, 3 * sizeof(uint32_t), sizeof(uint32_t) } };
+    const uint32_t xf_data[4] = { (xf_parts & 1u) ? VK_TRUE : VK_FALSE, (xf_parts & 2u) ? VK_TRUE : VK_FALSE, vert_word, msaa };
+    const VkSpecializationInfo vert_spec = { 4, xf_entries, sizeof xf_data, xf_data };
     stages[0].pSpecializationInfo = &vert_spec;
 
     VkPipelineVertexInputStateCreateInfo vi = {};
@@ -1873,6 +1909,24 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     VkPipelineMultisampleStateCreateInfo ms = {};
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    // The pixel grid's raster modes: the NV2A samples' coverage (with
+    // VK_EXT_sample_locations at their positions, nv2a_common.glsl
+    // msaa_position(); MSAA_CC2_STD at the standard ones).
+    const uint32_t ms_n = msaa == Nv2aCpuPusher::MSAA_SO4 ? 4u : msaa ? 2u : 1u;
+    ms.rasterizationSamples = VkSampleCountFlagBits(ms_n);
+    VkSampleLocationEXT ms_locs[4] = {};
+    VkPipelineSampleLocationsStateCreateInfoEXT ms_sl = {};
+    if (msaa && msaa != Nv2aCpuPusher::MSAA_CC2_STD) {
+        for (uint32_t i = 0; i < ms_n; ++i) Nv2aCpuPusher::msaa_position(msaa, i, ms_locs[i].x, ms_locs[i].y);
+        ms_sl.sType = VK_STRUCTURE_TYPE_PIPELINE_SAMPLE_LOCATIONS_STATE_CREATE_INFO_EXT;
+        ms_sl.sampleLocationsEnable = VK_TRUE;
+        ms_sl.sampleLocationsInfo.sType = VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT;
+        ms_sl.sampleLocationsInfo.sampleLocationsPerPixel = ms.rasterizationSamples;
+        ms_sl.sampleLocationsInfo.sampleLocationGridSize = { 1, 1 };
+        ms_sl.sampleLocationsInfo.sampleLocationsCount = ms_n;
+        ms_sl.sampleLocationsInfo.pSampleLocations = ms_locs;
+        ms.pNext = &ms_sl;
+    }
     VkPipelineDepthStencilStateCreateInfo ds = {};
     ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     VkPipelineColorBlendAttachmentState cba = {};
@@ -2318,7 +2372,24 @@ VkPipeline Nv2aVkRenderer::uber_pipeline(bool vxf, bool lean_ok, uint32_t xf_cla
     return vxf ? draw_vxf_pipeline : draw_pipeline;
 }
 
-VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
+uint32_t Nv2aVkRenderer::msaa_shader_mode(uint32_t raster_mode) const {
+    return raster_mode == Nv2aCpuPusher::MSAA_CC2 && !caps.sample_locations ? Nv2aCpuPusher::MSAA_CC2_STD : raster_mode;
+}
+
+VkPipeline Nv2aVkRenderer::msaa_uber_pipeline(uint32_t msaa, bool vxf) {
+    VkPipeline& p = msaa_uber[msaa - 1][vxf ? 1 : 0];
+    if (!p) {
+        const auto t0 = std::chrono::steady_clock::now();
+        p = create_draw_pipeline(vxf, nullptr, false, 3, msaa);
+        xlog::print(xlog::Level::info, "[nv2a_vk] draw pipeline (raster mode %u%s): %.1f s\n", msaa, vxf ? ", vxf" : "",
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        if (!p) pipeline_build_failed.store(true, std::memory_order_relaxed);
+    }
+    return p;
+}
+
+VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf, uint32_t msaa) {
+    if (msaa) return msaa_uber_pipeline(msaa, vxf);   // (no lean pipelines on the pixel grid)
     // The stages' class words are needed only where the lean pipeline may draw.
     bool lean_ok = false;
     uint32_t xf_class = 3;
@@ -2335,8 +2406,8 @@ VkPipeline Nv2aVkRenderer::uber_pipeline_for(uint32_t draw, bool vxf) {
     return uber_pipeline(vxf, lean_ok, xf_class);
 }
 
-VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono) {
-    if (!fs_on) return uber_pipeline_for(draw, vxf);
+VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t vertices, bool zmono, uint32_t msaa) {
+    if (!fs_on) return uber_pipeline_for(draw, vxf, msaa);
     const auto* base = read_state();
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * nv2a_rec::DRAW_STATE_DWORDS;
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
@@ -2348,7 +2419,8 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t ver
                                           : nullptr;
     Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask, regs, fs_scissor);
     if (zmono && key.sc[Nv2aFsKey::RASTER] && nv2a_early_depth_ok(ds, ext)) key.sc[Nv2aFsKey::RASTER] |= RK_EARLY_DEPTH;
-    if (key.generic()) { ++fs_stats.generic_draws; return uber_pipeline_for(draw, vxf); }
+    key.sc[Nv2aFsKey::MSAA] = msaa;
+    if (key.generic()) { ++fs_stats.generic_draws; return uber_pipeline_for(draw, vxf, msaa); }
     for (unsigned t = 0; t < 4; ++t)
         if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
     ++fs_tick;
@@ -2383,22 +2455,23 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf, uint32_t ver
     // for some 300k pixels, below a small mesh.)
     const uint64_t area = fs_scissor ? uint64_t(fs_scissor[2]) * fs_scissor[3] : 0;
     if (VkPipeline p = fs_variant_pipeline(v, key, vxf, area + uint64_t(vertices) * 16)) return p;
-    return uber_pipeline_for(draw, vxf);
+    return uber_pipeline_for(draw, vxf, msaa);
 }
 
-VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean, uint32_t xf_parts) {
+VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key, bool lean, uint32_t xf_parts,
+                                                uint32_t msaa) {
     const uint32_t* vs = vxf ? spv_nv2a_draw_vert_vxf : spv_nv2a_draw_vert;
     const size_t vs_words = vxf ? spv_nv2a_draw_vert_vxf_size : spv_nv2a_draw_vert_size;
     // (With host images possible: the NV2A_HOST_IMAGES build, which keys
     // without class bit 9 compile to the shader without them.)
     if (caps.interlock && texcache.host_capable)
         return create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_hostimg, spv_nv2a_draw_frag_hostimg_size,
-                                        rt_render_pass, 0, key, lean, xf_parts);
+                                        rt_render_pass, 0, key, lean, xf_parts, msaa);
     return caps.interlock
         ? create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0, key,
-                                   lean, xf_parts)
+                                   lean, xf_parts, msaa)
         : create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
-                                   rt_render_pass, 0, key, lean, xf_parts);
+                                   rt_render_pass, 0, key, lean, xf_parts, msaa);
 }
 
 VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t words,
@@ -2973,6 +3046,9 @@ void Nv2aVkRenderer::destroy() {
     if (surface_clear_pipeline) vkDestroyPipeline(device, surface_clear_pipeline, nullptr);
     if (draw_cull_pipeline) vkDestroyPipeline(device, draw_cull_pipeline, nullptr);
     if (draw_pipeline)    vkDestroyPipeline(device, draw_pipeline, nullptr);
+    for (auto& m : msaa_uber)
+        for (VkPipeline& p : m)
+            if (p) { vkDestroyPipeline(device, p, nullptr); p = VK_NULL_HANDLE; }
     if (draw_vxf_pipeline) vkDestroyPipeline(device, draw_vxf_pipeline, nullptr);
     for (VkPipeline& p : draw_lean_pipeline)
         if (p) { vkDestroyPipeline(device, p, nullptr); p = VK_NULL_HANDLE; }
@@ -3758,14 +3834,18 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // (debugging).
     static const bool clip_scissor = [] { const char* e = getenv("XERMU_CLIP_SCISSOR"); return !(e && e[0] == '0'); }();
     fs_scissor = nullptr;
+    // The batch's raster mode (CPU-known draws; nv2a_common.glsl MSAA_*):
+    // on the pixel grid, the top left 1 / 2 x 1 or 2 x 2 of the target.
+    const uint32_t msaa = range ? msaa_shader_mode(ctl()->raster_mode) : 0u;
     if (range && clip_scissor) {
         const PfifoControlBlock* cb = ctl();
         fs_scissor = cb->batch_surface + 3;   // (the draws' keys: nv2a_raster_key())
         const uint32_t s = std::max(render_scale, 1u);
-        const uint32_t x0 = std::min(cb->batch_surface[3] * s, rt_width);
-        const uint32_t y0 = std::min(cb->batch_surface[4] * s, rt_height);
-        const uint32_t x1 = std::min((cb->batch_surface[3] + cb->batch_surface[5]) * s, rt_width);
-        const uint32_t y1 = std::min((cb->batch_surface[4] + cb->batch_surface[6]) * s, rt_height);
+        const uint32_t ax = msaa ? 2u : 1u, ay = msaa == Nv2aCpuPusher::MSAA_SO4 ? 2u : 1u;
+        const uint32_t x0 = std::min(cb->batch_surface[3] * s / ax, rt_width);
+        const uint32_t y0 = std::min(cb->batch_surface[4] * s / ay, rt_height);
+        const uint32_t x1 = std::min(((cb->batch_surface[3] + cb->batch_surface[5]) * s + ax - 1) / ax, rt_width);
+        const uint32_t y1 = std::min(((cb->batch_surface[4] + cb->batch_surface[6]) * s + ay - 1) / ay, rt_height);
         scissor = { { int32_t(x0), int32_t(y0) }, { std::max(x1, x0) - x0, std::max(y1, y0) - y0 } };
     }
     vkCmdSetViewport(cmd, 0, 1, &viewport);
@@ -3802,7 +3882,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         const auto* draw_ext = reinterpret_cast<const uint32_t*>(read_state() + GpuBufferLayout::DRAW_EXT_OFFSET);
         for (uint32_t i = range->first; i < end; ++i) {
             const size_t d = cmds[i].first_instance;
-            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(uint32_t(d), vxf, cmds[i].vertex_count, zmono) : VK_NULL_HANDLE;
+            VkPipeline q = cmds[i].instance_count ? fs_pipeline_for(uint32_t(d), vxf, cmds[i].vertex_count, zmono, msaa) : VK_NULL_HANDLE;
             if (cmds[i].instance_count)
                 zmono = zmono && nv2a_depth_never_rises(draw_ds + d * nv2a_rec::DRAW_STATE_DWORDS, draw_ext + d * GpuBufferLayout::DRAW_EXT_DWORDS);
             if (cmds[i].instance_count && !q) have_pipes = false;
@@ -3848,6 +3928,24 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         }
     } else if (!full) {
         // (The full pipeline's build failed: nothing is drawn.)
+    } else if (caps.full() && caps.msaa_modes) {
+        // The batch's raster mode is the GPU's: each mode's draws, with the
+        // mode's count (the batch's in its mode's slot, 0 in the others).
+        // A render pass per mode unless the device takes any sample count
+        // in one (variableMultisampleRate).
+        for (uint32_t m = 0; m < 3; ++m) {
+            if (m && !(caps.msaa_modes >> m & 1u)) continue;
+            const VkPipeline q = m ? msaa_uber_pipeline(msaa_shader_mode(m), false) : full;
+            if (!q) continue;
+            if (m && !caps.variable_ms_rate) {
+                vkCmdEndRenderPass(cmd);
+                vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+            }
+            if (m) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, q);
+            vkCmdDrawIndirectCount(cmd, sbuf, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
+                                   sbuf, ctl_off + offsetof(PfifoControlBlock, draw_count_mode) + m * sizeof(uint32_t),
+                                   GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
+        }
     } else if (caps.full()) {
         vkCmdDrawIndirectCount(cmd, sbuf, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
                                sbuf, ctl_off + offsetof(PfifoControlBlock, draw_count),
@@ -4371,6 +4469,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
     c->loop_budget = loop_budget();
     c->opt_off = opt_texrec ? 0u : 1u;
+    c->msaa_modes = caps.msaa_modes;
     // A run of clears is one batch where its raster passes are recorded
     // with the CPU-known clear count (all paths but the GPU parser's
     // batched iterations, below).
